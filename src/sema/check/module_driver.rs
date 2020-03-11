@@ -936,8 +936,10 @@ mod tests {
     #[test]
     fn exported_generic_scheme_is_published_from_module_declaration_identity() {
         let mut sources = SourceMap::new();
-        let entry_text = "use shared\nconst number = shared.identity(1)\n";
+        let entry_text = "use shared\nlet number: Int = shared.identity(1)\n";
         let module_text = concat!(
+            "##! Shared identity module.\n",
+            "## Returns the supplied value.\n",
             "export pure identity(value) { value }\n",
             "pure helper(value: Int) -> Int { value }\n",
         );
