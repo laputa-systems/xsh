@@ -1970,6 +1970,52 @@ mod tests {
     }
 
     #[test]
+    fn flexible_type_variables_accept_rigid_type_identities() {
+        let mut constraints = TypeConstraints::default();
+        let variable = constraints.fresh(span(1));
+        let rigid = ConstraintType::Rigid(RigidTypeId(7));
+        constraints
+            .constrain_types(
+                &ConstraintType::Variable(variable_id(&variable)),
+                &rigid,
+                span(2),
+            )
+            .unwrap();
+        assert_eq!(constraints.resolve(&variable).unwrap(), variable);
+    }
+
+    #[test]
+    fn occurs_check_traverses_open_record_bindings_before_aliasing() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut constraints = TypeConstraints::default();
+            let field_type = constraints.fresh(span(1));
+            let record_type = constraints.fresh(span(2));
+            let field = crate::symbol::Name::intern("field");
+            let tail = constraints.fresh_row(span(3), [field]);
+            let row = RowShape {
+                fields: std::collections::BTreeMap::from([(field, field_type.clone())]),
+                tail: RowTail::Variable(tail),
+            };
+            constraints
+                .constrain_types(
+                    &ConstraintType::Variable(variable_id(&record_type)),
+                    &ConstraintType::Record(row.clone()),
+                    span(4),
+                )
+                .unwrap();
+
+            let conflict = constraints
+                .constrain(&field_type, &record_type, span(5))
+                .unwrap_err();
+
+            assert_eq!(conflict.resolution_error, None);
+            assert_eq!(constraints.resolve(&field_type).unwrap(), field_type);
+            assert_eq!(constraints.resolve(&record_type).unwrap(), record_type);
+            assert_eq!(constraints.resolve_row(&row).unwrap(), row);
+        });
+    }
+
+    #[test]
     fn ranked_aliases_compress_per_clone_and_keep_canonical_identity() {
         let mut base = TypeConstraints::default();
         let variables = (0..8)
