@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_VARIABLE: AtomicU64 = AtomicU64::new(1);
 static NEXT_ROW_VARIABLE: AtomicU64 = AtomicU64::new(1);
+static NEXT_RIGID_ROW: AtomicU64 = AtomicU64::new(1);
 const MAX_TYPE_DEPTH: usize = 256;
 
 /// A transient semantic identity. It never names dynamic data or a recovery
@@ -21,7 +22,28 @@ pub(crate) struct RowVariableId(u64);
 pub(crate) struct RigidTypeId(u32);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) struct RigidRowId(u32);
+struct RigidRowId(u64);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RigidRow {
+    id: RigidRowId,
+    lacks: Arc<BTreeSet<crate::symbol::Name>>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RigidRowScope;
+
+impl RigidRowScope {
+    pub(crate) fn fresh(
+        &mut self,
+        lacks: impl IntoIterator<Item = crate::symbol::Name>,
+    ) -> RigidRow {
+        RigidRow {
+            id: RigidRowId(NEXT_RIGID_ROW.fetch_add(1, Ordering::Relaxed)),
+            lacks: Arc::new(lacks.into_iter().collect()),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RowShape {
@@ -29,11 +51,11 @@ pub(crate) struct RowShape {
     pub(crate) tail: RowTail,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum RowTail {
     Closed,
     Variable(RowVariableId),
-    Rigid(RigidRowId),
+    Rigid(RigidRow),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -746,8 +768,8 @@ impl TypeConstraints {
             }
         }
         self.unify_row_tails(
-            expected.tail,
-            actual.tail,
+            expected.tail.clone(),
+            actual.tail.clone(),
             &left_only,
             &right_only,
             contribution,
@@ -894,7 +916,7 @@ impl TypeConstraints {
         }
         let mut inherited_lacks = lacks;
         inherited_lacks.extend(shape.fields.keys().copied());
-        self.add_row_lacks(shape.tail, &inherited_lacks, changes)?;
+        self.add_row_lacks(shape.tail.clone(), &inherited_lacks, changes)?;
         self.record_row(root, changes);
         let Some(RowVariable::Representative(variable)) = self.rows.get_mut(&root) else {
             unreachable!("row representative lookup returns a root");
@@ -925,7 +947,7 @@ impl TypeConstraints {
             }
             let mut inherited = labels.clone();
             inherited.extend(binding.shape.fields.keys().copied());
-            let nested = binding.shape.tail;
+            let nested = binding.shape.tail.clone();
             return self.add_row_lacks(nested, &inherited, changes);
         }
         if labels.is_subset(&existing_lacks) {
@@ -1021,10 +1043,10 @@ impl TypeConstraints {
             return Err(ConstraintResolutionError::TypeDepth);
         }
         let mut fields = row.fields.clone();
-        let mut tail = row.tail;
+        let mut tail = row.tail.clone();
         let mut seen = FxHashSet::default();
-        while let RowTail::Variable(id) = tail {
-            let root = self.row_representative(id, changes.as_deref_mut())?;
+        while let RowTail::Variable(id) = &tail {
+            let root = self.row_representative(*id, changes.as_deref_mut())?;
             if !seen.insert(root) {
                 return Err(ConstraintResolutionError::TypeDepth);
             }
@@ -1038,7 +1060,7 @@ impl TypeConstraints {
                             return Err(ConstraintResolutionError::TypeDepth);
                         }
                     }
-                    tail = binding.shape.tail;
+                    tail = binding.shape.tail.clone();
                 }
                 None => {
                     tail = RowTail::Variable(root);
@@ -1156,10 +1178,10 @@ impl TypeConstraints {
     }
 
     fn row_provenance(&self, row: &RowShape) -> Option<(Span, Option<Span>)> {
-        let RowTail::Variable(id) = row.tail else {
+        let RowTail::Variable(id) = &row.tail else {
             return None;
         };
-        let root = self.row_representative_root(id).ok()?;
+        let root = self.row_representative_root(*id).ok()?;
         let Some(RowVariable::Representative(variable)) = self.rows.get(&root) else {
             return None;
         };
@@ -1871,7 +1893,7 @@ impl TypeConstraints {
             row.fields
                 .values()
                 .map(|ty| OccursNode::Type(ty, 1))
-                .chain(std::iter::once(OccursNode::Row(row.tail, 0))),
+                .chain(std::iter::once(OccursNode::Row(row.tail.clone(), 0))),
         )
     }
 
@@ -1911,7 +1933,10 @@ impl TypeConstraints {
                                         pending.extend(record.shape.fields.values().map(|ty| {
                                             OccursNode::Type(ty, depth + 1)
                                         }));
-                                        pending.push(OccursNode::Row(record.shape.tail, depth));
+                                        pending.push(OccursNode::Row(
+                                            record.shape.tail.clone(),
+                                            depth,
+                                        ));
                                     }
                                     Some(Binding::Rigid { .. }) | None => {}
                                 }
@@ -1994,7 +2019,7 @@ impl TypeConstraints {
                         pending.extend(binding.shape.fields.values().map(|ty| {
                             OccursNode::Type(ty, depth + 1)
                         }));
-                        pending.push(OccursNode::Row(binding.shape.tail, depth));
+                        pending.push(OccursNode::Row(binding.shape.tail.clone(), depth));
                     }
                 }
             }
@@ -2522,19 +2547,118 @@ mod tests {
 
     #[test]
     fn flexible_row_tail_accepts_a_rigid_row_tail() {
-        let mut constraints = TypeConstraints::default();
-        let variable = constraints.fresh_row(span(1), std::iter::empty());
-        let flexible = RowShape {
-            fields: BTreeMap::new(),
-            tail: RowTail::Variable(variable),
-        };
-        let rigid = RowShape {
-            fields: BTreeMap::new(),
-            tail: RowTail::Rigid(RigidRowId(94)),
-        };
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let field = crate::symbol::Name::intern("field");
+            let mut scope = RigidRowScope::default();
+            let rigid_tail = scope.fresh([field]);
+            let mut constraints = TypeConstraints::default();
+            let variable = constraints.fresh_row(span(1), [field]);
+            let flexible = RowShape {
+                fields: BTreeMap::new(),
+                tail: RowTail::Variable(variable),
+            };
+            let rigid = RowShape {
+                fields: BTreeMap::new(),
+                tail: RowTail::Rigid(rigid_tail),
+            };
 
-        constraints.constrain_rows(&flexible, &rigid, span(2)).unwrap();
-        assert_eq!(constraints.resolve_row(&flexible).unwrap(), rigid);
+            constraints.constrain_rows(&flexible, &rigid, span(2)).unwrap();
+            assert_eq!(constraints.resolve_row(&flexible).unwrap(), rigid);
+        });
+    }
+
+    #[test]
+    fn rigid_row_tails_preserve_identity_and_reject_distinct_skolems() {
+        let mut scope = RigidRowScope::default();
+        let first = scope.fresh(std::iter::empty());
+        let same = first.clone();
+        let distinct = scope.fresh(std::iter::empty());
+        let first_row = RowShape {
+            fields: BTreeMap::new(),
+            tail: RowTail::Rigid(first.clone()),
+        };
+        let same_row = RowShape {
+            fields: BTreeMap::new(),
+            tail: RowTail::Rigid(same),
+        };
+        let distinct_row = RowShape {
+            fields: BTreeMap::new(),
+            tail: RowTail::Rigid(distinct),
+        };
+        let mut constraints = TypeConstraints::default();
+
+        constraints
+            .constrain_rows(&first_row, &same_row, span(1))
+            .unwrap();
+        assert_eq!(constraints.resolve_row(&first_row).unwrap(), same_row);
+        assert!(constraints
+            .constrain_rows(&first_row, &distinct_row, span(2))
+            .is_err());
+    }
+
+    #[test]
+    fn rigid_row_lacks_are_fixed_in_both_operand_orientations() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let field = crate::symbol::Name::intern("field");
+            let extra = crate::symbol::Name::intern("extra");
+            for rigid_first in [false, true] {
+                let mut scope = RigidRowScope::default();
+                let rigid_tail = scope.fresh([field]);
+                let mut constraints = TypeConstraints::default();
+                let flexible_tail = constraints.fresh_row(span(1), [field, extra]);
+                let flexible = RowShape {
+                    fields: BTreeMap::new(),
+                    tail: RowTail::Variable(flexible_tail),
+                };
+                let rigid = RowShape {
+                    fields: BTreeMap::new(),
+                    tail: RowTail::Rigid(rigid_tail),
+                };
+                let (expected, actual) = if rigid_first {
+                    (&rigid, &flexible)
+                } else {
+                    (&flexible, &rigid)
+                };
+
+                assert!(constraints
+                    .constrain_rows(expected, actual, span(2))
+                    .is_err());
+                assert_eq!(constraints.resolve_row(&flexible).unwrap(), flexible);
+                assert_eq!(constraints.resolve_row(&rigid).unwrap(), rigid);
+            }
+        });
+    }
+
+    #[test]
+    fn rigid_row_lacks_reject_explicit_fields_in_both_operand_orientations() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let field = crate::symbol::Name::intern("field");
+            for rigid_first in [false, true] {
+                let mut scope = RigidRowScope::default();
+                let rigid_tail = scope.fresh([field]);
+                let mut constraints = TypeConstraints::default();
+                let flexible_tail = constraints.fresh_row(span(1), [field]);
+                let flexible = RowShape {
+                    fields: BTreeMap::new(),
+                    tail: RowTail::Variable(flexible_tail),
+                };
+                let rigid = RowShape {
+                    fields: BTreeMap::from([(field, Type::Int)]),
+                    tail: RowTail::Rigid(rigid_tail),
+                };
+                let (expected, actual) = if rigid_first {
+                    (&rigid, &flexible)
+                } else {
+                    (&flexible, &rigid)
+                };
+
+                assert!(constraints
+                    .constrain_rows(expected, actual, span(2))
+                    .is_err());
+                assert_eq!(constraints.resolve_row(&flexible).unwrap(), flexible);
+                assert_eq!(constraints.resolve_row(&rigid).unwrap(), rigid);
+            }
+        });
     }
 
     #[test]
