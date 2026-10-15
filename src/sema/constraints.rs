@@ -1981,6 +1981,30 @@ mod tests {
                 span(2),
             )
             .unwrap();
+        assert!(constraints
+            .constrain_types(
+                &ConstraintType::Variable(variable_id(&variable)),
+                &rigid,
+                span(3),
+            )
+            .is_ok());
+        assert!(constraints
+            .constrain_types(
+                &ConstraintType::Variable(variable_id(&variable)),
+                &ConstraintType::Ground(Type::Int),
+                span(4),
+            )
+            .is_err());
+        assert!(constraints
+            .constrain_types(
+                &rigid,
+                &ConstraintType::Rigid(RigidTypeId(8)),
+                span(5),
+            )
+            .is_err());
+        assert!(constraints
+            .constrain_types(&rigid, &rigid, span(6))
+            .is_ok());
         assert_eq!(constraints.resolve(&variable).unwrap(), variable);
     }
 
