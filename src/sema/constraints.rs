@@ -549,8 +549,8 @@ impl TypeConstraints {
     ) -> Result<TypeVariableId, ConstraintResolutionError> {
         let mut current = id;
         let mut seen = FxHashSet::default();
-        loop {
-            if !seen.insert(current) || seen.len() > self.variables.len() {
+        for _ in 0..=self.variables.len() {
+            if !seen.insert(current) {
                 return Err(ConstraintResolutionError::TypeDepth);
             }
             match self.variables.get(&current) {
@@ -561,6 +561,7 @@ impl TypeConstraints {
                 None => return Err(ConstraintResolutionError::ForeignVariable),
             }
         }
+        Err(ConstraintResolutionError::TypeDepth)
     }
 
     fn representative(
