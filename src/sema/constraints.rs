@@ -132,6 +132,12 @@ enum ConstraintChange {
     Row(RowVariableId, Option<RowVariable>),
 }
 
+enum ResolutionAccess<'a> {
+    ReadOnly,
+    Compress,
+    Journal(&'a mut Vec<ConstraintChange>),
+}
+
 #[derive(Debug, Default)]
 struct ConstraintCounters {
     fresh_variables: AtomicU64,
@@ -392,7 +398,8 @@ impl TypeConstraints {
         &self,
         row: &RowShape,
     ) -> Result<RowShape, ConstraintResolutionError> {
-        self.resolve_row_inner(row, 0, None)
+        let mut access = ResolutionAccess::Compress;
+        self.resolve_row_inner(row, 0, &mut access)
     }
 
     pub(crate) fn project_record_field(
@@ -494,8 +501,26 @@ impl TypeConstraints {
                     )
                 })
             }
-            (ConstraintType::Ground(ty), ConstraintType::Record(row))
-            | (ConstraintType::Record(row), ConstraintType::Ground(ty)) => match ty {
+            (ConstraintType::Ground(ty), ConstraintType::Record(row)) => match ty {
+                Type::Record(fields) => self.constrain_rows(
+                    &RowShape {
+                        fields: fields.as_ref().clone(),
+                        tail: RowTail::Closed,
+                    },
+                    row,
+                    contribution,
+                )
+                .map_err(|conflict| {
+                    self.constraint_type_conflict(
+                        expected,
+                        actual,
+                        contribution,
+                        conflict.resolution_error,
+                    )
+                }),
+                _ => Err(self.constraint_type_conflict(expected, actual, contribution, None)),
+            },
+            (ConstraintType::Record(row), ConstraintType::Ground(ty)) => match ty {
                 Type::Record(fields) => self.constrain_rows(
                     row,
                     &RowShape {
@@ -514,10 +539,20 @@ impl TypeConstraints {
                 }),
                 _ => Err(self.constraint_type_conflict(expected, actual, contribution, None)),
             },
-            (ConstraintType::Variable(id), ConstraintType::Ground(ty))
-            | (ConstraintType::Ground(ty), ConstraintType::Variable(id)) => {
+            (ConstraintType::Variable(id), ConstraintType::Ground(ty)) => {
                 let variable = Type::Inference(*id);
                 self.constrain(&variable, ty, contribution).map_err(|conflict| {
+                    self.constraint_type_conflict(
+                        expected,
+                        actual,
+                        contribution,
+                        conflict.resolution_error,
+                    )
+                })
+            }
+            (ConstraintType::Ground(ty), ConstraintType::Variable(id)) => {
+                let variable = Type::Inference(*id);
+                self.constrain(ty, &variable, contribution).map_err(|conflict| {
                     self.constraint_type_conflict(
                         expected,
                         actual,
@@ -575,7 +610,7 @@ impl TypeConstraints {
         changes: &mut Vec<ConstraintChange>,
     ) -> Result<(), Option<ConstraintResolutionError>> {
         let current = self
-            .resolve_constraint(&ConstraintType::Variable(id))
+            .resolve_constraint_with_changes(&ConstraintType::Variable(id), changes)
             .map_err(Some)?;
         match current {
             ConstraintType::Rigid(existing) if existing == rigid => Ok(()),
@@ -604,8 +639,8 @@ impl TypeConstraints {
         contribution: Span,
         resolution_error: Option<ConstraintResolutionError>,
     ) -> ConstraintTypeConflict {
-        let resolved_expected = self.resolve_constraint(expected);
-        let resolved_actual = self.resolve_constraint(actual);
+        let resolved_expected = self.resolve_constraint_without_compression(expected);
+        let resolved_actual = self.resolve_constraint_without_compression(actual);
         let resolution_error = resolution_error
             .or_else(|| resolved_expected.as_ref().err().copied())
             .or_else(|| resolved_actual.as_ref().err().copied());
@@ -737,12 +772,14 @@ impl TypeConstraints {
         self.counters
             .worklist_wakeups
             .fetch_add(1, Ordering::Relaxed);
+        let mut access = ResolutionAccess::Journal(changes);
         let expected = self
-            .resolve_row_inner(expected, depth, Some(changes))
+            .resolve_row_inner(expected, depth, &mut access)
             .map_err(|error| (row_type(expected), row_type(actual), Some(error)))?;
         let actual = self
-            .resolve_row_inner(actual, depth, Some(changes))
+            .resolve_row_inner(actual, depth, &mut access)
             .map_err(|error| (row_type(&expected), row_type(actual), Some(error)))?;
+        drop(access);
         let mut left_only = BTreeMap::new();
         let mut right_only = BTreeMap::new();
         for (name, expected_field) in &expected.fields {
@@ -876,7 +913,37 @@ impl TypeConstraints {
                     changes,
                 )
             }
-            (RowTail::Rigid(left), RowTail::Rigid(right)) if left == right => {
+            (RowTail::Variable(left), RowTail::Rigid(right)) => {
+                if !left_only.is_empty() {
+                    return Err(None);
+                }
+                self.bind_row(
+                    left,
+                    RowShape {
+                        fields: right_only.clone(),
+                        tail: RowTail::Rigid(right),
+                    },
+                    contribution,
+                    depth,
+                    changes,
+                )
+            }
+            (RowTail::Rigid(left), RowTail::Variable(right)) => {
+                if !right_only.is_empty() {
+                    return Err(None);
+                }
+                self.bind_row(
+                    right,
+                    RowShape {
+                        fields: left_only.clone(),
+                        tail: RowTail::Rigid(left),
+                    },
+                    contribution,
+                    depth,
+                    changes,
+                )
+            }
+            (RowTail::Rigid(left), RowTail::Rigid(right)) if left.id == right.id => {
                 if left_only.is_empty() && right_only.is_empty() {
                     Ok(())
                 } else {
@@ -896,9 +963,9 @@ impl TypeConstraints {
         changes: &mut Vec<ConstraintChange>,
     ) -> Result<(), Option<ConstraintResolutionError>> {
         let root = self.row_representative(id, Some(changes)).map_err(Some)?;
-        let shape = self
-            .resolve_row_inner(&shape, depth, Some(changes))
-            .map_err(Some)?;
+        let mut access = ResolutionAccess::Journal(changes);
+        let shape = self.resolve_row_inner(&shape, depth, &mut access).map_err(Some)?;
+        drop(access);
         if let Some(binding) = self.row_binding(root).map_err(Some)?.cloned() {
             return self
                 .unify_rows_inner(&binding.shape, &shape, contribution, depth, changes)
@@ -931,8 +998,16 @@ impl TypeConstraints {
         labels: &BTreeSet<crate::symbol::Name>,
         changes: &mut Vec<ConstraintChange>,
     ) -> Result<(), Option<ConstraintResolutionError>> {
-        let RowTail::Variable(id) = tail else {
-            return Ok(());
+        let id = match tail {
+            RowTail::Closed => return Ok(()),
+            RowTail::Rigid(rigid) => {
+                return if labels.is_subset(&rigid.lacks) {
+                    Ok(())
+                } else {
+                    Err(None)
+                };
+            }
+            RowTail::Variable(id) => id,
         };
         let root = self.row_representative(id, Some(changes)).map_err(Some)?;
         let (binding, existing_lacks) = match self.rows.get(&root) {
@@ -1037,7 +1112,7 @@ impl TypeConstraints {
         &self,
         row: &RowShape,
         depth: usize,
-        mut changes: Option<&mut Vec<ConstraintChange>>,
+        access: &mut ResolutionAccess<'_>,
     ) -> Result<RowShape, ConstraintResolutionError> {
         if depth > MAX_TYPE_DEPTH {
             return Err(ConstraintResolutionError::TypeDepth);
@@ -1046,7 +1121,7 @@ impl TypeConstraints {
         let mut tail = row.tail.clone();
         let mut seen = FxHashSet::default();
         while let RowTail::Variable(id) = &tail {
-            let root = self.row_representative(*id, changes.as_deref_mut())?;
+            let root = self.row_representative_for_resolution(*id, access)?;
             if !seen.insert(root) {
                 return Err(ConstraintResolutionError::TypeDepth);
             }
@@ -1069,7 +1144,7 @@ impl TypeConstraints {
             }
         }
         for ty in fields.values_mut() {
-            self.resolve_depth_inner(ty, depth + 1, changes.as_deref_mut())?;
+            self.resolve_depth_inner(ty, depth + 1, access)?;
         }
         Ok(RowShape { fields, tail })
     }
@@ -1125,6 +1200,20 @@ impl TypeConstraints {
             current = next;
         }
         Ok(root)
+    }
+
+    fn row_representative_for_resolution(
+        &self,
+        id: RowVariableId,
+        access: &mut ResolutionAccess<'_>,
+    ) -> Result<RowVariableId, ConstraintResolutionError> {
+        match access {
+            ResolutionAccess::ReadOnly => self.row_representative_root(id),
+            ResolutionAccess::Compress => self.row_representative(id, None),
+            ResolutionAccess::Journal(changes) => {
+                self.row_representative(id, Some(&mut **changes))
+            }
+        }
     }
 
     fn row_binding(
@@ -1571,7 +1660,30 @@ impl TypeConstraints {
         &self,
         ty: &ConstraintType,
     ) -> Result<ConstraintType, ConstraintResolutionError> {
-        self.resolve_constraint_depth(ty, 0, &mut FxHashSet::default())
+        let mut access = ResolutionAccess::Compress;
+        self.resolve_constraint_depth(ty, 0, &mut FxHashSet::default(), &mut access)
+    }
+
+    fn resolve_constraint_with_changes(
+        &self,
+        ty: &ConstraintType,
+        changes: &mut Vec<ConstraintChange>,
+    ) -> Result<ConstraintType, ConstraintResolutionError> {
+        let mut access = ResolutionAccess::Journal(changes);
+        self.resolve_constraint_depth(
+            ty,
+            0,
+            &mut FxHashSet::default(),
+            &mut access,
+        )
+    }
+
+    fn resolve_constraint_without_compression(
+        &self,
+        ty: &ConstraintType,
+    ) -> Result<ConstraintType, ConstraintResolutionError> {
+        let mut access = ResolutionAccess::ReadOnly;
+        self.resolve_constraint_depth(ty, 0, &mut FxHashSet::default(), &mut access)
     }
 
     fn resolve_constraint_depth(
@@ -1579,6 +1691,7 @@ impl TypeConstraints {
         ty: &ConstraintType,
         depth: usize,
         seen: &mut FxHashSet<TypeVariableId>,
+        access: &mut ResolutionAccess<'_>,
     ) -> Result<ConstraintType, ConstraintResolutionError> {
         if depth > MAX_TYPE_DEPTH {
             return Err(ConstraintResolutionError::TypeDepth);
@@ -1586,12 +1699,13 @@ impl TypeConstraints {
         match ty {
             ConstraintType::Rigid(id) => Ok(ConstraintType::Rigid(*id)),
             ConstraintType::Record(row) => Ok(ConstraintType::Record(
-                self.resolve_row_inner(row, depth, None)?,
+                self.resolve_row_inner(row, depth, access)?,
             )),
             ConstraintType::Ground(Type::Inference(id)) => self.resolve_constraint_depth(
                 &ConstraintType::Variable(*id),
                 depth,
                 seen,
+                access,
             ),
             ConstraintType::Ground(Type::Record(fields)) => Ok(ConstraintType::Record(
                 self.resolve_row_inner(
@@ -1600,14 +1714,14 @@ impl TypeConstraints {
                         tail: RowTail::Closed,
                     },
                     depth,
-                    None,
+                    access,
                 )?,
             )),
             ConstraintType::Ground(ty) => Ok(ConstraintType::Ground(
-                self.resolve_type_at(ty, depth)?,
+                self.resolve_type_with_access(ty, depth, access)?,
             )),
             ConstraintType::Variable(id) => {
-                let root = self.representative_root(*id)?;
+                let root = self.representative_for_resolution(*id, access)?;
                 let Some(Variable::Representative(variable)) = self.variables.get(&root) else {
                     unreachable!("representative lookup returns a root");
                 };
@@ -1627,6 +1741,7 @@ impl TypeConstraints {
                             &ConstraintType::Variable(id),
                             depth + 1,
                             seen,
+                            access,
                         );
                     }
                     Some(Binding::Type {
@@ -1638,13 +1753,13 @@ impl TypeConstraints {
                             tail: RowTail::Closed,
                         },
                         depth,
-                        None,
+                        access,
                     )?),
-                    Some(Binding::Type { ty, .. }) => {
-                        ConstraintType::Ground(self.resolve_type_at(&ty, depth)?)
-                    }
+                    Some(Binding::Type { ty, .. }) => ConstraintType::Ground(
+                        self.resolve_type_with_access(&ty, depth, access)?,
+                    ),
                     Some(Binding::Record(record)) => ConstraintType::Record(
-                        self.resolve_row_inner(&record.shape, depth, None)?,
+                        self.resolve_row_inner(&record.shape, depth, access)?,
                     ),
                     None => ConstraintType::Variable(canonical),
                 };
@@ -1660,18 +1775,18 @@ impl TypeConstraints {
         depth: usize,
         changes: &mut Vec<ConstraintChange>,
     ) -> Result<Type, ConstraintResolutionError> {
-        let mut resolved = ty.clone();
-        self.resolve_depth_inner(&mut resolved, depth, Some(changes))?;
-        Ok(resolved)
+        let mut access = ResolutionAccess::Journal(changes);
+        self.resolve_type_with_access(ty, depth, &mut access)
     }
 
-    fn resolve_type_at(
+    fn resolve_type_with_access(
         &self,
         ty: &Type,
         depth: usize,
+        access: &mut ResolutionAccess<'_>,
     ) -> Result<Type, ConstraintResolutionError> {
         let mut resolved = ty.clone();
-        self.resolve_depth_inner(&mut resolved, depth, None)?;
+        self.resolve_depth_inner(&mut resolved, depth, access)?;
         Ok(resolved)
     }
 
@@ -1682,14 +1797,15 @@ impl TypeConstraints {
     }
 
     fn resolve_depth(&self, ty: &mut Type, depth: usize) -> Result<(), ConstraintResolutionError> {
-        self.resolve_depth_inner(ty, depth, None)
+        let mut access = ResolutionAccess::Compress;
+        self.resolve_depth_inner(ty, depth, &mut access)
     }
 
     fn resolve_depth_inner(
         &self,
         ty: &mut Type,
         depth: usize,
-        mut changes: Option<&mut Vec<ConstraintChange>>,
+        access: &mut ResolutionAccess<'_>,
     ) -> Result<(), ConstraintResolutionError> {
         if depth > MAX_TYPE_DEPTH {
             return Err(ConstraintResolutionError::TypeDepth);
@@ -1700,21 +1816,25 @@ impl TypeConstraints {
         };
         match ty {
             Type::Inference(id) => {
-                let root = self.representative(*id, changes.as_deref_mut())?;
+                let root = self.representative_for_resolution(*id, access)?;
                 let Some(Variable::Representative(variable)) = self.variables.get(&root) else {
                     unreachable!("representative lookup returns a root");
                 };
                 match &variable.binding {
                     Some(Binding::Type { ty: bound_ty, .. }) => {
                         let mut resolved = bound_ty.clone();
-                        self.resolve_depth_inner(&mut resolved, depth, changes.as_deref_mut())?;
+                        self.resolve_depth_inner(
+                            &mut resolved,
+                            depth,
+                            access,
+                        )?;
                         *ty = resolved;
                     }
                     Some(Binding::Record(record)) => {
                         let row = self.resolve_row_inner(
                             &record.shape,
                             depth,
-                            changes.as_deref_mut(),
+                            access,
                         )?;
                         if row.tail == RowTail::Closed {
                             *ty = Type::Record(Arc::new(row.fields));
@@ -1727,39 +1847,67 @@ impl TypeConstraints {
                 }
             }
             Type::List(inner) | Type::Stream(inner) | Type::Optional(inner) | Type::Set(inner) => {
-                self.resolve_depth_inner(inner, depth + 1, changes.as_deref_mut())?
+                self.resolve_depth_inner(
+                    inner,
+                    depth + 1,
+                    access,
+                )?
             }
             Type::Map(first, second) | Type::Result(first, second) => {
-                self.resolve_depth_inner(first, depth + 1, changes.as_deref_mut())?;
-                self.resolve_depth_inner(second, depth + 1, changes.as_deref_mut())?;
+                self.resolve_depth_inner(
+                    first,
+                    depth + 1,
+                    access,
+                )?;
+                self.resolve_depth_inner(
+                    second,
+                    depth + 1,
+                    access,
+                )?;
             }
             Type::Record(fields) if record_needs_rewrite => {
                 for field in Arc::make_mut(fields).values_mut() {
-                    self.resolve_depth_inner(field, depth + 1, changes.as_deref_mut())?;
+                    self.resolve_depth_inner(
+                        field,
+                        depth + 1,
+                        access,
+                    )?;
                 }
             }
             Type::Record(_) => {}
             Type::Union(members) => {
                 for member in members {
-                    self.resolve_depth_inner(member, depth + 1, changes.as_deref_mut())?;
+                    self.resolve_depth_inner(
+                        member,
+                        depth + 1,
+                        access,
+                    )?;
                 }
             }
             Type::Validated(validated) => {
                 validated.rewrite_base(|base| {
-                    self.resolve_depth_inner(base, depth + 1, changes.as_deref_mut())
+                    self.resolve_depth_inner(
+                        base,
+                        depth + 1,
+                        access,
+                    )
                 })?
             }
             Type::Module(exports) if module_has_inference(exports, depth)? => {
                 for export in Arc::make_mut(exports).exports.values_mut() {
                     match export {
                         ModuleExportType::Value { ty, .. } => {
-                            self.resolve_depth_inner(ty, depth + 1, changes.as_deref_mut())?
+                            self.resolve_depth_inner(
+                                ty,
+                                depth + 1,
+                                access,
+                            )?
                         }
                         ModuleExportType::Pure { sig, .. } | ModuleExportType::Proc { sig, .. } => {
                             self.resolve_callable_depth_inner(
                                 sig,
                                 depth + 1,
-                                changes.as_deref_mut(),
+                                access,
                             )?
                         }
                     }
@@ -1784,19 +1932,28 @@ impl TypeConstraints {
         signature: &mut CallableType,
         depth: usize,
     ) -> Result<(), ConstraintResolutionError> {
-        self.resolve_callable_depth_inner(signature, depth, None)
+        let mut access = ResolutionAccess::Compress;
+        self.resolve_callable_depth_inner(signature, depth, &mut access)
     }
 
     fn resolve_callable_depth_inner(
         &self,
         signature: &mut CallableType,
         depth: usize,
-        mut changes: Option<&mut Vec<ConstraintChange>>,
+        access: &mut ResolutionAccess<'_>,
     ) -> Result<(), ConstraintResolutionError> {
         for parameter in &mut signature.params {
-            self.resolve_depth_inner(&mut parameter.ty, depth + 1, changes.as_deref_mut())?;
+            self.resolve_depth_inner(
+                &mut parameter.ty,
+                depth + 1,
+                access,
+            )?;
         }
-        self.resolve_depth_inner(&mut signature.return_ty, depth + 1, changes.as_deref_mut())
+        self.resolve_depth_inner(
+            &mut signature.return_ty,
+            depth + 1,
+            access,
+        )
     }
 
     pub fn unresolved(&self, ty: &Type) -> Result<Vec<Span>, ConstraintResolutionError> {
@@ -2108,6 +2265,18 @@ impl TypeConstraints {
             current = next;
         }
         Ok(root)
+    }
+
+    fn representative_for_resolution(
+        &self,
+        id: TypeVariableId,
+        access: &mut ResolutionAccess<'_>,
+    ) -> Result<TypeVariableId, ConstraintResolutionError> {
+        match access {
+            ResolutionAccess::ReadOnly => self.representative_root(id),
+            ResolutionAccess::Compress => self.representative(id, None),
+            ResolutionAccess::Journal(changes) => self.representative(id, Some(&mut **changes)),
+        }
     }
 
     fn record(&self, id: TypeVariableId, changes: &mut Vec<ConstraintChange>) {
