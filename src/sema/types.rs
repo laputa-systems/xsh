@@ -1574,6 +1574,48 @@ mod tests {
         assert!(Type::Set(Box::new(Type::Invalid)).contains_recovery());
     }
 
+    #[test]
+    fn module_exports_retain_recovery_status_from_values_and_signatures() {
+        let value = Type::Module(module_type(BTreeMap::from([(
+            Name::intern("value"),
+            ModuleExportType::Value {
+                ty: Type::Set(Box::new(Type::Unknown)),
+                optional: false,
+            },
+        )])));
+        let proc = Type::Module(module_type(BTreeMap::from([(
+            Name::intern("proc"),
+            ModuleExportType::Proc {
+                sig: CallableType {
+                    params: vec![CallableParamType {
+                        name: Name::intern("argument"),
+                        ty: Type::Invalid,
+                        defaulted: false,
+                        rest: false,
+                    }],
+                    return_ty: Box::new(Type::Int),
+                    effects: None,
+                },
+                optional: false,
+            },
+        )])));
+        let pure = Type::Module(module_type(BTreeMap::from([(
+            Name::intern("pure"),
+            ModuleExportType::Pure {
+                sig: CallableType {
+                    params: Vec::new(),
+                    return_ty: Box::new(Type::Set(Box::new(Type::Unknown))),
+                    effects: Some(Vec::new()),
+                },
+                optional: false,
+            },
+        )])));
+
+        assert!(value.contains_recovery());
+        assert!(proc.contains_recovery());
+        assert!(pure.contains_recovery());
+    }
+
     fn module_type(exports: BTreeMap<Name, ModuleExportType>) -> std::sync::Arc<super::ModuleType> {
         std::sync::Arc::new(super::ModuleType::open(exports))
     }

@@ -348,3 +348,42 @@ fn contains_recovery(ty: &Type) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{SchemeBuildError, SchemeCallableKind, SchemeType, TypeScheme};
+    use crate::sema::types::{ModuleExportType, ModuleType, Type};
+    use crate::symbol::Name;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    fn rejects_recovery_ground(ty: Type) {
+        assert!(matches!(
+            TypeScheme::new(
+                SchemeCallableKind::Pure,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                SchemeType::Ground(ty),
+                None,
+                false,
+                Some(Vec::new()),
+                false,
+            ),
+            Err(SchemeBuildError::RecoveryType)
+        ));
+    }
+
+    #[test]
+    fn type_scheme_rejects_recovery_nested_in_sets_and_module_exports() {
+        rejects_recovery_ground(Type::Set(Box::new(Type::Unknown)));
+        rejects_recovery_ground(Type::Set(Box::new(Type::Invalid)));
+        rejects_recovery_ground(Type::Module(Arc::new(ModuleType::open(BTreeMap::from([(
+            Name::intern("value"),
+            ModuleExportType::Value {
+                ty: Type::Unknown,
+                optional: false,
+            },
+        )])))));
+    }
+}
