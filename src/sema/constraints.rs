@@ -4324,6 +4324,43 @@ mod tests {
     }
 
     #[test]
+    fn projecting_into_outer_record_lowers_new_field_and_tail_levels() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut constraints = TypeConstraints::default();
+            let field = crate::symbol::Name::intern("captured");
+            let receiver = constraints.fresh_at_level(span(1), 0);
+            let field_type = constraints
+                .project_record_field(&receiver, field, 1, span(2))
+                .unwrap();
+            let receiver_id = match &receiver {
+                Type::Inference(id) => *id,
+                _ => unreachable!(),
+            };
+            let row = match constraints
+                .resolve_constraint(&ConstraintType::Variable(receiver_id))
+                .unwrap()
+            {
+                ConstraintType::Record(row) => row,
+                _ => panic!("record projection did not bind the receiver to a row"),
+            };
+            let field_id = match &row.fields[&field] {
+                Type::Inference(id) => *id,
+                _ => panic!("projected field did not remain an inference variable"),
+            };
+            let row_id = match row.tail {
+                RowTail::Variable(id) => id,
+                _ => panic!("projected row tail did not remain open"),
+            };
+            assert_eq!(constraints.type_level(field_id), Ok(0));
+            assert_eq!(constraints.row_level(row_id), Ok(0));
+            assert!(matches!(
+                constraints.generalize_types(&[receiver, field_type], 0),
+                Err(SchemeOperationError::Build(SchemeBuildError::UnresolvedType))
+            ));
+        });
+    }
+
+    #[test]
     fn type_scheme_generalization_rejects_monomorphic_environment_variables() {
         let mut constraints = TypeConstraints::default();
         let variable = constraints.fresh(span(1));
