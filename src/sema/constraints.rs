@@ -1,16 +1,48 @@
 use super::types::{CallableType, ModuleExportType, Type};
 use crate::source::Span;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_VARIABLE: AtomicU64 = AtomicU64::new(1);
+static NEXT_ROW_VARIABLE: AtomicU64 = AtomicU64::new(1);
 const MAX_TYPE_DEPTH: usize = 256;
 
 /// A transient semantic identity. It never names dynamic data or a recovery
 /// type, and must be substituted before a checked contract is published.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct TypeVariableId(u64);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) struct RowVariableId(u64);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) struct RigidTypeId(u32);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) struct RigidRowId(u32);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RowShape {
+    pub(crate) fields: BTreeMap<crate::symbol::Name, Type>,
+    pub(crate) tail: RowTail,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RowTail {
+    Closed,
+    Variable(RowVariableId),
+    Rigid(RigidRowId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ConstraintType {
+    Ground(Type),
+    Variable(TypeVariableId),
+    Record(RowShape),
+    Rigid(RigidTypeId),
+}
 
 #[derive(Clone, Debug)]
 struct Binding {
@@ -26,6 +58,104 @@ struct Representative {
     earliest_origin: Span,
     binding: Option<Binding>,
     annotation: bool,
+    record: Option<RecordBinding>,
+}
+
+#[derive(Clone, Debug)]
+struct RecordBinding {
+    shape: RowShape,
+    contribution: Span,
+}
+
+#[derive(Clone, Debug)]
+struct RowRepresentative {
+    rank: usize,
+    origin: Span,
+    earliest_origin: Span,
+    lacks: BTreeSet<crate::symbol::Name>,
+    binding: Option<RowBinding>,
+}
+
+#[derive(Clone, Debug)]
+struct RowBinding {
+    shape: RowShape,
+    contribution: Span,
+}
+
+#[derive(Debug)]
+enum RowVariable {
+    Representative(RowRepresentative),
+    Parent(AtomicU64),
+}
+
+impl Clone for RowVariable {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Representative(representative) => {
+                Self::Representative(representative.clone())
+            }
+            Self::Parent(parent) => Self::Parent(AtomicU64::new(parent.load(Ordering::Relaxed))),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum ConstraintChange {
+    Type(TypeVariableId, Variable),
+    Row(RowVariableId, Option<RowVariable>),
+}
+
+#[derive(Debug, Default)]
+struct ConstraintCounters {
+    fresh_variables: AtomicU64,
+    generated_constraints: AtomicU64,
+    representative_hops: AtomicU64,
+    compression_writes: AtomicU64,
+    unifications: AtomicU64,
+    occurs_visits: AtomicU64,
+    row_field_visits: AtomicU64,
+    scheme_instantiations: AtomicU64,
+    worklist_wakeups: AtomicU64,
+    rollbacks: AtomicU64,
+}
+
+impl Clone for ConstraintCounters {
+    fn clone(&self) -> Self {
+        Self {
+            fresh_variables: AtomicU64::new(self.fresh_variables.load(Ordering::Relaxed)),
+            generated_constraints: AtomicU64::new(
+                self.generated_constraints.load(Ordering::Relaxed),
+            ),
+            representative_hops: AtomicU64::new(
+                self.representative_hops.load(Ordering::Relaxed),
+            ),
+            compression_writes: AtomicU64::new(
+                self.compression_writes.load(Ordering::Relaxed),
+            ),
+            unifications: AtomicU64::new(self.unifications.load(Ordering::Relaxed)),
+            occurs_visits: AtomicU64::new(self.occurs_visits.load(Ordering::Relaxed)),
+            row_field_visits: AtomicU64::new(self.row_field_visits.load(Ordering::Relaxed)),
+            scheme_instantiations: AtomicU64::new(
+                self.scheme_instantiations.load(Ordering::Relaxed),
+            ),
+            worklist_wakeups: AtomicU64::new(self.worklist_wakeups.load(Ordering::Relaxed)),
+            rollbacks: AtomicU64::new(self.rollbacks.load(Ordering::Relaxed)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ConstraintMetrics {
+    pub(crate) fresh_variables: u64,
+    pub(crate) generated_constraints: u64,
+    pub(crate) representative_hops: u64,
+    pub(crate) compression_writes: u64,
+    pub(crate) unifications: u64,
+    pub(crate) occurs_visits: u64,
+    pub(crate) row_field_visits: u64,
+    pub(crate) scheme_instantiations: u64,
+    pub(crate) worklist_wakeups: u64,
+    pub(crate) rollbacks: u64,
 }
 
 #[derive(Debug)]
@@ -51,6 +181,8 @@ impl Clone for Variable {
 #[derive(Clone, Debug, Default)]
 pub struct TypeConstraints {
     variables: FxHashMap<TypeVariableId, Variable>,
+    rows: FxHashMap<RowVariableId, RowVariable>,
+    counters: ConstraintCounters,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -81,9 +213,52 @@ impl TypeConstraints {
                 earliest_origin: origin,
                 binding: None,
                 annotation: false,
+                record: None,
             }),
         );
+        self.counters.fresh_variables.fetch_add(1, Ordering::Relaxed);
         Type::Inference(id)
+    }
+
+    pub(crate) fn fresh_row(
+        &mut self,
+        origin: Span,
+        lacks: impl IntoIterator<Item = crate::symbol::Name>,
+    ) -> RowVariableId {
+        let id = RowVariableId(NEXT_ROW_VARIABLE.fetch_add(1, Ordering::Relaxed));
+        self.rows.insert(
+            id,
+            RowVariable::Representative(RowRepresentative {
+                rank: 0,
+                origin,
+                earliest_origin: origin,
+                lacks: lacks.into_iter().collect(),
+                binding: None,
+            }),
+        );
+        self.counters.fresh_variables.fetch_add(1, Ordering::Relaxed);
+        id
+    }
+
+    pub(crate) fn metrics(&self) -> ConstraintMetrics {
+        ConstraintMetrics {
+            fresh_variables: self.counters.fresh_variables.load(Ordering::Relaxed),
+            generated_constraints: self.counters.generated_constraints.load(Ordering::Relaxed),
+            representative_hops: self.counters.representative_hops.load(Ordering::Relaxed),
+            compression_writes: self.counters.compression_writes.load(Ordering::Relaxed),
+            unifications: self.counters.unifications.load(Ordering::Relaxed),
+            occurs_visits: self.counters.occurs_visits.load(Ordering::Relaxed),
+            row_field_visits: self.counters.row_field_visits.load(Ordering::Relaxed),
+            scheme_instantiations: self.counters.scheme_instantiations.load(Ordering::Relaxed),
+            worklist_wakeups: self.counters.worklist_wakeups.load(Ordering::Relaxed),
+            rollbacks: self.counters.rollbacks.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn note_scheme_instantiation(&self) {
+        self.counters
+            .scheme_instantiations
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     /// Add one directional expectation without widening concrete operands.
@@ -130,6 +305,678 @@ impl TypeConstraints {
         self.constrain_with_authority(expected, actual, contribution, true)
     }
 
+    pub(crate) fn constrain_rows(
+        &mut self,
+        expected: &RowShape,
+        actual: &RowShape,
+        contribution: Span,
+    ) -> Result<(), ConstraintConflict> {
+        self.counters
+            .generated_constraints
+            .fetch_add(1, Ordering::Relaxed);
+        let provenance = expected
+            .fields
+            .values()
+            .find_map(|ty| self.provenance(ty))
+            .or_else(|| self.row_provenance(expected))
+            .or_else(|| {
+                actual
+                    .fields
+                    .values()
+                    .find_map(|ty| self.provenance(ty))
+            })
+            .or_else(|| self.row_provenance(actual));
+        let mut changes = Vec::new();
+        if let Err((expected, actual, resolution_error)) =
+            self.unify_rows_inner(expected, actual, contribution, &mut changes)
+        {
+            self.rollback(changes);
+            self.counters.rollbacks.fetch_add(1, Ordering::Relaxed);
+            return Err(ConstraintConflict {
+                expected,
+                actual,
+                initializer: provenance.map(|value| value.0),
+                established: provenance.and_then(|value| value.1),
+                contribution,
+                resolution_error,
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resolve_row(
+        &self,
+        row: &RowShape,
+    ) -> Result<RowShape, ConstraintResolutionError> {
+        self.resolve_row_inner(row, None)
+    }
+
+    pub(crate) fn project_record_field(
+        &mut self,
+        receiver: &Type,
+        field: crate::symbol::Name,
+        contribution: Span,
+    ) -> Result<Type, ConstraintConflict> {
+        let field_type = self.fresh(contribution);
+        let row_variable = self.fresh_row(contribution, [field]);
+        let required = RowShape {
+            fields: BTreeMap::from([(field, field_type.clone())]),
+            tail: RowTail::Variable(row_variable),
+        };
+        let result = match receiver {
+            Type::Inference(id) => self.bind_record(*id, &required, contribution),
+            Type::Record(fields) => self.constrain_rows(
+                &required,
+                &RowShape {
+                    fields: fields.as_ref().clone(),
+                    tail: RowTail::Closed,
+                },
+                contribution,
+            ),
+            _ => Err(ConstraintConflict {
+                expected: row_type(&required),
+                actual: receiver.clone(),
+                initializer: None,
+                established: None,
+                contribution,
+                resolution_error: None,
+            }),
+        };
+        result?;
+        self.resolve(&field_type).map_err(|error| ConstraintConflict {
+            expected: field_type.clone(),
+            actual: receiver.clone(),
+            initializer: None,
+            established: None,
+            contribution,
+            resolution_error: Some(error),
+        })
+    }
+
+    pub(crate) fn constrain_types(
+        &mut self,
+        expected: &ConstraintType,
+        actual: &ConstraintType,
+        contribution: Span,
+    ) -> Result<(), ConstraintConflict> {
+        match (expected, actual) {
+            (ConstraintType::Rigid(left), ConstraintType::Rigid(right)) if left == right => {
+                self.counters
+                    .generated_constraints
+                    .fetch_add(1, Ordering::Relaxed);
+                self.counters.unifications.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            (ConstraintType::Rigid(_), _) | (_, ConstraintType::Rigid(_)) => {
+                self.counters
+                    .generated_constraints
+                    .fetch_add(1, Ordering::Relaxed);
+                self.counters.unifications.fetch_add(1, Ordering::Relaxed);
+                Err(ConstraintConflict {
+                    expected: constraint_type_as_type(expected),
+                    actual: constraint_type_as_type(actual),
+                    initializer: None,
+                    established: None,
+                    contribution,
+                    resolution_error: None,
+                })
+            }
+            (ConstraintType::Record(left), ConstraintType::Record(right)) => {
+                self.constrain_rows(left, right, contribution)
+            }
+            (ConstraintType::Variable(id), ConstraintType::Record(row))
+            | (ConstraintType::Record(row), ConstraintType::Variable(id)) => {
+                self.bind_record(*id, row, contribution)
+            }
+            (ConstraintType::Ground(ty), ConstraintType::Record(row))
+            | (ConstraintType::Record(row), ConstraintType::Ground(ty)) => match ty {
+                Type::Record(fields) => self.constrain_rows(
+                    row,
+                    &RowShape {
+                        fields: fields.as_ref().clone(),
+                        tail: RowTail::Closed,
+                    },
+                    contribution,
+                ),
+                _ => Err(ConstraintConflict {
+                    expected: constraint_type_as_type(expected),
+                    actual: constraint_type_as_type(actual),
+                    initializer: None,
+                    established: None,
+                    contribution,
+                    resolution_error: None,
+                }),
+            },
+            (ConstraintType::Variable(id), ConstraintType::Ground(ty))
+            | (ConstraintType::Ground(ty), ConstraintType::Variable(id)) => {
+                let variable = Type::Inference(*id);
+                self.constrain(&variable, ty, contribution)
+            }
+            (ConstraintType::Ground(left), ConstraintType::Ground(right)) => {
+                self.constrain(left, right, contribution)
+            }
+        }
+    }
+
+    fn bind_record(
+        &mut self,
+        id: TypeVariableId,
+        shape: &RowShape,
+        contribution: Span,
+    ) -> Result<(), ConstraintConflict> {
+        let provenance = self.provenance(&Type::Inference(id));
+        let mut changes = Vec::new();
+        if let Err((expected, actual, resolution_error)) =
+            self.bind_record_inner(id, shape, contribution, &mut changes)
+        {
+            self.rollback(changes);
+            self.counters.rollbacks.fetch_add(1, Ordering::Relaxed);
+            return Err(ConstraintConflict {
+                expected,
+                actual,
+                initializer: provenance.map(|value| value.0),
+                established: provenance.and_then(|value| value.1),
+                contribution,
+                resolution_error,
+            });
+        }
+        Ok(())
+    }
+
+    fn bind_record_inner(
+        &mut self,
+        id: TypeVariableId,
+        shape: &RowShape,
+        contribution: Span,
+        changes: &mut Vec<ConstraintChange>,
+    ) -> Result<(), (Type, Type, Option<ConstraintResolutionError>)> {
+        let root = self
+            .representative(id, Some(changes))
+            .map_err(|error| (Type::Inference(id), row_type(shape), Some(error)))?;
+        for field in shape.fields.values() {
+            let field = self
+                .resolve_with_changes(field, changes)
+                .map_err(|error| (Type::Inference(root), row_type(shape), Some(error)))?;
+            if self
+                .occurs_in_type(id, &field)
+                .map_err(|error| (Type::Inference(root), row_type(shape), Some(error)))?
+            {
+                return Err((Type::Inference(root), row_type(shape), None));
+            }
+        }
+        let (canonical, binding, record) = match self.variables.get(&root) {
+            Some(Variable::Representative(variable)) => (
+                variable.canonical,
+                variable.binding.clone(),
+                variable.record.clone(),
+            ),
+            _ => unreachable!("representative lookup returns a root"),
+        };
+        if let Some(binding) = binding {
+            return match &binding.ty {
+                Type::Record(fields) => self.unify_rows_inner(
+                    shape,
+                    &RowShape {
+                        fields: fields.as_ref().clone(),
+                        tail: RowTail::Closed,
+                    },
+                    contribution,
+                    changes,
+                ),
+                ty => Err((Type::Inference(canonical), ty.clone(), None)),
+            };
+        }
+        if let Some(record) = record {
+            return self.unify_rows_inner(&record.shape, shape, contribution, changes);
+        }
+        self.record(root, changes);
+        let Some(Variable::Representative(variable)) = self.variables.get_mut(&root) else {
+            unreachable!("representative lookup returns a root");
+        };
+        variable.record = Some(RecordBinding {
+            shape: shape.clone(),
+            contribution,
+        });
+        Ok(())
+    }
+
+    fn unify_rows_inner(
+        &mut self,
+        expected: &RowShape,
+        actual: &RowShape,
+        contribution: Span,
+        changes: &mut Vec<ConstraintChange>,
+    ) -> Result<(), (Type, Type, Option<ConstraintResolutionError>)> {
+        self.counters.unifications.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .worklist_wakeups
+            .fetch_add(1, Ordering::Relaxed);
+        let expected = self
+            .resolve_row_inner(expected, Some(changes))
+            .map_err(|error| (row_type(expected), row_type(actual), Some(error)))?;
+        let actual = self
+            .resolve_row_inner(actual, Some(changes))
+            .map_err(|error| (row_type(&expected), row_type(actual), Some(error)))?;
+        let mut left_only = BTreeMap::new();
+        let mut right_only = BTreeMap::new();
+        for (name, expected_field) in &expected.fields {
+            if let Some(actual_field) = actual.fields.get(name) {
+                self.counters
+                    .row_field_visits
+                    .fetch_add(1, Ordering::Relaxed);
+                self.constrain_inner(expected_field, actual_field, contribution, false, changes)?;
+            } else {
+                left_only.insert(*name, expected_field.clone());
+            }
+        }
+        for (name, actual_field) in &actual.fields {
+            if !expected.fields.contains_key(name) {
+                right_only.insert(*name, actual_field.clone());
+            }
+        }
+        self.unify_row_tails(
+            expected.tail,
+            actual.tail,
+            &left_only,
+            &right_only,
+            contribution,
+            changes,
+        )
+        .map_err(|error| (row_type(&expected), row_type(&actual), error))
+    }
+
+    fn unify_row_tails(
+        &mut self,
+        left: RowTail,
+        right: RowTail,
+        left_only: &BTreeMap<crate::symbol::Name, Type>,
+        right_only: &BTreeMap<crate::symbol::Name, Type>,
+        contribution: Span,
+        changes: &mut Vec<ConstraintChange>,
+    ) -> Result<(), Option<ConstraintResolutionError>> {
+        let left = match left {
+            RowTail::Variable(id) => RowTail::Variable(
+                self.row_representative(id, Some(changes)).map_err(Some)?,
+            ),
+            other => other,
+        };
+        let right = match right {
+            RowTail::Variable(id) => RowTail::Variable(
+                self.row_representative(id, Some(changes)).map_err(Some)?,
+            ),
+            other => other,
+        };
+        match (left, right) {
+            (RowTail::Closed, RowTail::Closed) => {
+                if left_only.is_empty() && right_only.is_empty() {
+                    Ok(())
+                } else {
+                    Err(None)
+                }
+            }
+            (RowTail::Variable(left), RowTail::Closed) => {
+                if !left_only.is_empty() {
+                    return Err(None);
+                }
+                self.bind_row(
+                    left,
+                    RowShape {
+                        fields: right_only.clone(),
+                        tail: RowTail::Closed,
+                    },
+                    contribution,
+                    changes,
+                )
+            }
+            (RowTail::Closed, RowTail::Variable(right)) => {
+                if !right_only.is_empty() {
+                    return Err(None);
+                }
+                self.bind_row(
+                    right,
+                    RowShape {
+                        fields: left_only.clone(),
+                        tail: RowTail::Closed,
+                    },
+                    contribution,
+                    changes,
+                )
+            }
+            (RowTail::Variable(left), RowTail::Variable(right)) if left == right => {
+                if left_only.is_empty() && right_only.is_empty() {
+                    Ok(())
+                } else {
+                    Err(None)
+                }
+            }
+            (RowTail::Variable(left), RowTail::Variable(right)) => {
+                if left_only.is_empty() && right_only.is_empty() {
+                    return self.union_rows(left, right, changes).map_err(Some);
+                }
+                let mut lacks = self.row_lacks(left).map_err(Some)?.clone();
+                lacks.extend(self.row_lacks(right).map_err(Some)?.iter().copied());
+                lacks.extend(left_only.keys().copied());
+                lacks.extend(right_only.keys().copied());
+                let shared = self.fresh_row_inner(contribution, lacks, changes);
+                self.bind_row(
+                    left,
+                    RowShape {
+                        fields: right_only.clone(),
+                        tail: RowTail::Variable(shared),
+                    },
+                    contribution,
+                    changes,
+                )?;
+                self.bind_row(
+                    right,
+                    RowShape {
+                        fields: left_only.clone(),
+                        tail: RowTail::Variable(shared),
+                    },
+                    contribution,
+                    changes,
+                )
+            }
+            (RowTail::Rigid(left), RowTail::Rigid(right)) if left == right => {
+                if left_only.is_empty() && right_only.is_empty() {
+                    Ok(())
+                } else {
+                    Err(None)
+                }
+            }
+            _ => Err(None),
+        }
+    }
+
+    fn bind_row(
+        &mut self,
+        id: RowVariableId,
+        shape: RowShape,
+        contribution: Span,
+        changes: &mut Vec<ConstraintChange>,
+    ) -> Result<(), Option<ConstraintResolutionError>> {
+        let root = self.row_representative(id, Some(changes)).map_err(Some)?;
+        let shape = self.resolve_row_inner(&shape, Some(changes)).map_err(Some)?;
+        if let Some(binding) = self.row_binding(root).map_err(Some)?.cloned() {
+            return self
+                .unify_rows_inner(&binding.shape, &shape, contribution, changes)
+                .map_err(|(_, _, error)| error);
+        }
+        let lacks = self.row_lacks(root).map_err(Some)?.clone();
+        if shape.fields.keys().any(|name| lacks.contains(name)) {
+            return Err(None);
+        }
+        if shape.tail == RowTail::Variable(root) {
+            if shape.fields.is_empty() {
+                return Ok(());
+            }
+            return Err(None);
+        }
+        let mut inherited_lacks = lacks;
+        inherited_lacks.extend(shape.fields.keys().copied());
+        self.add_row_lacks(shape.tail, &inherited_lacks, changes)?;
+        self.record_row(root, changes);
+        let Some(RowVariable::Representative(variable)) = self.rows.get_mut(&root) else {
+            unreachable!("row representative lookup returns a root");
+        };
+        variable.binding = Some(RowBinding { shape, contribution });
+        Ok(())
+    }
+
+    fn add_row_lacks(
+        &mut self,
+        tail: RowTail,
+        labels: &BTreeSet<crate::symbol::Name>,
+        changes: &mut Vec<ConstraintChange>,
+    ) -> Result<(), Option<ConstraintResolutionError>> {
+        let RowTail::Variable(id) = tail else {
+            return Ok(());
+        };
+        let root = self.row_representative(id, Some(changes)).map_err(Some)?;
+        let (binding, existing_lacks) = match self.rows.get(&root) {
+            Some(RowVariable::Representative(variable)) => {
+                (variable.binding.clone(), variable.lacks.clone())
+            }
+            _ => unreachable!("row representative lookup returns a root"),
+        };
+        if let Some(binding) = binding {
+            if binding.shape.fields.keys().any(|name| labels.contains(name)) {
+                return Err(None);
+            }
+            let mut inherited = labels.clone();
+            inherited.extend(binding.shape.fields.keys().copied());
+            let nested = binding.shape.tail;
+            return self.add_row_lacks(nested, &inherited, changes);
+        }
+        if labels.is_subset(&existing_lacks) {
+            return Ok(());
+        }
+        self.record_row(root, changes);
+        let Some(RowVariable::Representative(variable)) = self.rows.get_mut(&root) else {
+            unreachable!("row representative lookup returns a root");
+        };
+        variable.lacks.extend(labels.iter().copied());
+        Ok(())
+    }
+
+    fn union_rows(
+        &mut self,
+        left: RowVariableId,
+        right: RowVariableId,
+        changes: &mut Vec<ConstraintChange>,
+    ) -> Result<(), ConstraintResolutionError> {
+        let left = self
+            .row_representative(left, Some(changes))
+            .map_err(Some)?;
+        let right = self
+            .row_representative(right, Some(changes))
+            .map_err(Some)?;
+        if left == right {
+            return Ok(());
+        }
+        let (left_rank, left_origin, left_earliest, left_lacks) = match self.rows.get(&left) {
+            Some(RowVariable::Representative(variable)) => (
+                variable.rank,
+                variable.origin,
+                variable.earliest_origin,
+                variable.lacks.clone(),
+            ),
+            _ => unreachable!("row representative lookup returns roots"),
+        };
+        let (right_rank, right_origin, right_earliest, right_lacks) = match self.rows.get(&right) {
+            Some(RowVariable::Representative(variable)) => (
+                variable.rank,
+                variable.origin,
+                variable.earliest_origin,
+                variable.lacks.clone(),
+            ),
+            _ => unreachable!("row representative lookup returns roots"),
+        };
+        let attach_left = left_rank < right_rank || (left_rank == right_rank && right < left);
+        let (root, child, root_rank, child_rank) = if attach_left {
+            (right, left, right_rank, left_rank)
+        } else {
+            (left, right, left_rank, right_rank)
+        };
+        self.record_row(child, changes);
+        self.rows.insert(child, RowVariable::Parent(AtomicU64::new(root.0)));
+        self.record_row(root, changes);
+        let Some(RowVariable::Representative(root_value)) = self.rows.get_mut(&root) else {
+            unreachable!("row union root remains a representative");
+        };
+        if root_rank == child_rank {
+            root_value.rank += 1;
+        }
+        root_value.earliest_origin = earlier_span(left_earliest, right_earliest);
+        root_value.origin = if left <= right { left_origin } else { right_origin };
+        root_value.lacks = left_lacks.union(&right_lacks).copied().collect();
+        Ok(())
+    }
+
+    fn fresh_row_inner(
+        &mut self,
+        origin: Span,
+        lacks: BTreeSet<crate::symbol::Name>,
+        changes: &mut Vec<ConstraintChange>,
+    ) -> RowVariableId {
+        let id = RowVariableId(NEXT_ROW_VARIABLE.fetch_add(1, Ordering::Relaxed));
+        changes.push(ConstraintChange::Row(id, None));
+        self.rows.insert(
+            id,
+            RowVariable::Representative(RowRepresentative {
+                rank: 0,
+                origin,
+                earliest_origin: origin,
+                lacks,
+                binding: None,
+            }),
+        );
+        self.counters.fresh_variables.fetch_add(1, Ordering::Relaxed);
+        id
+    }
+
+    fn resolve_row_inner(
+        &self,
+        row: &RowShape,
+        mut changes: Option<&mut Vec<ConstraintChange>>,
+    ) -> Result<RowShape, ConstraintResolutionError> {
+        let mut fields = row.fields.clone();
+        let mut tail = row.tail;
+        let mut seen = FxHashSet::default();
+        while let RowTail::Variable(id) = tail {
+            let root = self.row_representative(id, changes.as_deref_mut())?;
+            if !seen.insert(root) {
+                return Err(ConstraintResolutionError::TypeDepth);
+            }
+            let Some(RowVariable::Representative(variable)) = self.rows.get(&root) else {
+                unreachable!("row representative lookup returns a root");
+            };
+            match &variable.binding {
+                Some(binding) => {
+                    for (name, ty) in &binding.shape.fields {
+                        if fields.insert(*name, ty.clone()).is_some() {
+                            return Err(ConstraintResolutionError::TypeDepth);
+                        }
+                    }
+                    tail = binding.shape.tail;
+                }
+                None => {
+                    tail = RowTail::Variable(root);
+                    break;
+                }
+            }
+        }
+        for ty in fields.values_mut() {
+            match changes.as_deref_mut() {
+                Some(changes) => {
+                    *ty = self.resolve_with_changes(ty, changes)?;
+                }
+                None => self.resolve_in_place(ty)?,
+            }
+        }
+        Ok(RowShape { fields, tail })
+    }
+
+    fn row_representative_root(
+        &self,
+        id: RowVariableId,
+    ) -> Result<RowVariableId, ConstraintResolutionError> {
+        let mut current = id;
+        let mut seen = FxHashSet::default();
+        for _ in 0..=self.rows.len() {
+            if !seen.insert(current) {
+                return Err(ConstraintResolutionError::TypeDepth);
+            }
+            match self.rows.get(&current) {
+                Some(RowVariable::Representative(_)) => return Ok(current),
+                Some(RowVariable::Parent(parent)) => {
+                    self.counters
+                        .representative_hops
+                        .fetch_add(1, Ordering::Relaxed);
+                    current = RowVariableId(parent.load(Ordering::Relaxed));
+                }
+                None => return Err(ConstraintResolutionError::ForeignVariable),
+            }
+        }
+        Err(ConstraintResolutionError::TypeDepth)
+    }
+
+    fn row_representative(
+        &self,
+        id: RowVariableId,
+        mut changes: Option<&mut Vec<ConstraintChange>>,
+    ) -> Result<RowVariableId, ConstraintResolutionError> {
+        let root = self.row_representative_root(id)?;
+        let mut current = id;
+        while current != root {
+            let Some(RowVariable::Parent(parent)) = self.rows.get(&current) else {
+                unreachable!("non-root row representatives have parents");
+            };
+            let next = RowVariableId(parent.load(Ordering::Relaxed));
+            if next != root {
+                if let Some(changes) = changes.as_deref_mut() {
+                    self.record_row(current, changes);
+                }
+                let Some(RowVariable::Parent(parent)) = self.rows.get(&current) else {
+                    unreachable!("non-root row representatives have parents");
+                };
+                parent.store(root.0, Ordering::Relaxed);
+                self.counters
+                    .compression_writes
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            current = next;
+        }
+        Ok(root)
+    }
+
+    fn row_binding(
+        &self,
+        id: RowVariableId,
+    ) -> Result<Option<&RowBinding>, ConstraintResolutionError> {
+        let root = self.row_representative_root(id)?;
+        let Some(RowVariable::Representative(variable)) = self.rows.get(&root) else {
+            unreachable!("row representative lookup returns a root");
+        };
+        Ok(variable.binding.as_ref())
+    }
+
+    fn record_binding(
+        &self,
+        id: TypeVariableId,
+    ) -> Result<Option<RecordBinding>, ConstraintResolutionError> {
+        let root = self.representative_root(id)?;
+        let Some(Variable::Representative(variable)) = self.variables.get(&root) else {
+            unreachable!("type representative lookup returns a root");
+        };
+        Ok(variable.record.clone())
+    }
+
+    fn row_lacks(
+        &self,
+        id: RowVariableId,
+    ) -> Result<&BTreeSet<crate::symbol::Name>, ConstraintResolutionError> {
+        let root = self.row_representative_root(id)?;
+        let Some(RowVariable::Representative(variable)) = self.rows.get(&root) else {
+            unreachable!("row representative lookup returns a root");
+        };
+        Ok(&variable.lacks)
+    }
+
+    fn row_provenance(&self, row: &RowShape) -> Option<(Span, Option<Span>)> {
+        let RowTail::Variable(id) = row.tail else {
+            return None;
+        };
+        let root = self.row_representative_root(id).ok()?;
+        let Some(RowVariable::Representative(variable)) = self.rows.get(&root) else {
+            return None;
+        };
+        Some((
+            variable.earliest_origin,
+            variable.binding.as_ref().map(|binding| binding.contribution),
+        ))
+    }
+
     fn constrain_with_authority(
         &mut self,
         expected: &Type,
@@ -137,6 +984,9 @@ impl TypeConstraints {
         contribution: Span,
         annotation: bool,
     ) -> Result<(), ConstraintConflict> {
+        self.counters
+            .generated_constraints
+            .fetch_add(1, Ordering::Relaxed);
         let provenance = self
             .provenance(expected)
             .or_else(|| self.provenance(actual));
@@ -165,9 +1015,8 @@ impl TypeConstraints {
                 Ok(())
             });
         if let Err((expected, actual, resolution_error)) = result {
-            for (id, previous) in changes.into_iter().rev() {
-                self.variables.insert(id, previous);
-            }
+            self.rollback(changes);
+            self.counters.rollbacks.fetch_add(1, Ordering::Relaxed);
             return Err(ConstraintConflict {
                 expected,
                 actual,
@@ -186,10 +1035,84 @@ impl TypeConstraints {
         actual: &Type,
         contribution: Span,
         annotation: bool,
-        changes: &mut Vec<(TypeVariableId, Variable)>,
+        changes: &mut Vec<ConstraintChange>,
     ) -> Result<(), (Type, Type, Option<ConstraintResolutionError>)> {
         let mut pending = vec![(expected.clone(), actual.clone())];
-        while let Some((expected, actual)) = pending.pop() {
+        'pairs: while let Some((expected, actual)) = pending.pop() {
+            self.counters
+                .unifications
+                .fetch_add(1, Ordering::Relaxed);
+            self.counters
+                .worklist_wakeups
+                .fetch_add(1, Ordering::Relaxed);
+            match (&expected, &actual) {
+                (Type::Inference(id), Type::Record(fields))
+                    if self.record_binding(*id).ok().flatten().is_some() =>
+                {
+                    let record = self
+                        .record_binding(*id)
+                        .expect("constraint variable belongs to this problem")
+                        .expect("guard checked for a record binding");
+                    self.unify_rows_inner(
+                        &record.shape,
+                        &RowShape {
+                            fields: fields.as_ref().clone(),
+                            tail: RowTail::Closed,
+                        },
+                        contribution,
+                        changes,
+                    )?;
+                    continue;
+                }
+                (Type::Record(fields), Type::Inference(id))
+                    if self.record_binding(*id).ok().flatten().is_some() =>
+                {
+                    let record = self
+                        .record_binding(*id)
+                        .expect("constraint variable belongs to this problem")
+                        .expect("guard checked for a record binding");
+                    self.unify_rows_inner(
+                        &RowShape {
+                            fields: fields.as_ref().clone(),
+                            tail: RowTail::Closed,
+                        },
+                        &record.shape,
+                        contribution,
+                        changes,
+                    )?;
+                    continue;
+                }
+                (Type::Inference(left), Type::Inference(right)) => {
+                    let left_record = self
+                        .record_binding(*left)
+                        .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
+                    let right_record = self
+                        .record_binding(*right)
+                        .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
+                    if let (Some(left_record), Some(right_record)) =
+                        (&left_record, &right_record)
+                    {
+                        self.unify_rows_inner(
+                            &left_record.shape,
+                            &right_record.shape,
+                            contribution,
+                            changes,
+                        )?;
+                    }
+                }
+                _ => {}
+            }
+            for (variable, value) in [(&expected, &actual), (&actual, &expected)] {
+                if let Type::Inference(id) = variable
+                    && self.record_binding(*id).ok().flatten().is_some()
+                    && !matches!(value, Type::Inference(_) | Type::Record(_))
+                {
+                    if !has_anchor(value, annotation) {
+                        continue 'pairs;
+                    }
+                    return Err((expected, actual, None));
+                }
+            }
             let contribution_to_variable =
                 matches!(expected, Type::Inference(_)) && !self.annotation_variable(&expected);
             let expected = if matches!(expected, Type::Inference(_)) {
@@ -204,6 +1127,20 @@ impl TypeConstraints {
             } else {
                 actual
             };
+            if let (Type::Inference(id), value) = (&expected, &actual)
+                && self.record_binding(*id).ok().flatten().is_some()
+                && !matches!(value, Type::Inference(_))
+            {
+                pending.push((expected, actual));
+                continue 'pairs;
+            }
+            if let (value, Type::Inference(id)) = (&expected, &actual)
+                && self.record_binding(*id).ok().flatten().is_some()
+                && !matches!(value, Type::Inference(_))
+            {
+                pending.push((expected, actual));
+                continue 'pairs;
+            }
             if contribution_to_variable
                 && self
                     .variable_ids(&expected)
@@ -228,10 +1165,10 @@ impl TypeConstraints {
                     if !has_anchor(value, annotation) {
                         continue;
                     }
-                    let variables = self
-                        .variable_ids(value)
-                        .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
-                    if variables.contains(id) {
+                    if self
+                        .occurs_in_type(*id, value)
+                        .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?
+                    {
                         return Err((expected, actual, None));
                     }
                     self.bind(*id, value.clone(), contribution, annotation, changes);
@@ -295,7 +1232,7 @@ impl TypeConstraints {
         binding: Type,
         contribution: Span,
         annotation: bool,
-        changes: &mut Vec<(TypeVariableId, Variable)>,
+        changes: &mut Vec<ConstraintChange>,
     ) {
         let root = self
             .representative(id, Some(changes))
@@ -324,7 +1261,7 @@ impl TypeConstraints {
     fn resolve_with_changes(
         &self,
         ty: &Type,
-        changes: &mut Vec<(TypeVariableId, Variable)>,
+        changes: &mut Vec<ConstraintChange>,
     ) -> Result<Type, ConstraintResolutionError> {
         let mut resolved = ty.clone();
         self.resolve_depth_inner(&mut resolved, 0, Some(changes))?;
@@ -345,7 +1282,7 @@ impl TypeConstraints {
         &self,
         ty: &mut Type,
         depth: usize,
-        mut changes: Option<&mut Vec<(TypeVariableId, Variable)>>,
+        mut changes: Option<&mut Vec<ConstraintChange>>,
     ) -> Result<(), ConstraintResolutionError> {
         if depth > MAX_TYPE_DEPTH {
             return Err(ConstraintResolutionError::TypeDepth);
@@ -366,7 +1303,20 @@ impl TypeConstraints {
                         self.resolve_depth_inner(&mut binding, depth, changes.as_deref_mut())?;
                         *ty = binding;
                     }
-                    None => *ty = Type::Inference(variable.canonical),
+                    None => match &variable.record {
+                        Some(record) => {
+                            let row = self.resolve_row_inner(
+                                &record.shape,
+                                changes.as_deref_mut(),
+                            )?;
+                            if row.tail == RowTail::Closed {
+                                *ty = Type::Record(Arc::new(row.fields));
+                            } else {
+                                *ty = Type::Inference(variable.canonical);
+                            }
+                        }
+                        None => *ty = Type::Inference(variable.canonical),
+                    },
                 }
             }
             Type::List(inner) | Type::Stream(inner) | Type::Optional(inner) | Type::Set(inner) => {
@@ -434,7 +1384,7 @@ impl TypeConstraints {
         &self,
         signature: &mut CallableType,
         depth: usize,
-        mut changes: Option<&mut Vec<(TypeVariableId, Variable)>>,
+        mut changes: Option<&mut Vec<ConstraintChange>>,
     ) -> Result<(), ConstraintResolutionError> {
         for parameter in &mut signature.params {
             self.resolve_depth_inner(&mut parameter.ty, depth + 1, changes.as_deref_mut())?;
@@ -517,6 +1467,71 @@ impl TypeConstraints {
         Ok(variables)
     }
 
+    fn occurs_in_type(
+        &self,
+        id: TypeVariableId,
+        ty: &Type,
+    ) -> Result<bool, ConstraintResolutionError> {
+        let root = self.representative_root(id)?;
+        let mut pending = vec![(ty, 0)];
+        while let Some((ty, depth)) = pending.pop() {
+            self.counters.occurs_visits.fetch_add(1, Ordering::Relaxed);
+            if depth > MAX_TYPE_DEPTH {
+                return Err(ConstraintResolutionError::TypeDepth);
+            }
+            match ty {
+                Type::Inference(other) if self.representative_root(*other)? == root => {
+                    return Ok(true);
+                }
+                Type::List(inner)
+                | Type::Stream(inner)
+                | Type::Optional(inner)
+                | Type::Set(inner) => pending.push((inner, depth + 1)),
+                Type::Map(key, value) | Type::Result(key, value) => {
+                    pending.push((key, depth + 1));
+                    pending.push((value, depth + 1));
+                }
+                Type::Record(fields) => {
+                    pending.extend(fields.values().map(|field| (field, depth + 1)));
+                }
+                Type::Module(exports) => {
+                    for export in exports.values() {
+                        match export {
+                            ModuleExportType::Value { ty, .. } => pending.push((ty, depth + 1)),
+                            ModuleExportType::Pure { sig, .. }
+                            | ModuleExportType::Proc { sig, .. } => {
+                                pending.push((&sig.return_ty, depth + 1));
+                                pending.extend(
+                                    sig.params
+                                        .iter()
+                                        .map(|parameter| (&parameter.ty, depth + 1)),
+                                );
+                            }
+                        }
+                    }
+                }
+                Type::Union(members) => {
+                    pending.extend(members.iter().map(|member| (member, depth + 1)));
+                }
+                Type::Callable(callable) => {
+                    pending.push((&callable.sig.return_ty, depth + 1));
+                    pending.extend(
+                        callable
+                            .sig
+                            .params
+                            .iter()
+                            .map(|parameter| (&parameter.ty, depth + 1)),
+                    );
+                }
+                Type::Validated(validated) => {
+                    pending.push((validated.base(), depth + 1));
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
     fn provenance(&self, ty: &Type) -> Option<(Span, Option<Span>)> {
         let mut earliest = None;
         for id in self.variable_ids(ty).ok()? {
@@ -526,7 +1541,11 @@ impl TypeConstraints {
             };
             let candidate = (
                 variable.earliest_origin,
-                variable.binding.as_ref().map(|binding| binding.contribution),
+                variable
+                    .binding
+                    .as_ref()
+                    .map(|binding| binding.contribution)
+                    .or_else(|| variable.record.as_ref().map(|record| record.contribution)),
                 variable.canonical,
             );
             if earliest.is_none_or(|value: (Span, Option<Span>, TypeVariableId)| {
@@ -556,6 +1575,9 @@ impl TypeConstraints {
             match self.variables.get(&current) {
                 Some(Variable::Representative(_)) => return Ok(current),
                 Some(Variable::Parent(parent)) => {
+                    self.counters
+                        .representative_hops
+                        .fetch_add(1, Ordering::Relaxed);
                     current = TypeVariableId(parent.load(Ordering::Relaxed));
                 }
                 None => return Err(ConstraintResolutionError::ForeignVariable),
@@ -567,7 +1589,7 @@ impl TypeConstraints {
     fn representative(
         &self,
         id: TypeVariableId,
-        mut changes: Option<&mut Vec<(TypeVariableId, Variable)>>,
+        mut changes: Option<&mut Vec<ConstraintChange>>,
     ) -> Result<TypeVariableId, ConstraintResolutionError> {
         let root = self.representative_root(id)?;
         let mut current = id;
@@ -584,14 +1606,17 @@ impl TypeConstraints {
                     unreachable!("non-root representatives have parents");
                 };
                 parent.store(root.0, Ordering::Relaxed);
+                self.counters
+                    .compression_writes
+                    .fetch_add(1, Ordering::Relaxed);
             }
             current = next;
         }
         Ok(root)
     }
 
-    fn record(&self, id: TypeVariableId, changes: &mut Vec<(TypeVariableId, Variable)>) {
-        changes.push((
+    fn record(&self, id: TypeVariableId, changes: &mut Vec<ConstraintChange>) {
+        changes.push(ConstraintChange::Type(
             id,
             self.variables
                 .get(&id)
@@ -600,11 +1625,31 @@ impl TypeConstraints {
         ));
     }
 
+    fn record_row(&self, id: RowVariableId, changes: &mut Vec<ConstraintChange>) {
+        changes.push(ConstraintChange::Row(id, self.rows.get(&id).cloned()));
+    }
+
+    fn rollback(&mut self, changes: Vec<ConstraintChange>) {
+        for change in changes.into_iter().rev() {
+            match change {
+                ConstraintChange::Type(id, previous) => {
+                    self.variables.insert(id, previous);
+                }
+                ConstraintChange::Row(id, Some(previous)) => {
+                    self.rows.insert(id, previous);
+                }
+                ConstraintChange::Row(id, None) => {
+                    self.rows.remove(&id);
+                }
+            }
+        }
+    }
+
     fn union(
         &mut self,
         left: TypeVariableId,
         right: TypeVariableId,
-        changes: &mut Vec<(TypeVariableId, Variable)>,
+        changes: &mut Vec<ConstraintChange>,
     ) {
         let left_root = self
             .representative(left, Some(changes))
@@ -615,7 +1660,15 @@ impl TypeConstraints {
         if left_root == right_root {
             return;
         }
-        let (left_rank, left_canonical, left_origin, left_earliest, left_annotation, left_bound) =
+        let (
+            left_rank,
+            left_canonical,
+            left_origin,
+            left_earliest,
+            left_annotation,
+            left_bound,
+            left_record,
+        ) =
             match self.variables.get(&left_root) {
                 Some(Variable::Representative(variable)) => (
                     variable.rank,
@@ -624,10 +1677,19 @@ impl TypeConstraints {
                     variable.earliest_origin,
                     variable.annotation,
                     variable.binding.is_some(),
+                    variable.record.clone(),
                 ),
                 _ => unreachable!("representative lookup returns roots"),
             };
-        let (right_rank, right_canonical, right_origin, right_earliest, right_annotation, right_bound) =
+        let (
+            right_rank,
+            right_canonical,
+            right_origin,
+            right_earliest,
+            right_annotation,
+            right_bound,
+            right_record,
+        ) =
             match self.variables.get(&right_root) {
                 Some(Variable::Representative(variable)) => (
                     variable.rank,
@@ -636,6 +1698,7 @@ impl TypeConstraints {
                     variable.earliest_origin,
                     variable.annotation,
                     variable.binding.is_some(),
+                    variable.record.clone(),
                 ),
                 _ => unreachable!("representative lookup returns roots"),
             };
@@ -669,6 +1732,7 @@ impl TypeConstraints {
         root_value.origin = origin;
         root_value.earliest_origin = earliest_origin;
         root_value.annotation = annotation;
+        root_value.record = left_record.or(right_record);
     }
 }
 
@@ -677,6 +1741,19 @@ fn earlier_span(left: Span, right: Span) -> Span {
         left
     } else {
         right
+    }
+}
+
+fn row_type(row: &RowShape) -> Type {
+    Type::Record(Arc::new(row.fields.clone()))
+}
+
+fn constraint_type_as_type(ty: &ConstraintType) -> Type {
+    match ty {
+        ConstraintType::Ground(ty) => ty.clone(),
+        ConstraintType::Variable(id) => Type::Inference(*id),
+        ConstraintType::Record(row) => row_type(row),
+        ConstraintType::Rigid(_) => Type::Unknown,
     }
 }
 
@@ -1274,5 +2351,184 @@ mod tests {
             .unwrap();
         constraints.constrain(&chosen, &Type::Int, span(3)).unwrap();
         assert_eq!(constraints.resolve(&chosen).unwrap(), Type::Any);
+    }
+
+    #[test]
+    fn type_occurs_rejects_a_nested_recursive_binding() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut constraints = TypeConstraints::default();
+            let item = constraints.fresh(span(1));
+            let recursive = ConstraintType::Record(RowShape {
+                fields: std::collections::BTreeMap::from([(
+                    crate::symbol::Name::intern("item"),
+                    item.clone(),
+                )]),
+                tail: RowTail::Closed,
+            });
+            assert!(constraints
+                .constrain_types(
+                    &ConstraintType::Variable(variable_id(&item)),
+                    &recursive,
+                    span(2),
+                )
+                .is_err());
+            assert_eq!(constraints.resolve(&item).unwrap(), item);
+        });
+    }
+
+    #[test]
+    fn row_occurs_rejects_a_recursive_tail() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut constraints = TypeConstraints::default();
+            let field = crate::symbol::Name::intern("field");
+            let tail = constraints.fresh_row(span(1), std::iter::empty());
+            let empty = RowShape {
+                fields: std::collections::BTreeMap::new(),
+                tail: RowTail::Variable(tail),
+            };
+            let recursive = RowShape {
+                fields: std::collections::BTreeMap::from([(field, Type::Int)]),
+                tail: RowTail::Variable(tail),
+            };
+            assert!(constraints
+                .constrain_rows(&empty, &recursive, span(2))
+                .is_err());
+            assert_eq!(constraints.resolve_row(&empty).unwrap(), empty);
+        });
+    }
+
+    #[test]
+    fn failed_row_unification_rolls_back_type_bindings_after_compression() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut constraints = TypeConstraints::default();
+            let first = constraints.fresh(span(1));
+            let alias = constraints.fresh(span(2));
+            let field = crate::symbol::Name::intern("field");
+            constraints.constrain(&alias, &first, span(3)).unwrap();
+            let left = RowShape {
+                fields: std::collections::BTreeMap::from([
+                    (field, alias.clone()),
+                    (crate::symbol::Name::intern("fixed"), Type::Int),
+                ]),
+                tail: RowTail::Closed,
+            };
+            let right = RowShape {
+                fields: std::collections::BTreeMap::from([
+                    (field, Type::Path),
+                    (crate::symbol::Name::intern("fixed"), Type::Str),
+                ]),
+                tail: RowTail::Closed,
+            };
+            assert!(constraints.constrain_rows(&left, &right, span(4)).is_err());
+            assert_eq!(constraints.resolve(&alias).unwrap(), alias);
+            assert_eq!(parent(&constraints, &alias), Some(variable_id(&first)));
+        });
+    }
+
+    #[test]
+    fn failed_row_unification_rolls_back_row_lacks_and_fresh_tails() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut constraints = TypeConstraints::default();
+            let variables = (0..8)
+                .map(|index| constraints.fresh(span(index + 1)))
+                .collect::<Vec<_>>();
+            union_balanced(&mut constraints, &variables, 20);
+            let field = crate::symbol::Name::intern("field");
+            let extra = crate::symbol::Name::intern("extra");
+            let left_tail = constraints.fresh_row(span(40), [field, extra]);
+            let right_tail = constraints.fresh_row(span(41), [field, extra]);
+            let left = RowShape {
+                fields: std::collections::BTreeMap::from([(field, variables[7].clone())]),
+                tail: RowTail::Variable(left_tail),
+            };
+            let right = RowShape {
+                fields: std::collections::BTreeMap::from([
+                    (field, Type::Int),
+                    (extra, Type::Bool),
+                ]),
+                tail: RowTail::Variable(right_tail),
+            };
+            let row_count = constraints.rows.len();
+            assert!(constraints.constrain_rows(&left, &right, span(42)).is_err());
+            assert_eq!(constraints.rows.len(), row_count);
+            assert_eq!(parent(&constraints, &variables[7]), Some(variable_id(&variables[6])));
+            assert_eq!(parent(&constraints, &variables[6]), Some(variable_id(&variables[4])));
+            assert_eq!(constraints.resolve(&variables[7]).unwrap(), variables[0]);
+            assert_eq!(constraints.resolve(&variables[0]).unwrap(), variables[0]);
+            assert_eq!(
+                constraints.resolve_row(&left).unwrap(),
+                RowShape {
+                    fields: std::collections::BTreeMap::from([(field, variables[0].clone())]),
+                    tail: RowTail::Variable(left_tail),
+                }
+            );
+        });
+    }
+
+    #[test]
+    fn row_constraint_probes_keep_clones_independent() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut base = TypeConstraints::default();
+            let field = crate::symbol::Name::intern("field");
+            let tail = base.fresh_row(span(1), std::iter::empty());
+            let open = RowShape {
+                fields: std::collections::BTreeMap::from([(field, Type::Int)]),
+                tail: RowTail::Variable(tail),
+            };
+            let mut integer_probe = base.clone();
+            let mut string_probe = base.clone();
+            let integer_row = RowShape {
+                fields: std::collections::BTreeMap::from([
+                    (field, Type::Int),
+                    (crate::symbol::Name::intern("extra"), Type::Bool),
+                ]),
+                tail: RowTail::Closed,
+            };
+            let string_row = RowShape {
+                fields: std::collections::BTreeMap::from([
+                    (field, Type::Int),
+                    (crate::symbol::Name::intern("extra"), Type::Str),
+                ]),
+                tail: RowTail::Closed,
+            };
+            integer_probe
+                .constrain_rows(&open, &integer_row, span(2))
+                .unwrap();
+            string_probe
+                .constrain_rows(&open, &string_row, span(3))
+                .unwrap();
+            assert_eq!(integer_probe.resolve_row(&open).unwrap(), integer_row);
+            assert_eq!(string_probe.resolve_row(&open).unwrap(), string_row);
+            assert_eq!(base.resolve_row(&open).unwrap(), open);
+        });
+    }
+
+    #[test]
+    fn rigid_type_variables_reject_ground_unification() {
+        let mut constraints = TypeConstraints::default();
+        let rigid = ConstraintType::Rigid(RigidTypeId(0));
+        assert!(constraints
+            .constrain_types(&rigid, &ConstraintType::Ground(Type::Int), span(1))
+            .is_err());
+        assert!(constraints.constrain_types(&rigid, &rigid, span(2)).is_ok());
+    }
+
+    #[test]
+    fn closed_rows_reject_a_missing_required_field() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut constraints = TypeConstraints::default();
+            let field = crate::symbol::Name::intern("required");
+            let expected = RowShape {
+                fields: std::collections::BTreeMap::from([(field, Type::Int)]),
+                tail: RowTail::Closed,
+            };
+            let actual = RowShape {
+                fields: std::collections::BTreeMap::new(),
+                tail: RowTail::Closed,
+            };
+            assert!(constraints
+                .constrain_rows(&expected, &actual, span(1))
+                .is_err());
+        });
     }
 }
