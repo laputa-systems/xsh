@@ -2496,13 +2496,13 @@ mod tests {
     fn failed_constraint_does_not_compress_nested_alias_paths() {
         let mut constraints = TypeConstraints::default();
         let outer = constraints.fresh(span(1));
-        let nested = constraints.fresh(span(2));
-        constraints
-            .constrain(&outer, &Type::List(Box::new(nested.clone())), span(3))
-            .unwrap();
         let mut aliases = (0..7)
-            .map(|index| constraints.fresh(span(index + 4)))
+            .map(|index| constraints.fresh(span(index + 2)))
             .collect::<Vec<_>>();
+        let nested = constraints.fresh(span(9));
+        constraints
+            .constrain(&outer, &Type::List(Box::new(nested.clone())), span(10))
+            .unwrap();
         aliases.push(nested.clone());
         union_balanced(&mut constraints, &aliases, 20);
         assert_eq!(parent(&constraints, &nested), Some(variable_id(&aliases[6])));
