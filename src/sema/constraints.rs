@@ -4361,6 +4361,45 @@ mod tests {
     }
 
     #[test]
+    fn union_lowers_levels_of_inherited_open_record_descendants() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut constraints = TypeConstraints::default();
+            let field = crate::symbol::Name::intern("captured");
+            let receiver = constraints.fresh_at_level(span(1), 1);
+            constraints
+                .project_record_field(&receiver, field, 1, span(2))
+                .unwrap();
+            let alias = constraints.fresh_at_level(span(3), 0);
+            constraints.constrain(&receiver, &alias, span(4)).unwrap();
+            let receiver_id = match &receiver {
+                Type::Inference(id) => *id,
+                _ => unreachable!(),
+            };
+            let row = match constraints
+                .resolve_constraint(&ConstraintType::Variable(receiver_id))
+                .unwrap()
+            {
+                ConstraintType::Record(row) => row,
+                _ => panic!("record alias did not preserve its row binding"),
+            };
+            let field_id = match &row.fields[&field] {
+                Type::Inference(id) => *id,
+                _ => panic!("projected field did not remain an inference variable"),
+            };
+            let row_id = match row.tail {
+                RowTail::Variable(id) => id,
+                _ => panic!("projected row tail did not remain open"),
+            };
+            assert_eq!(constraints.type_level(field_id), Ok(0));
+            assert_eq!(constraints.row_level(row_id), Ok(0));
+            assert!(matches!(
+                constraints.generalize_types(&[receiver], 0),
+                Err(SchemeOperationError::Build(SchemeBuildError::UnresolvedType))
+            ));
+        });
+    }
+
+    #[test]
     fn type_scheme_generalization_rejects_monomorphic_environment_variables() {
         let mut constraints = TypeConstraints::default();
         let variable = constraints.fresh(span(1));

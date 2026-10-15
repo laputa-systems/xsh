@@ -1568,6 +1568,12 @@ mod tests {
         });
     }
 
+    #[test]
+    fn set_types_retain_recovery_status_from_their_element() {
+        assert!(Type::Set(Box::new(Type::Unknown)).contains_recovery());
+        assert!(Type::Set(Box::new(Type::Invalid)).contains_recovery());
+    }
+
     fn module_type(exports: BTreeMap<Name, ModuleExportType>) -> std::sync::Arc<super::ModuleType> {
         std::sync::Arc::new(super::ModuleType::open(exports))
     }
