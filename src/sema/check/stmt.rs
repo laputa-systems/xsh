@@ -4565,7 +4565,9 @@ impl Checker {
             let param_ty = self.infer_checked_parameter(arena, source, param);
             if param.rest && !matches!(param_ty, Type::List(_)) {
                 self.error(
-                    arena.arena.type_expr_span(param.ty),
+                    param
+                        .annotation
+                        .map_or(param_span, |annotation| arena.arena.type_expr_span(annotation)),
                     "rest parameters require a List type",
                     DiagnosticCode::CheckRestType,
                 );
@@ -4583,7 +4585,7 @@ impl Checker {
                 let actual = self.check_expr_arena(arena, source, default, Some(&param_ty));
                 let default_span = arena.arena.expr(default).span;
                 self.expect_type(&param_ty, &actual, default_span);
-                if param.ty_defaulted && param_ty.annotation_source().is_some() {
+                if param.annotation.is_none() && param_ty.annotation_source().is_some() {
                     self.annotation_facts.push(AnnotationFact {
                         kind: AnnotationFactKind::DefaultedParam {
                             span: param_span,
@@ -4593,13 +4595,11 @@ impl Checker {
                     });
                 }
             }
-            let schema = (!param.ty_defaulted)
-                .then(|| {
-                    self.record_constructors
-                        .annotation_expectation(&arena.arena, param.ty, self.current_namespace)
-                        .ok()
-                })
-                .flatten();
+            let schema = param.annotation.and_then(|annotation| {
+                self.record_constructors
+                    .annotation_expectation(&arena.arena, annotation, self.current_namespace)
+                    .ok()
+            });
             param_types.push((param.name, param_span, param_ty, schema));
         }
         self.publish_parameter_types(arena, def);
@@ -4717,7 +4717,9 @@ impl Checker {
             let param_ty = self.infer_checked_parameter(arena, source, param);
             if param.rest && !matches!(param_ty, Type::List(_)) {
                 self.error(
-                    arena.arena.type_expr_span(param.ty),
+                    param
+                        .annotation
+                        .map_or(param_span, |annotation| arena.arena.type_expr_span(annotation)),
                     "rest parameters require a List type",
                     DiagnosticCode::CheckRestType,
                 );
@@ -4736,13 +4738,11 @@ impl Checker {
                 let default_span = arena.arena.expr(default).span;
                 self.expect_type(&param_ty, &actual, default_span);
             }
-            let schema = (!param.ty_defaulted)
-                .then(|| {
-                    self.record_constructors
-                        .annotation_expectation(&arena.arena, param.ty, self.current_namespace)
-                        .ok()
-                })
-                .flatten();
+            let schema = param.annotation.and_then(|annotation| {
+                self.record_constructors
+                    .annotation_expectation(&arena.arena, annotation, self.current_namespace)
+                    .ok()
+            });
             param_types.push((param.name, param_span, param_ty, schema));
         }
         self.publish_parameter_types(arena, def);

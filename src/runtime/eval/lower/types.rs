@@ -143,12 +143,13 @@ fn compact_type_expr_name_string(arena: &AstArena, ty: TypeExprId) -> String {
             let params = arena
                 .params(callable.params)
                 .iter()
-                .map(|param| {
-                    format!(
+                .map(|param| match param.annotation {
+                    Some(annotation) => format!(
                         "{}: {}",
                         param.name,
-                        compact_type_expr_name_string(arena, param.ty)
-                    )
+                        compact_type_expr_name_string(arena, annotation)
+                    ),
+                    None => param.name.to_string(),
                 })
                 .collect::<Vec<_>>()
                 .join(", ");

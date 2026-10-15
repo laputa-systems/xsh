@@ -815,10 +815,10 @@ impl Checker {
                 .into_iter()
                 .map(|param| CallableParamType {
                     name: param.name,
-                    ty: if param.source.ty_defaulted {
-                        self.infer_checked_parameter(&param.ty.program, "", &param.source)
+                    ty: if let Some(annotation) = &param.ty {
+                        self.type_from_ann(annotation)
                     } else {
-                        self.type_from_ann(&param.ty)
+                        self.infer_checked_parameter(&param.program, "", &param.source)
                     },
                     defaulted: param.defaulted,
                     rest: param.rest,

@@ -2391,10 +2391,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             CompactFunctionBlocker::ParamType => {
                 for param in self.program.arena.params(def.params) {
-                    if lowered_arena_type(param.ty, self.declarations, self.current_namespace)
+                    if let Some(annotation) = param.annotation
+                        && lowered_arena_type(
+                            annotation,
+                            self.declarations,
+                            self.current_namespace,
+                        )
                         .is_none()
                     {
-                        let tag = self.program.arena.type_expr_tags[param.ty.index()];
+                        let tag = self.program.arena.type_expr_tags[annotation.index()];
                         self.output.function_param_type_tags[compact_type_expr_tag_index(tag)] += 1;
                     }
                 }
@@ -2468,22 +2473,25 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 .get(&self.program.arena.span(param.span))
                 .cloned()
                 .or_else(|| {
-                    checked_type_annotation(self.declarations, self.current_namespace, param.ty)
+                    param.annotation.and_then(|annotation| {
+                        checked_type_annotation(
+                            self.declarations,
+                            self.current_namespace,
+                            annotation,
+                        )
                         .cloned()
+                    })
                 })
                 .ok_or(CompactFunctionBlocker::ParamType)?;
-            // Parameter checks and pattern schemas must use the same imported nominal identity.
             let expected = self.canonicalize_checked_type(expected);
             let kind = lowered_checked_type(&expected).ok_or(CompactFunctionBlocker::ParamType)?;
-            // A parameter of a callable type records the checked type, so
-            // the verifier can tie a typed call through the parameter to it.
             let check = if matches!(expected, Type::Callable(_)) {
                 Some(LoweredTypeCheck {
                     schema: None,
                     ty: expected.clone(),
                     name: Arc::from(expected.to_string()),
                 })
-            } else if param.ty_defaulted {
+            } else if param.annotation.is_none() {
                 (lowered_type_needs_static_check(kind) || expected.validated().is_some()).then(
                     || LoweredTypeCheck {
                         schema: None,
@@ -2495,7 +2503,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 compact_type_check(
                     kind,
                     &expected,
-                    compact_type_expr_name(&self.program.arena, param.ty),
+                    compact_type_expr_name(
+                        &self.program.arena,
+                        param.annotation.expect("annotated parameter has a type expression"),
+                    ),
                 )
             };
             let default = if let Some(expr) = param.default {

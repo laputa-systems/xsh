@@ -115,7 +115,11 @@ impl TypedCallable {
                     .map(|param| {
                         Ok(CallableParamType {
                             name: param.name,
-                            ty: resolve(param.ty)?,
+                            ty: if let Some(annotation) = param.annotation {
+                                resolve(annotation)?
+                            } else {
+                                Type::Unknown
+                            },
                             defaulted: false,
                             rest: false,
                         })
@@ -147,7 +151,7 @@ impl TypedCallable {
                     "a callable type cannot have a rest parameter (`...{name}`)"
                 ));
             }
-            if param.ty_defaulted {
+            if param.annotation.is_none() {
                 return Some(format!(
                     "parameter `{name}` of a callable type needs a type"
                 ));

@@ -760,16 +760,19 @@ impl Checker {
                     ty: self
                         .checked_parameter_type(program, param)
                         .unwrap_or_else(|| {
-                            if param.ty_defaulted {
-                                Type::Unknown
-                            } else {
-                                self.type_from_arena(program, param.ty)
-                            }
+                            param.annotation.map_or(Type::Unknown, |annotation| {
+                                self.type_from_arena(program, annotation)
+                            })
                         }),
-                    schema_expectation: self
-                        .record_constructors
-                        .annotation_expectation(&program.arena, param.ty, self.current_namespace)
-                        .ok(),
+                    schema_expectation: param.annotation.and_then(|annotation| {
+                        self.record_constructors
+                            .annotation_expectation(
+                                &program.arena,
+                                annotation,
+                                self.current_namespace,
+                            )
+                            .ok()
+                    }),
                     defaulted: param.default.is_some(),
                     rest: param.rest,
                 })
@@ -1215,8 +1218,9 @@ fn params_arena(program: Arc<ArenaProgram>, range: ArenaRange) -> Vec<ContractPa
         .map(|param| ContractParam {
             source: param.clone(),
             name: param.name,
-            ty: TypeAnnRef::new(program.clone(), param.ty),
-            defaulted: param.default.is_some() || param.ty_defaulted,
+            program: program.clone(),
+            ty: param.annotation.map(|ty| TypeAnnRef::new(program.clone(), ty)),
+            defaulted: param.default.is_some(),
             rest: param.rest,
         })
         .collect()

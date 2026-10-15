@@ -3,9 +3,6 @@ use crate::diagnostic::DiagnosticCode;
 use crate::syntax::arena::{ArenaFunctionDef, ArenaProgram, ArenaStmtKind, StmtId};
 
 impl Checker {
-    // Defaults are checked in their declaration environment before callers are
-    // checked. Repeated passes resolve only dependencies with established
-    // signatures; neither caller arguments nor the callable body supply a type.
     pub(super) fn infer_default_parameter_types(
         &mut self,
         program: &ArenaProgram,
@@ -37,8 +34,8 @@ impl Checker {
                             .map(|effects| program.arena.effects(effects).collect());
                         for param in program.arena.params(def.params) {
                             let span = program.arena.span(param.span);
-                            if !param.ty_defaulted {
-                                let ty = probe.type_from_arena(program, param.ty);
+                            if let Some(annotation) = param.annotation {
+                                let ty = probe.type_from_arena(program, annotation);
                                 self.parameter_types.insert(span, ty.clone());
                                 probe.parameter_types.insert(span, ty);
                             } else if let Some(default) = param.default
@@ -109,8 +106,8 @@ impl Checker {
         param: &crate::syntax::arena::ArenaParam,
     ) -> Type {
         let span = program.arena.span(param.span);
-        if !param.ty_defaulted {
-            let ty = self.type_from_arena(program, param.ty);
+        if let Some(annotation) = param.annotation {
+            let ty = self.type_from_arena(program, annotation);
             self.parameter_types.insert(span, ty.clone());
             return ty;
         }
@@ -128,10 +125,15 @@ impl Checker {
                 return actual;
             }
         }
-        if self.inferred_returns.is_none() {
-            self.error(span, "default does not establish a concrete parameter type; declare an annotation (including in cyclic declaration dependencies)", DiagnosticCode::CheckInferParam);
+        if param.default.is_none() {
+            self.parameter_types.insert(span, Type::Unknown);
+            Type::Unknown
+        } else {
+            if self.inferred_returns.is_none() {
+                self.error(span, "default does not establish a concrete parameter type; declare an annotation (including in cyclic declaration dependencies)", DiagnosticCode::CheckInferParam);
+            }
+            Type::Invalid
         }
-        Type::Invalid
     }
 }
 

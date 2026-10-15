@@ -1094,7 +1094,8 @@ pub(super) enum ModuleContractEntryKind {
 pub(super) struct ContractParam {
     source: crate::syntax::arena::ArenaParam,
     name: Name,
-    ty: TypeAnnRef,
+    program: Arc<ArenaProgram>,
+    ty: Option<TypeAnnRef>,
     defaulted: bool,
     rest: bool,
 }
@@ -2035,8 +2036,10 @@ impl Checker {
             |parameter| {
                 self.checked_parameter_type(program, parameter)
                     .unwrap_or_else(|| {
-                        self.record_constructors
-                            .resolve_type(&program.arena, parameter.ty, None)
+                            parameter.annotation.map_or(Type::Unknown, |annotation| {
+                                self.record_constructors
+                                    .resolve_type(&program.arena, annotation, None)
+                            })
                     })
             },
             |ty| self.record_constructors.cli_parser_type(&program.arena, ty),

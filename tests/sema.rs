@@ -1220,7 +1220,8 @@ fn signature_cli_inferred_defaults_reuse_checked_parameter_facts() {
     );
     for parameter in &parsed.arena.arena.params {
         let span = parsed.arena.arena.span(parameter.span);
-        assert!(parameter.ty_defaulted);
+        assert!(parameter.annotation.is_none());
+        assert!(parameter.default.is_some());
         assert_eq!(
             checked.parameter_types.get(&span),
             declarations.parameter_types.get(&span)

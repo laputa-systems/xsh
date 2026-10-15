@@ -1,4 +1,8 @@
 use super::types::{CallableType, ModuleExportType, Type};
+use super::schemes::{
+    SchemeBuildError, SchemeRowParameter, SchemeRowParameterId, SchemeRowTail, SchemeType,
+    SchemeTypeParameterId, TypeScheme,
+};
 use crate::source::Span;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,6 +81,7 @@ enum Binding {
 struct Representative {
     canonical: TypeVariableId,
     rank: usize,
+    level: u32,
     origin: Span,
     earliest_origin: Span,
     binding: Option<Binding>,
@@ -92,6 +97,7 @@ struct RecordBinding {
 #[derive(Clone, Debug)]
 struct RowRepresentative {
     rank: usize,
+    level: u32,
     origin: Span,
     earliest_origin: Span,
     lacks: BTreeSet<crate::symbol::Name>,
@@ -106,6 +112,11 @@ struct RowBinding {
 
 enum OccursNode<'a> {
     Type(&'a Type, usize),
+    Row(RowTail, usize),
+}
+
+enum LevelNode {
+    Type(Type, usize),
     Row(RowTail, usize),
 }
 
@@ -191,6 +202,42 @@ pub(crate) struct ConstraintMetrics {
     pub(crate) rollbacks: u64,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct GeneralizedTypes {
+    pub(crate) types: Vec<SchemeType>,
+    pub(crate) type_parameters: Vec<SchemeTypeParameterId>,
+    pub(crate) row_parameters: Vec<SchemeRowParameter>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct InstantiatedScheme {
+    pub(crate) params: Vec<Type>,
+    pub(crate) return_type: Type,
+    pub(crate) type_arguments: BTreeMap<SchemeTypeParameterId, Type>,
+    pub(crate) row_arguments: BTreeMap<SchemeRowParameterId, RowVariableId>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum SchemeOperationError {
+    Resolution(ConstraintResolutionError),
+    Build(SchemeBuildError),
+    Constraint(ConstraintConflict),
+}
+
+impl From<ConstraintResolutionError> for SchemeOperationError {
+    fn from(error: ConstraintResolutionError) -> Self {
+        Self::Resolution(error)
+    }
+}
+
+#[derive(Default)]
+struct Generalization {
+    type_ids: BTreeMap<TypeVariableId, SchemeTypeParameterId>,
+    row_ids: BTreeMap<RowVariableId, SchemeRowParameterId>,
+    type_parameters: Vec<SchemeTypeParameterId>,
+    row_parameters: Vec<SchemeRowParameter>,
+}
+
 #[derive(Debug)]
 enum Variable {
     Representative(Representative),
@@ -246,12 +293,17 @@ pub(crate) struct ConstraintTypeConflict {
 
 impl TypeConstraints {
     pub fn fresh(&mut self, origin: Span) -> Type {
+        self.fresh_at_level(origin, 0)
+    }
+
+    pub(crate) fn fresh_at_level(&mut self, origin: Span, level: u32) -> Type {
         let id = TypeVariableId(NEXT_VARIABLE.fetch_add(1, Ordering::Relaxed));
         self.variables.insert(
             id,
             Variable::Representative(Representative {
                 canonical: id,
                 rank: 0,
+                level,
                 origin,
                 earliest_origin: origin,
                 binding: None,
@@ -267,11 +319,21 @@ impl TypeConstraints {
         origin: Span,
         lacks: impl IntoIterator<Item = crate::symbol::Name>,
     ) -> RowVariableId {
+        self.fresh_row_at_level(origin, 0, lacks)
+    }
+
+    pub(crate) fn fresh_row_at_level(
+        &mut self,
+        origin: Span,
+        level: u32,
+        lacks: impl IntoIterator<Item = crate::symbol::Name>,
+    ) -> RowVariableId {
         let id = RowVariableId(NEXT_ROW_VARIABLE.fetch_add(1, Ordering::Relaxed));
         self.rows.insert(
             id,
             RowVariable::Representative(RowRepresentative {
                 rank: 0,
+                level,
                 origin,
                 earliest_origin: origin,
                 lacks: lacks.into_iter().collect(),
@@ -301,6 +363,359 @@ impl TypeConstraints {
         self.counters
             .scheme_instantiations
             .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn generalize_types(
+        &self,
+        types: &[Type],
+        environment_level: u32,
+    ) -> Result<GeneralizedTypes, SchemeOperationError> {
+        let mut generalization = Generalization::default();
+        let types = types
+            .iter()
+            .map(|ty| self.generalize_type(ty, environment_level, &mut generalization, 0))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(GeneralizedTypes {
+            types,
+            type_parameters: generalization.type_parameters,
+            row_parameters: generalization.row_parameters,
+        })
+    }
+
+    pub(crate) fn instantiate_scheme(
+        &mut self,
+        scheme: &TypeScheme,
+        level: u32,
+        origin: Span,
+    ) -> Result<InstantiatedScheme, SchemeOperationError> {
+        self.note_scheme_instantiation();
+        let mut type_arguments = BTreeMap::new();
+        for &id in scheme.type_parameters() {
+            type_arguments.insert(id, self.fresh_at_level(origin, level));
+        }
+        let mut row_arguments = BTreeMap::new();
+        for parameter in scheme.row_parameters() {
+            row_arguments.insert(
+                parameter.id,
+                self.fresh_row_at_level(origin, level, parameter.lacks.iter().copied()),
+            );
+        }
+        let params = scheme
+            .params()
+            .iter()
+            .map(|parameter| {
+                self.instantiate_scheme_type(
+                    &parameter.ty,
+                    &type_arguments,
+                    &row_arguments,
+                    level,
+                    origin,
+                    0,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let return_type = self.instantiate_scheme_type(
+            scheme.return_type(),
+            &type_arguments,
+            &row_arguments,
+            level,
+            origin,
+            0,
+        )?;
+        Ok(InstantiatedScheme {
+            params,
+            return_type,
+            type_arguments,
+            row_arguments,
+        })
+    }
+
+    fn generalize_type(
+        &self,
+        ty: &Type,
+        environment_level: u32,
+        generalization: &mut Generalization,
+        depth: usize,
+    ) -> Result<SchemeType, SchemeOperationError> {
+        if depth > MAX_TYPE_DEPTH {
+            return Err(SchemeOperationError::Resolution(
+                ConstraintResolutionError::TypeDepth,
+            ));
+        }
+        match ty {
+            Type::Inference(id) => {
+                match self.resolve_constraint(&ConstraintType::Variable(*id))? {
+                    ConstraintType::Ground(ty) => {
+                        self.generalize_type(&ty, environment_level, generalization, depth + 1)
+                    }
+                    ConstraintType::Record(row) => self.generalize_row(
+                        &row,
+                        environment_level,
+                        generalization,
+                        depth + 1,
+                    ),
+                    ConstraintType::Variable(id) => {
+                        let root = self.representative_root(id)?;
+                        let Some(Variable::Representative(variable)) = self.variables.get(&root)
+                        else {
+                            unreachable!("representative lookup returns a root");
+                        };
+                        if variable.level <= environment_level {
+                            return Err(SchemeOperationError::Build(
+                                SchemeBuildError::UnresolvedType,
+                            ));
+                        }
+                        let canonical = variable.canonical;
+                        let parameter = if let Some(parameter) =
+                            generalization.type_ids.get(&canonical)
+                        {
+                            *parameter
+                        } else {
+                            let parameter = SchemeTypeParameterId(
+                                generalization.type_parameters.len() as u32,
+                            );
+                            generalization.type_ids.insert(canonical, parameter);
+                            generalization.type_parameters.push(parameter);
+                            parameter
+                        };
+                        Ok(SchemeType::Parameter(parameter))
+                    }
+                    ConstraintType::Rigid(_) => Err(SchemeOperationError::Build(
+                        SchemeBuildError::RigidVariable,
+                    )),
+                }
+            }
+            Type::List(inner) => Ok(SchemeType::List(Box::new(self.generalize_type(
+                inner,
+                environment_level,
+                generalization,
+                depth + 1,
+            )?))),
+            Type::Map(key, value) => Ok(SchemeType::Map(
+                Box::new(self.generalize_type(
+                    key,
+                    environment_level,
+                    generalization,
+                    depth + 1,
+                )?),
+                Box::new(self.generalize_type(
+                    value,
+                    environment_level,
+                    generalization,
+                    depth + 1,
+                )?),
+            )),
+            Type::Stream(inner) => Ok(SchemeType::Stream(Box::new(self.generalize_type(
+                inner,
+                environment_level,
+                generalization,
+                depth + 1,
+            )?))),
+            Type::Set(inner) => Ok(SchemeType::Set(Box::new(self.generalize_type(
+                inner,
+                environment_level,
+                generalization,
+                depth + 1,
+            )?))),
+            Type::Result(ok, error) => Ok(SchemeType::Result(
+                Box::new(self.generalize_type(
+                    ok,
+                    environment_level,
+                    generalization,
+                    depth + 1,
+                )?),
+                Box::new(self.generalize_type(
+                    error,
+                    environment_level,
+                    generalization,
+                    depth + 1,
+                )?),
+            )),
+            Type::Optional(inner) => Ok(SchemeType::Optional(Box::new(self.generalize_type(
+                inner,
+                environment_level,
+                generalization,
+                depth + 1,
+            )?))),
+            Type::Record(fields) => {
+                let row = RowShape {
+                    fields: fields.as_ref().clone(),
+                    tail: RowTail::Closed,
+                };
+                self.generalize_row(&row, environment_level, generalization, depth + 1)
+            }
+            Type::Union(types) => Ok(SchemeType::Union(
+                types
+                    .iter()
+                    .map(|ty| {
+                        self.generalize_type(
+                            ty,
+                            environment_level,
+                            generalization,
+                            depth + 1,
+                        )
+                    })
+                    .collect::<Result<_, _>>()?,
+            )),
+            Type::Validated(validated) => Ok(SchemeType::Validated(
+                validated.validation(),
+                Box::new(self.generalize_type(
+                    validated.base(),
+                    environment_level,
+                    generalization,
+                    depth + 1,
+                )?),
+            )),
+            ground => {
+                if ground.contains_inference() {
+                    return Err(SchemeOperationError::Build(SchemeBuildError::UnresolvedType));
+                }
+                if ground.contains_recovery() {
+                    return Err(SchemeOperationError::Build(SchemeBuildError::RecoveryType));
+                }
+                Ok(SchemeType::Ground(ground.clone()))
+            }
+        }
+    }
+
+    fn generalize_row(
+        &self,
+        row: &RowShape,
+        environment_level: u32,
+        generalization: &mut Generalization,
+        depth: usize,
+    ) -> Result<SchemeType, SchemeOperationError> {
+        let resolved = self.resolve_row(row)?;
+        let fields = resolved
+            .fields
+            .iter()
+            .map(|(&name, ty)| {
+                Ok((
+                    name,
+                    self.generalize_type(ty, environment_level, generalization, depth + 1)?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>, SchemeOperationError>>()?;
+        let tail = match resolved.tail {
+            RowTail::Closed => SchemeRowTail::Closed,
+            RowTail::Variable(id) => {
+                let root = self.row_representative_root(id)?;
+                let Some(RowVariable::Representative(variable)) = self.rows.get(&root) else {
+                    unreachable!("representative lookup returns a root");
+                };
+                if variable.level <= environment_level {
+                    return Err(SchemeOperationError::Build(SchemeBuildError::UnresolvedRow));
+                }
+                let parameter = if let Some(parameter) = generalization.row_ids.get(&root) {
+                    *parameter
+                } else {
+                    let parameter =
+                        SchemeRowParameterId(generalization.row_parameters.len() as u32);
+                    generalization.row_ids.insert(root, parameter);
+                    generalization.row_parameters.push(SchemeRowParameter {
+                        id: parameter,
+                        lacks: variable.lacks.clone(),
+                    });
+                    parameter
+                };
+                SchemeRowTail::Parameter(parameter)
+            }
+            RowTail::Rigid(_) => {
+                return Err(SchemeOperationError::Build(SchemeBuildError::RigidVariable));
+            }
+        };
+        Ok(SchemeType::Record { fields, tail })
+    }
+
+    fn instantiate_scheme_type(
+        &mut self,
+        ty: &SchemeType,
+        type_arguments: &BTreeMap<SchemeTypeParameterId, Type>,
+        row_arguments: &BTreeMap<SchemeRowParameterId, RowVariableId>,
+        level: u32,
+        origin: Span,
+        depth: usize,
+    ) -> Result<Type, SchemeOperationError> {
+        if depth > MAX_TYPE_DEPTH {
+            return Err(SchemeOperationError::Resolution(
+                ConstraintResolutionError::TypeDepth,
+            ));
+        }
+        let nested = |this: &mut Self, ty: &SchemeType, depth| {
+            this.instantiate_scheme_type(
+                ty,
+                type_arguments,
+                row_arguments,
+                level,
+                origin,
+                depth,
+            )
+        };
+        match ty {
+            SchemeType::Ground(ty) => Ok(ty.clone()),
+            SchemeType::Parameter(id) => type_arguments
+                .get(id)
+                .cloned()
+                .ok_or(SchemeOperationError::Build(SchemeBuildError::UnboundTypeParameter)),
+            SchemeType::List(inner) => Ok(Type::List(Box::new(nested(self, inner, depth + 1)?))),
+            SchemeType::Map(key, value) => Ok(Type::Map(
+                Box::new(nested(self, key, depth + 1)?),
+                Box::new(nested(self, value, depth + 1)?),
+            )),
+            SchemeType::Stream(inner) => {
+                Ok(Type::Stream(Box::new(nested(self, inner, depth + 1)?)))
+            }
+            SchemeType::Set(inner) => Ok(Type::Set(Box::new(nested(self, inner, depth + 1)?))),
+            SchemeType::Result(ok, error) => Ok(Type::Result(
+                Box::new(nested(self, ok, depth + 1)?),
+                Box::new(nested(self, error, depth + 1)?),
+            )),
+            SchemeType::Optional(inner) => {
+                Ok(Type::Optional(Box::new(nested(self, inner, depth + 1)?)))
+            }
+            SchemeType::Record { fields, tail } => {
+                let fields = fields
+                    .iter()
+                    .map(|(&name, field)| Ok((name, nested(self, field, depth + 1)?)))
+                    .collect::<Result<BTreeMap<_, _>, SchemeOperationError>>()?;
+                match tail {
+                    SchemeRowTail::Closed => Ok(Type::Record(Arc::new(fields))),
+                    SchemeRowTail::Parameter(id) => {
+                        let row = *row_arguments.get(id).ok_or(SchemeOperationError::Build(
+                            SchemeBuildError::UnboundRowParameter,
+                        ))?;
+                        let ty = self.fresh_at_level(origin, level);
+                        let Type::Inference(variable) = ty else {
+                            unreachable!("fresh type variables use inference types");
+                        };
+                        self.bind_record(
+                            variable,
+                            &RowShape {
+                                fields,
+                                tail: RowTail::Variable(row),
+                            },
+                            origin,
+                        )
+                        .map_err(SchemeOperationError::Constraint)?;
+                        Ok(Type::Inference(variable))
+                    }
+                }
+            }
+            SchemeType::Union(types) => Ok(Type::Union(
+                types
+                    .iter()
+                    .map(|ty| nested(self, ty, depth + 1))
+                    .collect::<Result<_, _>>()?,
+            )),
+            SchemeType::Validated(validation, base) => {
+                let base = nested(self, base, depth + 1)?;
+                let validated = crate::sema::validated::ValidatedType::new(*validation, base)
+                    .map_err(|_| {
+                        SchemeOperationError::Build(SchemeBuildError::InvalidValidatedBase)
+                    })?;
+                Ok(Type::Validated(Box::new(validated)))
+            }
+        }
     }
 
     /// Add one directional expectation without widening concrete operands.
@@ -712,6 +1127,11 @@ impl TypeConstraints {
         {
             return Err((Type::Inference(root), row_type(shape), None));
         }
+        let level = self
+            .type_level(root)
+            .map_err(|error| (Type::Inference(root), row_type(shape), Some(error)))?;
+        self.lower_levels_in_row(shape, level, changes)
+            .map_err(|error| (Type::Inference(root), row_type(shape), Some(error)))?;
         for field in shape.fields.values() {
             self.resolve_with_changes(field, 1, changes)
                 .map_err(|error| (Type::Inference(root), row_type(shape), Some(error)))?;
@@ -891,7 +1311,11 @@ impl TypeConstraints {
                 lacks.extend(self.row_lacks(right).map_err(Some)?.iter().copied());
                 lacks.extend(left_only.keys().copied());
                 lacks.extend(right_only.keys().copied());
-                let shared = self.fresh_row_inner(contribution, lacks, changes);
+                let level = self
+                    .row_level(left)
+                    .map_err(Some)?
+                    .min(self.row_level(right).map_err(Some)?);
+                let shared = self.fresh_row_inner(contribution, level, lacks, changes);
                 self.bind_row(
                     left,
                     RowShape {
@@ -981,6 +1405,8 @@ impl TypeConstraints {
             }
             return Err(None);
         }
+        let level = self.row_level(root).map_err(Some)?;
+        self.lower_levels_in_row(&shape, level, changes).map_err(Some)?;
         let mut inherited_lacks = lacks;
         inherited_lacks.extend(shape.fields.keys().copied());
         self.add_row_lacks(shape.tail.clone(), &inherited_lacks, changes)?;
@@ -1047,18 +1473,20 @@ impl TypeConstraints {
         if left == right {
             return Ok(());
         }
-        let (left_rank, left_origin, left_earliest, left_lacks) = match self.rows.get(&left) {
+        let (left_rank, left_level, left_origin, left_earliest, left_lacks) = match self.rows.get(&left) {
             Some(RowVariable::Representative(variable)) => (
                 variable.rank,
+                variable.level,
                 variable.origin,
                 variable.earliest_origin,
                 variable.lacks.clone(),
             ),
             _ => unreachable!("row representative lookup returns roots"),
         };
-        let (right_rank, right_origin, right_earliest, right_lacks) = match self.rows.get(&right) {
+        let (right_rank, right_level, right_origin, right_earliest, right_lacks) = match self.rows.get(&right) {
             Some(RowVariable::Representative(variable)) => (
                 variable.rank,
+                variable.level,
                 variable.origin,
                 variable.earliest_origin,
                 variable.lacks.clone(),
@@ -1074,21 +1502,33 @@ impl TypeConstraints {
         self.record_row(child, changes);
         self.rows.insert(child, RowVariable::Parent(AtomicU64::new(root.0)));
         self.record_row(root, changes);
-        let Some(RowVariable::Representative(root_value)) = self.rows.get_mut(&root) else {
-            unreachable!("row union root remains a representative");
-        };
-        if root_rank == child_rank {
-            root_value.rank += 1;
+        let level = left_level.min(right_level);
+        {
+            let Some(RowVariable::Representative(root_value)) = self.rows.get_mut(&root) else {
+                unreachable!("row union root remains a representative");
+            };
+            if root_rank == child_rank {
+                root_value.rank += 1;
+            }
+            root_value.level = level;
+            root_value.earliest_origin = earlier_span(left_earliest, right_earliest);
+            root_value.origin = if left <= right { left_origin } else { right_origin };
+            root_value.lacks = left_lacks.union(&right_lacks).copied().collect();
         }
-        root_value.earliest_origin = earlier_span(left_earliest, right_earliest);
-        root_value.origin = if left <= right { left_origin } else { right_origin };
-        root_value.lacks = left_lacks.union(&right_lacks).copied().collect();
-        Ok(())
+        self.lower_levels_in_row(
+            &RowShape {
+                fields: BTreeMap::new(),
+                tail: RowTail::Variable(root),
+            },
+            level,
+            changes,
+        )
     }
 
     fn fresh_row_inner(
         &mut self,
         origin: Span,
+        level: u32,
         lacks: BTreeSet<crate::symbol::Name>,
         changes: &mut Vec<ConstraintChange>,
     ) -> RowVariableId {
@@ -1098,6 +1538,7 @@ impl TypeConstraints {
             id,
             RowVariable::Representative(RowRepresentative {
                 rank: 0,
+                level,
                 origin,
                 earliest_origin: origin,
                 lacks,
@@ -1106,6 +1547,192 @@ impl TypeConstraints {
         );
         self.counters.fresh_variables.fetch_add(1, Ordering::Relaxed);
         id
+    }
+
+    fn type_level(&self, id: TypeVariableId) -> Result<u32, ConstraintResolutionError> {
+        let root = self.representative_root(id)?;
+        let Some(Variable::Representative(variable)) = self.variables.get(&root) else {
+            unreachable!("representative lookup returns a root");
+        };
+        Ok(variable.level)
+    }
+
+    fn row_level(&self, id: RowVariableId) -> Result<u32, ConstraintResolutionError> {
+        let root = self.row_representative_root(id)?;
+        let Some(RowVariable::Representative(variable)) = self.rows.get(&root) else {
+            unreachable!("row representative lookup returns a root");
+        };
+        Ok(variable.level)
+    }
+
+    fn lower_levels_in_type(
+        &mut self,
+        ty: &Type,
+        level: u32,
+        changes: &mut Vec<ConstraintChange>,
+    ) -> Result<(), ConstraintResolutionError> {
+        self.lower_levels(
+            [LevelNode::Type(ty.clone(), 0)],
+            level,
+            changes,
+        )
+    }
+
+    fn lower_levels_in_row(
+        &mut self,
+        row: &RowShape,
+        level: u32,
+        changes: &mut Vec<ConstraintChange>,
+    ) -> Result<(), ConstraintResolutionError> {
+        let mut pending = row
+            .fields
+            .values()
+            .cloned()
+            .map(|ty| LevelNode::Type(ty, 1))
+            .collect::<Vec<_>>();
+        pending.push(LevelNode::Row(row.tail.clone(), 0));
+        self.lower_levels(pending, level, changes)
+    }
+
+    fn lower_levels(
+        &mut self,
+        initial: impl IntoIterator<Item = LevelNode>,
+        level: u32,
+        changes: &mut Vec<ConstraintChange>,
+    ) -> Result<(), ConstraintResolutionError> {
+        let mut pending = initial.into_iter().collect::<Vec<_>>();
+        let mut seen_types = FxHashSet::default();
+        let mut seen_rows = FxHashSet::default();
+        while let Some(node) = pending.pop() {
+            match node {
+                LevelNode::Type(ty, depth) => {
+                    if depth > MAX_TYPE_DEPTH {
+                        return Err(ConstraintResolutionError::TypeDepth);
+                    }
+                    match ty {
+                        Type::Inference(id) => {
+                            let root = self.representative(id, Some(changes))?;
+                            if !seen_types.insert(root) {
+                                continue;
+                            }
+                            let (old_level, binding) = match self.variables.get(&root) {
+                                Some(Variable::Representative(variable)) => {
+                                    (variable.level, variable.binding.clone())
+                                }
+                                _ => unreachable!("representative lookup returns a root"),
+                            };
+                            if old_level <= level {
+                                continue;
+                            }
+                            self.record(root, changes);
+                            let Some(Variable::Representative(variable)) =
+                                self.variables.get_mut(&root)
+                            else {
+                                unreachable!("representative lookup returns a root");
+                            };
+                            variable.level = level;
+                            match binding {
+                                Some(Binding::Type { ty, .. }) => {
+                                    pending.push(LevelNode::Type(ty, depth + 1));
+                                }
+                                Some(Binding::Record(record)) => {
+                                    pending.extend(record.shape.fields.into_values().map(|ty| {
+                                        LevelNode::Type(ty, depth + 1)
+                                    }));
+                                    pending.push(LevelNode::Row(record.shape.tail, depth + 1));
+                                }
+                                Some(Binding::Rigid { .. }) | None => {}
+                            }
+                        }
+                        Type::List(inner)
+                        | Type::Stream(inner)
+                        | Type::Set(inner)
+                        | Type::Optional(inner) => {
+                            pending.push(LevelNode::Type(*inner, depth + 1));
+                        }
+                        Type::Map(key, value) | Type::Result(key, value) => {
+                            pending.push(LevelNode::Type(*key, depth + 1));
+                            pending.push(LevelNode::Type(*value, depth + 1));
+                        }
+                        Type::Record(fields) => {
+                            pending.extend(fields.values().cloned().map(|ty| {
+                                LevelNode::Type(ty, depth + 1)
+                            }));
+                        }
+                        Type::Module(exports) => {
+                            for export in exports.values() {
+                                match export {
+                                    ModuleExportType::Value { ty, .. } => pending
+                                        .push(LevelNode::Type(ty.clone(), depth + 1)),
+                                    ModuleExportType::Pure { sig, .. }
+                                    | ModuleExportType::Proc { sig, .. } => {
+                                        pending.push(LevelNode::Type(
+                                            (*sig.return_ty).clone(),
+                                            depth + 1,
+                                        ));
+                                        pending.extend(sig.params.iter().map(|parameter| {
+                                            LevelNode::Type(parameter.ty.clone(), depth + 1)
+                                        }));
+                                    }
+                                }
+                            }
+                        }
+                        Type::Union(types) => {
+                            pending.extend(types.into_iter().map(|ty| {
+                                LevelNode::Type(ty, depth + 1)
+                            }));
+                        }
+                        Type::Callable(callable) => {
+                            pending.push(LevelNode::Type(
+                                (*callable.sig.return_ty).clone(),
+                                depth + 1,
+                            ));
+                            pending.extend(callable.sig.params.iter().map(|parameter| {
+                                LevelNode::Type(parameter.ty.clone(), depth + 1)
+                            }));
+                        }
+                        Type::Validated(validated) => {
+                            pending.push(LevelNode::Type(validated.base().clone(), depth + 1));
+                        }
+                        _ => {}
+                    }
+                }
+                LevelNode::Row(tail, depth) => {
+                    if depth > MAX_TYPE_DEPTH {
+                        return Err(ConstraintResolutionError::TypeDepth);
+                    }
+                    let RowTail::Variable(id) = tail else {
+                        continue;
+                    };
+                    let root = self.row_representative(id, Some(changes))?;
+                    if !seen_rows.insert(root) {
+                        continue;
+                    }
+                    let (old_level, binding) = match self.rows.get(&root) {
+                        Some(RowVariable::Representative(variable)) => {
+                            (variable.level, variable.binding.clone())
+                        }
+                        _ => unreachable!("row representative lookup returns a root"),
+                    };
+                    if old_level <= level {
+                        continue;
+                    }
+                    self.record_row(root, changes);
+                    let Some(RowVariable::Representative(variable)) = self.rows.get_mut(&root)
+                    else {
+                        unreachable!("row representative lookup returns a root");
+                    };
+                    variable.level = level;
+                    if let Some(binding) = binding {
+                        pending.extend(binding.shape.fields.into_values().map(|ty| {
+                            LevelNode::Type(ty, depth + 1)
+                        }));
+                        pending.push(LevelNode::Row(binding.shape.tail, depth + 1));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn resolve_row_inner(
@@ -1533,7 +2160,8 @@ impl TypeConstraints {
             }
             match (&expected, &actual) {
                 (Type::Inference(left), Type::Inference(right)) => {
-                    self.union(*left, *right, changes);
+                    self.union(*left, *right, changes)
+                        .map_err(|error| (expected, actual, Some(error)))?;
                 }
                 (Type::Inference(id), value) | (value, Type::Inference(id)) => {
                     if !has_anchor(value, annotation)
@@ -1547,7 +2175,8 @@ impl TypeConstraints {
                     {
                         return Err((expected, actual, None));
                     }
-                    self.bind(*id, value.clone(), contribution, annotation, changes);
+                    self.bind(*id, value.clone(), contribution, annotation, changes)
+                        .map_err(|error| (expected, actual, Some(error)))?;
                 }
                 (Type::Optional(_), Type::Null) => {}
                 (Type::Optional(left), Type::Optional(right))
@@ -1631,10 +2260,12 @@ impl TypeConstraints {
         contribution: Span,
         annotation: bool,
         changes: &mut Vec<ConstraintChange>,
-    ) {
+    ) -> Result<(), ConstraintResolutionError> {
         let root = self
             .representative(id, Some(changes))
             .expect("constraint variable belongs to this problem");
+        let level = self.type_level(root)?;
+        self.lower_levels_in_type(&binding, level, changes)?;
         self.record(root, changes);
         let Some(Variable::Representative(variable)) = self.variables.get_mut(&root) else {
             unreachable!("representative lookup returns a root");
@@ -1646,6 +2277,7 @@ impl TypeConstraints {
             });
         }
         variable.annotation |= annotation;
+        Ok(())
     }
 
     /// Canonical partial substitution retains unresolved variable identities.
@@ -2314,7 +2946,7 @@ impl TypeConstraints {
         left: TypeVariableId,
         right: TypeVariableId,
         changes: &mut Vec<ConstraintChange>,
-    ) {
+    ) -> Result<(), ConstraintResolutionError> {
         let left_root = self
             .representative(left, Some(changes))
             .expect("constraint variable belongs to this problem");
@@ -2322,10 +2954,11 @@ impl TypeConstraints {
             .representative(right, Some(changes))
             .expect("constraint variable belongs to this problem");
         if left_root == right_root {
-            return;
+            return Ok(());
         }
         let (
             left_rank,
+            left_level,
             left_canonical,
             left_origin,
             left_earliest,
@@ -2335,6 +2968,7 @@ impl TypeConstraints {
             match self.variables.get(&left_root) {
                 Some(Variable::Representative(variable)) => (
                     variable.rank,
+                    variable.level,
                     variable.canonical,
                     variable.origin,
                     variable.earliest_origin,
@@ -2345,6 +2979,7 @@ impl TypeConstraints {
             };
         let (
             right_rank,
+            right_level,
             right_canonical,
             right_origin,
             right_earliest,
@@ -2354,6 +2989,7 @@ impl TypeConstraints {
             match self.variables.get(&right_root) {
                 Some(Variable::Representative(variable)) => (
                     variable.rank,
+                    variable.level,
                     variable.canonical,
                     variable.origin,
                     variable.earliest_origin,
@@ -2383,21 +3019,26 @@ impl TypeConstraints {
         self.variables
             .insert(child, Variable::Parent(AtomicU64::new(root.0)));
         self.record(root, changes);
-        let Some(Variable::Representative(root_value)) = self.variables.get_mut(&root) else {
-            unreachable!("union root remains a representative");
-        };
-        if root_rank == child_rank {
-            root_value.rank += 1;
+        let level = left_level.min(right_level);
+        {
+            let Some(Variable::Representative(root_value)) = self.variables.get_mut(&root) else {
+                unreachable!("union root remains a representative");
+            };
+            if root_rank == child_rank {
+                root_value.rank += 1;
+            }
+            root_value.canonical = canonical;
+            root_value.level = level;
+            root_value.origin = origin;
+            root_value.earliest_origin = earliest_origin;
+            root_value.annotation = annotation;
+            root_value.binding = if left_canonical <= right_canonical {
+                left_binding.or(right_binding)
+            } else {
+                right_binding.or(left_binding)
+            };
         }
-        root_value.canonical = canonical;
-        root_value.origin = origin;
-        root_value.earliest_origin = earliest_origin;
-        root_value.annotation = annotation;
-        root_value.binding = if left_canonical <= right_canonical {
-            left_binding.or(right_binding)
-        } else {
-            right_binding.or(left_binding)
-        };
+        self.lower_levels_in_type(&Type::Inference(root), level, changes)
     }
 }
 
@@ -3583,5 +4224,111 @@ mod tests {
                 .constrain_rows(&expected, &actual, span(1))
                 .is_err());
         });
+    }
+
+    #[test]
+    fn type_scheme_generalization_and_instantiation_reuse_one_fresh_binder() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut constraints = TypeConstraints::default();
+            let value = constraints.fresh_at_level(span(1), 1);
+            let generalized = constraints
+                .generalize_types(&[value.clone(), value], 0)
+                .unwrap();
+            assert_eq!(generalized.type_parameters.len(), 1);
+            assert!(generalized.row_parameters.is_empty());
+            assert_eq!(generalized.types[0], generalized.types[1]);
+            let scheme = TypeScheme::new(
+                super::super::schemes::SchemeCallableKind::Pure,
+                generalized.type_parameters,
+                generalized.row_parameters,
+                vec![super::super::schemes::SchemeParameter {
+                    name: crate::symbol::Name::intern("value"),
+                    ty: generalized.types[0].clone(),
+                    schema_expectation: None,
+                    defaulted: false,
+                    rest: false,
+                }],
+                generalized.types[1].clone(),
+                None,
+                false,
+                Some(Vec::new()),
+                false,
+            )
+            .unwrap();
+            let integer = constraints
+                .instantiate_scheme(&scheme, 2, span(2))
+                .unwrap();
+            let text = constraints
+                .instantiate_scheme(&scheme, 2, span(3))
+                .unwrap();
+            assert_ne!(integer.params[0], text.params[0]);
+            assert_eq!(integer.params[0], integer.return_type);
+            assert_eq!(text.params[0], text.return_type);
+            constraints
+                .constrain(&integer.params[0], &Type::Int, span(4))
+                .unwrap();
+            constraints
+                .constrain(&text.params[0], &Type::Str, span(5))
+                .unwrap();
+            assert_eq!(constraints.resolve(&integer.return_type).unwrap(), Type::Int);
+            assert_eq!(constraints.resolve(&text.return_type).unwrap(), Type::Str);
+        });
+    }
+
+    #[test]
+    fn type_scheme_generalization_preserves_open_record_rows() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut constraints = TypeConstraints::default();
+            let field = crate::symbol::Name::intern("name");
+            let receiver = constraints.fresh_at_level(span(1), 1);
+            let field_type = constraints
+                .project_record_field(&receiver, field, span(2))
+                .unwrap();
+            let generalized = constraints
+                .generalize_types(&[receiver, field_type], 0)
+                .unwrap();
+            assert_eq!(generalized.type_parameters.len(), 1);
+            assert_eq!(generalized.row_parameters.len(), 1);
+            assert!(generalized.row_parameters[0].lacks.contains(&field));
+            let scheme = TypeScheme::new(
+                super::super::schemes::SchemeCallableKind::Pure,
+                generalized.type_parameters,
+                generalized.row_parameters,
+                vec![super::super::schemes::SchemeParameter {
+                    name: crate::symbol::Name::intern("value"),
+                    ty: generalized.types[0].clone(),
+                    schema_expectation: None,
+                    defaulted: false,
+                    rest: false,
+                }],
+                generalized.types[1].clone(),
+                None,
+                false,
+                Some(Vec::new()),
+                false,
+            )
+            .unwrap();
+            let instance = constraints
+                .instantiate_scheme(&scheme, 2, span(3))
+                .unwrap();
+            let record = Type::Record(Arc::new(BTreeMap::from([
+                (field, Type::Int),
+                (crate::symbol::Name::intern("extra"), Type::Bool),
+            ])));
+            constraints
+                .constrain(&instance.params[0], &record, span(4))
+                .unwrap();
+            assert_eq!(constraints.resolve(&instance.return_type).unwrap(), Type::Int);
+        });
+    }
+
+    #[test]
+    fn type_scheme_generalization_rejects_monomorphic_environment_variables() {
+        let mut constraints = TypeConstraints::default();
+        let variable = constraints.fresh(span(1));
+        assert!(matches!(
+            constraints.generalize_types(&[variable], 0),
+            Err(SchemeOperationError::Build(SchemeBuildError::UnresolvedType))
+        ));
     }
 }
