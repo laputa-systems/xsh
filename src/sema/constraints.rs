@@ -13,11 +13,36 @@ const MAX_TYPE_DEPTH: usize = 256;
 pub struct TypeVariableId(u64);
 
 #[derive(Clone, Debug)]
-struct Variable {
+struct Binding {
+    ty: Type,
+    contribution: Span,
+}
+
+#[derive(Clone, Debug)]
+struct Representative {
+    canonical: TypeVariableId,
+    rank: usize,
     origin: Span,
-    binding: Option<Type>,
-    contribution: Option<Span>,
+    earliest_origin: Span,
+    binding: Option<Binding>,
     annotation: bool,
+}
+
+#[derive(Debug)]
+enum Variable {
+    Representative(Representative),
+    Parent(AtomicU64),
+}
+
+impl Clone for Variable {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Representative(representative) => {
+                Self::Representative(representative.clone())
+            }
+            Self::Parent(parent) => Self::Parent(AtomicU64::new(parent.load(Ordering::Relaxed))),
+        }
+    }
 }
 
 /// One local or declaration inference problem. Cloned probes share existing
@@ -49,12 +74,14 @@ impl TypeConstraints {
         let id = TypeVariableId(NEXT_VARIABLE.fetch_add(1, Ordering::Relaxed));
         self.variables.insert(
             id,
-            Variable {
+            Variable::Representative(Representative {
+                canonical: id,
+                rank: 0,
                 origin,
+                earliest_origin: origin,
                 binding: None,
-                contribution: None,
                 annotation: false,
-            },
+            }),
         );
         Type::Inference(id)
     }
@@ -118,10 +145,10 @@ impl TypeConstraints {
             .constrain_inner(expected, actual, contribution, annotation, &mut changes)
             .and_then(|()| {
                 let resolved_expected = self
-                    .resolve(expected)
+                    .resolve_with_changes(expected, &mut changes)
                     .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
                 let resolved_actual = self
-                    .resolve(actual)
+                    .resolve_with_changes(actual, &mut changes)
                     .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
                 let unresolved = self
                     .variable_ids(&resolved_expected)
@@ -129,8 +156,6 @@ impl TypeConstraints {
                 let actual_unresolved = self
                     .variable_ids(&resolved_actual)
                     .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
-                // Substitution must preserve the same concrete boundary relation,
-                // including invariant containers whose elements contain records.
                 if unresolved.is_empty()
                     && actual_unresolved.is_empty()
                     && !resolved_actual.matches_expected(&resolved_expected)
@@ -168,20 +193,17 @@ impl TypeConstraints {
             let contribution_to_variable =
                 matches!(expected, Type::Inference(_)) && !self.annotation_variable(&expected);
             let expected = if matches!(expected, Type::Inference(_)) {
-                self.resolve(&expected)
+                self.resolve_with_changes(&expected, changes)
                     .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?
             } else {
                 expected
             };
             let actual = if matches!(actual, Type::Inference(_)) {
-                self.resolve(&actual)
+                self.resolve_with_changes(&actual, changes)
                     .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?
             } else {
                 actual
             };
-            // A solved inference identity keeps one concrete shape. Contextual
-            // record width conversion cannot select a different inferred shape
-            // according to which contribution happened to arrive first.
             if contribution_to_variable
                 && self
                     .variable_ids(&expected)
@@ -200,18 +222,7 @@ impl TypeConstraints {
             }
             match (&expected, &actual) {
                 (Type::Inference(left), Type::Inference(right)) => {
-                    let (root, alias) = if left < right {
-                        (*left, *right)
-                    } else {
-                        (*right, *left)
-                    };
-                    self.bind(
-                        alias,
-                        Type::Inference(root),
-                        contribution,
-                        annotation,
-                        changes,
-                    );
+                    self.union(*left, *right, changes);
                 }
                 (Type::Inference(id), value) | (value, Type::Inference(id)) => {
                     if !has_anchor(value, annotation) {
@@ -237,10 +248,6 @@ impl TypeConstraints {
                     pending.push(((**left_key).clone(), (**right_key).clone()));
                 }
                 (Type::Optional(left), right) => pending.push(((**left).clone(), right.clone())),
-                // The validations are compared by the assignability rule
-                // once the bases are solved; here only the bases unify. A
-                // validated value contributes its base to an expectation of
-                // the base's own form.
                 (Type::Validated(left), Type::Validated(right))
                     if right.validation().implies(left.validation()) =>
                 {
@@ -273,22 +280,13 @@ impl TypeConstraints {
     }
 
     fn annotation_variable(&self, ty: &Type) -> bool {
-        let Type::Inference(mut id) = *ty else {
+        let Type::Inference(id) = *ty else {
             return false;
         };
-        for _ in 0..=MAX_TYPE_DEPTH {
-            let Some(variable) = self.variables.get(&id) else {
-                return false;
-            };
-            if variable.annotation {
-                return true;
-            }
-            match variable.binding {
-                Some(Type::Inference(next)) => id = next,
-                _ => return false,
-            }
-        }
-        false
+        let Ok(root) = self.representative_root(id) else {
+            return false;
+        };
+        matches!(self.variables.get(&root), Some(Variable::Representative(value)) if value.annotation)
     }
 
     fn bind(
@@ -299,14 +297,20 @@ impl TypeConstraints {
         annotation: bool,
         changes: &mut Vec<(TypeVariableId, Variable)>,
     ) {
-        let variable = self
-            .variables
-            .get_mut(&id)
+        let root = self
+            .representative(id, Some(changes))
             .expect("constraint variable belongs to this problem");
-        changes.push((id, variable.clone()));
-        variable.binding = Some(binding);
-        variable.annotation = annotation;
-        variable.contribution.get_or_insert(contribution);
+        self.record(root, changes);
+        let Some(Variable::Representative(variable)) = self.variables.get_mut(&root) else {
+            unreachable!("representative lookup returns a root");
+        };
+        if variable.binding.is_none() {
+            variable.binding = Some(Binding {
+                ty: binding,
+                contribution,
+            });
+        }
+        variable.annotation |= annotation;
     }
 
     /// Canonical partial substitution retains unresolved variable identities.
@@ -317,6 +321,16 @@ impl TypeConstraints {
         Ok(resolved)
     }
 
+    fn resolve_with_changes(
+        &self,
+        ty: &Type,
+        changes: &mut Vec<(TypeVariableId, Variable)>,
+    ) -> Result<Type, ConstraintResolutionError> {
+        let mut resolved = ty.clone();
+        self.resolve_depth_inner(&mut resolved, 0, Some(changes))?;
+        Ok(resolved)
+    }
+
     /// `resolve` without rebuilding the type: only inference identities are
     /// rewritten. On error the type may be partially rewritten.
     pub fn resolve_in_place(&self, ty: &mut Type) -> Result<(), ConstraintResolutionError> {
@@ -324,6 +338,15 @@ impl TypeConstraints {
     }
 
     fn resolve_depth(&self, ty: &mut Type, depth: usize) -> Result<(), ConstraintResolutionError> {
+        self.resolve_depth_inner(ty, depth, None)
+    }
+
+    fn resolve_depth_inner(
+        &self,
+        ty: &mut Type,
+        depth: usize,
+        mut changes: Option<&mut Vec<(TypeVariableId, Variable)>>,
+    ) -> Result<(), ConstraintResolutionError> {
         if depth > MAX_TYPE_DEPTH {
             return Err(ConstraintResolutionError::TypeDepth);
         }
@@ -333,61 +356,54 @@ impl TypeConstraints {
         };
         match ty {
             Type::Inference(id) => {
-                let mut id = *id;
-                let mut seen = FxHashSet::default();
-                loop {
-                    if seen.len() + depth > MAX_TYPE_DEPTH {
-                        return Err(ConstraintResolutionError::TypeDepth);
+                let root = self.representative(*id, changes.as_deref_mut())?;
+                let Some(Variable::Representative(variable)) = self.variables.get(&root) else {
+                    unreachable!("representative lookup returns a root");
+                };
+                match &variable.binding {
+                    Some(binding) => {
+                        let mut binding = binding.ty.clone();
+                        self.resolve_depth_inner(&mut binding, depth, changes.as_deref_mut())?;
+                        *ty = binding;
                     }
-                    if !seen.insert(id) {
-                        return Err(ConstraintResolutionError::TypeDepth);
-                    }
-                    let variable = self
-                        .variables
-                        .get(&id)
-                        .ok_or(ConstraintResolutionError::ForeignVariable)?;
-                    match &variable.binding {
-                        Some(Type::Inference(next)) => id = *next,
-                        Some(binding) => {
-                            let mut binding = binding.clone();
-                            self.resolve_depth(&mut binding, depth + 1)?;
-                            *ty = binding;
-                            break;
-                        }
-                        None => {
-                            *ty = Type::Inference(id);
-                            break;
-                        }
-                    }
+                    None => *ty = Type::Inference(variable.canonical),
                 }
             }
             Type::List(inner) | Type::Stream(inner) | Type::Optional(inner) | Type::Set(inner) => {
-                self.resolve_depth(inner, depth + 1)?
+                self.resolve_depth_inner(inner, depth + 1, changes.as_deref_mut())?
             }
             Type::Map(first, second) | Type::Result(first, second) => {
-                self.resolve_depth(first, depth + 1)?;
-                self.resolve_depth(second, depth + 1)?;
+                self.resolve_depth_inner(first, depth + 1, changes.as_deref_mut())?;
+                self.resolve_depth_inner(second, depth + 1, changes.as_deref_mut())?;
             }
             Type::Record(fields) if record_needs_rewrite => {
                 for field in Arc::make_mut(fields).values_mut() {
-                    self.resolve_depth(field, depth + 1)?;
+                    self.resolve_depth_inner(field, depth + 1, changes.as_deref_mut())?;
                 }
             }
             Type::Record(_) => {}
             Type::Union(members) => {
                 for member in members {
-                    self.resolve_depth(member, depth + 1)?;
+                    self.resolve_depth_inner(member, depth + 1, changes.as_deref_mut())?;
                 }
             }
             Type::Validated(validated) => {
-                validated.rewrite_base(|base| self.resolve_depth(base, depth + 1))?
+                validated.rewrite_base(|base| {
+                    self.resolve_depth_inner(base, depth + 1, changes.as_deref_mut())
+                })?
             }
             Type::Module(exports) if module_has_inference(exports, depth)? => {
                 for export in Arc::make_mut(exports).exports.values_mut() {
                     match export {
-                        ModuleExportType::Value { ty, .. } => self.resolve_depth(ty, depth + 1)?,
+                        ModuleExportType::Value { ty, .. } => {
+                            self.resolve_depth_inner(ty, depth + 1, changes.as_deref_mut())?
+                        }
                         ModuleExportType::Pure { sig, .. } | ModuleExportType::Proc { sig, .. } => {
-                            self.resolve_callable_depth(sig, depth + 1)?
+                            self.resolve_callable_depth_inner(
+                                sig,
+                                depth + 1,
+                                changes.as_deref_mut(),
+                            )?
                         }
                     }
                 }
@@ -411,10 +427,19 @@ impl TypeConstraints {
         signature: &mut CallableType,
         depth: usize,
     ) -> Result<(), ConstraintResolutionError> {
+        self.resolve_callable_depth_inner(signature, depth, None)
+    }
+
+    fn resolve_callable_depth_inner(
+        &self,
+        signature: &mut CallableType,
+        depth: usize,
+        mut changes: Option<&mut Vec<(TypeVariableId, Variable)>>,
+    ) -> Result<(), ConstraintResolutionError> {
         for parameter in &mut signature.params {
-            self.resolve_depth(&mut parameter.ty, depth + 1)?;
+            self.resolve_depth_inner(&mut parameter.ty, depth + 1, changes.as_deref_mut())?;
         }
-        self.resolve_depth(&mut signature.return_ty, depth + 1)
+        self.resolve_depth_inner(&mut signature.return_ty, depth + 1, changes.as_deref_mut())
     }
 
     pub fn unresolved(&self, ty: &Type) -> Result<Vec<Span>, ConstraintResolutionError> {
@@ -422,7 +447,15 @@ impl TypeConstraints {
         let mut origins = self
             .variable_ids(&resolved)?
             .into_iter()
-            .map(|id| self.variables[&id].origin)
+            .map(|id| {
+                let root = self
+                    .representative_root(id)
+                    .expect("variable_ids returns local representatives");
+                let Some(Variable::Representative(variable)) = self.variables.get(&root) else {
+                    unreachable!("representative lookup returns a root");
+                };
+                variable.origin
+            })
             .collect::<Vec<_>>();
         origins.sort_by_key(|span| (span.source_id, span.start(), span.end()));
         origins.dedup();
@@ -441,10 +474,11 @@ impl TypeConstraints {
             }
             match ty {
                 Type::Inference(id) => {
-                    if !self.variables.contains_key(id) {
-                        return Err(ConstraintResolutionError::ForeignVariable);
-                    }
-                    variables.insert(*id);
+                    let root = self.representative_root(*id)?;
+                    let Some(Variable::Representative(variable)) = self.variables.get(&root) else {
+                        unreachable!("representative lookup returns a root");
+                    };
+                    variables.insert(variable.canonical);
                 }
                 Type::List(inner)
                 | Type::Optional(inner)
@@ -485,35 +519,163 @@ impl TypeConstraints {
 
     fn provenance(&self, ty: &Type) -> Option<(Span, Option<Span>)> {
         let mut earliest = None;
-        for mut id in self.variable_ids(ty).ok()? {
-            let mut seen = FxHashSet::default();
-            let mut origin = self.variables.get(&id)?.origin;
-            loop {
-                if seen.len() > MAX_TYPE_DEPTH || !seen.insert(id) {
-                    return None;
-                }
-                let variable = self.variables.get(&id)?;
-                if (variable.origin.source_id, variable.origin.start())
-                    < (origin.source_id, origin.start())
-                {
-                    origin = variable.origin;
-                }
-                match variable.binding {
-                    Some(Type::Inference(next)) => id = next,
-                    _ => {
-                        let candidate = (origin, variable.contribution);
-                        if earliest.is_none_or(|value: (Span, Option<Span>)| {
-                            (origin.source_id, origin.start())
-                                < (value.0.source_id, value.0.start())
-                        }) {
-                            earliest = Some(candidate);
-                        }
-                        break;
-                    }
-                }
+        for id in self.variable_ids(ty).ok()? {
+            let root = self.representative_root(id).ok()?;
+            let Some(Variable::Representative(variable)) = self.variables.get(&root) else {
+                return None;
+            };
+            let candidate = (
+                variable.earliest_origin,
+                variable.binding.as_ref().map(|binding| binding.contribution),
+                variable.canonical,
+            );
+            if earliest.is_none_or(|value: (Span, Option<Span>, TypeVariableId)| {
+                (
+                    candidate.0.source_id,
+                    candidate.0.start(),
+                    candidate.0.end(),
+                    candidate.2,
+                ) < (value.0.source_id, value.0.start(), value.0.end(), value.2)
+            }) {
+                earliest = Some(candidate);
             }
         }
-        earliest
+        earliest.map(|(origin, contribution, _)| (origin, contribution))
+    }
+
+    fn representative_root(
+        &self,
+        id: TypeVariableId,
+    ) -> Result<TypeVariableId, ConstraintResolutionError> {
+        let mut current = id;
+        let mut seen = FxHashSet::default();
+        loop {
+            if !seen.insert(current) || seen.len() > self.variables.len() {
+                return Err(ConstraintResolutionError::TypeDepth);
+            }
+            match self.variables.get(&current) {
+                Some(Variable::Representative(_)) => return Ok(current),
+                Some(Variable::Parent(parent)) => {
+                    current = TypeVariableId(parent.load(Ordering::Relaxed));
+                }
+                None => return Err(ConstraintResolutionError::ForeignVariable),
+            }
+        }
+    }
+
+    fn representative(
+        &self,
+        id: TypeVariableId,
+        mut changes: Option<&mut Vec<(TypeVariableId, Variable)>>,
+    ) -> Result<TypeVariableId, ConstraintResolutionError> {
+        let root = self.representative_root(id)?;
+        let mut current = id;
+        while current != root {
+            let Some(Variable::Parent(parent)) = self.variables.get(&current) else {
+                unreachable!("non-root representatives have parents");
+            };
+            let next = TypeVariableId(parent.load(Ordering::Relaxed));
+            if next != root {
+                if let Some(changes) = changes.as_deref_mut() {
+                    self.record(current, changes);
+                }
+                let Some(Variable::Parent(parent)) = self.variables.get(&current) else {
+                    unreachable!("non-root representatives have parents");
+                };
+                parent.store(root.0, Ordering::Relaxed);
+            }
+            current = next;
+        }
+        Ok(root)
+    }
+
+    fn record(&self, id: TypeVariableId, changes: &mut Vec<(TypeVariableId, Variable)>) {
+        changes.push((
+            id,
+            self.variables
+                .get(&id)
+                .expect("constraint variable belongs to this problem")
+                .clone(),
+        ));
+    }
+
+    fn union(
+        &mut self,
+        left: TypeVariableId,
+        right: TypeVariableId,
+        changes: &mut Vec<(TypeVariableId, Variable)>,
+    ) {
+        let left_root = self
+            .representative(left, Some(changes))
+            .expect("constraint variable belongs to this problem");
+        let right_root = self
+            .representative(right, Some(changes))
+            .expect("constraint variable belongs to this problem");
+        if left_root == right_root {
+            return;
+        }
+        let (left_rank, left_canonical, left_origin, left_earliest, left_annotation, left_bound) =
+            match self.variables.get(&left_root) {
+                Some(Variable::Representative(variable)) => (
+                    variable.rank,
+                    variable.canonical,
+                    variable.origin,
+                    variable.earliest_origin,
+                    variable.annotation,
+                    variable.binding.is_some(),
+                ),
+                _ => unreachable!("representative lookup returns roots"),
+            };
+        let (right_rank, right_canonical, right_origin, right_earliest, right_annotation, right_bound) =
+            match self.variables.get(&right_root) {
+                Some(Variable::Representative(variable)) => (
+                    variable.rank,
+                    variable.canonical,
+                    variable.origin,
+                    variable.earliest_origin,
+                    variable.annotation,
+                    variable.binding.is_some(),
+                ),
+                _ => unreachable!("representative lookup returns roots"),
+            };
+        assert!(!left_bound && !right_bound);
+        let attach_left = left_rank < right_rank
+            || (left_rank == right_rank && right_root < left_root);
+        let (root, child, root_rank, child_rank) = if attach_left {
+            (right_root, left_root, right_rank, left_rank)
+        } else {
+            (left_root, right_root, left_rank, right_rank)
+        };
+        let canonical = left_canonical.min(right_canonical);
+        let origin = if left_canonical <= right_canonical {
+            left_origin
+        } else {
+            right_origin
+        };
+        let earliest_origin = earlier_span(left_earliest, right_earliest);
+        let annotation = left_annotation || right_annotation;
+        self.record(child, changes);
+        self.variables
+            .insert(child, Variable::Parent(AtomicU64::new(root.0)));
+        self.record(root, changes);
+        let Some(Variable::Representative(root_value)) = self.variables.get_mut(&root) else {
+            unreachable!("union root remains a representative");
+        };
+        if root_rank == child_rank {
+            root_value.rank += 1;
+        }
+        root_value.canonical = canonical;
+        root_value.origin = origin;
+        root_value.earliest_origin = earliest_origin;
+        root_value.annotation = annotation;
+    }
+}
+
+fn earlier_span(left: Span, right: Span) -> Span {
+    if (left.source_id, left.start(), left.end()) <= (right.source_id, right.start(), right.end()) {
+        left
+    } else {
+        right
     }
 }
 
@@ -570,8 +732,6 @@ fn has_anchor(ty: &Type, annotation: bool) -> bool {
     true
 }
 
-/// Whether `resolve_depth` would rewrite this type, reporting the depth limit
-/// exactly as resolution would when nothing needs rewriting.
 fn has_inference(ty: &Type, depth: usize) -> Result<bool, ConstraintResolutionError> {
     if depth > MAX_TYPE_DEPTH {
         return Err(ConstraintResolutionError::TypeDepth);
@@ -640,6 +800,40 @@ mod tests {
         Span::new(SourceId::new(0), start, start + 1)
     }
 
+    fn variable_id(ty: &Type) -> TypeVariableId {
+        let Type::Inference(id) = ty else {
+            panic!("expected an inference variable")
+        };
+        *id
+    }
+
+    fn parent(constraints: &TypeConstraints, ty: &Type) -> Option<TypeVariableId> {
+        match constraints.variables.get(&variable_id(ty)) {
+            Some(Variable::Parent(parent)) => {
+                Some(TypeVariableId(parent.load(Ordering::Relaxed)))
+            }
+            _ => None,
+        }
+    }
+
+    fn rank(constraints: &TypeConstraints, ty: &Type) -> usize {
+        let root = constraints
+            .representative_root(variable_id(ty))
+            .unwrap();
+        let Some(Variable::Representative(representative)) = constraints.variables.get(&root) else {
+            panic!("expected a representative")
+        };
+        representative.rank
+    }
+
+    fn union_balanced(constraints: &mut TypeConstraints, variables: &[Type], offset: usize) {
+        for (left, right) in [(0, 1), (2, 3), (0, 2), (4, 5), (6, 7), (4, 6), (0, 4)] {
+            constraints
+                .constrain(&variables[left], &variables[right], span(offset + left))
+                .unwrap();
+        }
+    }
+
     #[test]
     fn aliases_share_one_solution_and_conflicts_retain_source_contributions() {
         let mut constraints = TypeConstraints::default();
@@ -688,9 +882,76 @@ mod tests {
         constraints.constrain(&first, &alias, span(3)).unwrap();
 
         let recursive = Type::List(Box::new(first.clone()));
-        assert!(constraints.constrain(&alias, &recursive, span(4)).is_err());
+        let conflict = constraints
+            .constrain(&alias, &recursive, span(4))
+            .unwrap_err();
+        assert_eq!(conflict.expected, first);
+        assert_eq!(conflict.actual, recursive);
+        assert_eq!(conflict.initializer, Some(span(1)));
+        assert_eq!(conflict.established, None);
+        assert_eq!(conflict.contribution, span(4));
+        assert_eq!(conflict.resolution_error, None);
         assert_eq!(constraints.resolve(&first).unwrap(), first);
         assert_eq!(constraints.resolve(&alias).unwrap(), first);
+    }
+
+    #[test]
+    fn ranked_aliases_compress_per_clone_and_keep_canonical_identity() {
+        let mut base = TypeConstraints::default();
+        let variables = (0..8)
+            .map(|index| base.fresh(span(index + 1)))
+            .collect::<Vec<_>>();
+        union_balanced(&mut base, &variables, 20);
+
+        assert_eq!(rank(&base, &variables[0]), 3);
+        assert_eq!(parent(&base, &variables[7]), Some(variable_id(&variables[6])));
+        assert_eq!(parent(&base, &variables[6]), Some(variable_id(&variables[4])));
+
+        let mut probe = base.clone();
+        assert_eq!(probe.resolve(&variables[7]), Ok(variables[0].clone()));
+        assert_eq!(parent(&probe, &variables[7]), Some(variable_id(&variables[0])));
+        assert_eq!(parent(&base, &variables[7]), Some(variable_id(&variables[6])));
+        assert_eq!(base.resolve(&variables[7]), Ok(variables[0].clone()));
+        assert_eq!(parent(&base, &variables[7]), Some(variable_id(&variables[0])));
+    }
+
+    #[test]
+    fn failed_unification_rolls_back_rank_binding_and_path_compression() {
+        let mut constraints = TypeConstraints::default();
+        let variables = (0..16)
+            .map(|index| constraints.fresh(span(index + 1)))
+            .collect::<Vec<_>>();
+        union_balanced(&mut constraints, &variables[..8], 30);
+        union_balanced(&mut constraints, &variables[8..], 50);
+        let item = constraints.fresh(span(80));
+        assert_eq!(rank(&constraints, &variables[0]), 3);
+        assert_eq!(rank(&constraints, &variables[8]), 3);
+        assert_eq!(parent(&constraints, &variables[7]), Some(variable_id(&variables[6])));
+        assert_eq!(parent(&constraints, &variables[15]), Some(variable_id(&variables[14])));
+
+        let expected = Type::Result(
+            Box::new(Type::Result(
+                Box::new(variables[7].clone()),
+                Box::new(item.clone()),
+            )),
+            Box::new(Type::Int),
+        );
+        let actual = Type::Result(
+            Box::new(Type::Result(
+                Box::new(variables[15].clone()),
+                Box::new(Type::Path),
+            )),
+            Box::new(Type::Str),
+        );
+        assert!(constraints.constrain(&expected, &actual, span(81)).is_err());
+
+        assert_eq!(rank(&constraints, &variables[0]), 3);
+        assert_eq!(rank(&constraints, &variables[8]), 3);
+        assert_eq!(parent(&constraints, &variables[7]), Some(variable_id(&variables[6])));
+        assert_eq!(parent(&constraints, &variables[6]), Some(variable_id(&variables[4])));
+        assert_eq!(parent(&constraints, &variables[15]), Some(variable_id(&variables[14])));
+        assert_eq!(parent(&constraints, &variables[14]), Some(variable_id(&variables[12])));
+        assert_eq!(constraints.resolve(&item).unwrap(), item);
     }
 
     #[test]
