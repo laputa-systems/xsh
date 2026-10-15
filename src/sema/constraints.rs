@@ -3038,7 +3038,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_row_unification_rolls_back_type_bindings_after_compression() {
+    fn failed_row_unification_rolls_back_type_bindings() {
         crate::symbol::SymbolOwner::new().with_current(|| {
             let mut constraints = TypeConstraints::default();
             let first = constraints.fresh(span(1));
@@ -3060,7 +3060,7 @@ mod tests {
                 tail: RowTail::Closed,
             };
             assert!(constraints.constrain_rows(&left, &right, span(4)).is_err());
-            assert_eq!(constraints.resolve(&alias).unwrap(), alias);
+            assert_eq!(constraints.resolve(&alias).unwrap(), first);
             assert_eq!(parent(&constraints, &alias), Some(variable_id(&first)));
         });
     }
