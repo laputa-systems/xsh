@@ -663,6 +663,37 @@ mod tests {
     }
 
     #[test]
+    fn alias_chain_of_400_variables_resolves_to_ground_type() {
+        let mut constraints = TypeConstraints::default();
+        let span = Span::at(SourceId::new(0), 0);
+        let variables = (0..400)
+            .map(|_| constraints.fresh(span))
+            .collect::<Vec<_>>();
+        for index in (1..variables.len()).rev() {
+            constraints
+                .constrain(&variables[index], &variables[index - 1], span)
+                .unwrap();
+        }
+        constraints
+            .constrain(&variables[0], &Type::Int, span)
+            .unwrap();
+        assert_eq!(constraints.resolve(&variables[399]), Ok(Type::Int));
+    }
+
+    #[test]
+    fn indirect_recursive_type_equations_are_rejected() {
+        let mut constraints = TypeConstraints::default();
+        let first = constraints.fresh(span(1));
+        let alias = constraints.fresh(span(2));
+        constraints.constrain(&first, &alias, span(3)).unwrap();
+
+        let recursive = Type::List(Box::new(first.clone()));
+        assert!(constraints.constrain(&alias, &recursive, span(4)).is_err());
+        assert_eq!(constraints.resolve(&first).unwrap(), first);
+        assert_eq!(constraints.resolve(&alias).unwrap(), first);
+    }
+
+    #[test]
     fn nested_conflicts_roll_back_earlier_variable_bindings() {
         let mut constraints = TypeConstraints::default();
         let item = constraints.fresh(span(1));
@@ -671,6 +702,31 @@ mod tests {
         assert!(constraints.constrain(&expected, &actual, span(2)).is_err());
         assert_eq!(constraints.resolve(&item).unwrap(), item);
         assert_eq!(constraints.unresolved(&expected).unwrap(), vec![span(1)]);
+    }
+
+    #[test]
+    fn failed_unification_after_alias_walk_keeps_probes_independent() {
+        let mut base = TypeConstraints::default();
+        let root = base.fresh(span(1));
+        let middle = base.fresh(span(2));
+        let leaf = base.fresh(span(3));
+        base.constrain(&leaf, &middle, span(4)).unwrap();
+        base.constrain(&middle, &root, span(5)).unwrap();
+        base.constrain(&leaf, &root, span(6)).unwrap();
+
+        let mut failed = base.clone();
+        let expected = Type::Result(Box::new(leaf.clone()), Box::new(Type::Int));
+        let actual = Type::Result(Box::new(Type::Path), Box::new(Type::Str));
+        assert!(failed.constrain(&expected, &actual, span(7)).is_err());
+        assert_eq!(failed.resolve(&leaf).unwrap(), root);
+        assert_eq!(base.resolve(&leaf).unwrap(), root);
+
+        let mut int_probe = base.clone();
+        let mut path_probe = base;
+        int_probe.constrain(&leaf, &Type::Int, span(8)).unwrap();
+        path_probe.constrain(&leaf, &Type::Path, span(9)).unwrap();
+        assert_eq!(int_probe.resolve(&leaf).unwrap(), Type::Int);
+        assert_eq!(path_probe.resolve(&leaf).unwrap(), Type::Path);
     }
 
     #[test]
