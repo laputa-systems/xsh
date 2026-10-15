@@ -821,10 +821,11 @@ impl TypeConstraints {
         &mut self,
         receiver: &Type,
         field: crate::symbol::Name,
+        level: u32,
         contribution: Span,
     ) -> Result<Type, ConstraintConflict> {
-        let field_type = self.fresh(contribution);
-        let row_variable = self.fresh_row(contribution, [field]);
+        let field_type = self.fresh_at_level(contribution, level);
+        let row_variable = self.fresh_row_at_level(contribution, level, [field]);
         let required = RowShape {
             fields: BTreeMap::from([(field, field_type.clone())]),
             tail: RowTail::Variable(row_variable),
@@ -4282,7 +4283,7 @@ mod tests {
             let field = crate::symbol::Name::intern("name");
             let receiver = constraints.fresh_at_level(span(1), 1);
             let field_type = constraints
-                .project_record_field(&receiver, field, span(2))
+                .project_record_field(&receiver, field, 1, span(2))
                 .unwrap();
             let generalized = constraints
                 .generalize_types(&[receiver, field_type], 0)
