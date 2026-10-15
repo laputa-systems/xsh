@@ -2418,6 +2418,126 @@ mod tests {
     }
 
     #[test]
+    fn constraint_type_ground_and_variable_preserve_operand_direction() {
+        let expected = Type::Optional(Box::new(Type::Int));
+        let actual = Type::Int;
+        let mut adapted = TypeConstraints::default();
+        let actual_variable = adapted.fresh(span(1));
+        adapted.constrain(&actual_variable, &actual, span(2)).unwrap();
+        let direct_actual = adapted.resolve(&actual_variable).unwrap();
+        let direct = adapted
+            .clone()
+            .constrain(&expected, &direct_actual, span(3));
+        assert!(direct.is_ok());
+        assert!(adapted
+            .constrain_types(
+                &ConstraintType::Ground(expected),
+                &ConstraintType::Variable(variable_id(&actual_variable)),
+                span(4),
+            )
+            .is_ok());
+
+        let expected = Type::Int;
+        let actual = Type::Optional(Box::new(Type::Int));
+        let mut adapted = TypeConstraints::default();
+        let actual_variable = adapted.fresh(span(5));
+        adapted.constrain(&actual_variable, &actual, span(6)).unwrap();
+        let direct_actual = adapted.resolve(&actual_variable).unwrap();
+        let direct = adapted
+            .clone()
+            .constrain(&expected, &direct_actual, span(7));
+        assert!(direct.is_err());
+        assert!(adapted
+            .constrain_types(
+                &ConstraintType::Ground(expected),
+                &ConstraintType::Variable(variable_id(&actual_variable)),
+                span(8),
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn constraint_type_ground_and_record_preserve_operand_direction() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let field = crate::symbol::Name::intern("field");
+            let expected = Type::Record(Arc::new(BTreeMap::from([(
+                field,
+                Type::Optional(Box::new(Type::Int)),
+            )])));
+            let mut constraints = TypeConstraints::default();
+            let actual_field = constraints.fresh(span(1));
+            constraints
+                .constrain(&actual_field, &Type::Int, span(2))
+                .unwrap();
+            let direct_actual = Type::Record(Arc::new(BTreeMap::from([(
+                field,
+                constraints.resolve(&actual_field).unwrap(),
+            )])));
+            let direct = constraints
+                .clone()
+                .constrain(&expected, &direct_actual, span(3));
+            assert!(direct.is_ok());
+
+            let actual_row = RowShape {
+                fields: BTreeMap::from([(field, actual_field)]),
+                tail: RowTail::Closed,
+            };
+            assert!(constraints
+                .constrain_types(
+                    &ConstraintType::Ground(expected),
+                    &ConstraintType::Record(actual_row),
+                    span(4),
+                )
+                .is_ok());
+        });
+    }
+
+    #[test]
+    fn failed_constraint_does_not_compress_nested_alias_paths() {
+        let mut constraints = TypeConstraints::default();
+        let outer = constraints.fresh(span(1));
+        let nested = constraints.fresh(span(2));
+        constraints
+            .constrain(&outer, &Type::List(Box::new(nested.clone())), span(3))
+            .unwrap();
+        let mut aliases = (0..7)
+            .map(|index| constraints.fresh(span(index + 4)))
+            .collect::<Vec<_>>();
+        aliases.push(nested.clone());
+        union_balanced(&mut constraints, &aliases, 20);
+        assert_eq!(parent(&constraints, &nested), Some(variable_id(&aliases[6])));
+        assert_eq!(parent(&constraints, &aliases[6]), Some(variable_id(&aliases[4])));
+
+        assert!(constraints
+            .constrain_types(
+                &ConstraintType::Variable(variable_id(&outer)),
+                &ConstraintType::Rigid(RigidTypeId(94)),
+                span(40),
+            )
+            .is_err());
+
+        assert_eq!(parent(&constraints, &nested), Some(variable_id(&aliases[6])));
+        assert_eq!(parent(&constraints, &aliases[6]), Some(variable_id(&aliases[4])));
+    }
+
+    #[test]
+    fn flexible_row_tail_accepts_a_rigid_row_tail() {
+        let mut constraints = TypeConstraints::default();
+        let variable = constraints.fresh_row(span(1), std::iter::empty());
+        let flexible = RowShape {
+            fields: BTreeMap::new(),
+            tail: RowTail::Variable(variable),
+        };
+        let rigid = RowShape {
+            fields: BTreeMap::new(),
+            tail: RowTail::Rigid(RigidRowId(94)),
+        };
+
+        constraints.constrain_rows(&flexible, &rigid, span(2)).unwrap();
+        assert_eq!(constraints.resolve_row(&flexible).unwrap(), rigid);
+    }
+
+    #[test]
     fn indirect_recursive_type_equations_are_rejected() {
         let mut constraints = TypeConstraints::default();
         let first = constraints.fresh(span(1));
