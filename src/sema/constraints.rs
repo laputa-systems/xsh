@@ -45,9 +45,9 @@ pub(crate) enum ConstraintType {
 }
 
 #[derive(Clone, Debug)]
-struct Binding {
-    ty: Type,
-    contribution: Span,
+enum Binding {
+    Type { ty: Type, contribution: Span },
+    Record(RecordBinding),
 }
 
 #[derive(Clone, Debug)]
@@ -58,7 +58,6 @@ struct Representative {
     earliest_origin: Span,
     binding: Option<Binding>,
     annotation: bool,
-    record: Option<RecordBinding>,
 }
 
 #[derive(Clone, Debug)]
@@ -213,7 +212,6 @@ impl TypeConstraints {
                 earliest_origin: origin,
                 binding: None,
                 annotation: false,
-                record: None,
             }),
         );
         self.counters.fresh_variables.fetch_add(1, Ordering::Relaxed);
@@ -452,6 +450,11 @@ impl TypeConstraints {
                 let variable = Type::Inference(*id);
                 self.constrain(&variable, ty, contribution)
             }
+            (ConstraintType::Variable(left), ConstraintType::Variable(right)) => self.constrain(
+                &Type::Inference(*left),
+                &Type::Inference(*right),
+                contribution,
+            ),
             (ConstraintType::Ground(left), ConstraintType::Ground(right)) => {
                 self.constrain(left, right, contribution)
             }
@@ -504,17 +507,16 @@ impl TypeConstraints {
                 return Err((Type::Inference(root), row_type(shape), None));
             }
         }
-        let (canonical, binding, record) = match self.variables.get(&root) {
+        let (canonical, binding) = match self.variables.get(&root) {
             Some(Variable::Representative(variable)) => (
                 variable.canonical,
                 variable.binding.clone(),
-                variable.record.clone(),
             ),
             _ => unreachable!("representative lookup returns a root"),
         };
         if let Some(binding) = binding {
-            return match &binding.ty {
-                Type::Record(fields) => self.unify_rows_inner(
+            return match binding {
+                Binding::Type { ty: Type::Record(fields), .. } => self.unify_rows_inner(
                     shape,
                     &RowShape {
                         fields: fields.as_ref().clone(),
@@ -523,20 +525,20 @@ impl TypeConstraints {
                     contribution,
                     changes,
                 ),
-                ty => Err((Type::Inference(canonical), ty.clone(), None)),
+                Binding::Type { ty, .. } => Err((Type::Inference(canonical), ty, None)),
+                Binding::Record(record) => {
+                    self.unify_rows_inner(&record.shape, shape, contribution, changes)
+                }
             };
-        }
-        if let Some(record) = record {
-            return self.unify_rows_inner(&record.shape, shape, contribution, changes);
         }
         self.record(root, changes);
         let Some(Variable::Representative(variable)) = self.variables.get_mut(&root) else {
             unreachable!("representative lookup returns a root");
         };
-        variable.record = Some(RecordBinding {
+        variable.binding = Some(Binding::Record(RecordBinding {
             shape: shape.clone(),
             contribution,
-        });
+        }));
         Ok(())
     }
 
@@ -765,12 +767,8 @@ impl TypeConstraints {
         right: RowVariableId,
         changes: &mut Vec<ConstraintChange>,
     ) -> Result<(), ConstraintResolutionError> {
-        let left = self
-            .row_representative(left, Some(changes))
-            .map_err(Some)?;
-        let right = self
-            .row_representative(right, Some(changes))
-            .map_err(Some)?;
+        let left = self.row_representative(left, Some(changes))?;
+        let right = self.row_representative(right, Some(changes))?;
         if left == right {
             return Ok(());
         }
@@ -949,7 +947,10 @@ impl TypeConstraints {
         let Some(Variable::Representative(variable)) = self.variables.get(&root) else {
             unreachable!("type representative lookup returns a root");
         };
-        Ok(variable.record.clone())
+        Ok(match &variable.binding {
+            Some(Binding::Record(record)) => Some(record.clone()),
+            Some(Binding::Type { .. }) | None => None,
+        })
     }
 
     fn row_lacks(
@@ -1110,7 +1111,7 @@ impl TypeConstraints {
                     if !has_anchor(value, annotation) {
                         continue 'pairs;
                     }
-                    return Err((expected, actual, None));
+                    return Err((expected.clone(), actual.clone(), None));
                 }
             }
             let contribution_to_variable =
@@ -1242,7 +1243,7 @@ impl TypeConstraints {
             unreachable!("representative lookup returns a root");
         };
         if variable.binding.is_none() {
-            variable.binding = Some(Binding {
+            variable.binding = Some(Binding::Type {
                 ty: binding,
                 contribution,
             });
@@ -1298,25 +1299,20 @@ impl TypeConstraints {
                     unreachable!("representative lookup returns a root");
                 };
                 match &variable.binding {
-                    Some(binding) => {
-                        let mut binding = binding.ty.clone();
-                        self.resolve_depth_inner(&mut binding, depth, changes.as_deref_mut())?;
-                        *ty = binding;
+                    Some(Binding::Type { ty: bound_ty, .. }) => {
+                        let mut resolved = bound_ty.clone();
+                        self.resolve_depth_inner(&mut resolved, depth, changes.as_deref_mut())?;
+                        *ty = resolved;
                     }
-                    None => match &variable.record {
-                        Some(record) => {
-                            let row = self.resolve_row_inner(
-                                &record.shape,
-                                changes.as_deref_mut(),
-                            )?;
-                            if row.tail == RowTail::Closed {
-                                *ty = Type::Record(Arc::new(row.fields));
-                            } else {
-                                *ty = Type::Inference(variable.canonical);
-                            }
+                    Some(Binding::Record(record)) => {
+                        let row = self.resolve_row_inner(&record.shape, changes.as_deref_mut())?;
+                        if row.tail == RowTail::Closed {
+                            *ty = Type::Record(Arc::new(row.fields));
+                        } else {
+                            *ty = Type::Inference(variable.canonical);
                         }
-                        None => *ty = Type::Inference(variable.canonical),
-                    },
+                    }
+                    None => *ty = Type::Inference(variable.canonical),
                 }
             }
             Type::List(inner) | Type::Stream(inner) | Type::Optional(inner) | Type::Set(inner) => {
@@ -1541,11 +1537,10 @@ impl TypeConstraints {
             };
             let candidate = (
                 variable.earliest_origin,
-                variable
-                    .binding
-                    .as_ref()
-                    .map(|binding| binding.contribution)
-                    .or_else(|| variable.record.as_ref().map(|record| record.contribution)),
+                variable.binding.as_ref().map(|binding| match binding {
+                    Binding::Type { contribution, .. } => *contribution,
+                    Binding::Record(record) => record.contribution,
+                }),
                 variable.canonical,
             );
             if earliest.is_none_or(|value: (Span, Option<Span>, TypeVariableId)| {
@@ -1666,8 +1661,7 @@ impl TypeConstraints {
             left_origin,
             left_earliest,
             left_annotation,
-            left_bound,
-            left_record,
+            left_binding,
         ) =
             match self.variables.get(&left_root) {
                 Some(Variable::Representative(variable)) => (
@@ -1676,8 +1670,7 @@ impl TypeConstraints {
                     variable.origin,
                     variable.earliest_origin,
                     variable.annotation,
-                    variable.binding.is_some(),
-                    variable.record.clone(),
+                    variable.binding.clone(),
                 ),
                 _ => unreachable!("representative lookup returns roots"),
             };
@@ -1687,8 +1680,7 @@ impl TypeConstraints {
             right_origin,
             right_earliest,
             right_annotation,
-            right_bound,
-            right_record,
+            right_binding,
         ) =
             match self.variables.get(&right_root) {
                 Some(Variable::Representative(variable)) => (
@@ -1697,12 +1689,12 @@ impl TypeConstraints {
                     variable.origin,
                     variable.earliest_origin,
                     variable.annotation,
-                    variable.binding.is_some(),
-                    variable.record.clone(),
+                    variable.binding.clone(),
                 ),
                 _ => unreachable!("representative lookup returns roots"),
             };
-        assert!(!left_bound && !right_bound);
+        assert!(!matches!(&left_binding, Some(Binding::Type { .. })));
+        assert!(!matches!(&right_binding, Some(Binding::Type { .. })));
         let attach_left = left_rank < right_rank
             || (left_rank == right_rank && right_root < left_root);
         let (root, child, root_rank, child_rank) = if attach_left {
@@ -1732,7 +1724,11 @@ impl TypeConstraints {
         root_value.origin = origin;
         root_value.earliest_origin = earliest_origin;
         root_value.annotation = annotation;
-        root_value.record = left_record.or(right_record);
+        root_value.binding = if left_canonical <= right_canonical {
+            left_binding.or(right_binding)
+        } else {
+            right_binding.or(left_binding)
+        };
     }
 }
 
