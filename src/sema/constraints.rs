@@ -2040,6 +2040,53 @@ mod tests {
     }
 
     #[test]
+    fn compatible_open_record_aliases_close_through_either_variable() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut constraints = TypeConstraints::default();
+            let left_field = crate::symbol::Name::intern("left");
+            let right_field = crate::symbol::Name::intern("right");
+            let left = constraints.fresh(span(1));
+            let right = constraints.fresh(span(2));
+            let left_tail = constraints.fresh_row(span(3), [left_field]);
+            let right_tail = constraints.fresh_row(span(4), [right_field]);
+            let left_row = RowShape {
+                fields: std::collections::BTreeMap::from([(left_field, Type::Int)]),
+                tail: RowTail::Variable(left_tail),
+            };
+            let right_row = RowShape {
+                fields: std::collections::BTreeMap::from([(right_field, Type::Bool)]),
+                tail: RowTail::Variable(right_tail),
+            };
+            constraints
+                .constrain_types(
+                    &ConstraintType::Variable(variable_id(&left)),
+                    &ConstraintType::Record(left_row),
+                    span(5),
+                )
+                .unwrap();
+            constraints
+                .constrain_types(
+                    &ConstraintType::Variable(variable_id(&right)),
+                    &ConstraintType::Record(right_row),
+                    span(6),
+                )
+                .unwrap();
+            constraints.constrain(&left, &right, span(7)).unwrap();
+
+            let closed = Type::Record(Arc::new(std::collections::BTreeMap::from([
+                (left_field, Type::Int),
+                (right_field, Type::Bool),
+            ])));
+            for alias in [&left, &right] {
+                let mut probe = constraints.clone();
+                probe.constrain(alias, &closed, span(8)).unwrap();
+                assert_eq!(probe.resolve(&left).unwrap(), closed);
+                assert_eq!(probe.resolve(&right).unwrap(), closed);
+            }
+        });
+    }
+
+    #[test]
     fn ranked_aliases_compress_per_clone_and_keep_canonical_identity() {
         let mut base = TypeConstraints::default();
         let variables = (0..8)
