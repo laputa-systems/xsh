@@ -40,7 +40,9 @@ use crate::runtime::eval::{
 use crate::runtime::value::{DurationValue, FloatValue, FunctionName, PathValue, RegexValue};
 use crate::sema::check::CompactDeclOutput;
 use crate::sema::schemes::SchemeType;
-use crate::sema::types::{CallableParamType, CallableType, ModuleExportType, Type};
+use crate::sema::types::{
+    CallableParamType, CallableType, ModuleExportType, Type, merge_list_literal_item_ty,
+};
 use crate::source::{SourceId, SourceMap, Span};
 use crate::symbol::{Name, NameText, QualifiedName, Symbol};
 use crate::syntax::arena::{ArenaProgram, StmtId};
@@ -6984,6 +6986,41 @@ impl<'a> FullDecoder<'a> {
         &self,
         instruction: usize,
     ) -> Result<Option<Type>, IrVerifyError> {
+        if let schema::ExprView::List(mut values) = self.expression_view(instruction)? {
+            let Some(first) = values.next() else {
+                return Ok(None);
+            };
+            let Some(first_type) =
+                self.derive_checked_expression_type(first?.raw() as usize)?
+            else {
+                return Ok(None);
+            };
+            let mut item_types = vec![first_type];
+            for value in values {
+                let Some(item_type) =
+                    self.derive_checked_expression_type(value?.raw() as usize)?
+                else {
+                    return Ok(None);
+                };
+                item_types.push(item_type);
+            }
+            if let Some(checked_type) = self.checked_expression_type(instruction)?
+                && let Type::List(checked_item) = &checked_type
+                && item_types
+                    .iter()
+                    .all(|item| item.matches_expected(checked_item))
+            {
+                return Ok(Some(checked_type));
+            }
+            let mut item_type = item_types[0].clone();
+            for next_type in &item_types[1..] {
+                let Some(merged) = merge_list_literal_item_ty(&item_type, next_type) else {
+                    return Ok(None);
+                };
+                item_type = merged;
+            }
+            return Ok(Some(Type::List(Box::new(item_type))));
+        }
         if let Some(ty) = self.checked_expression_type(instruction)? {
             return Ok(Some(ty));
         }
@@ -7422,6 +7459,16 @@ impl<'a> FullDecoder<'a> {
             | schema::ExprView::SelfCall { .. }
             | schema::ExprView::TypedCall { .. }
             | schema::ExprView::ProcCallResult(_) => Ok(None),
+        }
+    }
+
+    fn is_empty_list_literal_expression(
+        &self,
+        instruction: usize,
+    ) -> Result<bool, IrVerifyError> {
+        match self.expression_view(instruction)? {
+            schema::ExprView::List(mut values) => Ok(values.next().is_none()),
+            _ => Ok(false),
         }
     }
 
@@ -17412,13 +17459,18 @@ run true
     #[test]
     fn full_verifier_checks_generic_rest_call_arguments() {
         let source = "pure select(prefix, label: Str, ...items: List[Int]) { prefix }\n\
+                      pure select_union(prefix, ...items: List[Int | Str]) { prefix }\n\
                       pure use_rest() -> Int {\n\
                         let prefix = 7\n\
                         let tail: List[Int] = [8, 9]\n\
                         return select(7, \"label\") + select(prefix, \"label\", 8, 9)\n\
                           + select(7, \"label\", @tail)\n\
                       }\n";
-        let program = fixture("generic-rest.xsh", source);
+        let source = source.replace(
+            "select(7, \"label\", @tail)",
+            "select(7, \"label\", @tail) + select(7, \"label\", @[]) + select_union(7, @[8, \"label\"])",
+        );
+        let program = fixture("generic-rest.xsh", &source);
         FullVerifier::verify(&program).unwrap();
 
         let select = program
@@ -17452,7 +17504,7 @@ run true
             .unwrap();
         assert!(matches!(rest_type, Type::List(item) if *item == Type::Int));
         let calls = scheme_fixture_calls(&program, "select");
-        assert_eq!(calls.len(), 3);
+        assert_eq!(calls.len(), 4);
         let call_arguments = calls
             .iter()
             .map(|instruction| scheme_fixture_call_arguments(&program, *instruction))
@@ -17472,6 +17524,37 @@ run true
         assert!(call_arguments.iter().any(|arguments| {
             arguments.iter().map(|arg| arg.0).collect::<Vec<_>>() == vec![0, 0, 1]
         }));
+        let decoder = stage_view_decoder(&program.store);
+        assert!(call_arguments.iter().any(|arguments| {
+            arguments.iter().any(|(tag, value)| {
+                *tag == 1
+                    && matches!(
+                        decoder.expression_view(*value as usize),
+                        Ok(schema::ExprView::List(mut values)) if values.next().is_none()
+                    )
+            })
+        }));
+
+        let mut empty_splice_with_binder = program.clone();
+        let rest_type = empty_splice_with_binder.store.scheme_params[scheme_params.start + 2].ty;
+        let item_type = empty_splice_with_binder.store.scheme_params[scheme_params.start].ty;
+        assert_eq!(
+            empty_splice_with_binder.store.scheme_type(item_type).unwrap().tag,
+            schema::FullSchemeTypeTag::Parameter
+        );
+        let rest_node = &mut empty_splice_with_binder.store.scheme_types[rest_type.index()];
+        rest_node.first = item_type.raw();
+        rest_node.second = 0;
+        rest_node.children = IrRange::default();
+        rest_node.tag = schema::FullSchemeTypeTag::List;
+        let empty_binder_error = FullVerifier::verify(&empty_splice_with_binder).unwrap_err();
+        assert!(
+            empty_binder_error
+                .message
+                .contains("empty generic list splice has no concrete list contract"),
+            "{}",
+            empty_binder_error.message
+        );
 
         let mut missing_fixed_argument = program.clone();
         replace_scheme_fixture_call_arguments(
@@ -17514,6 +17597,25 @@ run true
             "{}",
             wrong_rest_error.message
         );
+
+        let mut wrong_splice_item = program.clone();
+        let tail_list = function_instruction_indices(&program, "use_rest", FullTag::ExprList)
+            .into_iter()
+            .find(|instruction| {
+                matches!(
+                    decoder.expression_view(*instruction),
+                    Ok(schema::ExprView::List(mut values)) if values.next().is_some()
+                )
+            })
+            .expect("caller contains the nonempty tail initializer");
+        let schema::ExprView::List(mut tail_items) = decoder.expression_view(tail_list).unwrap()
+        else {
+            panic!("tail initializer is a list literal");
+        };
+        let tail_item = tail_items.next().unwrap().unwrap().raw() as usize;
+        wrong_splice_item.store.tags[tail_item] = FullTag::ExprStr;
+        wrong_splice_item.store.data[tail_item] = program.store.data[string_value];
+        assert!(FullVerifier::verify(&wrong_splice_item).is_err());
 
         let mut wrong_scalar = program.clone();
         let scalar = call_arguments[empty_rest][0].1 as usize;

@@ -86,6 +86,22 @@ pub enum Type {
     Validated(Box<super::validated::ValidatedType>),
 }
 
+pub(crate) fn merge_list_literal_item_ty(current: &Type, next: &Type) -> Option<Type> {
+    if next.matches_expected(current) {
+        return Some(current.clone());
+    }
+    if current.matches_expected(next) {
+        return Some(next.clone());
+    }
+    if matches!(
+        (current, next),
+        (Type::Str, Type::Path) | (Type::Path, Type::Str)
+    ) {
+        return Some(Type::Any);
+    }
+    None
+}
+
 /// The contract of a typed callable. `sig.effects` is the upper bound a call
 /// charges to its caller; `None` is the unrestricted bound of a `proc(...)`
 /// type written without a clause. Parameters carry no defaults and no rest

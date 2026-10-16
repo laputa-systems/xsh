@@ -8,7 +8,7 @@ use super::{
     IrVerifyError, TypeId, IR_NONE,
 };
 use super::super::semantic::TypeMaterializationBudget;
-use crate::sema::types::Type;
+use crate::sema::types::{Type, merge_list_literal_item_ty};
 use crate::sema::validated::{IntRange, ValidatedType, Validation};
 use crate::symbol::Name;
 use std::cell::{Cell, RefCell};
@@ -34,6 +34,12 @@ struct CallSubstitution {
 enum SchemeTypeExpectation {
     Encoded(SchemeTypeId),
     Ground(Type),
+}
+
+enum CheckedArgumentType {
+    Known(Type),
+    ListItems(Vec<Type>),
+    EmptyList(Option<Type>),
 }
 
 struct SchemeInstantiationBudget {
@@ -1227,20 +1233,20 @@ fn verify_instantiated_call_arguments(
         })
         .transpose()?;
     for (index, argument) in arguments.iter().enumerate() {
-        let (value, expected_scheme_type, expected_ground_type) = match argument {
+        let (value, expected_scheme_type, expected_ground_type, is_splice) = match argument {
             super::decode::CallArgView::Default(_) => {
                 return Err(IrVerifyError::new("generic call cannot use a default argument"));
             }
             super::decode::CallArgView::Single(value) if index < fixed_count => {
-                (value, Some(scheme_params[index].ty), None)
+                (value, Some(scheme_params[index].ty), None, false)
             }
             super::decode::CallArgView::Single(value) => {
                 let item = rest_item.as_ref().ok_or_else(|| {
                     IrVerifyError::new("generic extra argument has no rest parameter")
                 })?;
                 match item {
-                    SchemeTypeExpectation::Encoded(id) => (value, Some(*id), None),
-                    SchemeTypeExpectation::Ground(ty) => (value, None, Some(ty)),
+                    SchemeTypeExpectation::Encoded(id) => (value, Some(*id), None, false),
+                    SchemeTypeExpectation::Ground(ty) => (value, None, Some(ty), false),
                 }
             }
             super::decode::CallArgView::Splice(_) if index < fixed_count => {
@@ -1251,7 +1257,7 @@ fn verify_instantiated_call_arguments(
             super::decode::CallArgView::Splice(value) => {
                 let rest = rest_index
                     .ok_or_else(|| IrVerifyError::new("generic splice has no rest parameter"))?;
-                (value, Some(scheme_params[rest].ty), None)
+                (value, Some(scheme_params[rest].ty), None, true)
             }
         };
         let expected = expected_scheme_type
@@ -1275,10 +1281,76 @@ fn verify_instantiated_call_arguments(
             &decoder,
             value.raw() as usize,
             &mut materialization.semantic_types,
+            0,
         )?
         .ok_or_else(|| {
             IrVerifyError::new("generic call argument has no closed checked type")
         })?;
+        let actual = match actual {
+            CheckedArgumentType::EmptyList(declared) => {
+                let has_binders = expected_scheme_type
+                    .map(|id| scheme_type_contains_binders(store, id))
+                    .transpose()?
+                    .unwrap_or(false);
+                if !is_splice || has_binders || !matches!(expected, Type::List(_)) {
+                    return Err(IrVerifyError::new(
+                        "empty generic list splice has no concrete list contract",
+                    ));
+                }
+                if let Some(declared) = declared {
+                    ensure_closed_type(&declared)?;
+                    if !matches!(&declared, Type::List(_))
+                        || !declared.matches_expected(expected)
+                    {
+                        return Err(IrVerifyError::new(
+                            "empty list initializer disagrees with its checked slot type",
+                        ));
+                    }
+                }
+                continue;
+            }
+            CheckedArgumentType::ListItems(items) => {
+                let expected_item = expected_list_item(expected, !items.is_empty())
+                    .ok_or_else(|| {
+                        IrVerifyError::new(
+                            "generic list literal does not match a list parameter",
+                        )
+                    })?;
+                for item in &items {
+                    ensure_closed_type(item)?;
+                    if !item.matches_expected(expected_item) {
+                        return Err(IrVerifyError::new(
+                            "generic list item does not match its checked parameter slot",
+                        ));
+                    }
+                }
+                if let Some(id) = expected_scheme_type
+                    && matches!(
+                        store.scheme_type(id)?.tag,
+                        FullSchemeTypeTag::List | FullSchemeTypeTag::Validated
+                    )
+                {
+                    if let SchemeTypeExpectation::Encoded(item_id) = scheme_list_item(
+                        store,
+                        id,
+                        &mut materialization.semantic_types,
+                    )? {
+                        for item in &items {
+                            verify_row_evidence_match(
+                                store,
+                                scope,
+                                item_id,
+                                item,
+                                substitution,
+                                0,
+                            )?;
+                        }
+                    }
+                }
+                continue;
+            }
+            CheckedArgumentType::Known(actual) => actual,
+        };
         ensure_closed_type(&actual)?;
         if !actual.matches_expected(expected) {
             return Err(IrVerifyError::new(
@@ -1364,16 +1436,201 @@ fn checked_argument_type(
     decoder: &FullDecoder<'_>,
     instruction: usize,
     materialization: &mut TypeMaterializationBudget,
-) -> Result<Option<Type>, IrVerifyError> {
+    depth: usize,
+) -> Result<Option<CheckedArgumentType>, IrVerifyError> {
+    if depth > 128 {
+        return Err(IrVerifyError::new(
+            "generic call argument nesting is too deep",
+        ));
+    }
+    if decoder.is_empty_list_literal_expression(instruction)? {
+        return Ok(Some(CheckedArgumentType::EmptyList(None)));
+    }
+    match decoder.expression_view(instruction)? {
+        schema::ExprView::List(mut values) => {
+            let mut item_types = Vec::new();
+            for value in &mut values {
+                let Some(item) = checked_argument_type(
+                    store,
+                    decoder,
+                    value?.raw() as usize,
+                    materialization,
+                    depth + 1,
+                )?
+                else {
+                    return Ok(None);
+                };
+                match item {
+                    CheckedArgumentType::Known(ty) => item_types.push(ty),
+                    CheckedArgumentType::ListItems(items) => {
+                        let Some(ty) = merge_list_item_types(&items) else {
+                            return Ok(None);
+                        };
+                        item_types.push(ty);
+                    }
+                    CheckedArgumentType::EmptyList(_) => return Ok(None),
+                }
+            }
+            return Ok(Some(CheckedArgumentType::ListItems(item_types)));
+        }
+        schema::ExprView::Param(slot) if super::driver_owner_index(decoder.owner).is_none() => {
+            let (has_local_write, initializer) = decoder.local_immutable_let_initializer(slot)?;
+            if has_local_write {
+                let slot_type = decoder.checked_slot_type(slot)?;
+                let Some(initializer) = initializer else {
+                    return slot_type
+                        .map(|type_id| {
+                            store
+                                .semantic
+                                .to_type_with_budget(type_id, materialization)
+                                .map(CheckedArgumentType::Known)
+                        })
+                        .transpose();
+                };
+                let Some(type_id) = slot_type else {
+                    return checked_argument_type(
+                        store,
+                        decoder,
+                        initializer,
+                        materialization,
+                        depth + 1,
+                    );
+                };
+                let declared = store
+                    .semantic
+                    .to_type_with_budget(type_id, materialization)?;
+                if declared.contains_any() {
+                    return Ok(Some(CheckedArgumentType::Known(declared)));
+                }
+                let Some(actual) = checked_argument_type(
+                    store,
+                    decoder,
+                    initializer,
+                    materialization,
+                    depth + 1,
+                )?
+                else {
+                    return Ok(None);
+                };
+                return match actual {
+                    CheckedArgumentType::Known(actual)
+                        if actual.matches_expected(&declared) =>
+                    {
+                        Ok(Some(CheckedArgumentType::Known(actual)))
+                    }
+                    CheckedArgumentType::ListItems(items) => {
+                        let Some(expected_item) =
+                            expected_list_item(&declared, !items.is_empty())
+                        else {
+                            return Ok(None);
+                        };
+                        if items
+                            .iter()
+                            .all(|item| item.matches_expected(expected_item))
+                        {
+                            Ok(Some(CheckedArgumentType::ListItems(items)))
+                        } else {
+                            Ok(None)
+                        }
+                    }
+                    CheckedArgumentType::EmptyList(_) => Ok(Some(
+                        CheckedArgumentType::EmptyList(Some(declared)),
+                    )),
+                    _ => Ok(None),
+                };
+            } else if let Some(type_id) = decoder.checked_slot_type(slot)? {
+                return store
+                    .semantic
+                    .to_type_with_budget(type_id, materialization)
+                    .map(|ty| Some(CheckedArgumentType::Known(ty)));
+            }
+        }
+        _ => {}
+    }
     let instruction = u32::try_from(instruction)
         .map_err(|_| IrVerifyError::new("checked argument instruction is out of bounds"))?;
     if let Some(type_id) = checked_expression_type_id(store, instruction) {
         return store
             .semantic
             .to_type_with_budget(type_id, materialization)
-            .map(Some);
+            .map(|ty| Some(CheckedArgumentType::Known(ty)));
     }
-    decoder.derive_checked_expression_type(instruction as usize)
+    decoder
+        .derive_checked_expression_type(instruction as usize)
+        .map(|ty| ty.map(CheckedArgumentType::Known))
+}
+
+fn merge_list_item_types(items: &[Type]) -> Option<Type> {
+    let mut items = items.iter();
+    let mut item = items.next()?.clone();
+    for next in items {
+        item = merge_list_literal_item_ty(&item, next)?;
+    }
+    Some(Type::List(Box::new(item)))
+}
+
+fn expected_list_item(ty: &Type, nonempty: bool) -> Option<&Type> {
+    match ty {
+        Type::List(item) => Some(item),
+        Type::Validated(validated)
+            if nonempty && validated.validation() == Validation::NonEmpty =>
+        {
+            let Type::List(item) = validated.base() else {
+                return None;
+            };
+            Some(item)
+        }
+        _ => None,
+    }
+}
+
+fn scheme_type_contains_binders(
+    store: &FullStore,
+    root: SchemeTypeId,
+) -> Result<bool, IrVerifyError> {
+    let mut pending = vec![root];
+    let mut visited = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let node = store.scheme_type(id)?;
+        match node.tag {
+            FullSchemeTypeTag::Parameter => return Ok(true),
+            FullSchemeTypeTag::List
+            | FullSchemeTypeTag::Stream
+            | FullSchemeTypeTag::Set
+            | FullSchemeTypeTag::Optional => pending.push(SchemeTypeId::from_raw(node.first)?),
+            FullSchemeTypeTag::Map | FullSchemeTypeTag::Result => {
+                pending.push(SchemeTypeId::from_raw(node.first)?);
+                pending.push(SchemeTypeId::from_raw(node.second)?);
+            }
+            FullSchemeTypeTag::Record => {
+                if node.first != IR_NONE {
+                    return Ok(true);
+                }
+                for field in bounded(
+                    node.children,
+                    &store.scheme_fields,
+                    "scheme record field range is invalid",
+                )? {
+                    pending.push(field.ty);
+                }
+            }
+            FullSchemeTypeTag::Union => {
+                for child in bounded(
+                    node.children,
+                    &store.scheme_children,
+                    "scheme child range is invalid",
+                )? {
+                    pending.push(*child);
+                }
+            }
+            FullSchemeTypeTag::Validated => pending.push(SchemeTypeId::from_raw(node.first)?),
+            FullSchemeTypeTag::Ground => {}
+        }
+    }
+    Ok(false)
 }
 
 fn checked_expression_type_id(store: &FullStore, instruction: u32) -> Option<TypeId> {

@@ -5,6 +5,7 @@ use super::{
     api_spec, collection_item_ty,
 };
 use crate::diagnostic::{DiagnosticCode, FixHint};
+use crate::sema::types::merge_list_literal_item_ty;
 use crate::syntax::arena::{
     ArenaCompQualifier, ArenaExprKind, ArenaExprOrRun, ArenaFmtPart, ArenaProgram, ArenaRange,
     ArenaRecordFieldKind, ArenaSpawnForm, ArenaSpawnTarget, ArenaWaitForm, BlockId, ExprId,
@@ -29,22 +30,6 @@ pub(super) fn expr_or_run_span_arena(arena: &ArenaProgram, value: ArenaExprOrRun
         ArenaExprOrRun::Expr(id) => arena.arena.expr(id).span,
         ArenaExprOrRun::Run(run_id) => arena.arena.span(arena.arena.run_form(run_id).span),
     }
-}
-
-pub(super) fn merge_list_literal_item_ty(current: &Type, next: &Type) -> Option<Type> {
-    if next.matches_expected(current) {
-        return Some(current.clone());
-    }
-    if current.matches_expected(next) {
-        return Some(next.clone());
-    }
-    if matches!(
-        (current, next),
-        (Type::Str, Type::Path) | (Type::Path, Type::Str)
-    ) {
-        return Some(Type::Any);
-    }
-    None
 }
 
 #[allow(dead_code)]
