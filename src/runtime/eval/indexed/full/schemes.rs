@@ -35,10 +35,6 @@ impl FullSchemeId {
             .then_some(Self(raw))
             .ok_or_else(|| super::IrVerifyError::new("full scheme id is invalid"))
     }
-
-    pub(super) fn raw(self) -> u32 {
-        self.0
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -255,7 +251,7 @@ impl FullStore {
 }
 
 impl FullBuilder {
-    pub(in crate::runtime::eval) fn intern_scheme(
+    pub(super) fn intern_scheme(
         &mut self,
         scheme: &TypeScheme,
     ) -> Result<FullSchemeId, IrBuildError> {
@@ -425,7 +421,7 @@ impl FullBuilder {
         Ok(())
     }
 
-    pub(in crate::runtime::eval) fn record_scheme_body_fact(
+    pub(super) fn record_scheme_body_fact(
         &mut self,
         function: IrFunctionId,
         scheme: FullSchemeId,
@@ -447,7 +443,7 @@ impl FullBuilder {
         Ok(())
     }
 
-    pub(in crate::runtime::eval) fn finish_scheme_body_facts(
+    pub(super) fn finish_scheme_body_facts(
         &mut self,
         scheme: FullSchemeId,
         facts_start: usize,

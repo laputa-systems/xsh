@@ -6060,7 +6060,7 @@ impl Evaluator {
             .insert(name.into(), binding);
     }
 
-    pub(super) fn publish_binding_identity(&mut self, binding: &Binding) {
+    fn publish_binding_identity(&mut self, binding: &Binding) {
         if let Some(identity) = binding.identity.clone() {
             Arc::make_mut(&mut self.binding_values).insert(
                 identity,
@@ -6073,7 +6073,7 @@ impl Evaluator {
         }
     }
 
-    pub(super) fn binding_by_identity(
+    fn binding_by_identity(
         &self,
         identity: &RuntimeBindingIdentity,
     ) -> Option<&Binding> {
@@ -6099,38 +6099,6 @@ impl Evaluator {
 
     pub(super) fn retain_binding_namespace(&self, namespace: u64) -> BindingNamespaceLease {
         self.binding_namespace_leases.acquire(namespace)
-    }
-
-    fn assign(&mut self, name: &str, value: Value, span: Span) -> Result<(), RuntimeError> {
-        let interned = Name::intern(name);
-        for index in (0..self.scopes.len()).rev() {
-            if self.scopes[index].contains_key(&interned) {
-                let target_scope = self.scope_ids[index];
-                self.transfer_owned_host_resources_in_value(&value, target_scope);
-                let identity = {
-                    let binding = self.scopes[index]
-                        .get_mut(&interned)
-                        .expect("binding existence checked");
-                    if !binding.mutable {
-                        return Err(RuntimeError::new(
-                            "immutable-binding",
-                            "cannot assign to immutable binding",
-                        )
-                        .with_span(span));
-                    }
-                    binding.value = value.clone();
-                    binding.identity.clone()
-                };
-                if let Some(identity) = identity {
-                    if let Some(binding) = Arc::make_mut(&mut self.binding_values).get_mut(&identity) {
-                        binding.value = value;
-                    }
-                }
-                self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
-                return Ok(());
-            }
-        }
-        Err(RuntimeError::new("unresolved-name", name).with_span(span))
     }
 
     pub(super) fn assign_binding_identity(
