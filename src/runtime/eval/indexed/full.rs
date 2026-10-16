@@ -2390,7 +2390,12 @@ impl FullBuilder {
                     });
                 }
                 if let Some(type_id) = type_id {
-                    signature_params.push((name, type_id, u32::from(flags & 0b11)));
+                    signature_params.push((
+                        name,
+                        type_id,
+                        body.param_defaults[index].is_some(),
+                        body.param_rest[index],
+                    ));
                 }
             }
             for capture in &body.captures {
@@ -2474,11 +2479,40 @@ impl FullBuilder {
                         &executable_callable_type(checked),
                     )?
                 } else {
-                    self.semantic.intern_signature_parts(
+                    let params = signature_params
+                        .iter()
+                        .map(|(name, type_id, defaulted, rest)| {
+                            let ty = self.store.semantic.to_type(*type_id).map_err(|_| {
+                                IrBuildError::format(
+                                    "function_signature_parameter_type",
+                                    Some(unit.source_span()),
+                                    0,
+                                    self.store.tags.len(),
+                                )
+                            })?;
+                            Ok(CallableParamType {
+                                name: *name,
+                                ty,
+                                defaulted: *defaulted,
+                                rest: *rest,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, IrBuildError>>()?;
+                    let return_ty = self.store.semantic.to_type(return_type).map_err(|_| {
+                        IrBuildError::format(
+                            "function_signature_return_type",
+                            Some(unit.source_span()),
+                            0,
+                            self.store.tags.len(),
+                        )
+                    })?;
+                    self.semantic.intern_signature(
                         &mut self.store.semantic,
-                        &signature_params,
-                        return_type,
-                        None,
+                        &CallableType {
+                            params,
+                            return_ty: Box::new(return_ty),
+                            effects: None,
+                        },
                     )?
                 };
                 FullCallableContract::Ground(signature)
@@ -28679,6 +28713,77 @@ proc local() [env, error] -> Int {
                 );
             }
         });
+    }
+
+    #[test]
+    fn ground_parameter_signature_flags_preserve_defaulted_and_rest_meanings() {
+        let source_id = SourceId::new(0);
+        let span = Span::new(source_id, 0, 0);
+        let symbols = crate::symbol::SymbolOwner::new();
+        for (defaulted, rest, expected_flags) in [
+            (false, false, 0),
+            (true, false, 1),
+            (false, true, 2),
+            (true, true, 3),
+        ] {
+            symbols.clone().with_current(|| {
+                let name = Name::intern("value");
+                let scratch = Rc::new(RefCell::new(BuildScratch::default()));
+                let body = FunctionBuild {
+                    params: SmallVec::from_vec(vec![name]),
+                    param_kinds: SmallVec::from_vec(vec![LoweredParamKind::Typed(
+                        LoweredType::Int,
+                    )]),
+                    param_checks: SmallVec::from_vec(vec![None]),
+                    param_rest: SmallVec::from_vec(vec![rest]),
+                    param_defaults: SmallVec::from_vec(vec![defaulted.then_some(
+                        LoweredValue::OmittedArgument,
+                    )]),
+                    captures: SmallVec::new(),
+                    return_kind: LoweredReturnKind::Plain(LoweredType::Int),
+                    return_check: None,
+                    checked_return_type: None,
+                    checked_function_signature: None,
+                    slot_count: 1,
+                    slot_type_facts: vec![None],
+                    body: Vec::new(),
+                    scheme: None,
+                    scheme_body_types: BTreeMap::new(),
+                    scheme_tail_types: BTreeMap::new(),
+                    scratch,
+                };
+                let unit = LoweredFunctionUnit {
+                    key: LoweredFunctionKey::Name(Name::intern("selected")),
+                    kind: LoweredFunctionKind::Pure,
+                    source_span: span,
+                    definition_span: span,
+                    owner: None,
+                    param_count: 1,
+                    capture_count: 0,
+                    slot_count: 1,
+                    dependency_edges: Vec::new(),
+                    body: Some(body),
+                    blocker: None,
+                    blocker_detail: None,
+                    scc_member_count: 1,
+                    scc_group: None,
+                };
+                let mut builder = FullBuilder::new(source_id);
+                builder.predeclare(&[&unit]).unwrap();
+                let FullCallableContract::Ground(signature) =
+                    builder.store.functions[0].contract
+                else {
+                    panic!("ground function has a ground signature")
+                };
+                let flags = builder
+                    .store
+                    .semantic
+                    .signature_param(signature, 0)
+                    .unwrap()
+                    .2;
+                assert_eq!(flags, expected_flags, "defaulted={defaulted}, rest={rest}");
+            });
+        }
     }
 
     #[test]
