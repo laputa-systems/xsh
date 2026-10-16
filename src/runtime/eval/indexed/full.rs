@@ -17439,6 +17439,7 @@ run true
             "pure head(prefix, ...items: List[Int]) { prefix }\n\
              pure caller(tail: List[Int]) -> Int { head(prefix: 7, @tail) }\n",
         );
+        let _symbols = program.symbol_owner().enter();
         FullVerifier::verify(&program).unwrap();
         let call = scheme_fixture_call(&program, "head");
         let arguments = scheme_fixture_call_arguments(&program, call);
