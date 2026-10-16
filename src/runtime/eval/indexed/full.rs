@@ -28990,13 +28990,86 @@ proc local() [env, error] -> Int {
             .iter()
             .position(|param| param.flags & 4 != 0)
             .unwrap();
+        let (function_index, parameter_offset) = program
+            .store
+            .functions
+            .iter()
+            .enumerate()
+            .find_map(|(function_index, function)| {
+                let params = function.params.bounds(program.store.params.len())?;
+                parameter
+                    .checked_sub(params.start)
+                    .filter(|offset| *offset < params.len())
+                    .map(|offset| (function_index, offset))
+            })
+            .expect("default parameter belongs to a function");
+        let signature_with_parameter_flags = |defaulted, rest| {
+            let FullCallableContract::Ground(signature) =
+                program.store.functions[function_index].contract
+            else {
+                panic!("default parameter function has a ground signature")
+            };
+            let parameter_count = program
+                .store
+                .semantic
+                .signature_param_count(signature)
+                .unwrap();
+            let mut signature_params = Vec::with_capacity(parameter_count);
+            for offset in 0..parameter_count {
+                let (name, ty, flags) = program
+                    .store
+                    .semantic
+                    .signature_param(signature, offset)
+                    .unwrap();
+                signature_params.push(SignatureParamParts {
+                    name,
+                    ty,
+                    defaulted: if offset == parameter_offset {
+                        defaulted
+                    } else {
+                        flags & 1 != 0
+                    },
+                    rest: if offset == parameter_offset {
+                        rest
+                    } else {
+                        flags & 2 != 0
+                    },
+                });
+            }
+            let return_type = program
+                .store
+                .semantic
+                .signature_return_type(signature)
+                .unwrap();
+            let mut builder = FullBuilder::new(program.store.source_id);
+            builder.store.semantic = program.store.semantic.clone();
+            builder
+                .semantic
+                .intern_signature_parts(
+                    &mut builder.store.semantic,
+                    &signature_params,
+                    return_type,
+                    None,
+                )
+                .unwrap()
+        };
         let mut missing_default = program.clone();
         missing_default.store.params[parameter].flags &= !2;
         assert!(
             FullVerifier::verify(&missing_default)
                 .unwrap_err()
                 .message
-                .contains("non-rest defaulted parameter entry")
+                .contains("function parameter metadata disagrees with its signature")
+        );
+        let mut missing_default_entry = program.clone();
+        missing_default_entry.store.params[parameter].flags &= !2;
+        missing_default_entry.store.functions[function_index].contract =
+            FullCallableContract::Ground(signature_with_parameter_flags(false, false));
+        assert!(
+            FullVerifier::verify(&missing_default_entry)
+                .unwrap_err()
+                .message
+                .contains("expression default metadata requires a non-rest defaulted parameter entry")
         );
         let mut inconsistent_entry = program.clone();
         inconsistent_entry.store.params[parameter].flags &= !4;
@@ -29004,15 +29077,25 @@ proc local() [env, error] -> Int {
             FullVerifier::verify(&inconsistent_entry)
                 .unwrap_err()
                 .message
-                .contains("entry does not match")
+                .contains("parameter default entry does not match its parameter")
         );
-        let mut rest_default = program;
+        let mut rest_default = program.clone();
         rest_default.store.params[parameter].flags |= 1;
         assert!(
             FullVerifier::verify(&rest_default)
                 .unwrap_err()
                 .message
-                .contains("non-rest defaulted parameter entry")
+                .contains("function parameter metadata disagrees with its signature")
+        );
+        let mut rest_default_entry = program;
+        rest_default_entry.store.params[parameter].flags |= 1;
+        rest_default_entry.store.functions[function_index].contract =
+            FullCallableContract::Ground(signature_with_parameter_flags(true, true));
+        assert!(
+            FullVerifier::verify(&rest_default_entry)
+                .unwrap_err()
+                .message
+                .contains("expression default metadata requires a non-rest defaulted parameter entry")
         );
     }
 
