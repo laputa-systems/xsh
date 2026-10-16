@@ -1861,7 +1861,7 @@ fn verify_scheme_argument_evidence(
         }
         FullSchemeTypeTag::Union => {
             let members = match actual_shape {
-                Type::Union(members) => members.iter().map(|member| member.as_ref()).collect(),
+                Type::Union(members) => members.iter().collect(),
                 actual => vec![actual],
             };
             let children = bounded(

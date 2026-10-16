@@ -17534,11 +17534,13 @@ run true
         let decoder = stage_view_decoder(&program.store);
         assert!(call_arguments.iter().any(|arguments| {
             arguments.iter().any(|(tag, value)| {
-                *tag == 1
-                    && matches!(
-                        decoder.expression_view(*value as usize),
-                        Ok(schema::ExprView::List(mut values)) if values.next().is_none()
-                    )
+                if *tag != 1 {
+                    return false;
+                }
+                match decoder.expression_view(*value as usize) {
+                    Ok(schema::ExprView::List(mut values)) => values.next().is_none(),
+                    _ => false,
+                }
             })
         }));
 
@@ -17641,10 +17643,10 @@ run true
         let tail_list = function_instruction_indices(&program, "use_rest", FullTag::ExprList)
             .into_iter()
             .find(|instruction| {
-                matches!(
-                    decoder.expression_view(*instruction),
-                    Ok(schema::ExprView::List(mut values)) if values.next().is_some()
-                )
+                match decoder.expression_view(*instruction) {
+                    Ok(schema::ExprView::List(mut values)) => values.next().is_some(),
+                    _ => false,
+                }
             })
             .expect("caller contains the nonempty tail initializer");
         let schema::ExprView::List(mut tail_items) = decoder.expression_view(tail_list).unwrap()
