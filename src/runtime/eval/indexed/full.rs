@@ -7222,8 +7222,6 @@ impl<'a> FullDecoder<'a> {
             schema::ExprView::Duration(_) => Ok(Some(Type::Duration)),
             schema::ExprView::Unit => Ok(Some(Type::Unit)),
             schema::ExprView::Int(_) => Ok(Some(Type::Int)),
-            // These operators preserve their scalar type only when both exact
-            // operands agree; unsupported or unknown shapes stay unproved.
             schema::ExprView::Binary {
                 op,
                 left,
@@ -7243,6 +7241,15 @@ impl<'a> FullDecoder<'a> {
                 let left_type = left_type.unvalidated();
                 let right_type = right_type.unvalidated();
                 let result = match (op, left_type, right_type) {
+                    (
+                        BinaryOp::Add
+                        | BinaryOp::Sub
+                        | BinaryOp::Mul
+                        | BinaryOp::Div
+                        | BinaryOp::Rem,
+                        Type::Int,
+                        Type::Int,
+                    ) => Some(Type::Int),
                     (
                         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div,
                         Type::Float,
@@ -17768,13 +17775,18 @@ run true
             .store
             .scheme_type(program.store.scheme_params[scheme_params.start + 2].ty)
             .unwrap();
-        assert_eq!(rest_node.tag, schema::FullSchemeTypeTag::Ground);
+        assert_eq!(rest_node.tag, schema::FullSchemeTypeTag::List);
+        let rest_item_node = program
+            .store
+            .scheme_type(SchemeTypeId::from_raw(rest_node.first).unwrap())
+            .unwrap();
+        assert_eq!(rest_item_node.tag, schema::FullSchemeTypeTag::Ground);
         let rest_type = program
             .store
             .semantic
-            .to_type(TypeId::from_raw(rest_node.first).unwrap())
+            .to_type(TypeId::from_raw(rest_item_node.first).unwrap())
             .unwrap();
-        assert!(matches!(rest_type, Type::List(item) if *item == Type::Int));
+        assert_eq!(rest_type, Type::Int);
         let calls = scheme_fixture_calls(&program, "select");
         assert_eq!(calls.len(), 5);
         let call_arguments = calls
@@ -17975,15 +17987,14 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .iter()
             .map(|instruction| scheme_fixture_call_arguments(&program, *instruction))
             .collect::<Vec<_>>();
-        let empty_call = call_arguments
+        let use_empty = scheme_fixture_function(&program, "use_empty");
+        let use_empty_instructions = program
+            .store
+            .function_instruction_range(use_empty)
+            .unwrap();
+        let empty_call = calls
             .iter()
-            .position(|arguments| {
-                let value = arguments[1].1 as usize;
-                match decoder.expression_view(value) {
-                    Ok(schema::ExprView::List(mut items)) => items.next().is_none(),
-                    _ => false,
-                }
-            })
+            .position(|instruction| use_empty_instructions.contains(&(*instruction as usize)))
             .expect("fixed empty list call exists");
         let heterogeneous_call = 1 - empty_call;
         let list_instruction = call_arguments[heterogeneous_call][1].1 as usize;
@@ -18248,6 +18259,30 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             Type::List(Box::new(Type::UInt))
         );
 
+        let list_int_argument = scheme_fixture_call_arguments(&program, list_int)[0].1 as usize;
+        let decoder = stage_view_decoder(&program.store);
+        let schema::ExprView::List(mut list_items) =
+            decoder.expression_view(list_int_argument).unwrap()
+        else {
+            panic!("negative integer argument is a list literal");
+        };
+        let negative_item = list_items.next().unwrap().unwrap().raw() as usize;
+        let schema::ExprView::Binary {
+            op: BinaryOp::Sub,
+            right,
+            ..
+        } = decoder.expression_view(negative_item).unwrap()
+        else {
+            panic!("negative integer literal lowers to subtraction");
+        };
+        let right = right.raw() as usize;
+        let mut malformed_integer_operand = program.clone();
+        let payload = malformed_integer_operand.store.data[right].range();
+        malformed_integer_operand.store.tags[right] = FullTag::ExprBool;
+        malformed_integer_operand.store.data[right].rhs = 1;
+        malformed_integer_operand.store.extra[payload.start as usize] = 1;
+        assert!(FullVerifier::verify(&malformed_integer_operand).is_err());
+
         let mut forged_list = program;
         let uint_argument = type_argument(&forged_list, list_uint);
         let uint_result = result_type(&forged_list, list_uint);
@@ -18287,20 +18322,22 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
              pure collect_uint(prefix, ...items: List[UInt]) { prefix }\n\
              pure run_int() -> Int { collect_int(-1, 2) }\n\
              pure run_uint() -> UInt { collect_uint(1KiB, 2KiB) }\n\
-             pure run_uint_prefix() -> UInt { collect_int(1KiB, 2) }\n",
+             pure run_uint_prefix() -> UInt { collect_int(1KiB, 2) }\n\
+             pure run_int_rest_uint() -> Int { collect_int(-1, 2KiB) }\n\
+             pure run_uint_rest_int() -> UInt { collect_uint(1KiB, 2) }\n",
         );
         assert!(homogeneous.diagnostics.is_empty(), "{:?}", homogeneous.diagnostics);
 
         for (name, source) in [
             (
-                "generic-rest-int-then-uint.xsh",
+                "generic-rest-int-then-str.xsh",
                 "pure collect_int(prefix, ...items: List[Int]) { prefix }\n\
-                 pure run_int_then_uint() -> Int { collect_int(-1, 1KiB) }\n",
+                 pure run_int_then_str() -> Int { collect_int(-1, \"wrong\") }\n",
             ),
             (
-                "generic-rest-uint-then-int.xsh",
+                "generic-rest-uint-then-str.xsh",
                 "pure collect_uint(prefix, ...items: List[UInt]) { prefix }\n\
-                 pure run_uint_then_int() -> UInt { collect_uint(1KiB, -1) }\n",
+                 pure run_uint_then_str() -> UInt { collect_uint(1KiB, \"wrong\") }\n",
             ),
         ] {
             let checked = check(name, source);
