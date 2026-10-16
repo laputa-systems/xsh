@@ -1,6 +1,11 @@
 pub(in crate::runtime::eval) mod decode;
 pub(in crate::runtime::eval) mod in_place;
 pub(in crate::runtime::eval) mod schema;
+mod verify_schemes;
+mod schemes;
+use schemes::{
+    FullCallableContract, FullSchemeId, FullSchemeTypeNode, SchemeTypeId,
+};
 
 use decode::{BorrowCodec, DecodeContext, ErrorExprView, ListView, StageRef};
 #[cfg(test)]
@@ -29,11 +34,12 @@ use crate::runtime::eval::{
     LoweredRunArg, LoweredRunArgKind, LoweredRunCapture, LoweredRunEnv, LoweredRunPipelineSegment,
     LoweredRunRedirection, LoweredSpawnRun, LoweredStatsValue, LoweredStrPredicate,
     LoweredTagValue, LoweredTopLevelSlot, LoweredTopLevelSlots, LoweredType, LoweredTypeCheck,
-    LoweredValue, PreparedConstantValue, ProgramBuild, ReduceByOp, ScanBytes, ScanCheck,
+    LoweredParamKind, LoweredValue, PreparedConstantValue, ProgramBuild, ReduceByOp, ScanBytes, ScanCheck,
     ScanCondition, CheckedPatternVariantKey, CheckedPatternVariantKind,
 };
 use crate::runtime::value::{DurationValue, FloatValue, FunctionName, PathValue, RegexValue};
 use crate::sema::check::CompactDeclOutput;
+use crate::sema::schemes::SchemeType;
 use crate::sema::types::{CallableParamType, CallableType, ModuleExportType, Type};
 use crate::source::{SourceId, SourceMap, Span};
 use crate::symbol::{Name, NameText, QualifiedName, Symbol};
@@ -305,7 +311,7 @@ struct FullDriverProgram {
 #[repr(C)]
 struct FullFunction {
     name: u32,
-    signature: SignatureId,
+    contract: FullCallableContract,
     params: IrRange,
     captures: IrRange,
     body: u32,
@@ -332,7 +338,6 @@ struct FullBlock {
 #[repr(C)]
 struct FullParam {
     name: u32,
-    type_id: TypeId,
     flags: u8,
     reserved: [u8; 3],
 }
@@ -455,13 +460,13 @@ impl FunctionSignatureIndex {
             } else {
                 &mut entry.proc
             };
-            *lookup = match *lookup {
-                FunctionSignatureLookup::Missing => {
-                    FunctionSignatureLookup::Unique(function.signature)
+            *lookup = match (function.contract, *lookup) {
+                (FullCallableContract::Ground(signature), FunctionSignatureLookup::Missing) => {
+                    FunctionSignatureLookup::Unique(signature)
                 }
-                FunctionSignatureLookup::Unique(_) | FunctionSignatureLookup::Ambiguous => {
-                    FunctionSignatureLookup::Ambiguous
-                }
+                (_, FunctionSignatureLookup::Missing)
+                | (_, FunctionSignatureLookup::Unique(_))
+                | (_, FunctionSignatureLookup::Ambiguous) => FunctionSignatureLookup::Ambiguous,
             };
         }
         Ok(Self { functions })
@@ -538,6 +543,7 @@ struct FullStore {
     checked_expr_types: Vec<FullCheckedExprType>,
     /// Sparse checker-selected targets for direct user-function calls.
     checked_call_targets: Vec<FullCheckedCallTarget>,
+    checked_call_results: Vec<schemes::FullCheckedCallResult>,
     /// Exact nominal payload fields attached to the checked pattern producers.
     checked_pattern_variants:
         BTreeMap<CheckedPatternVariantKey, FullPatternVariantSchema>,
@@ -547,6 +553,25 @@ struct FullStore {
         BTreeMap<CheckedPatternVariantKey, FullPatternVariantSchema>,
     function_instruction_starts: Vec<u32>,
     function_metadata: Vec<FullFunctionMetadata>,
+    schemes: Vec<schemes::FullScheme>,
+    scheme_types: Vec<FullSchemeTypeNode>,
+    scheme_fields: Vec<schemes::FullSchemeField>,
+    scheme_children: Vec<SchemeTypeId>,
+    scheme_type_parameters: Vec<schemes::FullSchemeTypeParameter>,
+    scheme_row_parameters: Vec<schemes::FullSchemeRowParameter>,
+    scheme_row_lacks: Vec<u32>,
+    scheme_params: Vec<schemes::FullSchemeParam>,
+    scheme_validations: Vec<schemes::FullSchemeValidation>,
+    scheme_effects: Vec<Effect>,
+    scheme_schema_expectations: Vec<schemes::FullSchemeSchemaExpectation>,
+    scheme_schema_instances: Vec<schemes::FullSchemeSchemaInstance>,
+    scheme_schema_arguments: Vec<TypeId>,
+    scheme_schema_children: Vec<schemes::FullSchemeSchemaChild>,
+    call_instantiations: Vec<schemes::FullCallInstantiation>,
+    call_type_arguments: Vec<schemes::FullTypeArgument>,
+    call_row_arguments: Vec<schemes::FullRowArgument>,
+    call_row_fields: Vec<schemes::FullRowEvidenceField>,
+    scheme_body_facts: Vec<schemes::FullSchemeBodyFact>,
     params: Vec<FullParam>,
     param_cold: Vec<FullParamCold>,
     captures: Vec<FullCapture>,
@@ -598,10 +623,30 @@ impl Default for FullStore {
             slot_type_facts: Vec::new(),
             checked_expr_types: Vec::new(),
             checked_call_targets: Vec::new(),
+            checked_call_results: Vec::new(),
             checked_pattern_variants: BTreeMap::new(),
             declared_pattern_variants: BTreeMap::new(),
             function_instruction_starts: Vec::new(),
             function_metadata: Vec::new(),
+            schemes: Vec::new(),
+            scheme_types: Vec::new(),
+            scheme_fields: Vec::new(),
+            scheme_children: Vec::new(),
+            scheme_type_parameters: Vec::new(),
+            scheme_row_parameters: Vec::new(),
+            scheme_row_lacks: Vec::new(),
+            scheme_params: Vec::new(),
+            scheme_validations: Vec::new(),
+            scheme_effects: Vec::new(),
+            scheme_schema_expectations: Vec::new(),
+            scheme_schema_instances: Vec::new(),
+            scheme_schema_arguments: Vec::new(),
+            scheme_schema_children: Vec::new(),
+            call_instantiations: Vec::new(),
+            call_type_arguments: Vec::new(),
+            call_row_arguments: Vec::new(),
+            call_row_fields: Vec::new(),
+            scheme_body_facts: Vec::new(),
             params: Vec::new(),
             param_cold: Vec::new(),
             captures: Vec::new(),
@@ -740,6 +785,7 @@ impl FullStore {
             + self.slot_type_facts.capacity() * size_of::<u32>()
             + self.checked_expr_types.capacity() * size_of::<FullCheckedExprType>()
             + self.checked_call_targets.capacity() * size_of::<FullCheckedCallTarget>()
+            + self.checked_call_results.capacity() * size_of::<schemes::FullCheckedCallResult>()
             + self
                 .checked_pattern_variants
                 .values()
@@ -758,6 +804,30 @@ impl FullStore {
                 .sum::<usize>()
             + self.function_instruction_starts.capacity() * size_of::<u32>()
             + self.function_metadata.capacity() * size_of::<FullFunctionMetadata>()
+            + self.schemes.capacity() * size_of::<schemes::FullScheme>()
+            + self.scheme_types.capacity() * size_of::<FullSchemeTypeNode>()
+            + self.scheme_fields.capacity() * size_of::<schemes::FullSchemeField>()
+            + self.scheme_children.capacity() * size_of::<SchemeTypeId>()
+            + self.scheme_type_parameters.capacity()
+                * size_of::<schemes::FullSchemeTypeParameter>()
+            + self.scheme_row_parameters.capacity()
+                * size_of::<schemes::FullSchemeRowParameter>()
+            + self.scheme_row_lacks.capacity() * size_of::<u32>()
+            + self.scheme_params.capacity() * size_of::<schemes::FullSchemeParam>()
+            + self.scheme_validations.capacity() * size_of::<schemes::FullSchemeValidation>()
+            + self.scheme_effects.capacity() * size_of::<Effect>()
+            + self.scheme_schema_expectations.capacity()
+                * size_of::<schemes::FullSchemeSchemaExpectation>()
+            + self.scheme_schema_instances.capacity()
+                * size_of::<schemes::FullSchemeSchemaInstance>()
+            + self.scheme_schema_arguments.capacity() * size_of::<TypeId>()
+            + self.scheme_schema_children.capacity()
+                * size_of::<schemes::FullSchemeSchemaChild>()
+            + self.call_instantiations.capacity() * size_of::<schemes::FullCallInstantiation>()
+            + self.call_type_arguments.capacity() * size_of::<schemes::FullTypeArgument>()
+            + self.call_row_arguments.capacity() * size_of::<schemes::FullRowArgument>()
+            + self.call_row_fields.capacity() * size_of::<schemes::FullRowEvidenceField>()
+            + self.scheme_body_facts.capacity() * size_of::<schemes::FullSchemeBodyFact>()
             + self.params.capacity() * size_of::<FullParam>()
             + self.param_cold.capacity() * size_of::<FullParamCold>()
             + self.captures.capacity() * size_of::<FullCapture>()
@@ -818,6 +888,7 @@ impl FullStore {
         self.slot_type_facts.shrink_to_fit();
         self.checked_expr_types.shrink_to_fit();
         self.checked_call_targets.shrink_to_fit();
+        self.checked_call_results.shrink_to_fit();
         for schema in self.checked_pattern_variants.values_mut() {
             schema.fields.shrink_to_fit();
         }
@@ -826,6 +897,25 @@ impl FullStore {
         }
         self.function_instruction_starts.shrink_to_fit();
         self.function_metadata.shrink_to_fit();
+        self.schemes.shrink_to_fit();
+        self.scheme_types.shrink_to_fit();
+        self.scheme_fields.shrink_to_fit();
+        self.scheme_children.shrink_to_fit();
+        self.scheme_type_parameters.shrink_to_fit();
+        self.scheme_row_parameters.shrink_to_fit();
+        self.scheme_row_lacks.shrink_to_fit();
+        self.scheme_params.shrink_to_fit();
+        self.scheme_validations.shrink_to_fit();
+        self.scheme_effects.shrink_to_fit();
+        self.scheme_schema_expectations.shrink_to_fit();
+        self.scheme_schema_instances.shrink_to_fit();
+        self.scheme_schema_arguments.shrink_to_fit();
+        self.scheme_schema_children.shrink_to_fit();
+        self.call_instantiations.shrink_to_fit();
+        self.call_type_arguments.shrink_to_fit();
+        self.call_row_arguments.shrink_to_fit();
+        self.call_row_fields.shrink_to_fit();
+        self.scheme_body_facts.shrink_to_fit();
         self.params.shrink_to_fit();
         self.param_cold.shrink_to_fit();
         self.captures.shrink_to_fit();
@@ -935,20 +1025,11 @@ impl FullProgram {
         &self,
         key: LoweredFunctionKey,
         kind: LoweredFunctionKind,
-    ) -> Result<Option<Vec<LoweredType>>, IrVerifyError> {
+    ) -> Result<Option<Vec<LoweredParamKind>>, IrVerifyError> {
         let Some(view) = self.function_view(key, kind)? else {
             return Ok(None);
         };
-        let function = self.store.functions[view.index];
-        let params = function
-            .params
-            .bounds(self.store.params.len())
-            .ok_or_else(|| IrVerifyError::new("function parameter range is invalid"))?;
-        self.store.params[params]
-            .iter()
-            .map(|param| lowered_type_from_type(&self.store.semantic.to_type(param.type_id)?))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Some)
+        Ok(Some(view.header()?.param_kinds.iter().copied().collect()))
     }
 
     pub(in crate::runtime::eval) fn function_view(
@@ -1441,6 +1522,19 @@ impl<'a> FullFunctionView<'a> {
         let mut param_checks = SmallVec::new();
         let mut param_rest = SmallVec::new();
         let mut param_defaults = SmallVec::new();
+        let contract = function.contract;
+        let scheme_params = match contract {
+            FullCallableContract::Ground(_) => None,
+            FullCallableContract::Scheme(scheme_id) => {
+                let scheme = self.program.store.scheme(scheme_id)?;
+                Some(
+                    scheme
+                        .params
+                        .bounds(self.program.store.scheme_params.len())
+                        .ok_or_else(|| IrVerifyError::new("scheme parameter range is invalid"))?,
+                )
+            }
+        };
         for (offset, param) in self.program.store.params[params.clone()].iter().enumerate() {
             let param_index = params.start + offset;
             let cold = self
@@ -1451,10 +1545,34 @@ impl<'a> FullFunctionView<'a> {
                 .ok()
                 .map(|index| self.program.store.param_cold[index]);
             param_names.push(Name::intern(self.program.store.string(param.name)?));
-            param_kinds.push(lowered_type_from_type(
-                &self.program.store.semantic.to_type(param.type_id)?,
-            )?);
-            param_checks.push(if cold.is_none_or(|cold| cold.validation == IR_NONE) {
+            let param_kind = match (contract, scheme_params.as_ref()) {
+                (FullCallableContract::Ground(signature), None) => {
+                    let (_, type_id, _) = self.program.store.semantic.signature_param(
+                        signature,
+                        offset,
+                    )?;
+                    LoweredParamKind::Typed(lowered_type_from_type(
+                        &self.program.store.semantic.to_type(type_id)?,
+                    )?)
+                }
+                (FullCallableContract::Scheme(_), Some(scheme_params)) => {
+                    let scheme_param = self
+                        .program
+                        .store
+                        .scheme_params
+                        .get(scheme_params.start + offset)
+                        .ok_or_else(|| IrVerifyError::new("scheme parameter is missing"))?;
+                    match scheme_type_physical_kind(&self.program.store, scheme_param.ty)? {
+                        Some(kind) => LoweredParamKind::Typed(kind),
+                        None => LoweredParamKind::Erased,
+                    }
+                }
+                _ => return Err(IrVerifyError::new("function contract parameter shape is invalid")),
+            };
+            param_kinds.push(param_kind);
+            param_checks.push(if matches!(param_kind, LoweredParamKind::Erased)
+                || cold.is_none_or(|cold| cold.validation == IR_NONE)
+            {
                 None
             } else {
                 let validation_id = cold.expect("checked above").validation;
@@ -1492,25 +1610,38 @@ impl<'a> FullFunctionView<'a> {
                 checked_type: None, mutable: capture.slot_and_flags & (1 << 31) != 0,
             });
         }
-        let return_type = self.program.store.semantic.to_type(
-            self.program
-                .store
-                .semantic
-                .signature_return_type(function.signature)?,
-        )?;
-        let return_check = return_type
-            .has_unsigned_constraint()
-            .then(|| LoweredTypeCheck {
-                name: Arc::from(return_type.to_string()),
-                ty: return_type.clone(),
-                schema: None,
-            });
-        let return_kind = match return_type {
-            Type::Result(ok, _) => LoweredReturnKind::Result(lowered_type_from_type(&ok)?),
-            Type::Optional(inner) if matches!(*inner, Type::Result(_, _)) => {
-                LoweredReturnKind::OptionalResult
+        let (return_kind, return_check) = match contract {
+            FullCallableContract::Ground(signature) => {
+                let return_type = self.program.store.semantic.to_type(
+                    self.program.store.semantic.signature_return_type(signature)?,
+                )?;
+                let return_check = return_type
+                    .has_unsigned_constraint()
+                    .then(|| LoweredTypeCheck {
+                        name: Arc::from(return_type.to_string()),
+                        ty: return_type.clone(),
+                        schema: None,
+                    });
+                (lowered_return_kind(return_type)?, return_check)
             }
-            ty => LoweredReturnKind::Plain(lowered_type_from_type(&ty)?),
+            FullCallableContract::Scheme(scheme_id) => {
+                let scheme = self.program.store.scheme(scheme_id)?;
+                let checked_return = TypeId::from_raw(function.checked_return_type)
+                    .map(|type_id| self.program.store.semantic.to_type(type_id))
+                    .transpose()?;
+                let return_check = checked_return
+                    .as_ref()
+                    .filter(|return_type| return_type.has_unsigned_constraint())
+                    .map(|return_type| LoweredTypeCheck {
+                        name: Arc::from(return_type.to_string()),
+                        ty: return_type.clone(),
+                        schema: None,
+                    });
+                (
+                    scheme_return_kind(&self.program.store, scheme.return_type)?,
+                    return_check,
+                )
+            }
         };
         Ok(FunctionHeader {
             params: param_names,
@@ -1637,6 +1768,16 @@ struct FullCheckpoint {
     driver_root: u32,
     checked_expr_types: usize,
     checked_call_targets: usize,
+    checked_call_results: usize,
+    scheme_types: usize,
+    scheme_fields: usize,
+    scheme_children: usize,
+    call_instantiations: usize,
+    call_type_arguments: usize,
+    call_row_arguments: usize,
+    call_row_fields: usize,
+    scheme_body_facts: usize,
+    scheme_validations: usize,
     params: usize,
     captures: usize,
     validations: usize,
@@ -1671,6 +1812,9 @@ pub(in crate::runtime::eval) struct FullBuilder {
     current_owner: Option<u32>,
     current_slot_count: u32,
     active_scratch: Option<Rc<RefCell<BuildScratch>>>,
+    active_scheme: Option<FullSchemeId>,
+    active_scheme_body_types: BTreeMap<BuildExprId, SchemeType>,
+    active_scheme_tail_types: BTreeMap<BuildStmtId, SchemeType>,
 }
 
 impl FullBuilder {
@@ -2137,9 +2281,81 @@ impl FullBuilder {
                 .map_or(IR_NONE, IrStringId::raw);
             let params_start = self.store.params.len();
             let captures_start = self.store.captures.len();
+            let scheme = body
+                .scheme
+                .as_deref()
+                .map(|scheme| self.intern_scheme(scheme))
+                .transpose()?;
+            let scheme_param_types = match scheme {
+                Some(scheme_id) => {
+                    let scheme = self
+                        .store
+                        .schemes
+                        .get(scheme_id.index())
+                        .ok_or_else(|| IrBuildError::format("scheme_id", None, 0, 0))?;
+                    let params = scheme
+                        .params
+                        .bounds(self.store.scheme_params.len())
+                        .ok_or_else(|| IrBuildError::format("scheme_params", None, 0, 0))?;
+                    if params.len() != body.params.len() {
+                        return Err(IrBuildError::format(
+                            "scheme_parameter_count",
+                            Some(unit.source_span()),
+                            0,
+                            self.store.tags.len(),
+                        ));
+                    }
+                    Some(
+                        self.store.scheme_params[params]
+                            .iter()
+                            .map(|param| param.ty)
+                            .collect::<Vec<_>>(),
+                    )
+                }
+                None => None,
+            };
             let mut signature_params = Vec::with_capacity(body.params.len());
             for (index, name) in body.params.iter().copied().enumerate() {
-                let type_id = self.intern_lowered_type(body.param_kinds[index])?;
+                let type_id = match scheme_param_types.as_ref() {
+                    Some(scheme_param_types) => {
+                        let expected = scheme_type_physical_kind(
+                            &self.store,
+                            scheme_param_types[index],
+                        )
+                        .map_err(|_| {
+                            IrBuildError::format(
+                                "scheme_parameter_physical_kind",
+                                Some(unit.source_span()),
+                                0,
+                                self.store.tags.len(),
+                            )
+                        })?
+                        .map_or(LoweredParamKind::Erased, LoweredParamKind::Typed);
+                        if body.param_kinds[index] != expected {
+                            return Err(IrBuildError::format(
+                                "scheme_parameter_physical_kind_mismatch",
+                                Some(unit.source_span()),
+                                0,
+                                self.store.tags.len(),
+                            ));
+                        }
+                        None
+                    }
+                    None => match body.param_kinds[index] {
+                        LoweredParamKind::Typed(kind) => {
+                            Some(self.intern_lowered_type(kind)?)
+                        }
+                        LoweredParamKind::Erased => None,
+                    },
+                };
+                if scheme.is_none() && type_id.is_none() {
+                    return Err(IrBuildError::format(
+                        "erased_parameter_without_scheme",
+                        Some(unit.source_span()),
+                        0,
+                        self.store.tags.len(),
+                    ));
+                }
                 let default = body.param_defaults[index]
                     .as_ref()
                     .filter(|value| !matches!(value, LoweredValue::OmittedArgument))
@@ -2162,7 +2378,6 @@ impl FullBuilder {
                     .map_err(|_| IrBuildError::format("parameter_overflow", None, 0, 0))?;
                 self.store.params.push(FullParam {
                     name: name_id,
-                    type_id,
                     flags,
                     reserved: [0; 3],
                 });
@@ -2173,7 +2388,9 @@ impl FullBuilder {
                         validation,
                     });
                 }
-                signature_params.push((name, type_id, u32::from(flags & 0b11)));
+                if let Some(type_id) = type_id {
+                    signature_params.push((name, type_id, u32::from(flags & 0b11)));
+                }
             }
             for capture in &body.captures {
                 let slot = u32::try_from(capture.slot)
@@ -2191,41 +2408,104 @@ impl FullBuilder {
                     slot_and_flags: slot | u32::from(capture.mutable) << 31,
                 });
             }
-            let checked_return_type = body
-                .checked_return_type
-                .as_ref()
-                .map(|ty| {
-                    self.semantic
-                        .intern_type(&mut self.store.semantic, &executable_type(ty))
-                })
-                .transpose()?
-                .map_or(IR_NONE, TypeId::raw);
-            let return_type = if let Some(check) = &body.return_check {
-                self.semantic
-                    .intern_type(&mut self.store.semantic, &executable_type(&check.ty))?
-            } else if body
-                .checked_return_type
-                .as_ref()
-                .is_some_and(Type::contains_typed_callable)
-            {
-                TypeId::from_raw(checked_return_type).ok_or_else(|| {
-                    IrBuildError::format("checked_callable_return_type", None, 0, 0)
-                })?
-            } else {
-                self.intern_return_type(body.return_kind)?
+            let checked_return_type = match scheme {
+                Some(scheme) => {
+                    let scheme_record = self
+                        .store
+                        .schemes
+                        .get(scheme.index())
+                        .ok_or_else(|| IrBuildError::format("scheme_id", None, 0, 0))?;
+                    let return_node = self
+                        .store
+                        .scheme_type(scheme_record.return_type)
+                        .map_err(|_| IrBuildError::format("scheme_return_type", None, 0, 0))?;
+                    match (return_node.tag, body.checked_return_type.as_ref()) {
+                        (schema::FullSchemeTypeTag::Ground, Some(ty)) => self
+                            .semantic
+                            .intern_type(&mut self.store.semantic, &executable_type(ty))?
+                            .raw(),
+                        (schema::FullSchemeTypeTag::Ground, None) | (_, None) => IR_NONE,
+                        (_, Some(_)) => {
+                            return Err(IrBuildError::format(
+                                "scheme_checked_return_type_shape",
+                                Some(unit.source_span()),
+                                0,
+                                self.store.tags.len(),
+                            ));
+                        }
+                    }
+                }
+                None => body
+                    .checked_return_type
+                    .as_ref()
+                    .map(|ty| {
+                        self.semantic
+                            .intern_type(&mut self.store.semantic, &executable_type(ty))
+                    })
+                    .transpose()?
+                    .map_or(IR_NONE, TypeId::raw),
             };
-            let signature = if let Some(checked) = &body.checked_function_signature {
-                self.semantic.intern_signature(
-                    &mut self.store.semantic,
-                    &executable_callable_type(checked),
-                )?
+            let contract = if let Some(scheme) = scheme {
+                let scheme_record = self
+                    .store
+                    .schemes
+                    .get(scheme.index())
+                    .ok_or_else(|| IrBuildError::format("scheme_id", None, 0, 0))?;
+                let scheme_return = scheme_return_kind(&self.store, scheme_record.return_type)
+                    .map_err(|_| {
+                        IrBuildError::format(
+                            "scheme_return_physical_kind",
+                            Some(unit.source_span()),
+                            0,
+                            self.store.tags.len(),
+                        )
+                    })?;
+                if scheme_return != body.return_kind {
+                    return Err(IrBuildError::format(
+                        "scheme_return_physical_kind_mismatch",
+                        Some(unit.source_span()),
+                        0,
+                        self.store.tags.len(),
+                    ));
+                }
+                if body.checked_function_signature.is_some() {
+                    return Err(IrBuildError::format(
+                        "scheme_ground_signature_conflict",
+                        Some(unit.source_span()),
+                        0,
+                        self.store.tags.len(),
+                    ));
+                }
+                FullCallableContract::Scheme(scheme)
             } else {
-                self.semantic.intern_signature_parts(
-                    &mut self.store.semantic,
-                    &signature_params,
-                    return_type,
-                    None,
-                )?
+                let return_type = if let Some(check) = &body.return_check {
+                    self.semantic
+                        .intern_type(&mut self.store.semantic, &executable_type(&check.ty))?
+                } else if body
+                    .checked_return_type
+                    .as_ref()
+                    .is_some_and(Type::contains_typed_callable)
+                {
+                    TypeId::from_raw(checked_return_type).ok_or_else(|| {
+                        IrBuildError::format("checked_callable_return_type", None, 0, 0)
+                    })?
+                } else {
+                    self.intern_return_type(body.return_kind)?
+                };
+                let signature = if let Some(checked) = &body.checked_function_signature {
+                    self.semantic.intern_signature(
+                        &mut self.store.semantic,
+                        &executable_callable_type(checked),
+                    )?
+                } else {
+                    self.semantic.intern_signature_parts(
+                        &mut self.store.semantic,
+                        &signature_params,
+                        return_type,
+                        None,
+                    )?
+                };
+                FullCallableContract::Ground(signature)
             };
             if body.slot_type_facts.len() != body.slot_count {
                 return Err(IrBuildError::format(
@@ -2253,7 +2533,7 @@ impl FullBuilder {
             self.function_ids.insert(unit.key(), function_id);
             self.store.functions.push(FullFunction {
                 name,
-                signature,
+                contract,
                 params,
                 captures,
                 body: IR_NONE,
@@ -2282,10 +2562,23 @@ impl FullBuilder {
         body: &FunctionBuild,
     ) -> Result<(), IrBuildError> {
         let instruction_start = self.store.tags.len();
+        let instruction_start_raw = u32::try_from(instruction_start)
+            .map_err(|_| IrBuildError::format("instruction_overflow", None, 0, 0))?;
+        let scheme = match self.store.functions[function.index()].contract {
+            FullCallableContract::Ground(_) => None,
+            FullCallableContract::Scheme(scheme) => Some(scheme),
+        };
+        let body_facts_start = self.store.scheme_body_facts.len();
         self.active_scratch = Some(body.scratch.clone());
+        self.active_scheme = scheme;
+        self.active_scheme_body_types = body.scheme_body_types.clone();
+        self.active_scheme_tail_types = body.scheme_tail_types.clone();
         let mut words = self.take_payload();
         let encoded = body.body.encode(self, &mut words);
         self.active_scratch = None;
+        self.active_scheme = None;
+        self.active_scheme_body_types.clear();
+        self.active_scheme_tail_types.clear();
         if let Err(error) = encoded {
             self.recycle_payload(words);
             return Err(error);
@@ -2306,8 +2599,10 @@ impl FullBuilder {
         })?;
         self.store.blocks[block.index()].flags |= BLOCK_FUNCTION_BODY;
         self.store.functions[function.index()].body = body_id;
-        self.store.function_instruction_starts[function.index()] = u32::try_from(instruction_start)
-            .map_err(|_| IrBuildError::format("instruction_overflow", None, 0, 0))?;
+        if let Some(scheme) = scheme {
+            self.finish_scheme_body_facts(scheme, body_facts_start)?;
+        }
+        self.store.function_instruction_starts[function.index()] = instruction_start_raw;
         Ok(())
     }
 
@@ -3016,6 +3311,12 @@ impl FullBuilder {
                     Box::new(Type::Error),
                 ))),
             ),
+            LoweredReturnKind::Erased => Err(IrBuildError::format(
+                "erased_return_without_scheme",
+                None,
+                0,
+                self.store.tags.len(),
+            )),
         }
     }
 
@@ -3057,6 +3358,16 @@ impl FullBuilder {
             driver_root: self.store.driver_root,
             checked_expr_types: self.store.checked_expr_types.len(),
             checked_call_targets: self.store.checked_call_targets.len(),
+            checked_call_results: self.store.checked_call_results.len(),
+            scheme_types: self.store.scheme_types.len(),
+            scheme_fields: self.store.scheme_fields.len(),
+            scheme_children: self.store.scheme_children.len(),
+            call_instantiations: self.store.call_instantiations.len(),
+            call_type_arguments: self.store.call_type_arguments.len(),
+            call_row_arguments: self.store.call_row_arguments.len(),
+            call_row_fields: self.store.call_row_fields.len(),
+            scheme_body_facts: self.store.scheme_body_facts.len(),
+            scheme_validations: self.store.scheme_validations.len(),
             params: self.store.params.len(),
             captures: self.store.captures.len(),
             validations: self.store.validations.len(),
@@ -3110,6 +3421,30 @@ impl FullBuilder {
         self.store
             .checked_call_targets
             .truncate(checkpoint.checked_call_targets);
+        self.store
+            .checked_call_results
+            .truncate(checkpoint.checked_call_results);
+        self.store.scheme_types.truncate(checkpoint.scheme_types);
+        self.store.scheme_fields.truncate(checkpoint.scheme_fields);
+        self.store
+            .scheme_children
+            .truncate(checkpoint.scheme_children);
+        self.store
+            .call_instantiations
+            .truncate(checkpoint.call_instantiations);
+        self.store
+            .call_type_arguments
+            .truncate(checkpoint.call_type_arguments);
+        self.store
+            .call_row_arguments
+            .truncate(checkpoint.call_row_arguments);
+        self.store.call_row_fields.truncate(checkpoint.call_row_fields);
+        self.store
+            .scheme_body_facts
+            .truncate(checkpoint.scheme_body_facts);
+        self.store
+            .scheme_validations
+            .truncate(checkpoint.scheme_validations);
         self.store.params.truncate(checkpoint.params);
         self.store.captures.truncate(checkpoint.captures);
         self.store.validations.truncate(checkpoint.validations);
@@ -3376,6 +3711,97 @@ fn lowered_type_from_type(ty: &Type) -> Result<LoweredType, IrVerifyError> {
             IrVerifyError::new("semantic type has no lowered runtime equivalent")
         }),
     }
+}
+
+fn scheme_type_physical_kind(
+    store: &FullStore,
+    type_id: SchemeTypeId,
+) -> Result<Option<LoweredType>, IrVerifyError> {
+    let node = store.scheme_type(type_id)?;
+    let kind = match node.tag {
+        schema::FullSchemeTypeTag::Ground => {
+            let type_id = TypeId::from_raw(node.first)
+                .ok_or_else(|| IrVerifyError::new("scheme ground type id is invalid"))?;
+            Some(lowered_type_from_type(
+                &store.semantic.to_type(type_id)?,
+            )?)
+        }
+        schema::FullSchemeTypeTag::Parameter => None,
+        schema::FullSchemeTypeTag::List => Some(LoweredType::List),
+        schema::FullSchemeTypeTag::Map => Some(LoweredType::Map),
+        schema::FullSchemeTypeTag::Stream => Some(LoweredType::Stream),
+        schema::FullSchemeTypeTag::Set => Some(LoweredType::Set),
+        schema::FullSchemeTypeTag::Result => Some(LoweredType::Result),
+        schema::FullSchemeTypeTag::Optional | schema::FullSchemeTypeTag::Union => {
+            return Err(IrVerifyError::new(
+                "scheme type has no supported physical parameter kind",
+            ));
+        }
+        schema::FullSchemeTypeTag::Record => Some(LoweredType::Record),
+        schema::FullSchemeTypeTag::Validated => {
+            let inner = SchemeTypeId::new(node.first as usize)
+                .map_err(|_| IrVerifyError::new("scheme validated child id is invalid"))?;
+            return scheme_type_physical_kind(store, inner);
+        }
+    };
+    Ok(kind)
+}
+
+fn lowered_return_kind(ty: Type) -> Result<LoweredReturnKind, IrVerifyError> {
+    Ok(match ty {
+        Type::Result(ok, _) => LoweredReturnKind::Result(lowered_type_from_type(&ok)?),
+        Type::Optional(inner) if matches!(*inner, Type::Result(_, _)) => {
+            LoweredReturnKind::OptionalResult
+        }
+        ty => LoweredReturnKind::Plain(lowered_type_from_type(&ty)?),
+    })
+}
+
+fn scheme_return_kind(
+    store: &FullStore,
+    type_id: SchemeTypeId,
+) -> Result<LoweredReturnKind, IrVerifyError> {
+    let node = store.scheme_type(type_id)?;
+    Ok(match node.tag {
+        schema::FullSchemeTypeTag::Parameter => LoweredReturnKind::Erased,
+        schema::FullSchemeTypeTag::Ground => {
+            let type_id = TypeId::from_raw(node.first)
+                .ok_or_else(|| IrVerifyError::new("scheme ground return type id is invalid"))?;
+            lowered_return_kind(store.semantic.to_type(type_id)?)?
+        }
+        schema::FullSchemeTypeTag::Validated => {
+            let inner = SchemeTypeId::new(node.first as usize)
+                .map_err(|_| IrVerifyError::new("scheme validated return child id is invalid"))?;
+            scheme_return_kind(store, inner)?
+        }
+        schema::FullSchemeTypeTag::Result => {
+            let inner = SchemeTypeId::new(node.first as usize)
+                .map_err(|_| IrVerifyError::new("scheme result child id is invalid"))?;
+            match scheme_type_physical_kind(store, inner)? {
+                Some(kind) => LoweredReturnKind::Result(kind),
+                None => {
+                    return Err(IrVerifyError::new(
+                        "scheme result return has an erased payload kind",
+                    ));
+                }
+            }
+        }
+        schema::FullSchemeTypeTag::Optional => {
+            let inner = SchemeTypeId::new(node.first as usize)
+                .map_err(|_| IrVerifyError::new("scheme optional child id is invalid"))?;
+            if store.scheme_type(inner)?.tag == schema::FullSchemeTypeTag::Result {
+                LoweredReturnKind::OptionalResult
+            } else {
+                return Err(IrVerifyError::new(
+                    "scheme optional return has no supported physical return kind",
+                ));
+            }
+        }
+        _ => match scheme_type_physical_kind(store, type_id)? {
+            Some(kind) => LoweredReturnKind::Plain(kind),
+            None => LoweredReturnKind::Erased,
+        },
+    })
 }
 
 /// The lowered environment-path read materializes a path list while its checked
@@ -4500,12 +4926,12 @@ impl<'a> FullDecoder<'a> {
                     IrVerifyError::new("typed callee call target is missing")
                 })?)
                 .ok_or_else(|| IrVerifyError::new("typed callee call target is invalid"))?;
-                self.function_return_type(function.index())
+                self.function_return_type_at(instruction, function.index())
             }
             FullTag::ExprSelfCall => {
                 let function = IrFunctionId::from_raw(self.owner)
                     .ok_or_else(|| IrVerifyError::new("self call has no function owner"))?;
-                self.function_return_type(function.index())
+                self.function_return_type_at(instruction, function.index())
             }
             FullTag::ExprTypedCall => {
                 let raw = *words
@@ -4531,6 +4957,9 @@ impl<'a> FullDecoder<'a> {
                 .functions
                 .get(function.index())
                 .ok_or_else(|| IrVerifyError::new("typed call owner is out of bounds"))?;
+            let FullCallableContract::Ground(signature) = function.contract else {
+                return Ok(None);
+            };
             let params = function
                 .params
                 .bounds(self.store.params.len())
@@ -4554,7 +4983,11 @@ impl<'a> FullDecoder<'a> {
                         })?;
                     return Ok(Some(validation.type_id));
                 }
-                return Ok(self.store.params.get(parameter).map(|param| param.type_id));
+                return self
+                    .store
+                    .semantic
+                    .signature_param(signature, slot)
+                    .map(|(_, type_id, _)| Some(type_id));
             }
             let captures = function
                 .captures
@@ -5178,15 +5611,29 @@ impl<'a> FullDecoder<'a> {
             .map(|index| self.store.checked_expr_types[index].type_id))
     }
 
+    fn checked_call_result_type(
+        &self,
+        instruction: usize,
+    ) -> Result<Option<TypeId>, IrVerifyError> {
+        let instruction = u32::try_from(instruction)
+            .map_err(|_| IrVerifyError::new("checked call result instruction is out of bounds"))?;
+        Ok(self
+            .store
+            .checked_call_results
+            .binary_search_by_key(&instruction, |fact| fact.instruction)
+            .ok()
+            .map(|index| self.store.checked_call_results[index].type_id))
+    }
+
     fn expression_is_result_unit(&self, instruction: usize) -> Result<bool, IrVerifyError> {
-        let Some(type_id) = self.checked_expression_type_id(instruction)? else {
+        let Some(type_id) = self.expression_checked_type_id(instruction)? else {
             return Ok(false);
         };
         Ok(self.store.semantic.to_type(type_id)?.is_result_unit())
     }
 
     fn expression_has_checked_result(&self, instruction: usize) -> Result<bool, IrVerifyError> {
-        let Some(type_id) = self.checked_expression_type_id(instruction)? else {
+        let Some(type_id) = self.expression_checked_type_id(instruction)? else {
             return Ok(false);
         };
         Ok(self.store.semantic.type_tag(type_id)? == super::semantic::TypeTag::Result)
@@ -5202,9 +5649,22 @@ impl<'a> FullDecoder<'a> {
                 .functions
                 .get(function)
                 .ok_or_else(|| IrVerifyError::new("checked call target is out of bounds"))?;
-            self.store
-                .semantic
-                .signature_has_error_effect(function.signature)
+            match function.contract {
+                FullCallableContract::Ground(signature) => self
+                    .store
+                    .semantic
+                    .signature_has_error_effect(signature),
+                FullCallableContract::Scheme(scheme_id) => {
+                    let scheme = self.store.scheme(scheme_id)?;
+                    let effects = scheme
+                        .effects
+                        .bounds(self.store.scheme_effects.len())
+                        .ok_or_else(|| IrVerifyError::new("scheme effect range is invalid"))?;
+                    Ok(self.store.scheme_effects[effects]
+                        .iter()
+                        .any(|effect| *effect == Effect::Error))
+                }
+            }
         };
         Ok(match self.expression_view(instruction)? {
             schema::ExprView::Call { function, .. }
@@ -7334,12 +7794,12 @@ impl<'a> FullDecoder<'a> {
             }
             schema::ExprView::Call { function, .. }
             | schema::ExprView::DirectPureCall { function, .. } => {
-                exact_type(self.function_return_type(function.id.index())?)?;
+                exact_type(self.function_return_type_at(instruction, function.id.index())?)?;
             }
             schema::ExprView::SelfCall { .. } => {
                 let function = IrFunctionId::from_raw(self.owner)
                     .ok_or_else(|| IrVerifyError::new("self call has no function owner"))?;
-                exact_type(self.function_return_type(function.index())?)?;
+                exact_type(self.function_return_type_at(instruction, function.index())?)?;
             }
             schema::ExprView::TypedCall { signature, .. } => {
                 let Type::Callable(callable) = signature.materialize()? else {
@@ -10327,11 +10787,14 @@ impl<'a> FullDecoder<'a> {
             },
             schema::ExprView::Call { function, .. }
             | schema::ExprView::DirectPureCall { function, .. } => {
-                self.function_return_type(function.id.index()).map(Some)
+                self.function_return_type_at(instruction, function.id.index())
+                    .map(Some)
             }
             schema::ExprView::SelfCall { .. } => IrFunctionId::from_raw(self.owner)
                 .ok_or_else(|| IrVerifyError::new("self call has no function owner"))
-                .and_then(|function| self.function_return_type(function.index()))
+                .and_then(|function| {
+                    self.function_return_type_at(instruction, function.index())
+                })
                 .map(Some),
             schema::ExprView::TypedCall { .. } => {
                 let words = self.store.payload(self.store.data[instruction].range())?;
@@ -10447,9 +10910,34 @@ impl<'a> FullDecoder<'a> {
             self.store.semantic.type_tag(ty)?;
             return Ok(ty);
         }
-        self.store
-            .semantic
-            .signature_return_type(function.signature)
+        match function.contract {
+            FullCallableContract::Ground(signature) => {
+                self.store.semantic.signature_return_type(signature)
+            }
+            FullCallableContract::Scheme(_) => Err(IrVerifyError::new(
+                "generic call result has no checked instantiation fact",
+            )),
+        }
+    }
+
+    fn function_return_type_at(
+        &self,
+        instruction: usize,
+        function: usize,
+    ) -> Result<TypeId, IrVerifyError> {
+        let function_row = self
+            .store
+            .functions
+            .get(function)
+            .ok_or_else(|| IrVerifyError::new("typed callee function is out of bounds"))?;
+        match function_row.contract {
+            FullCallableContract::Ground(_) => self.function_return_type(function),
+            FullCallableContract::Scheme(_) => self
+                .checked_call_result_type(instruction)?
+                .ok_or_else(|| {
+                    IrVerifyError::new("generic call result has no checked instantiation fact")
+                }),
+        }
     }
 
     /// A retry selects errors without binding them, and a backoff's delays
@@ -14943,6 +15431,49 @@ fn verify_node_metadata(
 
 
 
+trait SchemeBodyFactId: Copy {
+    fn scheme_expression_type(self, builder: &FullBuilder) -> Option<SchemeType>;
+    fn scheme_tail_type(self, builder: &FullBuilder) -> Option<SchemeType>;
+}
+
+impl SchemeBodyFactId for BuildExprId {
+    fn scheme_expression_type(self, builder: &FullBuilder) -> Option<SchemeType> {
+        builder.active_scheme_body_types.get(&self).cloned()
+    }
+
+    fn scheme_tail_type(self, _: &FullBuilder) -> Option<SchemeType> {
+        None
+    }
+}
+
+impl SchemeBodyFactId for BuildStmtId {
+    fn scheme_expression_type(self, _: &FullBuilder) -> Option<SchemeType> {
+        None
+    }
+
+    fn scheme_tail_type(self, builder: &FullBuilder) -> Option<SchemeType> {
+        builder.active_scheme_tail_types.get(&self).cloned()
+    }
+}
+
+macro_rules! no_scheme_body_facts {
+    ($id:ty) => {
+        impl SchemeBodyFactId for $id {
+            fn scheme_expression_type(self, _: &FullBuilder) -> Option<SchemeType> {
+                None
+            }
+
+            fn scheme_tail_type(self, _: &FullBuilder) -> Option<SchemeType> {
+                None
+            }
+        }
+    };
+}
+
+no_scheme_body_facts!(BuildPatternId);
+no_scheme_body_facts!(BuildIntId);
+no_scheme_body_facts!(BuildBoolId);
+
 macro_rules! impl_build_id_codec {
     ($id:ty, $rows:ident, $row:ty, $resource_transfer:literal, $checked_expr_type:literal) => {
         impl FullCodec for $id {
@@ -14969,6 +15500,22 @@ macro_rules! impl_build_id_codec {
                 } else {
                     None
                 };
+                let call_instantiation = if $checked_expr_type {
+                    scratch.call_instantiations.get(self.index()).cloned().flatten()
+                } else {
+                    None
+                };
+                let checked_call_result = if $checked_expr_type {
+                    scratch
+                        .checked_call_result_types
+                        .get(self.index())
+                        .cloned()
+                        .flatten()
+                } else {
+                    None
+                };
+                let scheme_body_type = (*self).scheme_expression_type(builder);
+                let scheme_tail_type = (*self).scheme_tail_type(builder);
                 let transfers_resource = if $resource_transfer {
                     *scratch.resource_transfers.get(self.index()).ok_or_else(|| {
                         IrBuildError::format("indexed_resource_transfer_fact", None, 0, 0)
@@ -15048,6 +15595,71 @@ macro_rules! impl_build_id_codec {
                 }
                 if let Some(target) = checked_call_target {
                     builder.record_checked_call_target(target, instruction_start)?;
+                }
+                let instruction = builder
+                    .store
+                    .tags
+                    .len()
+                    .checked_sub(1)
+                    .filter(|instruction| *instruction >= instruction_start)
+                    .ok_or_else(|| {
+                        IrBuildError::format(
+                            "indexed_build_instruction",
+                            None,
+                            0,
+                            builder.store.tags.len(),
+                        )
+                    })?;
+                match (call_instantiation, checked_call_result) {
+                    (Some(instantiation), Some(result_type)) => {
+                        builder.record_call_instantiation(instruction, &instantiation)?;
+                        builder.record_checked_call_result(instruction, &result_type)?;
+                    }
+                    (None, None) => {}
+                    _ => {
+                        return Err(IrBuildError::format(
+                            "scheme_call_evidence_pair",
+                            None,
+                            0,
+                            instruction,
+                        ));
+                    }
+                }
+                if let Some(ty) = scheme_body_type {
+                    let scheme = builder.active_scheme.ok_or_else(|| {
+                        IrBuildError::format("scheme_body_fact_without_scheme", None, 0, instruction)
+                    })?;
+                    let function = builder
+                        .current_owner
+                        .and_then(IrFunctionId::from_raw)
+                        .ok_or_else(|| {
+                            IrBuildError::format("scheme_body_fact_owner", None, 0, instruction)
+                        })?;
+                    builder.record_scheme_body_fact(
+                        function,
+                        scheme,
+                        instruction,
+                        &ty,
+                        schemes::FullSchemeBodyFactKind::Expression,
+                    )?;
+                }
+                if let Some(ty) = scheme_tail_type {
+                    let scheme = builder.active_scheme.ok_or_else(|| {
+                        IrBuildError::format("scheme_tail_fact_without_scheme", None, 0, instruction)
+                    })?;
+                    let function = builder
+                        .current_owner
+                        .and_then(IrFunctionId::from_raw)
+                        .ok_or_else(|| {
+                            IrBuildError::format("scheme_tail_fact_owner", None, 0, instruction)
+                        })?;
+                    builder.record_scheme_body_fact(
+                        function,
+                        scheme,
+                        instruction,
+                        &ty,
+                        schemes::FullSchemeBodyFactKind::Tail,
+                    )?;
                 }
                 Ok(())
             }
@@ -17716,8 +18328,11 @@ proc main() [env, error] -> Result[Unit] {
                 scratch.stmt(BuildStmtRow::Return { value: selection })
             };
             let body = FunctionBuild {
+                scheme: None,
+                scheme_body_types: BTreeMap::new(),
+                scheme_tail_types: BTreeMap::new(),
                 params: SmallVec::from_vec(vec![Name::intern("flag")]),
-                param_kinds: SmallVec::from_vec(vec![LoweredType::Bool]),
+                param_kinds: SmallVec::from_vec(vec![LoweredParamKind::Typed(LoweredType::Bool)]),
                 param_checks: SmallVec::from_vec(vec![None]),
                 param_rest: SmallVec::from_vec(vec![false]),
                 param_defaults: SmallVec::from_vec(vec![None]),
@@ -19238,8 +19853,8 @@ pure selected() -> Str {
         assert_eq!(size_of::<FullStageTag>(), 1);
         assert_eq!(size_of::<FullValueTag>(), 1);
         assert_eq!(size_of::<FullBlock>(), 20);
-        assert_eq!(size_of::<FullFunction>(), 44);
-        assert_eq!(size_of::<FullParam>(), 12);
+        assert_eq!(size_of::<FullFunction>(), 48);
+        assert_eq!(size_of::<FullParam>(), 8);
         assert_eq!(size_of::<FullParamCold>(), 12);
         assert_eq!(size_of::<FullCapture>(), 12);
         assert_eq!(size_of::<FullFunctionMetadata>(), 8);

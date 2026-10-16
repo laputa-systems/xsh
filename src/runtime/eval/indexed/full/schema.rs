@@ -17,6 +17,43 @@ use super::{
 };
 use super::decode::{ListView, TextHoleKinds, TextPatternFields, TextPatternSegments};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub(super) enum FullSchemeTypeTag {
+    Ground,
+    Parameter,
+    List,
+    Map,
+    Stream,
+    Set,
+    Result,
+    Optional,
+    Record,
+    Union,
+    Validated,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub(super) enum FullSchemeValidationTag {
+    NonEmpty,
+    RelPath,
+    Nominal,
+    Range,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub(super) enum FullSchemeSchemaComponentTag {
+    Field,
+    Item,
+    Value,
+    Key,
+    Optional,
+    Success,
+    Error,
+}
+
 macro_rules! ignore_field {
     ($field:ident) => { _ };
 }
