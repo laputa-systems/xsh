@@ -313,39 +313,10 @@ impl SchemeType {
 fn validate_ground(ty: &Type) -> Result<(), SchemeBuildError> {
     if ty.contains_inference() {
         Err(SchemeBuildError::UnresolvedType)
-    } else if contains_recovery(ty) {
+    } else if ty.contains_recovery() {
         Err(SchemeBuildError::RecoveryType)
     } else {
         Ok(())
-    }
-}
-
-fn contains_recovery(ty: &Type) -> bool {
-    match ty {
-        Type::Unknown | Type::Invalid => true,
-        Type::List(inner)
-        | Type::Stream(inner)
-        | Type::Set(inner)
-        | Type::Optional(inner) => contains_recovery(inner),
-        Type::Map(key, value) | Type::Result(key, value) => {
-            contains_recovery(key) || contains_recovery(value)
-        }
-        Type::Record(fields) => fields.values().any(contains_recovery),
-        Type::Module(exports) => exports.values().any(|export| match export {
-            super::types::ModuleExportType::Value { ty, .. } => contains_recovery(ty),
-            super::types::ModuleExportType::Pure { sig, .. }
-            | super::types::ModuleExportType::Proc { sig, .. } => {
-                contains_recovery(&sig.return_ty)
-                    || sig.params.iter().any(|parameter| contains_recovery(&parameter.ty))
-            }
-        }),
-        Type::Union(types) => types.iter().any(contains_recovery),
-        Type::Callable(callable) => {
-            contains_recovery(&callable.sig.return_ty)
-                || callable.sig.params.iter().any(|parameter| contains_recovery(&parameter.ty))
-        }
-        Type::Validated(validated) => contains_recovery(validated.base()),
-        _ => false,
     }
 }
 

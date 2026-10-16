@@ -818,12 +818,21 @@ impl Type {
     pub fn contains_recovery(&self) -> bool {
         match self {
             Self::Unknown | Self::Invalid => true,
-            Self::List(inner) | Self::Stream(inner) | Self::Optional(inner) => {
+            Self::List(inner) | Self::Stream(inner) | Self::Set(inner) | Self::Optional(inner) => {
                 inner.contains_recovery()
             }
             Self::Map(key, value) | Self::Result(key, value) => {
                 key.contains_recovery() || value.contains_recovery()
             }
+            Self::Module(exports) => exports.values().any(|export| match export {
+                ModuleExportType::Value { ty, .. } => ty.contains_recovery(),
+                ModuleExportType::Proc { sig, .. } | ModuleExportType::Pure { sig, .. } => {
+                    sig.params
+                        .iter()
+                        .any(|param| param.ty.contains_recovery())
+                        || sig.return_ty.contains_recovery()
+                }
+            }),
             Self::Record(fields) => fields.values().any(Self::contains_recovery),
             Self::Union(members) => members.iter().any(Self::contains_recovery),
             Self::Validated(validated) => validated.base().contains_recovery(),

@@ -3016,6 +3016,11 @@ impl TypeConstraints {
         };
         let earliest_origin = earlier_span(left_earliest, right_earliest);
         let annotation = left_annotation || right_annotation;
+        let binding = if left_canonical <= right_canonical {
+            left_binding.or(right_binding)
+        } else {
+            right_binding.or(left_binding)
+        };
         self.record(child, changes);
         self.variables
             .insert(child, Variable::Parent(AtomicU64::new(root.0)));
@@ -3033,13 +3038,15 @@ impl TypeConstraints {
             root_value.origin = origin;
             root_value.earliest_origin = earliest_origin;
             root_value.annotation = annotation;
-            root_value.binding = if left_canonical <= right_canonical {
-                left_binding.or(right_binding)
-            } else {
-                right_binding.or(left_binding)
-            };
+            root_value.binding = binding.clone();
         }
-        self.lower_levels_in_type(&Type::Inference(root), level, changes)
+        match binding {
+            Some(Binding::Type { ty, .. }) => self.lower_levels_in_type(&ty, level, changes),
+            Some(Binding::Record(record)) => {
+                self.lower_levels_in_row(&record.shape, level, changes)
+            }
+            Some(Binding::Rigid { .. }) | None => Ok(()),
+        }
     }
 }
 
