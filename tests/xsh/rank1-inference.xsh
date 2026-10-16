@@ -51,6 +51,29 @@ print boolean
   assert result.stdout == "42\ndemo\nfalse\n"
 }
 
+test rank1_named_required_calls_preserve_source_argument_order { |ctx|
+  let result = test.run_xsh(
+    ctx,
+    r"""pure choose(first, second) {
+  first
+}
+proc mark_bool(label: Str, value: Bool) [io] -> Result[Bool] {
+  print $label
+  return Ok(value)
+}
+proc mark_text(label: Str, value: Str) [io] -> Result[Str] {
+  print $label
+  return Ok(value)
+}
+let selected: Bool = choose(second: mark_text("second", "ignored")?, first: mark_bool("first", false)?)
+assert !selected
+print selected
+""",
+  )?
+  assert result.success, result.stderr
+  assert result.stdout == "second\nfirst\nfalse\n"
+}
+
 test rank1_generic_function_cannot_be_stored_as_typed_callable { |ctx|
   let result = test.run_xsh(
     ctx,
@@ -71,6 +94,10 @@ test rank1_private_and_exported_projections_accept_different_rows { |ctx|
 export pure name_of(value) {
   value.name
 }
+## Return the first of two generic arguments.
+export pure choose(first, second) {
+  first
+}
 """)
 
   let imported = test.run_xsh(
@@ -78,8 +105,11 @@ export pure name_of(value) {
     r"""use projection
 let package: Str = projection.name_of({name: "package", version: "1.0"})
 let count: Int = projection.name_of({name: 42, enabled: true})
+let chosen: Bool = projection.choose(second: "ignored", first: false)
+assert !chosen
 print package
 print count
+print chosen
 """,
     env: {XSH_MODULE_PATH: modules},
   )?
@@ -107,7 +137,7 @@ print enabled
   )?
 
   assert imported.success, imported.stderr
-  assert imported.stdout == "package\n42\n"
+  assert imported.stdout == "package\n42\nfalse\n"
   assert private.success, private.stderr
   assert private.stdout == "7\nprivate\nfalse\nprivate\nfalse\n"
 }
@@ -122,9 +152,12 @@ pure monomorphic(value: Int) {
   let copy = value
   copy
 }
+pure explicit_any_parameter(value, ignored: Any) { value }
 let dynamic: Any = explicit(42)
 let result: Int = monomorphic(41)
+let retained: Bool = explicit_any_parameter(false, 42)
 assert result == 41
+assert !retained
 """,
   )?
   assert accepted.success, accepted.stderr
