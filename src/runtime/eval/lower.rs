@@ -2935,11 +2935,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             _ => return self.block_scheme_lowering(block),
         };
-        let return_statement = push_build_row!(
-            self,
-            stmt,
-            BuildStmtRow::Return { value }
-        );
+        let return_statement = push_build_row!(self, stmt, BuildStmtRow::Value { value });
         let mut tail_types = BTreeMap::new();
         if let Some(ty) = tail_type {
             tail_types.insert(return_statement, ty);
@@ -7090,6 +7086,30 @@ mod checked_constructor_fact_tests {
             .map(|_| ())
         }
 
+        fn assert_generic_body_checker_rejection(name: &str, source: &str) {
+            let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only(
+                name,
+                crate::loader::entry_source_from_text(name, source.to_string()),
+                Vec::new(),
+            );
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let source_id = sources.files()[0].id();
+            let declarations = crate::sema::check::Checker::check_compact_declarations(
+                &parsed.arena,
+                &sources,
+                source_id,
+            );
+            assert!(
+                declarations.diagnostics.iter().any(|diagnostic| {
+                    diagnostic.code == Some(crate::diagnostic::DiagnosticCode::CheckLocalInference)
+                        && diagnostic.message
+                            == "generic function body must be a parameter read or required field projection"
+                }),
+                "{:?}",
+                declarations.diagnostics
+            );
+        }
+
         fn assert_top_level_blocker(&self, declarations: &CompactDeclOutput) {
             let result = self.build(declarations);
             assert!(
@@ -7443,7 +7463,8 @@ mod checked_constructor_fact_tests {
             checked.declarations.bodies.expr_types.get(&call),
             Some(&Type::Bool)
         );
-        assert!(checked.build(&checked.declarations).is_ok());
+        let build = checked.build(&checked.declarations);
+        assert!(build.is_ok(), "{build:?}");
     }
 
     #[test]
@@ -7461,37 +7482,26 @@ mod checked_constructor_fact_tests {
             .next()
             .expect("nested name scheme body facts");
         assert!(facts.expression_types().len() >= 3);
-        assert!(checked.build(&checked.declarations).is_ok());
+        let build = checked.build(&checked.declarations);
+        assert!(build.is_ok(), "{build:?}");
     }
 
     #[test]
-    fn generic_list_body_remains_a_lowering_blocker() {
+    fn checker_rejects_generic_list_body_before_lowering() {
         let source = "pure wrap(value) { [value] }\nlet answer = wrap(false)\n";
-        let checked = CheckedSource::new("generic-list-body-blocker.xsh", source, Vec::new());
-        assert_eq!(checked.declarations.scheme_bodies.len(), 1);
-        let output = super::probe_compact_lower_constructed_bodies(
-            &checked.parsed.arena,
-            &checked.declarations,
-            &checked.source,
+        CheckedSource::assert_generic_body_checker_rejection(
+            "generic-list-body-blocker.xsh",
+            source,
         );
-        assert_eq!(output.functions, 1);
-        assert_eq!(output.constructed_functions, 0);
-        assert_eq!(output.function_blockers[4], 1);
     }
 
     #[test]
-    fn generic_result_return_without_a_payload_kind_is_blocked() {
+    fn checker_rejects_generic_result_construction_before_lowering() {
         let source = "pure as_result(value) { Ok(value) }\nlet answer = as_result(false)\n";
-        let checked = CheckedSource::new("generic-result-return-blocker.xsh", source, Vec::new());
-        assert_eq!(checked.declarations.scheme_bodies.len(), 1);
-        let output = super::probe_compact_lower_constructed_bodies(
-            &checked.parsed.arena,
-            &checked.declarations,
-            &checked.source,
+        CheckedSource::assert_generic_body_checker_rejection(
+            "generic-result-return-blocker.xsh",
+            source,
         );
-        assert_eq!(output.functions, 1);
-        assert_eq!(output.constructed_functions, 0);
-        assert_eq!(output.function_blockers[0], 1);
     }
 
     #[test]
