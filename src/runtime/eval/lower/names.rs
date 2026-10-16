@@ -339,6 +339,7 @@ mod tests {
             program: &parsed.arena,
             scope: Rc::new(super::super::CompactRootScope::whole_program(&parsed.arena)),
             declarations,
+            qualified_schemes: &declarations.function_schemes,
             bodies: &declarations.bodies,
             source,
             sources: Some(sources),

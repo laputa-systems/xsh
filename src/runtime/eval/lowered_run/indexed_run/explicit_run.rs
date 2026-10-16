@@ -7531,6 +7531,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             ExprViewKind::Null |
             ExprViewKind::Unit |
             ExprViewKind::Int |
+            ExprViewKind::UInt |
             ExprViewKind::Float |
             ExprViewKind::Duration |
             ExprViewKind::Bool |

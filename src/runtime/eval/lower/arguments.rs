@@ -720,6 +720,7 @@ mod named_spread_lowering_tests {
                 &parsed.arena,
             )),
             declarations: &declarations,
+            qualified_schemes: &declarations.function_schemes,
             bodies: &declarations.bodies,
             source: &source,
             sources: Some(&sources),

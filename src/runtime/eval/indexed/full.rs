@@ -18909,7 +18909,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
                 .unwrap();
             assert_eq!(declared.id, program.store.functions[function].slot_type_facts
                 .bounds(program.store.slot_type_facts.len())
-                .and_then(|slots| slots.get(slot))
+                .and_then(|slots| program.store.slot_type_facts.get(slots)?.get(slot))
                 .and_then(|raw| TypeId::from_raw(*raw))
                 .expect("annotated local has a matching checked type fact"));
             let annotation_payload = forged.store.data[let_instruction].range();
@@ -18983,10 +18983,9 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             })
             .expect("list identity call exists");
         let list_argument = scheme_fixture_call_arguments(&program, list_call)[0].1 as usize;
+        let decoder = stage_view_decoder(&program.store);
         let schema::ExprView::List(mut list_items) =
-            stage_view_decoder(&program.store)
-                .expression_view(list_argument)
-                .unwrap()
+            decoder.expression_view(list_argument).unwrap()
         else {
             panic!("list identity argument is a list expression");
         };
