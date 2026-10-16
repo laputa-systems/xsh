@@ -25,6 +25,26 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let params = self
             .compact_function_sig_for_key(function)
             .map(|signature| signature.params.clone());
+        let span = self.program.arena.expr(id).span;
+        let scheme = self.checked_function_scheme(function).filter(|scheme| {
+            !scheme.type_parameters().is_empty() || !scheme.row_parameters().is_empty()
+        });
+        if args.iter().any(|argument| argument.splice)
+            && (scheme.is_some() || self.bodies.call_instantiations.contains_key(&id))
+        {
+            let Some(rest_slot) = scheme.and_then(Self::final_rest_slot) else {
+                let splice_span = args
+                    .iter()
+                    .find(|argument| argument.splice)
+                    .map_or(span, |argument| argument.span);
+                self.last_blocker_detail = Some((
+                    splice_span,
+                    "generic positional splice must target the final rest parameter".to_string(),
+                ));
+                return None;
+            };
+            self.validate_generic_rest_splices(id, args, rest_slot)?;
+        }
         let lowered_args = self.lower_function_call_args(
             args,
             params.as_deref(),
@@ -34,7 +54,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             current_function,
             item_slot,
         )?;
-        let span = self.program.arena.expr(id).span;
         let lowered = self.lower_checked_function_call_values(
             function,
             lowered_args,
@@ -72,6 +91,44 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
         }
         Some(lowered)
+    }
+
+    fn checked_function_scheme(
+        &self,
+        function: LoweredFunctionKey,
+    ) -> Option<&crate::sema::schemes::TypeScheme> {
+        match function {
+            LoweredFunctionKey::Qualified(name) => self
+                .declarations
+                .function_schemes
+                .get(&name)
+                .map(|scheme| scheme.as_ref()),
+            LoweredFunctionKey::Name(_) => None,
+        }
+        .or_else(|| {
+            let definition = self.function_index().definition(function)?;
+            let body = self.program.arena.function_def(definition.id).body;
+            let body_span = self
+                .program
+                .arena
+                .span(self.program.arena.block(body).span);
+            self.declarations
+                .scheme_bodies
+                .get(&body_span)
+                .map(|facts| facts.scheme().as_ref())
+        })
+    }
+
+    fn final_rest_slot(scheme: &crate::sema::schemes::TypeScheme) -> Option<usize> {
+        let params = scheme.params();
+        let mut rest_slot = None;
+        for (slot, parameter) in params.iter().enumerate() {
+            if parameter.rest && rest_slot.replace(slot).is_some() {
+                return None;
+            }
+        }
+        let rest_slot = rest_slot?;
+        (params.len().checked_sub(1) == Some(rest_slot)).then_some(rest_slot)
     }
 
     fn lower_checked_function_call_values(

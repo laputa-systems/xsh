@@ -7501,6 +7501,77 @@ mod checked_constructor_fact_tests {
     }
 
     #[test]
+    fn generic_rest_calls_keep_checked_rest_slots() {
+        let source = concat!(
+            "pure head(prefix, ...items: List[Int]) { prefix }\n",
+            "pure reordered_head(prefix, marker, ...items: List[Int]) { prefix }\n",
+            "let tail: List[Int] = [8, 9]\n",
+            "let empty: Int = head(7)\n",
+            "let many: Int = head(7, 8, 9)\n",
+            "let spliced: Int = head(7, @tail)\n",
+            "let reordered: Int = reordered_head(marker: 1, prefix: 7, @tail)\n",
+            "let spread: Int = reordered_head(...{marker: 1, prefix: 7}, @tail)\n",
+        );
+        let checked = CheckedSource::new("generic-rest-calls.xsh", source, Vec::new());
+        let argument_slots = |fragment: &str| {
+            let call = checked.expression_containing(fragment);
+            let span = checked.parsed.arena.arena.expr(call).span;
+            checked
+                .declarations
+                .bodies
+                .argument_bindings
+                .get(&span)
+                .expect("checker argument slots")
+                .argument_slots
+                .clone()
+        };
+        assert_eq!(argument_slots("head(7)"), vec![0]);
+        assert_eq!(argument_slots("head(7, 8, 9)"), vec![0, 1, 1]);
+        assert_eq!(argument_slots("head(7, @tail)"), vec![0, 1]);
+        assert_eq!(
+            argument_slots("reordered_head(marker: 1, prefix: 7, @tail)"),
+            vec![1, 0, 2]
+        );
+        assert_eq!(
+            argument_slots("reordered_head(...{marker: 1, prefix: 7}, @tail)"),
+            vec![1, 0, 2]
+        );
+        let build = checked.build(&checked.declarations);
+        assert!(build.is_ok(), "{build:?}");
+    }
+
+    #[test]
+    fn generic_rest_splice_with_a_pre_rest_slot_blocks_in_lowering() {
+        let source = concat!(
+            "pure head(prefix, ...items: List[Int]) { prefix }\n",
+            "pure caller(tail: List[Int]) -> Int { head(prefix: 7, @tail) }\n",
+        );
+        let checked = CheckedSource::new("generic-rest-pre-rest-splice.xsh", source, Vec::new());
+        let call = checked.expression_containing("head(prefix: 7, @tail)");
+        let span = checked.parsed.arena.arena.expr(call).span;
+        let mut declarations = checked.declarations.clone();
+        let argument_slots = &mut declarations
+            .bodies
+            .argument_bindings
+            .get_mut(&span)
+            .expect("checker argument slots")
+            .argument_slots;
+        assert_eq!(argument_slots, &[0, 1]);
+        argument_slots[1] = 0;
+        let build = checked.build(&declarations);
+        assert!(
+            matches!(
+                &build,
+                Err(error)
+                    if error.construct == "full_ir_function_blocker"
+                        && error.detail.as_deref()
+                            == Some("generic positional splice must target the final rest parameter")
+            ),
+            "{build:?}"
+        );
+    }
+
+    #[test]
     fn checker_rejects_generic_list_body_before_lowering() {
         let source = "pure wrap(value) { [value] }\nlet answer = wrap(false)\n";
         CheckedSource::assert_generic_body_checker_rejection(

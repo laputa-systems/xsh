@@ -7,6 +7,42 @@ use super::{
 };
 
 impl<'p> CompactLowerConstructProbe<'p, '_> {
+    pub(super) fn validate_generic_rest_splices(
+        &mut self,
+        call: ExprId,
+        args: &[CallArgument],
+        rest_slot: usize,
+    ) -> Option<()> {
+        if !args.iter().any(|argument| argument.splice) {
+            return Some(());
+        }
+        let argument_slots = if args.iter().any(|argument| argument.name.is_some()) {
+            let Some(argument_slots) = self.call_argument_slots(call) else {
+                let span = args
+                    .iter()
+                    .find(|argument| argument.splice)
+                    .map_or(self.program.arena.expr(call).span, |argument| argument.span);
+                self.last_blocker_detail = Some((
+                    span,
+                    "generic rest call has no checked argument slots".to_string(),
+                ));
+                return None;
+            };
+            Some(argument_slots)
+        } else {
+            None
+        };
+        let invalid = first_invalid_generic_rest_splice(args, rest_slot, argument_slots);
+        if let Some(index) = invalid {
+            self.last_blocker_detail = Some((
+                args[index].span,
+                "generic positional splice must target the final rest parameter".to_string(),
+            ));
+            return None;
+        }
+        Some(())
+    }
+
     pub(super) fn source_call_arguments(&self, args: &[ArenaCallArg]) -> Option<Vec<CallArgument>> {
         args.iter()
             .map(|arg| {
@@ -572,6 +608,28 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 }
 
+fn first_invalid_generic_rest_splice(
+    args: &[CallArgument],
+    rest_slot: usize,
+    argument_slots: Option<&[usize]>,
+) -> Option<usize> {
+    let has_named = args.iter().any(|argument| argument.name.is_some());
+    if has_named && argument_slots.is_none_or(|slots| slots.len() != args.len()) {
+        return args.iter().position(|argument| argument.splice);
+    }
+    args.iter().enumerate().find_map(|(index, argument)| {
+        if !argument.splice {
+            return None;
+        }
+        let targets_rest = if has_named {
+            argument_slots.and_then(|slots| slots.get(index)) == Some(&rest_slot)
+        } else {
+            index >= rest_slot
+        };
+        (!targets_rest).then_some(index)
+    })
+}
+
 #[cfg(test)]
 mod named_spread_lowering_tests {
     use super::*;
@@ -777,5 +835,53 @@ mod named_spread_lowering_tests {
             &scratch.expressions[field_bases[0].index()],
             BuildExprRow::Param { .. }
         ));
+    }
+
+    #[test]
+    fn generic_rest_splice_validation_uses_checked_named_slots() {
+        let argument = |name: Option<&str>, splice: bool| CallArgument {
+            name: name.map(Name::intern),
+            splice,
+            source: if splice {
+                crate::sema::arguments::ArgumentValueSource::PositionalSplice(
+                    ExprId::from_index(0),
+                )
+            } else {
+                crate::sema::arguments::ArgumentValueSource::Expression(ExprId::from_index(0))
+            },
+            ty: Type::Int,
+            span: Span::at(crate::source::SourceId::new(0), 0),
+            lowered: None,
+        };
+        let prepended = [argument(None, true), argument(None, false)];
+        assert_eq!(first_invalid_generic_rest_splice(&prepended, 1, None), Some(0));
+
+        let positional_tail = [
+            argument(None, false),
+            argument(None, true),
+            argument(None, true),
+        ];
+        assert_eq!(
+            first_invalid_generic_rest_splice(&positional_tail, 1, None),
+            None
+        );
+
+        let reordered = [
+            argument(Some("marker"), false),
+            argument(Some("prefix"), false),
+            argument(None, true),
+        ];
+        assert_eq!(
+            first_invalid_generic_rest_splice(&reordered, 2, Some(&[1, 0, 2])),
+            None
+        );
+        assert_eq!(
+            first_invalid_generic_rest_splice(&reordered, 2, Some(&[1, 0, 1])),
+            Some(2)
+        );
+        assert_eq!(
+            first_invalid_generic_rest_splice(&reordered, 2, Some(&[1, 0])),
+            Some(2)
+        );
     }
 }
