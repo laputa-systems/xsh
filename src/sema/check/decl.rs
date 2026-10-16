@@ -180,7 +180,7 @@ impl Checker {
             .ok()?,
         );
         for (parameter, scheme_parameter) in
-            params.iter().zip(callable.params())
+            program.arena.params(def.params).iter().zip(callable.params())
         {
             if scheme_parameter.ty.contains_parameter() {
                 self.parameter_types
