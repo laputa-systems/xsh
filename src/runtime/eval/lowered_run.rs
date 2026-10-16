@@ -1553,7 +1553,7 @@ fn prepare_dynamic_module(
     // the loading program prepared every applicable implementation before
     // execution started, and this module links its standard calls to those
     // already verified functions.
-    let (module_sources, mut parsed) = parse_load_entry_source_arena_only_with_linkage(
+    let (module_sources, parsed) = parse_load_entry_source_arena_only_with_linkage(
         display_path,
         entry_source,
         module_roots.to_vec(),
@@ -1570,6 +1570,7 @@ fn prepare_dynamic_module(
     }
     let owner = parsed.arena.symbol_owner().clone();
     owner.with_current(|| {
+        let mut parsed = parsed;
         parsed.arena.root_nominal_namespace = Some(Name::intern(key));
         validate_dynamic_module_top_level(&parsed.arena, display_path, span)?;
         let module_source_id = module_sources
@@ -1583,9 +1584,11 @@ fn prepare_dynamic_module(
             .get(module_source_id)
             .map(|source| source.text().to_string())
             .expect("loaded module source exists");
+        let file = crate::loader::CompactFileUnit::new(display_path, module_source_id, parsed);
+        let program = file.program();
 
         let doc_diagnostics =
-            crate::sema::check::Checker::check_public_module_docs(&parsed.arena, &module_text);
+            crate::sema::check::Checker::check_public_module_docs(program, &module_text);
         if let Some(diagnostic) = doc_diagnostics.first() {
             return Err(RuntimeError::new(
                 "module-load",
@@ -1598,7 +1601,7 @@ fn prepare_dynamic_module(
         }
 
         let declarations = crate::sema::check::Checker::check_compact_declarations(
-            &parsed.arena,
+            program,
             &module_sources,
             module_source_id,
         );
@@ -1611,10 +1614,12 @@ fn prepare_dynamic_module(
                 span,
             ));
         }
+        let module_graph = crate::loader::CompactModuleGraph::from_file_unit(&file, &declarations);
         let module_program = Arc::new(
             super::indexed::full::FullBuilder::build_compact_external_stdlib(
-                &parsed.arena,
+                program,
                 &declarations,
+                &module_graph,
                 &module_text,
                 Arc::new(module_sources.clone()),
                 module_source_id,
@@ -1634,10 +1639,10 @@ fn prepare_dynamic_module(
                 .with_span(span)
             })?,
         );
-        let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
-        let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
+        let exported_functions = Evaluator::module_namespace_export_functions(program);
+        let exported_let_names = Evaluator::module_namespace_export_let_names(program);
 
-        let harvest_text = Evaluator::module_harvest_source(&parsed.arena, &module_text);
+        let harvest_text = Evaluator::module_harvest_source(program, &module_text);
         let harvest_entry = crate::loader::entry_source_from_text(display_path, harvest_text);
         let (harvest_sources, mut harvest_parsed) =
             crate::loader::parse_load_entry_source_arena_only(
@@ -1690,7 +1695,7 @@ fn prepare_dynamic_module(
             module_roots: Arc::clone(module_roots),
             entry_bytes,
             imported_files,
-            arena: parsed.arena,
+            arena: file.into_parsed().arena,
             declarations,
             module_program,
             exported_functions,

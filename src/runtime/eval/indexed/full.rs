@@ -20,6 +20,7 @@ use super::{
     IR_NONE, IrBlockId, IrBuildError, IrData, IrFunctionId, IrLocation, IrLocationId, IrRange,
     IrStringId, IrVerifyError, SignatureId, TypeId,
 };
+use crate::loader::CompactModuleGraph;
 use crate::modules::RuntimeOp;
 use crate::modules::hash::HashAlgorithm;
 use crate::runtime::eval::{
@@ -2051,18 +2052,22 @@ impl FullBuilder {
     pub(in crate::runtime::eval) fn build_compact_external_stdlib(
         program: &ArenaProgram,
         declarations: &CompactDeclOutput,
+        module_graph: &CompactModuleGraph,
         source: &str,
         sources: Arc<SourceMap>,
         source_id: SourceId,
     ) -> Result<FullProgram, IrBuildError> {
-        Self::build_compact_with_options(
+        let scope = super::super::lower::CompactRootScope::whole_program(program);
+        Self::build_compact_with_scope_and_schemes(
             program,
             declarations,
+            module_graph.qualified_schemes(),
             source,
             sources,
             source_id,
             false,
             super::super::lower::StdlibLowerLinkage::External,
+            &scope,
         )
     }
 
@@ -2095,9 +2100,10 @@ impl FullBuilder {
         stdlib_linkage: super::super::lower::StdlibLowerLinkage,
     ) -> Result<FullProgram, IrBuildError> {
         let scope = super::super::lower::CompactRootScope::whole_program(program);
-        Self::build_compact_with_scope(
+        Self::build_compact_with_scope_and_schemes(
             program,
             declarations,
+            &declarations.function_schemes,
             source,
             sources,
             source_id,
@@ -2117,11 +2123,39 @@ impl FullBuilder {
         stdlib_linkage: super::super::lower::StdlibLowerLinkage,
         scope: &super::super::lower::CompactRootScope<'_>,
     ) -> Result<FullProgram, IrBuildError> {
+        Self::build_compact_with_scope_and_schemes(
+            program,
+            declarations,
+            &declarations.function_schemes,
+            source,
+            sources,
+            source_id,
+            allow_checker_only,
+            stdlib_linkage,
+            scope,
+        )
+    }
+
+    fn build_compact_with_scope_and_schemes(
+        program: &ArenaProgram,
+        declarations: &CompactDeclOutput,
+        qualified_schemes: &BTreeMap<
+            QualifiedName,
+            Arc<crate::sema::schemes::TypeScheme>,
+        >,
+        source: &str,
+        sources: Arc<SourceMap>,
+        source_id: SourceId,
+        allow_checker_only: bool,
+        stdlib_linkage: super::super::lower::StdlibLowerLinkage,
+        scope: &super::super::lower::CompactRootScope<'_>,
+    ) -> Result<FullProgram, IrBuildError> {
         let symbols = program.symbol_owner().clone();
         symbols.clone().with_current(|| {
             Self::build_compact_with_options_inner(
                 program,
                 declarations,
+                qualified_schemes,
                 source,
                 sources,
                 source_id,
@@ -2136,6 +2170,10 @@ impl FullBuilder {
     fn build_compact_with_options_inner(
         program: &ArenaProgram,
         declarations: &CompactDeclOutput,
+        qualified_schemes: &BTreeMap<
+            QualifiedName,
+            Arc<crate::sema::schemes::TypeScheme>,
+        >,
         source: &str,
         sources: Arc<SourceMap>,
         source_id: SourceId,
@@ -2153,6 +2191,7 @@ impl FullBuilder {
         super::super::lower::lower_compact_function_units_into(
             program,
             declarations,
+            qualified_schemes,
             source,
             &sources,
             scope,
@@ -2213,6 +2252,7 @@ impl FullBuilder {
         let (driver, _) = super::super::lower::lower_compact_top_level_program_with_probe(
             program,
             declarations,
+            qualified_schemes,
             source,
             &sources,
             &functions,
@@ -17514,6 +17554,87 @@ run true
         drop(entry);
         drop(model);
         program
+    }
+
+    #[test]
+    fn module_graph_schemes_drive_imported_generic_lowering() {
+        let scratch_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".work/tmp");
+        fs::create_dir_all(&scratch_root).expect("create repository scratch directory");
+        let root = tempfile::tempdir_in(scratch_root).expect("create temporary module root");
+        let entry_path = root.path().join("entry.xsh");
+        let module_path = root.path().join("model.xsh");
+        let entry_source = "use model\npure answer() -> Bool { model.identity(false) }\n";
+        fs::write(
+            &module_path,
+            "##! Model exports.\n## Returns its input.\nexport pure identity(value) { value }\n",
+        )
+        .expect("write generic module");
+
+        let entry_path = entry_path.to_str().expect("utf-8 entry path");
+        let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only_with_linkage(
+            entry_path,
+            crate::loader::entry_source_from_text(entry_path, entry_source.to_string()),
+            Vec::new(),
+            crate::loader::StdlibLinkage::LinkToPrepared,
+        );
+        let source_id = sources
+            .files()
+            .first()
+            .map(crate::source::SourceFile::id)
+            .expect("entry source is present");
+        let file = crate::loader::CompactFileUnit::new(entry_path, source_id, parsed);
+        assert!(
+            file.parse_diagnostics().is_empty(),
+            "{:?}",
+            file.parse_diagnostics()
+        );
+        let declarations = Checker::check_compact_declarations(
+            file.program(),
+            &sources,
+            source_id,
+        );
+        assert!(
+            declarations.diagnostics.is_empty(),
+            "{:?}",
+            declarations.diagnostics
+        );
+        let graph = crate::loader::CompactModuleGraph::from_file_unit(&file, &declarations);
+        let program = file.program();
+
+        program.symbol_owner().with_current(|| {
+            let key = QualifiedName::new(Name::intern("model"), Name::intern("identity"));
+            assert!(Arc::ptr_eq(
+                declarations.function_schemes.get(&key).expect("published scheme"),
+                graph.qualified_schemes().get(&key).expect("graph scheme"),
+            ));
+        });
+        let mut declarations = declarations;
+        declarations.function_schemes.clear();
+        assert_eq!(declarations.scheme_bodies.len(), 1);
+
+        let program = Arc::new(
+            FullBuilder::build_compact_external_stdlib(
+                program,
+                &declarations,
+                &graph,
+                entry_source,
+                Arc::new(sources),
+                source_id,
+            )
+            .unwrap(),
+        );
+        FullVerifier::verify(&program).unwrap();
+        let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+        evaluator.indexed_program = Some(Arc::clone(&program));
+        let result = evaluator
+            .call_indexed_direct(
+                LoweredFunctionKey::Name(program_name(&program, "answer")),
+                LoweredFunctionKind::Pure,
+                &[],
+                Span::new(program.store.source_id, 0, 0),
+            )
+            .expect("answer exists");
+        assert_eq!(result.unwrap(), Value::Bool(false));
     }
 
     #[test]

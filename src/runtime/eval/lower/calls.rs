@@ -99,8 +99,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     ) -> Option<&crate::sema::schemes::TypeScheme> {
         match function {
             LoweredFunctionKey::Qualified(name) => self
-                .declarations
-                .function_schemes
+                .qualified_schemes
                 .get(&name)
                 .map(|scheme| scheme.as_ref()),
             LoweredFunctionKey::Name(_) => None,
