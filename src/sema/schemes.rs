@@ -1,4 +1,4 @@
-use super::constants::SchemaExpectation;
+use super::constants::{SchemaComponent, SchemaExpectation, SchemaInstance};
 use super::types::Type;
 use crate::symbol::Name;
 use crate::syntax::node::Effect;
@@ -200,21 +200,87 @@ impl TypeScheme {
     pub(crate) fn retained_bytes(&self) -> usize {
         use std::mem::size_of;
         let mut bytes = size_of::<Self>();
-        bytes = bytes.saturating_add(
-            self.type_parameters.len() * size_of::<SchemeTypeParameterId>(),
-        );
-        bytes = bytes.saturating_add(
-            self.row_parameters.len() * size_of::<SchemeRowParameter>(),
-        );
+        bytes = bytes.saturating_add(self.type_parameters.len() * size_of::<SchemeTypeParameterId>());
+        bytes = bytes.saturating_add(self.row_parameters.len() * size_of::<SchemeRowParameter>());
         bytes = bytes.saturating_add(self.params.len() * size_of::<SchemeParameter>());
+        bytes = bytes.saturating_add(
+            self.row_parameters
+                .iter()
+                .map(|parameter| {
+                    parameter.lacks.len() * size_of::<Name>()
+                        + parameter
+                            .lacks
+                            .iter()
+                            .map(|name| name.as_str().len())
+                            .sum::<usize>()
+                })
+                .sum::<usize>(),
+        );
+        let mut counted_schema_children = BTreeSet::new();
         for parameter in self.params.iter() {
-            bytes = bytes.saturating_add(parameter.ty.retained_bytes());
+            bytes = bytes
+                .saturating_add(parameter.name.as_str().len())
+                .saturating_add(
+                    parameter
+                        .ty
+                        .retained_bytes()
+                        .saturating_sub(size_of::<SchemeType>()),
+                );
+            if let Some(expectation) = &parameter.schema_expectation {
+                bytes = bytes.saturating_add(schema_expectation_retained_bytes(
+                    expectation,
+                    &mut counted_schema_children,
+                ));
+            }
         }
-        bytes = bytes.saturating_add(self.return_type.retained_bytes());
-        bytes.saturating_add(self.effects.as_ref().map_or(0, |effects| {
-            effects.len() * size_of::<Effect>()
-        }))
+        bytes = bytes
+            .saturating_add(
+                self.return_type
+                    .retained_bytes()
+                    .saturating_sub(size_of::<SchemeType>()),
+            )
+            .saturating_add(self.return_schema.as_ref().map_or(0, |expectation| {
+                schema_expectation_retained_bytes(expectation, &mut counted_schema_children)
+            }))
+            .saturating_add(self.effects.as_ref().map_or(0, |effects| {
+                effects.len() * size_of::<Effect>()
+            }))
     }
+}
+
+fn schema_expectation_retained_bytes(
+    expectation: &SchemaExpectation,
+    counted_children: &mut BTreeSet<usize>,
+) -> usize {
+    use std::mem::size_of;
+
+    let mut bytes = expectation.instances.capacity() * size_of::<SchemaInstance>();
+    for instance in &expectation.instances {
+        bytes = bytes.saturating_add(instance.arguments.capacity() * size_of::<Type>());
+        for argument in &instance.arguments {
+            bytes = bytes.saturating_add(
+                argument
+                    .retained_bytes()
+                    .saturating_sub(size_of::<Type>()),
+            );
+        }
+    }
+    if counted_children.insert(Arc::as_ptr(&expectation.children) as usize) {
+        bytes = bytes.saturating_add(size_of::<BTreeMap<SchemaComponent, SchemaExpectation>>());
+        bytes = bytes.saturating_add(
+            expectation.children.len() * size_of::<(SchemaComponent, SchemaExpectation)>(),
+        );
+        for (component, child) in expectation.children.iter() {
+            if let SchemaComponent::Field(name) = component {
+                bytes = bytes.saturating_add(name.as_str().len());
+            }
+            bytes = bytes.saturating_add(schema_expectation_retained_bytes(
+                child,
+                counted_children,
+            ));
+        }
+    }
+    bytes
 }
 
 impl SchemeType {
@@ -289,24 +355,38 @@ impl SchemeType {
 
     fn retained_bytes(&self) -> usize {
         use std::mem::size_of;
-        size_of::<Self>()
-            + match self {
-                Self::Ground(ty) => ty.retained_bytes(),
-                Self::Parameter(_) => 0,
-                Self::List(ty)
-                | Self::Stream(ty)
-                | Self::Set(ty)
-                | Self::Optional(ty)
-                | Self::Validated(_, ty) => ty.retained_bytes(),
-                Self::Map(key, value) | Self::Result(key, value) => {
-                    key.retained_bytes() + value.retained_bytes()
-                }
-                Self::Record { fields, .. } => fields
-                    .iter()
-                    .map(|(name, ty)| name.as_str().len() + ty.retained_bytes())
-                    .sum(),
-                Self::Union(types) => types.iter().map(Self::retained_bytes).sum(),
+        let mut bytes = size_of::<Self>();
+        match self {
+            Self::Ground(ty) => {
+                bytes = bytes.saturating_add(ty.retained_bytes().saturating_sub(size_of::<Type>()));
             }
+            Self::Parameter(_) => {}
+            Self::List(ty)
+            | Self::Stream(ty)
+            | Self::Set(ty)
+            | Self::Optional(ty)
+            | Self::Validated(_, ty) => bytes = bytes.saturating_add(ty.retained_bytes()),
+            Self::Map(key, value) | Self::Result(key, value) => {
+                bytes = bytes
+                    .saturating_add(key.retained_bytes())
+                    .saturating_add(value.retained_bytes());
+            }
+            Self::Record { fields, .. } => {
+                bytes = bytes.saturating_add(fields.len() * size_of::<(Name, Self)>());
+                for (name, ty) in fields {
+                    bytes = bytes
+                        .saturating_add(name.as_str().len())
+                        .saturating_add(ty.retained_bytes().saturating_sub(size_of::<Self>()));
+                }
+            }
+            Self::Union(types) => {
+                bytes = bytes.saturating_add(types.capacity() * size_of::<Self>());
+                for ty in types {
+                    bytes = bytes.saturating_add(ty.retained_bytes().saturating_sub(size_of::<Self>()));
+                }
+            }
+        }
+        bytes
     }
 }
 
@@ -323,9 +403,14 @@ fn validate_ground(ty: &Type) -> Result<(), SchemeBuildError> {
 #[cfg(test)]
 mod tests {
     use super::{SchemeBuildError, SchemeCallableKind, SchemeType, TypeScheme};
+    use crate::sema::constants::{SchemaComponent, SchemaExpectation, SchemaInstance};
+    use crate::sema::schemes::{
+        SchemeParameter, SchemeRowParameter, SchemeRowParameterId, SchemeRowTail,
+    };
     use crate::sema::types::{ModuleExportType, ModuleType, Type};
     use crate::symbol::Name;
-    use std::collections::BTreeMap;
+    use crate::syntax::arena::TypeDefId;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
     fn rejects_recovery_ground(ty: Type) {
@@ -356,5 +441,65 @@ mod tests {
                 optional: false,
             },
         )])))));
+    }
+
+    #[test]
+    fn type_scheme_retained_bytes_include_row_and_schema_payloads() {
+        let field = Name::intern("record_field");
+        let parameter_name = Name::intern("parameter_name");
+        let plain = TypeScheme::new(
+            SchemeCallableKind::Pure,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            SchemeType::Ground(Type::Int),
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        let expectation = SchemaExpectation {
+            instances: vec![SchemaInstance {
+                definition: TypeDefId::from_index(0),
+                arguments: vec![Type::List(Box::new(Type::Str))],
+            }],
+            children: Arc::new(BTreeMap::from([(
+                SchemaComponent::Field(field),
+                SchemaExpectation::default(),
+            )])),
+        };
+        let scheme = TypeScheme::new(
+            SchemeCallableKind::Pure,
+            Vec::new(),
+            vec![SchemeRowParameter {
+                id: SchemeRowParameterId(0),
+                lacks: BTreeSet::from([field]),
+            }],
+            vec![SchemeParameter {
+                name: parameter_name,
+                ty: SchemeType::Record {
+                    fields: BTreeMap::new(),
+                    tail: SchemeRowTail::Parameter(SchemeRowParameterId(0)),
+                },
+                schema_expectation: Some(expectation.clone()),
+                defaulted: false,
+                rest: false,
+            }],
+            SchemeType::Ground(Type::Int),
+            Some(expectation),
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+
+        let required_payload_bytes = field.as_str().len()
+            + parameter_name.as_str().len()
+            + 2 * std::mem::size_of::<Name>()
+            + std::mem::size_of::<SchemaInstance>()
+            + std::mem::size_of::<Type>()
+            + std::mem::size_of::<(SchemaComponent, SchemaExpectation)>();
+        assert!(scheme.retained_bytes() >= plain.retained_bytes() + required_payload_bytes);
     }
 }
