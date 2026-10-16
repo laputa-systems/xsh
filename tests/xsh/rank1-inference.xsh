@@ -74,6 +74,36 @@ print $selected
   assert result.stdout == "second\nfirst\nfalse\n"
 }
 
+test rank1_generic_rest_calls_preserve_prefix_and_splice_shapes { |ctx|
+  let result = test.run_xsh(
+    ctx,
+    r"""pure head(prefix, ...items: List[Int]) {
+  prefix
+}
+let integer: Int = head(7)
+let multiple: Int = head(8, 1, 2)
+let spliced: Int = head(9, @[1, 2])
+let named: Int = head(...{prefix: 10}, @[])
+let text: Str = head("demo")
+let boolean: Bool = head(false)
+assert integer == 7
+assert multiple == 8
+assert spliced == 9
+assert named == 10
+assert text == "demo"
+assert !boolean
+print $integer
+print $multiple
+print $spliced
+print $named
+print $text
+print $boolean
+""",
+  )?
+  assert result.success, result.stderr
+  assert result.stdout == "7\n8\n9\n10\ndemo\nfalse\n"
+}
+
 test rank1_generic_function_cannot_be_stored_as_typed_callable { |ctx|
   let result = test.run_xsh(
     ctx,
