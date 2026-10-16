@@ -18913,7 +18913,7 @@ run true
             else {
                 panic!("let driver step has a let payload");
             };
-            if !matches!(target.as_str(), "before" | "after") {
+            if !target.with_str(|name| matches!(name, "before" | "after")) {
                 continue;
             }
             let step_index = view.index();
@@ -23444,7 +23444,7 @@ pure selected() -> Str {
             Option::<String>::decode(&decoder, &mut payload).unwrap();
             Vec::<BuildStmtId>::decode(&decoder, &mut payload).unwrap();
             let slot_block = IrBlockId::from_raw(payload.raw().unwrap()).unwrap().index();
-            (slot_block, step.data.start as usize + payload.index)
+            (slot_block, step.data.range().start as usize + payload.index)
         }
 
         let mut sources = SourceMap::new();
