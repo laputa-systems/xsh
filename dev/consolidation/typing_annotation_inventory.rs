@@ -11,7 +11,7 @@ use xsh::frontend::load::{
 use xsh::frontend::source::{SourceId, SourceMap, Span};
 use xsh::frontend::syntax::arena::{
     ArenaBindingTargetKind, ArenaChild, ArenaFunctionDef, ArenaProgram, ArenaStmtKind,
-    ArenaTypeDefBody, FunctionDefId, StmtId, TypeExprId,
+    ArenaTypeDefBody, ArenaTypeExprTag, ArenaUserModule, FunctionDefId, StmtId, TypeExprId,
 };
 use xsh::frontend::syntax::lexer::Lexer;
 use xsh::frontend::syntax::token::TokenTag;
@@ -118,6 +118,25 @@ struct Counts {
     effect_bound: usize,
 }
 
+#[derive(Clone, Copy)]
+struct SourcePin<'a> {
+    label: &'a str,
+    root: &'a Path,
+    revision: &'a str,
+}
+
+#[derive(Default)]
+struct ModuleSchemas {
+    declared: HashSet<Name>,
+    exported: HashSet<Name>,
+}
+
+#[derive(Default)]
+struct SchemaIndex {
+    modules: BTreeMap<String, ModuleSchemas>,
+    imports: BTreeMap<String, BTreeMap<Name, BTreeSet<String>>>,
+}
+
 fn main() {
     if let Err(error) = run() {
         eprintln!("typing-annotation-inventory: {error}");
@@ -149,7 +168,19 @@ fn run() -> Result<(), String> {
     })?;
     verify_source_pin(&xsh_root, "XSH", XSH_SOURCE_PIN)?;
     verify_source_pin(&laputa_root, "Laputa", LAPUTA_SOURCE_PIN)?;
-    let inputs = cohort_inputs(&xsh_root, &laputa_root)?;
+    let source_pins = [
+        SourcePin {
+            label: "XSH",
+            root: &xsh_root,
+            revision: XSH_SOURCE_PIN,
+        },
+        SourcePin {
+            label: "Laputa",
+            root: &laputa_root,
+            revision: LAPUTA_SOURCE_PIN,
+        },
+    ];
+    let inputs = cohort_inputs(&xsh_root, &laputa_root, &source_pins)?;
     let workspace = parse_load_entries_shared_arena_only(inputs);
     report_load_errors(&workspace)?;
 
@@ -183,6 +214,84 @@ fn verify_source_pin(root: &Path, label: &str, expected: &str) -> Result<(), Str
         return Err(format!(
             "{label} source root '{}' is at {actual}, expected frozen source pin {expected}",
             root.display()
+        ));
+    }
+    Ok(())
+}
+
+fn verify_project_config_for_entry(
+    entry: &Path,
+    source_pins: &[SourcePin<'_>],
+) -> Result<(), String> {
+    let Some(config_dir) = xsh::frontend::load::nearest_project_config_dir(entry) else {
+        return Ok(());
+    };
+    let config_path = config_dir.join(xsh::frontend::load::PROJECT_CONFIG_FILE_NAME);
+    let metadata = fs::symlink_metadata(&config_path).map_err(|error| {
+        format!(
+            "inspect selected project config '{}': {error}",
+            config_path.display()
+        )
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err(format!(
+            "selected project config '{}' is a symlink outside the frozen source view",
+            config_path.display()
+        ));
+    }
+    let source_pin = source_pins
+        .iter()
+        .filter(|pin| config_path.starts_with(pin.root))
+        .max_by_key(|pin| pin.root.components().count())
+        .ok_or_else(|| {
+            format!(
+                "selected project config '{}' is outside the frozen XSH and Laputa source roots",
+                config_path.display()
+            )
+        })?;
+    let relative_path = config_path.strip_prefix(source_pin.root).map_err(|error| {
+        format!(
+            "resolve selected project config '{}' within frozen {} root: {error}",
+            config_path.display(),
+            source_pin.label
+        )
+    })?;
+    let tracked = Command::new("git")
+        .arg("-c")
+        .arg(format!("safe.directory={}", source_pin.root.display()))
+        .arg("-C")
+        .arg(source_pin.root)
+        .args(["ls-files", "--error-unmatch", "--"])
+        .arg(relative_path)
+        .output()
+        .map_err(|error| format!("check selected project config with git: {error}"))?;
+    if !tracked.status.success() {
+        return Err(format!(
+            "selected project config '{}' is not tracked by frozen {} source pin {}: {}",
+            config_path.display(),
+            source_pin.label,
+            source_pin.revision,
+            String::from_utf8_lossy(&tracked.stderr).trim()
+        ));
+    }
+    let clean = Command::new("git")
+        .arg("-c")
+        .arg(format!("safe.directory={}", source_pin.root.display()))
+        .arg("-C")
+        .arg(source_pin.root)
+        .arg("diff")
+        .arg("--quiet")
+        .arg(source_pin.revision)
+        .arg("--")
+        .arg(relative_path)
+        .status()
+        .map_err(|error| format!("compare selected project config to pin: {error}"))?;
+    if !clean.success() {
+        return Err(format!(
+            "selected project config '{}' differs from frozen {} source pin {}",
+            config_path.display(),
+            source_pin.label,
+            source_pin.revision
         ));
     }
     Ok(())
@@ -264,7 +373,11 @@ fn usage() -> String {
     "usage: typing-annotation-inventory XSH_SOURCE_ROOT LAPUTA_SOURCE_ROOT".into()
 }
 
-fn cohort_inputs(xsh_root: &Path, laputa_root: &Path) -> Result<Vec<ArenaEntryInput>, String> {
+fn cohort_inputs(
+    xsh_root: &Path,
+    laputa_root: &Path,
+    source_pins: &[SourcePin<'_>],
+) -> Result<Vec<ArenaEntryInput>, String> {
     let mut roots = XSH_ROOTS
         .iter()
         .map(|relative| (xsh_root, *relative))
@@ -277,6 +390,7 @@ fn cohort_inputs(xsh_root: &Path, laputa_root: &Path) -> Result<Vec<ArenaEntryIn
             let path = fs::canonicalize(root.join(relative)).map_err(|error| {
                 format!("resolve cohort source '{}': {error}", root.join(relative).display())
             })?;
+            verify_project_config_for_entry(&path, source_pins)?;
             let bytes = fs::read(&path)
                 .map_err(|error| format!("read cohort source '{}': {error}", path.display()))?;
             let module_roots = xsh::frontend::load::project_module_roots(&path)
@@ -315,10 +429,10 @@ fn inventory_workspace(
 ) -> Result<(Vec<SourceUnit>, Vec<Site>), String> {
     let units = source_units(workspace)?;
     let program = workspace.program.as_ref();
-    let schema_names = cohort_schema_names(program, &units);
+    let schemas = cohort_schema_index(program, &units);
     let mut sites = Vec::new();
     for unit in &units {
-        inventory_unit(program, &workspace.sources, unit, &schema_names, &mut sites)?;
+        inventory_unit(program, &workspace.sources, unit, &schemas, &mut sites)?;
     }
     sites.sort_by(|left, right| {
         (left.source_id, left.span.start(), left.kind, &left.owner).cmp(&(
@@ -335,17 +449,34 @@ fn source_units(workspace: &LoadedArenaWorkspace) -> Result<Vec<SourceUnit>, Str
     let program = workspace.program.as_ref();
     let mut imported_physical_keys = BTreeSet::new();
     let mut units = BTreeMap::<SourceId, SourceUnit>::new();
+    let entry_source_ids = workspace
+        .entries
+        .iter()
+        .map(|entry| entry.source_id)
+        .collect::<HashSet<_>>();
+    let mut imported_source_ids = HashSet::new();
 
     for module in program.modules.iter().filter(|module| !module.internal) {
-        let Some(first) = program.arena.stmt_ids(module.statements).next() else {
-            continue;
+        let top_level = program.arena.stmt_ids(module.statements).collect::<Vec<_>>();
+        let source_id = if let Some(first) = top_level.first() {
+            program.arena.stmt(*first).span.source_id
+        } else {
+            empty_module_source_id(
+                workspace,
+                module,
+                &entry_source_ids,
+                &imported_source_ids,
+            )?
         };
-        let source_id = program.arena.stmt(first).span.source_id;
+        if !imported_source_ids.insert(source_id) {
+            return Err(format!(
+                "loader modules share source identity {source_id:?}"
+            ));
+        }
         let source = workspace
             .sources
             .get(source_id)
             .ok_or_else(|| format!("loader returned unknown module source {source_id:?}"))?;
-        let top_level = program.arena.stmt_ids(module.statements).collect::<Vec<_>>();
         let identity = module.key.clone();
         imported_physical_keys.insert(
             module
@@ -390,6 +521,47 @@ fn source_units(workspace: &LoadedArenaWorkspace) -> Result<Vec<SourceUnit>, Str
     Ok(units.into_values().collect())
 }
 
+fn empty_module_source_id(
+    workspace: &LoadedArenaWorkspace,
+    module: &ArenaUserModule,
+    entry_source_ids: &HashSet<SourceId>,
+    imported_source_ids: &HashSet<SourceId>,
+) -> Result<SourceId, String> {
+    let physical_key = module
+        .key
+        .split('\0')
+        .next()
+        .unwrap_or(module.key.as_str());
+    let module_path = fs::canonicalize(physical_key).map_err(|error| {
+        format!(
+            "resolve empty module source '{}' from loader key: {error}",
+            physical_key
+        )
+    })?;
+    workspace
+        .sources
+        .files()
+        .iter()
+        .find_map(|source| {
+            if entry_source_ids.contains(&source.id())
+                || imported_source_ids.contains(&source.id())
+                || !Path::new(source.name()).is_absolute()
+            {
+                return None;
+            }
+            fs::canonicalize(source.name())
+                .ok()
+                .filter(|path| *path == module_path)
+                .map(|_| source.id())
+        })
+        .ok_or_else(|| {
+            format!(
+                "empty loader module '{}' has no unclaimed source identity",
+                module.key
+            )
+        })
+}
+
 fn insert_unit(
     units: &mut BTreeMap<SourceId, SourceUnit>,
     unit: SourceUnit,
@@ -407,15 +579,18 @@ fn insert_unit(
     Ok(())
 }
 
-fn cohort_schema_names(program: &ArenaProgram, units: &[SourceUnit]) -> HashSet<Name> {
-    let mut names = HashSet::new();
+fn cohort_schema_index(program: &ArenaProgram, units: &[SourceUnit]) -> SchemaIndex {
+    let mut index = SchemaIndex::default();
+    for unit in units {
+        index.modules.entry(unit.identity.clone()).or_default();
+    }
     for unit in units {
         for statement in &unit.top_level {
-            let kind = program.arena.stmt(*statement).kind;
-            let kind = match kind {
-                ArenaStmtKind::Export(inner) => program.arena.stmt(inner).kind,
-                kind => kind,
+            let (statement, exported) = match program.arena.stmt(*statement).kind {
+                ArenaStmtKind::Export(inner) => (inner, true),
+                _ => (*statement, false),
             };
+            let kind = program.arena.stmt(statement).kind;
             match kind {
                 ArenaStmtKind::TypeDef(type_def) => {
                     let definition = program.arena.type_def(type_def);
@@ -423,24 +598,56 @@ fn cohort_schema_names(program: &ArenaProgram, units: &[SourceUnit]) -> HashSet<
                         &definition.body,
                         ArenaTypeDefBody::RecordSchema(_) | ArenaTypeDefBody::TagUnion(_)
                     ) {
-                        names.insert(definition.name);
+                        let module = index
+                            .modules
+                            .get_mut(&unit.identity)
+                            .expect("schema index contains each source unit");
+                        module.declared.insert(definition.name);
+                        if exported {
+                            module.exported.insert(definition.name);
+                        }
                     }
                 }
                 ArenaStmtKind::ErrorDef(error_def) => {
-                    names.insert(program.arena.error_def(error_def).name);
+                    let name = program.arena.error_def(error_def).name;
+                    let module = index
+                        .modules
+                        .get_mut(&unit.identity)
+                        .expect("schema index contains each source unit");
+                    module.declared.insert(name);
+                    if exported {
+                        module.exported.insert(name);
+                    }
+                }
+                ArenaStmtKind::Use(use_id) => {
+                    let declaration = program.arena.use_stmt(use_id);
+                    let namespace = declaration
+                        .alias
+                        .or_else(|| program.arena.names(declaration.path).last());
+                    if let (Some(namespace), Some(target)) =
+                        (namespace, declaration.resolved.as_deref())
+                    {
+                        index
+                            .imports
+                            .entry(unit.identity.clone())
+                            .or_default()
+                            .entry(namespace)
+                            .or_default()
+                            .insert(target.to_owned());
+                    }
                 }
                 _ => {}
             }
         }
     }
-    names
+    index
 }
 
 fn inventory_unit(
     program: &ArenaProgram,
     sources: &SourceMap,
     unit: &SourceUnit,
-    schema_names: &HashSet<Name>,
+    schemas: &SchemaIndex,
     sites: &mut Vec<Site>,
 ) -> Result<(), String> {
     let source = sources
@@ -465,49 +672,53 @@ fn inventory_unit(
             ArenaStmtKind::Const { target, ty, .. } => inventory_local_type(
                 program,
                 source.text(),
+                unit,
                 unit.source_id,
                 statement.span,
                 "const",
                 target,
                 ty,
                 is_exported,
-                schema_names,
+                schemas,
                 sites,
             )?,
             ArenaStmtKind::Let { target, ty, .. } => inventory_local_type(
                 program,
                 source.text(),
+                unit,
                 unit.source_id,
                 statement.span,
                 "let",
                 target,
                 ty,
                 is_exported,
-                schema_names,
+                schemas,
                 sites,
             )?,
             ArenaStmtKind::Var { target, ty, .. } => inventory_local_type(
                 program,
                 source.text(),
+                unit,
                 unit.source_id,
                 statement.span,
                 "var",
                 target,
                 ty,
                 is_exported,
-                schema_names,
+                schemas,
                 sites,
             )?,
             ArenaStmtKind::Guard { target, ty, .. } => inventory_local_type(
                 program,
                 source.text(),
+                unit,
                 unit.source_id,
                 statement.span,
                 "guard",
                 target,
                 ty,
                 is_exported,
-                schema_names,
+                schemas,
                 sites,
             )?,
             ArenaStmtKind::ProcDef(definition)
@@ -517,12 +728,13 @@ fn inventory_unit(
                 inventory_function(
                     program,
                     source.text(),
+                    unit,
                     unit.source_id,
                     statement_id,
                     statement.span,
                     definition,
                     is_exported,
-                    schema_names,
+                    schemas,
                     sites,
                 )?;
             }
@@ -576,12 +788,13 @@ fn inventory_unit(
 fn inventory_function(
     program: &ArenaProgram,
     source: &str,
+    unit: &SourceUnit,
     source_id: SourceId,
     statement_id: StmtId,
     statement_span: Span,
     definition_id: FunctionDefId,
     exported: bool,
-    schema_names: &HashSet<Name>,
+    schemas: &SchemaIndex,
     sites: &mut Vec<Site>,
 ) -> Result<(), String> {
     let arena = &program.arena;
@@ -615,7 +828,8 @@ fn inventory_function(
                     arena,
                     type_expr,
                     exported,
-                    schema_names,
+                    unit,
+                    schemas,
                     SiteClass::InternalSignatureCandidateReview,
                 )
             };
@@ -651,7 +865,8 @@ fn inventory_function(
                     arena,
                     definition.return_ty,
                     exported,
-                    schema_names,
+                    unit,
+                    schemas,
                     SiteClass::InternalSignatureCandidateReview,
                 )
             };
@@ -714,13 +929,14 @@ fn inventory_function(
 fn inventory_local_type(
     program: &ArenaProgram,
     source: &str,
+    unit: &SourceUnit,
     source_id: SourceId,
     owner_span: Span,
     prefix: &str,
     target: xsh::frontend::syntax::arena::BindingTargetId,
     type_expr: Option<TypeExprId>,
     exported: bool,
-    schema_names: &HashSet<Name>,
+    schemas: &SchemaIndex,
     sites: &mut Vec<Site>,
 ) -> Result<(), String> {
     let Some(type_expr) = type_expr else {
@@ -743,7 +959,8 @@ fn inventory_local_type(
         arena,
         type_expr,
         exported,
-        schema_names,
+        unit,
+        schemas,
         SiteClass::LocalCandidateReview,
     );
     sites.push(Site {
@@ -776,7 +993,8 @@ fn classify_type_site(
     arena: &xsh::frontend::syntax::arena::AstArena,
     type_expr: TypeExprId,
     exported: bool,
-    schema_names: &HashSet<Name>,
+    unit: &SourceUnit,
+    schemas: &SchemaIndex,
     internal_class: SiteClass,
 ) -> (SiteClass, String) {
     if exported {
@@ -785,7 +1003,7 @@ fn classify_type_site(
             "intentional exported restriction; compare interface separately".to_owned(),
         );
     }
-    let reasons = type_site_reviews(arena, type_expr, schema_names);
+    let reasons = type_site_reviews(arena, type_expr, unit, schemas);
     if !reasons.is_empty() {
         return (SiteClass::SemanticBoundaryReview, reasons.join(","));
     }
@@ -795,7 +1013,8 @@ fn classify_type_site(
 fn type_site_reviews(
     arena: &xsh::frontend::syntax::arena::AstArena,
     root: TypeExprId,
-    schema_names: &HashSet<Name>,
+    unit: &SourceUnit,
+    schemas: &SchemaIndex,
 ) -> Vec<String> {
     let mut reasons = BTreeSet::new();
     let mut pending = vec![root];
@@ -804,18 +1023,72 @@ fn type_site_reviews(
         if !visited.insert(type_expr) {
             continue;
         }
-        if arena.type_expr_named(type_expr, "Any") {
-            reasons.insert("explicit Any dynamic boundary".to_owned());
-        }
-        if arena.type_expr_tags[type_expr.index()]
-            == xsh::frontend::syntax::arena::ArenaTypeExprTag::Named
-        {
-            let name = Name::from_symbol(Symbol::from_raw(
-                arena.type_expr_data[type_expr.index()].lhs,
-            ));
-            if schema_names.contains(&name) {
-                reasons.insert("name matches a cohort schema or error family".to_owned());
+        let data = arena.type_expr_data[type_expr.index()];
+        match arena.type_expr_tags[type_expr.index()] {
+            ArenaTypeExprTag::Named => {
+                let name = Name::from_symbol(Symbol::from_raw(data.lhs));
+                if name == Name::ANY {
+                    reasons.insert("explicit Any dynamic boundary".to_owned());
+                }
+                if schemas
+                    .modules
+                    .get(&unit.identity)
+                    .is_some_and(|module| module.declared.contains(&name))
+                {
+                    reasons.insert(format!(
+                        "local type {} is a schema or error family in module {}",
+                        name_text(name),
+                        unit.identity
+                    ));
+                }
             }
+            ArenaTypeExprTag::Qualified => {
+                let namespace = Name::from_symbol(Symbol::from_raw(data.lhs));
+                let name = Name::from_symbol(Symbol::from_raw(data.rhs));
+                let targets = schemas
+                    .imports
+                    .get(&unit.identity)
+                    .and_then(|imports| imports.get(&namespace));
+                match targets {
+                    Some(targets) if targets.len() == 1 => {
+                        let target = targets.first().expect("one resolved import target");
+                        match schemas.modules.get(target) {
+                            Some(module) if module.exported.contains(&name) => {
+                                reasons.insert(format!(
+                                    "qualified type {}.{} is an exported schema or error family in module {}",
+                                    name_text(namespace),
+                                    name_text(name),
+                                    target
+                                ));
+                            }
+                            Some(_) => {}
+                            None => {
+                                reasons.insert(format!(
+                                    "unresolved qualified schema identity for {}.{} through loaded module {}",
+                                    name_text(namespace),
+                                    name_text(name),
+                                    target
+                                ));
+                            }
+                        }
+                    }
+                    Some(_) => {
+                        reasons.insert(format!(
+                            "unresolved qualified schema identity for {}.{} through ambiguous imports",
+                            name_text(namespace),
+                            name_text(name)
+                        ));
+                    }
+                    None => {
+                        reasons.insert(format!(
+                            "unresolved qualified schema identity for {}.{}",
+                            name_text(namespace),
+                            name_text(name)
+                        ));
+                    }
+                }
+            }
+            _ => {}
         }
         arena.for_each_type_expr_child(type_expr, |child| {
             if let ArenaChild::TypeExpr(child) = child {
@@ -1161,7 +1434,15 @@ fn write_inventory(
     sites: &[Site],
 ) -> io::Result<()> {
     let stdout = io::stdout();
-    let mut output = io::BufWriter::new(stdout.lock());
+    write_inventory_to(io::BufWriter::new(stdout.lock()), workspace, units, sites)
+}
+
+fn write_inventory_to(
+    mut output: impl Write,
+    workspace: &LoadedArenaWorkspace,
+    units: &[SourceUnit],
+    sites: &[Site],
+) -> io::Result<()> {
     writeln!(output, "source-pin\txsh\t{XSH_SOURCE_PIN}")?;
     writeln!(output, "source-pin\tlaputa-read-only\t{LAPUTA_SOURCE_PIN}")?;
     writeln!(output, "compiler-identity\tnot-qualified-by-the-program-source-pin")?;
@@ -1324,13 +1605,56 @@ mod tests {
         scan_callable_effect_list, source_units, SourceId, Span,
     };
 
+    struct ScratchDirectory(std::path::PathBuf);
+
+    impl Drop for ScratchDirectory {
+        fn drop(&mut self) {
+            if let Err(error) = std::fs::remove_dir_all(&self.0) {
+                if std::thread::panicking() {
+                    eprintln!("remove typing inventory test scratch '{}': {error}", self.0.display());
+                } else {
+                    panic!("remove typing inventory test scratch '{}': {error}", self.0.display());
+                }
+            }
+        }
+    }
+
+    fn scratch_directory(label: &str) -> ScratchDirectory {
+        let scratch_root = std::env::current_dir()
+            .expect("current directory")
+            .join(".work/tmp");
+        std::fs::create_dir_all(&scratch_root).expect("create scratch root");
+        let root = (0..100)
+            .find_map(|attempt| {
+                let path = scratch_root.join(format!(
+                    "typing-{label}-{}-{attempt}",
+                    std::process::id()
+                ));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => Some(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(error) => panic!("create scratch directory: {error}"),
+                }
+            })
+            .expect("available scratch directory");
+        ScratchDirectory(root)
+    }
+
     fn inventory_source(source: &str) -> Vec<super::Site> {
         let workspace = parse_load_entries_shared_arena_only(vec![ArenaEntryInput {
             file: "typing-annotation-inventory-test.xsh".to_owned(),
             bytes: source.as_bytes().to_vec(),
             module_roots: Vec::new(),
         }]);
-        assert!(workspace.entries.iter().all(|entry| entry.diagnostics.is_empty()));
+        assert!(
+            workspace.entries.iter().all(|entry| entry.diagnostics.is_empty()),
+            "{:?}",
+            workspace
+                .entries
+                .iter()
+                .map(|entry| &entry.diagnostics)
+                .collect::<Vec<_>>()
+        );
         workspace
             .program
             .symbol_owner()
@@ -1441,6 +1765,183 @@ mod tests {
                 .count(),
             1
         );
+        assert_eq!(
+            sites
+                .iter()
+                .filter(|site| {
+                    site.kind == SiteKind::EffectList
+                        && site.owner == "proc internal effects"
+                        && site.class == SiteClass::InternalSignatureCandidateReview
+                })
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn schema_review_uses_module_identity_for_bare_and_qualified_names() {
+        let scratch = scratch_directory("schema-identity");
+        let root = scratch.0.clone();
+        std::fs::write(
+            root.join("model.xsh"),
+            "export type Payload = {value: Int}\n",
+        )
+        .expect("write schema module");
+        std::fs::write(
+            root.join("local_alias.xsh"),
+            "type Payload = Int\nproc consume(value: Payload) [] {}\n",
+        )
+        .expect("write alias module");
+        let entry = root.join("main.xsh");
+        let workspace = parse_load_entries_shared_arena_only(vec![ArenaEntryInput {
+            file: entry.to_string_lossy().into_owned(),
+            bytes: b"use model\nuse local_alias\nproc qualified(value: model.Payload) [] {}\n"
+                .to_vec(),
+            module_roots: vec![root.clone()],
+        }]);
+        assert!(workspace.entries.iter().all(|entry| entry.diagnostics.is_empty()));
+        let sites = workspace
+            .program
+            .symbol_owner()
+            .with_current(|| inventory_workspace(&workspace).expect("visitor inventory"))
+            .1;
+        let local_alias = sites
+            .iter()
+            .find(|site| site.owner == "proc consume parameter value")
+            .expect("local alias parameter site");
+        assert_eq!(
+            local_alias.class,
+            SiteClass::InternalSignatureCandidateReview
+        );
+        let qualified_schema = sites
+            .iter()
+            .find(|site| site.owner == "proc qualified parameter value")
+            .expect("qualified schema parameter site");
+        assert_eq!(qualified_schema.class, SiteClass::SemanticBoundaryReview);
+    }
+
+    #[test]
+    fn source_units_keep_empty_imported_entry_once_with_zero_counts() {
+        let scratch = scratch_directory("empty-module");
+        let root = scratch.0.clone();
+        let entry = root.join("entry.xsh");
+        let empty = root.join("empty.xsh");
+        std::fs::write(&empty, "# comment only\n").expect("write empty module");
+        let inputs = [
+            ArenaEntryInput {
+                file: entry.to_string_lossy().into_owned(),
+                bytes: b"use empty\n".to_vec(),
+                module_roots: vec![root.clone()],
+            },
+            ArenaEntryInput {
+                file: empty.to_string_lossy().into_owned(),
+                bytes: b"# comment only\n".to_vec(),
+                module_roots: vec![root.clone()],
+            },
+        ];
+        let workspace = parse_load_entries_shared_arena_only(inputs.into());
+        assert!(workspace.entries.iter().all(|entry| entry.diagnostics.is_empty()));
+        let units = source_units(&workspace).expect("source identity inventory");
+        let empty_units = units
+            .iter()
+            .filter(|unit| unit.path.ends_with("empty.xsh"))
+            .collect::<Vec<_>>();
+        assert_eq!(empty_units.len(), 1);
+        assert_ne!(empty_units[0].source_id, workspace.entries[1].source_id);
+        assert!(empty_units[0].top_level.is_empty());
+        let (inventory_units, sites) = workspace
+            .program
+            .symbol_owner()
+            .with_current(|| inventory_workspace(&workspace).expect("visitor inventory"));
+        assert!(sites.iter().all(|site| site.source_id != empty_units[0].source_id));
+        let mut report = Vec::new();
+        super::write_inventory_to(&mut report, &workspace, &inventory_units, &sites)
+            .expect("write zero-site inventory row");
+        let report = String::from_utf8(report).expect("decode inventory report");
+        let zero_counts = ["0"; 11].join("\t");
+        assert!(report.contains(&format!(
+            "file\t{}\t{}\t{zero_counts}\n",
+            empty_units[0].source_id.raw(),
+            empty_units[0].path
+        )));
+    }
+
+    #[test]
+    fn annotation_spans_are_byte_exact_after_utf8_comments() {
+        let source = "# café before parameter\nproc render(value: Int) [] {\n  # août before local\n  let local: Str = \"ok\"\n}\n";
+        let sites = inventory_source(source);
+        let parameter = sites
+            .iter()
+            .find(|site| site.owner == "proc render parameter value")
+            .expect("parameter annotation");
+        assert_eq!(&source[parameter.span.range()], "Int");
+        assert_eq!(
+            &source[parameter.edit_span.expect("parameter edit span").range()],
+            ": Int"
+        );
+        let local = sites
+            .iter()
+            .find(|site| site.owner == "let local")
+            .expect("local annotation");
+        assert_eq!(&source[local.span.range()], "Str");
+        assert_eq!(
+            &source[local.edit_span.expect("local edit span").range()],
+            ": Str"
+        );
+    }
+
+    #[test]
+    fn selected_module_config_must_be_tracked_and_match_source_pin() {
+        let scratch = scratch_directory("module-config-pin");
+        let root = scratch.0.clone();
+        let entry = root.join("bin/sub/entry.xsh");
+        std::fs::create_dir_all(entry.parent().expect("entry parent"))
+            .expect("create entry directory");
+        std::fs::write(root.join("xsht-config.ini"), "module_path = modules\n")
+            .expect("write project config");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-c")
+                .arg(format!("safe.directory={}", root.display()))
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .output()
+                .expect("run git")
+        };
+        assert!(git(&["init", "--quiet"]).status.success());
+        assert!(git(&["config", "user.name", "Typing inventory test"]).status.success());
+        assert!(git(&["config", "user.email", "typing-inventory@example.invalid"]).status.success());
+        assert!(git(&["add", "xsht-config.ini"]).status.success());
+        assert!(git(&["commit", "--quiet", "-m", "snapshot"]).status.success());
+        let revision = String::from_utf8(git(&["rev-parse", "--verify", "HEAD"]).stdout)
+            .expect("decode revision");
+        let pin = super::SourcePin {
+            label: "fixture",
+            root: &root,
+            revision: revision.trim(),
+        };
+        assert!(super::verify_project_config_for_entry(&entry, &[pin]).is_ok());
+
+        std::fs::write(root.join("xsht-config.ini"), "module_path = changed\n")
+            .expect("modify tracked project config");
+        let dirty = super::verify_project_config_for_entry(&entry, &[pin])
+            .expect_err("modified tracked config must fail");
+        assert!(dirty.contains("differs from frozen fixture source pin"));
+
+        assert!(git(&["checkout", "--", "xsht-config.ini"]).status.success());
+        std::fs::write(
+            root.join("bin/xsht-config.ini"),
+            "module_path = shadow\n",
+        )
+        .expect("write untracked shadow config");
+        assert_eq!(
+            xsh::frontend::load::nearest_project_config_dir(&entry),
+            Some(root.join("bin"))
+        );
+        let shadow = super::verify_project_config_for_entry(&entry, &[pin])
+            .expect_err("untracked nearest config must fail");
+        assert!(shadow.contains("not tracked by frozen fixture source pin"));
     }
 
     #[test]
@@ -1465,38 +1966,8 @@ mod tests {
 
     #[test]
     fn source_units_count_an_imported_entry_file_once() {
-        struct ScratchDirectory(std::path::PathBuf);
-
-        impl Drop for ScratchDirectory {
-            fn drop(&mut self) {
-                if let Err(error) = std::fs::remove_dir_all(&self.0) {
-                    if std::thread::panicking() {
-                        eprintln!("remove typing inventory test scratch '{}': {error}", self.0.display());
-                    } else {
-                        panic!("remove typing inventory test scratch '{}': {error}", self.0.display());
-                    }
-                }
-            }
-        }
-
-        let scratch_root = std::env::current_dir()
-            .expect("current directory")
-            .join(".work/tmp");
-        std::fs::create_dir_all(&scratch_root).expect("create scratch root");
-        let root = (0..100)
-            .find_map(|attempt| {
-                let path = scratch_root.join(format!(
-                    "typing-inventory-{}-{attempt}",
-                    std::process::id()
-                ));
-                match std::fs::create_dir(&path) {
-                    Ok(()) => Some(path),
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
-                    Err(error) => panic!("create scratch directory: {error}"),
-                }
-            })
-            .expect("available scratch directory");
-        let _scratch = ScratchDirectory(root.clone());
+        let scratch = scratch_directory("inventory-import");
+        let root = scratch.0.clone();
         let shared = root.join("shared.xsh");
         std::fs::write(&shared, "export proc included() [] {}\n").expect("write shared module");
         let inputs = [
