@@ -149,12 +149,6 @@ impl CheckedDeclarations {
                 );
                 assert!(output.scheme_bodies.insert(body, scheme_body_facts).is_none());
             }
-            if let (Some(namespace), Some(scheme)) = (namespace, scheme.as_ref()) {
-                let previous = output
-                    .function_schemes
-                    .insert(QualifiedName::new(namespace, name), std::sync::Arc::clone(scheme));
-                assert!(previous.is_none(), "one qualified declaration has one scheme");
-            }
             let Some(signature) = signature else { continue; };
             match output.function_signatures.entry(body) {
                 std::collections::btree_map::Entry::Vacant(entry) => {
@@ -355,6 +349,7 @@ impl Checker {
 mod tests {
     use super::super::{CheckOptions, Checker, CompactTypeDefInfo, Type};
     use crate::diagnostic::DiagnosticCode;
+    use crate::sema::schemes::SchemeType;
     use crate::source::SourceId;
     use crate::syntax::parser::Parser;
 
@@ -448,5 +443,37 @@ mod tests {
         assert_eq!(checked.checked_declarations.cli_entries.len(), 1);
         let compact = Checker::compact_declarations(&parsed.arena, checked);
         assert_eq!(compact.cli_entries.len(), 1);
+    }
+
+    #[test]
+    fn exported_identity_publishes_one_shared_type_binder() {
+        use crate::syntax::arena::ArenaStmtKind;
+        let source = "export pure identity(value) { value }\n";
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let checked = Checker::check_arena_with_options(
+            &parsed.arena,
+            source,
+            CheckOptions { embedded_bodies: true, ..CheckOptions::default() },
+        );
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let ArenaStmtKind::Export(inner) = parsed.arena.arena.stmt(
+            parsed.arena.statement_ids().next().unwrap(),
+        ).kind else { panic!("export declaration"); };
+        let ArenaStmtKind::PureDef(function) = parsed.arena.arena.stmt(inner).kind else {
+            panic!("pure function declaration");
+        };
+        let declaration = &checked.checked_declarations.functions[&function];
+        let scheme = declaration.scheme.as_ref().expect("checked function scheme");
+        assert_eq!(scheme.type_parameters().len(), 1);
+        assert!(scheme.row_parameters().is_empty());
+        let parameter = scheme.type_parameters()[0];
+        assert!(matches!(scheme.params()[0].ty, SchemeType::Parameter(id) if id == parameter));
+        assert!(matches!(scheme.return_type(), SchemeType::Parameter(id) if *id == parameter));
+        let body_facts = declaration
+            .scheme_body_facts
+            .as_ref()
+            .expect("generic body facts");
+        assert!(std::sync::Arc::ptr_eq(scheme, body_facts.scheme()));
     }
 }
