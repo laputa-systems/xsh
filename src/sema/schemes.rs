@@ -446,61 +446,63 @@ mod tests {
 
     #[test]
     fn type_scheme_retained_bytes_include_row_and_schema_payloads() {
-        let field = Name::intern("record_field");
-        let parameter_name = Name::intern("parameter_name");
-        let plain = TypeScheme::new(
-            SchemeCallableKind::Pure,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            SchemeType::Ground(Type::Int),
-            None,
-            false,
-            None,
-            false,
-        )
-        .unwrap();
-        let expectation = SchemaExpectation {
-            instances: vec![SchemaInstance {
-                definition: TypeDefId::from_index(0),
-                arguments: vec![Type::List(Box::new(Type::Str))],
-            }],
-            children: Arc::new(BTreeMap::from([(
-                SchemaComponent::Field(field),
-                SchemaExpectation::default(),
-            )])),
-        };
-        let scheme = TypeScheme::new(
-            SchemeCallableKind::Pure,
-            Vec::new(),
-            vec![SchemeRowParameter {
-                id: SchemeRowParameterId(0),
-                lacks: BTreeSet::from([field]),
-            }],
-            vec![SchemeParameter {
-                name: parameter_name,
-                ty: SchemeType::Record {
-                    fields: BTreeMap::new(),
-                    tail: SchemeRowTail::Parameter(SchemeRowParameterId(0)),
-                },
-                schema_expectation: Some(expectation.clone()),
-                defaulted: false,
-                rest: false,
-            }],
-            SchemeType::Ground(Type::Int),
-            Some(expectation),
-            false,
-            None,
-            false,
-        )
-        .unwrap();
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let field = Name::intern("record_field");
+            let parameter_name = Name::intern("parameter_name");
+            let plain = TypeScheme::new(
+                SchemeCallableKind::Pure,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                SchemeType::Ground(Type::Int),
+                None,
+                false,
+                None,
+                false,
+            )
+            .unwrap();
+            let expectation = SchemaExpectation {
+                instances: vec![SchemaInstance {
+                    definition: TypeDefId::from_index(0),
+                    arguments: vec![Type::List(Box::new(Type::Str))],
+                }],
+                children: Arc::new(BTreeMap::from([(
+                    SchemaComponent::Field(field),
+                    SchemaExpectation::default(),
+                )])),
+            };
+            let scheme = TypeScheme::new(
+                SchemeCallableKind::Pure,
+                Vec::new(),
+                vec![SchemeRowParameter {
+                    id: SchemeRowParameterId(0),
+                    lacks: BTreeSet::from([field]),
+                }],
+                vec![SchemeParameter {
+                    name: parameter_name,
+                    ty: SchemeType::Record {
+                        fields: BTreeMap::new(),
+                        tail: SchemeRowTail::Parameter(SchemeRowParameterId(0)),
+                    },
+                    schema_expectation: Some(expectation.clone()),
+                    defaulted: false,
+                    rest: false,
+                }],
+                SchemeType::Ground(Type::Int),
+                Some(expectation),
+                false,
+                None,
+                false,
+            )
+            .unwrap();
 
-        let required_payload_bytes = field.as_str().len()
-            + parameter_name.as_str().len()
-            + 2 * std::mem::size_of::<Name>()
-            + std::mem::size_of::<SchemaInstance>()
-            + std::mem::size_of::<Type>()
-            + std::mem::size_of::<(SchemaComponent, SchemaExpectation)>();
-        assert!(scheme.retained_bytes() >= plain.retained_bytes() + required_payload_bytes);
+            let required_payload_bytes = field.as_str().len()
+                + parameter_name.as_str().len()
+                + 2 * std::mem::size_of::<Name>()
+                + std::mem::size_of::<SchemaInstance>()
+                + std::mem::size_of::<Type>()
+                + std::mem::size_of::<(SchemaComponent, SchemaExpectation)>();
+            assert!(scheme.retained_bytes() >= plain.retained_bytes() + required_payload_bytes);
+        });
     }
 }
