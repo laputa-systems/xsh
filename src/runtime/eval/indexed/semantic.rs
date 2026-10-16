@@ -1247,6 +1247,14 @@ struct SignatureParamKey {
     flags: u32,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct SignatureParamParts {
+    pub(super) name: Name,
+    pub(super) ty: TypeId,
+    pub(super) defaulted: bool,
+    pub(super) rest: bool,
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct SignatureKey {
     return_type: TypeId,
@@ -1497,18 +1505,12 @@ impl SemanticPoolBuilder {
         let return_type = self.intern_type(pools, &signature.return_ty)?;
         let mut params = Vec::with_capacity(signature.params.len());
         for param in &signature.params {
-            let mut flags = 0;
-            if param.defaulted {
-                flags |= PARAM_DEFAULTED;
-            }
-            if param.rest {
-                flags |= PARAM_REST;
-            }
-            params.push(SignatureParamKey {
+            params.push(Self::signature_param_key(SignatureParamParts {
                 name: param.name,
                 ty: self.intern_type(pools, &param.ty)?,
-                flags,
-            });
+                defaulted: param.defaulted,
+                rest: param.rest,
+            }));
         }
         let effects = normalized_effects(signature.effects.as_deref());
         self.intern_signature_key(
@@ -1524,17 +1526,14 @@ impl SemanticPoolBuilder {
     pub(super) fn intern_signature_parts(
         &mut self,
         pools: &mut SemanticPools,
-        params: &[(Name, TypeId, u32)],
+        params: &[SignatureParamParts],
         return_type: TypeId,
         effects: Option<&[Effect]>,
     ) -> Result<SignatureId, IrBuildError> {
         let params = params
             .iter()
-            .map(|(name, ty, flags)| SignatureParamKey {
-                name: *name,
-                ty: *ty,
-                flags: *flags,
-            })
+            .copied()
+            .map(Self::signature_param_key)
             .collect::<Vec<_>>()
             .into_boxed_slice();
         let effects = normalized_effects(effects);
@@ -1546,6 +1545,16 @@ impl SemanticPoolBuilder {
                 params,
             },
         )
+    }
+
+    fn signature_param_key(param: SignatureParamParts) -> SignatureParamKey {
+        let flags = u32::from(param.defaulted) * PARAM_DEFAULTED
+            | u32::from(param.rest) * PARAM_REST;
+        SignatureParamKey {
+            name: param.name,
+            ty: param.ty,
+            flags,
+        }
     }
 
     fn unary(

@@ -15,7 +15,7 @@ pub(in crate::runtime::eval) use schema::{
     BuildBoolRow, BuildExprRow, BuildIntRow, BuildStmtRow, FrameStrategy, FullTag,
 };
 
-use super::semantic::{SemanticPoolBuilder, SemanticPools};
+use super::semantic::{SemanticPoolBuilder, SemanticPools, SignatureParamParts};
 use super::{
     IR_NONE, IrBlockId, IrBuildError, IrData, IrFunctionId, IrLocation, IrLocationId, IrRange,
     IrStringId, IrVerifyError, SignatureId, TypeId,
@@ -2390,12 +2390,12 @@ impl FullBuilder {
                     });
                 }
                 if let Some(type_id) = type_id {
-                    signature_params.push((
+                    signature_params.push(SignatureParamParts {
                         name,
-                        type_id,
-                        body.param_defaults[index].is_some(),
-                        body.param_rest[index],
-                    ));
+                        ty: type_id,
+                        defaulted: body.param_defaults[index].is_some(),
+                        rest: body.param_rest[index],
+                    });
                 }
             }
             for capture in &body.captures {
@@ -2479,40 +2479,11 @@ impl FullBuilder {
                         &executable_callable_type(checked),
                     )?
                 } else {
-                    let params = signature_params
-                        .iter()
-                        .map(|(name, type_id, defaulted, rest)| {
-                            let ty = self.store.semantic.to_type(*type_id).map_err(|_| {
-                                IrBuildError::format(
-                                    "function_signature_parameter_type",
-                                    Some(unit.source_span()),
-                                    0,
-                                    self.store.tags.len(),
-                                )
-                            })?;
-                            Ok(CallableParamType {
-                                name: *name,
-                                ty,
-                                defaulted: *defaulted,
-                                rest: *rest,
-                            })
-                        })
-                        .collect::<Result<Vec<_>, IrBuildError>>()?;
-                    let return_ty = self.store.semantic.to_type(return_type).map_err(|_| {
-                        IrBuildError::format(
-                            "function_signature_return_type",
-                            Some(unit.source_span()),
-                            0,
-                            self.store.tags.len(),
-                        )
-                    })?;
-                    self.semantic.intern_signature(
+                    self.semantic.intern_signature_parts(
                         &mut self.store.semantic,
-                        &CallableType {
-                            params,
-                            return_ty: Box::new(return_ty),
-                            effects: None,
-                        },
+                        &signature_params,
+                        return_type,
+                        None,
                     )?
                 };
                 FullCallableContract::Ground(signature)
