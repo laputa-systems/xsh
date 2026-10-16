@@ -469,6 +469,8 @@ pub enum ModuleExportType {
     Value { ty: Type, optional: bool },
     Proc { sig: CallableType, optional: bool },
     Pure { sig: CallableType, optional: bool },
+    /// A quantified pure export whose scheme is verified from the child module.
+    GenericPure { optional: bool },
 }
 
 impl ModuleExportType {
@@ -478,6 +480,7 @@ impl ModuleExportType {
             + match self {
                 Self::Value { ty, .. } => ty.retained_bytes(),
                 Self::Proc { sig, .. } | Self::Pure { sig, .. } => sig.retained_bytes(),
+                Self::GenericPure { .. } => 0,
             }
     }
 
@@ -485,7 +488,8 @@ impl ModuleExportType {
         match self {
             Self::Value { optional, .. }
             | Self::Proc { optional, .. }
-            | Self::Pure { optional, .. } => *optional,
+            | Self::Pure { optional, .. }
+            | Self::GenericPure { optional } => *optional,
         }
     }
 
@@ -493,7 +497,14 @@ impl ModuleExportType {
         match self {
             Self::Value { ty, .. } => ty.clone(),
             Self::Proc { .. } => Type::Proc,
-            Self::Pure { .. } => Type::Pure,
+            Self::Pure { .. } | Self::GenericPure { .. } => Type::Pure,
+        }
+    }
+
+    pub(crate) fn field_value_type(&self) -> Option<Type> {
+        match self {
+            Self::GenericPure { .. } => None,
+            _ => Some(self.field_type()),
         }
     }
 }
@@ -848,6 +859,7 @@ impl Type {
                         .any(|param| param.ty.contains_recovery())
                         || sig.return_ty.contains_recovery()
                 }
+                ModuleExportType::GenericPure { .. } => false,
             }),
             Self::Record(fields) => fields.values().any(Self::contains_recovery),
             Self::Union(members) => members.iter().any(Self::contains_recovery),
@@ -903,6 +915,7 @@ impl Type {
                                 pending.push(&sig.return_ty);
                                 pending.extend(sig.params.iter().map(|param| &param.ty));
                             }
+                            ModuleExportType::GenericPure { .. } => {}
                         }
                     }
                 }
@@ -954,6 +967,7 @@ impl Type {
                     sig.params.iter().any(|param| param.ty.contains_any())
                         || sig.return_ty.contains_any()
                 }
+                ModuleExportType::GenericPure { .. } => false,
             }),
             _ => false,
         }
@@ -1510,6 +1524,7 @@ fn module_export_any_flows_to_concrete(
             ModuleExportType::Pure { sig: actual, .. },
             ModuleExportType::Pure { sig: expected, .. },
         ) => callable_any_flows_to_concrete(actual, expected),
+        (ModuleExportType::GenericPure { .. }, ModuleExportType::GenericPure { .. }) => false,
         _ => false,
     }
 }
@@ -1528,6 +1543,7 @@ fn module_export_matches_expected(actual: &ModuleExportType, expected: &ModuleEx
             ModuleExportType::Pure { sig: actual, .. },
             ModuleExportType::Pure { sig: expected, .. },
         ) => callable_matches_expected(actual, expected),
+        (ModuleExportType::GenericPure { .. }, ModuleExportType::GenericPure { .. }) => true,
         _ => false,
     }
 }

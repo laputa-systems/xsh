@@ -1103,6 +1103,7 @@ pub struct LoweredFunctionUnit {
     source_span: Span,
     definition_span: Span,
     owner: Option<Name>,
+    exported: bool,
     param_count: usize,
     capture_count: usize,
     slot_count: usize,
@@ -1133,6 +1134,10 @@ impl LoweredFunctionUnit {
 
     pub fn owner(&self) -> Option<Name> {
         self.owner
+    }
+
+    pub(in crate::runtime::eval) fn is_exported(&self) -> bool {
+        self.exported
     }
 
     pub fn param_count(&self) -> usize {
@@ -1331,17 +1336,29 @@ enum BuildTopKind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum LoweredModuleExportKind {
-    Value,
-    Pure,
-    Proc,
+enum LoweredModuleExportBinding {
+    Semantic(LoweredBindingIdentity),
+    Encoded(u32),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct LoweredModuleExport {
-    name: Name,
-    kind: LoweredModuleExportKind,
-    function_namespace: Option<Name>,
+enum LoweredModuleExport {
+    Value {
+        name: Name,
+        binding: LoweredModuleExportBinding,
+    },
+    Pure {
+        name: Name,
+        function_namespace: Name,
+    },
+    GenericPure {
+        name: Name,
+        function_namespace: Name,
+    },
+    Proc {
+        name: Name,
+        function_namespace: Name,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -1362,6 +1379,7 @@ struct LoweredBindingIdentity {
     span: Span,
     owner: Option<Name>,
     built_in: bool,
+    exported: bool,
 }
 
 // A driver owns slot copies of surrounding bindings. Script calls use scopes,
@@ -1435,6 +1453,26 @@ enum LoweredType {
     Tag,
     Result,
     Set,
+}
+
+pub(in crate::runtime::eval) fn driver_annotation_requires_validation(
+    runtime_type: LoweredType,
+    annotation: &Type,
+) -> bool {
+    matches!(
+        runtime_type,
+        LoweredType::Error
+            | LoweredType::Record
+            | LoweredType::Module
+            | LoweredType::List
+            | LoweredType::Stream
+            | LoweredType::Map
+            | LoweredType::Set
+            | LoweredType::Tag
+            | LoweredType::Result
+            | LoweredType::Any
+    ) || annotation.has_unsigned_constraint()
+        || annotation.validated().is_some()
 }
 
 type LoweredParamNames = SmallVec<[Name; 4]>;

@@ -183,6 +183,7 @@ pub(super) fn parameter_type_is_concrete(ty: &Type) -> bool {
                                 .iter()
                                 .all(|param| parameter_type_is_concrete(&param.ty))
                     }
+                    crate::sema::types::ModuleExportType::GenericPure { .. } => false,
                 })
         }
         Type::Record(fields) => {

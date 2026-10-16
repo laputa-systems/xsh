@@ -30,7 +30,7 @@ use crate::runtime::eval::{
     LoweredAssignStep, LoweredCallArg, LoweredCompQualifier, LoweredCompQualifiers,
     CheckedPatternField, LoweredBindingIdentity, RuntimeBindingIdentity, LoweredCompTarget, LoweredErrorExpr, LoweredFmtPart,
     LoweredFunctionKey, LoweredFunctionKind, LoweredFunctionUnit, LoweredModuleExport,
-    LoweredModuleExportKind, LoweredProcessCommandArgv,
+    LoweredModuleExportBinding, LoweredProcessCommandArgv,
     LoweredProcessCommandBuilderEntry, LoweredRecordEntry, LoweredRecordUpdates, LoweredReturnKind,
     LoweredRunArg, LoweredRunArgKind, LoweredRunCapture, LoweredRunEnv, LoweredRunPipelineSegment,
     LoweredRunRedirection, LoweredSpawnRun, LoweredStatsValue, LoweredStrPredicate,
@@ -1158,7 +1158,7 @@ impl FullProgram {
         Ok((key, kind))
     }
 
-    fn runtime_binding_identity(
+    pub(in crate::runtime::eval) fn runtime_binding_identity(
         &self,
         raw: u32,
     ) -> Result<RuntimeBindingIdentity, IrVerifyError> {
@@ -1338,7 +1338,7 @@ impl FullProgram {
         }
         let mut identity_sources = BTreeSet::new();
         for identity in &self.store.binding_identities {
-            if identity.flags & !1 != 0 || identity.reserved != [0; 3] {
+            if identity.flags & !0b11 != 0 || identity.reserved != [0; 3] {
                 return Err(IrVerifyError::new("binding identity flags are invalid"));
             }
             if self.store.string(identity.name)?.is_empty() {
@@ -1384,7 +1384,9 @@ impl FullProgram {
                 ));
             }
             if identity.flags & 1 != 0
-                && (self.store.string(identity.name)? != "args" || identity.owner != IR_NONE)
+                && (identity.flags != 1
+                    || self.store.string(identity.name)? != "args"
+                    || identity.owner != IR_NONE)
             {
                 return Err(IrVerifyError::new("built-in binding identity is invalid"));
             }
@@ -1810,7 +1812,27 @@ impl FullProgram {
             schema::DriverPayloadView::Use {
                 namespace, alias, ..
             } => (vec![(alias.unwrap_or(namespace), None)], None),
-            schema::DriverPayloadView::Let { target, .. } => (vec![(target, None)], None),
+            schema::DriverPayloadView::Let {
+                target,
+                ty,
+                validation,
+                annotation,
+                ..
+            } => {
+                if let Some(annotation) = annotation {
+                    let annotation = self.store.semantic.to_type(annotation.id)?;
+                    let validation = validation
+                        .map(|validation| self.store.semantic.to_type(validation.ty.id))
+                        .transpose()?;
+                    verify_driver_annotation(
+                        &annotation,
+                        ty.map(|ty| ty.materialize_lowered()).transpose()?,
+                        validation.as_ref(),
+                        None,
+                    )?;
+                }
+                (vec![(target, None)], None)
+            }
             schema::DriverPayloadView::LetRecord { fields, .. } => (
                 fields
                     .collect::<Result<Vec<_>, _>>()?
@@ -2720,6 +2742,7 @@ impl FullBuilder {
         )
     }
 
+    #[cfg(test)]
     pub(in crate::runtime::eval) fn build_compact_with_options(
         program: &ArenaProgram,
         declarations: &CompactDeclOutput,
@@ -3211,10 +3234,8 @@ impl FullBuilder {
             self.store.function_instruction_starts.push(IR_NONE);
             self.store.function_metadata.push(FullFunctionMetadata {
                 owner,
-                flags: match unit.kind() {
-                    LoweredFunctionKind::Pure => 0,
-                    LoweredFunctionKind::Proc => 1,
-                },
+                flags: u8::from(unit.kind() == LoweredFunctionKind::Proc)
+                    | (u8::from(unit.is_exported()) << 1),
                 reserved: [0; 3],
             });
             self.function_definition_spans.push(unit.definition_span());
@@ -4009,7 +4030,7 @@ impl FullBuilder {
             name,
             location,
             owner,
-            flags: u8::from(identity.built_in),
+            flags: u8::from(identity.built_in) | (u8::from(identity.exported) << 1),
             reserved: [0; 3],
         };
         if let Some(&id) = self.binding_identity_ids.get(&identity.id) {
@@ -4274,7 +4295,9 @@ fn checked_type_contains_typed_callable(ty: &Type) -> bool {
     match ty {
         Type::Module(module) => module.exports.values().any(|export| match export {
             ModuleExportType::Value { ty, .. } => ty.contains_typed_callable(),
-            ModuleExportType::Proc { .. } | ModuleExportType::Pure { .. } => true,
+            ModuleExportType::Proc { .. }
+            | ModuleExportType::Pure { .. }
+            | ModuleExportType::GenericPure { .. } => true,
         }),
         _ => ty.contains_typed_callable(),
     }
@@ -4391,6 +4414,9 @@ fn executable_type(ty: &Type) -> Type {
                             sig: executable_callable_type(sig),
                             optional: *optional,
                         },
+                        ModuleExportType::GenericPure { optional } => {
+                            ModuleExportType::GenericPure { optional: *optional }
+                        }
                     };
                     (*name, export)
                 })
@@ -4490,6 +4516,39 @@ fn lowered_type_from_type(ty: &Type) -> Result<LoweredType, IrVerifyError> {
             IrVerifyError::new("semantic type has no lowered runtime equivalent")
         }),
     }
+}
+
+fn verify_driver_annotation(
+    annotation: &Type,
+    runtime_type: Option<LoweredType>,
+    validation_type: Option<&Type>,
+    checked_type: Option<&Type>,
+) -> Result<(), IrVerifyError> {
+    let runtime_type = runtime_type
+        .ok_or_else(|| IrVerifyError::new("annotated driver local has no runtime type"))?;
+    if crate::runtime::eval::driver_annotation_requires_validation(runtime_type, annotation)
+        && validation_type.is_none()
+    {
+        return Err(IrVerifyError::new(
+            "annotated driver local is missing its runtime validation",
+        ));
+    }
+    if lowered_type_from_type(annotation)? != runtime_type {
+        return Err(IrVerifyError::new(
+            "driver annotation disagrees with its runtime type",
+        ));
+    }
+    if validation_type.is_some_and(|validation| validation != annotation) {
+        return Err(IrVerifyError::new(
+            "driver annotation disagrees with its runtime validation",
+        ));
+    }
+    if checked_type.is_some_and(|checked| checked != annotation) {
+        return Err(IrVerifyError::new(
+            "driver slot type fact disagrees with its declaration annotation",
+        ));
+    }
+    Ok(())
 }
 
 fn scheme_type_physical_kind(
@@ -6048,11 +6107,13 @@ impl<'a> FullDecoder<'a> {
                     FullCodec::decode(&decoder, &mut payload)?;
                 let annotation: Option<Type> = FullCodec::decode(&decoder, &mut payload)?;
                 if let Some(annotation) = annotation.as_ref() {
-                    if self.store.semantic.to_type(expected_type_id)? != *annotation {
-                        return Err(IrVerifyError::new(
-                            "driver slot type fact disagrees with its declaration annotation",
-                        ));
-                    }
+                    let checked_type = self.store.semantic.to_type(expected_type_id)?;
+                    verify_driver_annotation(
+                        annotation,
+                        ty,
+                        validation.as_ref().map(|validation| &validation.ty),
+                        Some(&checked_type),
+                    )?;
                 }
                 let mutable: bool = FullCodec::decode(&decoder, &mut payload)?;
                 let value_instruction = *payload
@@ -6786,7 +6847,7 @@ impl<'a> FullDecoder<'a> {
     fn verify_registered_module_type(
         &self,
         module_type_id: TypeId,
-        namespace: Name,
+        _namespace: Name,
         exports: &[LoweredModuleExport],
         child: u32,
     ) -> Result<(), IrVerifyError> {
@@ -6802,38 +6863,51 @@ impl<'a> FullDecoder<'a> {
         }
         let mut names = BTreeSet::new();
         for export in exports {
-            if !names.insert(export.name) {
+            let name = match export {
+                LoweredModuleExport::Value { name, .. }
+                | LoweredModuleExport::Pure { name, .. }
+                | LoweredModuleExport::GenericPure { name, .. }
+                | LoweredModuleExport::Proc { name, .. } => *name,
+            };
+            if !names.insert(name) {
                 return Err(IrVerifyError::new(
                     "registered module export name is duplicated",
                 ));
             }
-            let Some(checked) = module.exports.get(&export.name) else {
+            let Some(checked) = module.exports.get(&name) else {
                 return Err(IrVerifyError::new(
                     "registered module type omits an exported member",
                 ));
             };
-            match (export.kind, checked) {
+            match (export, checked) {
                 (
-                    LoweredModuleExportKind::Value,
+                    LoweredModuleExport::Value {
+                        binding: LoweredModuleExportBinding::Encoded(binding),
+                        ..
+                    },
                     ModuleExportType::Value { ty, optional: false },
                 ) => {
-                    if ty.contains_typed_callable() {
-                        self.verify_registered_module_value(child, export.name, ty)?;
-                    }
+                    self.verify_registered_module_value(child, name, *binding, ty)?;
                 }
                 (
-                    LoweredModuleExportKind::Pure,
+                    LoweredModuleExport::Pure {
+                        function_namespace,
+                        ..
+                    },
                     ModuleExportType::Pure { sig, optional: false },
                 )
                 | (
-                    LoweredModuleExportKind::Proc,
+                    LoweredModuleExport::Proc {
+                        function_namespace,
+                        ..
+                    },
                     ModuleExportType::Proc { sig, optional: false },
                 ) => {
-                    let function_namespace = export.function_namespace.unwrap_or(namespace);
-                    let signature = self.registered_module_function_signature(
-                        function_namespace,
-                        export.name,
-                        export.kind == LoweredModuleExportKind::Pure,
+                    let signature = self.verify_registered_module_ground_callable(
+                        child,
+                        *function_namespace,
+                        name,
+                        matches!(export, LoweredModuleExport::Pure { .. }),
                     )?;
                     if !self.store.semantic.signature_matches_callable(signature, sig)? {
                         return Err(IrVerifyError::new(
@@ -6842,21 +6916,35 @@ impl<'a> FullDecoder<'a> {
                     }
                 }
                 (
-                    LoweredModuleExportKind::Value,
+                    LoweredModuleExport::GenericPure {
+                        function_namespace,
+                        ..
+                    },
+                    ModuleExportType::GenericPure { optional: false },
+                ) => self.verify_registered_module_generic_pure(
+                    child,
+                    *function_namespace,
+                    name,
+                )?,
+                (
+                    LoweredModuleExport::Value {
+                        binding: LoweredModuleExportBinding::Encoded(binding),
+                        ..
+                    },
                     ModuleExportType::Pure { sig, optional: false },
                 )
                 | (
-                    LoweredModuleExportKind::Value,
+                    LoweredModuleExport::Value {
+                        binding: LoweredModuleExportBinding::Encoded(binding),
+                        ..
+                    },
                     ModuleExportType::Proc { sig, optional: false },
                 ) => {
-                    // An exported callable alias is a `let` whose checked
-                    // type is the callable it names; its initializer must
-                    // carry that exact callable type.
                     let callable = Type::Callable(Arc::new(crate::sema::types::TypedCallable {
                         pure: matches!(checked, ModuleExportType::Pure { .. }),
                         sig: sig.clone(),
                     }));
-                    self.verify_registered_module_value(child, export.name, &callable)?;
+                    self.verify_registered_module_value(child, name, *binding, &callable)?;
                 }
                 _ => {
                     return Err(IrVerifyError::new(
@@ -6872,6 +6960,7 @@ impl<'a> FullDecoder<'a> {
         &self,
         child: u32,
         name: Name,
+        binding_identity: u32,
         expected: &Type,
     ) -> Result<(), IrVerifyError> {
         let program_index = child
@@ -6879,14 +6968,33 @@ impl<'a> FullDecoder<'a> {
             .map(|index| index as usize)
             .filter(|index| *index < self.store.driver_programs.len())
             .ok_or_else(|| IrVerifyError::new("module child program is out of bounds"))?;
-        let steps = self.store.driver_programs[program_index]
+        let program = self.store.driver_programs[program_index];
+        let binding = self.store.binding_identities.get(binding_identity as usize)
+            .ok_or_else(|| IrVerifyError::new("module value export binding identity is out of bounds"))?;
+        if binding.flags != 0b10 || binding.reserved != [0; 3]
+            || binding.owner == IR_NONE
+            || binding.owner != program.owner
+            || self.store.string(binding.name)? != name.as_str()
+        {
+            return Err(IrVerifyError::new(
+                "module value export identity is not an exported child binding",
+            ));
+        }
+        let steps = program
             .steps
             .bounds(self.store.driver_steps.len())
             .ok_or_else(|| IrVerifyError::new("module child step range is invalid"))?;
-        let mut found = None;
+        let mut found = false;
         for step_index in steps {
             let step = self.store.driver_steps[step_index];
             if step.tag != FullDriverTag::Let {
+                continue;
+            }
+            let mut writers = step.writers.bounds(self.store.driver_writers.len())
+                .ok_or_else(|| IrVerifyError::new("module child writer range is invalid"))?;
+            if !writers.any(|writer| {
+                self.store.driver_writers[writer].binding_identity == binding_identity
+            }) {
                 continue;
             }
             let instruction_range = self.store.driver_instruction_range(step_index)?;
@@ -6909,7 +7017,9 @@ impl<'a> FullDecoder<'a> {
             };
             let mut payload = decoder.cursor(self.store.payload(step.data.range())?);
             if Name::decode(&decoder, &mut payload)? != name {
-                continue;
+                return Err(IrVerifyError::new(
+                    "module value export writer name differs from its identity",
+                ));
             }
             Option::<LoweredType>::decode(&decoder, &mut payload)?;
             Option::<LoweredTypeCheck>::decode(&decoder, &mut payload)?;
@@ -6924,16 +7034,128 @@ impl<'a> FullDecoder<'a> {
                     "module value export initializer belongs to another driver step",
                 ));
             }
-            if found.replace(()).is_some() {
+            if std::mem::replace(&mut found, true) {
                 return Err(IrVerifyError::new(
                     "module value export has multiple child declarations",
                 ));
             }
             decoder.checked_expression_matches_type(value, expected)?;
         }
-        found.ok_or_else(|| {
-            IrVerifyError::new("module value export has no child declaration")
-        })
+        if found {
+            Ok(())
+        } else {
+            Err(IrVerifyError::new("module value export has no child declaration"))
+        }
+    }
+
+    fn verify_registered_module_generic_pure(
+        &self,
+        child: u32,
+        namespace: Name,
+        name: Name,
+    ) -> Result<(), IrVerifyError> {
+        let program_index = child
+            .checked_sub(1)
+            .map(|index| index as usize)
+            .filter(|index| *index < self.store.driver_programs.len())
+            .ok_or_else(|| IrVerifyError::new("module child program is out of bounds"))?;
+        let program_owner = self.store.driver_programs[program_index].owner;
+        if program_owner == IR_NONE || self.store.string(program_owner)? != namespace.as_str() {
+            return Err(IrVerifyError::new(
+                "generic pure export is not owned by its child module",
+            ));
+        }
+        let mut function = None;
+        for (index, candidate) in self.store.functions.iter().enumerate() {
+            let metadata = self.store.function_metadata.get(index)
+                .ok_or_else(|| IrVerifyError::new("function reference metadata is missing"))?;
+            if metadata.owner != program_owner
+                || metadata.flags != 0b10
+                || self.store.string(candidate.name)? != name.as_str()
+            {
+                continue;
+            }
+            if function.replace(candidate).is_some() {
+                return Err(IrVerifyError::new(
+                    "registered generic pure function target is ambiguous",
+                ));
+            }
+        }
+        let function = function.ok_or_else(|| {
+            IrVerifyError::new("registered generic pure function target is missing")
+        })?;
+        let FullCallableContract::Scheme(scheme_id) = function.contract else {
+            return Err(IrVerifyError::new(
+                "generic pure module export has no scheme contract",
+            ));
+        };
+        let scheme = self.store.scheme(scheme_id)?;
+        let type_parameters = scheme
+            .type_parameters
+            .bounds(self.store.scheme_type_parameters.len())
+            .ok_or_else(|| IrVerifyError::new("generic pure type binder range is invalid"))?;
+        let row_parameters = scheme
+            .row_parameters
+            .bounds(self.store.scheme_row_parameters.len())
+            .ok_or_else(|| IrVerifyError::new("generic pure row binder range is invalid"))?;
+        if type_parameters.is_empty() && row_parameters.is_empty() {
+            return Err(IrVerifyError::new(
+                "generic pure module export has no quantified binder",
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify_registered_module_ground_callable(
+        &self,
+        child: u32,
+        namespace: Name,
+        name: Name,
+        pure: bool,
+    ) -> Result<SignatureId, IrVerifyError> {
+        let program_index = child
+            .checked_sub(1)
+            .map(|index| index as usize)
+            .filter(|index| *index < self.store.driver_programs.len())
+            .ok_or_else(|| IrVerifyError::new("module child program is out of bounds"))?;
+        let program_owner = self.store.driver_programs[program_index].owner;
+        if program_owner == IR_NONE || self.store.string(program_owner)? != namespace.as_str() {
+            return Err(IrVerifyError::new(
+                "callable export is not owned by its child module",
+            ));
+        }
+        let expected_flags = 0b10 | u8::from(!pure);
+        let mut signature = None;
+        for (index, candidate) in self.store.functions.iter().enumerate() {
+            let metadata = self.store.function_metadata.get(index)
+                .ok_or_else(|| IrVerifyError::new("function reference metadata is missing"))?;
+            if metadata.owner != program_owner
+                || metadata.flags != expected_flags
+                || self.store.string(candidate.name)? != name.as_str()
+            {
+                continue;
+            }
+            let FullCallableContract::Ground(candidate_signature) = candidate.contract else {
+                return Err(IrVerifyError::new(
+                    "ground callable module export has no ground contract",
+                ));
+            };
+            if signature.replace(candidate_signature).is_some() {
+                return Err(IrVerifyError::new(
+                    "registered callable function target is ambiguous",
+                ));
+            }
+        }
+        let signature = signature.ok_or_else(|| {
+            IrVerifyError::new("registered callable function target is missing or private")
+        })?;
+        let indexed = self.registered_module_function_signature(namespace, name, pure)?;
+        if indexed != signature {
+            return Err(IrVerifyError::new(
+                "registered callable function index differs from its exported child function",
+            ));
+        }
+        Ok(signature)
     }
 
     fn registered_module_function_signature(
@@ -8475,7 +8697,15 @@ impl<'a> FullDecoder<'a> {
         let field = Name::intern(&key);
         let projected = match receiver_type {
             Type::Record(fields) => fields.get(&field).cloned(),
-            Type::Module(exports) => exports.get(&field).map(|export| export.field_type()),
+            Type::Module(exports) => match exports.get(&field) {
+                Some(ModuleExportType::GenericPure { .. }) => {
+                    return Err(IrVerifyError::new(
+                        "generic pure module export cannot be projected as a value",
+                    ));
+                }
+                Some(export) => export.field_value_type(),
+                None => None,
+            },
             _ => None,
         };
         Ok(Some(match projected {
@@ -11385,6 +11615,15 @@ impl<'a> FullDecoder<'a> {
             }
             other => other,
         };
+        if matches!(
+            &receiver,
+            Type::Module(exports)
+                if matches!(exports.get(&field), Some(ModuleExportType::GenericPure { .. }))
+        ) {
+            return Err(IrVerifyError::new(
+                "generic pure module export cannot be read as a value",
+            ));
+        }
         let receiver_id = if matches!(&receiver, Type::Record(_) | Type::Module(_)) {
             self.expression_checked_type_id(base)?
         } else {
@@ -11401,9 +11640,12 @@ impl<'a> FullDecoder<'a> {
             // refinement types the field `Any`. The slot keeps the declared
             // record, so the refinement is not visible here.
             Type::Record(fields) => Ok(fields.get(&field).cloned().unwrap_or(Type::Any)),
-            Type::Module(exports) => exports.get(&field).map(|export| export.field_type()).ok_or_else(|| {
-                IrVerifyError::new("checked field is absent from its module receiver")
-            }),
+            Type::Module(exports) => exports
+                .get(&field)
+                .and_then(ModuleExportType::field_value_type)
+                .ok_or_else(|| {
+                    IrVerifyError::new("checked field is absent from its module receiver")
+                }),
             Type::ErasedRecord | Type::DynamicModule => Ok(Type::Any),
             receiver => match crate::sema::check::Checker::fixed_field_type(&receiver, field) {
                 Some(Some(field_type)) => Ok(field_type),
@@ -15283,7 +15525,7 @@ impl FullVerifier {
                     }
                 }
             }
-            if metadata.flags & !0b1 != 0 {
+            if metadata.flags & !0b11 != 0 {
                 return Err(IrVerifyError::new("function metadata flags are invalid"));
             }
             let instructions = store.function_instruction_range(index)?;
@@ -16850,13 +17092,41 @@ impl FullCodec for Arc<super::super::require::PreparedSchema> {
 
 impl FullCodec for LoweredModuleExport {
     fn encode(&self, builder: &mut FullBuilder, output: &mut Vec<u32>) -> Result<(), IrBuildError> {
-        self.name.encode(builder, output)?;
-        output.push(match self.kind {
-            LoweredModuleExportKind::Value => 0,
-            LoweredModuleExportKind::Pure => 1,
-            LoweredModuleExportKind::Proc => 2,
-        });
-        self.function_namespace.encode(builder, output)
+        match self {
+            Self::Value { name, binding } => {
+                name.encode(builder, output)?;
+                output.push(0);
+                let LoweredModuleExportBinding::Semantic(binding) = binding else {
+                    return Err(IrBuildError::format("module_export_binding", None, 0, 0));
+                };
+                output.push(builder.intern_binding_identity(*binding)?);
+            }
+            Self::Pure {
+                name,
+                function_namespace,
+            } => {
+                name.encode(builder, output)?;
+                output.push(1);
+                function_namespace.encode(builder, output)?;
+            }
+            Self::Proc {
+                name,
+                function_namespace,
+            } => {
+                name.encode(builder, output)?;
+                output.push(2);
+                function_namespace.encode(builder, output)?;
+            }
+            Self::GenericPure {
+                name,
+                function_namespace,
+            } => {
+                name.encode(builder, output)?;
+                output.push(3);
+                function_namespace.encode(builder, output)?;
+            }
+        }
+        Ok(())
     }
 
     fn decode(
@@ -16864,17 +17134,25 @@ impl FullCodec for LoweredModuleExport {
         input: &mut FullCursor<'_>,
     ) -> Result<Self, IrVerifyError> {
         let name = Name::decode(decoder, input)?;
-        let kind = match input.raw()? {
-            0 => LoweredModuleExportKind::Value,
-            1 => LoweredModuleExportKind::Pure,
-            2 => LoweredModuleExportKind::Proc,
+        match input.raw()? {
+            0 => Ok(Self::Value {
+                name,
+                binding: LoweredModuleExportBinding::Encoded(input.raw()?),
+            }),
+            1 => Ok(Self::Pure {
+                name,
+                function_namespace: Name::decode(decoder, input)?,
+            }),
+            2 => Ok(Self::Proc {
+                name,
+                function_namespace: Name::decode(decoder, input)?,
+            }),
+            3 => Ok(Self::GenericPure {
+                name,
+                function_namespace: Name::decode(decoder, input)?,
+            }),
             _ => return Err(IrVerifyError::new("module export kind is invalid")),
-        };
-        Ok(Self {
-            name,
-            kind,
-            function_namespace: Option::<Name>::decode(decoder, input)?,
-        })
+        }
     }
 }
 
@@ -19032,12 +19310,12 @@ run true
     }
 
     fn imported_scheme_fixture_after_frontend_drop() -> FullProgram {
-        let entry_source = "use model\nproc main() [error] -> Result[Unit] {\n  assert model.identity(false) == false\n  assert model.name_of({name: \"package\", version: \"1.0\"}) == \"package\"\n  return Ok()\n}\n";
+        let entry_source = "use model\nproc main() [error] -> Result[Unit] {\n  assert model.identity(false) == false\n  assert model.name_of({name: \"package\", version: \"1.0\"}) == \"package\"\n  assert model.marker == 17\n  return Ok()\n}\n";
         imported_scheme_fixture_after_frontend_drop_with_entry(entry_source)
     }
 
     fn imported_scheme_fixture_after_frontend_drop_with_entry(entry_source: &str) -> FullProgram {
-        let model_source = "##! Exports used by the generic callable verifier.\n## Returns its input unchanged.\nexport pure identity(value) { value }\n## Projects the package name.\nexport pure name_of(value) { value.name }\n## Exposes a declared dynamic contract.\nexport pure dynamic(value: Any) -> Any { value }\n";
+        let model_source = "##! Exports used by the generic callable verifier.\n## Returns its input unchanged.\nexport pure identity(value) { value }\n## Projects the package name.\nexport pure name_of(value) { value.name }\n## Exposes an unused quantified function for verifier mutations.\nexport pure unused(value) { value }\n## Exposes a declared dynamic contract.\nexport pure dynamic(value: Any) -> Any { value }\n## Exposes the module value.\nexport let marker = 17\n";
         let mut sources = SourceMap::new();
         let entry_source_id = sources.add_file("entry.xsh", entry_source);
         let model_source_id = sources.add_file("model.xsh", model_source);
@@ -19635,6 +19913,205 @@ run true
             .map(|index| TypeId::from_raw(u32::try_from(index + 1).unwrap()).unwrap())
             .find(|type_id| program.store.semantic.to_type(*type_id).unwrap() == Type::Any)
             .expect("explicit Any type exists in the semantic pool")
+    }
+
+    fn scheme_fixture_export_word(
+        program: &FullProgram,
+        use_step: usize,
+        export_name: &str,
+        field: usize,
+    ) -> usize {
+        let step_index = program.driver_root_steps().unwrap().start + use_step;
+        let payload = program
+            .store
+            .payload(program.store.driver_steps[step_index].data.range())
+            .unwrap();
+        let exports = IrBlockId::from_raw(payload[4]).expect("use exports are a block");
+        let range = program.store.blocks[exports.index()]
+            .instructions
+            .bounds(program.store.extra.len())
+            .expect("module export block is in bounds");
+        let words = &program.store.extra[range.clone()];
+        let count = words[0] as usize;
+        assert_eq!(words.len(), 1 + count * 3);
+        let name = program_name(program, export_name);
+        let index = (0..count)
+            .find(|index| Name::from_symbol(Symbol::from_raw(words[1 + index * 3])) == name)
+            .expect("module export row exists");
+        range.start + 1 + index * 3 + field
+    }
+
+    #[test]
+    fn full_verifier_rejects_forged_generic_module_exports() {
+        run_with_large_stack(|| {
+            let program = imported_scheme_fixture_after_frontend_drop();
+            FullVerifier::verify(&program).unwrap();
+            let model = program_name(&program, "model");
+            let use_step = scheme_fixture_use_step(&program, model);
+            let use_step_index = program.driver_root_steps().unwrap().start + use_step;
+            let semantic_module_type = TypeId::from_raw(
+                program.store.driver_steps[use_step_index].registered_module_type,
+            )
+            .expect("registered module type id exists");
+            let marker_binding = program
+                .store
+                .binding_identities
+                .iter()
+                .position(|identity| {
+                    program.store.string(identity.name).ok() == Some("marker")
+                        && program.store.string(identity.owner).ok() == Some("model")
+                        && identity.flags == 0b10
+                })
+                .expect("model marker has an exported lexical identity");
+            let identity_function = scheme_fixture_function(&program, "identity");
+
+            let mut generic_payload = program.clone();
+            generic_payload
+                .store
+                .semantic
+                .set_module_export_payload_for_test(
+                    semantic_module_type,
+                    program_name(&program, "identity"),
+                    0,
+                )
+                .unwrap();
+            let error = FullVerifier::verify(&generic_payload).unwrap_err();
+            assert_eq!(error.message, "generic pure module export has a payload");
+
+            let mut missing_payload = program.clone();
+            let marker_payload = scheme_fixture_export_word(&program, use_step, "marker", 2);
+            missing_payload.store.extra[marker_payload] = IR_NONE;
+            let error = FullVerifier::verify(&missing_payload).unwrap_err();
+            assert_eq!(
+                error.message,
+                "module value export binding identity is out of bounds"
+            );
+
+            let mut wrong_name = program.clone();
+            let identity_name = scheme_fixture_export_word(&program, use_step, "identity", 0);
+            wrong_name.store.extra[identity_name] = program_name(&program, "main").symbol().raw();
+            let error = FullVerifier::verify(&wrong_name).unwrap_err();
+            assert_eq!(
+                error.message,
+                "registered module type omits an exported member"
+            );
+
+            let mut wrong_kind = program.clone();
+            let identity_kind = scheme_fixture_export_word(&program, use_step, "identity", 1);
+            wrong_kind.store.extra[identity_kind] = 1;
+            let error = FullVerifier::verify(&wrong_kind).unwrap_err();
+            assert_eq!(
+                error.message,
+                "registered module export kind differs from its exact type"
+            );
+
+            let mut wrong_namespace = program.clone();
+            let identity_namespace =
+                scheme_fixture_export_word(&program, use_step, "identity", 2);
+            wrong_namespace.store.extra[identity_namespace] = program_name(&program, "entry")
+                .symbol()
+                .raw();
+            let error = FullVerifier::verify(&wrong_namespace).unwrap_err();
+            assert_eq!(
+                error.message,
+                "generic pure export is not owned by its child module"
+            );
+
+            let mut private_value = program.clone();
+            private_value.store.binding_identities[marker_binding].flags = 0;
+            let error = FullVerifier::verify(&private_value).unwrap_err();
+            assert_eq!(
+                error.message,
+                "module value export identity is not an exported child binding"
+            );
+
+            let mut private_function = program.clone();
+            private_function.store.function_metadata[identity_function].flags &= !0b10;
+            let error = FullVerifier::verify(&private_function).unwrap_err();
+            assert_eq!(
+                error.message,
+                "registered generic pure function target is missing"
+            );
+
+            let mut wrong_contract = program.clone();
+            let unused = scheme_fixture_function(&program, "unused");
+            let dynamic = scheme_fixture_function(&program, "dynamic");
+            let FullCallableContract::Ground(dynamic_signature) =
+                program.store.functions[dynamic].contract
+            else {
+                panic!("dynamic has a ground contract");
+            };
+            wrong_contract.store.functions[unused].contract =
+                FullCallableContract::Ground(dynamic_signature);
+            let error = FullVerifier::verify(&wrong_contract).unwrap_err();
+            assert_eq!(
+                error.message,
+                "generic pure module export has no scheme contract"
+            );
+
+        });
+    }
+
+    #[test]
+    fn full_verifier_rejects_forged_any_root_read_annotation() {
+        let program = fixture(
+            "generic-any-root-read.xsh",
+            "let concrete: Int = 42\nlet copied = concrete\n",
+        );
+        let _symbols = program.symbol_owner().enter();
+        FullVerifier::verify(&program).unwrap();
+        let decoder = stage_view_decoder(&program.store);
+        let step = program
+            .store
+            .driver_steps
+            .iter()
+            .find(|step| {
+                if step.tag != FullDriverTag::Let {
+                    return false;
+                }
+                let mut payload = FullCursor::new(
+                    program.store.payload(step.data.range()).unwrap(),
+                );
+                Name::decode(&decoder, &mut payload).unwrap().as_str() == "concrete"
+            })
+            .expect("concrete root declaration exists");
+        let payload = step.data.range().bounds(program.store.extra.len()).unwrap();
+        assert_eq!(program.store.extra[payload.start + 1], 1);
+        assert_eq!(program.store.extra[payload.start + 3], 0);
+        assert_eq!(program.store.extra[payload.start + 4], 1);
+        let copied_step = program
+            .store
+            .driver_steps
+            .iter()
+            .find(|step| {
+                if step.tag != FullDriverTag::Let {
+                    return false;
+                }
+                let mut payload = FullCursor::new(
+                    program.store.payload(step.data.range()).unwrap(),
+                );
+                Name::decode(&decoder, &mut payload).unwrap().as_str() == "copied"
+            })
+            .expect("copied root declaration exists");
+        let concrete_slot = copied_step
+            .slots
+            .bounds(program.store.driver_slots.len())
+            .unwrap()
+            .map(|index| &program.store.driver_slots[index])
+            .find(|slot| program.store.string(slot.name).ok() == Some("concrete"))
+            .expect("copied declaration reads the concrete binding");
+        assert_eq!(
+            program.store.semantic.to_type(concrete_slot.type_id).unwrap(),
+            Type::Int
+        );
+
+        let mut forged = program.clone();
+        let any_type = SemanticPoolBuilder::default()
+            .intern_type(&mut forged.store.semantic, &Type::Any)
+            .unwrap();
+        forged.store.extra[payload.start + 5] = any_type.raw();
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert_eq!(error.message, "driver annotation disagrees with its runtime type");
     }
 
     #[test]
@@ -24186,6 +24663,7 @@ proc main() [env, error] -> Result[Unit] {
                 source_span: span,
                 definition_span: span,
                 owner: None,
+                exported: false,
                 param_count: 1,
                 capture_count: 0,
                 slot_count: 1,
@@ -25216,7 +25694,7 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
     }
 
     #[test]
-    fn verifier_rejects_the_retired_function_defer_flag() {
+    fn verifier_rejects_unknown_function_metadata_flags() {
         let mut program = fixture("indexed-execution.xsh", INDEXED_EXECUTION);
         assert!(program
             .store
@@ -25230,7 +25708,7 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
             .any(|metadata| metadata.flags & 1 != 0));
         FullVerifier::verify(&program).unwrap();
 
-        program.store.function_metadata[0].flags |= 1 << 1;
+        program.store.function_metadata[0].flags |= 1 << 2;
         let error = FullVerifier::verify(&program).unwrap_err();
         assert!(
             error.message.contains("function metadata flags are invalid"),
@@ -34145,6 +34623,7 @@ proc local() [env, error] -> Int {
                     source_span: span,
                     definition_span: span,
                     owner: None,
+                    exported: false,
                     param_count: 1,
                     capture_count: 0,
                     slot_count: 1,

@@ -28,6 +28,7 @@ fn call_instantiation_error_message(
                 SchemeBuildError::RecoveryType => "argument contains a recovery type",
                 SchemeBuildError::UnresolvedType => "type argument remains unresolved",
                 SchemeBuildError::UnresolvedRow => "row argument remains unresolved",
+                #[cfg(test)]
                 SchemeBuildError::RigidVariable => "argument contains an unbound rigid variable",
                 SchemeBuildError::InvalidValidatedBase => "validated argument has an invalid base",
                 SchemeBuildError::UnboundTypeParameter => "type parameter is unbound",
@@ -944,6 +945,14 @@ impl Checker {
                     );
                 }
                 ModuleExportType::Value { .. } => {}
+                ModuleExportType::GenericPure { .. } => {
+                    self.error(
+                        span,
+                        "generic pure module exports must be called through their static namespace",
+                        DiagnosticCode::CheckModuleMember,
+                    );
+                    return Type::Unknown;
+                }
             }
         }
         let canonical_name = if base_ty == Type::Str && name == "count_bytes" {

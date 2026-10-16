@@ -2006,7 +2006,7 @@ macro_rules! driver_verify_field {
             .binding_identities
             .get(binding_identity as usize)
             .ok_or_else(|| IrVerifyError::new("driver binding identity is out of bounds"))?;
-        if identity.flags & !1 != 0 || identity.reserved != [0; 3] {
+        if identity.flags & !0b11 != 0 || identity.reserved != [0; 3] {
             return Err(IrVerifyError::new("driver binding identity metadata is invalid"));
         }
         let name = $decoder.store.string(identity.name)?;
@@ -2016,7 +2016,9 @@ macro_rules! driver_verify_field {
         if identity.owner != IR_NONE {
             $decoder.store.string(identity.owner)?;
         }
-        if identity.flags & 1 != 0 && (name != "args" || identity.owner != IR_NONE) {
+        if identity.flags & 1 != 0
+            && (identity.flags != 1 || name != "args" || identity.owner != IR_NONE)
+        {
             return Err(IrVerifyError::new("built-in binding identity is invalid"));
         }
     };

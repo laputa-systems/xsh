@@ -1,5 +1,5 @@
 use super::{
-    Arc, AssignOp, Binding, ControlFlow, Evaluator, Flow, FullDriverTag, LoweredModuleExportKind,
+    Arc, AssignOp, Binding, ControlFlow, Evaluator, Flow, FullDriverTag,
     LoweredTopLevelSlot, LoweredType, LoweredTypeCheck, LoweredValue, RecordMap,
     RuntimeError, Span, StmtFlow, Type, Value,
     bind_lowered_comp_target, compound_assignment_value, indexed_error,
@@ -193,30 +193,53 @@ impl Evaluator {
                     for export in exports {
                         let export = export
                             .map_err(|error| indexed_error(error, call_span))?;
-                        let value = match export.kind {
-                            LoweredModuleExportKind::Value => self
-                                .lookup(export.name)
-                                .map(|binding| binding.value.clone())
-                                .ok_or_else(|| {
-                                    RuntimeError::new(
-                                        "missing-field",
-                                        format!(
-                                            "module export `{}` was not materialized",
-                                            export.name
-                                        ),
-                                    )
-                                    .with_span(span)
-                                })?,
-                            LoweredModuleExportKind::Pure => {
-                                let owner = export.function_namespace.unwrap_or(namespace);
-                                Value::Pure(QualifiedName::new(owner, export.name).into())
+                        let (name, value) = match export {
+                            crate::runtime::eval::LoweredModuleExport::Value {
+                                name,
+                                binding: crate::runtime::eval::LoweredModuleExportBinding::Encoded(raw),
+                            } => {
+                                let identity = program.runtime_binding_identity(raw)
+                                    .map_err(|error| indexed_error(error, span))?;
+                                let value = self.binding_by_identity(&identity)
+                                    .map(|binding| binding.value.clone())
+                                    .ok_or_else(|| {
+                                        RuntimeError::new(
+                                            "missing-field",
+                                            format!("module export `{name}` was not materialized"),
+                                        )
+                                        .with_span(span)
+                                    })?;
+                                (name, value)
                             }
-                            LoweredModuleExportKind::Proc => {
-                                let owner = export.function_namespace.unwrap_or(namespace);
-                                Value::Proc(QualifiedName::new(owner, export.name).into())
+                            crate::runtime::eval::LoweredModuleExport::Value {
+                                binding: crate::runtime::eval::LoweredModuleExportBinding::Semantic(_),
+                                ..
+                            } => {
+                                return Err(RuntimeError::new(
+                                    "indexed-ir",
+                                    "module export binding was not encoded",
+                                ).with_span(span));
                             }
+                            crate::runtime::eval::LoweredModuleExport::Pure {
+                                name,
+                                function_namespace,
+                            }
+                            | crate::runtime::eval::LoweredModuleExport::GenericPure {
+                                name,
+                                function_namespace,
+                            } => (
+                                name,
+                                Value::Pure(QualifiedName::new(function_namespace, name).into()),
+                            ),
+                            crate::runtime::eval::LoweredModuleExport::Proc {
+                                name,
+                                function_namespace,
+                            } => (
+                                name,
+                                Value::Proc(QualifiedName::new(function_namespace, name).into()),
+                            ),
                         };
-                        record_fields.push((export.name, value));
+                        record_fields.push((name, value));
                     }
                     for (name, module_record, identity) in modules_protected {
                         if let Some(binding) = self.lookup(name)

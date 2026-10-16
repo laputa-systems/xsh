@@ -1,8 +1,10 @@
 use super::types::{CallableType, ModuleExportType, Type};
 use super::schemes::{
     CallInstantiation, CallableScheme, RowEvidence, SchemeBuildError, SchemeRowParameter,
-    SchemeRowParameterId, SchemeRowTail, SchemeType, SchemeTypeParameterId, TypeScheme,
+    SchemeRowParameterId, SchemeRowTail, SchemeType, SchemeTypeParameterId,
 };
+#[cfg(test)]
+use super::schemes::TypeScheme;
 use crate::source::Span;
 use crate::syntax::arena::{ExprId, StmtId};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -12,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_VARIABLE: AtomicU64 = AtomicU64::new(1);
 static NEXT_ROW_VARIABLE: AtomicU64 = AtomicU64::new(1);
+#[cfg(test)]
 static NEXT_RIGID_ROW: AtomicU64 = AtomicU64::new(1);
 pub(crate) const MAX_TYPE_DEPTH: usize = 256;
 
@@ -23,21 +26,26 @@ pub struct TypeVariableId(u64);
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct RowVariableId(u64);
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct RigidTypeId(u32);
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct RigidRowId(u64);
 
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RigidRow {
     id: RigidRowId,
     lacks: Arc<BTreeSet<crate::symbol::Name>>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct RigidRowScope;
 
+#[cfg(test)]
 impl RigidRowScope {
     pub(crate) fn fresh(
         &mut self,
@@ -60,6 +68,7 @@ pub(crate) struct RowShape {
 pub(crate) enum RowTail {
     Closed,
     Variable(RowVariableId),
+    #[cfg(test)]
     Rigid(RigidRow),
 }
 
@@ -68,6 +77,7 @@ pub(crate) enum ConstraintType {
     Ground(Type),
     Variable(TypeVariableId),
     Record(RowShape),
+    #[cfg(test)]
     Rigid(RigidTypeId),
 }
 
@@ -75,6 +85,7 @@ pub(crate) enum ConstraintType {
 enum Binding {
     Type { ty: Type, contribution: Span },
     Record(RecordBinding),
+    #[cfg(test)]
     Rigid { id: RigidTypeId, contribution: Span },
 }
 
@@ -145,6 +156,7 @@ enum ConstraintChange {
 }
 
 enum ResolutionAccess<'a> {
+    #[cfg(test)]
     ReadOnly,
     Compress,
     Journal(&'a mut Vec<ConstraintChange>),
@@ -195,6 +207,7 @@ impl Clone for ConstraintCounters {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ConstraintMetrics {
     pub(crate) fresh_variables: u64,
@@ -290,6 +303,7 @@ pub struct ConstraintConflict {
     pub resolution_error: Option<ConstraintResolutionError>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct ConstraintTypeConflict {
     pub(crate) expected: ConstraintType,
@@ -323,6 +337,7 @@ impl TypeConstraints {
         Type::Inference(id)
     }
 
+    #[cfg(test)]
     pub(crate) fn fresh_row(
         &mut self,
         origin: Span,
@@ -353,6 +368,7 @@ impl TypeConstraints {
         id
     }
 
+    #[cfg(test)]
     pub(crate) fn metrics(&self) -> ConstraintMetrics {
         ConstraintMetrics {
             fresh_variables: self.counters.fresh_variables.load(Ordering::Relaxed),
@@ -373,6 +389,7 @@ impl TypeConstraints {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn retained_bytes(&self) -> usize {
         use std::mem::size_of;
         let mut retained = size_of::<Self>()
@@ -395,6 +412,7 @@ impl TypeConstraints {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
     pub(crate) fn generalize_types(
         &self,
         types: &[Type],
@@ -466,6 +484,7 @@ impl TypeConstraints {
         ))
     }
 
+    #[cfg(test)]
     pub(crate) fn instantiate_scheme(
         &mut self,
         scheme: &TypeScheme,
@@ -616,6 +635,7 @@ impl TypeConstraints {
                         };
                         Ok(SchemeType::Parameter(parameter))
                     }
+                    #[cfg(test)]
                     ConstraintType::Rigid(_) => Err(SchemeOperationError::Build(
                         SchemeBuildError::RigidVariable,
                     )),
@@ -756,6 +776,7 @@ impl TypeConstraints {
                 };
                 SchemeRowTail::Parameter(parameter)
             }
+            #[cfg(test)]
             RowTail::Rigid(_) => {
                 return Err(SchemeOperationError::Build(SchemeBuildError::RigidVariable));
             }
@@ -1027,6 +1048,7 @@ impl TypeConstraints {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn constrain_types(
         &mut self,
         expected: &ConstraintType,
@@ -1170,6 +1192,7 @@ impl TypeConstraints {
         }
     }
 
+    #[cfg(test)]
     fn bind_rigid(
         &mut self,
         id: TypeVariableId,
@@ -1185,6 +1208,7 @@ impl TypeConstraints {
         Ok(())
     }
 
+    #[cfg(test)]
     fn bind_rigid_inner(
         &mut self,
         id: TypeVariableId,
@@ -1215,6 +1239,7 @@ impl TypeConstraints {
         }
     }
 
+    #[cfg(test)]
     fn constraint_type_conflict(
         &self,
         expected: &ConstraintType,
@@ -1240,6 +1265,7 @@ impl TypeConstraints {
         }
     }
 
+    #[cfg(test)]
     fn constraint_provenance(
         &self,
         ty: &ConstraintType,
@@ -1327,6 +1353,7 @@ impl TypeConstraints {
                 Binding::Record(record) => {
                     self.unify_rows_inner(&record.shape, shape, contribution, 0, changes)
                 }
+                #[cfg(test)]
                 Binding::Rigid { .. } => Err((Type::Inference(canonical), row_type(shape), None)),
             };
         }
@@ -1508,6 +1535,7 @@ impl TypeConstraints {
                     changes,
                 )
             }
+            #[cfg(test)]
             (RowTail::Variable(left), RowTail::Rigid(right)) => {
                 if !left_only.is_empty() {
                     return Err(None);
@@ -1523,6 +1551,7 @@ impl TypeConstraints {
                     changes,
                 )
             }
+            #[cfg(test)]
             (RowTail::Rigid(left), RowTail::Variable(right)) => {
                 if !right_only.is_empty() {
                     return Err(None);
@@ -1538,6 +1567,7 @@ impl TypeConstraints {
                     changes,
                 )
             }
+            #[cfg(test)]
             (RowTail::Rigid(left), RowTail::Rigid(right)) if left.id == right.id => {
                 if left_only.is_empty() && right_only.is_empty() {
                     Ok(())
@@ -1545,7 +1575,12 @@ impl TypeConstraints {
                     Err(None)
                 }
             }
-            _ => Err(None),
+            #[cfg(test)]
+            (RowTail::Closed, RowTail::Rigid(_)) | (RowTail::Rigid(_), RowTail::Closed) => {
+                Err(None)
+            }
+            #[cfg(test)]
+            (RowTail::Rigid(_), RowTail::Rigid(_)) => Err(None),
         }
     }
 
@@ -1600,6 +1635,7 @@ impl TypeConstraints {
     ) -> Result<(), Option<ConstraintResolutionError>> {
         let id = match tail {
             RowTail::Closed => return Ok(()),
+            #[cfg(test)]
             RowTail::Rigid(rigid) => {
                 return if labels.is_subset(&rigid.lacks) {
                     Ok(())
@@ -1815,7 +1851,9 @@ impl TypeConstraints {
                                     }));
                                     pending.push(LevelNode::Row(record.shape.tail, depth + 1));
                                 }
-                                Some(Binding::Rigid { .. }) | None => {}
+                                #[cfg(test)]
+                                Some(Binding::Rigid { .. }) => {}
+                                None => {}
                             }
                         }
                         Type::List(inner)
@@ -1848,6 +1886,7 @@ impl TypeConstraints {
                                             LevelNode::Type(parameter.ty.clone(), depth + 1)
                                         }));
                                     }
+                                    ModuleExportType::GenericPure { .. } => {}
                                 }
                             }
                         }
@@ -2009,6 +2048,7 @@ impl TypeConstraints {
         access: &mut ResolutionAccess<'_>,
     ) -> Result<RowVariableId, ConstraintResolutionError> {
         match access {
+            #[cfg(test)]
             ResolutionAccess::ReadOnly => self.row_representative_root(id),
             ResolutionAccess::Compress => self.row_representative(id, None),
             ResolutionAccess::Journal(changes) => {
@@ -2038,10 +2078,13 @@ impl TypeConstraints {
         };
         Ok(match &variable.binding {
             Some(Binding::Record(record)) => Some(record.clone()),
-            Some(Binding::Type { .. } | Binding::Rigid { .. }) | None => None,
+            Some(Binding::Type { .. }) | None => None,
+            #[cfg(test)]
+            Some(Binding::Rigid { .. }) => None,
         })
     }
 
+    #[cfg(test)]
     fn rigid_binding(
         &self,
         id: TypeVariableId,
@@ -2224,17 +2267,20 @@ impl TypeConstraints {
                     let right_record = self
                         .record_binding(*right)
                         .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
-                    let left_rigid = self.rigid_binding(*left).map_err(|error| {
-                        (expected.clone(), actual.clone(), Some(error))
-                    })?;
-                    let right_rigid = self.rigid_binding(*right).map_err(|error| {
-                        (expected.clone(), actual.clone(), Some(error))
-                    })?;
-                    if matches!((left_rigid, right_rigid), (Some(left), Some(right)) if left != right)
-                        || (left_rigid.is_some() && right_record.is_some())
-                        || (right_rigid.is_some() && left_record.is_some())
+                    #[cfg(test)]
                     {
-                        return Err((expected, actual, None));
+                        let left_rigid = self.rigid_binding(*left).map_err(|error| {
+                            (expected.clone(), actual.clone(), Some(error))
+                        })?;
+                        let right_rigid = self.rigid_binding(*right).map_err(|error| {
+                            (expected.clone(), actual.clone(), Some(error))
+                        })?;
+                        if matches!((left_rigid, right_rigid), (Some(left), Some(right)) if left != right)
+                            || (left_rigid.is_some() && right_record.is_some())
+                            || (right_rigid.is_some() && left_record.is_some())
+                        {
+                            return Err((expected, actual, None));
+                        }
                     }
                     if let (Some(left_record), Some(right_record)) =
                         (&left_record, &right_record)
@@ -2266,6 +2312,7 @@ impl TypeConstraints {
                     return Err((expected.clone(), actual.clone(), None));
                 }
             }
+            #[cfg(test)]
             for (variable, value) in [(&expected, &actual), (&actual, &expected)] {
                 if let Type::Inference(id) = variable
                     && self
@@ -2305,6 +2352,7 @@ impl TypeConstraints {
                 pending.push((expected, actual, depth));
                 continue 'pairs;
             }
+            #[cfg(test)]
             for (variable, value) in [(&expected, &actual), (&actual, &expected)] {
                 if let Type::Inference(id) = variable
                     && self
@@ -2470,6 +2518,7 @@ impl TypeConstraints {
         self.resolve_constraint_depth(ty, 0, &mut FxHashSet::default(), &mut access)
     }
 
+    #[cfg(test)]
     fn resolve_constraint_with_changes(
         &self,
         ty: &ConstraintType,
@@ -2484,6 +2533,7 @@ impl TypeConstraints {
         )
     }
 
+    #[cfg(test)]
     fn resolve_constraint_without_compression(
         &self,
         ty: &ConstraintType,
@@ -2503,6 +2553,7 @@ impl TypeConstraints {
             return Err(ConstraintResolutionError::TypeDepth);
         }
         match ty {
+            #[cfg(test)]
             ConstraintType::Rigid(id) => Ok(ConstraintType::Rigid(*id)),
             ConstraintType::Record(row) => Ok(ConstraintType::Record(
                 self.resolve_row_inner(row, depth, access)?,
@@ -2537,6 +2588,7 @@ impl TypeConstraints {
                     return Err(ConstraintResolutionError::TypeDepth);
                 }
                 let result = match binding {
+                    #[cfg(test)]
                     Some(Binding::Rigid { id, .. }) => ConstraintType::Rigid(id),
                     Some(Binding::Type {
                         ty: Type::Inference(id),
@@ -2648,6 +2700,7 @@ impl TypeConstraints {
                             *ty = Type::Inference(variable.canonical);
                         }
                     }
+                    #[cfg(test)]
                     Some(Binding::Rigid { .. }) => *ty = Type::Inference(variable.canonical),
                     None => *ty = Type::Inference(variable.canonical),
                 }
@@ -2716,6 +2769,7 @@ impl TypeConstraints {
                                 access,
                             )?
                         }
+                        ModuleExportType::GenericPure { .. } => {}
                     }
                 }
             }
@@ -2828,6 +2882,7 @@ impl TypeConstraints {
                                         .map(|parameter| (&parameter.ty, depth + 1)),
                                 );
                             }
+                            ModuleExportType::GenericPure { .. } => {}
                         }
                     }
                 }
@@ -2901,7 +2956,9 @@ impl TypeConstraints {
                                             depth,
                                         ));
                                     }
-                                    Some(Binding::Rigid { .. }) | None => {}
+                                    #[cfg(test)]
+                                    Some(Binding::Rigid { .. }) => {}
+                                    None => {}
                                 }
                             }
                         }
@@ -2938,6 +2995,7 @@ impl TypeConstraints {
                                             OccursNode::Type(&parameter.ty, depth + 1)
                                         }));
                                     }
+                                    ModuleExportType::GenericPure { .. } => {}
                                 }
                             }
                         }
@@ -3002,6 +3060,7 @@ impl TypeConstraints {
                 variable.binding.as_ref().map(|binding| match binding {
                     Binding::Type { contribution, .. } => *contribution,
                     Binding::Record(record) => record.contribution,
+                    #[cfg(test)]
                     Binding::Rigid { contribution, .. } => *contribution,
                 }),
                 variable.canonical,
@@ -3079,6 +3138,7 @@ impl TypeConstraints {
         access: &mut ResolutionAccess<'_>,
     ) -> Result<TypeVariableId, ConstraintResolutionError> {
         match access {
+            #[cfg(test)]
             ResolutionAccess::ReadOnly => self.representative_root(id),
             ResolutionAccess::Compress => self.representative(id, None),
             ResolutionAccess::Journal(changes) => self.representative(id, Some(&mut **changes)),
@@ -3221,11 +3281,14 @@ impl TypeConstraints {
             Some(Binding::Record(record)) => {
                 self.lower_levels_in_row(&record.shape, level, changes)
             }
-            Some(Binding::Rigid { .. }) | None => Ok(()),
+            #[cfg(test)]
+            Some(Binding::Rigid { .. }) => Ok(()),
+            None => Ok(()),
         }
     }
 }
 
+#[cfg(test)]
 fn variable_owned_payload_bytes(variable: &Variable) -> usize {
     match variable {
         Variable::Representative(representative) => match &representative.binding {
@@ -3237,6 +3300,7 @@ fn variable_owned_payload_bytes(variable: &Variable) -> usize {
     }
 }
 
+#[cfg(test)]
 fn row_owned_payload_bytes(row: &RowVariable) -> usize {
     match row {
         RowVariable::Representative(representative) => {
@@ -3250,6 +3314,7 @@ fn row_owned_payload_bytes(row: &RowVariable) -> usize {
     }
 }
 
+#[cfg(test)]
 fn row_shape_owned_payload_bytes(shape: &RowShape) -> usize {
     let entries = shape
         .fields
@@ -3263,6 +3328,7 @@ fn row_shape_owned_payload_bytes(shape: &RowShape) -> usize {
     entries.saturating_add(fields)
 }
 
+#[cfg(test)]
 fn type_owned_payload_bytes(ty: &Type) -> usize {
     use std::mem::{size_of, size_of_val};
     match ty {
@@ -3357,6 +3423,7 @@ fn has_anchor(
                                     .map(|parameter| (&parameter.ty, depth + 1)),
                             );
                         }
+                        ModuleExportType::GenericPure { .. } => {}
                     }
                 }
             }
@@ -3417,6 +3484,7 @@ fn module_has_inference(
                 }
                 found || has_inference(&sig.return_ty, depth + 2)?
             }
+            ModuleExportType::GenericPure { .. } => false,
         };
         if found {
             return Ok(true);

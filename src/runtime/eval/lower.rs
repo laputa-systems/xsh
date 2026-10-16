@@ -37,7 +37,8 @@ use super::{
     CheckedPatternField, CheckedPatternVariantKey, CheckedPatternVariantKind,
     LoweredErrorExpr, LoweredProcessCommandArgv, LoweredProcessCommandBuilderEntry,
     LoweredRecordEntry,
-    LoweredRecordUpdates, LoweredRunCapture, LoweredSpawnRun, lowered_record_vec_get,
+    LoweredRecordUpdates, LoweredRunCapture, LoweredSpawnRun,
+    driver_annotation_requires_validation, lowered_record_vec_get,
     lowered_record_vec_get_mut, lowered_record_vec_insert,
 };
 
@@ -237,7 +238,7 @@ use commands::{
 };
 
 use types::{
-    checked_type_annotation, stream_item_type, compact_type_check, lowered_type_needs_static_check,
+    checked_type_annotation, stream_item_type, compact_type_check,
     compact_type_expr_name, guard_bound_type, record_binding_types, simple_binding_target,
     is_discard_name, lowered_checked_type, type_for_lowered_type,
 };
@@ -441,7 +442,7 @@ use super::{
     LowerableFunctions, LoweredAssignPath, LoweredAssignStep, LoweredCallArg, LoweredCompFields,
     LoweredBindingIdentity, LoweredCompTarget, LoweredFmtPart,
     LoweredFunctionBlocker, LoweredFunctionKey, LoweredFunctionKind, LoweredFunctionUnit,
-    LoweredModuleExport, LoweredModuleExportKind, LoweredParamChecks, LoweredParamDefaults,
+    LoweredModuleExport, LoweredModuleExportBinding, LoweredParamChecks, LoweredParamDefaults,
     LoweredParamKind, LoweredParamKinds, LoweredParamNames, LoweredParamRest, LoweredPipelineStage,
     LoweredReturnKind, LoweredRunArg, LoweredRunArgKind, LoweredRunEnv, LoweredRunPipelineSegment,
     LoweredRunRedirection, LoweredStrPredicate, LoweredTopLevelBinding, LoweredTopLevelSlot,
@@ -1033,6 +1034,7 @@ struct CompactFunctionDef {
     key: LoweredFunctionKey,
     id: FunctionDefId,
     pure: bool,
+    exported: bool,
     namespace: Option<Name>,
     definition_span: Span,
 }
@@ -1288,11 +1290,17 @@ fn compact_function_defs(
 ) -> Vec<CompactFunctionDef> {
     let mut functions = Vec::new();
     for stmt in program.arena.stmt_ids(scope.root_statements) {
-        collect_compact_function_def(program, stmt, None, &mut functions);
+        collect_compact_function_def(program, stmt, None, false, &mut functions);
     }
     for module in scope.modules.iter().copied() {
         for stmt in program.module_statements(module) {
-            collect_compact_function_def(program, stmt, Some(module.name), &mut functions);
+            collect_compact_function_def(
+                program,
+                stmt,
+                Some(module.name),
+                false,
+                &mut functions,
+            );
         }
     }
     functions
@@ -1312,11 +1320,12 @@ fn collect_compact_function_def(
     program: &ArenaProgram,
     id: StmtId,
     namespace: Option<Name>,
+    exported: bool,
     functions: &mut Vec<CompactFunctionDef>,
 ) {
     match program.arena.stmt(id).kind {
         ArenaStmtKind::Export(inner) => {
-            collect_compact_function_def(program, inner, namespace, functions);
+            collect_compact_function_def(program, inner, namespace, true, functions);
         }
         ArenaStmtKind::PureDef(def) => {
             let name = program.arena.function_def(def).name;
@@ -1324,6 +1333,7 @@ fn collect_compact_function_def(
                 key: compact_function_key(namespace, name),
                 id: def,
                 pure: true,
+                exported,
                 namespace,
                 definition_span: program.arena.stmt(id).span,
             });
@@ -1334,6 +1344,7 @@ fn collect_compact_function_def(
                 key: compact_function_key(namespace, name),
                 id: def,
                 pure: false,
+                exported,
                 namespace,
                 definition_span: program.arena.stmt(id).span,
             });
@@ -1344,6 +1355,7 @@ fn collect_compact_function_def(
                 key: compact_function_key(namespace, name),
                 id: def,
                 pure: true,
+                exported,
                 namespace,
                 definition_span: program.arena.stmt(id).span,
             });
@@ -1976,7 +1988,8 @@ fn compact_module_exports_for_use(
     program: &ArenaProgram,
     key: &str,
     _namespace: Name,
-    _functions: Option<&LowerableFunctions<'_>>,
+    qualified_schemes: &BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>>,
+    resolved_bindings: &crate::sema::check::ResolvedBindings,
 ) -> Option<Vec<LoweredModuleExport>> {
     let module = program
         .modules
@@ -1996,26 +2009,47 @@ fn compact_module_exports_for_use(
                 else {
                     return None;
                 };
-                exports.push(LoweredModuleExport {
+                let id = resolved_bindings.target(target)?;
+                let declaration = resolved_bindings.declarations.get(&id)?;
+                if declaration.name != name || !declaration.exported {
+                    return None;
+                }
+                let binding = LoweredBindingIdentity {
+                    id,
                     name,
-                    kind: LoweredModuleExportKind::Value,
-                    function_namespace: None,
+                    span: declaration.span,
+                    owner: declaration.namespace,
+                    built_in: id == BindingId::args(),
+                    exported: declaration.exported,
+                };
+                exports.push(LoweredModuleExport::Value {
+                    name,
+                    binding: LoweredModuleExportBinding::Semantic(binding),
                 });
             }
             ArenaStmtKind::ProcDef(def) => {
                 let name = program.arena.function_def(def).name;
-                exports.push(LoweredModuleExport {
+                exports.push(LoweredModuleExport::Proc {
                     name,
-                    kind: LoweredModuleExportKind::Proc,
-                    function_namespace: Some(function_namespace),
+                    function_namespace,
                 });
             }
             ArenaStmtKind::PureDef(def) => {
                 let name = program.arena.function_def(def).name;
-                exports.push(LoweredModuleExport {
-                    name,
-                    kind: LoweredModuleExportKind::Pure,
-                    function_namespace: Some(function_namespace),
+                let function_name = QualifiedName::new(function_namespace, name);
+                let generic = qualified_schemes.get(&function_name).is_some_and(|scheme| {
+                    !scheme.type_parameters().is_empty() || !scheme.row_parameters().is_empty()
+                });
+                exports.push(if generic {
+                    LoweredModuleExport::GenericPure {
+                        name,
+                        function_namespace,
+                    }
+                } else {
+                    LoweredModuleExport::Pure {
+                        name,
+                        function_namespace,
+                    }
                 });
             }
             ArenaStmtKind::StreamDef(_)
@@ -2232,7 +2266,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         self.top_level_known = self.collect_top_level_known(&root);
         self.lower_top_level_program(&root);
         for stmt in root {
-            self.probe_function_stmt(stmt);
+            self.probe_function_stmt(stmt, false);
         }
         let modules = self.scope.modules.clone();
         for module in modules {
@@ -2241,7 +2275,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             self.top_level_known = self.collect_top_level_known(&statements);
             self.lower_top_level_program(&statements);
             for stmt in statements {
-                self.probe_function_stmt(stmt);
+                self.probe_function_stmt(stmt, false);
             }
             self.current_namespace = None;
         }
@@ -2350,9 +2384,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         lowered
     }
 
-    fn probe_function_stmt(&mut self, id: StmtId) {
+    fn probe_function_stmt(&mut self, id: StmtId, exported: bool) {
         match self.program.arena.stmt(id).kind {
-            ArenaStmtKind::Export(inner) => self.probe_function_stmt(inner),
+            ArenaStmtKind::Export(inner) => self.probe_function_stmt(inner, true),
             ArenaStmtKind::PureDef(def) => {
                 self.output.functions += 1;
                 let previous_known = std::mem::replace(
@@ -2376,6 +2410,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     ),
                     id: def,
                     pure: true,
+                    exported,
                     namespace: self.current_namespace,
                     definition_span: self.program.arena.stmt(id).span,
                 };
@@ -2417,6 +2452,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     ),
                     id: def,
                     pure: false,
+                    exported,
                     namespace: self.current_namespace,
                     definition_span: self.program.arena.stmt(id).span,
                 };
@@ -2476,6 +2512,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     source_span,
                     definition_span,
                     owner: function.namespace,
+                    exported: function.exported,
                     param_count,
                     capture_count,
                     slot_count,
@@ -2499,6 +2536,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     source_span,
                     definition_span,
                     owner: function.namespace,
+                    exported: function.exported,
                     param_count: self.program.arena.params(def.params).len(),
                     capture_count: 0,
                     slot_count: 0,
@@ -2705,7 +2743,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     })
                 }
                 (Some(expected), Some(kind)) if param.annotation.is_none() => {
-                    (lowered_type_needs_static_check(kind) || expected.validated().is_some()).then(
+                    driver_annotation_requires_validation(kind, expected).then(
                         || LoweredTypeCheck {
                             schema: None,
                             ty: expected.clone(),
@@ -3301,7 +3339,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     self.program,
                     key.as_ref(),
                     namespace,
-                    self.functions,
+                    self.qualified_schemes,
+                    &self.bodies.resolved_bindings,
                 )?;
                 let checked_type =
                     self.checked_import_module_type(id, namespace, key.as_ref());
@@ -3960,6 +3999,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             span: declaration.span,
             owner: declaration.namespace,
             built_in: id == BindingId::args(),
+            exported: declaration.exported,
         })
     }
 
@@ -3980,6 +4020,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             span,
             owner: None,
             built_in: true,
+            exported: false,
         }
     }
 
@@ -6763,6 +6804,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 sig: self.canonicalize_checked_callable(sig.clone()),
                                 optional: *optional,
                             },
+                            ModuleExportType::GenericPure { optional } => {
+                                ModuleExportType::GenericPure { optional: *optional }
+                            }
                         };
                         (*name, export)
                     })

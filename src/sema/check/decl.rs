@@ -1399,6 +1399,13 @@ fn module_type_from_user_signature(module: &UserModuleSig) -> Type {
                 *name,
                 super::ModuleExportType::Pure { sig, optional: false },
             );
+        } else if !sig.scheme().type_parameters().is_empty()
+            || !sig.scheme().row_parameters().is_empty()
+        {
+            exports.insert(
+                *name,
+                super::ModuleExportType::GenericPure { optional: false },
+            );
         }
     }
     // The checker has every export of a statically imported module, so its

@@ -227,6 +227,16 @@ impl Checker {
             base_ty,
             Type::ErasedRecord | Type::Record(_) | Type::Module(_)
         ) {
+            let generic_export = if name == "get" {
+                crate::sema::projection::generic_pure_export_for_get(
+                    &arena.arena,
+                    &self.prepared_constants,
+                    &base_ty,
+                    args,
+                )
+            } else {
+                None
+            };
             let projection = api_spec()
                 .method_overloads(MethodReceiver::Record, name)
                 .filter(|methods| {
@@ -260,6 +270,9 @@ impl Checker {
                 if projection.is_some() { None } else { expected },
                 self.schema_expectation_for_expr(arena, base),
             );
+            if generic_export.is_some() {
+                return self.reject_generic_pure_module_value(span);
+            }
             if let Type::Result(_, error) = &result
                 && let Some(projection) = projection
             {

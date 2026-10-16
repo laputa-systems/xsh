@@ -110,7 +110,7 @@ use crate::runtime::eval::indexed::IrVerifyError;
 use crate::runtime::eval::indexed::full::decode::{CompTargetView, InlineList};
 use super::{
     Binding, DynamicFunction, Evaluator, Flow, FsRootHandle, FunctionHeader, LoweredCompTarget,
-    LoweredFunctionKey, LoweredFunctionKind, LoweredModuleExportKind, LoweredParamKind,
+    LoweredFunctionKey, LoweredFunctionKind, LoweredParamKind,
     LoweredReturnKind, LoweredStrPredicate, LoweredTagValue, LoweredType, LoweredValue,
     Name, ReduceByOp,
     StmtFlow, assign_lowered_bytes_view, assign_lowered_str_view, bytes_contains,

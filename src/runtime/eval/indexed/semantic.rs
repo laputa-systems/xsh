@@ -194,6 +194,40 @@ impl SemanticPools {
             .ok_or_else(|| IrVerifyError::new("type id is out of bounds"))
     }
 
+    #[cfg(test)]
+    pub(super) fn set_module_export_payload_for_test(
+        &mut self,
+        module: TypeId,
+        name: Name,
+        payload: u32,
+    ) -> Result<(), IrVerifyError> {
+        if !matches!(self.type_tag(module)?, TypeTag::Module | TypeTag::ExactModule) {
+            return Err(IrVerifyError::new("type id does not denote a module"));
+        }
+        let data = self.type_data[module.index()];
+        let shape = ShapeId::from_raw(data.lhs)
+            .ok_or_else(|| IrVerifyError::new("module shape id is invalid"))?;
+        let field_index = self
+            .shape_fields(shape)?
+            .iter()
+            .position(|field| *field == name)
+            .ok_or_else(|| IrVerifyError::new("module export name is absent"))?;
+        let offset = (data.rhs as usize)
+            .checked_add(
+                field_index
+                    .checked_mul(2)
+                    .and_then(|index| index.checked_add(1))
+                    .ok_or_else(|| IrVerifyError::new("module export payload offset overflows"))?,
+            )
+            .ok_or_else(|| IrVerifyError::new("module export payload offset overflows"))?;
+        let word = self
+            .type_extra
+            .get_mut(offset)
+            .ok_or_else(|| IrVerifyError::new("module export payload is out of bounds"))?;
+        *word = payload;
+        Ok(())
+    }
+
     pub(super) fn signature_return_type(&self, id: SignatureId) -> Result<TypeId, IrVerifyError> {
         let payload = self.signature_payload(id)?;
         TypeId::from_raw(payload[0])
@@ -365,6 +399,7 @@ impl SemanticPools {
                                 IrVerifyError::new("module callable type id overflows")
                             })
                         }
+                        3 if export[1] == IR_NONE => Ok(None),
                         _ => Err(IrVerifyError::new("module export kind is invalid")),
                     }
                 }
@@ -650,6 +685,9 @@ impl SemanticPools {
                             )?,
                             optional,
                         },
+                        3 if export[1] == IR_NONE => {
+                            ModuleExportType::GenericPure { optional }
+                        }
                         _ => {
                             return Err(IrVerifyError::new("module export kind is invalid"));
                         }
@@ -1154,10 +1192,16 @@ impl SemanticPools {
                         .ok_or_else(|| IrVerifyError::new("module payload is out of bounds"))?;
                     for export in exports.as_chunks::<2>().0 {
                         let kind = export[0] & 0b11;
-                        if export[0] & !(0b11 | MODULE_EXPORT_OPTIONAL) != 0 || kind > 2 {
+                        if export[0] & !(0b11 | MODULE_EXPORT_OPTIONAL) != 0 {
                             return Err(IrVerifyError::new("module export flags are invalid"));
                         }
-                        if kind == 0 {
+                        if kind == 3 {
+                            if export[1] != IR_NONE {
+                                return Err(IrVerifyError::new(
+                                    "generic pure module export has a payload",
+                                ));
+                            }
+                        } else if kind == 0 {
                             verify_type_raw(self, export[1], Some(index))?;
                         } else {
                             let signature = SignatureId::from_raw(export[1]).ok_or_else(|| {
@@ -1397,6 +1441,10 @@ impl SemanticPoolBuilder {
                         ModuleExportType::Pure { sig, optional } => {
                             words.push(2 | (u32::from(*optional) * MODULE_EXPORT_OPTIONAL));
                             words.push(self.intern_signature(pools, sig)?.raw());
+                        }
+                        ModuleExportType::GenericPure { optional } => {
+                            words.push(3 | (u32::from(*optional) * MODULE_EXPORT_OPTIONAL));
+                            words.push(IR_NONE);
                         }
                     }
                 }
@@ -2098,6 +2146,32 @@ mod tests {
                 .message
                 .contains("module export flags are invalid")
         );
+    }
+
+    #[test]
+    fn generic_pure_module_exports_reject_payloads() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let module = Type::Module(std::sync::Arc::new(crate::sema::types::ModuleType::exact(
+                BTreeMap::from([(
+                    Name::intern("identity"),
+                    ModuleExportType::GenericPure { optional: false },
+                )]),
+            )));
+            let mut pools = SemanticPools::default();
+            let mut builder = SemanticPoolBuilder::default();
+            let id = builder.intern_type(&mut pools, &module).unwrap();
+            pools.verify().unwrap();
+            assert_eq!(pools.to_type(id).unwrap(), module);
+
+            let payload = pools.type_data[id.index()].rhs as usize + 1;
+            assert_eq!(pools.type_extra[payload], IR_NONE);
+            let mut corrupted = pools.clone();
+            corrupted.type_extra[payload] = 0;
+            assert_eq!(
+                corrupted.verify().unwrap_err().message,
+                "generic pure module export has a payload"
+            );
+        });
     }
 
     #[test]

@@ -3408,7 +3408,7 @@ impl Checker {
                 }
             },
             Type::Module(exports) => match exports.get(&name) {
-                Some(export) => export.field_type(),
+                Some(export) => self.module_export_value_type(export, span),
                 None => {
                     self.error(
                         span,
@@ -3446,6 +3446,26 @@ impl Checker {
                     span,
                     format!("use `?.{name}` or test for null before reading a {inner} field"),
                 )),
+        );
+        Type::Unknown
+    }
+
+    pub(super) fn module_export_value_type(
+        &mut self,
+        export: &crate::sema::types::ModuleExportType,
+        span: Span,
+    ) -> Type {
+        match export.field_value_type() {
+            Some(ty) => ty,
+            None => self.reject_generic_pure_module_value(span),
+        }
+    }
+
+    pub(super) fn reject_generic_pure_module_value(&mut self, span: Span) -> Type {
+        self.error(
+            span,
+            "generic pure module exports must be called directly",
+            DiagnosticCode::CheckModuleMember,
         );
         Type::Unknown
     }
@@ -3595,7 +3615,7 @@ impl Checker {
                 self.checked_fixed_field(receiver, name, span)
             }
             Type::Module(exports) => match exports.get(&name) {
-                Some(export) => export.field_type(),
+                Some(export) => self.module_export_value_type(export, span),
                 None => {
                     self.error(
                         span,
@@ -3783,7 +3803,23 @@ impl Checker {
                     None,
                 );
                 self.expect_type(&Type::Str, &index_ty, index_span);
-                if let Some(projection) = crate::sema::projection::resolve_constant_key_projection(
+                let generic_export = crate::sema::projection::generic_pure_export_for_key(
+                    &arena.arena,
+                    &self.prepared_constants,
+                    &receiver,
+                    index,
+                )
+                .or_else(|| {
+                    crate::sema::projection::generic_pure_export_for_dynamic_key(&receiver)
+                });
+                if generic_export.is_some() {
+                    self.error(
+                        span,
+                        "generic pure module exports must be called directly",
+                        DiagnosticCode::CheckModuleMember,
+                    );
+                    Type::Unknown
+                } else if let Some(projection) = crate::sema::projection::resolve_constant_key_projection(
                     &arena.arena,
                     &self.prepared_constants,
                     base,

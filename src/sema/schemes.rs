@@ -100,6 +100,7 @@ pub(crate) enum SchemeBuildError {
     RecoveryType,
     UnresolvedType,
     UnresolvedRow,
+    #[cfg(test)]
     RigidVariable,
     InvalidValidatedBase,
     UnboundTypeParameter,
@@ -115,6 +116,7 @@ pub(crate) enum SchemeBuildError {
 }
 
 impl TypeScheme {
+    #[cfg(test)]
     pub(crate) fn new(
         kind: SchemeCallableKind,
         type_parameters: Vec<SchemeTypeParameterId>,
@@ -641,6 +643,7 @@ impl SchemeType {
                                 pending.push(&sig.return_ty);
                                 pending.extend(sig.params.iter().map(|parameter| &parameter.ty));
                             }
+                            ModuleExportType::GenericPure { .. } => {}
                         }
                     }
                 }

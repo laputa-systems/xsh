@@ -98,6 +98,42 @@ let concrete: Int = identity(raw)
   )?
 }
 
+test test_typing_generic_module_pure_is_not_a_value { |ctx|
+  let module_dir = test.temp_dir(ctx, name: "typing-generic-pure-value")?
+  fp"{module_dir}/model.xsh".write("##! Generic module callable.\n## Returns its input.\nexport pure identity(value) { value }\n")?
+  let result = test.run_xsh(
+    ctx,
+    "use model\nlet identity = model.identity\n",
+    env: {XSH_MODULE_PATH: module_dir},
+  )?
+  assert result.status == 2, result.stderr
+  assert result.stderr.contains("[check.module-member]"), result.stderr
+
+  let null_safe = test.run_xsh(
+    ctx,
+    "use model\nlet wrapped = Ok(model)\nlet identity = wrapped?.identity\n",
+    env: {XSH_MODULE_PATH: module_dir},
+  )?
+  assert null_safe.status == 2, null_safe.stderr
+  assert null_safe.stderr.contains("[check.module-member]"), null_safe.stderr
+
+  let projected = test.run_xsh(
+    ctx,
+    "use model\nlet identity = model.get(\"identity\")?\n",
+    env: {XSH_MODULE_PATH: module_dir},
+  )?
+  assert projected.status == 2, projected.stderr
+  assert projected.stderr.contains("[check.module-member]"), projected.stderr
+
+  let indexed = test.run_xsh(
+    ctx,
+    "use model\nlet identity = model[\"identity\"]\n",
+    env: {XSH_MODULE_PATH: module_dir},
+  )?
+  assert indexed.status == 2, indexed.stderr
+  assert indexed.stderr.contains("[check.module-member]"), indexed.stderr
+}
+
 test test_typing_exported_scheme_is_independent_of_other_importers { |ctx|
   let module_dir = test.temp_dir(ctx, name: "typing-importers")?
   let identity = typing_module_fixture(ctx, "typing-capability-identity.xsh")?
@@ -179,10 +215,10 @@ test test_typing_exported_scheme_is_independent_of_other_importers { |ctx|
 
   let all_succeeded = only_integer.success and only_text.success and both_importers.success and reversed_importers.success and after_text_removal.success and after_integer_removal.success and reordered_bool.success
   assert all_succeeded, f"integer-only: {only_integer.stderr}; text-only: {only_text.stderr}; A-to-B: {both_importers.stderr}; B-to-A: {reversed_importers.stderr}; after text removal: {after_text_removal.stderr}; after integer removal: {after_integer_removal.stderr}; reordered bool: {reordered_bool.stderr}"
-  assert only_integer.stdout == "42\n7\n"
-  assert only_text.stdout == "demo\ndemo\n"
-  assert both_importers.stdout == "42\n7\ndemo\ndemo\n"
-  assert reversed_importers.stdout == "demo\ndemo\n42\n7\n"
+  assert only_integer.stdout == "42\n7\n17\n"
+  assert only_text.stdout == "demo\ndemo\n17\n"
+  assert both_importers.stdout == "42\n7\ndemo\ndemo\n17\n17\n"
+  assert reversed_importers.stdout == "demo\ndemo\n42\n7\n17\n17\n"
   assert after_text_removal.stdout == only_integer.stdout
   assert after_integer_removal.stdout == only_text.stdout
   assert reordered_bool.stdout == ""
