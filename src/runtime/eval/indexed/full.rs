@@ -18550,10 +18550,10 @@ pure use_bool() -> Bool { let value = false; identity(value) }
                         if *slot != 2 {
                             return false;
                         }
-                        matches!(
-                            decoder.expression_view(*value as usize),
-                            Ok(schema::ExprView::List(mut values)) if values.next().is_none()
-                        )
+                        match decoder.expression_view(*value as usize) {
+                            Ok(schema::ExprView::List(mut values)) => values.next().is_none(),
+                            _ => false,
+                        }
                     })
             })
             .expect("empty list splice call exists");
