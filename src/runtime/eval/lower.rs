@@ -2500,6 +2500,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         &mut self,
         id: crate::syntax::arena::FunctionDefId,
     ) -> Result<FunctionBuild, CompactFunctionBlocker> {
+        self.last_blocker_detail = None;
         let def = self.program.arena.function_def(id);
         let body_span = self
             .program
@@ -5071,6 +5072,21 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         current_function: Option<Name>,
         item_slot: Option<usize>,
     ) -> Option<BuildExprId> {
+        let previous_detail = self.last_blocker_detail.take();
+        let result = self.lower_expr_attempt(id, slots, current_function, item_slot);
+        if result.is_some() && self.last_blocker_detail.is_none() {
+            self.last_blocker_detail = previous_detail;
+        }
+        result
+    }
+
+    fn lower_expr_attempt(
+        &mut self,
+        id: ExprId,
+        slots: &mut SlotScope,
+        current_function: Option<Name>,
+        item_slot: Option<usize>,
+    ) -> Option<BuildExprId> {
         let uses_postfix_receiver = slots.postfix_receivers.contains_key(&id);
         let lowered_result = self.lower_expr_untyped(id, slots, current_function, item_slot);
         let lowered = lowered_result?;
@@ -6450,7 +6466,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         );
                     }
                 }
-                self.last_blocker_detail = Some(blocker_detail);
+                if self.last_blocker_detail.is_none() {
+                    self.last_blocker_detail = Some(blocker_detail);
+                }
                 self.output.expression_blockers[blocker_index] += 1;
                 self.output.constructed_expressions += 1;
                 self.output.blocker_events += 1;
@@ -7548,10 +7566,22 @@ mod checked_constructor_fact_tests {
         let valid_build = checked.build(&checked.declarations);
         assert!(valid_build.is_ok(), "{valid_build:?}");
         let call = checked.expression_containing("head(prefix: 7, @tail)");
-        let ArenaExprKind::Call { callee, .. } = checked.parsed.arena.arena.expr(call).kind else {
+        let ArenaExprKind::Call { args: call_args, .. } = checked.parsed.arena.arena.expr(call).kind else {
             panic!("the fixture expression is a call")
         };
-        let callee_span = checked.parsed.arena.arena.expr(callee).span;
+        let splice_span = checked
+            .parsed
+            .arena
+            .arena
+            .call_args(call_args)
+            .iter()
+            .find_map(|argument| match argument.kind {
+                crate::syntax::arena::ArenaCallArgKind::Splice { span, .. } => {
+                    Some(checked.parsed.arena.arena.span(span))
+                }
+                _ => None,
+            })
+            .expect("the fixture call contains a positional splice");
         let span = checked.parsed.arena.arena.expr(call).span;
         let mut declarations = checked.declarations.clone();
         let argument_slots = &mut declarations
@@ -7568,10 +7598,62 @@ mod checked_constructor_fact_tests {
                 &build,
                 Err(error)
                     if error.construct == "full_ir_function_blocker"
-                        && error.span == Some(callee_span)
+                        && error.span == Some(splice_span)
+                        && error.detail.as_deref()
+                            == Some("generic positional splice must target the final rest parameter")
             ),
             "{build:?}"
         );
+
+        let scope = super::CompactRootScope::whole_program(&checked.parsed.arena);
+        let caller = checked
+            .parsed
+            .arena
+            .arena
+            .stmt_ids(scope.root_statements())
+            .find_map(|statement| match checked.parsed.arena.arena.stmt(statement).kind {
+                crate::syntax::arena::ArenaStmtKind::PureDef(function)
+                    if checked
+                        .parsed
+                        .arena
+                        .arena
+                        .function_def(function)
+                        .name
+                        .as_str()
+                        == "caller" =>
+                {
+                    Some(function)
+                }
+                _ => None,
+            })
+            .expect("the fixture contains its caller function");
+        let mut probe = super::CompactLowerConstructProbe {
+            program: &checked.parsed.arena,
+            scope: std::rc::Rc::new(scope),
+            declarations: &declarations,
+            bodies: &declarations.bodies,
+            source: &checked.source,
+            sources: Some(&checked.sources),
+            current_namespace: None,
+            functions: None,
+            top_level_known: super::FxHashMap::default(),
+            output: super::CompactLowerConstructProbeOutput::default(),
+            last_blocker_detail: Some((splice_span, "stale unrelated detail".to_string())),
+            stdlib_linkage: super::StdlibLowerLinkage::Local,
+            function_defs: std::rc::Rc::new(std::cell::RefCell::new(None)),
+            scratch: std::rc::Rc::new(std::cell::RefCell::new(super::BuildScratch::default())),
+            with_error_source_exprs: super::FxHashMap::default(),
+        };
+        checked.parsed.arena.symbol_owner().with_current(|| {
+            assert!(probe.lower_function_with_blocker(caller).is_err());
+            assert_eq!(
+                probe
+                    .last_blocker_detail
+                    .as_ref()
+                    .map(|(_, detail)| detail.as_str()),
+                Some("generic positional splice must target the final rest parameter")
+            );
+        });
     }
 
     #[test]
