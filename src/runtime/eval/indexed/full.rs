@@ -17059,6 +17059,7 @@ run true
             .iter()
             .position(|row| row.instruction == identity_call)
             .expect("identity call substitution exists");
+        let identity_param = program.store.functions[identity].params.start as usize;
         let projection_result = program
             .store
             .checked_call_results
@@ -17066,6 +17067,10 @@ run true
             .find(|row| row.instruction == projection_call)
             .expect("projection result fact exists")
             .type_id;
+
+        let mut defaulted_scheme_param = program.clone();
+        defaulted_scheme_param.store.params[identity_param].flags |= 2;
+        assert!(FullVerifier::verify(&defaulted_scheme_param).is_err());
 
         let mut wrong_type = program.clone();
         let type_argument = wrong_type.store.call_instantiations[identity_instantiation]
@@ -17171,7 +17176,30 @@ run true
             scheme_fixture_string(&program, "name");
         assert!(FullVerifier::verify(&lacks_violation).is_err());
 
-        let projection_range = program.store.function_instruction_range(name_of).unwrap();
+        let mut missing_row_binder = program.clone();
+        missing_row_binder.store.call_instantiations[projection_instantiation]
+            .row_arguments
+            .len = 0;
+        assert!(FullVerifier::verify(&missing_row_binder).is_err());
+
+        let mut duplicate_row_binder = program.clone();
+        let row_range = duplicate_row_binder.store.call_instantiations[projection_instantiation]
+            .row_arguments;
+        let duplicate = duplicate_row_binder.store.call_row_arguments[row_range.start as usize];
+        let empty_fields = u32::try_from(duplicate_row_binder.store.call_row_fields.len()).unwrap();
+        duplicate_row_binder
+            .store
+            .call_row_arguments
+            .push(super::schemes::FullRowArgument {
+                binder: duplicate.binder,
+                fields: IrRange::new(empty_fields, 0),
+            });
+        duplicate_row_binder.store.call_instantiations[projection_instantiation]
+            .row_arguments
+            .len += 1;
+        assert!(FullVerifier::verify(&duplicate_row_binder).is_err());
+
+        let mut projection_range = program.store.function_instruction_range(name_of).unwrap();
         let projection_instruction = projection_range
             .clone()
             .find(|instruction| program.store.tags[*instruction] == FullTag::ExprField)
@@ -17182,6 +17210,25 @@ run true
         missing_projection.store.extra[payload_start + 1] = field_name;
         assert!(FullVerifier::verify(&missing_projection).is_err());
 
+        let name_of_scheme = match program.store.functions[name_of].contract {
+            FullCallableContract::Scheme(scheme_id) => scheme_id,
+            FullCallableContract::Ground(_) => panic!("name_of has a generic scheme"),
+        };
+        let scheme = program.store.schemes[name_of_scheme.index()];
+        let params = scheme.params.bounds(program.store.scheme_params.len()).unwrap();
+        let record_type = program.store.scheme_params[params.start].ty;
+        let facts = scheme.body_facts.bounds(program.store.scheme_body_facts.len()).unwrap();
+        let field_fact = (facts.start..facts.end)
+            .find(|index| {
+                let fact = program.store.scheme_body_facts[*index];
+                fact.kind == schemes::FullSchemeBodyFactKind::Expression
+                    && program.store.tags[fact.instruction as usize] == FullTag::ExprField
+            })
+            .expect("name_of projection has an expression fact");
+        let mut mismatched_body_fact = program.clone();
+        mismatched_body_fact.store.scheme_body_facts[field_fact].ty = record_type;
+        assert!(FullVerifier::verify(&mismatched_body_fact).is_err());
+
         let scheme_id = match program.store.functions[identity].contract {
             FullCallableContract::Scheme(scheme_id) => scheme_id,
             FullCallableContract::Ground(_) => panic!("identity has a generic scheme"),
@@ -17190,6 +17237,11 @@ run true
             .body_facts
             .bounds(program.store.scheme_body_facts.len())
             .unwrap();
+        let return_type = program.store.schemes[scheme_id.index()].return_type;
+        let mut out_of_scope_scheme_binder = program.clone();
+        out_of_scope_scheme_binder.store.scheme_types[return_type.index()].first = 1;
+        assert!(FullVerifier::verify(&out_of_scope_scheme_binder).is_err());
+
         let mut cross_function_fact = program.clone();
         cross_function_fact.store.scheme_body_facts[fact_range.start].function =
             IrFunctionId::new(main).unwrap();

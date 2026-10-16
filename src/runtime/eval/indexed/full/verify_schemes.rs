@@ -125,8 +125,11 @@ fn verify_function_schemes(store: &FullStore) -> Result<Vec<Option<SchemeScope>>
         if params.len() != function_params.len() {
             return Err(IrVerifyError::new("generic scheme parameters do not match the function"));
         }
-        for (scheme_param, function_param) in params.iter().zip(function_params) {
-            if function_param.reserved != [0; 3] || function_param.flags & !0b111 != 0 {
+        for function_param in function_params {
+            if function_param.reserved != [0; 3]
+                || function_param.flags & !0b111 != 0
+                || function_param.flags & 2 != 0
+            {
                 return Err(IrVerifyError::new("generic function parameter metadata is invalid"));
             }
         }
@@ -289,11 +292,12 @@ fn verify_scheme_tables(
         {
             return Err(IrVerifyError::new("generic scheme contains an unused binder"));
         }
-        let mut effects = BTreeSet::new();
+        let mut effects = Vec::new();
         for effect in bounded(scheme.effects, &store.scheme_effects, "scheme effect range is invalid")? {
-            if !effects.insert(*effect) {
+            if effects.contains(effect) {
                 return Err(IrVerifyError::new("generic scheme effects are duplicated"));
             }
+            effects.push(*effect);
         }
         for param in params {
             super::scheme_type_physical_kind(store, param.ty)?;
@@ -672,9 +676,9 @@ fn verify_scheme_body_facts(
 ) -> Result<(), IrVerifyError> {
     let mut covered = vec![false; store.scheme_body_facts.len()];
     for (scheme_index, scope) in scopes.iter().enumerate() {
-        let Some(scope) = scope else {
+        if scope.is_none() {
             continue;
-        };
+        }
         let scheme_id = FullSchemeId::from_raw(
             u32::try_from(scheme_index)
                 .map_err(|_| IrVerifyError::new("full scheme id is out of bounds"))?,
