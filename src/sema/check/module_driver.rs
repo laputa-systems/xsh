@@ -608,7 +608,7 @@ mod tests {
     use crate::sema::check::CheckOptions;
     use crate::sema::check::decl::USER_MODULE_CHECKS;
     use crate::sema::constraints::{ConstraintType, TypeConstraints};
-    use crate::sema::schemes::{SchemeType, TypeScheme};
+    use crate::sema::schemes::{SchemeRowTail, SchemeType, TypeScheme};
     use crate::sema::types::Type;
     use crate::source::Span;
     use crate::syntax::arena::{ArenaProgramBuilder, ArenaRange};
@@ -1269,6 +1269,24 @@ mod tests {
             false_value.return_type(),
             &SchemeType::Ground(Type::Bool)
         );
+
+        let name_of = exported_scheme(&facts, "name_of");
+        let [type_binder] = name_of.type_parameters() else {
+            panic!("name_of has exactly one type binder: {name_of:?}");
+        };
+        let [row_binder] = name_of.row_parameters() else {
+            panic!("name_of has exactly one row binder: {name_of:?}");
+        };
+        assert_eq!(name_of.params().len(), 1);
+        let SchemeType::Record { fields, tail } = &name_of.params()[0].ty else {
+            panic!("name_of accepts a record parameter: {name_of:?}");
+        };
+        let name_field = crate::symbol::Name::intern("name");
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields.get(&name_field), Some(&SchemeType::Parameter(*type_binder)));
+        assert_eq!(*tail, SchemeRowTail::Parameter(row_binder.id));
+        assert_eq!(name_of.return_type(), &SchemeType::Parameter(*type_binder));
+        assert!(row_binder.lacks.contains(&name_field));
     }
 
     #[test]
