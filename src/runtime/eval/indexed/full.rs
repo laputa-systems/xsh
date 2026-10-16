@@ -17602,7 +17602,17 @@ run true
         let program = file.program();
 
         program.symbol_owner().with_current(|| {
-            let key = QualifiedName::new(Name::intern("model"), Name::intern("identity"));
+            let imported_key = graph
+                .import_edges()
+                .first()
+                .and_then(|edge| edge.resolved.as_deref())
+                .expect("model import resolved to a module key");
+            let imported_module = program
+                .modules
+                .iter()
+                .find(|module| module.key == imported_key)
+                .expect("resolved model module is present in the arena");
+            let key = QualifiedName::new(imported_module.name, Name::intern("identity"));
             assert!(Arc::ptr_eq(
                 declarations.function_schemes.get(&key).expect("published scheme"),
                 graph.qualified_schemes().get(&key).expect("graph scheme"),
