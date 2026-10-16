@@ -223,8 +223,55 @@ fn verify_project_config_for_entry(
     entry: &Path,
     source_pins: &[SourcePin<'_>],
 ) -> Result<(), String> {
-    let Some(config_dir) = xsh::frontend::load::nearest_project_config_dir(entry) else {
-        return Ok(());
+    let config_dir = xsh::frontend::load::nearest_project_config_dir(entry);
+    verify_project_config_selection(entry, config_dir.as_deref(), source_pins)
+}
+
+fn verify_project_config_selection(
+    entry: &Path,
+    selected_config_dir: Option<&Path>,
+    source_pins: &[SourcePin<'_>],
+) -> Result<(), String> {
+    let source_pin = source_pins
+        .iter()
+        .filter(|pin| entry.starts_with(pin.root))
+        .max_by_key(|pin| pin.root.components().count())
+        .ok_or_else(|| {
+            format!(
+                "entry '{}' is outside the frozen XSH and Laputa source roots",
+                entry.display()
+            )
+        })?;
+    let pinned_config_dir = pinned_project_config_dir(entry, source_pin)?;
+    let config_dir = match (pinned_config_dir, selected_config_dir) {
+        (None, None) => return Ok(()),
+        (Some(expected), None) => {
+            return Err(format!(
+                "pinned {} source has a selected project config '{}' for entry '{}' but the working tree has none",
+                source_pin.label,
+                expected.join(xsh::frontend::load::PROJECT_CONFIG_FILE_NAME).display(),
+                entry.display()
+            ));
+        }
+        (None, Some(actual)) => {
+            return Err(format!(
+                "selected project config '{}' is absent from frozen {} source pin {}",
+                actual.join(xsh::frontend::load::PROJECT_CONFIG_FILE_NAME).display(),
+                source_pin.label,
+                source_pin.revision
+            ));
+        }
+        (Some(expected), Some(actual)) if expected != actual => {
+            return Err(format!(
+                "selected project config directory differs from frozen {} source pin {} for '{}': expected '{}', got '{}'",
+                source_pin.label,
+                source_pin.revision,
+                entry.display(),
+                expected.display(),
+                actual.display()
+            ));
+        }
+        (Some(expected), Some(_)) => expected,
     };
     let config_path = config_dir.join(xsh::frontend::load::PROJECT_CONFIG_FILE_NAME);
     let metadata = fs::symlink_metadata(&config_path).map_err(|error| {
@@ -239,16 +286,6 @@ fn verify_project_config_for_entry(
             config_path.display()
         ));
     }
-    let source_pin = source_pins
-        .iter()
-        .filter(|pin| config_path.starts_with(pin.root))
-        .max_by_key(|pin| pin.root.components().count())
-        .ok_or_else(|| {
-            format!(
-                "selected project config '{}' is outside the frozen XSH and Laputa source roots",
-                config_path.display()
-            )
-        })?;
     let relative_path = config_path.strip_prefix(source_pin.root).map_err(|error| {
         format!(
             "resolve selected project config '{}' within frozen {} root: {error}",
@@ -295,6 +332,65 @@ fn verify_project_config_for_entry(
         ));
     }
     Ok(())
+}
+
+fn pinned_project_config_dir(
+    entry: &Path,
+    source_pin: &SourcePin<'_>,
+) -> Result<Option<PathBuf>, String> {
+    let mut directory = entry.parent().ok_or_else(|| {
+        format!("entry '{}' has no parent directory", entry.display())
+    })?;
+    loop {
+        if !directory.starts_with(source_pin.root) {
+            return Ok(None);
+        }
+        let config_path = directory.join(xsh::frontend::load::PROJECT_CONFIG_FILE_NAME);
+        let relative_path = config_path.strip_prefix(source_pin.root).map_err(|error| {
+            format!(
+                "resolve project config '{}' within frozen {} root: {error}",
+                config_path.display(),
+                source_pin.label
+            )
+        })?;
+        let pinned_path = Command::new("git")
+            .arg("-c")
+            .arg(format!("safe.directory={}", source_pin.root.display()))
+            .arg("-C")
+            .arg(source_pin.root)
+            .args(["--literal-pathspecs", "ls-tree", "--name-only", "-r"])
+            .arg(source_pin.revision)
+            .arg("--")
+            .arg(relative_path)
+            .output()
+            .map_err(|error| format!("find pinned project config with git: {error}"))?;
+        if !pinned_path.status.success() {
+            return Err(format!(
+                "find project config '{}' in frozen {} source pin {}: {}",
+                config_path.display(),
+                source_pin.label,
+                source_pin.revision,
+                String::from_utf8_lossy(&pinned_path.stderr).trim()
+            ));
+        }
+        let pinned_paths = String::from_utf8(pinned_path.stdout).map_err(|error| {
+            format!("decode pinned project config path from git: {error}")
+        })?;
+        let relative = relative_path.to_string_lossy();
+        if pinned_paths.lines().any(|path| path == relative) {
+            return Ok(Some(directory.to_path_buf()));
+        }
+        if directory == source_pin.root {
+            return Ok(None);
+        }
+        directory = directory.parent().ok_or_else(|| {
+            format!(
+                "project config search escaped frozen {} root '{}'",
+                source_pin.label,
+                source_pin.root.display()
+            )
+        })?;
+    }
 }
 
 fn verify_loaded_sources(
@@ -1941,7 +2037,95 @@ mod tests {
         );
         let shadow = super::verify_project_config_for_entry(&entry, &[pin])
             .expect_err("untracked nearest config must fail");
-        assert!(shadow.contains("not tracked by frozen fixture source pin"));
+        assert!(shadow.contains("differs from frozen fixture source pin"));
+    }
+
+    #[test]
+    fn selected_module_config_cannot_fall_back_to_a_clean_ancestor() {
+        let scratch = scratch_directory("module-config-ancestor");
+        let root = scratch.0.clone();
+        let entry = root.join("bin/sub/entry.xsh");
+        std::fs::create_dir_all(entry.parent().expect("entry parent"))
+            .expect("create entry directory");
+        std::fs::write(root.join("xsht-config.ini"), "module_path = root\n")
+            .expect("write root project config");
+        std::fs::write(root.join("bin/xsht-config.ini"), "module_path = bin\n")
+            .expect("write nested project config");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-c")
+                .arg(format!("safe.directory={}", root.display()))
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .output()
+                .expect("run git")
+        };
+        assert!(git(&["init", "--quiet"]).status.success());
+        assert!(git(&["config", "user.name", "Typing inventory test"]).status.success());
+        assert!(git(&["config", "user.email", "typing-inventory@example.invalid"]).status.success());
+        assert!(git(&["add", "xsht-config.ini", "bin/xsht-config.ini"]).status.success());
+        assert!(git(&["commit", "--quiet", "-m", "snapshot"]).status.success());
+        let revision = String::from_utf8(git(&["rev-parse", "--verify", "HEAD"]).stdout)
+            .expect("decode revision");
+        let pin = super::SourcePin {
+            label: "fixture",
+            root: &root,
+            revision: revision.trim(),
+        };
+
+        let selected = xsh::frontend::load::nearest_project_config_dir(&entry)
+            .expect("nearest nested config");
+        assert_eq!(selected, root.join("bin"));
+        assert!(super::verify_project_config_selection(&entry, Some(&selected), &[pin]).is_ok());
+
+        std::fs::remove_file(root.join("bin/xsht-config.ini"))
+            .expect("remove pinned nearest config");
+        let selected = xsh::frontend::load::nearest_project_config_dir(&entry)
+            .expect("clean ancestor config becomes selected");
+        assert_eq!(selected, root);
+        let error = super::verify_project_config_selection(&entry, Some(&selected), &[pin])
+            .expect_err("pinned nearest config must not fall back to an ancestor");
+        assert!(error.contains("selected project config directory differs from frozen fixture source pin"));
+    }
+
+    #[test]
+    fn selected_root_module_config_cannot_disappear_from_the_source_pin() {
+        let scratch = scratch_directory("module-config-disappeared");
+        let root = scratch.0.clone();
+        let entry = root.join("bin/sub/entry.xsh");
+        std::fs::create_dir_all(entry.parent().expect("entry parent"))
+            .expect("create entry directory");
+        std::fs::write(root.join("xsht-config.ini"), "module_path = root\n")
+            .expect("write root project config");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-c")
+                .arg(format!("safe.directory={}", root.display()))
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .output()
+                .expect("run git")
+        };
+        assert!(git(&["init", "--quiet"]).status.success());
+        assert!(git(&["config", "user.name", "Typing inventory test"]).status.success());
+        assert!(git(&["config", "user.email", "typing-inventory@example.invalid"]).status.success());
+        assert!(git(&["add", "xsht-config.ini"]).status.success());
+        assert!(git(&["commit", "--quiet", "-m", "snapshot"]).status.success());
+        let revision = String::from_utf8(git(&["rev-parse", "--verify", "HEAD"]).stdout)
+            .expect("decode revision");
+        let pin = super::SourcePin {
+            label: "fixture",
+            root: &root,
+            revision: revision.trim(),
+        };
+        std::fs::remove_file(root.join("xsht-config.ini"))
+            .expect("remove pinned root config");
+
+        let error = super::verify_project_config_selection(&entry, None, &[pin])
+            .expect_err("pinned root config must not disappear from the selected source view");
+        assert!(error.contains("pinned fixture source has a selected project config"));
     }
 
     #[test]
