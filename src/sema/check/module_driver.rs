@@ -965,6 +965,7 @@ mod tests {
             }
         }
         let program = Arc::new(builder.finish_with_statements(first.statements));
+        let _symbols = program.symbol_owner().enter();
         let sources = Arc::new(sources);
         USER_MODULE_CHECKS.with(|checks| checks.set(0));
         let session = CheckSession::new(Arc::clone(&program), sources);
