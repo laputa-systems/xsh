@@ -465,13 +465,21 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         {
             return self.lower_call_args(args, slots, current_function, item_slot);
         }
-        let (params, argument_slots) = (params?, argument_slots?);
+        let argument_slots = argument_slots?;
+        if argument_slots.len() != args.len()
+            || params.is_some_and(|params| {
+                argument_slots.iter().any(|&slot| slot >= params.len())
+            })
+        {
+            return None;
+        }
         let mut by_slot = vec![Vec::new(); argument_slots.iter().copied().max()? + 1];
         for (arg, &slot) in args.iter().zip(argument_slots) { by_slot[slot].push(arg); }
         let mut values = Vec::new();
         for (slot, entries) in by_slot.into_iter().enumerate() {
             if entries.is_empty() {
-                if params[slot].rest {
+                let signature_parameter = params?.get(slot)?;
+                if signature_parameter.rest {
                     continue;
                 }
                 let definitions = self.function_index();
@@ -494,7 +502,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     default,
                     &FxHashMap::default(),
                 ) {
-                    self.lower_record_default(&constant.in_type(&params[slot].ty))?
+                    self.lower_record_default(&constant.in_type(&signature_parameter.ty))?
                 } else {
                     self.lower_expr(default, slots, current_function, item_slot)?
                 };
@@ -564,7 +572,7 @@ mod named_spread_lowering_tests {
     use super::*;
 
     #[test]
-    fn named_spread_lowering_does_not_clone_program_or_body_facts() {
+    fn named_spread_lowering_reuses_inputs_and_checked_slots() {
         let mut source = String::new();
         for index in 0..2_048 {
             source.push_str(&format!("let unrelated_{index} = {index}\n"));
@@ -698,6 +706,38 @@ mod named_spread_lowering_tests {
         assert_eq!(lowered.arguments.len(), 3);
         assert_eq!(lowered.bindings.len(), 2);
         assert_eq!(lowered.arguments[0].span, named_span.1);
+        let reversed_slots = [2, 1, 0];
+        let reordered = probe
+            .lower_function_call_args(
+                &lowered.arguments,
+                None,
+                Some(&reversed_slots),
+                None,
+                &mut SlotScope::default(),
+                None,
+                None,
+            )
+            .expect("fully supplied named arguments do not need a ground signature");
+        for (actual, expected) in reordered.iter().zip(
+            lowered
+                .arguments
+                .iter()
+                .rev()
+                .map(|argument| argument.lowered.expect("argument is pre-lowered")),
+        ) {
+            assert!(matches!(actual, LoweredCallArg::Single(value) if *value == expected));
+        }
+        assert!(probe
+            .lower_function_call_args(
+                &lowered.arguments,
+                None,
+                Some(&[0]),
+                None,
+                &mut SlotScope::default(),
+                None,
+                None,
+            )
+            .is_none());
         let spread_arguments = lowered.arguments.iter().skip(1).collect::<Vec<_>>();
         assert!(spread_arguments.iter().all(|argument| argument.span == spread_span));
         assert!(spread_arguments.iter().all(|argument| matches!(
