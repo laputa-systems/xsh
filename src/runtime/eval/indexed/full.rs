@@ -19017,7 +19017,7 @@ run true
     }
 
     fn imported_scheme_fixture_after_frontend_drop() -> FullProgram {
-        let entry_source = "use model\nproc main() [error] -> Result[Unit] {\n  assert model.identity(false) == false\n  assert model.name_of({name: \"package\", version: \"1.0\"}) == \"package\"\n  return Ok()\n}\n";
+        let entry_source = "use model\nproc main() [error] -> Result[Unit] {\n  assert model.identity(false) == false\n  assert model.name_of({name: \"package\", version: 1}) == \"package\"\n  return Ok()\n}\n";
         let model_source = "##! Exports used by the generic callable verifier.\n## Returns its input unchanged.\nexport pure identity(value) { value }\n## Projects the package name.\nexport pure name_of(value) { value.name }\n## Exposes a declared dynamic contract.\nexport pure dynamic(value: Any) -> Any { value }\n";
         let mut sources = SourceMap::new();
         let entry_source_id = sources.add_file("entry.xsh", entry_source);
@@ -19586,11 +19586,27 @@ run true
         let error = FullVerifier::verify(&defaulted_scheme_param).unwrap_err();
         assert_eq!(error.message, "generic function parameters cannot have defaults");
 
-        let mut wrong_type = program.clone();
-        let type_argument = wrong_type.store.call_instantiations[identity_instantiation]
+        let numeric_program = fixture(
+            "generic-int-to-uint-substitution.xsh",
+            "pure identity(value) { value }\n\
+             pure run() -> Int { identity(1) }\n",
+        );
+        FullVerifier::verify(&numeric_program).unwrap();
+        let numeric_call = scheme_fixture_call(&numeric_program, "identity");
+        let numeric_instantiation = numeric_program
+            .store
+            .call_instantiations
+            .iter()
+            .position(|row| row.instruction == numeric_call)
+            .expect("numeric identity call substitution exists");
+        let mut wrong_type = numeric_program.clone();
+        let type_argument = wrong_type.store.call_instantiations[numeric_instantiation]
             .type_arguments
             .start as usize;
-        wrong_type.store.call_type_arguments[type_argument].ty = projection_result;
+        let uint = SemanticPoolBuilder::default()
+            .intern_type(&mut wrong_type.store.semantic, &Type::UInt)
+            .unwrap();
+        wrong_type.store.call_type_arguments[type_argument].ty = uint;
         let error = FullVerifier::verify(&wrong_type).unwrap_err();
         assert_eq!(
             error.message,
@@ -19689,7 +19705,7 @@ run true
         let program = fixture(
             "generic-capture-proof.xsh",
             "pure identity(value) { value }\n\
-             let flag: Bool = false\n\
+             let flag = false\n\
              pure number() -> Int { 1 }\n\
              pure invoke() -> Any { identity(flag) }\n",
         );
@@ -20590,7 +20606,7 @@ run true
             }
         }
         let error = FullVerifier::verify(&duplicate_writer).unwrap_err();
-        assert_eq!(error.message, "binding identity has multiple defining driver writers");
+        assert_eq!(error.message, "driver payload binding has duplicate writer identities");
     }
 
     #[test]
@@ -20856,6 +20872,7 @@ pure invoke(n: Int) -> Int { f(n) }
         let _ = payload
             .borrow::<Option<LoweredTypeCheck>>(&execution)
             .unwrap();
+        let _ = payload.borrow::<Option<Type>>(&execution).unwrap();
         let _ = payload.borrow::<bool>(&execution).unwrap();
         let value_offset = payload.cursor.index;
         let original_instruction = payload
@@ -21863,7 +21880,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let _symbols = program.symbol_owner().enter();
         FullVerifier::verify(&program).unwrap();
 
-        let scalar_function = scheme_fixture_function(&program, "run_scalar");
+        let scalar_function = scheme_fixture_root_function(&program, "run_scalar");
         let scalar_call = scheme_fixture_calls(&program, "identity")
             .into_iter()
             .find(|call| {
@@ -21877,7 +21894,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let scalar_literal = scheme_fixture_call_arguments(&program, scalar_call)[0].1 as usize;
         assert_eq!(program.store.tags[scalar_literal], FullTag::ExprInt);
 
-        let list_function = scheme_fixture_function(&program, "run_list");
+        let list_function = scheme_fixture_root_function(&program, "run_list");
         let list_call = scheme_fixture_calls(&program, "identity")
             .into_iter()
             .find(|call| {
@@ -22301,14 +22318,14 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         );
 
         let mut wrong_row_field_type = program.clone();
-        let int_type = SemanticPoolBuilder::default()
-            .intern_type(&mut wrong_row_field_type.store.semantic, &Type::Int)
+        let uint_type = SemanticPoolBuilder::default()
+            .intern_type(&mut wrong_row_field_type.store.semantic, &Type::UInt)
             .unwrap();
         let row = wrong_row_field_type.store.call_instantiations[projection_instantiation]
             .row_arguments
             .start as usize;
         let field = wrong_row_field_type.store.call_row_arguments[row].fields.start as usize;
-        wrong_row_field_type.store.call_row_fields[field].ty = int_type;
+        wrong_row_field_type.store.call_row_fields[field].ty = uint_type;
         let error = FullVerifier::verify(&wrong_row_field_type).unwrap_err();
         assert_eq!(
             error.message,
@@ -22445,7 +22462,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let parameter_range = scheme.params.bounds(program.store.scheme_params.len()).unwrap();
         let leaf = program.store.scheme_params[parameter_range.start].ty;
         let mut left = leaf;
-        let mut right = leaf;
+        let mut right = scheme.return_type;
         for _ in 0..48 {
             let left_id = SchemeTypeId::new(program.store.scheme_types.len()).unwrap();
             program.store.scheme_types.push(schemes::FullSchemeTypeNode {
@@ -22485,14 +22502,9 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let program = imported_scheme_fixture_after_frontend_drop();
         FullVerifier::verify(&program).unwrap();
         let identity = scheme_fixture_function(&program, "identity");
-        let name_of = scheme_fixture_function(&program, "name_of");
         let identity_scheme = match program.store.functions[identity].contract {
             FullCallableContract::Scheme(scheme) => scheme,
             FullCallableContract::Ground(_) => panic!("identity has a generic scheme"),
-        };
-        let name_of_scheme = match program.store.functions[name_of].contract {
-            FullCallableContract::Scheme(scheme) => scheme,
-            FullCallableContract::Ground(_) => panic!("name_of has a generic scheme"),
         };
         let return_instruction = scheme_fixture_return(&program, "identity");
         let mut body_facts = program.store.schemes[identity_scheme.index()]
@@ -22506,13 +22518,22 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
                     && fact.instruction as usize == return_instruction
             })
             .expect("identity return has its authenticated tail fact");
-        let wrong_return_type = program.store.schemes[name_of_scheme.index()].return_type;
+        let mut forged = program.clone();
+        let int_type = SemanticPoolBuilder::default()
+            .intern_type(&mut forged.store.semantic, &Type::Int)
+            .unwrap();
+        let wrong_return_type = SchemeTypeId::new(forged.store.scheme_types.len()).unwrap();
+        forged.store.scheme_types.push(schemes::FullSchemeTypeNode {
+            first: int_type.raw(),
+            second: 0,
+            children: IrRange::new(0, 0),
+            tag: schema::FullSchemeTypeTag::Ground,
+            reserved: [0; 3],
+        });
         assert_ne!(
             wrong_return_type,
             program.store.schemes[identity_scheme.index()].return_type
         );
-
-        let mut forged = program.clone();
         forged.store.scheme_body_facts[tail_fact].ty = wrong_return_type;
         let error = FullVerifier::verify(&forged).unwrap_err();
         assert_eq!(error.message, "generic body tail does not match its scheme return");

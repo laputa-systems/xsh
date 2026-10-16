@@ -1713,21 +1713,38 @@ fn checked_argument_type(
                             "driver local initializer belongs to another step",
                         ));
                     }
+                    let actual = checked_argument_type(
+                        store,
+                        &initializer_decoder,
+                        source.initializer,
+                        source.initializer,
+                        materialization,
+                        depth + 1,
+                    )?;
                     if let Some(annotation) = source.annotation {
+                        let annotation = store.semantic.to_type_with_budget(
+                            annotation,
+                            &mut materialization.semantic_types,
+                        )?;
+                        let actual = actual
+                            .map(|actual| {
+                                validate_annotated_initializer_type(
+                                    actual,
+                                    &annotation,
+                                    materialization,
+                                )
+                            })
+                            .transpose()?;
                         let Some(slot_type) = slot_type else {
                             return Err(IrVerifyError::new(
                                 "annotated driver local has no checked slot type",
                             ));
                         };
-                        let annotated = store.semantic.to_type_with_budget(
-                            annotation,
-                            &mut materialization.semantic_types,
-                        )?;
                         let checked = store.semantic.to_type_with_budget(
                             slot_type,
                             &mut materialization.semantic_types,
                         )?;
-                        if checked != annotated {
+                        if checked != annotation {
                             return Err(IrVerifyError::new(
                                 "driver slot type fact disagrees with its declaration annotation",
                             ));
@@ -1736,33 +1753,14 @@ fn checked_argument_type(
                             store,
                             source.runtime_type,
                             source.validation_type,
-                            &annotated,
-                            materialization,
-                        )?;
-                    }
-                    let Some(actual) = checked_argument_type(
-                        store,
-                        &initializer_decoder,
-                        source.initializer,
-                        source.initializer,
-                        materialization,
-                        depth + 1,
-                    )?
-                    else {
-                        return Ok(None);
-                    };
-                    if let Some(annotation) = source.annotation {
-                        let annotation = store.semantic.to_type_with_budget(
-                            annotation,
-                            &mut materialization.semantic_types,
-                        )?;
-                        return validate_annotated_initializer_type(
-                            actual,
                             &annotation,
                             materialization,
-                        )
-                        .map(Some);
+                        )?;
+                        return Ok(actual);
                     }
+                    let Some(actual) = actual else {
+                        return Ok(None);
+                    };
                     let Some(slot_type) = slot_type else {
                         return Ok(Some(actual));
                     };
