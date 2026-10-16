@@ -1,0 +1,17 @@
+running 1 tests
+tests/xsh/rank1-inference.xsh::rank1_concrete_module_error_branches_retain_callable_signatures ... FAILED 14ms
+
+failures:
+
+---- tests/xsh/rank1-inference.xsh::rank1_concrete_module_error_branches_retain_callable_signatures ----
+AssertionError.Failed: assertion failed: accepted.success: err[check.unknown-method]: unknown method `execute` on Record
+  /scratch/xsh-test-7-1792193110194480766-0-rank1_concrete_module_error_branches_retain_callable_signatures/script.xsh-2:2:1
+  actions.execute(7)?
+  ^^^^^^^^^^^^^^^^^^ `execute` is not defined for Record
+
+err[check.unknown-method]: unknown method `rejected` on Record
+  /scratch/xsh-test-7-1792193110194480766-0-rank1_concrete_module_error_branches_retain_callable_signatures/script.xsh-2:3:8
+  assert actions.rejected() is Err(_)
+         ^^^^^^^^^^^^^^^^^^ `rejected` is not defined for Record
+
+test result: FAILED. 0 passed; 1 failed; 0 skipped
