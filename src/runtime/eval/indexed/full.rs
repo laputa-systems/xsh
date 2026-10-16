@@ -1170,7 +1170,9 @@ impl FullProgram {
             }
             return Ok(RuntimeBindingIdentity::script_args());
         }
-        let location_index = identity.location as usize;
+        let location_index = IrLocationId::from_raw(identity.location)
+            .ok_or_else(|| IrVerifyError::new("binding identity location is out of bounds"))?
+            .index();
         let location = self
             .store
             .locations
@@ -1342,7 +1344,11 @@ impl FullProgram {
             if identity.owner != IR_NONE && self.store.string(identity.owner)?.is_empty() {
                 return Err(IrVerifyError::new("binding identity owner is empty"));
             }
-            let location_index = identity.location as usize;
+            let location_index = IrLocationId::from_raw(identity.location)
+                .ok_or_else(|| {
+                    IrVerifyError::new("binding identity location is out of bounds")
+                })?
+                .index();
             let location = self
                 .store
                 .locations
@@ -1821,15 +1827,18 @@ impl FullProgram {
             | schema::DriverPayloadView::Defer { .. }
             | schema::DriverPayloadView::SignalHook { .. } => (Vec::new(), None),
         };
+        let step_location_id = IrLocationId::from_raw(step.location)
+            .ok_or_else(|| IrVerifyError::new("driver writer location is invalid"))?;
+        let step_location_index = step_location_id.index();
         let step_location = self
             .store
             .locations
-            .get(step.location as usize)
+            .get(step_location_index)
             .ok_or_else(|| IrVerifyError::new("driver writer location is invalid"))?;
         let step_source = self
             .store
             .location_sources
-            .get(step.location as usize)
+            .get(step_location_index)
             .ok_or_else(|| IrVerifyError::new("driver writer source is invalid"))?;
         let step_end = step_location
             .start
@@ -1921,7 +1930,9 @@ impl FullProgram {
                     "driver payload binding has duplicate writer identities",
                 ));
             }
-            let location_index = identity.location as usize;
+            let location_index = IrLocationId::from_raw(identity.location)
+                .ok_or_else(|| IrVerifyError::new("binding identity location is invalid"))?
+                .index();
             let identity_location = self
                 .store
                 .locations
@@ -19233,8 +19244,11 @@ run true
         );
 
         let root_binding = program.store.binding_identities[root_identity as usize];
-        let root_location = program.store.locations[root_binding.location as usize];
-        let root_source = program.store.location_sources[root_binding.location as usize];
+        let root_location_index = IrLocationId::from_raw(root_binding.location)
+            .expect("binding identity has a one-based location ID")
+            .index();
+        let root_location = program.store.locations[root_location_index];
+        let root_source = program.store.location_sources[root_location_index];
         let duplicate_location = u32::try_from(program.store.locations.len()).unwrap();
         let mut duplicate_origin = program.clone();
         duplicate_origin.store.locations.push(root_location);
@@ -19339,6 +19353,55 @@ run true
             }
         }
         assert!(FullVerifier::verify(&duplicate_writer).is_err());
+    }
+
+    #[test]
+    fn full_verifier_resolves_the_last_driver_writer_location_id() {
+        let source = "let flag = false\n";
+        let mut sources = SourceMap::new();
+        let source_id = sources.add_file("single-driver-writer.xsh", source);
+        let parsed = Parser::parse_source_arena_only(source_id, source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let declarations = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        assert!(
+            declarations.diagnostics.is_empty(),
+            "{:?}",
+            declarations.diagnostics
+        );
+        let program = FullBuilder::build_compact(
+            &parsed.arena,
+            &declarations,
+            source,
+            Arc::new(sources),
+            source_id,
+        )
+        .unwrap();
+        let writer_step = program
+            .store
+            .driver_steps
+            .iter()
+            .find(|step| step.writers.len != 0)
+            .expect("the let has a driver writer");
+        assert_eq!(writer_step.location as usize, program.store.locations.len());
+        assert_eq!(
+            IrLocationId::from_raw(writer_step.location)
+                .expect("driver location IDs are one-based")
+                .index()
+                + 1,
+            program.store.locations.len()
+        );
+        let writer_range = writer_step
+            .writers
+            .bounds(program.store.driver_writers.len())
+            .expect("writer range is valid");
+        let identity_index = program.store.driver_writers[writer_range.start].binding_identity;
+        let runtime_identity = program
+            .runtime_binding_identity(identity_index)
+            .expect("driver writer identity resolves");
+        assert_eq!(runtime_identity.source.as_ref(), "single-driver-writer.xsh");
+        assert_eq!(runtime_identity.start, source.find("flag").unwrap() as u32);
+        assert_eq!(runtime_identity.len, "flag".len() as u32);
+        FullVerifier::verify(&program).unwrap();
     }
 
     #[test]
@@ -22933,7 +22996,7 @@ pure selected() -> Str {
         assert_eq!(size_of::<FullDriverSlot>(), 20);
         assert_eq!(size_of::<FullDriverSync>(), 12);
         assert_eq!(size_of::<FullDriverRegion>(), 20);
-        assert_eq!(size_of::<FullDriverProgram>(), 20);
+        assert_eq!(size_of::<FullDriverProgram>(), 24);
         assert_eq!(size_of::<BuildExprId>(), 4);
         assert_eq!(size_of::<BuildStmtId>(), 4);
         assert_eq!(size_of::<BuildPatternId>(), 4);
