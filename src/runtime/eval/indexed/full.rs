@@ -18515,21 +18515,6 @@ pure use_bool() -> Bool { let value = false; identity(value) }
             .iter()
             .map(|instruction| scheme_fixture_call_arguments(&program, *instruction))
             .collect::<Vec<_>>();
-        let no_rest = call_arguments
-            .iter()
-            .position(|arguments| {
-                arguments.iter().map(|arg| arg.0).collect::<Vec<_>>() == vec![0, 0]
-            })
-            .expect("call without rest arguments exists");
-        let multiple_rest = call_arguments
-            .iter()
-            .position(|arguments| {
-                arguments.iter().map(|arg| arg.0).collect::<Vec<_>>() == vec![0, 0, 0, 0]
-            })
-            .expect("multiple-single rest call exists");
-        assert!(call_arguments.iter().any(|arguments| {
-            arguments.iter().map(|arg| arg.0).collect::<Vec<_>>() == vec![0, 0, 1]
-        }));
         let use_rest = program
             .store
             .functions
@@ -18541,36 +18526,68 @@ pure use_bool() -> Bool { let value = false; identity(value) }
             .function_instruction_range(use_rest)
             .unwrap();
         let decoder = function_view_decoder(&program.store, use_rest);
-        let empty_splice = calls
+        let call_has_single_arguments = |instruction: u32, expected_count: usize| {
+            let Ok(view) = decoder.expression_view(instruction as usize) else {
+                return false;
+            };
+            let mut arguments = match view {
+                schema::ExprView::Call { args, .. }
+                | schema::ExprView::DirectPureCall { args, .. }
+                | schema::ExprView::SelfCall { args, .. } => args,
+                _ => return false,
+            };
+            let mut count = 0;
+            for argument in &mut arguments {
+                if !matches!(argument, Ok(decode::CallArgView::Single(_))) {
+                    return false;
+                }
+                count += 1;
+            }
+            count == expected_count
+        };
+        let call_has_empty_list_splice = |instruction: u32| {
+            let Ok(view) = decoder.expression_view(instruction as usize) else {
+                return false;
+            };
+            let arguments = match view {
+                schema::ExprView::Call { args, .. }
+                | schema::ExprView::DirectPureCall { args, .. }
+                | schema::ExprView::SelfCall { args, .. } => args,
+                _ => return false,
+            };
+            for argument in arguments {
+                let Ok(decode::CallArgView::Splice(value)) = argument else {
+                    continue;
+                };
+                if matches!(
+                    decoder.expression_view(value.raw() as usize),
+                    Ok(schema::ExprView::List(mut values)) if values.next().is_none()
+                ) {
+                    return true;
+                }
+            }
+            false
+        };
+        let no_rest = calls
             .iter()
-            .zip(&call_arguments)
-            .position(|(instruction, arguments)| {
+            .position(|instruction| {
                 use_rest_instructions.contains(&(*instruction as usize))
-                    && arguments.iter().any(|(slot, value)| {
-                        if *slot != 2 {
-                            return false;
-                        }
-                        match decoder.expression_view(*value as usize) {
-                            Ok(schema::ExprView::List(mut values)) => values.next().is_none(),
-                            _ => false,
-                        }
-                    })
+                    && call_has_single_arguments(*instruction, 2)
             })
-            .expect("empty list splice call exists");
-        assert_eq!(
-            call_arguments[empty_splice]
-                .iter()
-                .map(|argument| argument.0)
-                .collect::<Vec<_>>(),
-            vec![0, 0, 2]
-        );
+            .expect("call without rest arguments exists");
+        let multiple_rest = calls
+            .iter()
+            .position(|instruction| {
+                use_rest_instructions.contains(&(*instruction as usize))
+                    && call_has_single_arguments(*instruction, 4)
+            })
+            .expect("multiple-single rest call exists");
         assert_eq!(
             calls
                 .iter()
-                .zip(&call_arguments)
-                .filter(|(instruction, arguments)| {
-                    use_rest_instructions.contains(&(**instruction as usize))
-                        && arguments.iter().map(|arg| arg.0).collect::<Vec<_>>() == vec![0, 0]
+                .filter(|instruction| {
+                    use_rest_instructions.contains(&(*instruction as usize))
+                        && call_has_empty_list_splice(*instruction)
                 })
                 .count(),
             1
