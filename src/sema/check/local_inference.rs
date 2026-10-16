@@ -157,31 +157,25 @@ impl Checker {
             );
         }
         let fallback = Span::at(crate::source::SourceId::new(0), 0);
-        for signature in self
-            .procs
-            .values_mut()
-            .chain(self.pures.values_mut())
-            .chain(self.streams.values_mut())
-            .chain(Arc::make_mut(&mut self.qualified_procs).values_mut())
-            .chain(Arc::make_mut(&mut self.qualified_pures).values_mut())
-            .chain(Arc::make_mut(&mut self.qualified_streams).values_mut())
-        {
-            for parameter in &mut signature.params {
+        for signature in self.declaration_inference.pending_iter_mut() {
+            if let Some(shape) = signature.provisional_mut() {
+                for parameter in &mut shape.params {
+                    finalize_type(
+                        constraints,
+                        &mut parameter.signature.ty,
+                        fallback,
+                        &mut reported,
+                        diagnostics,
+                    );
+                }
                 finalize_type(
                     constraints,
-                    &mut parameter.ty,
+                    &mut shape.return_ty,
                     fallback,
                     &mut reported,
                     diagnostics,
                 );
             }
-            finalize_type(
-                constraints,
-                &mut signature.return_ty,
-                fallback,
-                &mut reported,
-                diagnostics,
-            );
         }
         for module in Arc::make_mut(&mut self.user_modules).values_mut() {
             for ty in module
@@ -190,29 +184,6 @@ impl Checker {
                 .chain(module.resolved_types.values_mut())
             {
                 finalize_type(constraints, ty, fallback, &mut reported, diagnostics);
-            }
-            for signature in module
-                .procs
-                .values_mut()
-                .chain(module.pures.values_mut())
-                .chain(module.streams.values_mut())
-            {
-                for parameter in &mut signature.params {
-                    finalize_type(
-                        constraints,
-                        &mut parameter.ty,
-                        fallback,
-                        &mut reported,
-                        diagnostics,
-                    );
-                }
-                finalize_type(
-                    constraints,
-                    &mut signature.return_ty,
-                    fallback,
-                    &mut reported,
-                    diagnostics,
-                );
             }
         }
         for scope in &mut self.scopes {
@@ -229,6 +200,7 @@ impl Checker {
                 }
             }
         }
+        self.resolve_pending_call_instantiations();
     }
 
     pub(super) fn record_inert_local_discard(
@@ -345,6 +317,10 @@ impl Checker {
         let static_callable_aliases = std::mem::take(&mut self.static_callable_aliases);
         let typed_callable_calls = std::mem::take(&mut self.typed_callable_calls);
         let selected_function_calls = std::mem::take(&mut self.selected_function_calls);
+        let pending_call_instantiations = std::mem::take(&mut self.pending_call_instantiations);
+        let call_instantiations = std::mem::take(&mut self.call_instantiations);
+        let prepared_function_call_contracts =
+            std::mem::take(&mut self.prepared_function_call_contracts);
         let diagnostics = std::mem::take(&mut self.diagnostics);
         let annotation_facts = std::mem::take(&mut self.annotation_facts);
         let reveal_types = std::mem::take(&mut self.reveal_types);
@@ -377,6 +353,9 @@ impl Checker {
         self.static_callable_aliases = static_callable_aliases;
         self.typed_callable_calls = typed_callable_calls;
         self.selected_function_calls = selected_function_calls;
+        self.pending_call_instantiations = pending_call_instantiations;
+        self.call_instantiations = call_instantiations;
+        self.prepared_function_call_contracts = prepared_function_call_contracts;
         self.diagnostics = diagnostics;
         self.annotation_facts = annotation_facts;
         self.reveal_types = reveal_types;
@@ -658,6 +637,7 @@ pub(super) fn finalize_projection(
             crate::sema::types::ModuleExportType::Proc { sig, .. }
             | crate::sema::types::ModuleExportType::Pure { sig, .. },
         ) => finalize_callable(constraints, sig, span, reported, diagnostics),
+        Some(crate::sema::types::ModuleExportType::GenericPure { .. }) => {}
         None => {}
     }
 }
@@ -712,8 +692,11 @@ mod tests {
                     name,
                     namespace: None,
                     internal: false,
+                    exported: false,
                     kind: super::super::CheckedFunctionKind::Proc,
                     signature: None,
+                    scheme: None,
+                    scheme_body_facts: None,
                     body: contract,
                     parameter_spans: Vec::new(),
                 },

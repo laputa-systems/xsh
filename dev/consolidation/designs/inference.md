@@ -42,8 +42,8 @@ Its scheme is `forall T. T -> T`. The checker infers the declaration before
 checking callers. Each call gets fresh type variables. A caller cannot change
 the scheme seen by another call or importing root.
 The `forall` notation describes checked metadata. It adds no source syntax.
-This first slice supports direct calls to rank-1 pure declarations. It does not
-make generic function values, aliases, or nested generic calls.
+The executable slice supports direct calls to rank-1 pure declarations and
+direct immutable aliases. Generic function values remain staged.
 
 The checker also accepts an open record projection:
 
@@ -77,6 +77,52 @@ effect, public `Result` error, argument-label, default, rest-parameter, and
 callable-kind rules remain in force. In particular, an omitted parameter
 annotation is new inference input, while an explicit `Any` remains a dynamic
 contract and must not become a unification variable.
+
+## Current checker and executor boundary
+
+The accepted rank-1 design above is broader than the current executable slice.
+When a pure signature retains quantified type or row variables, the checker
+accepts a body only when it has one value tail rooted at a parameter. The tail
+may read the parameter, project required fields, or compose those values
+through statically selected quantified pure functions. Each call supplies one
+positional argument to a target with one required parameter. It reports `check.local-inference`
+for other quantified body shapes. A fully concrete inferred signature does not
+use this body gate.
+
+When a physical parameter or return kind is itself a bare quantified type
+parameter (`SchemeType::Parameter`), the indexed lowerer represents that kind
+as `Erased`. Representable records and other composites retain their physical
+kind; an unsupported physical shape blocks lowering. Checked call
+instantiations supply concrete types. The lowerer never substitutes `Any` for
+a scheme parameter. A quantified pure declaration with any defaulted
+parameter is not lowerable, even when checking succeeds.
+
+The lowered IR retains integer literal kind with separate `ExprInt` and
+`ExprUInt` tags while both evaluate to the existing `Int(i64)` runtime value.
+A function-local explicit annotation is carried by its `StmtLet` row, and a
+top-level explicit annotation is carried by its driver `Let` row. Verification
+checks each annotation against the relevant slot type fact before using an
+empty local initializer as type evidence. An unannotated immutable local uses
+only its independently derived initializer type; mutable and unsupported
+driver writers provide no argument type evidence. A checked type fact alone
+cannot change a signed literal or an annotated empty local into a different
+generic substitution.
+
+The private Full IR gives each ordinary captured lexical binding a dense
+identity and owner. Each identity must have exactly one driver writer, and the
+verifier matches that writer to its payload name, slot, owner, and source span.
+Named driver slots must carry an identity owned by that driver program, and an
+assignment can use only a defining writer already visited earlier in the same
+program. An imported module's same-named writer cannot authorize a root slot.
+The verifier derives the writer's actual type from runtime validation, a
+registered module type, or its initializer, then checks the capture type
+against that result. Runtime capture lookup uses the same identity to select
+the defining value. A name-only lookup does not satisfy this invariant. The
+built-in `args` binding is the only writerless exception. Its captures must be
+immutable and typed `List[Str]` or `List[Bytes]`, and runtime checks the value
+against that type. Its driver slots also require one of those item types. A
+capture without a proven source type remains available to ordinary execution
+but cannot justify a generic substitution.
 
 The first checkpoint leaves the approved broader acceptance in force. Later
 inference coverage includes aliases, declaration reordering,
@@ -174,8 +220,10 @@ Put immutable scheme data in `src/sema/schemes.rs`. `TypeScheme` is the one
 published callable contract. It owns quantified binders, ordered parameter
 labels, parameter and return `SchemeType`s, schema expectations, default and
 rest flags, and finalized callable effects, including whether they were
-inferred. `FunctionSig` in `src/sema/check.rs` owns declaration identity and
-checking metadata plus one `Arc<TypeScheme>`. It does not keep another
+inferred. Schema expectations remain structural validation metadata; they do
+not establish nominal identity for a runtime value. `FunctionSig` in
+`src/sema/check.rs` owns declaration identity and checking metadata plus one
+`Arc<TypeScheme>`. It does not keep another
 parameter, return, or effect contract. `EffectDeclarationId` remains an
 analysis identity, not a second effect contract. The existing `CallableType`
 and `CompactFunctionSig` remain ground projections. They do not represent
@@ -241,12 +289,12 @@ facts do not replace ground `CompactBodyFacts.expr_types` for importing-root
 expressions. Publish them only for generalized declarations. They cannot
 contain solver IDs, rigid IDs, `Any`, `Unknown`, or `Invalid`.
 
-Store ground substitutions and row evidence in
-`CompactBodyFacts.call_instantiations`, keyed by call `ExprId`. Keep call
+Store ground substitutions and caller-scoped symbolic substitutions with row
+evidence in `CompactBodyFacts.call_instantiations`, keyed by call `ExprId`. Keep call
 targets and argument slots in the existing `selected_function_calls` and
 `argument_bindings` facts. Do not copy those decisions into
-`CallInstantiation`. For this slice, generic bodies contain parameter reads,
-required-label projections, and a tail returning one of those values.
+`CallInstantiation`. Generic bodies contain parameter reads, required-label
+projections, and statically selected unary quantified pure calls in one chain.
 
 The lowerer consumes each `SchemeBodyFacts` once and emits the generic body
 once. Encode its binder-scoped types with the function in `FullProgram`.
@@ -471,17 +519,23 @@ indexed execution after frontend disposal.
 
 ## Exact implementation ownership
 
-Keep two inference lanes before acceptance. The representations cross parser,
-checker, lowerer, and verifier boundaries. One end-to-end owner keeps those
-interfaces compileable and gives every published scheme fact a consumer. The
-integrator owns shared-path merges.
+The integrator owns the coherent checker-to-executor pipeline and its
+interfaces. Disjoint checker, encoding, lowering, verifier, runtime,
+documentation, and testing lanes may overlap while consolidation is active,
+under exclusive source ownership and agreed boundaries. Shared files stay
+serialized by their owner. The first integrated slice may be qualified in an
+isolated worktree during consolidation. Main inference integration and its
+accepted performance baseline wait until consolidation closes. Every published
+scheme fact must have a consumer before the slice is integrated.
 
 **Union-find prerequisite.** Own `src/sema/constraints.rs` only. Start after the
 frozen 400-alias red baseline is recorded. Preserve public methods and error
 variants, ranked representatives, rollback, provenance, and the 256 semantic-
 depth limit.
 
-**Rank-1 compiler slice.** Own these paths together:
+**Rank-1 compiler paths.** The implementation spans these paths. The
+integrator assigns disjoint ownership and serializes edits when a change crosses
+their boundaries:
 
 - Syntax and existing parser controls: `src/syntax/arena.rs`,
   `src/syntax/parser.rs`, `src/syntax/parser/stmt.rs`,
@@ -499,15 +553,21 @@ depth limit.
   `src/runtime/eval/indexed/full/schema.rs`, and
   `src/runtime/eval/indexed/full/decode.rs`.
 
-Start after the union-find prerequisite is accepted and the completed Clippy
-changes below are integrated or rebased. Own the full optional-annotation
-migration, scheme production and import, scheme body facts, call
-instantiation, lowering, verification, and focused Rust tests together. Do not
-split out parser-only or scheme-record-only lanes.
+Assign exclusive checker, encoding, lowering, verification, runtime,
+documentation, and testing work around the shared pipeline interfaces while
+consolidation is active. Start main inference integration after consolidation
+closes, the union-find prerequisite is accepted, and the completed Clippy
+changes below are integrated or rebased. The integrator keeps scheme
+production and import, scheme body facts, call instantiation, lowering, and
+verification coherent. Shared paths are serialized; parser-only or
+scheme-record-only changes do not publish an incomplete contract.
 
-**Language contract docs.** Own `docs/templates/SPEC.md`,
-`docs/templates/user-tour.md`, `docs/SPEC.md`, and `docs/user-tour.md` after the
-end-to-end behavior is accepted. Update templates before generated docs.
+**Language contract docs.** The documentation lane owns
+`docs/templates/SPEC.md`, `docs/templates/user-tour.md`, `docs/SPEC.md`, and
+`docs/user-tour.md`. It may prepare source edits alongside implementation and
+must limit claims to behavior confirmed by the corresponding lane. Update
+templates before generated docs; generated changes do not imply end-to-end
+acceptance.
 
 The completed source-only Clippy commits own these paths:
 
@@ -522,14 +582,15 @@ The completed source-only Clippy commits own these paths:
   `src/runtime/eval/lowered_run/module_net.rs`,
   `src/runtime/eval/net_job.rs`, and `src/runtime/eval/route_witness.rs`.
 
-Integrate or rebase those commits before the rank-1 compiler lane starts.
+Integrate or rebase those commits before main inference integration starts.
 Preserve their changes and do not repeat their Clippy cleanup.
 
-The union-find lane can proceed independently while Phase A runs. The rank-1
-compiler lane follows its accepted API and the Clippy integration, then runs in
-an isolated worktree while Phase A continues. The integrator merges overlapping
-paths after Phase A closes and reviews each boundary. The first inference slice
-does not depend on Lean. Lean remains paused.
+The union-find prerequisite and disjoint rank-1 compiler lanes can proceed in
+isolated worktrees while consolidation is active, with shared-path edits
+serialized. The first integrated slice can be qualified in isolation. Main
+integration and the accepted performance baseline remain gated on consolidation
+closing and acceptance of the union-find prerequisite. The first inference
+slice does not depend on Lean. Lean remains paused.
 
 ## Focused acceptance and instrumentation
 
@@ -592,7 +653,8 @@ and calls instantiate the declaration scheme. This slice permits omitted
 parameter annotations and extends inferred pure returns to the approved
 exported identity case. It retains the explicit-return requirement for
 recursive pure declarations in this checkpoint. Update `docs/templates/SPEC.md`
-§5.1, §§9.2–9.3, and the current exclusion of generic functions. Regenerate the
+§5.1, §§9.2–9.3, and the current exclusion of first-class polymorphic function
+values. Regenerate the
 user-facing docs after behavior is frozen.
 
 The frontend exposes `CompactFunctionSig`, `CompactModuleGraph`, and checked

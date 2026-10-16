@@ -1,0 +1,3 @@
+running 1 tests
+tests/xsh/rank1-inference.xsh::rank1_concrete_module_error_branches_retain_callable_signatures ... ok 17ms
+test result: ok. 1 passed; 0 failed; 0 skipped

@@ -1,0 +1,9 @@
+   Compiling rustls v0.23.43
+   Compiling syscalls v0.8.1
+   Compiling rustls-graviola v0.4.0
+   Compiling futures-rustls v0.26.0
+   Compiling h12tiny-client v0.1.1
+   Compiling xsh-net v0.0.1 (/work/crates/xsh-net)
+   Compiling xsh v0.0.1 (/work)
+   Compiling xsht v0.0.1 (/work/crates/xsht)
+    Finished `dev` profile [unoptimized] target(s) in 36.94s

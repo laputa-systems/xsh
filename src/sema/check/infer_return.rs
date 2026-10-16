@@ -324,7 +324,13 @@ impl Checker {
         if !declarations.iter().any(|decl| {
             decl.function.is_some_and(|id| {
                 let def = program.arena.function_def(id);
-                def.return_ty_defaulted && (!decl.proc_def || proc_may_return_value(program, def))
+                let has_inferred_parameter = !decl.proc_def
+                    && program.arena.params(def.params).iter().any(|parameter| {
+                        parameter.annotation.is_none() && parameter.default.is_none()
+                    });
+                def.return_ty_defaulted
+                    && (!decl.proc_def || proc_may_return_value(program, def))
+                    || has_inferred_parameter
             })
         }) {
             return;
@@ -438,22 +444,16 @@ impl Checker {
                     } = kind
                     {
                         let before = self.annotation_facts.len();
-                        // This pass only needs the binding's type. The
-                        // statement check reports everything about the
-                        // initializer, with its schema context, so nothing
-                        // reported here is kept: it would be said twice, or
-                        // said only because that context is missing.
                         let reported = self.diagnostics.len();
-                        // The annotation is the initializer's expected type
-                        // here as it is there: a target-typed initializer has
-                        // no type without it.
                         let annotated = ty.map(|id| self.type_from_arena(program, id));
-                        let actual = self.check_expr_or_run_arena(
-                            program,
-                            source,
-                            initializer,
-                            annotated.as_ref(),
-                        );
+                        let actual = self.without_pending_call_instantiations(|checker| {
+                            checker.check_expr_or_run_arena(
+                                program,
+                                source,
+                                initializer,
+                                annotated.as_ref(),
+                            )
+                        });
                         self.diagnostics.truncate(reported);
                         let ty = annotated.unwrap_or(actual);
                         self.define_binding_target_arena(
@@ -469,6 +469,21 @@ impl Checker {
                 continue;
             };
             let def = program.arena.function_def(id);
+            if !decl.proc_def && cyclic.contains(&index) {
+                let declaration = super::FunctionDeclarationId::new(
+                    self.effect_declaration_id(program, def.body),
+                );
+                if let Some(signature) = self.declaration_inference.pending_mut(declaration) {
+                    signature.make_monomorphic();
+                }
+            }
+            if !decl.proc_def && !def.return_ty_defaulted {
+                if !cyclic.contains(&index) {
+                    self.check_function_arena(program, source, def, true);
+                    self.generalize_pending_function(program, id);
+                }
+                continue;
+            }
             if !def.return_ty_defaulted {
                 continue;
             }
@@ -488,23 +503,14 @@ impl Checker {
                 continue;
             }
             let body_span = program.arena.span(program.arena.block(def.body).span);
-            if decl.exported || cyclic.contains(&index) {
-                let message = if decl.exported {
-                    format!(
-                        "exported pure `{}` requires an explicit return annotation",
-                        decl.name
-                    )
-                } else {
-                    format!(
-                        "recursive pure `{}` requires an explicit return annotation",
-                        decl.name
-                    )
-                };
+            if cyclic.contains(&index) {
+                let message = format!(
+                    "recursive pure `{}` requires an explicit return annotation",
+                    decl.name
+                );
                 self.error(decl.span, &message, DiagnosticCode::CheckRequiredReturn);
                 self.function_return_types.insert(body_span, Type::Invalid);
-                if let Some(sig) = self.pures.get_mut(&decl.name) {
-                    sig.return_ty = Type::Invalid;
-                }
+                self.update_pending_return_type(program, def, Type::Invalid);
                 continue;
             }
             self.inferred_returns = Some(Vec::new());
@@ -562,14 +568,15 @@ impl Checker {
                 }
             }
             self.function_return_types.insert(body_span, ty.clone());
-            if let Some(sig) = self.pures.get_mut(&decl.name) {
-                sig.return_ty = ty.clone();
-            }
+            self.update_pending_return_type(program, def, ty.clone());
             if ty != Type::Invalid {
                 self.annotation_facts.push(AnnotationFact {
                     kind: AnnotationFactKind::InferredPureReturn { body: body_span },
                     ty,
                 });
+                if !decl.proc_def {
+                    self.generalize_pending_function(program, id);
+                }
             }
         }
         self.scopes = saved_scopes;
@@ -606,11 +613,8 @@ impl Checker {
         probe.return_conflicts = Some(Vec::new());
         probe.inference_reachable = true;
         probe.boundary.current_return = None;
-        // Recursive calls contribute no completion, as for inferred pures.
-        if boundary == Some("recursive")
-            && let Some(sig) = probe.procs.get_mut(&decl.name)
-        {
-            sig.return_ty = Type::Unknown;
+        if boundary == Some("recursive") {
+            probe.update_pending_return_type(program, def, Type::Unknown);
         }
         probe.check_function_arena(program, source, def, false);
         let clean = !probe
@@ -654,9 +658,7 @@ impl Checker {
                 .with_label(crate::diagnostic::Label::primary(span, &message))
                 .with_note(format!("make every completion produce one type, or declare the return explicitly, for example `-> Result[{left}]`")));
             self.function_return_types.insert(body_span, Type::Invalid);
-            if let Some(sig) = self.procs.get_mut(&decl.name) {
-                sig.return_ty = Type::Invalid;
-            }
+            self.update_pending_return_type(program, def, Type::Invalid);
             return;
         }
         if !clean {
@@ -686,9 +688,7 @@ impl Checker {
             }
         };
         self.function_return_types.insert(body_span, ty.clone());
-        if let Some(sig) = self.procs.get_mut(&decl.name) {
-            sig.return_ty = ty;
-        }
+        self.update_pending_return_type(program, def, ty);
     }
 
     pub(super) fn unify_inferred_returns(&mut self, left: Type, right: Type, span: Span) -> Type {

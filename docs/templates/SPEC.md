@@ -1344,8 +1344,10 @@ decodes as a `Path` field does.
 Inference is local and predictable. A `let` or `var` without an annotation
 takes its initializer's type. An annotation supplies the expected type, and the
 initializer must fit it. Annotations never convert or validate data: they only
-state what the checker must prove. Callers never supply types to a function's
-body, and a function's body never supplies types to its callers' arguments.
+state what the checker must prove. A pure function may infer required parameter
+types from its own body. The checker fixes its signature at the declaration;
+each direct call instantiates a quantified signature independently. One call
+never changes the declaration or another call's instance.
 
 An unannotated empty list (`[]`) or `map.empty()` has an unresolved element
 type that later writes, arguments, and returns in the same function resolve,
@@ -3022,16 +3024,48 @@ order, after the supplied arguments. A stream producer evaluates its defaults on
 its first pull. Overloads (standard APIs only) are chosen by argument names and
 types.
 
+A required parameter in a `pure` declaration may omit its type annotation. The
+checker infers that type from the declaration body. An explicit `Any` remains a
+dynamic type and is never treated as a type variable; it may appear beside
+quantified parameters. Required parameters in `proc` and `stream` declarations,
+callable types, and module contracts still need annotations.
+
+When a checked pure signature retains quantified type or row variables, its
+executable body must consist of one value tail rooted at a parameter. The tail
+may be a bare parameter name, a chain of ordinary required `.field`
+projections, or a chain that also calls statically selected quantified pure
+functions. Each call must supply the target's one required parameter as one
+positional argument. The body cannot contain other statements, an explicit
+`return`, operators, optional field access, indexing, calls to monomorphic or
+dynamically selected functions, or constructed values. The checker reports
+`check.local-inference` when a quantified body falls outside this shape. A
+fully concrete inferred signature has no such body restriction.
+
+At a direct call to an inferred quantified pure declaration, supply all fixed
+required parameters first. Zero or more trailing rest items or list splices may
+then fill only the final rest parameter, whose annotation is `List[T]`. Each
+rest item must match the annotated list element type. A splice must be a list
+whose element type matches it. The fixed required arguments provide type
+evidence for instantiating quantified parameters. This call form also works
+through a direct immutable alias. Ordinary monomorphic calls keep their
+existing behavior. A positional splice that could expand into a fixed parameter before
+the final rest parameter currently blocks lowering. The body restriction above
+still applies to quantified declarations that have rest parameters.
+
+Even after `xsht check` succeeds, a well-typed quantified pure declaration with
+any defaulted parameter currently blocks lowering for the whole function.
+
 ### 9.3 Return types
 
 A function body's tail is its result: the final expression, or a final
 command statement's value. A final `Result[Unit]` call in a `Unit` or
 `Result[Unit]` body propagates as a statement.
 
-Return types may be omitted only on private functions:
+Pure functions can omit their return annotation when the checker infers one
+closed type or rank-1 scheme from explicit returns and reachable tails. This
+rule also allows exported pure functions to omit return annotations. Recursive
+pure functions still need an explicit return annotation.
 
-- A private `pure` function infers its return type from its explicit returns
-  and reachable tails. All paths must agree on one concrete type.
 - A private `proc` with value tails infers `Result[T]`. A `Result` tail keeps
   its shape, and a plain `T` is wrapped in `Ok`. If every completion is
   Unit-like (no tail value, an `if` without `else`, a bare `return`, or a
@@ -3040,9 +3074,9 @@ Return types may be omitted only on private functions:
   Failure-only completions (`Err(...)` tails and early `return Err(...)`) and
   `?` propagations join into the error type: variants of one family join to
   the family, anything else to `Error`.
-- Exported functions, `proc main`, and functions in a recursive group need
-  explicit return types (`check.required-return`). Empty collections, error-only
-  bodies, and dynamic shapes cannot be inferred (`check.infer-return`).
+- An exported `proc` with value returns and `proc main` need explicit return
+  types (`check.required-return`). Empty collections, error-only bodies, and
+  dynamic shapes cannot be inferred (`check.infer-return`).
 
 A proc with no return type and a statement body returns `Result[Unit]`. A
 caller that ignores an inferred `Result[T]` must handle it like any other
@@ -3094,6 +3128,10 @@ that function's full signature (labels, defaults, return type, and effects):
 ```xsh
 {{.spec.callable_alias.source}}
 ```
+
+An alias to a quantified pure function can be a direct call target; each call
+instantiates the function's scheme independently. It cannot be stored where a
+first-class callable type is required (`check.callable-mismatch`).
 
 A `var`, a conditional selection, or an explicit `Pure`/`Proc` annotation gives
 a dynamic callable instead. An exported alias must still state its own return
@@ -4995,7 +5033,9 @@ These are deliberately absent:
 - truthiness and implicit conversions between strings, numbers, and Booleans;
 - exceptions and `try`/`catch` (failures are `Result` data);
 - futures, `await`, asynchronous callbacks, and event loops;
-- generic functions and expression-level type arguments;
+- first-class polymorphic function values, and expression-level type
+  arguments. Inferred quantified pure declarations are available through
+  direct calls, including calls through immutable aliases (9.2, 9.4);
 - first-class command blocks and script-level job control;
 - tagged JSON.
 

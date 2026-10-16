@@ -3195,7 +3195,14 @@ impl Checker {
             }
             ArenaStmtKind::ProcDef(def_id) | ArenaStmtKind::CliMain(def_id) => {
                 if matches!(stmt.kind, ArenaStmtKind::CliMain(_)) {
-                    self.publish_function_declaration(arena, def_id, super::CheckedFunctionKind::CliMain, None);
+                    self.publish_function_declaration(
+                        arena,
+                        def_id,
+                        super::CheckedFunctionKind::CliMain,
+                        self.current_exported,
+                        None,
+                        None,
+                    );
                 }
                 let def = arena.arena.function_def(def_id).clone();
                 self.check_function_arena(arena, source, &def, false);
@@ -4476,6 +4483,17 @@ impl Checker {
         pure: bool,
     ) {
         let body_span = arena.arena.span(arena.arena.block(def.body).span);
+        let declaration = super::FunctionDeclarationId::new(
+            self.effect_declaration_id(arena, def.body),
+        );
+        if pure
+            && self
+                .declaration_inference
+                .pending(declaration)
+                .is_some_and(super::PendingFunctionSig::body_checked)
+        {
+            return;
+        }
         if def.test_declaration {
             if self.current_exported {
                 self.error(
@@ -4499,6 +4517,10 @@ impl Checker {
         {
             return;
         }
+        self.function_body_check_entries = self
+            .function_body_check_entries
+            .checked_add(1)
+            .expect("function body check entry count overflowed");
         let saved_capture_scopes = self.scopes.clone();
         self.collect_function_local_constraints(arena, source, def, pure);
         let enclosing_boundary = self.enter_callable_boundary();
@@ -4565,7 +4587,9 @@ impl Checker {
             let param_ty = self.infer_checked_parameter(arena, source, param);
             if param.rest && !matches!(param_ty, Type::List(_)) {
                 self.error(
-                    arena.arena.type_expr_span(param.ty),
+                    param
+                        .annotation
+                        .map_or(param_span, |annotation| arena.arena.type_expr_span(annotation)),
                     "rest parameters require a List type",
                     DiagnosticCode::CheckRestType,
                 );
@@ -4583,7 +4607,7 @@ impl Checker {
                 let actual = self.check_expr_arena(arena, source, default, Some(&param_ty));
                 let default_span = arena.arena.expr(default).span;
                 self.expect_type(&param_ty, &actual, default_span);
-                if param.ty_defaulted && param_ty.annotation_source().is_some() {
+                if param.annotation.is_none() && param_ty.annotation_source().is_some() {
                     self.annotation_facts.push(AnnotationFact {
                         kind: AnnotationFactKind::DefaultedParam {
                             span: param_span,
@@ -4593,13 +4617,11 @@ impl Checker {
                     });
                 }
             }
-            let schema = (!param.ty_defaulted)
-                .then(|| {
-                    self.record_constructors
-                        .annotation_expectation(&arena.arena, param.ty, self.current_namespace)
-                        .ok()
-                })
-                .flatten();
+            let schema = param.annotation.and_then(|annotation| {
+                self.record_constructors
+                    .annotation_expectation(&arena.arena, annotation, self.current_namespace)
+                    .ok()
+            });
             param_types.push((param.name, param_span, param_ty, schema));
         }
         self.publish_parameter_types(arena, def);
@@ -4660,6 +4682,11 @@ impl Checker {
         if !inferring {
             self.inferred_returns = outer_inference;
         }
+        if pure
+            && let Some(signature) = self.declaration_inference.pending_mut(declaration)
+        {
+            signature.mark_body_checked();
+        }
         self.scopes = saved_capture_scopes;
         self.boundary = enclosing_boundary;
     }
@@ -4717,7 +4744,9 @@ impl Checker {
             let param_ty = self.infer_checked_parameter(arena, source, param);
             if param.rest && !matches!(param_ty, Type::List(_)) {
                 self.error(
-                    arena.arena.type_expr_span(param.ty),
+                    param
+                        .annotation
+                        .map_or(param_span, |annotation| arena.arena.type_expr_span(annotation)),
                     "rest parameters require a List type",
                     DiagnosticCode::CheckRestType,
                 );
@@ -4736,13 +4765,11 @@ impl Checker {
                 let default_span = arena.arena.expr(default).span;
                 self.expect_type(&param_ty, &actual, default_span);
             }
-            let schema = (!param.ty_defaulted)
-                .then(|| {
-                    self.record_constructors
-                        .annotation_expectation(&arena.arena, param.ty, self.current_namespace)
-                        .ok()
-                })
-                .flatten();
+            let schema = param.annotation.and_then(|annotation| {
+                self.record_constructors
+                    .annotation_expectation(&arena.arena, annotation, self.current_namespace)
+                    .ok()
+            });
             param_types.push((param.name, param_span, param_ty, schema));
         }
         self.publish_parameter_types(arena, def);
@@ -4981,10 +5008,11 @@ impl Checker {
             && let ArenaBindingTargetKind::Name(name) = arena.arena.binding_target(target).kind
         {
             if self.current_exported
-                && (alias.signature.definition.is_none()
-                    || !alias.signature.explicit_return
+                && (alias.signature.definition().is_none()
+                    || !alias.signature.scheme().explicit_return()
                     || (!alias.pure
-                        && (alias.signature.inferred_effects || alias.signature.effects.is_none())))
+                        && (alias.signature.scheme().inferred_effects()
+                            || alias.signature.scheme().effects().is_none())))
             {
                 self.error(span, "an exported callable alias requires an explicit return and effect contract on its target", DiagnosticCode::CheckCallableAliasExport);
             }
@@ -7409,6 +7437,13 @@ mod reader_binding_identity_tests {
         checker
     }
 
+    fn function_declaration_id() -> super::super::FunctionDeclarationId {
+        super::super::FunctionDeclarationId::new(super::super::EffectDeclarationId {
+            namespace: None,
+            body: crate::source::Span::new(SourceId::new(0), 0, 0),
+        })
+    }
+
     fn initializer_expr(
         program: &crate::syntax::arena::ArenaProgram,
         statement: crate::syntax::arena::StmtId,
@@ -7504,21 +7539,7 @@ mod reader_binding_identity_tests {
             checker.current_scope_mut().remove(&target_name);
             checker.push_scope();
             checker.current_scope_mut().insert(target_name, decoy);
-            checker.procs.insert(
-                target_name,
-                super::super::FunctionSig {
-                    effect_declaration: None,
-                    inferred_effects: false,
-                    explicit_return: true,
-                    is_alias: false,
-                    definition: None,
-                    definition_target: None,
-                    params: Vec::new(),
-                    return_ty: Type::Int,
-                    return_schema: None,
-                    effects: Some(Vec::new()),
-                },
-            );
+            checker.procs.insert(target_name, function_declaration_id());
 
             let expression = initializer_expr(program, statements[2]);
             assert!(matches!(
@@ -7551,21 +7572,7 @@ mod reader_binding_identity_tests {
             checker.check_stmt_arena(program, source, statements[1]);
             let target_name = Name::intern("target");
             checker.current_scope_mut().remove(&target_name);
-            checker.procs.insert(
-                target_name,
-                super::super::FunctionSig {
-                    effect_declaration: None,
-                    inferred_effects: false,
-                    explicit_return: true,
-                    is_alias: false,
-                    definition: None,
-                    definition_target: None,
-                    params: Vec::new(),
-                    return_ty: Type::Int,
-                    return_schema: None,
-                    effects: Some(Vec::new()),
-                },
-            );
+            checker.procs.insert(target_name, function_declaration_id());
 
             let call = initializer_expr(program, statements[2]);
             let ty = checker.check_expr_arena(program, source, call, None);
@@ -7607,21 +7614,7 @@ mod reader_binding_identity_tests {
             checker.current_scope_mut().remove(&target_name);
             checker.push_scope();
             checker.current_scope_mut().insert(target_name, decoy);
-            checker.procs.insert(
-                target_name,
-                super::super::FunctionSig {
-                    effect_declaration: None,
-                    inferred_effects: false,
-                    explicit_return: true,
-                    is_alias: false,
-                    definition: None,
-                    definition_target: None,
-                    params: Vec::new(),
-                    return_ty: Type::Int,
-                    return_schema: None,
-                    effects: Some(Vec::new()),
-                },
-            );
+            checker.procs.insert(target_name, function_declaration_id());
 
             let expected = Type::Callable(Arc::new(crate::sema::types::TypedCallable {
                 pure: false,

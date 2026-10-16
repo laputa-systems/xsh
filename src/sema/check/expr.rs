@@ -5,6 +5,7 @@ use super::{
     api_spec, collection_item_ty,
 };
 use crate::diagnostic::{DiagnosticCode, FixHint};
+use crate::sema::types::merge_list_literal_item_ty;
 use crate::syntax::arena::{
     ArenaCompQualifier, ArenaExprKind, ArenaExprOrRun, ArenaFmtPart, ArenaProgram, ArenaRange,
     ArenaRecordFieldKind, ArenaSpawnForm, ArenaSpawnTarget, ArenaWaitForm, BlockId, ExprId,
@@ -29,22 +30,6 @@ pub(super) fn expr_or_run_span_arena(arena: &ArenaProgram, value: ArenaExprOrRun
         ArenaExprOrRun::Expr(id) => arena.arena.expr(id).span,
         ArenaExprOrRun::Run(run_id) => arena.arena.span(arena.arena.run_form(run_id).span),
     }
-}
-
-pub(super) fn merge_list_literal_item_ty(current: &Type, next: &Type) -> Option<Type> {
-    if next.matches_expected(current) {
-        return Some(current.clone());
-    }
-    if current.matches_expected(next) {
-        return Some(next.clone());
-    }
-    if matches!(
-        (current, next),
-        (Type::Str, Type::Path) | (Type::Path, Type::Str)
-    ) {
-        return Some(Type::Any);
-    }
-    None
 }
 
 #[allow(dead_code)]
@@ -114,13 +99,14 @@ impl Checker {
                 Some(result)
             }
             ArenaExprKind::Call { callee, .. } => match arena.arena.expr(callee).kind {
-                ArenaExprKind::Ident(name) => self
-                    .procs
-                    .get(&name)
-                    .or_else(|| self.pures.get(&name))
-                    .or_else(|| self.streams.get(&name))?
-                    .return_schema
-                    .clone(),
+                ArenaExprKind::Ident(name) => {
+                    let declaration = self
+                        .procs
+                        .get(&name)
+                        .or_else(|| self.pures.get(&name))
+                        .or_else(|| self.streams.get(&name))?;
+                    self.local_function_return_schema(*declaration)
+                }
                 ArenaExprKind::Field { base, name } => {
                     let ArenaExprKind::Ident(namespace) = arena.arena.expr(base).kind else {
                         return None;
@@ -130,8 +116,9 @@ impl Checker {
                         .get(&qualified)
                         .or_else(|| self.qualified_pures.get(&qualified))
                         .or_else(|| self.qualified_streams.get(&qualified))?
-                        .return_schema
-                        .clone()
+                        .scheme()
+                        .return_schema()
+                        .cloned()
                 }
                 ArenaExprKind::Null
                 | ArenaExprKind::Bool(_)
@@ -318,12 +305,14 @@ impl Checker {
         {
             return Type::Tag(info.type_name);
         }
-        if let Some(signature) = self.procs.get(&name).cloned() {
-            self.record_selected_function_call(span, &signature);
+        if let Some(declaration) = self.procs.get(&name).copied() {
+            let target = self.local_function_target(declaration);
+            self.record_function_call_target(span, target);
             return Type::Proc;
         }
-        if let Some(signature) = self.pures.get(&name).cloned() {
-            self.record_selected_function_call(span, &signature);
+        if let Some(declaration) = self.pures.get(&name).copied() {
+            let target = self.local_function_target(declaration);
+            self.record_function_call_target(span, target);
             return Type::Pure;
         }
         if api_spec().module(&name.as_str()).is_some() {
@@ -3376,10 +3365,39 @@ impl Checker {
             return Type::Unknown;
         }
         let base_ty = self.check_expr_arena(arena, source, base, None);
+        let base_ty = if matches!(base_ty, Type::Inference(_)) {
+            match self.type_constraints.resolve(&base_ty) {
+                Ok(resolved) => resolved,
+                Err(crate::sema::constraints::ConstraintResolutionError::TypeDepth) => {
+                    self.expect_type(&base_ty, &base_ty, span);
+                    return Type::Invalid;
+                }
+                Err(crate::sema::constraints::ConstraintResolutionError::ForeignVariable) => {
+                    panic!("field receiver inference belongs to another checker")
+                }
+            }
+        } else {
+            base_ty
+        };
         if self.reject_unnarrowed_union(&base_ty, &format!("reading `.{name}`"), span) {
             return Type::Unknown;
         }
-        // A field is read from the value, which is a value of the base.
+        if matches!(base_ty, Type::Inference(_)) {
+            return match self
+                .type_constraints
+                .project_record_field(&base_ty, name, 1, span)
+            {
+                Ok(field_type) => field_type,
+                Err(conflict) => {
+                    self.expect_type(
+                        &conflict.expected,
+                        &conflict.actual,
+                        conflict.contribution,
+                    );
+                    Type::Unknown
+                }
+            };
+        }
         match base_ty.into_unvalidated() {
             Type::ErasedRecord | Type::DynamicModule => Type::Any,
             Type::Record(fields) => match fields.get(&name) {
@@ -3390,7 +3408,7 @@ impl Checker {
                 }
             },
             Type::Module(exports) => match exports.get(&name) {
-                Some(export) => export.field_type(),
+                Some(export) => self.module_export_value_type(export, span),
                 None => {
                     self.error(
                         span,
@@ -3428,6 +3446,26 @@ impl Checker {
                     span,
                     format!("use `?.{name}` or test for null before reading a {inner} field"),
                 )),
+        );
+        Type::Unknown
+    }
+
+    pub(super) fn module_export_value_type(
+        &mut self,
+        export: &crate::sema::types::ModuleExportType,
+        span: Span,
+    ) -> Type {
+        match export.field_value_type() {
+            Some(ty) => ty,
+            None => self.reject_generic_pure_module_value(span),
+        }
+    }
+
+    pub(super) fn reject_generic_pure_module_value(&mut self, span: Span) -> Type {
+        self.error(
+            span,
+            "generic pure module exports must be called directly",
+            DiagnosticCode::CheckModuleMember,
         );
         Type::Unknown
     }
@@ -3577,7 +3615,7 @@ impl Checker {
                 self.checked_fixed_field(receiver, name, span)
             }
             Type::Module(exports) => match exports.get(&name) {
-                Some(export) => export.field_type(),
+                Some(export) => self.module_export_value_type(export, span),
                 None => {
                     self.error(
                         span,
@@ -3765,7 +3803,23 @@ impl Checker {
                     None,
                 );
                 self.expect_type(&Type::Str, &index_ty, index_span);
-                if let Some(projection) = crate::sema::projection::resolve_constant_key_projection(
+                let generic_export = crate::sema::projection::generic_pure_export_for_key(
+                    &arena.arena,
+                    &self.prepared_constants,
+                    &receiver,
+                    index,
+                )
+                .or_else(|| {
+                    crate::sema::projection::generic_pure_export_for_dynamic_key(&receiver)
+                });
+                if generic_export.is_some() {
+                    self.error(
+                        span,
+                        "generic pure module exports must be called directly",
+                        DiagnosticCode::CheckModuleMember,
+                    );
+                    Type::Unknown
+                } else if let Some(projection) = crate::sema::projection::resolve_constant_key_projection(
                     &arena.arena,
                     &self.prepared_constants,
                     base,
@@ -4121,6 +4175,119 @@ mod arena_tests {
         assert_arena_matches_raised("let x = [1, 2, 3][0:1]");
         assert_arena_matches_raised("let x = env.PATH");
         assert_arena_matches_raised("let x = env.Str.HOME");
+    }
+
+    #[test]
+    fn inferred_receiver_field_projection_uses_an_open_row() {
+        use crate::sema::types::Type;
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        let source = "pure select(value) { value.name }\n";
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let program = parsed.arena;
+        let (field, base, name) = program
+            .arena
+            .source_rows()
+            .expr_ids(SourceId::new(0))
+            .find_map(|id| match program.arena.expr(id).kind {
+                crate::syntax::arena::ArenaExprKind::Field { base, name } => {
+                    Some((id, base, name))
+                }
+                _ => None,
+            })
+            .expect("field projection in function body");
+        let span = program.arena.expr(base).span;
+
+        program.symbol_owner().with_current(|| {
+            let resolved_bindings = std::sync::Arc::new(ResolvedBindings::collect(&program));
+            let binding_id = resolved_bindings
+                .expressions
+                .get(&base)
+                .copied()
+                .expect("function parameter binding");
+            let binding_name = crate::symbol::Name::intern("value");
+            let mut checker = Checker::new(CheckOptions::default());
+            checker.resolved_bindings = std::sync::Arc::clone(&resolved_bindings);
+            let receiver = checker.type_constraints.fresh_at_level(span, 1);
+            let mut binding = super::super::Binding::new(receiver.clone(), false);
+            binding.id = Some(binding_id);
+            checker.scopes[0].insert(binding_name, binding);
+
+            let projected = checker.check_expr_arena(&program, source, field, None);
+            assert!(matches!(projected, Type::Inference(_)), "{projected}");
+            assert!(checker.diagnostics.is_empty(), "{:?}", checker.diagnostics);
+
+            let actual = Type::Record(Arc::new(BTreeMap::from([
+                (name, Type::Int),
+                (crate::symbol::Name::intern("extra"), Type::Str),
+            ])));
+            checker
+                .type_constraints
+                .constrain(&receiver, &actual, span)
+                .unwrap();
+            assert_eq!(
+                checker.type_constraints.resolve(&projected).unwrap(),
+                Type::Int
+            );
+
+            let missing = Type::Record(Arc::new(BTreeMap::from([(
+                crate::symbol::Name::intern("extra"),
+                Type::Str,
+            )])));
+            checker.expect_type(&receiver, &missing, span);
+            assert_eq!(
+                checker.diagnostics.last().and_then(|diagnostic| diagnostic.code),
+                Some(crate::diagnostic::DiagnosticCode::CheckTypeMismatch)
+            );
+            assert!(checker.diagnostics.last().is_some_and(|diagnostic| {
+                diagnostic.labels.iter().any(|label| {
+                    label.style == crate::diagnostic::LabelStyle::Primary
+                        && label.message.as_deref().is_some_and(|message| {
+                            message.contains("expected") && message.contains("found")
+                        })
+                })
+            }));
+
+            let mut dynamic_checker = Checker::new(CheckOptions::default());
+            dynamic_checker.resolved_bindings = std::sync::Arc::clone(&resolved_bindings);
+            let dynamic_receiver = dynamic_checker.type_constraints.fresh_at_level(span, 1);
+            dynamic_checker
+                .type_constraints
+                .constrain_annotation(&dynamic_receiver, &Type::Any, span)
+                .unwrap();
+            let mut dynamic_binding =
+                super::super::Binding::new(dynamic_receiver, false);
+            dynamic_binding.id = Some(binding_id);
+            dynamic_checker
+                .scopes[0]
+                .insert(binding_name, dynamic_binding);
+            assert_eq!(
+                dynamic_checker.check_expr_arena(&program, source, field, None),
+                Type::Unknown
+            );
+            assert!(dynamic_checker.diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == Some(crate::diagnostic::DiagnosticCode::CheckDynamicBoundary)
+            }));
+        });
+    }
+
+    #[test]
+    fn pure_name_of_projects_different_record_shapes() {
+        let source = r#"
+pure name_of(value) { value.name }
+let package_name: Str = name_of({name: "package", version: "1.0"})
+let enabled: Bool = name_of({name: true, version: 2})
+"#;
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let program = parsed.arena;
+
+        program.symbol_owner().with_current(|| {
+            let checked = Checker::check_arena(&program, source);
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        });
     }
 
     #[test]

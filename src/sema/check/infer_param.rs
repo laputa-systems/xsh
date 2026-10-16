@@ -3,9 +3,6 @@ use crate::diagnostic::DiagnosticCode;
 use crate::syntax::arena::{ArenaFunctionDef, ArenaProgram, ArenaStmtKind, StmtId};
 
 impl Checker {
-    // Defaults are checked in their declaration environment before callers are
-    // checked. Repeated passes resolve only dependencies with established
-    // signatures; neither caller arguments nor the callable body supply a type.
     pub(super) fn infer_default_parameter_types(
         &mut self,
         program: &ArenaProgram,
@@ -37,8 +34,8 @@ impl Checker {
                             .map(|effects| program.arena.effects(effects).collect());
                         for param in program.arena.params(def.params) {
                             let span = program.arena.span(param.span);
-                            if !param.ty_defaulted {
-                                let ty = probe.type_from_arena(program, param.ty);
+                            if let Some(annotation) = param.annotation {
+                                let ty = probe.type_from_arena(program, annotation);
                                 self.parameter_types.insert(span, ty.clone());
                                 probe.parameter_types.insert(span, ty);
                             } else if let Some(default) = param.default
@@ -91,12 +88,23 @@ impl Checker {
         program: &ArenaProgram,
         def: &ArenaFunctionDef,
     ) {
-        for signatures in [&mut self.pures, &mut self.procs, &mut self.streams] {
-            if let Some(sig) = signatures.get_mut(&def.name) {
-                for (param, slot) in program.arena.params(def.params).iter().zip(&mut sig.params) {
-                    if let Some(ty) = self.parameter_types.get(&program.arena.span(param.span)) {
-                        slot.ty = ty.clone();
-                    }
+        let declaration = super::FunctionDeclarationId::new(self.effect_declaration_id(
+            program,
+            def.body,
+        ));
+        if let Some(signature) = self.declaration_inference.pending_mut(declaration)
+            && let Some(shape) = signature.provisional_mut()
+        {
+            for (param, slot) in program.arena.params(def.params).iter().zip(&mut shape.params) {
+                if let Some(ty) = self.parameter_types.get(&program.arena.span(param.span)) {
+                    slot.signature.ty = ty.clone();
+                    slot.authority = if param.annotation.is_some() {
+                        super::TypeAuthority::Explicit
+                    } else if param.default.is_some() {
+                        super::TypeAuthority::Default
+                    } else {
+                        super::TypeAuthority::Inferred
+                    };
                 }
             }
         }
@@ -109,8 +117,8 @@ impl Checker {
         param: &crate::syntax::arena::ArenaParam,
     ) -> Type {
         let span = program.arena.span(param.span);
-        if !param.ty_defaulted {
-            let ty = self.type_from_arena(program, param.ty);
+        if let Some(annotation) = param.annotation {
+            let ty = self.type_from_arena(program, annotation);
             self.parameter_types.insert(span, ty.clone());
             return ty;
         }
@@ -128,10 +136,20 @@ impl Checker {
                 return actual;
             }
         }
-        if self.inferred_returns.is_none() {
-            self.error(span, "default does not establish a concrete parameter type; declare an annotation (including in cyclic declaration dependencies)", DiagnosticCode::CheckInferParam);
+        if param.default.is_none() {
+            if self.boundary.in_pure {
+                let ty = self.type_constraints.fresh_at_level(span, 1);
+                self.parameter_types.insert(span, ty.clone());
+                return ty;
+            }
+            self.parameter_types.insert(span, Type::Unknown);
+            Type::Unknown
+        } else {
+            if self.inferred_returns.is_none() {
+                self.error(span, "default does not establish a concrete parameter type; declare an annotation (including in cyclic declaration dependencies)", DiagnosticCode::CheckInferParam);
+            }
+            Type::Invalid
         }
-        Type::Invalid
     }
 }
 
@@ -165,6 +183,7 @@ pub(super) fn parameter_type_is_concrete(ty: &Type) -> bool {
                                 .iter()
                                 .all(|param| parameter_type_is_concrete(&param.ty))
                     }
+                    crate::sema::types::ModuleExportType::GenericPure { .. } => false,
                 })
         }
         Type::Record(fields) => {

@@ -1512,6 +1512,7 @@ impl RecordConstructors {
                             .iter()
                             .any(|param| Self::contains_template_parameter(&param.ty))
                 }
+                ModuleExportType::GenericPure { .. } => false,
             }),
             _ => false,
         }
@@ -1922,9 +1923,13 @@ impl RecordConstructors {
                 .map(|param| {
                     Ok(CallableParamType {
                         name: param.name,
-                        ty: self.resolve_instance_annotation(
-                            arena, param.ty, namespace, bindings, active,
-                        )?,
+                        ty: if let Some(annotation) = param.annotation {
+                            self.resolve_instance_annotation(
+                                arena, annotation, namespace, bindings, active,
+                            )?
+                        } else {
+                            Type::Unknown
+                        },
                         defaulted: param.default.is_some(),
                         rest: param.rest,
                     })

@@ -1,0 +1,29 @@
+
+running 24 tests
+test sema::check::module_driver::tests::byte_entry_resolves_imported_argument_alias_before_checking_module_bodies ... ok
+test sema::check::module_driver::tests::argument_domain_probe_resolves_entry_and_imported_nominal_signatures ... ok
+test sema::check::module_driver::tests::cached_embedded_resource_check_visits_its_owner_once ... ok
+test sema::check::module_driver::tests::b2sum_publishes_cli_plans_from_its_imported_module ... ok
+test sema::check::module_driver::tests::check_body_publishes_supplied_record_constructor_fields ... ok
+test sema::check::module_driver::tests::captured_mutable_bindings_are_not_generalized ... ok
+test sema::check::module_driver::tests::checked_identity_scheme_is_rank1_and_reuses_one_binder ... ok
+test sema::check::module_driver::tests::deferred_effect_errors_do_not_publish_static_call_spans ... ok
+test sema::check::module_driver::tests::checking_two_entries_reuses_shared_module_preparation_per_session ... ok
+test sema::check::module_driver::tests::embedded_test_interpolation_publishes_nested_expression_types ... ok
+test sema::check::module_driver::tests::exported_generic_scheme_is_published_from_module_declaration_identity ... ok
+test sema::check::module_driver::tests::diamond_imported_cli_schemas_publish_owner_local_plan_keys ... ok
+test sema::check::module_driver::tests::imported_effects_flow_into_entry_inference ... ok
+test sema::check::module_driver::tests::imported_identity_and_projection_schemes_are_order_independent_across_roots ... ok
+test sema::check::module_driver::tests::imported_open_row_scheme_instantiates_independently_across_roots ... ok
+test sema::check::module_driver::tests::imported_same_name_effects_do_not_replace_root_callable_projection ... ok
+test sema::check::module_driver::tests::recursive_component_remains_monomorphic ... ok
+test sema::check::module_driver::tests::repeated_generic_calls_add_call_facts_without_increasing_final_checker_body_entries ... ok
+test sema::check::module_driver::tests::scheme_instantiation_is_fresh_and_does_not_escape ... ok
+test sema::check::module_driver::tests::check_cli_preserves_constant_and_body_constructor_instances ... ok
+test sema::check::module_driver::tests::unresolved_nongeneric_material_still_requires_an_annotation ... ok
+test sema::check::module_driver::tests::wire_enum_lookup_facts_do_not_leak_into_empty_constant_publication ... ok
+test sema::check::module_driver::tests::cached_module_facts_match_fresh_checks_for_every_option_order ... ok
+test sema::check::module_driver::tests::imported_module_cli_plans_are_published_with_entry_facts ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 856 filtered out; finished in 0.31s
+

@@ -110,8 +110,9 @@ use crate::runtime::eval::indexed::IrVerifyError;
 use crate::runtime::eval::indexed::full::decode::{CompTargetView, InlineList};
 use super::{
     Binding, DynamicFunction, Evaluator, Flow, FsRootHandle, FunctionHeader, LoweredCompTarget,
-    LoweredFunctionKey, LoweredFunctionKind, LoweredModuleExportKind, LoweredReturnKind,
-    LoweredStrPredicate, LoweredTagValue, LoweredType, LoweredValue, Name, ReduceByOp,
+    LoweredFunctionKey, LoweredFunctionKind, LoweredParamKind,
+    LoweredReturnKind, LoweredStrPredicate, LoweredTagValue, LoweredType, LoweredValue,
+    Name, ReduceByOp,
     StmtFlow, assign_lowered_bytes_view, assign_lowered_str_view, bytes_contains,
     check_env_name, compound_assignment_value, exit_status, lowered_inline_stats_field_value,
     lowered_inline_stats_to_record_vec, lowered_record_vec_get, lowered_record_vec_get_mut,
@@ -1548,11 +1549,7 @@ fn prepare_dynamic_module(
             span,
         ));
     }
-    // A dynamically loaded module never prepares standard-library source:
-    // the loading program prepared every applicable implementation before
-    // execution started, and this module links its standard calls to those
-    // already verified functions.
-    let (module_sources, mut parsed) = parse_load_entry_source_arena_only_with_linkage(
+    let (module_sources, parsed) = parse_load_entry_source_arena_only_with_linkage(
         display_path,
         entry_source,
         module_roots.to_vec(),
@@ -1569,8 +1566,11 @@ fn prepare_dynamic_module(
     }
     let owner = parsed.arena.symbol_owner().clone();
     owner.with_current(|| {
+        let mut parsed = parsed;
         parsed.arena.root_nominal_namespace = Some(Name::intern(key));
         validate_dynamic_module_top_level(&parsed.arena, display_path, span)?;
+        let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
+        let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
         let module_source_id = module_sources
             .files()
             .first()
@@ -1582,9 +1582,11 @@ fn prepare_dynamic_module(
             .get(module_source_id)
             .map(|source| source.text().to_string())
             .expect("loaded module source exists");
+        let file = crate::loader::CompactFileUnit::new(display_path, module_source_id, parsed);
+        let program = file.program();
 
         let doc_diagnostics =
-            crate::sema::check::Checker::check_public_module_docs(&parsed.arena, &module_text);
+            crate::sema::check::Checker::check_public_module_docs(program, &module_text);
         if let Some(diagnostic) = doc_diagnostics.first() {
             return Err(RuntimeError::new(
                 "module-load",
@@ -1597,7 +1599,7 @@ fn prepare_dynamic_module(
         }
 
         let declarations = crate::sema::check::Checker::check_compact_declarations(
-            &parsed.arena,
+            program,
             &module_sources,
             module_source_id,
         );
@@ -1610,10 +1612,13 @@ fn prepare_dynamic_module(
                 span,
             ));
         }
-        let module_program = Arc::new(
+        let module_graph = crate::loader::CompactModuleGraph::from_file_unit(&file, &declarations);
+        let binding_namespace = super::indexed::full::FullProgram::fresh_binding_namespace();
+        let mut module_program =
             super::indexed::full::FullBuilder::build_compact_external_stdlib(
-                &parsed.arena,
+                program,
                 &declarations,
+                &module_graph,
                 &module_text,
                 Arc::new(module_sources.clone()),
                 module_source_id,
@@ -1631,12 +1636,11 @@ fn prepare_dynamic_module(
                     message,
                 )
                 .with_span(span)
-            })?,
-        );
-        let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
-        let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
+            })?;
+        module_program.set_binding_namespace(binding_namespace);
+        let module_program = Arc::new(module_program);
 
-        let harvest_text = Evaluator::module_harvest_source(&parsed.arena, &module_text);
+        let harvest_text = Evaluator::module_harvest_source(program, &module_text);
         let harvest_entry = crate::loader::entry_source_from_text(display_path, harvest_text);
         let (harvest_sources, mut harvest_parsed) =
             crate::loader::parse_load_entry_source_arena_only(
@@ -1666,6 +1670,9 @@ fn prepare_dynamic_module(
                     )
                     .with_span(span)
                 })?;
+            if let Some(program) = child.indexed_program.as_mut() {
+                Arc::make_mut(program).set_binding_namespace(binding_namespace);
+            }
             Some(PreparedModuleHarvest {
                 plan,
                 shared: child.lowered_shared_state(),
@@ -1689,7 +1696,7 @@ fn prepare_dynamic_module(
             module_roots: Arc::clone(module_roots),
             entry_bytes,
             imported_files,
-            arena: parsed.arena,
+            arena: file.into_parsed().arena,
             declarations,
             module_program,
             exported_functions,
@@ -3908,7 +3915,10 @@ fn checked_lowered_return_value(
     value: LoweredValue,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    let value = lowered_return_value(header.return_kind, value, span)?;
+    let value = match header.return_kind {
+        LoweredReturnKind::Erased => value,
+        kind => lowered_return_value(kind, value, span)?,
+    };
     if let Some(check) = &header.return_check
         && !value_matches_static_type(ValueView::Lowered(&value), &check.ty)
     {
@@ -4001,7 +4011,7 @@ fn validate_parameter_default(
 fn lowered_value_matches_param(
     lowered: &FunctionHeader,
     index: usize,
-    kind: LoweredType,
+    kind: LoweredParamKind,
     value: &LoweredValue,
 ) -> bool {
     if matches!(value, LoweredValue::OmittedArgument) {
@@ -4010,13 +4020,37 @@ fn lowered_value_matches_param(
             .get(index)
             .is_some_and(|default| matches!(default, Some(LoweredValue::OmittedArgument)));
     }
-    lowered_value_matches(kind, value)
+    let physical_type_matches = match kind {
+        LoweredParamKind::Typed(kind) => lowered_value_matches(kind, value),
+        LoweredParamKind::Erased => true,
+    };
+    physical_type_matches
         && lowered_param_check(lowered, index)
             .is_none_or(|check| value_matches_static_type(ValueView::Lowered(value), &check.ty))
 }
 
-fn lowered_param_type_name(lowered: &FunctionHeader, index: usize, kind: LoweredType) -> &str {
-    lowered_param_check(lowered, index).map_or_else(|| lowered_type_name(kind), |check| &check.name)
+fn lowered_param_type_name(
+    lowered: &FunctionHeader,
+    index: usize,
+    kind: LoweredParamKind,
+) -> &str {
+    lowered_param_check(lowered, index).map_or_else(
+        || match kind {
+            LoweredParamKind::Typed(kind) => lowered_type_name(kind),
+            LoweredParamKind::Erased => "generic value",
+        },
+        |check| &check.name,
+    )
+}
+
+fn lowered_param_value_from_runtime(
+    value: &Value,
+    kind: LoweredParamKind,
+) -> Option<LoweredValue> {
+    match kind {
+        LoweredParamKind::Typed(kind) => lowered_value_from_runtime(value, kind),
+        LoweredParamKind::Erased => lowered_value_from_runtime_any(value),
+    }
 }
 
 /// Native parameter slots retain omission independently of a supplied null.
@@ -6908,7 +6942,8 @@ impl Evaluator {
     ) -> Option<Vec<LoweredValue>> {
         let values = if let Some(rest_index) = lowered_rest_index(lowered) {
             if args.len() < lowered_required_arg_count(lowered)
-                || lowered.param_kinds[rest_index] != LoweredType::List
+                || lowered.param_kinds[rest_index]
+                    != LoweredParamKind::Typed(LoweredType::List)
             {
                 return None;
             }
@@ -6922,7 +6957,12 @@ impl Evaluator {
                             .map(lowered_value_from_runtime_any)
                             .collect::<Option<Vec<_>>>()?,
                     );
-                    if !lowered_value_matches_param(lowered, index, LoweredType::List, &value) {
+                    if !lowered_value_matches_param(
+                        lowered,
+                        index,
+                        LoweredParamKind::Typed(LoweredType::List),
+                        &value,
+                    ) {
                         return None;
                     }
                     values.push(value);
@@ -6933,7 +6973,7 @@ impl Evaluator {
                         if !lowered_runtime_arg_matches_param(lowered, index, value) {
                             return None;
                         }
-                        values.push(lowered_value_from_runtime(value, kind)?);
+                        values.push(lowered_param_value_from_runtime(value, kind)?);
                     }
                     None => values.push(lowered.param_defaults.get(index)?.clone()?),
                 }
@@ -6951,7 +6991,7 @@ impl Evaluator {
                         if !lowered_runtime_arg_matches_param(lowered, index, value) {
                             return None;
                         }
-                        values.push(lowered_value_from_runtime(value, kind)?);
+                        values.push(lowered_param_value_from_runtime(value, kind)?);
                     }
                     None => values.push(lowered.param_defaults.get(index)?.clone()?),
                 }
@@ -6976,7 +7016,8 @@ impl Evaluator {
     ) -> Result<Vec<LoweredValue>, RuntimeError> {
         let values = if let Some(rest_index) = lowered_rest_index(lowered) {
             if args.len() < lowered_required_arg_count(lowered)
-                || lowered.param_kinds[rest_index] != LoweredType::List
+                || lowered.param_kinds[rest_index]
+                    != LoweredParamKind::Typed(LoweredType::List)
             {
                 return Err(RuntimeError::new(
                     "arity",
@@ -6988,12 +7029,21 @@ impl Evaluator {
             for (index, kind) in lowered.param_kinds.iter().copied().enumerate() {
                 if index == rest_index {
                     let value = LoweredValue::List(args.get(index..).unwrap_or(&[]).to_vec());
-                    if !lowered_value_matches_param(lowered, index, LoweredType::List, &value) {
+                    if !lowered_value_matches_param(
+                        lowered,
+                        index,
+                        LoweredParamKind::Typed(LoweredType::List),
+                        &value,
+                    ) {
                         return Err(RuntimeError::new(
                             "type-error",
                             format!(
                                 "lowered call expected {}, found List",
-                                lowered_param_type_name(lowered, index, LoweredType::List)
+                                lowered_param_type_name(
+                                    lowered,
+                                    index,
+                                    LoweredParamKind::Typed(LoweredType::List),
+                                )
                             ),
                         )
                         .with_span(span));
@@ -7168,16 +7218,20 @@ impl Evaluator {
     ) -> Result<smallvec::SmallVec<[(usize, LoweredValue); 4]>, RuntimeError> {
         let mut values = smallvec::SmallVec::new();
         for capture in &lowered.captures {
-            let Some(binding) = self.lookup(capture.name) else {
+            let identity = capture.runtime_identity.as_ref().ok_or_else(|| {
+                RuntimeError::new("indexed-ir", "capture has no lexical binding identity")
+                    .with_span(call_span)
+            })?;
+            let binding = self.binding_by_identity(identity);
+            let Some(binding) = binding else {
                 return Err(RuntimeError::new(
                     "unknown-name",
                     format!("unknown captured name `{}`", capture.name),
                 )
                 .with_span(call_span));
             };
-            let Some(value) = self
-                .lookup_lowered_capture(capture.name, capture.kind)
-                .or_else(|| lowered_value_from_runtime_any(&binding.value))
+            let value = lowered_value_from_runtime(&binding.value, capture.kind);
+            let Some(value) = value
             else {
                 let detail = if capture.kind == LoweredType::Module {
                     format!(
@@ -7201,17 +7255,20 @@ impl Evaluator {
                 )
                 .with_span(call_span));
             };
+            if identity.is_script_args()
+                && capture.checked_type.as_ref().is_some_and(|ty| {
+                    !value_matches_static_type(ValueView::Runtime(&binding.value), ty)
+                })
+            {
+                return Err(RuntimeError::new(
+                    "type-error",
+                    "script arguments do not match their checked type",
+                )
+                .with_span(call_span));
+            }
             values.push((capture.slot, value));
         }
         Ok(values)
-    }
-
-    fn lookup_lowered_capture(&self, name: Name, kind: LoweredType) -> Option<LoweredValue> {
-        self.scopes.iter().rev().find_map(|scope| {
-            scope
-                .get(&name)
-                .and_then(|binding| lowered_value_from_runtime(&binding.value, kind))
-        })
     }
 
     fn write_back_lowered_captures(
@@ -7222,11 +7279,12 @@ impl Evaluator {
     ) -> Result<(), RuntimeError> {
         for capture in &lowered.captures {
             if capture.mutable {
-                self.assign(
-                    &capture.name.as_str(),
-                    slots[capture.slot].clone().into_value(),
-                    call_span,
-                )?;
+                let value = slots[capture.slot].clone().into_value();
+                let identity = capture.runtime_identity.as_ref().ok_or_else(|| {
+                    RuntimeError::new("indexed-ir", "capture has no lexical binding identity")
+                        .with_span(call_span)
+                })?;
+                self.assign_binding_identity(identity, value, call_span)?;
             }
         }
         Ok(())
@@ -7599,6 +7657,16 @@ impl Evaluator {
         path: PathValue,
         span: Span,
     ) -> Result<RecordMap, RuntimeError> {
+        let result = self.load_dynamic_module_inner(path, span);
+        self.prune_binding_values();
+        result
+    }
+
+    fn load_dynamic_module_inner(
+        &mut self,
+        path: PathValue,
+        span: Span,
+    ) -> Result<RecordMap, RuntimeError> {
         let module_path = self.host_path(&path);
         let key = crate::loader::module_key(&module_path);
         let display_path = module_path.to_string_lossy().into_owned();
@@ -7692,20 +7760,15 @@ impl Evaluator {
             // Make the module's top-level bindings resolvable so its functions
             // (installed under the module namespace) can read the module-scope
             // values they capture when invoked.
-            for (name, value) in bindings {
+            for (name, binding) in bindings {
                 if self
                     .lookup(name)
                     .is_some_and(|binding| matches!(binding.value, Value::Module(_)))
                 {
+                    self.publish_binding_identity(&binding);
                     continue;
                 }
-                self.define(
-                    name,
-                    super::Binding {
-                        value,
-                        mutable: false,
-                    },
-                );
+                self.define(name, binding);
             }
             record
         } else {
@@ -7880,7 +7943,7 @@ impl Evaluator {
         &mut self,
         plan: &super::CompactIndexedRunPlan,
         exported_let_names: &[Name],
-    ) -> Result<(RecordMap, Vec<(Name, Value)>), RuntimeError> {
+    ) -> Result<(RecordMap, Vec<(Name, super::Binding)>), RuntimeError> {
         let mut defers = Vec::new();
         for (index, statement) in plan.statements.iter().enumerate() {
             let span = statement.span;
@@ -7944,7 +8007,7 @@ impl Evaluator {
             .map(|scope| {
                 scope
                     .iter()
-                    .map(|(name, binding)| (*name, binding.value.clone()))
+                    .map(|(name, binding)| (*name, binding.clone()))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
