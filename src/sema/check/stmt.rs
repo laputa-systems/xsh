@@ -3195,7 +3195,14 @@ impl Checker {
             }
             ArenaStmtKind::ProcDef(def_id) | ArenaStmtKind::CliMain(def_id) => {
                 if matches!(stmt.kind, ArenaStmtKind::CliMain(_)) {
-                    self.publish_function_declaration(arena, def_id, super::CheckedFunctionKind::CliMain, None, None);
+                    self.publish_function_declaration(
+                        arena,
+                        def_id,
+                        super::CheckedFunctionKind::CliMain,
+                        self.current_exported,
+                        None,
+                        None,
+                    );
                 }
                 let def = arena.arena.function_def(def_id).clone();
                 self.check_function_arena(arena, source, &def, false);

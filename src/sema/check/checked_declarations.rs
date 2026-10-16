@@ -287,7 +287,7 @@ impl Checker {
     }
 
     pub(super) fn publish_function_declaration(&mut self, program: &ArenaProgram, id: FunctionDefId,
-        kind: CheckedFunctionKind, signature: Option<&super::FunctionSig>,
+        kind: CheckedFunctionKind, exported: bool, signature: Option<&super::FunctionSig>,
         scheme_body_facts: Option<SchemeBodyFacts>) {
         if self.collecting_effects { return; }
         let def = program.arena.function_def(id);
@@ -320,7 +320,7 @@ impl Checker {
         self.checked_declarations.functions.insert(id, CheckedFunctionDeclaration {
             name: def.name, namespace: self.current_namespace,
             internal: self.current_namespace.is_some_and(|owner| program.is_internal_namespace(owner)),
-            exported: self.current_exported,
+            exported,
             kind, signature, scheme, scheme_body_facts,
             body: program.arena.span(program.arena.block(def.body).span),
             parameter_spans: program.arena.params(def.params).iter().map(|param| program.arena.span(param.span)).collect(),

@@ -362,7 +362,7 @@ impl Checker {
             SchemeCallableKind::Pure => CheckedFunctionKind::Pure,
             SchemeCallableKind::Proc => CheckedFunctionKind::Proc,
             SchemeCallableKind::Stream => CheckedFunctionKind::Stream,
-        }, Some(&signature), scheme_body_facts);
+        }, pending.exported, Some(&signature), scheme_body_facts);
         Some(signature)
     }
 
@@ -705,19 +705,37 @@ impl Checker {
             match kind {
                 ArenaStmtKind::ProcDef(def_id) => {
                     let def = program.arena.function_def(def_id);
-                    let sig = self.function_sig_arena(program, source, def_id, CheckedFunctionKind::Proc);
+                    let sig = self.function_sig_arena(
+                        program,
+                        source,
+                        def_id,
+                        CheckedFunctionKind::Proc,
+                        statement_is_exported_arena(program, stmt_id),
+                    );
                     if !def.test_declaration {
                         self.procs.insert(def.name, sig);
                     }
                 }
                 ArenaStmtKind::PureDef(def_id) => {
                     let def = program.arena.function_def(def_id);
-                    let sig = self.function_sig_arena(program, source, def_id, CheckedFunctionKind::Pure);
+                    let sig = self.function_sig_arena(
+                        program,
+                        source,
+                        def_id,
+                        CheckedFunctionKind::Pure,
+                        statement_is_exported_arena(program, stmt_id),
+                    );
                     self.pures.insert(def.name, sig);
                 }
                 ArenaStmtKind::StreamDef(def_id) => {
                     let def = program.arena.function_def(def_id);
-                    let sig = self.function_sig_arena(program, source, def_id, CheckedFunctionKind::Stream);
+                    let sig = self.function_sig_arena(
+                        program,
+                        source,
+                        def_id,
+                        CheckedFunctionKind::Stream,
+                        statement_is_exported_arena(program, stmt_id),
+                    );
                     self.streams.insert(def.name, sig);
                 }
                 ArenaStmtKind::ErrorDef(_) => {}
@@ -840,7 +858,13 @@ impl Checker {
                             DiagnosticCode::CheckDuplicateName,
                         );
                     }
-                    let sig = self.function_sig_arena(program, source, def_id, CheckedFunctionKind::Proc);
+                    let sig = self.function_sig_arena(
+                        program,
+                        source,
+                        def_id,
+                        CheckedFunctionKind::Proc,
+                        statement_is_exported_arena(program, stmt_id),
+                    );
                     if !def.test_declaration {
                         self.procs.insert(def.name, sig);
                     }
@@ -855,7 +879,13 @@ impl Checker {
                             DiagnosticCode::CheckDuplicateName,
                         );
                     }
-                    let sig = self.function_sig_arena(program, source, def_id, CheckedFunctionKind::Pure);
+                    let sig = self.function_sig_arena(
+                        program,
+                        source,
+                        def_id,
+                        CheckedFunctionKind::Pure,
+                        statement_is_exported_arena(program, stmt_id),
+                    );
                     self.pures.insert(def.name, sig);
                 }
                 ArenaStmtKind::StreamDef(def_id) => {
@@ -868,7 +898,13 @@ impl Checker {
                             DiagnosticCode::CheckDuplicateName,
                         );
                     }
-                    let sig = self.function_sig_arena(program, source, def_id, CheckedFunctionKind::Stream);
+                    let sig = self.function_sig_arena(
+                        program,
+                        source,
+                        def_id,
+                        CheckedFunctionKind::Stream,
+                        statement_is_exported_arena(program, stmt_id),
+                    );
                     self.streams.insert(def.name, sig);
                 }
                 _ => {}
@@ -1114,6 +1150,7 @@ impl Checker {
         _source: &str,
         def_id: FunctionDefId,
         kind: CheckedFunctionKind,
+        exported: bool,
     ) -> FunctionDeclarationId {
         let def = program.arena.function_def(def_id);
         let effect_declaration = self.effect_declaration_id(program, def.body);
@@ -1125,6 +1162,7 @@ impl Checker {
                 CheckedFunctionKind::Stream => SchemeCallableKind::Stream,
                 CheckedFunctionKind::CliMain => unreachable!(),
             },
+            exported,
             effect_declaration: Some(effect_declaration),
             is_alias: false,
             definition: Some(program.arena.span(program.arena.block(def.body).span)),
@@ -1196,7 +1234,7 @@ impl Checker {
         };
         self.declaration_inference
             .insert_pending(declaration, signature);
-        self.publish_function_declaration(program, def_id, kind, None, None);
+        self.publish_function_declaration(program, def_id, kind, exported, None, None);
         declaration
     }
 
@@ -1518,6 +1556,10 @@ fn append_binding_target_names_arena(
             }
         }
     }
+}
+
+fn statement_is_exported_arena(program: &ArenaProgram, stmt_id: StmtId) -> bool {
+    matches!(program.arena.stmt(stmt_id).kind, ArenaStmtKind::Export(_))
 }
 
 fn exported_stmt_kind_arena(program: &ArenaProgram, stmt_id: StmtId) -> (ArenaStmtKind, Span) {

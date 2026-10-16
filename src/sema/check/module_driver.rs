@@ -934,6 +934,71 @@ mod tests {
     }
 
     #[test]
+    fn exported_generic_scheme_is_published_from_module_declaration_identity() {
+        let mut sources = SourceMap::new();
+        let entry_text = "use shared\nconst number = shared.identity(1)\n";
+        let module_text = concat!(
+            "export pure identity(value) { value }\n",
+            "pure helper(value: Int) -> Int { value }\n",
+        );
+        let entry_source = sources.add_file("entry.xsh", entry_text);
+        let module_source = sources.add_file("shared.xsh", module_text);
+        let mut builder = ArenaProgramBuilder::with_token_capacity(128);
+        let entry = Parser::parse_source_into_arena_builder(entry_source, entry_text, &mut builder);
+        let module = Parser::parse_source_into_arena_builder(
+            module_source,
+            module_text,
+            &mut builder,
+        );
+        assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
+        assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+        let module_name = builder.symbol_owner().intern("shared");
+        builder.push_arena_module("shared".to_string(), module_name, module.statements);
+        for statement in builder.statement_ids(entry.statements) {
+            if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
+                builder.set_use_resolved(use_id, Arc::from("shared"));
+            }
+        }
+        let program = Arc::new(builder.finish_with_statements(entry.statements));
+        let session = CheckSession::new(Arc::clone(&program), Arc::new(sources));
+        let output = session.check(entry.statements, entry_source, CheckOptions::default());
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+
+        let record = session
+            .records
+            .lock()
+            .expect("module record cache poisoned")
+            .values()
+            .find(|record| record.source_id() == module_source)
+            .expect("shared module record")
+            .clone();
+        let checked = record.check_once(None, || unreachable!("module check is cached"));
+        let functions = &checked.output.checked_declarations.functions;
+        let exported = functions
+            .values()
+            .find(|declaration| declaration.name.as_str() == "identity")
+            .expect("checked exported identity");
+        let private = functions
+            .values()
+            .find(|declaration| declaration.name.as_str() == "helper")
+            .expect("checked private helper");
+        assert!(exported.exported);
+        assert!(!private.exported);
+
+        program.symbol_owner().with_current(|| {
+            let compact = checked.output.checked_declarations.clone().into_compact();
+            let key = crate::symbol::QualifiedName::new(
+                crate::symbol::Name::intern("shared"),
+                crate::symbol::Name::intern("identity"),
+            );
+            assert_eq!(compact.function_schemes.len(), 1);
+            let published = compact.function_schemes.get(&key).expect("exported scheme");
+            let checked_scheme = exported.scheme.as_ref().expect("checked scheme");
+            assert!(Arc::ptr_eq(published, checked_scheme));
+        });
+    }
+
+    #[test]
     fn b2sum_publishes_cli_plans_from_its_imported_module() {
         let mut sources = SourceMap::new();
         let root_text = "use shared\nlet options = shared.options([])\n";

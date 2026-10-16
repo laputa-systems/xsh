@@ -1025,6 +1025,7 @@ impl FunctionDeclarationId {
 #[derive(Clone, Debug)]
 pub(super) struct PendingFunctionSig {
     kind: super::schemes::SchemeCallableKind,
+    exported: bool,
     effect_declaration: Option<EffectDeclarationId>,
     is_alias: bool,
     definition: Option<Span>,
