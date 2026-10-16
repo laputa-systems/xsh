@@ -178,7 +178,6 @@ fn verify_function_schemes(store: &FullStore) -> Result<Vec<Option<SchemeScope>>
         if params.len() != function_params.len() {
             return Err(IrVerifyError::new("generic scheme parameters do not match the function"));
         }
-        let mut semantic_types = TypeMaterializationBudget::default();
         for (index, (function_param, scheme_param)) in
             function_params.iter().zip(&params).enumerate()
         {
@@ -189,7 +188,7 @@ fn verify_function_schemes(store: &FullStore) -> Result<Vec<Option<SchemeScope>>
                 if index + 1 != function_params.len() {
                     return Err(IrVerifyError::new("generic rest parameter is not final"));
                 }
-                scheme_list_item(store, scheme_param.ty, &mut semantic_types)?;
+                verify_scheme_list_shape(store, scheme_param.ty)?;
             }
         }
         let scope = make_scope(store, type_parameters, row_parameters)?;
@@ -1322,6 +1321,34 @@ fn scheme_list_item(
                         "generic rest parameter does not have a List type",
                     )),
                 };
+            }
+            _ => {
+                return Err(IrVerifyError::new(
+                    "generic rest parameter does not have a List type",
+                ));
+            }
+        }
+    }
+    Err(IrVerifyError::new("generic rest parameter type is too deep"))
+}
+
+fn verify_scheme_list_shape(store: &FullStore, id: SchemeTypeId) -> Result<(), IrVerifyError> {
+    let mut current = id;
+    for _ in 0..=128 {
+        let node = store.scheme_type(current)?;
+        match node.tag {
+            FullSchemeTypeTag::List => return Ok(()),
+            FullSchemeTypeTag::Validated => current = SchemeTypeId::from_raw(node.first)?,
+            FullSchemeTypeTag::Ground => {
+                let type_id = TypeId::from_raw(node.first)
+                    .ok_or_else(|| IrVerifyError::new("scheme ground type id is invalid"))?;
+                return store
+                    .semantic
+                    .list_item_type_id(type_id)?
+                    .map(|_| ())
+                    .ok_or_else(|| {
+                        IrVerifyError::new("generic rest parameter does not have a List type")
+                    });
             }
             _ => {
                 return Err(IrVerifyError::new(

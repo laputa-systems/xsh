@@ -388,6 +388,32 @@ impl SemanticPools {
             .ok_or_else(|| IrVerifyError::new("optional payload type id is invalid"))
     }
 
+    pub(super) fn list_item_type_id(
+        &self,
+        mut id: TypeId,
+    ) -> Result<Option<TypeId>, IrVerifyError> {
+        for depth in 0..=MAX_SEMANTIC_TYPE_DEPTH {
+            match self.type_tag(id)? {
+                TypeTag::Validated | TypeTag::Nominal => {
+                    id = verify_type_raw(self, self.type_data[id.index()].lhs, Some(id.index()))?;
+                    if depth == MAX_SEMANTIC_TYPE_DEPTH {
+                        return Err(IrVerifyError::new("semantic type nesting is too deep"));
+                    }
+                }
+                TypeTag::List => {
+                    return verify_type_raw(
+                        self,
+                        self.type_data[id.index()].lhs,
+                        Some(id.index()),
+                    )
+                    .map(Some);
+                }
+                _ => return Ok(None),
+            }
+        }
+        Err(IrVerifyError::new("semantic type nesting is too deep"))
+    }
+
     /// The signature of a typed callable type.
     pub(super) fn typed_callable_signature(
         &self,
@@ -1739,6 +1765,103 @@ mod tests {
             .unwrap_err()
             .message
             .contains("work limit"));
+    }
+
+    #[test]
+    fn list_item_type_id_reads_outer_shape_without_expanding_shared_item() {
+        let mut pools = SemanticPools::default();
+        pools.type_tags.push(TypeTag::Int);
+        pools.type_data.push(IrData::ZERO);
+        let mut item = TypeId::new(0).unwrap();
+        let mut expanded_nodes = 1usize;
+        while expanded_nodes <= MAX_SEMANTIC_TYPE_MATERIALIZATION_WORK {
+            let id = TypeId::new(pools.type_tags.len()).unwrap();
+            pools.type_tags.push(TypeTag::Result);
+            pools
+                .type_data
+                .push(IrData::new(item.raw(), item.raw()));
+            item = id;
+            expanded_nodes = 1 + 2 * expanded_nodes;
+        }
+        let list = TypeId::new(pools.type_tags.len()).unwrap();
+        pools.type_tags.push(TypeTag::List);
+        pools.type_data.push(IrData::new(item.raw(), 0));
+        pools.verify().unwrap();
+
+        assert!(pools
+            .to_type(list)
+            .unwrap_err()
+            .message
+            .contains("work limit"));
+        assert_eq!(pools.list_item_type_id(list).unwrap(), Some(item));
+    }
+
+    #[test]
+    fn list_item_type_id_unwraps_validated_lists_and_returns_none_for_other_types() {
+        let mut pools = SemanticPools::default();
+        pools.type_tags.push(TypeTag::Int);
+        pools.type_data.push(IrData::ZERO);
+        let int = TypeId::new(0).unwrap();
+        let list = TypeId::new(pools.type_tags.len()).unwrap();
+        pools.type_tags.push(TypeTag::List);
+        pools.type_data.push(IrData::new(int.raw(), 0));
+        let validated = TypeId::new(pools.type_tags.len()).unwrap();
+        pools.type_tags.push(TypeTag::Validated);
+        pools.type_data.push(IrData::new(
+            list.raw(),
+            Validation::NonEmpty.code().unwrap(),
+        ));
+        pools.verify().unwrap();
+
+        assert_eq!(pools.list_item_type_id(validated).unwrap(), Some(int));
+        assert_eq!(pools.list_item_type_id(int).unwrap(), None);
+    }
+
+    #[test]
+    fn list_item_type_id_rejects_invalid_and_cyclic_type_references() {
+        let pools = SemanticPools::default();
+        assert!(pools
+            .list_item_type_id(TypeId::new(0).unwrap())
+            .unwrap_err()
+            .message
+            .contains("out of bounds"));
+
+        let mut cyclic = SemanticPools::default();
+        let id = TypeId::new(0).unwrap();
+        cyclic.type_tags.push(TypeTag::Validated);
+        cyclic.type_data.push(IrData::new(
+            id.raw(),
+            Validation::NonEmpty.code().unwrap(),
+        ));
+        assert!(cyclic
+            .list_item_type_id(id)
+            .unwrap_err()
+            .message
+            .contains("does not precede"));
+    }
+
+    #[test]
+    fn list_item_type_id_enforces_semantic_nesting_limit() {
+        let mut pools = SemanticPools::default();
+        pools.type_tags.push(TypeTag::Int);
+        pools.type_data.push(IrData::ZERO);
+        let int = TypeId::new(0).unwrap();
+        let mut nested = TypeId::new(pools.type_tags.len()).unwrap();
+        pools.type_tags.push(TypeTag::List);
+        pools.type_data.push(IrData::new(int.raw(), 0));
+        let validation = Validation::NonEmpty.code().unwrap();
+        for _ in 0..=MAX_SEMANTIC_TYPE_DEPTH {
+            let id = TypeId::new(pools.type_tags.len()).unwrap();
+            pools.type_tags.push(TypeTag::Validated);
+            pools.type_data.push(IrData::new(nested.raw(), validation));
+            nested = id;
+        }
+
+        assert!(pools
+            .list_item_type_id(nested)
+            .unwrap_err()
+            .message
+            .contains("nesting is too deep"));
     }
 
     #[test]
