@@ -17432,6 +17432,20 @@ run true
             .expect("scheme fixture function exists")
     }
 
+    fn scheme_fixture_root_function(program: &FullProgram, name: &str) -> usize {
+        program
+            .store
+            .functions
+            .iter()
+            .enumerate()
+            .find(|(index, function)| {
+                program.store.string(function.name).unwrap() == name
+                    && program.store.function_metadata[*index].owner == IR_NONE
+            })
+            .map(|(index, _)| index)
+            .expect("scheme fixture root function exists")
+    }
+
     fn scheme_fixture_call(program: &FullProgram, name: &str) -> u32 {
         program
             .store
@@ -17900,18 +17914,28 @@ run true
         assert!(call_arguments.iter().any(|arguments| {
             arguments.iter().map(|arg| arg.0).collect::<Vec<_>>() == vec![0, 0, 1]
         }));
+        let use_rest = program
+            .store
+            .functions
+            .iter()
+            .position(|function| program.store.string(function.name).unwrap() == "use_rest")
+            .expect("generic rest caller exists");
+        let use_rest_instructions = program
+            .store
+            .function_instruction_range(use_rest)
+            .unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .zip(&call_arguments)
+                .filter(|(instruction, arguments)| {
+                    use_rest_instructions.contains(&(**instruction as usize))
+                        && arguments.iter().map(|arg| arg.0).collect::<Vec<_>>() == vec![0, 0]
+                })
+                .count(),
+            2
+        );
         let decoder = stage_view_decoder(&program.store);
-        assert!(call_arguments.iter().any(|arguments| {
-            arguments.iter().any(|(tag, value)| {
-                if *tag != 1 {
-                    return false;
-                }
-                match decoder.expression_view(*value as usize) {
-                    Ok(schema::ExprView::List(mut values)) => values.next().is_none(),
-                    _ => false,
-                }
-            })
-        }));
 
         let mut empty_splice_with_binder = program.clone();
         let rest_type = empty_splice_with_binder.store.scheme_params[scheme_params.start + 2].ty;
@@ -18079,7 +18103,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .iter()
             .map(|instruction| scheme_fixture_call_arguments(&program, *instruction))
             .collect::<Vec<_>>();
-        let use_empty = scheme_fixture_function(&program, "use_empty");
+        let use_empty = scheme_fixture_root_function(&program, "use_empty");
         let use_empty_instructions = program
             .store
             .function_instruction_range(use_empty)
@@ -18142,7 +18166,10 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .find(|instruction| {
                 program
                     .store
-                    .function_instruction_range(scheme_fixture_function(&program, "use_annotated_empty"))
+                    .function_instruction_range(scheme_fixture_root_function(
+                        &program,
+                        "use_annotated_empty",
+                    ))
                     .unwrap()
                     .contains(&(**instruction as usize))
             })
@@ -18176,7 +18203,10 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .find(|instruction| {
                 program
                     .store
-                    .function_instruction_range(scheme_fixture_function(&program, "use_list_build"))
+                    .function_instruction_range(scheme_fixture_root_function(
+                        &program,
+                        "use_list_build",
+                    ))
                     .unwrap()
                     .contains(&(**instruction as usize))
             })
