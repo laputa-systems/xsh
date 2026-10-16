@@ -59,14 +59,19 @@ pub(crate) enum SchemeCallableKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct TypeScheme {
-    kind: SchemeCallableKind,
+pub(crate) struct CallableScheme {
     type_parameters: Arc<[SchemeTypeParameterId]>,
     row_parameters: Arc<[SchemeRowParameter]>,
     params: Arc<[SchemeParameter]>,
     return_type: SchemeType,
     return_schema: Option<SchemaExpectation>,
     explicit_return: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct TypeScheme {
+    kind: SchemeCallableKind,
+    callable: Arc<CallableScheme>,
     effects: Option<Arc<[Effect]>>,
     inferred_effects: bool,
 }
@@ -99,6 +104,100 @@ impl TypeScheme {
         explicit_return: bool,
         effects: Option<Vec<Effect>>,
         inferred_effects: bool,
+    ) -> Result<Self, SchemeBuildError> {
+        if kind != SchemeCallableKind::Pure
+            && (!type_parameters.is_empty() || !row_parameters.is_empty())
+        {
+            return Err(SchemeBuildError::GeneralizationNotPure);
+        }
+        let callable = Arc::new(CallableScheme::new(
+            type_parameters,
+            row_parameters,
+            params,
+            return_type,
+            return_schema,
+            explicit_return,
+        )?);
+        Self::with_callable(kind, callable, effects, inferred_effects)
+    }
+
+    pub(crate) fn with_callable(
+        kind: SchemeCallableKind,
+        callable: Arc<CallableScheme>,
+        effects: Option<Vec<Effect>>,
+        inferred_effects: bool,
+    ) -> Result<Self, SchemeBuildError> {
+        if kind != SchemeCallableKind::Pure
+            && (!callable.type_parameters.is_empty() || !callable.row_parameters.is_empty())
+        {
+            return Err(SchemeBuildError::GeneralizationNotPure);
+        }
+        Ok(Self {
+            kind,
+            callable,
+            effects: effects.map(Arc::from),
+            inferred_effects,
+        })
+    }
+
+    pub(crate) fn callable(&self) -> &Arc<CallableScheme> {
+        &self.callable
+    }
+
+    pub(crate) fn kind(&self) -> SchemeCallableKind {
+        self.kind
+    }
+
+    pub(crate) fn type_parameters(&self) -> &[SchemeTypeParameterId] {
+        &self.callable.type_parameters
+    }
+
+    pub(crate) fn row_parameters(&self) -> &[SchemeRowParameter] {
+        &self.callable.row_parameters
+    }
+
+    pub(crate) fn params(&self) -> &[SchemeParameter] {
+        &self.callable.params
+    }
+
+    pub(crate) fn return_type(&self) -> &SchemeType {
+        &self.callable.return_type
+    }
+
+    pub(crate) fn return_schema(&self) -> Option<&SchemaExpectation> {
+        self.callable.return_schema.as_ref()
+    }
+
+    pub(crate) fn explicit_return(&self) -> bool {
+        self.callable.explicit_return
+    }
+
+    pub(crate) fn effects(&self) -> Option<&[Effect]> {
+        self.effects.as_deref()
+    }
+
+    pub(crate) fn inferred_effects(&self) -> bool {
+        self.inferred_effects
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        use std::mem::size_of;
+        size_of::<Self>()
+            .saturating_add(self.callable.retained_bytes())
+            .saturating_add(self.effects.as_ref().map_or(0, |effects| {
+                effects.len() * size_of::<Effect>()
+            }))
+    }
+}
+
+impl CallableScheme {
+    pub(crate) fn new(
+        type_parameters: Vec<SchemeTypeParameterId>,
+        row_parameters: Vec<SchemeRowParameter>,
+        params: Vec<SchemeParameter>,
+        return_type: SchemeType,
+        return_schema: Option<SchemaExpectation>,
+        explicit_return: bool,
     ) -> Result<Self, SchemeBuildError> {
         let type_ids = type_parameters.iter().copied().collect::<BTreeSet<_>>();
         if type_ids.len() != type_parameters.len() {
@@ -143,58 +242,14 @@ impl TypeScheme {
         }) {
             return Err(SchemeBuildError::RowLacksMismatch);
         }
-        if kind != SchemeCallableKind::Pure
-            && (!type_parameters.is_empty() || !row_parameters.is_empty())
-        {
-            return Err(SchemeBuildError::GeneralizationNotPure);
-        }
         Ok(Self {
-            kind,
             type_parameters: type_parameters.into(),
             row_parameters: row_parameters.into(),
             params: params.into(),
             return_type,
             return_schema,
             explicit_return,
-            effects: effects.map(Arc::from),
-            inferred_effects,
         })
-    }
-
-    pub(crate) fn kind(&self) -> SchemeCallableKind {
-        self.kind
-    }
-
-    pub(crate) fn type_parameters(&self) -> &[SchemeTypeParameterId] {
-        &self.type_parameters
-    }
-
-    pub(crate) fn row_parameters(&self) -> &[SchemeRowParameter] {
-        &self.row_parameters
-    }
-
-    pub(crate) fn params(&self) -> &[SchemeParameter] {
-        &self.params
-    }
-
-    pub(crate) fn return_type(&self) -> &SchemeType {
-        &self.return_type
-    }
-
-    pub(crate) fn return_schema(&self) -> Option<&SchemaExpectation> {
-        self.return_schema.as_ref()
-    }
-
-    pub(crate) fn explicit_return(&self) -> bool {
-        self.explicit_return
-    }
-
-    pub(crate) fn effects(&self) -> Option<&[Effect]> {
-        self.effects.as_deref()
-    }
-
-    pub(crate) fn inferred_effects(&self) -> bool {
-        self.inferred_effects
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
@@ -241,9 +296,6 @@ impl TypeScheme {
             )
             .saturating_add(self.return_schema.as_ref().map_or(0, |expectation| {
                 schema_expectation_retained_bytes(expectation, &mut counted_schema_children)
-            }))
-            .saturating_add(self.effects.as_ref().map_or(0, |effects| {
-                effects.len() * size_of::<Effect>()
             }));
         bytes
     }
@@ -433,15 +485,40 @@ mod tests {
 
     #[test]
     fn type_scheme_rejects_recovery_nested_in_sets_and_module_exports() {
-        rejects_recovery_ground(Type::Set(Box::new(Type::Unknown)));
-        rejects_recovery_ground(Type::Set(Box::new(Type::Invalid)));
-        rejects_recovery_ground(Type::Module(Arc::new(ModuleType::open(BTreeMap::from([(
-            Name::intern("value"),
-            ModuleExportType::Value {
-                ty: Type::Unknown,
-                optional: false,
-            },
-        )])))));
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            rejects_recovery_ground(Type::Set(Box::new(Type::Unknown)));
+            rejects_recovery_ground(Type::Set(Box::new(Type::Invalid)));
+            rejects_recovery_ground(Type::Module(Arc::new(ModuleType::open(BTreeMap::from([(
+                Name::intern("value"),
+                ModuleExportType::Value {
+                    ty: Type::Unknown,
+                    optional: false,
+                },
+            )])))));
+        });
+    }
+
+    #[test]
+    fn checked_scheme_reuses_its_callable_shape() {
+        let callable = Arc::new(
+            super::super::schemes::CallableScheme::new(
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                SchemeType::Ground(Type::Int),
+                None,
+                false,
+            )
+            .unwrap(),
+        );
+        let scheme = TypeScheme::with_callable(
+            SchemeCallableKind::Pure,
+            Arc::clone(&callable),
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(scheme.callable(), &callable));
     }
 
     #[test]
