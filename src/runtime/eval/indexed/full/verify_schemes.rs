@@ -1589,7 +1589,7 @@ fn checked_argument_type(
         ));
     }
     materialization.charge(1)?;
-    if let schema::ExprView::CheckedValue { value, check, .. } =
+    if let schema::ExprView::CheckedValue { check, .. } =
         decoder.expression_view(instruction)?
     {
         if check.schema.is_some() {
@@ -1601,21 +1601,6 @@ fn checked_argument_type(
         ensure_closed_type(&checked_type)?;
         if !checked_type.has_unsigned_constraint()
             || !runtime_complete_unsigned_check_type(&checked_type, materialization, 0)?
-        {
-            return Ok(None);
-        }
-        if let Some(source_type) = checked_argument_type(
-            store,
-            decoder,
-            use_instruction,
-            value.raw() as usize,
-            materialization,
-            depth + 1,
-        )? && !checked_runtime_postcondition_source_matches(
-            &source_type,
-            &checked_type,
-            materialization,
-        )?
         {
             return Ok(None);
         }
@@ -2285,46 +2270,6 @@ fn initializer_types_match_invariant(
             Ok(true)
         }
         _ => Ok(false),
-    }
-}
-
-fn checked_runtime_postcondition_source_matches(
-    source: &CheckedArgumentType,
-    checked_type: &Type,
-    materialization: &mut SchemeInstantiationBudget,
-) -> Result<bool, IrVerifyError> {
-    match source {
-        CheckedArgumentType::Known(source_type) => {
-            materialization.charge_clone(source_type)?;
-            materialization.charge_clone(checked_type)?;
-            Ok(source_type.contains_any()
-                || source_type.contains_recovery()
-                || source_type.matches_expected(checked_type))
-        }
-        CheckedArgumentType::ListItems(items) => {
-            materialization.charge_clone(checked_type)?;
-            if items.is_empty() {
-                return Ok(expected_list_item(checked_type, false).is_some());
-            }
-            let Some(expected_item) = expected_list_item(checked_type, true) else {
-                return Ok(false);
-            };
-            for item in items {
-                materialization.charge_clone(item)?;
-                materialization.charge_clone(expected_item)?;
-                if !item.contains_any()
-                    && !item.contains_recovery()
-                    && !item.matches_expected(expected_item)
-                {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-        CheckedArgumentType::EmptyList(_) => {
-            materialization.charge_clone(checked_type)?;
-            Ok(expected_list_item(checked_type, false).is_some())
-        }
     }
 }
 
