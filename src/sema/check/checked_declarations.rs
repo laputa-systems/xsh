@@ -294,24 +294,18 @@ impl Checker {
         let scheme = signature.map(|sig| std::sync::Arc::clone(sig.scheme()));
         let signature = signature.and_then(|sig| {
             let params = sig.scheme().params().iter().map(|param| {
-                let super::super::schemes::SchemeType::Ground(ty) = &param.ty else {
-                    return None;
-                };
                 Some(CallableParamType {
                     name: param.name,
-                    ty: ty.clone(),
+                    ty: param.ty.closed_ground_type()?,
                     defaulted: param.defaulted,
                     rest: param.rest,
                 })
             }).collect::<Option<Vec<_>>>()?;
-            let super::super::schemes::SchemeType::Ground(return_ty) = sig.scheme().return_type() else {
-                return None;
-            };
             Some(CompactFunctionSig {
                 parameter_schemas: sig.scheme().params().iter()
                     .map(|param| param.schema_expectation.clone()).collect(),
                 params,
-                return_ty: return_ty.clone(),
+                return_ty: sig.scheme().return_type().closed_ground_type()?,
                 return_type_expr: def.return_ty,
                 inferred_effects: sig.scheme().inferred_effects(),
                 effects: sig.scheme().effects().map(<[_]>::to_vec),
@@ -368,6 +362,8 @@ mod tests {
     use crate::symbol::{Name, QualifiedName, SymbolOwner};
     use crate::syntax::arena::{ExprId, FunctionDefId};
     use crate::syntax::parser::Parser;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     // Native commands stop after a check error; this boundary exercises the
     // compact API with that same checked output, before any lowering runs.
@@ -459,6 +455,109 @@ mod tests {
         assert_eq!(checked.checked_declarations.cli_entries.len(), 1);
         let compact = Checker::compact_declarations(&parsed.arena, checked);
         assert_eq!(compact.cli_entries.len(), 1);
+    }
+
+    #[test]
+    fn inferred_ground_return_matches_published_signature() {
+        use crate::syntax::arena::ArenaStmtKind;
+        let source = include_str!("../../../tests/fixtures/frontend-indexed/local-inference.xsh");
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let checked = Checker::check_arena_with_options(
+            &parsed.arena,
+            source,
+            CheckOptions { embedded_bodies: true, ..CheckOptions::default() },
+        );
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        parsed.arena.symbol_owner().with_current(|| {
+            let function = parsed.arena.statement_ids().find_map(|statement| {
+                match parsed.arena.arena.stmt(statement).kind {
+                    ArenaStmtKind::PureDef(function)
+                        if parsed.arena.arena.function_def(function).name.as_str() == "gather" =>
+                    {
+                        Some(function)
+                    }
+                    _ => None,
+                }
+            }).expect("the inference fixture declares `gather`");
+            let body_span = parsed.arena.arena.span(
+                parsed.arena.arena.block(parsed.arena.arena.function_def(function).body).span,
+            );
+            let compact = Checker::compact_declarations(&parsed.arena, checked);
+            let inferred_return = &compact.function_return_types[&body_span];
+            assert_eq!(*inferred_return, Type::List(Box::new(Type::Path)));
+            assert_eq!(compact.function_signatures[&body_span].return_ty, *inferred_return);
+        });
+    }
+
+    #[test]
+    fn annotated_stream_return_matches_published_signature() {
+        use crate::syntax::arena::ArenaStmtKind;
+        let source = "stream failing_rows() [error] -> Stream[Int] { yield 1; let ignored = \"late\".parse_int()? }\n";
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let checked = Checker::check_arena_with_options(
+            &parsed.arena,
+            source,
+            CheckOptions { embedded_bodies: true, ..CheckOptions::default() },
+        );
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        parsed.arena.symbol_owner().with_current(|| {
+            let function = parsed.arena.statement_ids().find_map(|statement| {
+                match parsed.arena.arena.stmt(statement).kind {
+                    ArenaStmtKind::StreamDef(function)
+                        if parsed.arena.arena.function_def(function).name.as_str() == "failing_rows" =>
+                    {
+                        Some(function)
+                    }
+                    _ => None,
+                }
+            }).expect("the stream fixture declares `failing_rows`");
+            let definition = parsed.arena.arena.function_def(function);
+            let body_span = parsed.arena.arena.span(parsed.arena.arena.block(definition.body).span);
+            let compact = Checker::compact_declarations(&parsed.arena, checked);
+            let annotated_return = &compact.bodies.resolved_type_expressions.annotations[
+                &(None, definition.return_ty)
+            ];
+            assert_eq!(*annotated_return, Type::Stream(Box::new(Type::Int)));
+            assert_eq!(compact.function_signatures[&body_span].return_ty, *annotated_return);
+        });
+    }
+
+    #[test]
+    fn compound_alias_parameters_and_returns_publish_a_ground_signature() {
+        use crate::syntax::arena::ArenaStmtKind;
+        let source = "type PathInfo = {path: Path}\npure preserve(value: PathInfo) -> PathInfo { value }\n";
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let checked = Checker::check_arena_with_options(
+            &parsed.arena,
+            source,
+            CheckOptions { embedded_bodies: true, ..CheckOptions::default() },
+        );
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        parsed.arena.symbol_owner().with_current(|| {
+            let function = parsed.arena.statement_ids().find_map(|statement| {
+                match parsed.arena.arena.stmt(statement).kind {
+                    ArenaStmtKind::PureDef(function)
+                        if parsed.arena.arena.function_def(function).name.as_str() == "preserve" =>
+                    {
+                        Some(function)
+                    }
+                    _ => None,
+                }
+            }).expect("the alias fixture declares `preserve`");
+            let body_span = parsed.arena.arena.span(
+                parsed.arena.arena.block(parsed.arena.arena.function_def(function).body).span,
+            );
+            let compact = Checker::compact_declarations(&parsed.arena, checked);
+            let expected = Type::Record(Arc::new(BTreeMap::from([
+                (crate::symbol::Name::intern("path"), Type::Path),
+            ])));
+            let signature = &compact.function_signatures[&body_span];
+            assert_eq!(signature.params[0].ty, expected);
+            assert_eq!(signature.return_ty, expected);
+        });
     }
 
     #[test]

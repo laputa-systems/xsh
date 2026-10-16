@@ -1306,23 +1306,17 @@ pub(super) fn callable_type_from_function_signature(
         .params()
         .iter()
         .map(|parameter| {
-            let super::super::schemes::SchemeType::Ground(ty) = &parameter.ty else {
-                return None;
-            };
             Some(super::CallableParamType {
                 name: parameter.name,
-                ty: ty.clone(),
+                ty: parameter.ty.closed_ground_type()?,
                 defaulted: parameter.defaulted,
                 rest: parameter.rest,
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    let super::super::schemes::SchemeType::Ground(return_ty) = scheme.return_type() else {
-        return None;
-    };
     Some(super::CallableType {
         params,
-        return_ty: Box::new(return_ty.clone()),
+        return_ty: Box::new(scheme.return_type().closed_ground_type()?),
         effects: scheme.effects().map(<[_]>::to_vec),
     })
 }

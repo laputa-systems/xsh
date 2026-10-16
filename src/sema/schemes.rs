@@ -7,6 +7,8 @@ use crate::syntax::arena::{ExprId, StmtId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+const MAX_CLOSED_GROUND_TYPE_DEPTH: usize = 256;
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct SchemeTypeParameterId(pub(crate) u32);
 
@@ -563,6 +565,54 @@ fn schema_expectation_retained_bytes(
 }
 
 impl SchemeType {
+    pub(crate) fn closed_ground_type(&self) -> Option<Type> {
+        fn project(ty: &SchemeType, depth: usize) -> Option<Type> {
+            if depth > MAX_CLOSED_GROUND_TYPE_DEPTH {
+                return None;
+            }
+            let nested = |ty: &SchemeType| project(ty, depth + 1);
+            match ty {
+                SchemeType::Ground(ty)
+                    if !ty.contains_inference() && !ty.contains_recovery() =>
+                {
+                    Some(ty.clone())
+                }
+                SchemeType::Ground(_) | SchemeType::Parameter(_) => None,
+                SchemeType::List(inner) => Some(Type::List(Box::new(nested(inner)?))),
+                SchemeType::Map(key, value) => Some(Type::Map(
+                    Box::new(nested(key)?),
+                    Box::new(nested(value)?),
+                )),
+                SchemeType::Stream(inner) => Some(Type::Stream(Box::new(nested(inner)?))),
+                SchemeType::Set(inner) => Some(Type::Set(Box::new(nested(inner)?))),
+                SchemeType::Result(ok, error) => Some(Type::Result(
+                    Box::new(nested(ok)?),
+                    Box::new(nested(error)?),
+                )),
+                SchemeType::Optional(inner) => Some(Type::Optional(Box::new(nested(inner)?))),
+                SchemeType::Record { fields, tail: SchemeRowTail::Closed } => {
+                    let fields = fields
+                        .iter()
+                        .map(|(&name, ty)| Some((name, nested(ty)?)))
+                        .collect::<Option<BTreeMap<_, _>>>()?;
+                    Some(Type::Record(Arc::new(fields)))
+                }
+                SchemeType::Record { tail: SchemeRowTail::Parameter(_), .. } => None,
+                SchemeType::Union(members) => Some(Type::Union(
+                    members.iter().map(nested).collect::<Option<Vec<_>>>()?,
+                )),
+                SchemeType::Validated(validation, base) => {
+                    let base = nested(base)?;
+                    crate::sema::validated::ValidatedType::new(*validation, base)
+                        .ok()
+                        .map(|validated| Type::Validated(Box::new(validated)))
+                }
+            }
+        }
+
+        project(self, 0)
+    }
+
     pub(crate) fn contains_parameter(&self) -> bool {
         match self {
             Self::Parameter(_) => true,
@@ -791,6 +841,107 @@ mod tests {
     use crate::syntax::arena::TypeDefId;
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
+
+    #[test]
+    fn closed_scheme_types_project_every_ground_shape() {
+        use crate::sema::validated::{IntRange, Validation};
+
+        let int = || SchemeType::Ground(Type::Int);
+        let path = || SchemeType::Ground(Type::Path);
+        let record = || SchemeType::Record {
+            fields: BTreeMap::from([(Name::intern("path"), path())]),
+            tail: SchemeRowTail::Closed,
+        };
+        let cases = [
+            (
+                SchemeType::List(Box::new(path())),
+                Type::List(Box::new(Type::Path)),
+            ),
+            (
+                SchemeType::Map(Box::new(int()), Box::new(path())),
+                Type::Map(Box::new(Type::Int), Box::new(Type::Path)),
+            ),
+            (
+                SchemeType::Stream(Box::new(int())),
+                Type::Stream(Box::new(Type::Int)),
+            ),
+            (SchemeType::Set(Box::new(path())), Type::Set(Box::new(Type::Path))),
+            (
+                SchemeType::Result(Box::new(int()), Box::new(path())),
+                Type::Result(Box::new(Type::Int), Box::new(Type::Path)),
+            ),
+            (
+                SchemeType::Optional(Box::new(path())),
+                Type::Optional(Box::new(Type::Path)),
+            ),
+            (
+                SchemeType::Record {
+                    fields: BTreeMap::from([(Name::intern("path"), path())]),
+                    tail: SchemeRowTail::Closed,
+                },
+                Type::Record(Arc::new(BTreeMap::from([(Name::intern("path"), Type::Path)]))),
+            ),
+            (
+                SchemeType::Union(vec![int(), path()]),
+                Type::Union(vec![Type::Int, Type::Path]),
+            ),
+            (
+                SchemeType::Validated(
+                    Validation::NonEmpty,
+                    Box::new(SchemeType::List(Box::new(path()))),
+                ),
+                Type::non_empty(Type::Path),
+            ),
+            (
+                SchemeType::Validated(Validation::RelPath, Box::new(path())),
+                Type::rel_path(),
+            ),
+            (
+                SchemeType::Validated(Validation::Nominal(Name::intern("Package")), Box::new(record())),
+                Type::nominal(
+                    Name::intern("Package"),
+                    Type::Record(Arc::new(BTreeMap::from([(Name::intern("path"), Type::Path)]))),
+                ).unwrap(),
+            ),
+            (
+                SchemeType::Validated(
+                    Validation::Range(IntRange::new(1, 8).unwrap()),
+                    Box::new(int()),
+                ),
+                Type::bounded(IntRange::new(1, 8).unwrap(), Type::Int).unwrap(),
+            ),
+        ];
+        for (scheme, expected) in cases {
+            assert_eq!(scheme.closed_ground_type(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn closed_scheme_type_projection_accepts_any_and_rejects_open_shapes() {
+        assert_eq!(
+            SchemeType::Ground(Type::Any).closed_ground_type(),
+            Some(Type::Any),
+        );
+        assert_eq!(
+            SchemeType::Ground(Type::Invalid).closed_ground_type(),
+            None,
+        );
+        assert_eq!(
+            SchemeType::List(Box::new(SchemeType::Parameter(
+                super::SchemeTypeParameterId(0),
+            )))
+            .closed_ground_type(),
+            None,
+        );
+        assert_eq!(
+            SchemeType::Record {
+                fields: BTreeMap::from([(Name::intern("path"), SchemeType::Ground(Type::Path))]),
+                tail: SchemeRowTail::Parameter(super::SchemeRowParameterId(0)),
+            }
+            .closed_ground_type(),
+            None,
+        );
+    }
 
     fn rejects_recovery_ground(ty: Type) {
         assert!(matches!(
