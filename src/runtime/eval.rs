@@ -1198,6 +1198,7 @@ enum BuildTopKind {
         target: Name,
         ty: Option<LoweredType>,
         validation: Option<LoweredTypeCheck>,
+        annotation: Option<Type>,
         mutable: bool,
         value: BuildExprId,
         value_span: Span,

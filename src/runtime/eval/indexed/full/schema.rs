@@ -2102,6 +2102,7 @@ driver_schema! {
         target: Name => Name,
         ty: Option<LoweredType> => Option<LoweredType>,
         validation: Option<LoweredTypeCheck> => Option<LoweredTypeCheck>,
+        annotation: Option<Type> => Option<Type>,
         mutable: bool => bool,
         value: BuildExprId => BuildExprId,
         value_span: Span => Span,

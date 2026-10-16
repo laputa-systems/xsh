@@ -1681,7 +1681,86 @@ fn checked_argument_type(
             return Ok(Some(CheckedArgumentType::ListItems(item_types)));
         }
         schema::ExprView::Param(slot) => {
-            if super::driver_owner_index(decoder.owner).is_none() {
+            if super::driver_owner_index(decoder.owner).is_some() {
+                if let Some(source) = decoder
+                    .driver_local_let_source(slot, |amount| materialization.charge(amount))?
+                {
+                    let slot_type = decoder.checked_slot_type(slot)?;
+                    if let Some(annotation) = source.annotation {
+                        let Some(slot_type) = slot_type else {
+                            return Err(IrVerifyError::new(
+                                "annotated driver local has no checked slot type",
+                            ));
+                        };
+                        let annotated = store.semantic.to_type_with_budget(
+                            annotation,
+                            &mut materialization.semantic_types,
+                        )?;
+                        let checked = store.semantic.to_type_with_budget(
+                            slot_type,
+                            &mut materialization.semantic_types,
+                        )?;
+                        if checked != annotated {
+                            return Err(IrVerifyError::new(
+                                "driver slot type fact disagrees with its declaration annotation",
+                            ));
+                        }
+                        return Ok(Some(CheckedArgumentType::Known(annotated)));
+                    }
+                    let initializer_decoder = decoder_for_driver_step(store, source.step)?;
+                    if !initializer_decoder
+                        .instruction_range
+                        .contains(&source.initializer)
+                    {
+                        return Err(IrVerifyError::new(
+                            "driver local initializer belongs to another step",
+                        ));
+                    }
+                    let Some(actual) = checked_argument_type(
+                        store,
+                        &initializer_decoder,
+                        source.initializer,
+                        source.initializer,
+                        materialization,
+                        depth + 1,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    let Some(slot_type) = slot_type else {
+                        return Ok(Some(actual));
+                    };
+                    let declared = store
+                        .semantic
+                        .to_type_with_budget(slot_type, &mut materialization.semantic_types)?;
+                    return match actual {
+                        CheckedArgumentType::Known(actual)
+                            if actual.matches_expected(&declared) =>
+                        {
+                            Ok(Some(CheckedArgumentType::Known(actual)))
+                        }
+                        CheckedArgumentType::ListItems(items) => {
+                            let Some(expected_item) =
+                                expected_list_item(&declared, !items.is_empty())
+                            else {
+                                return Ok(None);
+                            };
+                            if items
+                                .iter()
+                                .all(|item| item.matches_expected(expected_item))
+                            {
+                                Ok(Some(CheckedArgumentType::ListItems(items)))
+                            } else {
+                                Ok(None)
+                            }
+                        }
+                        CheckedArgumentType::EmptyList(_) => {
+                            Ok(Some(CheckedArgumentType::EmptyList(None)))
+                        }
+                        _ => Ok(None),
+                    };
+                }
+            } else {
                 let (has_local_write, initializer) = decoder.local_immutable_let_initializer(slot)?;
                 if has_local_write {
                     let annotation = decoder.local_immutable_let_annotation(slot)?;
@@ -1769,7 +1848,9 @@ fn checked_argument_type(
                     depth + 1,
                 );
             }
-            if let Some(type_id) = decoder.checked_slot_type(slot)? {
+            if super::driver_owner_index(decoder.owner).is_none()
+                && let Some(type_id) = decoder.checked_slot_type(slot)?
+            {
                 return store
                     .semantic
                     .to_type_with_budget(type_id, &mut materialization.semantic_types)
@@ -2389,26 +2470,35 @@ fn decoder_for_instruction(
     for index in 0..store.driver_steps.len() {
         let range = store.driver_instruction_range(index)?;
         if range.contains(&instruction) {
-            let step = store.driver_steps[index];
-            return Ok(FullDecoder {
-                store,
-                owner: driver_owner(index)
-                    .map_err(|_| IrVerifyError::new("driver owner is invalid"))?,
-                instruction_range: range,
-                instruction_states: None,
-                instruction_proof: None,
-                block_states: None,
-                slot_count: step.slot_count,
-                pattern_ceiling: Cell::new(usize::MAX),
-                local_immutable_let_initializers: RefCell::default(),
-                proven_callable_writers: RefCell::default(),
-                function_signature_index: None,
-                return_analysis: RefCell::default(),
-                verified: false,
-            });
+            return decoder_for_driver_step(store, index);
         }
     }
     Err(IrVerifyError::new("generic call instruction has no executable owner"))
+}
+
+fn decoder_for_driver_step(
+    store: &FullStore,
+    index: usize,
+) -> Result<FullDecoder<'_>, IrVerifyError> {
+    let step = store
+        .driver_steps
+        .get(index)
+        .ok_or_else(|| IrVerifyError::new("generic driver step is out of bounds"))?;
+    Ok(FullDecoder {
+        store,
+        owner: driver_owner(index).map_err(|_| IrVerifyError::new("driver owner is invalid"))?,
+        instruction_range: store.driver_instruction_range(index)?,
+        instruction_states: None,
+        instruction_proof: None,
+        block_states: None,
+        slot_count: step.slot_count,
+        pattern_ceiling: Cell::new(usize::MAX),
+        local_immutable_let_initializers: RefCell::default(),
+        proven_callable_writers: RefCell::default(),
+        function_signature_index: None,
+        return_analysis: RefCell::default(),
+        verified: false,
+    })
 }
 
 fn decoder_for_function(store: &FullStore, function_index: usize) -> Result<FullDecoder<'_>, IrVerifyError> {

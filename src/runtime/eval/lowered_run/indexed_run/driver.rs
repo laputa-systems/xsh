@@ -219,7 +219,7 @@ impl Evaluator {
                     Flow::Continue(Value::Unit)
                 }
                 DriverPayloadView::Let {
-                    target, ty, validation, mutable, value, value_span,
+                    target, ty, validation, annotation: _, mutable, value, value_span,
                 } => {
                     let ty = ty
                         .map(|ty| ty.materialize_lowered())

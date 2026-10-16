@@ -2952,9 +2952,9 @@ impl FullBuilder {
                     span,
                 }
             }
-            Some(BuildTopKind::Let { target, ty, validation, mutable, value, value_span }) =>
+            Some(BuildTopKind::Let { target, ty, validation, annotation, mutable, value, value_span }) =>
                 schema::DriverPayloadRowRef::Let {
-                    target, ty, validation, mutable, value, value_span,
+                    target, ty, validation, annotation, mutable, value, value_span,
                 },
             Some(BuildTopKind::LetRecord { source, fields, target, mutable, span }) =>
                 schema::DriverPayloadRowRef::LetRecord {
@@ -4299,6 +4299,13 @@ pub(in crate::runtime::eval) struct FullDecoder<'a> {
     verified: bool,
 }
 
+#[derive(Clone, Copy)]
+struct DriverLocalLetSource {
+    step: usize,
+    initializer: usize,
+    annotation: Option<TypeId>,
+}
+
 /// The blocks one owner's verification entered. Tracking only those keeps
 /// verifying a body proportional to the body, not to the whole program.
 struct OwnedBlockStates {
@@ -5016,6 +5023,132 @@ impl<'a> FullDecoder<'a> {
         Ok(Some(binding.type_id))
     }
 
+    fn driver_local_let_source(
+        &self,
+        slot: usize,
+        mut charge: impl FnMut(usize) -> Result<(), IrVerifyError>,
+    ) -> Result<Option<DriverLocalLetSource>, IrVerifyError> {
+        let owner_step = driver_owner_index(self.owner)
+            .ok_or_else(|| IrVerifyError::new("driver local owner is invalid"))?;
+        let current_step = self
+            .store
+            .driver_steps
+            .get(owner_step)
+            .ok_or_else(|| IrVerifyError::new("driver local owner is out of bounds"))?;
+        let current_slots = current_step
+            .slots
+            .bounds(self.store.driver_slots.len())
+            .ok_or_else(|| IrVerifyError::new("driver local slot range is invalid"))?;
+        let mut matching_slots = self.store.driver_slots[current_slots]
+            .iter()
+            .filter(|binding| binding.slot as usize == slot);
+        let Some(binding) = matching_slots.next() else {
+            return Ok(None);
+        };
+        if matching_slots.next().is_some()
+            || binding.name == IR_NONE
+            || binding.flags & (DRIVER_SLOT_MUTABLE | DRIVER_SLOT_TEMPORARY) != 0
+        {
+            return Ok(None);
+        }
+        let target_name = self.store.string(binding.name)?;
+        let mut program_steps = None;
+        charge(self.store.driver_programs.len())?;
+        for program in &self.store.driver_programs {
+            let steps = program
+                .steps
+                .bounds(self.store.driver_steps.len())
+                .ok_or_else(|| IrVerifyError::new("driver program step range is invalid"))?;
+            if steps.contains(&owner_step) {
+                if program_steps.replace(steps).is_some() {
+                    return Err(IrVerifyError::new(
+                        "driver local owner belongs to multiple programs",
+                    ));
+                }
+            }
+        }
+        let Some(program_steps) = program_steps else {
+            return Err(IrVerifyError::new(
+                "driver local owner belongs to no program",
+            ));
+        };
+        let mut source = None;
+        charge(owner_step.saturating_sub(program_steps.start))?;
+        for step_index in program_steps.start..owner_step {
+            let step = self
+                .store
+                .driver_steps
+                .get(step_index)
+                .ok_or_else(|| IrVerifyError::new("driver local step is out of bounds"))?;
+            match step.tag {
+                FullDriverTag::Let => {
+                    let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
+                    let target = Name::decode(self, &mut payload)?;
+                    let context = DecodeContext::from_decoder(self);
+                    let _ = Option::<LoweredType>::borrow(context, &mut payload)?;
+                    let _ = Option::<LoweredTypeCheck>::borrow(context, &mut payload)?;
+                    let mutable = bool::decode(self, &mut payload)?;
+                    let initializer = payload.raw()? as usize;
+                    Span::decode(self, &mut payload)?;
+                    let annotation = Option::<Type>::borrow(context, &mut payload)?
+                        .map(|ty| ty.id);
+                    payload.finish()?;
+                    if target.as_str() == target_name {
+                        source = (!mutable).then_some(DriverLocalLetSource {
+                            step: step_index,
+                            initializer,
+                            annotation,
+                        });
+                    }
+                }
+                FullDriverTag::Assign => {
+                    let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
+                    let target = Name::decode(self, &mut payload)?;
+                    if target.as_str() == target_name {
+                        source = None;
+                    }
+                }
+                FullDriverTag::Use => {
+                    let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
+                    let key = payload.raw()?;
+                    self.store.string(key)?;
+                    let alias = Option::<Name>::decode(self, &mut payload)?;
+                    payload.raw()?;
+                    let namespace = Name::decode(self, &mut payload)?;
+                    if alias.unwrap_or(namespace).as_str() == target_name {
+                        source = None;
+                    }
+                }
+                FullDriverTag::LetRecord => {
+                    let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
+                    payload.raw()?;
+                    let context = DecodeContext::from_decoder(self);
+                    let mut fields = Vec::<(Name, usize)>::borrow(context, &mut payload)?;
+                    while let Some(field) = fields.next() {
+                        charge(1)?;
+                        let (name, _) = field?;
+                        if name.as_str() == target_name {
+                            source = None;
+                        }
+                    }
+                    LoweredCompTarget::borrow(context, &mut payload)?;
+                    bool::borrow(context, &mut payload)?;
+                    Span::borrow(context, &mut payload)?;
+                    payload.finish()?;
+                }
+                FullDriverTag::Stmt
+                | FullDriverTag::Defer
+                | FullDriverTag::SignalHook
+                    if source.is_some() =>
+                {
+                    source = None;
+                }
+                _ => {}
+            }
+        }
+        Ok(source)
+    }
+
     fn local_immutable_let_initializer(
         &self,
         slot: usize,
@@ -5573,6 +5706,7 @@ impl<'a> FullDecoder<'a> {
             }
             Option::<LoweredType>::decode(&decoder, &mut payload)?;
             Option::<LoweredTypeCheck>::decode(&decoder, &mut payload)?;
+            Option::<Type>::borrow(DecodeContext::from_decoder(&decoder), &mut payload)?;
             bool::decode(&decoder, &mut payload)?;
             let value = payload.raw()? as usize;
             if decoder.store.tags.get(value).is_none_or(|tag| {
@@ -17547,6 +17681,98 @@ run true
             .collect()
     }
 
+    fn scheme_fixture_driver_call_for_slot(
+        program: &FullProgram,
+        function: &str,
+        name: &str,
+    ) -> (u32, usize) {
+        let target = program
+            .store
+            .functions
+            .iter()
+            .enumerate()
+            .find(|(index, function_row)| {
+                program.store.string(function_row.name).unwrap() == function
+                    && program.store.function_metadata[*index].owner == IR_NONE
+            })
+            .map(|(index, _)| index)
+            .expect("scheme fixture top-level target exists");
+        for call in program
+            .store
+            .checked_call_targets
+            .iter()
+            .filter(|fact| fact.function.index() == target)
+            .map(|fact| fact.instruction)
+        {
+            let Some((_, step)) = program
+                .store
+                .driver_steps
+                .iter()
+                .enumerate()
+                .find(|(index, _)| {
+                    program
+                        .store
+                        .driver_instruction_range(*index)
+                        .unwrap()
+                        .contains(&(call as usize))
+                })
+            else {
+                continue;
+            };
+            let Some((0, argument)) = scheme_fixture_call_arguments(program, call).first().copied()
+            else {
+                continue;
+            };
+            if program.store.tags.get(argument as usize) != Some(&FullTag::ExprParam) {
+                continue;
+            }
+            let argument_payload = program
+                .store
+                .payload(program.store.data[argument as usize].range())
+                .unwrap();
+            let slot = argument_payload[0] as usize;
+            let slots = step.slots.bounds(program.store.driver_slots.len()).unwrap();
+            let Some((offset, _)) = program.store.driver_slots[slots.clone()]
+                .iter()
+                .enumerate()
+                .find(|(_, binding)| binding.slot as usize == slot)
+            else {
+                continue;
+            };
+            let binding = program.store.driver_slots[slots.start + offset];
+            if binding.name != IR_NONE && program.store.string(binding.name).unwrap() == name {
+                return (call, slots.start + offset);
+            }
+        }
+        panic!("scheme fixture has no driver call using `{name}`");
+    }
+
+    fn replace_scheme_fixture_call_type(
+        program: &mut FullProgram,
+        instruction: u32,
+        type_id: TypeId,
+    ) {
+        let instantiation = program
+            .store
+            .call_instantiations
+            .iter()
+            .find(|row| row.instruction == instruction)
+            .expect("scheme call substitution exists");
+        let arguments = instantiation
+            .type_arguments
+            .bounds(program.store.call_type_arguments.len())
+            .unwrap();
+        assert_eq!(arguments.len(), 1);
+        program.store.call_type_arguments[arguments.start].ty = type_id;
+        program
+            .store
+            .checked_expr_types
+            .iter_mut()
+            .find(|fact| fact.instruction == instruction)
+            .expect("scheme call checked result exists")
+            .type_id = type_id;
+    }
+
     fn scheme_fixture_call_argument_block(program: &FullProgram, instruction: u32) -> IrBlockId {
         let decoder = stage_view_decoder(&program.store);
         let payload = program
@@ -18379,6 +18605,47 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             "{}",
             error.message
         );
+    }
+
+    #[test]
+    fn full_verifier_authenticates_driver_local_generic_arguments() {
+        let source = "pure identity(value) { value }\n\
+                      let empty: List[Int] = []\n\
+                      let number = 1\n\
+                      let empty_result = identity(empty)\n\
+                      let number_result = identity(number)\n";
+        let program = fixture("generic-driver-local-provenance.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+        let (empty_call, empty_slot) =
+            scheme_fixture_driver_call_for_slot(&program, "identity", "empty");
+        let (number_call, number_slot) =
+            scheme_fixture_driver_call_for_slot(&program, "identity", "number");
+
+        let mut forged_empty = program.clone();
+        let uint_list = SemanticPoolBuilder::default()
+            .intern_type(
+                &mut forged_empty.store.semantic,
+                &Type::List(Box::new(Type::UInt)),
+            )
+            .unwrap();
+        forged_empty.store.driver_slots[empty_slot].type_id = uint_list;
+        replace_scheme_fixture_call_type(&mut forged_empty, empty_call, uint_list);
+        let error = FullVerifier::verify(&forged_empty).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("driver slot type fact disagrees with its declaration annotation"),
+            "{}",
+            error.message
+        );
+
+        let mut forged_number = program;
+        let uint = SemanticPoolBuilder::default()
+            .intern_type(&mut forged_number.store.semantic, &Type::UInt)
+            .unwrap();
+        forged_number.store.driver_slots[number_slot].type_id = uint;
+        replace_scheme_fixture_call_type(&mut forged_number, number_call, uint);
+        assert!(FullVerifier::verify(&forged_number).is_err());
     }
 
     #[test]

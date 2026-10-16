@@ -97,11 +97,14 @@ parameter is not lowerable, even when checking succeeds.
 
 The lowered IR retains integer literal kind with separate `ExprInt` and
 `ExprUInt` tags while both evaluate to the existing `Int(i64)` runtime value.
-A function-local explicit annotation is carried by its `StmtLet` row.
-Verification checks that annotation against the slot type fact before using an
-empty local initializer as type evidence. A checked type fact alone cannot
-change a signed literal or an annotated empty local into a different generic
-substitution.
+A function-local explicit annotation is carried by its `StmtLet` row, and a
+top-level explicit annotation is carried by its driver `Let` row. Verification
+checks each annotation against the relevant slot type fact before using an
+empty local initializer as type evidence. An unannotated immutable local uses
+only its independently derived initializer type; mutable and unsupported
+driver writers provide no argument type evidence. A checked type fact alone
+cannot change a signed literal or an annotated empty local into a different
+generic substitution.
 
 The first checkpoint leaves the approved broader acceptance in force. Later
 inference coverage includes aliases, declaration reordering,

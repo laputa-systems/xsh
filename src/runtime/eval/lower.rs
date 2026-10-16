@@ -3364,7 +3364,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     ));
                 }
                 let annotation = ty;
-                let (ty, validation) = match ty {
+                let (ty, validation, checked_annotation) = match ty {
                     Some(ty) => {
                         let lowered =
                             lowered_arena_type(ty, self.declarations, self.current_namespace)?;
@@ -3376,9 +3376,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 &checked,
                                 compact_type_expr_name(&self.program.arena, ty),
                             ),
+                            Some(checked),
                         )
                     }
-                    None => (None, None),
+                    None => (None, None, None),
                 };
                 let mut slots = top_level_slots(known, &self.bodies.resolved_bindings, self.current_namespace);
                 let checked = self.lower_binding_checked_type(annotation, value);
@@ -3403,6 +3404,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         target,
                         ty,
                         validation,
+                        annotation: checked_annotation,
                         mutable: matches!(
                             self.program.arena.stmt(id).kind,
                             ArenaStmtKind::Var { .. }
@@ -3447,7 +3449,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         slots,
                     ));
                 }
-                let (ty, validation) = match ty {
+                let (ty, validation, annotation) = match ty {
                     Some(ty) => {
                         let lowered =
                             lowered_arena_type(ty, self.declarations, self.current_namespace)?;
@@ -3459,9 +3461,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 &checked,
                                 compact_type_expr_name(&self.program.arena, ty),
                             ),
+                            Some(checked),
                         )
                     }
-                    None => (None, None),
+                    None => (None, None, None),
                 };
                 let mut slots = top_level_slots(known, &self.bodies.resolved_bindings, self.current_namespace);
                 let value = self.lower_run_binding_value(run, &mut slots, None, None)?;
@@ -3469,6 +3472,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         target,
                         ty,
                         validation,
+                        annotation,
                         mutable: matches!(
                             self.program.arena.stmt(id).kind,
                             ArenaStmtKind::Var { .. }
