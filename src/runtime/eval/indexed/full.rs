@@ -7791,10 +7791,13 @@ impl<'a> FullDecoder<'a> {
                 }),
             _ => false,
         };
+        let checked_unsigned_integer_literal =
+            matches!(&view, schema::ExprView::Int(_)) && ty == Type::UInt;
         if !ty.contains_typed_callable()
             && !fact.with_error_source
             && !matches!(ty, Type::ErrorVariant { .. })
             && !generic_call_result
+            && !checked_unsigned_integer_literal
         {
             return Err(IrVerifyError::new(
                 "checked expression fact is neither callable, a structured error, nor a With error source",
@@ -13678,6 +13681,8 @@ impl FullVerifier {
                 .is_some_and(|function| {
                     matches!(function.contract, FullCallableContract::Scheme(_))
                 });
+            let checked_unsigned_integer_literal =
+                store.tags[instruction] == FullTag::ExprInt && ty == Type::UInt;
             if (structured_error != (store.tags[instruction] == FullTag::ExprError))
                 && !(structured_error && generic_call_result)
             {
@@ -13689,6 +13694,7 @@ impl FullVerifier {
                 && !fact.with_error_source
                 && !structured_error
                 && !generic_call_result
+                && !checked_unsigned_integer_literal
             {
                 return Err(IrVerifyError::new(
                     "checked expression type row is neither callable, a structured error, nor a With error source",
@@ -17721,12 +17727,13 @@ run true
                       pure use_rest() -> Int {\n\
                         let prefix = 7\n\
                         let tail: List[Int] = [-1, 9]\n\
+                        let union_tail: List[Union[Int, Str]] = [8, \"label\"]\n\
                         return select(7, \"label\") + select(prefix, \"label\", 8, 9)\n\
                           + select(7, \"label\", @tail)\n\
                       }\n";
         let source = source.replace(
             "select(7, \"label\", @tail)",
-            "select(7, \"label\", @tail) + select(7, \"label\", @[]) + select_union(7, @[8, \"label\"])",
+            "select(7, \"label\", @tail) + select(7, \"label\", @[]) + select_union(7, @union_tail)",
         );
         let source = format!(
             "{source}\
@@ -17943,10 +17950,10 @@ run true
 
     #[test]
     fn full_verifier_checks_generic_list_argument_contents() {
-        let source = r#"pure choose(prefix, values: List[Union[Int, Str]]) { prefix }
-pure use_empty() -> Bool { choose(false, []) }
+        let source = r#"pure pick_values(prefix, values: List[Union[Int, Str]]) { prefix }
+pure use_empty() -> Bool { pick_values(false, []) }
 pure use_heterogeneous() -> Bool {
-  choose(false, [2, "x"])
+  pick_values(false, [2, "x"])
 }
 pure identity(value) { value }
 pure use_annotated_empty() -> List[Int] {
@@ -17958,9 +17965,10 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
 }
 "#;
         let program = fixture("generic-list-arguments.xsh", source);
+        let _symbols = program.symbol_owner().enter();
         FullVerifier::verify(&program).unwrap();
 
-        let calls = scheme_fixture_calls(&program, "choose");
+        let calls = scheme_fixture_calls(&program, "pick_values");
         assert_eq!(calls.len(), 2);
         let decoder = stage_view_decoder(&program.store);
         let call_arguments = calls
@@ -18287,12 +18295,12 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             (
                 "generic-rest-int-then-uint.xsh",
                 "pure collect_int(prefix, ...items: List[Int]) { prefix }\n\
-                 pure run() -> Int { collect_int(-1, 1KiB) }\n",
+                 pure run_int_then_uint() -> Int { collect_int(-1, 1KiB) }\n",
             ),
             (
                 "generic-rest-uint-then-int.xsh",
                 "pure collect_uint(prefix, ...items: List[UInt]) { prefix }\n\
-                 pure run() -> UInt { collect_uint(1KiB, -1) }\n",
+                 pure run_uint_then_int() -> UInt { collect_uint(1KiB, -1) }\n",
             ),
         ] {
             let checked = check(name, source);
