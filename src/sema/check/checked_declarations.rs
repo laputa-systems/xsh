@@ -357,13 +357,16 @@ impl Checker {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CheckOptions, Checker, CompactFunctionSig, CompactTypeDefInfo, Type};
+    use super::super::{CheckOptions, Checker, CompactTypeDefInfo, Type};
     use super::{CheckedDeclarations, CheckedFunctionDeclaration, CheckedFunctionKind};
     use crate::diagnostic::DiagnosticCode;
-    use crate::sema::schemes::{SchemeCallableKind, SchemeType, TypeScheme};
+    use crate::sema::schemes::{
+        SchemeBodyFacts, SchemeCallableKind, SchemeParameter, SchemeType,
+        SchemeTypeParameterId, TypeScheme,
+    };
     use crate::source::{SourceId, Span};
     use crate::symbol::{Name, QualifiedName, SymbolOwner};
-    use crate::syntax::arena::{FunctionDefId, TypeExprId};
+    use crate::syntax::arena::{ExprId, FunctionDefId};
     use crate::syntax::parser::Parser;
 
     // Native commands stop after a check error; this boundary exercises the
@@ -461,7 +464,7 @@ mod tests {
     #[test]
     fn exported_identity_publishes_one_shared_type_binder() {
         use crate::syntax::arena::ArenaStmtKind;
-        let source = "export pure identity(value) { value }\npure helper(value) { value }\n";
+        let source = "export pure identity(value) { value }\npure helper(value: Int) -> Int { value }\n";
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let checked = Checker::check_arena_with_options(
@@ -501,7 +504,6 @@ mod tests {
         };
         let private_declaration = &checked.checked_declarations.functions[&private_function];
         assert!(!private_declaration.exported);
-        assert!(private_declaration.scheme_body_facts.is_some());
     }
 
     #[test]
@@ -510,13 +512,20 @@ mod tests {
             let namespace = Name::intern("sample");
             let exported_name = Name::intern("identity");
             let private_name = Name::intern("helper");
+            let type_parameter = SchemeTypeParameterId(0);
             let scheme = std::sync::Arc::new(
                 TypeScheme::new(
                     SchemeCallableKind::Pure,
+                    vec![type_parameter],
                     Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    SchemeType::Ground(Type::Int),
+                    vec![SchemeParameter {
+                        name: Name::intern("value"),
+                        ty: SchemeType::Parameter(type_parameter),
+                        schema_expectation: None,
+                        defaulted: false,
+                        rest: false,
+                    }],
+                    SchemeType::Parameter(type_parameter),
                     None,
                     true,
                     None,
@@ -524,33 +533,34 @@ mod tests {
                 )
                 .unwrap(),
             );
-            let declaration = |name, exported, index| CheckedFunctionDeclaration {
+            let declaration = |name, exported, index, scheme_body_facts| CheckedFunctionDeclaration {
                 name,
                 namespace: Some(namespace),
                 internal: false,
                 exported,
                 kind: CheckedFunctionKind::Pure,
-                signature: Some(CompactFunctionSig {
-                    params: Vec::new(),
-                    parameter_schemas: Vec::new(),
-                    return_ty: Type::Int,
-                    return_type_expr: TypeExprId::from_index(0),
-                    inferred_effects: false,
-                    effects: None,
-                }),
+                signature: None,
                 scheme: Some(std::sync::Arc::clone(&scheme)),
-                scheme_body_facts: None,
+                scheme_body_facts,
                 body: Span::at(SourceId::new(0), index),
                 parameter_spans: Vec::new(),
             };
             let mut declarations = CheckedDeclarations::default();
             declarations.functions.insert(
                 FunctionDefId::from_index(0),
-                declaration(exported_name, true, 0),
+                declaration(exported_name, true, 0, None),
             );
+            let body_facts = SchemeBodyFacts::new(
+                std::sync::Arc::clone(&scheme),
+                std::collections::BTreeMap::from([(
+                    ExprId::from_index(0),
+                    SchemeType::Parameter(type_parameter),
+                )]),
+            )
+            .unwrap();
             declarations.functions.insert(
                 FunctionDefId::from_index(1),
-                declaration(private_name, false, 1),
+                declaration(private_name, false, 1, Some(body_facts)),
             );
 
             let compact = declarations.into_compact();
@@ -559,6 +569,11 @@ mod tests {
             assert_eq!(compact.function_schemes.len(), 1);
             assert!(std::sync::Arc::ptr_eq(&compact.function_schemes[&exported], &scheme));
             assert!(!compact.function_schemes.contains_key(&private));
+            assert_eq!(compact.scheme_bodies.len(), 1);
+            assert!(std::sync::Arc::ptr_eq(
+                compact.scheme_bodies[&Span::at(SourceId::new(0), 1)].scheme(),
+                &scheme,
+            ));
         });
     }
 }
