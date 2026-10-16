@@ -3329,7 +3329,12 @@ impl FullBuilder {
                 self.validate_driver_imports(arena, *statement, allow_checker_only)?;
             }
         }
-        self.store.driver_root = self.encode_driver_program(&statements, arena, None)?;
+        self.store.driver_root = self.encode_driver_program(
+            &statements,
+            arena,
+            None,
+            &mut BTreeSet::new(),
+        )?;
         Ok(())
     }
 
@@ -3421,6 +3426,7 @@ impl FullBuilder {
         statements: &[(Span, Option<BuildTopStmtId>)],
         arena: &ArenaProgram,
         module_owner: Option<Name>,
+        expanded_modules: &mut BTreeSet<String>,
     ) -> Result<u32, IrBuildError> {
         let mut child_programs = Vec::with_capacity(statements.len());
         for (_, statement) in statements {
@@ -3446,24 +3452,29 @@ impl FullBuilder {
                                 self.store.tags.len(),
                             )
                         })?;
-                    let lowered = module_statements
-                        .iter()
-                        .map(|(span, statement)| {
-                            ((span.source_id, span.start(), span.end()), *statement)
-                        })
-                        .collect::<BTreeMap<_, _>>();
-                    let child_statements = arena
-                        .module_statements(module)
-                        .map(|source_statement| {
-                            let span = arena.arena.stmt(source_statement).span;
-                            let key = (span.source_id, span.start(), span.end());
-                            (span, lowered.get(&key).copied())
-                        })
-                        .collect::<Vec<_>>();
+                    let child_statements = if expanded_modules.insert(module.key.clone()) {
+                        let lowered = module_statements
+                            .iter()
+                            .map(|(span, statement)| {
+                                ((span.source_id, span.start(), span.end()), *statement)
+                            })
+                            .collect::<BTreeMap<_, _>>();
+                        arena
+                            .module_statements(module)
+                            .map(|source_statement| {
+                                let span = arena.arena.stmt(source_statement).span;
+                                let key = (span.source_id, span.start(), span.end());
+                                (span, lowered.get(&key).copied())
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     Some(self.encode_driver_program(
                         &child_statements,
                         arena,
                         Some(module.name),
+                        expanded_modules,
                     )?)
                 }
                 _ => None,
