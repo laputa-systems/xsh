@@ -107,7 +107,7 @@ test test_typing_generic_module_pure_is_not_a_value { |ctx|
     env: {XSH_MODULE_PATH: module_dir},
   )?
   assert result.status == 2, result.stderr
-  assert result.stderr.contains("[check.module-member]"), result.stderr
+  assert "[check.module-member]" in result.stderr, result.stderr
 
   let null_safe = test.run_xsh(
     ctx,
@@ -115,7 +115,7 @@ test test_typing_generic_module_pure_is_not_a_value { |ctx|
     env: {XSH_MODULE_PATH: module_dir},
   )?
   assert null_safe.status == 2, null_safe.stderr
-  assert null_safe.stderr.contains("[check.module-member]"), null_safe.stderr
+  assert "[check.module-member]" in null_safe.stderr, null_safe.stderr
 
   let projected = test.run_xsh(
     ctx,
@@ -123,7 +123,7 @@ test test_typing_generic_module_pure_is_not_a_value { |ctx|
     env: {XSH_MODULE_PATH: module_dir},
   )?
   assert projected.status == 2, projected.stderr
-  assert projected.stderr.contains("[check.module-member]"), projected.stderr
+  assert "[check.module-member]" in projected.stderr, projected.stderr
 
   let indexed = test.run_xsh(
     ctx,
@@ -131,7 +131,7 @@ test test_typing_generic_module_pure_is_not_a_value { |ctx|
     env: {XSH_MODULE_PATH: module_dir},
   )?
   assert indexed.status == 2, indexed.stderr
-  assert indexed.stderr.contains("[check.module-member]"), indexed.stderr
+  assert "[check.module-member]" in indexed.stderr, indexed.stderr
 }
 
 test test_typing_exported_scheme_is_independent_of_other_importers { |ctx|
