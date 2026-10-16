@@ -4327,7 +4327,7 @@ pub(in crate::runtime::eval) struct FullDecoder<'a> {
     block_states: Option<OwnedBlockStates>,
     slot_count: u32,
     pattern_ceiling: Cell<usize>,
-    local_immutable_let_initializers: RefCell<Option<FxHashMap<usize, Option<usize>>>>,
+    local_immutable_let_initializers: RefCell<Option<FxHashMap<usize, LocalImmutableLetWriter>>>,
     /// Slots for which `verify_callable_slot_initializers` compared a writer's
     /// checked type against the slot's callable type fact. This is the only
     /// evidence a temporary driver slot has been written with its own type;
@@ -4337,6 +4337,14 @@ pub(in crate::runtime::eval) struct FullDecoder<'a> {
     function_signature_index: Option<Arc<FunctionSignatureIndex>>,
     return_analysis: RefCell<Option<IndexedReturnAnalysis>>,
     verified: bool,
+}
+
+#[derive(Clone, Copy)]
+enum LocalImmutableLetWriter {
+    Expression(usize),
+    Int,
+    Bool,
+    Other,
 }
 
 #[derive(Clone, Copy)]
@@ -5199,6 +5207,37 @@ impl<'a> FullDecoder<'a> {
         &self,
         slot: usize,
     ) -> Result<(bool, Option<usize>), IrVerifyError> {
+        let Some(writer) = self.local_immutable_let_writer(slot)? else {
+            return Ok((false, None));
+        };
+        Ok((
+            true,
+            match writer {
+                LocalImmutableLetWriter::Expression(instruction) => Some(instruction),
+                LocalImmutableLetWriter::Int
+                | LocalImmutableLetWriter::Bool
+                | LocalImmutableLetWriter::Other => None,
+            },
+        ))
+    }
+
+    fn local_immutable_let_scalar_type(
+        &self,
+        slot: usize,
+    ) -> Result<Option<Type>, IrVerifyError> {
+        Ok(match self.local_immutable_let_writer(slot)? {
+            Some(LocalImmutableLetWriter::Int) => Some(Type::Int),
+            Some(LocalImmutableLetWriter::Bool) => Some(Type::Bool),
+            Some(LocalImmutableLetWriter::Expression(_))
+            | Some(LocalImmutableLetWriter::Other)
+            | None => None,
+        })
+    }
+
+    fn local_immutable_let_writer(
+        &self,
+        slot: usize,
+    ) -> Result<Option<LocalImmutableLetWriter>, IrVerifyError> {
         if self.local_immutable_let_initializers.borrow().is_none() {
             let index = self.local_immutable_let_initializers_uncached()?;
             *self.local_immutable_let_initializers.borrow_mut() = Some(index);
@@ -5206,8 +5245,8 @@ impl<'a> FullDecoder<'a> {
         let index = self.local_immutable_let_initializers.borrow();
         Ok(index
             .as_ref()
-            .and_then(|initializers| initializers.get(&slot))
-            .map_or((false, None), |initializer| (true, *initializer)))
+            .and_then(|writers| writers.get(&slot))
+            .copied())
     }
 
     fn local_immutable_let_annotation(
@@ -5453,20 +5492,27 @@ impl<'a> FullDecoder<'a> {
 
     fn local_immutable_let_initializers_uncached(
         &self,
-    ) -> Result<FxHashMap<usize, Option<usize>>, IrVerifyError> {
+    ) -> Result<FxHashMap<usize, LocalImmutableLetWriter>, IrVerifyError> {
         let mut initializers = FxHashMap::default();
         for instruction in self.instruction_range.clone() {
             if self.store.tags[instruction].kind() != schema::InstructionKind::Stmt
             {
                 continue;
             }
-            let (written_slots, initializer) = self.statement_written_slots(instruction)?;
+            let (written_slots, initializer, scalar_writer) =
+                self.statement_written_slots(instruction)?;
             for slot in written_slots {
-                let initializer = initializer
+                let writer = initializer
                     .filter(|(written, _)| *written == slot)
-                    .map(|(_, initializer)| initializer);
-                if initializers.insert(slot, initializer).is_some() {
-                    initializers.insert(slot, None);
+                    .map(|(_, initializer)| LocalImmutableLetWriter::Expression(initializer))
+                    .or_else(|| {
+                        scalar_writer
+                            .filter(|(written, _)| *written == slot)
+                            .map(|(_, writer)| writer)
+                    })
+                    .unwrap_or(LocalImmutableLetWriter::Other);
+                if initializers.insert(slot, writer).is_some() {
+                    initializers.insert(slot, LocalImmutableLetWriter::Other);
                 }
             }
         }
@@ -5494,17 +5540,31 @@ impl<'a> FullDecoder<'a> {
     fn statement_written_slots(
         &self,
         instruction: usize,
-    ) -> Result<(Vec<usize>, Option<(usize, usize)>), IrVerifyError> {
+    ) -> Result<
+        (
+            Vec<usize>,
+            Option<(usize, usize)>,
+            Option<(usize, LocalImmutableLetWriter)>,
+        ),
+        IrVerifyError,
+    > {
         let mut written_slots = Vec::new();
         let mut initializer = None;
+        let mut scalar_writer = None;
         match self.statement_view(instruction)? {
             schema::StmtView::Let { slot, value, .. } => {
                 written_slots.push(slot);
                 initializer = Some((slot, value.raw() as usize));
             }
-            schema::StmtView::LetInt { slot, .. }
-            | schema::StmtView::LetBool { slot, .. }
-            | schema::StmtView::Assign { slot, .. }
+            schema::StmtView::LetInt { slot, .. } => {
+                written_slots.push(slot);
+                scalar_writer = Some((slot, LocalImmutableLetWriter::Int));
+            }
+            schema::StmtView::LetBool { slot, .. } => {
+                written_slots.push(slot);
+                scalar_writer = Some((slot, LocalImmutableLetWriter::Bool));
+            }
+            schema::StmtView::Assign { slot, .. }
             | schema::StmtView::AssignInt { slot, .. }
             | schema::StmtView::AssignBool { slot, .. }
             | schema::StmtView::AssignField { slot, .. }
@@ -5567,7 +5627,7 @@ impl<'a> FullDecoder<'a> {
         }
         written_slots.sort_unstable();
         written_slots.dedup();
-        Ok((written_slots, initializer))
+        Ok((written_slots, initializer, scalar_writer))
     }
 
     fn verify_driver_module_slots(
@@ -18266,6 +18326,74 @@ run true
             .expect("identity result fact exists")
             .type_id = int_type;
         assert!(FullVerifier::verify(&forged).is_err());
+    }
+
+    #[test]
+    fn full_verifier_checks_generic_arguments_from_scalar_lets() {
+        let source = r#"pure identity(value) { value }
+pure use_int() -> Int { let value = 7; identity(value) }
+pure use_bool() -> Bool { let value = false; identity(value) }
+"#;
+        let program = fixture("generic-scalar-let-arguments.xsh", source);
+        let _symbols = program.symbol_owner().enter();
+        FullVerifier::verify(&program).unwrap();
+
+        let use_int = scheme_fixture_root_function(&program, "use_int");
+        let use_bool = scheme_fixture_root_function(&program, "use_bool");
+        let int_instructions = program.store.function_instruction_range(use_int).unwrap();
+        let bool_instructions = program.store.function_instruction_range(use_bool).unwrap();
+        let int_let = int_instructions
+            .clone()
+            .find(|instruction| program.store.tags[*instruction] == FullTag::StmtLetInt)
+            .expect("Int initializer uses the typed Int let instruction");
+        let bool_let = bool_instructions
+            .clone()
+            .find(|instruction| program.store.tags[*instruction] == FullTag::StmtLetBool)
+            .expect("Bool initializer uses the typed Bool let instruction");
+        let int_slot = program
+            .store
+            .payload(program.store.data[int_let].range())
+            .unwrap()[0];
+        let bool_slot = program
+            .store
+            .payload(program.store.data[bool_let].range())
+            .unwrap()[0];
+
+        let identity_calls = scheme_fixture_calls(&program, "identity");
+        assert_eq!(identity_calls.len(), 2);
+        let int_call = identity_calls
+            .iter()
+            .find(|call| int_instructions.contains(&(**call as usize)))
+            .copied()
+            .expect("Int local reaches the generic call");
+        let bool_call = identity_calls
+            .iter()
+            .find(|call| bool_instructions.contains(&(**call as usize)))
+            .copied()
+            .expect("Bool local reaches the generic call");
+        for (call, expected_slot) in [(int_call, int_slot), (bool_call, bool_slot)] {
+            let arguments = scheme_fixture_call_arguments(&program, call);
+            assert_eq!(arguments.len(), 1);
+            assert_eq!(arguments[0].0, 0);
+            let argument = arguments[0].1 as usize;
+            assert_eq!(program.store.tags[argument], FullTag::ExprParam);
+            let payload = program.store.payload(program.store.data[argument].range()).unwrap();
+            assert_eq!(payload, [expected_slot]);
+        }
+
+        let mut wrong_bool_instantiation = program.clone();
+        let int_type = SemanticPoolBuilder::default()
+            .intern_type(&mut wrong_bool_instantiation.store.semantic, &Type::Int)
+            .unwrap();
+        replace_scheme_fixture_call_type(&mut wrong_bool_instantiation, bool_call, int_type);
+        let error = FullVerifier::verify(&wrong_bool_instantiation).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("generic call argument does not match its checked parameter slot"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]

@@ -1801,7 +1801,21 @@ fn checked_argument_type(
                     let annotation = decoder.local_immutable_let_annotation(slot)?;
                     let slot_type = decoder.checked_slot_type(slot)?;
                     let Some(initializer) = initializer else {
-                        return Ok(None);
+                        let Some(actual) = decoder.local_immutable_let_scalar_type(slot)? else {
+                            return Ok(None);
+                        };
+                        materialization.charge_clone(&actual)?;
+                        if let Some(slot_type) = slot_type
+                            && store.semantic.to_type_with_budget(
+                                slot_type,
+                                &mut materialization.semantic_types,
+                            )? != actual
+                        {
+                            return Err(IrVerifyError::new(
+                                "local scalar writer disagrees with its checked slot type",
+                            ));
+                        }
+                        return Ok(Some(CheckedArgumentType::Known(actual)));
                     };
                     if let Some(annotation) = annotation {
                         let Some(slot_type) = slot_type else {
