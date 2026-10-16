@@ -157,31 +157,25 @@ impl Checker {
             );
         }
         let fallback = Span::at(crate::source::SourceId::new(0), 0);
-        for signature in self
-            .procs
-            .values_mut()
-            .chain(self.pures.values_mut())
-            .chain(self.streams.values_mut())
-            .chain(Arc::make_mut(&mut self.qualified_procs).values_mut())
-            .chain(Arc::make_mut(&mut self.qualified_pures).values_mut())
-            .chain(Arc::make_mut(&mut self.qualified_streams).values_mut())
-        {
-            for parameter in &mut signature.params {
+        for signature in self.declaration_inference.pending_iter_mut() {
+            if let Some(shape) = signature.provisional_mut() {
+                for parameter in &mut shape.params {
+                    finalize_type(
+                        constraints,
+                        &mut parameter.signature.ty,
+                        fallback,
+                        &mut reported,
+                        diagnostics,
+                    );
+                }
                 finalize_type(
                     constraints,
-                    &mut parameter.ty,
+                    &mut shape.return_ty,
                     fallback,
                     &mut reported,
                     diagnostics,
                 );
             }
-            finalize_type(
-                constraints,
-                &mut signature.return_ty,
-                fallback,
-                &mut reported,
-                diagnostics,
-            );
         }
         for module in Arc::make_mut(&mut self.user_modules).values_mut() {
             for ty in module
@@ -190,29 +184,6 @@ impl Checker {
                 .chain(module.resolved_types.values_mut())
             {
                 finalize_type(constraints, ty, fallback, &mut reported, diagnostics);
-            }
-            for signature in module
-                .procs
-                .values_mut()
-                .chain(module.pures.values_mut())
-                .chain(module.streams.values_mut())
-            {
-                for parameter in &mut signature.params {
-                    finalize_type(
-                        constraints,
-                        &mut parameter.ty,
-                        fallback,
-                        &mut reported,
-                        diagnostics,
-                    );
-                }
-                finalize_type(
-                    constraints,
-                    &mut signature.return_ty,
-                    fallback,
-                    &mut reported,
-                    diagnostics,
-                );
             }
         }
         for scope in &mut self.scopes {

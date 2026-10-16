@@ -258,12 +258,30 @@ impl Checker {
         kind: CheckedFunctionKind, signature: Option<&super::FunctionSig>) {
         if self.collecting_effects { return; }
         let def = program.arena.function_def(id);
-        let signature = signature.map(|sig| CompactFunctionSig {
-            params: sig.params.iter().map(|param| CallableParamType { name: param.name, ty: param.ty.clone(),
-                defaulted: param.defaulted, rest: param.rest }).collect(),
-            parameter_schemas: sig.params.iter().map(|param| param.schema_expectation.clone()).collect(),
-            return_ty: sig.return_ty.clone(), return_type_expr: def.return_ty,
-            inferred_effects: sig.inferred_effects, effects: sig.effects.clone(),
+        let signature = signature.and_then(|sig| {
+            let params = sig.scheme().params().iter().map(|param| {
+                let super::super::schemes::SchemeType::Ground(ty) = &param.ty else {
+                    return None;
+                };
+                Some(CallableParamType {
+                    name: param.name,
+                    ty: ty.clone(),
+                    defaulted: param.defaulted,
+                    rest: param.rest,
+                })
+            }).collect::<Option<Vec<_>>>()?;
+            let super::super::schemes::SchemeType::Ground(return_ty) = sig.scheme().return_type() else {
+                return None;
+            };
+            Some(CompactFunctionSig {
+                parameter_schemas: sig.scheme().params().iter()
+                    .map(|param| param.schema_expectation.clone()).collect(),
+                params,
+                return_ty: return_ty.clone(),
+                return_type_expr: def.return_ty,
+                inferred_effects: sig.scheme().inferred_effects(),
+                effects: sig.scheme().effects().map(<[_]>::to_vec),
+            })
         });
         self.checked_declarations.functions.insert(id, CheckedFunctionDeclaration {
             name: def.name, namespace: self.current_namespace,
@@ -275,18 +293,6 @@ impl Checker {
 
     pub(super) fn take_checked_declarations(&mut self) -> CheckedDeclarations {
         let mut declarations = std::mem::take(&mut self.checked_declarations);
-        for declaration in declarations.functions.values_mut() {
-            if let Some(signature) = &mut declaration.signature {
-                for (param, span) in signature.params.iter_mut().zip(&declaration.parameter_spans) {
-                    if let Some(ty) = self.parameter_types.get(span) { param.ty = ty.clone(); }
-                }
-                if declaration.kind != CheckedFunctionKind::Stream
-                    && let Some(ty) = self.function_return_types.get(&declaration.body)
-                {
-                    signature.return_ty = ty.clone();
-                }
-            }
-        }
         declarations.record_constructors = std::mem::take(&mut self.record_constructors);
         declarations.wire_enums = std::mem::take(&mut self.wire_enums);
         declarations

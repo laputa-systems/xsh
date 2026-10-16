@@ -202,13 +202,10 @@ impl Checker {
                 );
                 checker.validate_deferred_effects();
                 let facts = checker.effect_graph.facts(&checker.effect_summaries);
-                Self::update_signature_effects(&mut checker.procs, &facts);
-                Self::update_signature_effects(&mut checker.pures, &facts);
-                Self::update_signature_effects(&mut checker.streams, &facts);
+                checker.finalize_function_declarations(view.program, &facts);
                 checker.publish_command_binding_sites();
                 let module_diagnostic_position = checker.module_diagnostic_position;
                 let mut output = checker.into_output();
-                Self::update_checked_function_effects(&mut output);
                 CheckedModuleFacts {
                     signature: None,
                     output,
@@ -459,12 +456,12 @@ impl Checker {
         checker.diagnostics.extend(resource_check.diagnostics);
         checker.resource_transfers.extend(resource_check.transfers);
         let facts = checker.effect_graph.facts(&checker.effect_summaries);
+        checker.finalize_function_declarations(program, &facts);
         let mut signature = signature;
-        Self::update_module_signature_effects(&mut signature, &facts);
+        checker.finalize_user_module_functions(program, module, &mut signature);
         checker.publish_command_binding_sites();
         checker.record_constructors = record.prepared_facts().record_constructors.clone();
         let mut output = checker.into_output();
-        Self::update_checked_function_effects(&mut output);
         CheckedModuleFacts {
             signature: Some(signature),
             output,
@@ -577,11 +574,14 @@ impl Checker {
             source,
             view.statement_ids(),
         );
-        checker.procs.get(&super::Name::intern("main")).is_some_and(|signature| {
-            matches!(signature.params.as_slice(), [parameter]
-                if parameter.rest && !parameter.defaulted
-                    && matches!(&parameter.ty, super::Type::List(item)
-                        if item.as_ref() == &super::Type::Bytes))
+        checker.procs.get(&super::Name::intern("main")).is_some_and(|declaration| {
+            checker.local_function_signature(*declaration).is_some_and(|signature| {
+                matches!(signature.scheme().params(), [parameter]
+                    if parameter.rest && !parameter.defaulted
+                        && matches!(&parameter.ty,
+                            crate::sema::schemes::SchemeType::Ground(super::Type::List(item))
+                                if item.as_ref() == &super::Type::Bytes))
+            })
         })
     }
 
@@ -600,44 +600,6 @@ impl Checker {
         }));
     }
 
-    fn update_signature_effects(
-        signatures: &mut rustc_hash::FxHashMap<super::Name, super::FunctionSig>,
-        facts: &std::collections::BTreeMap<EffectDeclarationId, FunctionEffectFact>,
-    ) {
-        for signature in signatures.values_mut() {
-            let Some(fact) = signature.effect_declaration.and_then(|id| facts.get(&id)) else {
-                continue;
-            };
-            signature.effects = fact.effective.clone();
-            signature.inferred_effects = fact.inferred;
-        }
-    }
-
-    fn update_module_signature_effects(
-        signature: &mut UserModuleSig,
-        facts: &std::collections::BTreeMap<EffectDeclarationId, FunctionEffectFact>,
-    ) {
-        Self::update_signature_effects(&mut signature.procs, facts);
-        Self::update_signature_effects(&mut signature.pures, facts);
-        Self::update_signature_effects(&mut signature.streams, facts);
-    }
-
-    fn update_checked_function_effects(output: &mut CheckOutput) {
-        for declaration in output.checked_declarations.functions.values_mut() {
-            let Some(signature) = &mut declaration.signature else {
-                continue;
-            };
-            let id = EffectDeclarationId {
-                namespace: declaration.namespace,
-                body: declaration.body,
-            };
-            let Some(fact) = output.function_effect_facts.get(&id) else {
-                continue;
-            };
-            signature.effects = fact.effective.clone();
-            signature.inferred_effects = fact.inferred;
-        }
-    }
 }
 
 #[cfg(test)]

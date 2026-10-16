@@ -1000,15 +1000,141 @@ impl<'a> ValueBindingLookup<'a> {
 #[derive(Clone, Debug)]
 pub(super) struct FunctionSig {
     effect_declaration: Option<EffectDeclarationId>,
-    inferred_effects: bool,
-    explicit_return: bool,
     is_alias: bool,
     definition: Option<Span>,
     definition_target: Option<CheckedFunctionTarget>,
-    params: Vec<FunctionParamSig>,
+    scheme: Arc<super::schemes::TypeScheme>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(super) struct FunctionDeclarationId(EffectDeclarationId);
+
+impl FunctionDeclarationId {
+    pub(super) fn new(effect_declaration: EffectDeclarationId) -> Self {
+        Self(effect_declaration)
+    }
+
+    pub(super) fn effect_declaration(self) -> EffectDeclarationId {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PendingFunctionSig {
+    kind: super::schemes::SchemeCallableKind,
+    effect_declaration: Option<EffectDeclarationId>,
+    is_alias: bool,
+    definition: Option<Span>,
+    definition_target: Option<CheckedFunctionTarget>,
+    solver_level: u32,
+    return_authority: TypeAuthority,
+    body_checked: bool,
+    generalizable: bool,
+    callable: PendingCallable,
+}
+
+impl PendingFunctionSig {
+    pub(super) fn kind(&self) -> super::schemes::SchemeCallableKind {
+        self.kind
+    }
+
+    pub(super) fn effect_declaration(&self) -> Option<EffectDeclarationId> {
+        self.effect_declaration
+    }
+
+    pub(super) fn definition(&self) -> Option<Span> {
+        self.definition
+    }
+
+    pub(super) fn definition_target(&self) -> Option<CheckedFunctionTarget> {
+        self.definition_target
+    }
+
+    pub(super) fn solver_level(&self) -> u32 {
+        self.solver_level
+    }
+
+    pub(super) fn body_checked(&self) -> bool {
+        self.body_checked
+    }
+
+    pub(super) fn mark_body_checked(&mut self) {
+        self.body_checked = true;
+    }
+
+    pub(super) fn generalizable(&self) -> bool {
+        self.generalizable
+    }
+
+    pub(super) fn make_monomorphic(&mut self) {
+        self.generalizable = false;
+    }
+
+    pub(super) fn provisional(&self) -> Option<&PendingCallableShape> {
+        match &self.callable {
+            PendingCallable::Provisional(shape) => Some(shape),
+            PendingCallable::Generalized(_) => None,
+        }
+    }
+
+    pub(super) fn provisional_mut(&mut self) -> Option<&mut PendingCallableShape> {
+        match &mut self.callable {
+            PendingCallable::Provisional(shape) => Some(shape),
+            PendingCallable::Generalized(_) => None,
+        }
+    }
+
+    pub(super) fn generalized(&self) -> Option<&Arc<super::schemes::CallableScheme>> {
+        match &self.callable {
+            PendingCallable::Provisional(_) => None,
+            PendingCallable::Generalized(callable) => Some(callable),
+        }
+    }
+
+    pub(super) fn generalize(&mut self, callable: Arc<super::schemes::CallableScheme>) {
+        assert!(
+            matches!(self.callable, PendingCallable::Provisional(_)),
+            "a provisional callable shape generalizes once"
+        );
+        self.callable = PendingCallable::Generalized(callable);
+    }
+}
+
+#[derive(Clone, Debug)]
+enum PendingCallable {
+    Provisional(PendingCallableShape),
+    Generalized(Arc<super::schemes::CallableScheme>),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PendingCallableShape {
+    params: Vec<PendingFunctionParamSig>,
     return_ty: Type,
     return_schema: Option<super::constants::SchemaExpectation>,
-    effects: Option<Vec<Effect>>,
+    explicit_return: bool,
+}
+
+impl PendingCallableShape {
+    pub(super) fn params(&self) -> &[PendingFunctionParamSig] {
+        &self.params
+    }
+
+    pub(super) fn return_ty(&self) -> &Type {
+        &self.return_ty
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PendingFunctionParamSig {
+    signature: FunctionParamSig,
+    authority: TypeAuthority,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TypeAuthority {
+    Explicit,
+    Default,
+    Inferred,
 }
 
 #[derive(Clone, Debug)]
@@ -1018,6 +1144,172 @@ pub(super) struct FunctionParamSig {
     schema_expectation: Option<super::constants::SchemaExpectation>,
     defaulted: bool,
     rest: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct FunctionCallContract {
+    pub(super) params: Vec<FunctionParamSig>,
+    pub(super) return_ty: Type,
+    pub(super) effects: Option<Vec<Effect>>,
+    pub(super) effect_declaration: Option<EffectDeclarationId>,
+    pub(super) definition_target: Option<CheckedFunctionTarget>,
+    pub(super) explicit_return: bool,
+}
+
+impl FunctionSig {
+    pub(super) fn ground(
+        kind: super::schemes::SchemeCallableKind,
+        effect_declaration: Option<EffectDeclarationId>,
+        is_alias: bool,
+        definition: Option<Span>,
+        definition_target: Option<CheckedFunctionTarget>,
+        params: Vec<FunctionParamSig>,
+        return_ty: Type,
+        return_schema: Option<super::constants::SchemaExpectation>,
+        effects: Option<Vec<Effect>>,
+        inferred_effects: bool,
+        explicit_return: bool,
+    ) -> Option<Self> {
+        let params = params
+            .into_iter()
+            .map(|parameter| super::schemes::SchemeParameter {
+                name: parameter.name,
+                ty: super::schemes::SchemeType::Ground(parameter.ty),
+                schema_expectation: parameter.schema_expectation,
+                defaulted: parameter.defaulted,
+                rest: parameter.rest,
+            })
+            .collect();
+        let callable = super::schemes::CallableScheme::new(
+            Vec::new(),
+            Vec::new(),
+            params,
+            super::schemes::SchemeType::Ground(return_ty),
+            return_schema,
+            explicit_return,
+        )
+        .ok()?;
+        let scheme = super::schemes::TypeScheme::with_callable(
+            kind,
+            Arc::new(callable),
+            effects,
+            inferred_effects,
+        )
+        .ok()?;
+        Some(Self {
+            effect_declaration,
+            is_alias,
+            definition,
+            definition_target,
+            scheme: Arc::new(scheme),
+        })
+    }
+
+    pub(super) fn kind(&self) -> super::schemes::SchemeCallableKind {
+        self.scheme.kind()
+    }
+
+    pub(super) fn effect_declaration(&self) -> Option<EffectDeclarationId> {
+        self.effect_declaration
+    }
+
+    pub(super) fn is_alias(&self) -> bool {
+        self.is_alias
+    }
+
+    pub(super) fn definition(&self) -> Option<Span> {
+        self.definition
+    }
+
+    pub(super) fn definition_target(&self) -> Option<CheckedFunctionTarget> {
+        self.definition_target
+    }
+
+    pub(super) fn scheme(&self) -> &Arc<super::schemes::TypeScheme> {
+        &self.scheme
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum DeclarationInferenceState {
+    Pending(PendingFunctionSig),
+    Checked(FunctionSig),
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct DeclarationInference {
+    states: BTreeMap<FunctionDeclarationId, DeclarationInferenceState>,
+}
+
+impl DeclarationInference {
+    pub(super) fn insert_pending(
+        &mut self,
+        id: FunctionDeclarationId,
+        signature: PendingFunctionSig,
+    ) {
+        assert!(
+            self.states
+                .insert(id, DeclarationInferenceState::Pending(signature))
+                .is_none(),
+            "a function declaration enters inference once"
+        );
+    }
+
+    pub(super) fn pending(&self, id: FunctionDeclarationId) -> Option<&PendingFunctionSig> {
+        match self.states.get(&id)? {
+            DeclarationInferenceState::Pending(signature) => Some(signature),
+            DeclarationInferenceState::Checked(_) => None,
+        }
+    }
+
+    pub(super) fn pending_mut(
+        &mut self,
+        id: FunctionDeclarationId,
+    ) -> Option<&mut PendingFunctionSig> {
+        match self.states.get_mut(&id)? {
+            DeclarationInferenceState::Pending(signature) => Some(signature),
+            DeclarationInferenceState::Checked(_) => None,
+        }
+    }
+
+    pub(super) fn checked(&self, id: FunctionDeclarationId) -> Option<&FunctionSig> {
+        match self.states.get(&id)? {
+            DeclarationInferenceState::Pending(_) => None,
+            DeclarationInferenceState::Checked(signature) => Some(signature),
+        }
+    }
+
+    pub(super) fn mark_checked(
+        &mut self,
+        id: FunctionDeclarationId,
+        signature: FunctionSig,
+    ) -> Result<(), FunctionSig> {
+        match self.states.get_mut(&id) {
+            Some(state @ DeclarationInferenceState::Pending(_)) => {
+                *state = DeclarationInferenceState::Checked(signature);
+                Ok(())
+            }
+            Some(DeclarationInferenceState::Checked(_)) | None => Err(signature),
+        }
+    }
+
+    pub(super) fn pending_iter_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut PendingFunctionSig> {
+        self.states.values_mut().filter_map(|state| match state {
+            DeclarationInferenceState::Pending(signature) => Some(signature),
+            DeclarationInferenceState::Checked(_) => None,
+        })
+    }
+
+    pub(super) fn pending_entries(
+        &self,
+    ) -> impl Iterator<Item = (FunctionDeclarationId, &PendingFunctionSig)> {
+        self.states.iter().filter_map(|(id, state)| match state {
+            DeclarationInferenceState::Pending(signature) => Some((*id, signature)),
+            DeclarationInferenceState::Checked(_) => None,
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1363,10 +1655,11 @@ pub struct Checker {
     bundle_root_statements: Option<ArenaRange>,
     bundle_module_keys: Option<Arc<[String]>>,
     scopes: Vec<FxHashMap<Name, Binding>>,
-    procs: FxHashMap<Name, FunctionSig>,
+    declaration_inference: DeclarationInference,
+    procs: FxHashMap<Name, FunctionDeclarationId>,
     byte_script_arguments: bool,
-    pures: FxHashMap<Name, FunctionSig>,
-    streams: FxHashMap<Name, FunctionSig>,
+    pures: FxHashMap<Name, FunctionDeclarationId>,
+    streams: FxHashMap<Name, FunctionDeclarationId>,
     // Imported signatures and module contracts change only while
     // declarations are collected. Sharing them lets the speculative copy made
     // for each inferred body skip every signature in the program.
@@ -1727,6 +2020,7 @@ impl Checker {
             typed_callable_calls: BTreeMap::new(),
             selected_function_calls: BTreeMap::new(),
             scopes: vec![FxHashMap::default()],
+            declaration_inference: DeclarationInference::default(),
             procs: FxHashMap::default(),
             byte_script_arguments: false,
             pures: FxHashMap::default(),
@@ -1978,14 +2272,19 @@ impl Checker {
                 || calls_main_with_implicit_spread_args(program, statements, &self.resolved_bindings));
         if self.options.interactive_commands.is_none() && proc_main_auto_dispatch {
             let (span, has_unbindable_required_param) = {
-                let signature = self
+                let declaration = *self
                     .procs
                     .get(&Name::intern("main"))
                     .expect("root proc main signature is collected before entry checking");
+                let signature = self
+                    .local_function_signature(declaration)
+                    .expect("the entry proc main has a ground signature");
                 let span = signature
-                    .definition
+                    .definition()
                     .expect("root proc main signature has a source definition");
-                let has_unbindable_required_param = signature.params.iter().any(|parameter| {
+                let callable = decl::callable_type_from_function_signature(&signature)
+                    .expect("the entry proc main has a ground signature");
+                let has_unbindable_required_param = callable.params.iter().any(|parameter| {
                     !parameter.rest
                         && !parameter.defaulted
                         && !matches!(&parameter.ty, Type::Str | Type::Path)
@@ -2002,17 +2301,22 @@ impl Checker {
         }
         if self.options.interactive_commands.is_none()
             && main_runs_after
-            && let Some(signature) = self.procs.get(&Name::intern("main"))
+            && let Some(declaration) = self.procs.get(&Name::intern("main")).copied()
         {
-            let has_bytes = signature.params.iter().any(|parameter| {
+            let signature = self
+                .local_function_signature(declaration)
+                .expect("the entry proc main has a ground signature");
+            let callable = decl::callable_type_from_function_signature(&signature)
+                .expect("the entry proc main has a ground signature");
+            let has_bytes = callable.params.iter().any(|parameter| {
                 parameter.ty == Type::Bytes || matches!(&parameter.ty,
                     Type::List(item) if item.as_ref() == &Type::Bytes)
             });
-            let single_byte_rest = matches!(signature.params.as_slice(), [parameter]
+            let single_byte_rest = matches!(callable.params.as_slice(), [parameter]
                 if parameter.rest && !parameter.defaulted
                 && matches!(&parameter.ty, Type::List(item) if item.as_ref() == &Type::Bytes));
             if has_bytes && !single_byte_rest
-                && let Some(span) = signature.definition
+                && let Some(span) = signature.definition()
             {
                 self.error(span,
                     "byte script arguments require a single spread parameter `(...argv: List[Bytes])`",
@@ -2139,17 +2443,23 @@ impl Checker {
 
     fn callable_effects(&self) -> FxHashMap<String, Option<Vec<Effect>>> {
         let mut effects = FxHashMap::default();
-        for (name, sig) in &self.procs {
-            effects.insert(name.to_string(), sig.effects.clone());
+        for (name, declaration) in &self.procs {
+            effects.insert(
+                name.to_string(),
+                self.declaration_effects(Some(declaration.effect_declaration())),
+            );
         }
-        for (name, sig) in &self.streams {
-            effects.insert(name.to_string(), sig.effects.clone());
+        for (name, declaration) in &self.streams {
+            effects.insert(
+                name.to_string(),
+                self.declaration_effects(Some(declaration.effect_declaration())),
+            );
         }
         for (name, sig) in self.qualified_procs.iter() {
-            effects.insert(name.to_string(), sig.effects.clone());
+            effects.insert(name.to_string(), sig.scheme().effects().map(<[_]>::to_vec));
         }
         for (name, sig) in self.qualified_streams.iter() {
-            effects.insert(name.to_string(), sig.effects.clone());
+            effects.insert(name.to_string(), sig.scheme().effects().map(<[_]>::to_vec));
         }
         effects
     }

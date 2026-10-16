@@ -114,13 +114,14 @@ impl Checker {
                 Some(result)
             }
             ArenaExprKind::Call { callee, .. } => match arena.arena.expr(callee).kind {
-                ArenaExprKind::Ident(name) => self
-                    .procs
-                    .get(&name)
-                    .or_else(|| self.pures.get(&name))
-                    .or_else(|| self.streams.get(&name))?
-                    .return_schema
-                    .clone(),
+                ArenaExprKind::Ident(name) => {
+                    let declaration = self
+                        .procs
+                        .get(&name)
+                        .or_else(|| self.pures.get(&name))
+                        .or_else(|| self.streams.get(&name))?;
+                    self.local_function_return_schema(*declaration)
+                }
                 ArenaExprKind::Field { base, name } => {
                     let ArenaExprKind::Ident(namespace) = arena.arena.expr(base).kind else {
                         return None;
@@ -130,8 +131,9 @@ impl Checker {
                         .get(&qualified)
                         .or_else(|| self.qualified_pures.get(&qualified))
                         .or_else(|| self.qualified_streams.get(&qualified))?
-                        .return_schema
-                        .clone()
+                        .scheme()
+                        .return_schema()
+                        .cloned()
                 }
                 ArenaExprKind::Null
                 | ArenaExprKind::Bool(_)
@@ -318,12 +320,14 @@ impl Checker {
         {
             return Type::Tag(info.type_name);
         }
-        if let Some(signature) = self.procs.get(&name).cloned() {
-            self.record_selected_function_call(span, &signature);
+        if let Some(declaration) = self.procs.get(&name).copied() {
+            let target = self.local_function_target(declaration);
+            self.record_function_call_target(span, target);
             return Type::Proc;
         }
-        if let Some(signature) = self.pures.get(&name).cloned() {
-            self.record_selected_function_call(span, &signature);
+        if let Some(declaration) = self.pures.get(&name).copied() {
+            let target = self.local_function_target(declaration);
+            self.record_function_call_target(span, target);
             return Type::Pure;
         }
         if api_spec().module(&name.as_str()).is_some() {

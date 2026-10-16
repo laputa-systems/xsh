@@ -4476,6 +4476,17 @@ impl Checker {
         pure: bool,
     ) {
         let body_span = arena.arena.span(arena.arena.block(def.body).span);
+        let declaration = super::FunctionDeclarationId::new(
+            self.effect_declaration_id(arena, def.body),
+        );
+        if pure
+            && self
+                .declaration_inference
+                .pending(declaration)
+                .is_some_and(super::PendingFunctionSig::body_checked)
+        {
+            return;
+        }
         if def.test_declaration {
             if self.current_exported {
                 self.error(
@@ -4659,6 +4670,11 @@ impl Checker {
         self.pop_scope();
         if !inferring {
             self.inferred_returns = outer_inference;
+        }
+        if pure
+            && let Some(signature) = self.declaration_inference.pending_mut(declaration)
+        {
+            signature.mark_body_checked();
         }
         self.scopes = saved_capture_scopes;
         self.boundary = enclosing_boundary;
@@ -4981,10 +4997,11 @@ impl Checker {
             && let ArenaBindingTargetKind::Name(name) = arena.arena.binding_target(target).kind
         {
             if self.current_exported
-                && (alias.signature.definition.is_none()
-                    || !alias.signature.explicit_return
+                && (alias.signature.definition().is_none()
+                    || !alias.signature.scheme().explicit_return()
                     || (!alias.pure
-                        && (alias.signature.inferred_effects || alias.signature.effects.is_none())))
+                        && (alias.signature.scheme().inferred_effects()
+                            || alias.signature.scheme().effects().is_none())))
             {
                 self.error(span, "an exported callable alias requires an explicit return and effect contract on its target", DiagnosticCode::CheckCallableAliasExport);
             }
@@ -7409,6 +7426,13 @@ mod reader_binding_identity_tests {
         checker
     }
 
+    fn function_declaration_id() -> super::super::FunctionDeclarationId {
+        super::super::FunctionDeclarationId::new(super::super::EffectDeclarationId {
+            namespace: None,
+            body: crate::source::Span::new(SourceId::new(0), 0, 0),
+        })
+    }
+
     fn initializer_expr(
         program: &crate::syntax::arena::ArenaProgram,
         statement: crate::syntax::arena::StmtId,
@@ -7504,21 +7528,7 @@ mod reader_binding_identity_tests {
             checker.current_scope_mut().remove(&target_name);
             checker.push_scope();
             checker.current_scope_mut().insert(target_name, decoy);
-            checker.procs.insert(
-                target_name,
-                super::super::FunctionSig {
-                    effect_declaration: None,
-                    inferred_effects: false,
-                    explicit_return: true,
-                    is_alias: false,
-                    definition: None,
-                    definition_target: None,
-                    params: Vec::new(),
-                    return_ty: Type::Int,
-                    return_schema: None,
-                    effects: Some(Vec::new()),
-                },
-            );
+            checker.procs.insert(target_name, function_declaration_id());
 
             let expression = initializer_expr(program, statements[2]);
             assert!(matches!(
@@ -7551,21 +7561,7 @@ mod reader_binding_identity_tests {
             checker.check_stmt_arena(program, source, statements[1]);
             let target_name = Name::intern("target");
             checker.current_scope_mut().remove(&target_name);
-            checker.procs.insert(
-                target_name,
-                super::super::FunctionSig {
-                    effect_declaration: None,
-                    inferred_effects: false,
-                    explicit_return: true,
-                    is_alias: false,
-                    definition: None,
-                    definition_target: None,
-                    params: Vec::new(),
-                    return_ty: Type::Int,
-                    return_schema: None,
-                    effects: Some(Vec::new()),
-                },
-            );
+            checker.procs.insert(target_name, function_declaration_id());
 
             let call = initializer_expr(program, statements[2]);
             let ty = checker.check_expr_arena(program, source, call, None);
@@ -7607,21 +7603,7 @@ mod reader_binding_identity_tests {
             checker.current_scope_mut().remove(&target_name);
             checker.push_scope();
             checker.current_scope_mut().insert(target_name, decoy);
-            checker.procs.insert(
-                target_name,
-                super::super::FunctionSig {
-                    effect_declaration: None,
-                    inferred_effects: false,
-                    explicit_return: true,
-                    is_alias: false,
-                    definition: None,
-                    definition_target: None,
-                    params: Vec::new(),
-                    return_ty: Type::Int,
-                    return_schema: None,
-                    effects: Some(Vec::new()),
-                },
-            );
+            checker.procs.insert(target_name, function_declaration_id());
 
             let expected = Type::Callable(Arc::new(crate::sema::types::TypedCallable {
                 pure: false,

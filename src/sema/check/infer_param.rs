@@ -88,12 +88,23 @@ impl Checker {
         program: &ArenaProgram,
         def: &ArenaFunctionDef,
     ) {
-        for signatures in [&mut self.pures, &mut self.procs, &mut self.streams] {
-            if let Some(sig) = signatures.get_mut(&def.name) {
-                for (param, slot) in program.arena.params(def.params).iter().zip(&mut sig.params) {
-                    if let Some(ty) = self.parameter_types.get(&program.arena.span(param.span)) {
-                        slot.ty = ty.clone();
-                    }
+        let declaration = super::FunctionDeclarationId::new(self.effect_declaration_id(
+            program,
+            def.body,
+        ));
+        if let Some(signature) = self.declaration_inference.pending_mut(declaration)
+            && let Some(shape) = signature.provisional_mut()
+        {
+            for (param, slot) in program.arena.params(def.params).iter().zip(&mut shape.params) {
+                if let Some(ty) = self.parameter_types.get(&program.arena.span(param.span)) {
+                    slot.signature.ty = ty.clone();
+                    slot.authority = if param.annotation.is_some() {
+                        super::TypeAuthority::Explicit
+                    } else if param.default.is_some() {
+                        super::TypeAuthority::Default
+                    } else {
+                        super::TypeAuthority::Inferred
+                    };
                 }
             }
         }
@@ -126,6 +137,11 @@ impl Checker {
             }
         }
         if param.default.is_none() {
+            if self.boundary.in_pure {
+                let ty = self.type_constraints.fresh_at_level(span, 1);
+                self.parameter_types.insert(span, ty.clone());
+                return ty;
+            }
             self.parameter_types.insert(span, Type::Unknown);
             Type::Unknown
         } else {

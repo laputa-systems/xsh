@@ -188,6 +188,16 @@ impl TypeScheme {
                 effects.len() * size_of::<Effect>()
             }))
     }
+
+    pub(crate) fn map_ground_types(&self, mut map: impl FnMut(&mut Type)) -> Self {
+        let callable = self.callable.map_ground_types(&mut map);
+        Self {
+            kind: self.kind,
+            callable: Arc::new(callable),
+            effects: self.effects.clone(),
+            inferred_effects: self.inferred_effects,
+        }
+    }
 }
 
 impl CallableScheme {
@@ -323,6 +333,23 @@ impl CallableScheme {
             }));
         bytes
     }
+
+    fn map_ground_types(&self, map: &mut impl FnMut(&mut Type)) -> Self {
+        let mut params = self.params.to_vec();
+        for parameter in &mut params {
+            parameter.ty.map_ground_types(map);
+        }
+        let mut return_type = self.return_type.clone();
+        return_type.map_ground_types(map);
+        Self {
+            type_parameters: self.type_parameters.clone(),
+            row_parameters: self.row_parameters.clone(),
+            params: params.into(),
+            return_type,
+            return_schema: self.return_schema.clone(),
+            explicit_return: self.explicit_return,
+        }
+    }
 }
 
 fn schema_expectation_retained_bytes(
@@ -361,6 +388,54 @@ fn schema_expectation_retained_bytes(
 }
 
 impl SchemeType {
+    pub(crate) fn contains_parameter(&self) -> bool {
+        match self {
+            Self::Parameter(_) => true,
+            Self::List(inner)
+            | Self::Stream(inner)
+            | Self::Set(inner)
+            | Self::Optional(inner)
+            | Self::Validated(_, inner) => inner.contains_parameter(),
+            Self::Map(key, value) | Self::Result(key, value) => {
+                key.contains_parameter() || value.contains_parameter()
+            }
+            Self::Record { fields, tail } => {
+                matches!(tail, SchemeRowTail::Parameter(_))
+                    || fields.values().any(Self::contains_parameter)
+            }
+            Self::Union(members) => members.iter().any(Self::contains_parameter),
+            Self::Ground(_) => false,
+        }
+    }
+
+    fn map_ground_types(&mut self, map: &mut impl FnMut(&mut Type)) {
+        match self {
+            Self::Ground(ty) => map(ty),
+            Self::List(inner)
+            | Self::Map(inner, _)
+            | Self::Stream(inner)
+            | Self::Set(inner)
+            | Self::Optional(inner)
+            | Self::Validated(_, inner) => inner.map_ground_types(map),
+            Self::Map(_, value) => value.map_ground_types(map),
+            Self::Result(ok, err) => {
+                ok.map_ground_types(map);
+                err.map_ground_types(map);
+            }
+            Self::Record { fields, .. } => {
+                for field in fields.values_mut() {
+                    field.map_ground_types(map);
+                }
+            }
+            Self::Union(members) => {
+                for member in members {
+                    member.map_ground_types(map);
+                }
+            }
+            Self::Parameter(_) => {}
+        }
+    }
+
     fn validate(
         &self,
         type_ids: &BTreeSet<SchemeTypeParameterId>,

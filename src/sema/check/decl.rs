@@ -7,9 +7,11 @@ use super::{
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Label};
 use crate::sema::check::{
-    Binding, ContractParam, FunctionParamSig, FunctionSig, ModuleContractEntry,
-    ModuleContractEntryKind, SchemaField, TagVariant, standard_record_type,
+    Binding, ContractParam, FunctionDeclarationId, FunctionParamSig, ModuleContractEntry,
+    ModuleContractEntryKind, PendingCallable, PendingCallableShape, PendingFunctionParamSig,
+    PendingFunctionSig, SchemaField, TagVariant, TypeAuthority, standard_record_type,
 };
+use crate::sema::schemes::{CallableScheme, SchemeParameter, TypeScheme};
 use crate::syntax::arena::{
     ArenaBindingTargetKind, ArenaChild, ArenaModuleContractEntryKind, ArenaProgram, ArenaRange,
     ArenaStmtKind, ArenaTypeDef, ArenaTypeDefBody, ArenaUserModule, ErrorDefId, FunctionDefId,
@@ -23,6 +25,291 @@ thread_local! {
 }
 
 impl Checker {
+    pub(super) fn generalize_pending_function(
+        &mut self,
+        program: &ArenaProgram,
+        def_id: FunctionDefId,
+    ) -> Option<()> {
+        let def = program.arena.function_def(def_id);
+        let declaration = FunctionDeclarationId::new(
+            self.effect_declaration_id(program, def.body),
+        );
+        let pending = self.declaration_inference.pending(declaration)?.clone();
+        if pending.generalized().is_some() {
+            return Some(());
+        }
+        let shape = pending.provisional()?;
+        let params = program.arena.params(def.params);
+        let mut types = Vec::with_capacity(shape.params().len() + 1);
+        for (param, pending_param) in params.iter().zip(shape.params()) {
+            let span = program.arena.span(param.span);
+            types.push(
+                self.parameter_types
+                    .get(&span)
+                    .cloned()
+                    .unwrap_or_else(|| pending_param.signature.ty.clone()),
+            );
+        }
+        let body_span = program.arena.span(program.arena.block(def.body).span);
+        types.push(
+            self.function_return_types
+                .get(&body_span)
+                .cloned()
+                .unwrap_or_else(|| shape.return_ty().clone()),
+        );
+        let generalized = self.type_constraints.generalize_types(&types, 0).ok()?;
+        if !pending.generalizable()
+            && (!generalized.type_parameters.is_empty() || !generalized.row_parameters.is_empty())
+        {
+            return None;
+        }
+        let mut generalized_types = generalized.types;
+        let return_type = generalized_types.pop()?;
+        if pending.return_authority != TypeAuthority::Inferred
+            && return_type.contains_parameter()
+        {
+            return None;
+        }
+        let params = shape
+            .params()
+            .iter()
+            .zip(generalized_types)
+            .map(|(parameter, ty)| {
+                (parameter.authority == TypeAuthority::Inferred || !ty.contains_parameter())
+                    .then(|| SchemeParameter {
+                        name: parameter.signature.name,
+                        ty,
+                        schema_expectation: parameter.signature.schema_expectation.clone(),
+                        defaulted: parameter.signature.defaulted,
+                        rest: parameter.signature.rest,
+                    })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let callable = Arc::new(
+            CallableScheme::new(
+                generalized.type_parameters,
+                generalized.row_parameters,
+                params,
+                return_type,
+                shape.return_schema.clone(),
+                shape.explicit_return,
+            )
+            .ok()?,
+        );
+        self.declaration_inference
+            .pending_mut(declaration)?
+            .generalize(callable);
+        Some(())
+    }
+
+    pub(super) fn local_function_target(
+        &self,
+        declaration: FunctionDeclarationId,
+    ) -> Option<super::CheckedFunctionTarget> {
+        self.declaration_inference
+            .checked(declaration)
+            .and_then(super::FunctionSig::definition_target)
+            .or_else(|| {
+                self.declaration_inference
+                    .pending(declaration)
+                    .and_then(PendingFunctionSig::definition_target)
+            })
+    }
+
+    pub(super) fn local_function_return_schema(
+        &self,
+        declaration: FunctionDeclarationId,
+    ) -> Option<super::super::constants::SchemaExpectation> {
+        if let Some(signature) = self.declaration_inference.checked(declaration) {
+            return signature.scheme().return_schema().cloned();
+        }
+        let pending = self.declaration_inference.pending(declaration)?;
+        if let Some(shape) = pending.provisional() {
+            return shape.return_schema.clone();
+        }
+        pending.generalized()?.return_schema().cloned()
+    }
+
+    pub(super) fn local_function_signature(
+        &self,
+        declaration: FunctionDeclarationId,
+    ) -> Option<super::FunctionSig> {
+        if let Some(signature) = self.declaration_inference.checked(declaration) {
+            return Some(signature.clone());
+        }
+        let pending = self.declaration_inference.pending(declaration)?;
+        let (params, return_ty, return_schema, explicit_return) = if let Some(shape) = pending.provisional() {
+            let params = shape
+                .params()
+                .iter()
+                .map(|param| {
+                    Some(FunctionParamSig {
+                        ty: self.type_constraints.resolve(&param.signature.ty).ok()?,
+                        ..param.signature.clone()
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            (
+                params,
+                self.type_constraints.resolve(shape.return_ty()).ok()?,
+                shape.return_schema.clone(),
+                shape.explicit_return,
+            )
+        } else {
+            let callable = pending.generalized()?;
+            if !callable.type_parameters().is_empty() || !callable.row_parameters().is_empty() {
+                return None;
+            }
+            let params = callable
+                .params()
+                .iter()
+                .map(|parameter| {
+                    let super::schemes::SchemeType::Ground(ty) = &parameter.ty else {
+                        return None;
+                    };
+                    Some(FunctionParamSig {
+                        name: parameter.name,
+                        ty: ty.clone(),
+                        schema_expectation: parameter.schema_expectation.clone(),
+                        defaulted: parameter.defaulted,
+                        rest: parameter.rest,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let super::schemes::SchemeType::Ground(return_ty) = callable.return_type() else {
+                return None;
+            };
+            (
+                params,
+                return_ty.clone(),
+                callable.return_schema().cloned(),
+                callable.explicit_return(),
+            )
+        };
+        let effects = self.declaration_effects(pending.effect_declaration());
+        let inferred_effects = pending
+            .effect_declaration()
+            .is_some_and(|id| self.effect_graph.is_inferred(id));
+        super::FunctionSig::ground(
+            pending.kind(),
+            pending.effect_declaration(),
+            pending.is_alias,
+            pending.definition(),
+            pending.definition_target(),
+            params,
+            return_ty,
+            return_schema,
+            effects,
+            inferred_effects,
+            explicit_return,
+        )
+    }
+
+    pub(super) fn update_pending_return_type(
+        &mut self,
+        program: &ArenaProgram,
+        def: &crate::syntax::arena::ArenaFunctionDef,
+        ty: Type,
+    ) {
+        let declaration = FunctionDeclarationId::new(
+            self.effect_declaration_id(program, def.body),
+        );
+        if let Some(signature) = self.declaration_inference.pending_mut(declaration)
+            && let Some(shape) = signature.provisional_mut()
+        {
+            shape.return_ty = ty;
+        }
+    }
+
+    pub(super) fn checked_function_sig_arena(
+        &mut self,
+        program: &ArenaProgram,
+        def_id: FunctionDefId,
+        effect_fact: Option<&super::FunctionEffectFact>,
+    ) -> Option<super::FunctionSig> {
+        let def = program.arena.function_def(def_id);
+        let effect_declaration = self.effect_declaration_id(program, def.body);
+        let declaration = FunctionDeclarationId::new(effect_declaration);
+        self.generalize_pending_function(program, def_id)?;
+        let pending = self.declaration_inference.pending(declaration)?.clone();
+        let callable = Arc::clone(pending.generalized()?);
+        let effects = effect_fact.and_then(|fact| fact.effective.clone());
+        let inferred_effects = effect_fact.is_some_and(|fact| fact.inferred);
+        let signature = super::FunctionSig {
+            effect_declaration: pending.effect_declaration,
+            is_alias: pending.is_alias,
+            definition: pending.definition,
+            definition_target: pending.definition_target,
+            scheme: Arc::new(
+                TypeScheme::with_callable(
+                    pending.kind,
+                    callable,
+                    effects,
+                    inferred_effects,
+                )
+                .ok()?,
+            ),
+        };
+        self.declaration_inference
+            .mark_checked(declaration, signature.clone())
+            .ok()?;
+        self.publish_function_declaration(program, def_id, match pending.kind {
+            super::schemes::SchemeCallableKind::Pure => CheckedFunctionKind::Pure,
+            super::schemes::SchemeCallableKind::Proc => CheckedFunctionKind::Proc,
+            super::schemes::SchemeCallableKind::Stream => CheckedFunctionKind::Stream,
+        }, Some(&signature));
+        Some(signature)
+    }
+
+    pub(super) fn finalize_function_declarations(
+        &mut self,
+        program: &ArenaProgram,
+        facts: &std::collections::BTreeMap<super::EffectDeclarationId, super::FunctionEffectFact>,
+    ) {
+        let declarations = self
+            .declaration_inference
+            .pending_entries()
+            .filter_map(|(id, pending)| {
+                let target = pending.definition_target()?;
+                Some((target.definition, pending.effect_declaration()))
+            })
+            .collect::<Vec<_>>();
+        for (def_id, effect_declaration) in declarations {
+            let effect_fact = effect_declaration.and_then(|id| facts.get(&id));
+            self.checked_function_sig_arena(program, def_id, effect_fact);
+        }
+    }
+
+    pub(super) fn finalize_user_module_functions(
+        &self,
+        program: &ArenaProgram,
+        module: &ArenaUserModule,
+        signature: &mut UserModuleSig,
+    ) {
+        for statement in program.arena.stmt_ids(module.statements) {
+            let ArenaStmtKind::Export(inner) = program.arena.stmt(statement).kind else {
+                continue;
+            };
+            let (def_id, kind) = match program.arena.stmt(inner).kind {
+                ArenaStmtKind::ProcDef(def_id) => (def_id, CheckedFunctionKind::Proc),
+                ArenaStmtKind::PureDef(def_id) => (def_id, CheckedFunctionKind::Pure),
+                ArenaStmtKind::StreamDef(def_id) => (def_id, CheckedFunctionKind::Stream),
+                _ => continue,
+            };
+            let def = program.arena.function_def(def_id);
+            let declaration = FunctionDeclarationId::new(self.effect_declaration_id(program, def.body));
+            let Some(function) = self.declaration_inference.checked(declaration).cloned() else {
+                continue;
+            };
+            match kind {
+                CheckedFunctionKind::Proc => { signature.procs.insert(def.name, function); }
+                CheckedFunctionKind::Pure => { signature.pures.insert(def.name, function); }
+                CheckedFunctionKind::Stream => { signature.streams.insert(def.name, function); }
+                CheckedFunctionKind::CliMain => unreachable!(),
+            }
+        }
+    }
+
     /// Resolve exported type headers before the entry selects its argument domain.
     pub(super) fn module_type_headers(
         view: &CheckBundleView<'_>,
@@ -320,10 +607,7 @@ impl Checker {
                 }
                 ArenaStmtKind::PureDef(def_id) => {
                     let def = program.arena.function_def(def_id);
-                    let mut sig = self.function_sig_arena(program, source, def_id, CheckedFunctionKind::Pure);
-                    if def.return_ty_defaulted {
-                        sig.return_ty = Type::Unknown;
-                    }
+                    let sig = self.function_sig_arena(program, source, def_id, CheckedFunctionKind::Pure);
                     self.pures.insert(def.name, sig);
                 }
                 ArenaStmtKind::StreamDef(def_id) => {
@@ -466,10 +750,7 @@ impl Checker {
                             DiagnosticCode::CheckDuplicateName,
                         );
                     }
-                    let mut sig = self.function_sig_arena(program, source, def_id, CheckedFunctionKind::Pure);
-                    if def.return_ty_defaulted {
-                        sig.return_ty = Type::Unknown;
-                    }
+                    let sig = self.function_sig_arena(program, source, def_id, CheckedFunctionKind::Pure);
                     self.pures.insert(def.name, sig);
                 }
                 ArenaStmtKind::StreamDef(def_id) => {
@@ -567,23 +848,14 @@ impl Checker {
                         ArenaStmtKind::ProcDef(def_id) => {
                             let def = program.arena.function_def(def_id).clone();
                             self.check_function_arena(program, source, &def, false);
-                            exports
-                                .procs
-                                .insert(def.name, self.function_sig_arena(program, source, def_id, CheckedFunctionKind::Proc));
                         }
                         ArenaStmtKind::PureDef(def_id) => {
                             let def = program.arena.function_def(def_id).clone();
                             self.check_function_arena(program, source, &def, true);
-                            exports
-                                .pures
-                                .insert(def.name, self.function_sig_arena(program, source, def_id, CheckedFunctionKind::Pure));
                         }
                         ArenaStmtKind::StreamDef(def_id) => {
                             let def = program.arena.function_def(def_id).clone();
                             self.check_stream_function_arena(program, source, &def);
-                            exports
-                                .streams
-                                .insert(def.name, self.function_sig_arena(program, source, def_id, CheckedFunctionKind::Stream));
                         }
                         ArenaStmtKind::TypeDef(def_id) => {
                             let def = program.arena.type_def(def_id);
@@ -737,13 +1009,18 @@ impl Checker {
         _source: &str,
         def_id: FunctionDefId,
         kind: CheckedFunctionKind,
-    ) -> FunctionSig {
+    ) -> FunctionDeclarationId {
         let def = program.arena.function_def(def_id);
         let effect_declaration = self.effect_declaration_id(program, def.body);
-        let signature = FunctionSig {
+        let declaration = FunctionDeclarationId::new(effect_declaration);
+        let signature = PendingFunctionSig {
+            kind: match kind {
+                CheckedFunctionKind::Pure => super::schemes::SchemeCallableKind::Pure,
+                CheckedFunctionKind::Proc => super::schemes::SchemeCallableKind::Proc,
+                CheckedFunctionKind::Stream => super::schemes::SchemeCallableKind::Stream,
+                CheckedFunctionKind::CliMain => unreachable!(),
+            },
             effect_declaration: Some(effect_declaration),
-            inferred_effects: self.effect_graph.is_inferred(effect_declaration),
-            explicit_return: !def.return_ty_defaulted,
             is_alias: false,
             definition: Some(program.arena.span(program.arena.block(def.body).span)),
             definition_target: Some(super::CheckedFunctionTarget {
@@ -751,68 +1028,106 @@ impl Checker {
                 namespace: self.current_namespace,
                 name: def.name,
             }),
-            params: program
-                .arena
-                .params(def.params)
-                .iter()
-                .map(|param| FunctionParamSig {
-                    name: param.name,
-                    ty: self
-                        .checked_parameter_type(program, param)
-                        .unwrap_or_else(|| {
-                            param.annotation.map_or(Type::Unknown, |annotation| {
-                                self.type_from_arena(program, annotation)
-                            })
-                        }),
-                    schema_expectation: param.annotation.and_then(|annotation| {
+            solver_level: 1,
+            return_authority: if def.return_ty_defaulted {
+                TypeAuthority::Inferred
+            } else {
+                TypeAuthority::Explicit
+            },
+            body_checked: false,
+            generalizable: true,
+            callable: PendingCallable::Provisional(PendingCallableShape {
+                params: program
+                    .arena
+                    .params(def.params)
+                    .iter()
+                    .map(|param| PendingFunctionParamSig {
+                        signature: FunctionParamSig {
+                            name: param.name,
+                            ty: self
+                                .checked_parameter_type(program, param)
+                                .unwrap_or_else(|| {
+                                    param.annotation.map_or(Type::Unknown, |annotation| {
+                                        self.type_from_arena(program, annotation)
+                                    })
+                                }),
+                            schema_expectation: param.annotation.and_then(|annotation| {
+                                self.record_constructors
+                                    .annotation_expectation(
+                                        &program.arena,
+                                        annotation,
+                                        self.current_namespace,
+                                    )
+                                    .ok()
+                            }),
+                            defaulted: param.default.is_some(),
+                            rest: param.rest,
+                        },
+                        authority: if param.annotation.is_some() {
+                            TypeAuthority::Explicit
+                        } else if param.default.is_some()
+                            && self.checked_parameter_type(program, param).is_some()
+                        {
+                            TypeAuthority::Default
+                        } else {
+                            TypeAuthority::Inferred
+                        },
+                    })
+                    .collect(),
+                return_ty: self.type_from_arena(program, def.return_ty),
+                return_schema: (!def.return_ty_defaulted)
+                    .then(|| {
                         self.record_constructors
                             .annotation_expectation(
                                 &program.arena,
-                                annotation,
+                                def.return_ty,
                                 self.current_namespace,
                             )
                             .ok()
-                    }),
-                    defaulted: param.default.is_some(),
-                    rest: param.rest,
-                })
-                .collect(),
-            return_ty: self.type_from_arena(program, def.return_ty),
-            return_schema: (!def.return_ty_defaulted)
-                .then(|| {
-                    self.record_constructors
-                        .annotation_expectation(
-                            &program.arena,
-                            def.return_ty,
-                            self.current_namespace,
-                        )
-                        .ok()
-                })
-                .flatten(),
-            effects: self.effective_function_effects(program, def),
+                    })
+                    .flatten(),
+                explicit_return: !def.return_ty_defaulted,
+            }),
         };
-        self.publish_function_declaration(program, def_id, kind, Some(&signature));
-        signature
+        self.declaration_inference
+            .insert_pending(declaration, signature);
+        self.publish_function_declaration(program, def_id, kind, None);
+        declaration
     }
 
 }
 
 
-pub(super) fn callable_type_from_function_signature(sig: &FunctionSig) -> super::CallableType {
-    super::CallableType {
-        params: sig
-            .params
-            .iter()
-            .map(|param| super::CallableParamType {
-                name: param.name,
-                ty: param.ty.clone(),
-                defaulted: param.defaulted,
-                rest: param.rest,
-            })
-            .collect(),
-        return_ty: Box::new(sig.return_ty.clone()),
-        effects: sig.effects.clone(),
+pub(super) fn callable_type_from_function_signature(
+    sig: &FunctionSig,
+) -> Option<super::CallableType> {
+    let scheme = sig.scheme();
+    if !scheme.type_parameters().is_empty() || !scheme.row_parameters().is_empty() {
+        return None;
     }
+    let params = scheme
+        .params()
+        .iter()
+        .map(|parameter| {
+            let super::super::schemes::SchemeType::Ground(ty) = &parameter.ty else {
+                return None;
+            };
+            Some(super::CallableParamType {
+                name: parameter.name,
+                ty: ty.clone(),
+                defaulted: parameter.defaulted,
+                rest: parameter.rest,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let super::super::schemes::SchemeType::Ground(return_ty) = scheme.return_type() else {
+        return None;
+    };
+    Some(super::CallableType {
+        params,
+        return_ty: Box::new(return_ty.clone()),
+        effects: scheme.effects().map(<[_]>::to_vec),
+    })
 }
 
 /// A module names its own error families bare, while its importer spells
@@ -835,10 +1150,9 @@ fn qualify_imported_error_types(mut module: UserModuleSig, namespace: Name) -> U
         .chain(module.pures.values_mut())
         .chain(module.streams.values_mut())
     {
-        for param in &mut sig.params {
-            qualify_error_type(&mut param.ty, namespace, &families);
-        }
-        qualify_error_type(&mut sig.return_ty, namespace, &families);
+        sig.scheme = Arc::new(sig.scheme.map_ground_types(|ty| {
+            qualify_error_type(ty, namespace, &families);
+        }));
     }
     module
 }
@@ -881,22 +1195,20 @@ fn module_type_from_user_signature(module: &UserModuleSig) -> Type {
         );
     }
     for (name, sig) in &module.procs {
-        exports.insert(
-            *name,
-            super::ModuleExportType::Proc {
-                sig: callable_type_from_function_signature(sig),
-                optional: false,
-            },
-        );
+        if let Some(sig) = callable_type_from_function_signature(sig) {
+            exports.insert(
+                *name,
+                super::ModuleExportType::Proc { sig, optional: false },
+            );
+        }
     }
     for (name, sig) in &module.pures {
-        exports.insert(
-            *name,
-            super::ModuleExportType::Pure {
-                sig: callable_type_from_function_signature(sig),
-                optional: false,
-            },
-        );
+        if let Some(sig) = callable_type_from_function_signature(sig) {
+            exports.insert(
+                *name,
+                super::ModuleExportType::Pure { sig, optional: false },
+            );
+        }
     }
     // The checker has every export of a statically imported module, so its
     // type is the module's whole surface.
