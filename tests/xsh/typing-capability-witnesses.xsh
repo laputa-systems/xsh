@@ -16,9 +16,11 @@ pure name_of(value) {
 let integer: Int = identity(42)
 let text: Str = identity("demo")
 let bool: Bool = identity(false)
+let sizes: List[UInt] = identity([1KiB, 2KiB])
 assert integer == 42
 assert text == "demo"
 assert bool == false
+assert sizes == [1KiB, 2KiB]
 assert !bool
 let package_name: Str = name_of({name: "package", version: "1.0"})
 let numeric_name: Int = name_of({name: 42, enabled: true})

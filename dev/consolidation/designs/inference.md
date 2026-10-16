@@ -106,6 +106,22 @@ driver writers provide no argument type evidence. A checked type fact alone
 cannot change a signed literal or an annotated empty local into a different
 generic substitution.
 
+The private Full IR gives each ordinary captured lexical binding a dense
+identity and owner. Each identity must have exactly one driver writer, and the
+verifier matches that writer to its payload name, slot, owner, and source span.
+Named driver slots must carry an identity owned by that driver program, and an
+assignment can use only a defining writer already visited earlier in the same
+program. An imported module's same-named writer cannot authorize a root slot.
+The verifier derives the writer's actual type from runtime validation, a
+registered module type, or its initializer, then checks the capture type
+against that result. Runtime capture lookup uses the same identity to select
+the defining value. A name-only lookup does not satisfy this invariant. The
+built-in `args` binding is the only writerless exception. Its captures must be
+immutable and typed `List[Str]` or `List[Bytes]`, and runtime checks the value
+against that type. Its driver slots also require one of those item types. A
+capture without a proven source type remains available to ordinary execution
+but cannot justify a generic substitution.
+
 The first checkpoint leaves the approved broader acceptance in force. Later
 inference coverage includes aliases, declaration reordering,
 alpha-renaming, nested and optional record fields, mutation-invalidated
@@ -505,10 +521,10 @@ The integrator owns the coherent checker-to-executor pipeline and its
 interfaces. Disjoint checker, encoding, lowering, verifier, runtime,
 documentation, and testing lanes may overlap while consolidation is active,
 under exclusive source ownership and agreed boundaries. Shared files stay
-serialized by their owner. Main inference integration and its accepted
-performance baseline wait until consolidation closes. The integrator then
-merges the lanes at reviewed boundaries so every published scheme fact has a
-consumer.
+serialized by their owner. The first integrated slice may be qualified in an
+isolated worktree during consolidation. Main inference integration and its
+accepted performance baseline wait until consolidation closes. Every published
+scheme fact must have a consumer before the slice is integrated.
 
 **Union-find prerequisite.** Own `src/sema/constraints.rs` only. Start after the
 frozen 400-alias red baseline is recorded. Preserve public methods and error
@@ -564,14 +580,15 @@ The completed source-only Clippy commits own these paths:
   `src/runtime/eval/lowered_run/module_net.rs`,
   `src/runtime/eval/net_job.rs`, and `src/runtime/eval/route_witness.rs`.
 
-Integrate or rebase those commits before the rank-1 compiler lane starts.
+Integrate or rebase those commits before main inference integration starts.
 Preserve their changes and do not repeat their Clippy cleanup.
 
 The union-find prerequisite and disjoint rank-1 compiler lanes can proceed in
 isolated worktrees while consolidation is active, with shared-path edits
-serialized. After consolidation closes, the integrator starts main inference
-integration and the accepted performance baseline. The first inference slice
-does not depend on Lean. Lean remains paused.
+serialized. The first integrated slice can be qualified in isolation. Main
+integration and the accepted performance baseline remain gated on consolidation
+closing and acceptance of the union-find prerequisite. The first inference
+slice does not depend on Lean. Lean remains paused.
 
 ## Focused acceptance and instrumentation
 

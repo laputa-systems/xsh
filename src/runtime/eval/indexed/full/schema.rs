@@ -3,14 +3,15 @@ use super::{
     BuildPatternIdSlots, BuildStmtId, DecodeContext, DurationValue,
     EFFECT_CANCELLATION, EFFECT_CWD, EFFECT_DEFER,
     EFFECT_DYNAMIC_CALL, EFFECT_ENV, EFFECT_HOST, EFFECT_PROCESS, EFFECT_PROPAGATE, EFFECT_TRACE,
-    FloatValue, FullBuilder, FullCodec, FullCursor, FullDecoder, FullExecution,
+    FloatValue, FullBuilder, FullCodec, FullCursor, FullDecoder, FullExecution, IR_NONE,
     FullPayload,
     FunctionName, FxHashMap, IrBuildError, IrVerifyError, LoweredAssignPath, LoweredCallArg,
     LoweredCompQualifiers, LoweredCompTarget, LoweredErrorExpr, LoweredFmtPart,
     LoweredFunctionKey, LoweredPipelineStage, LoweredProcessCommandArgv,
     LoweredProcessCommandBuilderEntry, LoweredRecordEntry, LoweredRecordUpdates,
     LoweredRunCapture, LoweredRunEnv, LoweredRunPipelineSegment, LoweredSpawnRun,
-    LoweredModuleExport, LoweredStrPredicate, LoweredTopLevelSlot, LoweredType, LoweredTypeCheck,
+    LoweredBindingIdentity, LoweredModuleExport, LoweredStrPredicate, LoweredTopLevelSlot,
+    LoweredType, LoweredTypeCheck,
     LoweredValue, Name, NameText, PathValue,
     PreparedConstantValue, QualifiedName, RegexValue, RuntimeOp, ScanBytes, ScanCheck, Span,
     Type, text_hole_kind, verify_node_metadata,
@@ -1959,6 +1960,9 @@ macro_rules! driver_encode_field {
             IrBuildError::format("signal_hook_slot_overflow", Some($span), 0, 0)
         })?);
     };
+    ($field:ident, $builder:ident, $output:ident, $span:ident, identity) => {
+        $output.push($builder.intern_binding_identity(*$field)?);
+    };
 }
 
 macro_rules! driver_borrow_field {
@@ -1993,6 +1997,27 @@ macro_rules! driver_verify_field {
             return Err(IrVerifyError::new(
                 "signal hook slot count does not match its driver step",
             ));
+        }
+    };
+    ($ty:ty, $decoder:ident, $payload:ident, $expected:ident, $child:ident, identity) => {
+        let binding_identity = u32::decode($decoder, $payload)?;
+        let identity = $decoder
+            .store
+            .binding_identities
+            .get(binding_identity as usize)
+            .ok_or_else(|| IrVerifyError::new("driver binding identity is out of bounds"))?;
+        if identity.flags & !1 != 0 || identity.reserved != [0; 3] {
+            return Err(IrVerifyError::new("driver binding identity metadata is invalid"));
+        }
+        let name = $decoder.store.string(identity.name)?;
+        if name.is_empty() {
+            return Err(IrVerifyError::new("driver binding identity name is empty"));
+        }
+        if identity.owner != IR_NONE {
+            $decoder.store.string(identity.owner)?;
+        }
+        if identity.flags & 1 != 0 && (name != "args" || identity.owner != IR_NONE) {
+            return Err(IrVerifyError::new("built-in binding identity is invalid"));
         }
     };
 }
@@ -2116,6 +2141,7 @@ driver_schema! {
     }
     Assign {
         target: Name => Name,
+        binding_identity: LoweredBindingIdentity => u32 [identity],
         op: AssignOp => AssignOp,
         value: BuildExprId => BuildExprId,
         span: Span => Span,
