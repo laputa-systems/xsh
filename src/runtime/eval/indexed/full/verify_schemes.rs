@@ -1300,7 +1300,6 @@ fn verify_instantiated_call_arguments(
     let mut binder_evidence = SchemeBinderEvidence::default();
     for (expected, expected_scheme_type, is_splice, actual) in &checked_arguments {
         match actual {
-            CheckedArgumentType::EmptyList(_) => {}
             CheckedArgumentType::Known(actual) => {
                 ensure_closed_type(actual)?;
                 if !actual.matches_expected(expected) {
