@@ -17684,6 +17684,120 @@ run true
     }
 
     #[test]
+    fn full_verifier_checks_generic_list_argument_contents() {
+        let source = r#"pure choose(prefix, values: List[Union[Int, Str]]) { prefix }
+pure use_empty() -> Bool { choose(false, []) }
+pure use_heterogeneous() -> Bool {
+  choose(false, [2, "x"])
+}
+pure identity(value) { value }
+pure use_annotated_empty() -> List[Int] {
+  let empty: List[Int] = []
+  identity(empty)
+}
+"#;
+        let program = fixture("generic-list-arguments.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+
+        let calls = scheme_fixture_calls(&program, "choose");
+        assert_eq!(calls.len(), 2);
+        let decoder = stage_view_decoder(&program.store);
+        let call_arguments = calls
+            .iter()
+            .map(|instruction| scheme_fixture_call_arguments(&program, *instruction))
+            .collect::<Vec<_>>();
+        let empty_call = call_arguments
+            .iter()
+            .position(|arguments| {
+                let value = arguments[1].1 as usize;
+                matches!(decoder.expression_view(value), Ok(schema::ExprView::List(mut items)) if items.next().is_none())
+            })
+            .expect("fixed empty list call exists");
+        let heterogeneous_call = 1 - empty_call;
+        let list_instruction = call_arguments[heterogeneous_call][1].1 as usize;
+        let schema::ExprView::List(mut values) = decoder.expression_view(list_instruction).unwrap()
+        else {
+            panic!("heterogeneous argument is a list literal");
+        };
+        let list_values = values
+            .by_ref()
+            .map(|value| value.unwrap().raw() as usize)
+            .collect::<Vec<_>>();
+        assert_eq!(list_values.len(), 2);
+        let string_value = list_values[1];
+        assert_eq!(program.store.tags[string_value], FullTag::ExprStr);
+
+        let use_heterogeneous = program
+            .store
+            .functions
+            .iter()
+            .position(|function| program.store.string(function.name).unwrap() == "use_heterogeneous")
+            .expect("heterogeneous caller exists");
+        let bool_value = program
+            .store
+            .function_instruction_range(use_heterogeneous)
+            .unwrap()
+            .find(|instruction| program.store.tags[*instruction] == FullTag::ExprBool)
+            .expect("heterogeneous caller contains a Bool literal");
+        let mut wrong_list_item = program.clone();
+        wrong_list_item.store.tags[string_value] = FullTag::ExprBool;
+        wrong_list_item.store.data[string_value] = wrong_list_item.store.data[bool_value];
+        let bool_type = SemanticPoolBuilder::default()
+            .intern_type(&mut wrong_list_item.store.semantic, &Type::Bool)
+            .unwrap();
+        if let Some(fact) = wrong_list_item
+            .store
+            .checked_expr_types
+            .iter_mut()
+            .find(|fact| fact.instruction == string_value as u32)
+        {
+            fact.type_id = bool_type;
+        }
+        let error = FullVerifier::verify(&wrong_list_item).unwrap_err();
+        assert!(
+            error.message.contains("generic list item does not match its checked parameter slot"),
+            "{}",
+            error.message
+        );
+
+        let calls = scheme_fixture_calls(&program, "identity");
+        assert_eq!(calls.len(), 1);
+        let annotated_empty_call = calls
+            .iter()
+            .find(|instruction| {
+                program
+                    .store
+                    .function_instruction_range(scheme_fixture_function(&program, "use_annotated_empty"))
+                    .unwrap()
+                    .contains(&(**instruction as usize))
+            })
+            .copied()
+            .expect("annotated empty whole-value call exists");
+        let mut wrong_empty_type = program.clone();
+        let uint_list = SemanticPoolBuilder::default()
+            .intern_type(
+                &mut wrong_empty_type.store.semantic,
+                &Type::List(Box::new(Type::UInt)),
+            )
+            .unwrap();
+        let instantiation = wrong_empty_type
+            .store
+            .call_instantiations
+            .iter()
+            .find(|row| row.instruction == annotated_empty_call)
+            .unwrap();
+        wrong_empty_type.store.call_type_arguments
+            [instantiation.type_arguments.start as usize]
+            .ty = uint_list;
+        wrong_empty_type.store.checked_expr_types
+            .iter_mut()
+            .find(|fact| fact.instruction == annotated_empty_call)
+            .unwrap()
+            .type_id = uint_list;
+        assert!(FullVerifier::verify(&wrong_empty_type).is_err());
+    }
+
+    #[test]
     fn full_verifier_preserves_unsigned_integer_generic_arguments() {
         let source = "pure identity(value) { value }\n\
                       pure run_size() -> UInt { identity(1KiB) }\n";
