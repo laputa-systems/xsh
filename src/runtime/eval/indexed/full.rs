@@ -18885,16 +18885,16 @@ run true
         let mut program = shadowed_driver_binding_read_fixture();
         FullVerifier::verify(&program).unwrap();
         let _symbols = program.symbol_owner().enter();
-        let selected_name = program
+        let selected_identity = program
             .store
             .binding_identities
             .iter()
-            .find(|identity| {
+            .position(|identity| {
                 identity.owner == IR_NONE
                     && program.store.string(identity.name).unwrap() == "selected"
             })
-            .expect("first selected binding exists")
-            .name;
+            .expect("first selected binding exists") as u32;
+        let selected_name = program.store.binding_identities[selected_identity as usize].name;
         let later_identity = program
             .store
             .binding_identities
@@ -18928,6 +18928,36 @@ run true
             panic!("later binding writer has a let payload");
         };
         assert!(target.with_str(|name| name == "later"));
+
+        let mut after_step = None;
+        for step_index in 0..program.driver_step_count().unwrap() {
+            let view = program.driver_step_view(step_index).unwrap();
+            if view.tag() != FullDriverTag::Let {
+                continue;
+            }
+            let execution = view.execution().unwrap();
+            let payload = view.payload().unwrap();
+            let schema::DriverPayloadView::Let { target, .. } =
+                view.decode_payload(&execution, payload).unwrap()
+            else {
+                panic!("let driver step has a let payload");
+            };
+            if target.with_str(|name| name == "after") {
+                after_step = Some(view.index());
+                break;
+            }
+        }
+        let after_step = after_step.expect("later binding read has a driver step");
+        let after_range = program.store.driver_steps[after_step]
+            .slots
+            .bounds(program.store.driver_slots.len())
+            .unwrap();
+        let previous_binding_slot = program.store.driver_slots[after_range.clone()]
+            .iter()
+            .position(|slot| slot.binding_identity == selected_identity)
+            .expect("post-shadow step has the earlier selected slot");
+        let removed_slot = after_range.start + previous_binding_slot;
+
         let selected_payload_name = Name::intern(program.store.string(selected_name).unwrap())
             .symbol()
             .raw();
@@ -18938,6 +18968,14 @@ run true
         for slot in &mut program.store.driver_slots {
             if slot.binding_identity == later_identity {
                 slot.name = selected_name;
+            }
+        }
+        program.store.driver_slots.remove(removed_slot);
+        for (step_index, step) in program.store.driver_steps.iter_mut().enumerate() {
+            if step_index == after_step {
+                step.slots.len = step.slots.len.checked_sub(1).unwrap();
+            } else if step_index > after_step {
+                step.slots.start = step.slots.start.checked_sub(1).unwrap();
             }
         }
         let mut sync_rows = Vec::new();
@@ -18999,6 +19037,7 @@ run true
             }
         }
         assert_eq!(selected_writers.len(), 2);
+        assert_ne!(selected_writers[0].1, selected_writers[1].1);
 
         let mut selected_reads = Vec::new();
         for step_index in 0..program.driver_step_count().unwrap() {
@@ -19339,13 +19378,71 @@ run true
             .iter()
             .position(|function| program.store.string(function.name).unwrap() == "parameter_shadow")
             .expect("parameter shadow function exists");
-        let mut parameter_captures = program.store.functions[parameter_shadow]
-            .captures
-            .bounds(program.store.captures.len())
+        let parameter_range = program.store.functions[parameter_shadow]
+            .params
+            .bounds(program.store.params.len())
             .unwrap();
-        assert!(!parameter_captures.any(|capture| {
-            program.store.string(program.store.captures[capture].name).unwrap() == "flag"
-        }));
+        assert_eq!(parameter_range.len(), 1);
+        assert_eq!(
+            program
+                .store
+                .string(program.store.params[parameter_range.start].name)
+                .unwrap(),
+            "flag"
+        );
+        let call_instructions = [
+            FullTag::ExprCall,
+            FullTag::ExprDirectPureCall,
+            FullTag::ExprExternalCall,
+            FullTag::ExprDynamicCall,
+            FullTag::ExprSelfCall,
+            FullTag::ExprTypedCall,
+        ]
+        .into_iter()
+        .flat_map(|tag| function_instruction_indices(&program, "parameter_shadow", tag))
+        .collect::<Vec<_>>();
+        assert_eq!(call_instructions.len(), 1);
+        let call_instruction = call_instructions[0];
+        let execution = program.function_view_at(parameter_shadow).unwrap().execution().unwrap();
+        let call = schema::ExprView::decode(
+            &execution,
+            program.store.tags[call_instruction],
+            FullPayload {
+                store: &program.store,
+                cursor: FullCursor::new(
+                    program
+                        .store
+                        .payload(program.store.data[call_instruction].range())
+                        .unwrap(),
+                ),
+            },
+        )
+        .unwrap();
+        let mut arguments = match call {
+            schema::ExprView::Call { args, .. }
+            | schema::ExprView::DirectPureCall { args, .. }
+            | schema::ExprView::ExternalCall { args, .. }
+            | schema::ExprView::DynamicCall { args, .. }
+            | schema::ExprView::SelfCall { args, .. }
+            | schema::ExprView::TypedCall { args, .. } => args,
+            _ => panic!("parameter shadow uses a function call"),
+        };
+        let argument = arguments
+            .next()
+            .expect("identity call has one argument")
+            .unwrap();
+        assert!(arguments.next().is_none());
+        let super::decode::CallArgView::Single(argument) = argument else {
+            panic!("identity call passes the parameter directly");
+        };
+        let argument = argument.raw() as usize;
+        assert_eq!(program.store.tags[argument], FullTag::ExprParam);
+        let argument_payload = program
+            .store
+            .payload(program.store.data[argument].range())
+            .unwrap();
+        assert_eq!(argument_payload.len(), 1);
+        assert_eq!(argument_payload[0] as usize, 0);
 
         let mut wrong_origin = program.clone();
         wrong_origin.store.captures[module_capture].binding_identity = root_identity;
