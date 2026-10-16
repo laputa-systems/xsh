@@ -5037,15 +5037,17 @@ impl<'a> FullDecoder<'a> {
         &self,
         use_instruction: usize,
         slot: usize,
+        charge: &mut impl FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<Option<usize>, IrVerifyError> {
         if !self.instruction_range.contains(&use_instruction) {
             return Err(IrVerifyError::new(
                 "generic argument use is outside its executable owner",
             ));
         }
-        let temporary = self.is_temporary_slot(slot)?;
+        let temporary = self.is_temporary_slot(slot, charge)?;
         let mut scoped_initializers = Vec::new();
         for instruction in self.instruction_range.clone() {
+            charge(1)?;
             if self.store.tags[instruction] != FullTag::ExprMatch {
                 continue;
             }
@@ -5057,6 +5059,7 @@ impl<'a> FullDecoder<'a> {
             let Some(arm) = arms.next() else {
                 continue;
             };
+            charge(1)?;
             let (pattern, guard, body) = arm?;
             if arms.next().is_some() || guard.is_some() {
                 continue;
@@ -5067,14 +5070,14 @@ impl<'a> FullDecoder<'a> {
             ) {
                 continue;
             }
-            if self.match_bind_body_reaches_use(body.raw() as usize, use_instruction)? {
+            if self.match_bind_body_reaches_use(body.raw() as usize, use_instruction, charge)? {
                 scoped_initializers.push(value.raw() as usize);
             }
         }
         if scoped_initializers.is_empty() && !temporary {
             return Ok(None);
         }
-        if self.is_parameter_or_capture_slot(slot)? {
+        if self.is_parameter_or_capture_slot(slot, charge)? {
             return Err(IrVerifyError::new(
                 "generic argument MatchExpr binding aliases a parameter or capture",
             ));
@@ -5084,7 +5087,8 @@ impl<'a> FullDecoder<'a> {
                 "generic argument temporary is not bound on a unique path to its use",
             ));
         };
-        let writers = self.temporary_slot_writers(&BTreeSet::from([slot]))?;
+        let writers = self
+            .temporary_slot_writers_with_charge(&BTreeSet::from([slot]), charge)?;
         let Some(writers) = writers.get(&slot) else {
             return Err(IrVerifyError::new(
                 "generic argument temporary has no MatchExpr initializer",
@@ -5108,7 +5112,11 @@ impl<'a> FullDecoder<'a> {
         Ok(Some(*initializer))
     }
 
-    fn is_parameter_or_capture_slot(&self, slot: usize) -> Result<bool, IrVerifyError> {
+    fn is_parameter_or_capture_slot(
+        &self,
+        slot: usize,
+        charge: &mut impl FnMut(usize) -> Result<(), IrVerifyError>,
+    ) -> Result<bool, IrVerifyError> {
         if driver_owner_index(self.owner).is_some() {
             return Ok(false);
         }
@@ -5123,6 +5131,7 @@ impl<'a> FullDecoder<'a> {
             .params
             .bounds(self.store.params.len())
             .ok_or_else(|| IrVerifyError::new("generic function parameter range is invalid"))?;
+        charge(params.len())?;
         if slot < params.len() {
             return Ok(true);
         }
@@ -5130,12 +5139,17 @@ impl<'a> FullDecoder<'a> {
             .captures
             .bounds(self.store.captures.len())
             .ok_or_else(|| IrVerifyError::new("generic function capture range is invalid"))?;
+        charge(captures.len())?;
         Ok(self.store.captures[captures].iter().any(|capture| {
             (capture.slot_and_flags & !(1 << 31)) as usize == slot
         }))
     }
 
-    fn is_temporary_slot(&self, slot: usize) -> Result<bool, IrVerifyError> {
+    fn is_temporary_slot(
+        &self,
+        slot: usize,
+        charge: &mut impl FnMut(usize) -> Result<(), IrVerifyError>,
+    ) -> Result<bool, IrVerifyError> {
         if driver_owner_index(self.owner).is_none() {
             let function_id = IrFunctionId::from_raw(self.owner)
                 .ok_or_else(|| IrVerifyError::new("generic argument function owner is invalid"))?;
@@ -5148,6 +5162,7 @@ impl<'a> FullDecoder<'a> {
                 .params
                 .bounds(self.store.params.len())
                 .ok_or_else(|| IrVerifyError::new("generic function parameter range is invalid"))?;
+            charge(params.len())?;
             if slot < params.len() {
                 return Ok(false);
             }
@@ -5155,6 +5170,7 @@ impl<'a> FullDecoder<'a> {
                 .captures
                 .bounds(self.store.captures.len())
                 .ok_or_else(|| IrVerifyError::new("generic function capture range is invalid"))?;
+            charge(captures.len())?;
             if self.store.captures[captures].iter().any(|capture| {
                 (capture.slot_and_flags & !(1 << 31)) as usize == slot
             }) {
@@ -5179,6 +5195,7 @@ impl<'a> FullDecoder<'a> {
             .slots
             .bounds(self.store.driver_slots.len())
             .ok_or_else(|| IrVerifyError::new("generic argument driver slot range is invalid"))?;
+        charge(slots.len())?;
         let Some(driver_slot) = self.store.driver_slots[slots]
             .iter()
             .find(|driver_slot| driver_slot.slot as usize == slot)
@@ -5192,9 +5209,11 @@ impl<'a> FullDecoder<'a> {
         &self,
         mut body: usize,
         use_instruction: usize,
+        charge: &mut impl FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<bool, IrVerifyError> {
         let mut visited = BTreeSet::new();
         for _ in 0..self.instruction_range.len() {
+            charge(1)?;
             if body == use_instruction {
                 return Ok(true);
             }
@@ -5207,6 +5226,7 @@ impl<'a> FullDecoder<'a> {
             let Some(arm) = arms.next() else {
                 return Ok(false);
             };
+            charge(1)?;
             let (pattern, guard, result) = arm?;
             if arms.next().is_some()
                 || guard.is_some()
@@ -5654,16 +5674,27 @@ impl<'a> FullDecoder<'a> {
         &self,
         temporaries: &BTreeSet<usize>,
     ) -> Result<BTreeMap<usize, TemporarySlotWriters>, IrVerifyError> {
+        self.temporary_slot_writers_with_charge(temporaries, &mut |_| Ok(()))
+    }
+
+    fn temporary_slot_writers_with_charge(
+        &self,
+        temporaries: &BTreeSet<usize>,
+        charge: &mut impl FnMut(usize) -> Result<(), IrVerifyError>,
+    ) -> Result<BTreeMap<usize, TemporarySlotWriters>, IrVerifyError> {
         let mut writers: BTreeMap<usize, TemporarySlotWriters> = BTreeMap::new();
         let mut written = Vec::new();
         let mut condition_roots = BTreeSet::new();
         // (MatchExpr, bound slot, matched value) for each unguarded direct bind.
         let mut direct_binds = Vec::new();
         for instruction in self.instruction_range.clone() {
+            charge(1)?;
             let tag = self.store.tags[instruction];
             written.clear();
             if tag.kind() == schema::InstructionKind::Stmt {
-                written.extend(self.statement_written_slots(instruction)?.0);
+                let statement_writes = self.statement_written_slots(instruction)?.0;
+                charge(statement_writes.len())?;
+                written.extend(statement_writes);
                 match tag {
                     FullTag::StmtPatternIf => {
                         let schema::StmtView::PatternIf { mut branches, .. } =
@@ -5672,6 +5703,7 @@ impl<'a> FullDecoder<'a> {
                             unreachable!("statement tag and generated view disagree")
                         };
                         for branch in &mut branches {
+                            charge(1)?;
                             condition_roots.insert(branch?.0.raw() as usize);
                         }
                     }
@@ -5692,6 +5724,7 @@ impl<'a> FullDecoder<'a> {
                     unreachable!("expression tag and generated view disagree")
                 };
                 for arm in &mut arms {
+                    charge(1)?;
                     let (pattern, guard, _) = arm?;
                     let pattern_id = pattern.raw();
                     if let schema::PatternView::Bind { slot } =
@@ -5703,7 +5736,9 @@ impl<'a> FullDecoder<'a> {
                         }
                         continue;
                     }
-                    written.extend(self.pattern_capture_slots(pattern_id as usize)?);
+                    let capture_slots = self.pattern_capture_slots(pattern_id as usize)?;
+                    charge(capture_slots.len())?;
+                    written.extend(capture_slots);
                 }
             } else if tag == FullTag::ExprPipeline {
                 let schema::ExprView::ListPipeline { mut stages, .. } =
@@ -5712,9 +5747,10 @@ impl<'a> FullDecoder<'a> {
                     unreachable!("expression tag and generated view disagree")
                 };
                 for stage in &mut stages {
-                    written.extend(
-                        Self::pipeline_stage_slots(&stage?).into_iter().map(|(slot, _)| slot),
-                    );
+                    charge(1)?;
+                    let stage_slots = Self::pipeline_stage_slots(&stage?);
+                    charge(stage_slots.len())?;
+                    written.extend(stage_slots.into_iter().map(|(slot, _)| slot));
                 }
             } else if tag == FullTag::ExprPatternIf {
                 let schema::ExprView::PatternIf { mut branches, .. } =
@@ -5723,9 +5759,11 @@ impl<'a> FullDecoder<'a> {
                     unreachable!("expression tag and generated view disagree")
                 };
                 for branch in &mut branches {
+                    charge(1)?;
                     let (condition, _, captures) = branch?;
                     condition_roots.insert(condition.raw() as usize);
                     for capture in captures {
+                        charge(1)?;
                         written.push(capture?);
                     }
                 }
@@ -5737,18 +5775,23 @@ impl<'a> FullDecoder<'a> {
                     unreachable!("expression tag and generated view disagree")
                 };
                 for qualifier in &mut qualifiers {
+                    charge(1)?;
                     if let decode::CompQualifierView::For { target, .. } = qualifier? {
+                        let before = written.len();
                         self.comp_target_written_slots(target, &mut written)?;
+                        charge(written.len() - before)?;
                     }
                 }
             }
             for slot in written.drain(..) {
+                charge(1)?;
                 if temporaries.contains(&slot) {
                     writers.entry(slot).or_default().other = true;
                 }
             }
         }
         for (instruction, slot, value) in direct_binds {
+            charge(1)?;
             let entry = writers.entry(slot).or_default();
             if condition_roots.contains(&instruction) {
                 entry.other = true;
@@ -17479,7 +17522,10 @@ run true
             })
             .expect("named call belongs to caller function");
         let instruction_range = program.store.function_instruction_range(function_index).unwrap();
-        let decoder = stage_view_decoder(&program.store);
+        let mut decoder = stage_view_decoder(&program.store);
+        decoder.owner = IrFunctionId::new(function_index).unwrap().raw();
+        decoder.instruction_range = instruction_range.clone();
+        decoder.slot_count = program.store.functions[function_index].slot_count;
         let mut binding_pattern = None;
         for instruction in instruction_range {
             if program.store.tags[instruction] != FullTag::ExprMatch {
@@ -17512,6 +17558,52 @@ run true
         let pattern_payload = pattern_payload.bounds(aliased_binding.store.extra.len()).unwrap();
         aliased_binding.store.extra[pattern_payload.start] = argument_slots[1] as u32;
         assert!(FullVerifier::verify(&aliased_binding).is_err());
+    }
+
+    #[test]
+    fn generic_named_spread_fields_use_the_checked_record_initializer() {
+        let program = fixture(
+            "generic-named-spread-field.xsh",
+            "pure take(value, ignored: Int) { value }\n\
+             let answer = take(...{value: 7}, ignored: 1)\n",
+        );
+        let _symbols = program.symbol_owner().enter();
+        FullVerifier::verify(&program).unwrap();
+        let call = scheme_fixture_call(&program, "take");
+        let arguments = scheme_fixture_call_arguments(&program, call);
+        assert_eq!(arguments.len(), 2);
+        let field_instruction = arguments[0].1 as usize;
+        assert_eq!(program.store.tags[field_instruction], FullTag::ExprField);
+        let field_payload = program
+            .store
+            .payload(program.store.data[field_instruction].range())
+            .unwrap();
+        let base_instruction = field_payload[0] as usize;
+        assert_eq!(program.store.tags[base_instruction], FullTag::ExprParam);
+        let second_argument = arguments[1].1 as usize;
+        assert_eq!(program.store.tags[second_argument], FullTag::ExprParam);
+        let second_payload = program
+            .store
+            .payload(program.store.data[second_argument].range())
+            .unwrap();
+        let second_slot = second_payload[0];
+
+        let mut wrong_field = program.clone();
+        let field_payload_range = wrong_field.store.data[field_instruction]
+            .range()
+            .bounds(wrong_field.store.extra.len())
+            .unwrap();
+        wrong_field.store.extra[field_payload_range.start + 1] =
+            scheme_fixture_string(&program, "ignored");
+        assert!(FullVerifier::verify(&wrong_field).is_err());
+
+        let mut wrong_base = program.clone();
+        let base_payload = wrong_base.store.data[base_instruction]
+            .range()
+            .bounds(wrong_base.store.extra.len())
+            .unwrap();
+        wrong_base.store.extra[base_payload.start] = second_slot;
+        assert!(FullVerifier::verify(&wrong_base).is_err());
     }
 
     fn replace_scheme_fixture_call_arguments(
