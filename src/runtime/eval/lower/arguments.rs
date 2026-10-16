@@ -473,7 +473,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         {
             return None;
         }
-        let mut by_slot = vec![Vec::new(); argument_slots.iter().copied().max()? + 1];
+        let max_slot = argument_slots.iter().copied().max()?;
+        if params.is_none() && max_slot >= args.len() {
+            return None;
+        }
+        let slot_count = max_slot.checked_add(1)?;
+        let mut by_slot = vec![Vec::new(); slot_count];
         for (arg, &slot) in args.iter().zip(argument_slots) { by_slot[slot].push(arg); }
         let mut values = Vec::new();
         for (slot, entries) in by_slot.into_iter().enumerate() {
@@ -732,6 +737,17 @@ mod named_spread_lowering_tests {
                 &lowered.arguments,
                 None,
                 Some(&[0]),
+                None,
+                &mut SlotScope::default(),
+                None,
+                None,
+            )
+            .is_none());
+        assert!(probe
+            .lower_function_call_args(
+                &lowered.arguments,
+                None,
+                Some(&[usize::MAX, 0, 1]),
                 None,
                 &mut SlotScope::default(),
                 None,
