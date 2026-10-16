@@ -1103,7 +1103,7 @@ mod tests {
 
     #[test]
     fn unresolved_nongeneric_material_still_requires_an_annotation() {
-        let source = "let unresolved = []\n";
+        let source = "pure build() { let unresolved = []\n 1 }\n";
         let program = Parser::parse_source_arena_only(SourceId::new(0), source).arena;
         let checked = Checker::check_arena_with_options(
             &program,
