@@ -3757,16 +3757,22 @@ order, after the supplied arguments. A stream producer evaluates its defaults on
 its first pull. Overloads (standard APIs only) are chosen by argument names and
 types.
 
+A `pure` declaration may omit the annotation on a required parameter. The
+checker infers that parameter's type as part of the function's rank-1 scheme.
+Required parameters in `proc` and `stream` declarations, callable types, and
+module contracts need annotations.
+
 ### 9.3 Return types
 
 A function body's tail is its result: the final expression, or a final
 command statement's value. A final `Result[Unit]` call in a `Unit` or
 `Result[Unit]` body propagates as a statement.
 
-Return types may be omitted only on private functions:
+Pure functions can omit their return annotation when the checker infers one
+closed rank-1 scheme from explicit returns and reachable tails. This rule also
+allows exported pure functions to omit return annotations. Recursive pure
+functions still need an explicit return annotation.
 
-- A private `pure` function infers its return type from its explicit returns
-  and reachable tails. All paths must agree on one concrete type.
 - A private `proc` with value tails infers `Result[T]`. A `Result` tail keeps
   its shape, and a plain `T` is wrapped in `Ok`. If every completion is
   Unit-like (no tail value, an `if` without `else`, a bare `return`, or a
@@ -3775,9 +3781,9 @@ Return types may be omitted only on private functions:
   Failure-only completions (`Err(...)` tails and early `return Err(...)`) and
   `?` propagations join into the error type: variants of one family join to
   the family, anything else to `Error`.
-- Exported functions, `proc main`, and functions in a recursive group need
-  explicit return types (`check.required-return`). Empty collections, error-only
-  bodies, and dynamic shapes cannot be inferred (`check.infer-return`).
+- An exported `proc` with value returns and `proc main` need explicit return
+  types (`check.required-return`). Empty collections, error-only bodies, and
+  dynamic shapes cannot be inferred (`check.infer-return`).
 
 A proc with no return type and a statement body returns `Result[Unit]`. A
 caller that ignores an inferred `Result[T]` must handle it like any other

@@ -14,6 +14,12 @@ use crate::syntax::arena::{
 use crate::syntax::grammar::{self, StatementForm};
 use std::str::FromStr;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum ParameterAnnotationContext {
+    Required,
+    PureDeclaration,
+}
+
 impl<'a> Parser<'a> {
     pub(super) fn parse_statement_arena_only(
         &mut self,
@@ -732,7 +738,10 @@ impl<'a> Parser<'a> {
             if self.consume_keyword(Keyword::Proc).is_some() {
                 let name = self.expect_proc_ident("expected exported proc name")?;
                 self.expect(TokenKindMatch::LParen, "expected `(` after proc name");
-                let params = self.parse_params_arena_only(arena);
+                let params = self.parse_params_arena_only(
+                    arena,
+                    ParameterAnnotationContext::Required,
+                );
                 self.expect(TokenKindMatch::RParen, "expected `)` after parameters");
                 let params = arena.push_params(&params);
                 let effects = self
@@ -763,7 +772,10 @@ impl<'a> Parser<'a> {
                     TokenKindMatch::LParen,
                     "expected `(` after pure function name",
                 );
-                let params = self.parse_params_arena_only(arena);
+                let params = self.parse_params_arena_only(
+                    arena,
+                    ParameterAnnotationContext::Required,
+                );
                 self.expect(TokenKindMatch::RParen, "expected `)` after parameters");
                 let params = arena.push_params(&params);
                 self.expect(
@@ -1094,6 +1106,7 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_params_arena_only(
         &mut self,
         arena: &mut ArenaProgramBuilder<'_>,
+        context: ParameterAnnotationContext,
     ) -> Vec<(Name, Option<TypeExprId>, Option<ExprId>, bool, crate::source::Span)> {
         let mut params = Vec::new();
         let mut reported_untyped = false;
@@ -1137,7 +1150,7 @@ impl<'a> Parser<'a> {
                     (None, Some(default_id), self.previous_end())
                 } else if matches!(self.current_tag(), TokenTag::Comma | TokenTag::RParen) {
                     let name_span = self.previous_span();
-                    if !reported_untyped {
+                    if context == ParameterAnnotationContext::Required && !reported_untyped {
                         reported_untyped = true;
                         self.diagnostics.push(
                             Diagnostic::error("expected `:` or default value after parameter name")
@@ -1265,7 +1278,12 @@ impl<'a> Parser<'a> {
             );
             return None;
         }
-        let params = self.parse_params_arena_only(arena);
+        let context = if proc_def {
+            ParameterAnnotationContext::Required
+        } else {
+            ParameterAnnotationContext::PureDeclaration
+        };
+        let params = self.parse_params_arena_only(arena, context);
         self.expect(TokenKindMatch::RParen, "expected `)` after parameters");
         let effects = if proc_def {
             self.parse_effect_list()
@@ -1315,7 +1333,10 @@ impl<'a> Parser<'a> {
             );
             return None;
         }
-        let params = self.parse_params_arena_only(arena);
+        let params = self.parse_params_arena_only(
+            arena,
+            ParameterAnnotationContext::Required,
+        );
         self.expect(TokenKindMatch::RParen, "expected `)` after parameters");
         let effects = self.parse_effect_list();
         let return_ty = if self.consume(TokenKindMatch::Arrow).is_some() {

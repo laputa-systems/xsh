@@ -509,18 +509,11 @@ impl Checker {
                 continue;
             }
             let body_span = program.arena.span(program.arena.block(def.body).span);
-            if decl.exported || cyclic.contains(&index) {
-                let message = if decl.exported {
-                    format!(
-                        "exported pure `{}` requires an explicit return annotation",
-                        decl.name
-                    )
-                } else {
-                    format!(
-                        "recursive pure `{}` requires an explicit return annotation",
-                        decl.name
-                    )
-                };
+            if cyclic.contains(&index) {
+                let message = format!(
+                    "recursive pure `{}` requires an explicit return annotation",
+                    decl.name
+                );
                 self.error(decl.span, &message, DiagnosticCode::CheckRequiredReturn);
                 self.function_return_types.insert(body_span, Type::Invalid);
                 self.update_pending_return_type(program, def, Type::Invalid);
