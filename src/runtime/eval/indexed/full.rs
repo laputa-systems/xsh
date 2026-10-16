@@ -1477,6 +1477,7 @@ impl FullProgram {
             self.store.string(program_owner)?;
         }
         let mut registered_module_types = FxHashMap::default();
+        let mut visible_bindings = FxHashMap::default();
         for step_index in steps {
             match step_states[step_index] {
                 0 => step_states[step_index] = 1,
@@ -1499,6 +1500,7 @@ impl FullProgram {
                 in_place_marks,
                 function_signature_index,
                 program_owner,
+                &visible_bindings,
                 &registered_module_types,
             )?;
             if let Some((namespace, module_type)) = registered_import {
@@ -1518,6 +1520,18 @@ impl FullProgram {
                     },
                 }
             }
+            let writer_range = self.store.driver_steps[step_index]
+                .writers
+                .bounds(self.store.driver_writers.len())
+                .ok_or_else(|| IrVerifyError::new("driver writer range is invalid"))?;
+            for writer in &self.store.driver_writers[writer_range] {
+                let identity = self
+                    .store
+                    .binding_identities
+                    .get(writer.binding_identity as usize)
+                    .ok_or_else(|| IrVerifyError::new("driver writer identity is out of bounds"))?;
+                visible_bindings.insert(identity.name, writer.binding_identity);
+            }
             step_states[step_index] = 2;
         }
         program_states[index] = 2;
@@ -1536,6 +1550,7 @@ impl FullProgram {
         in_place_marks: &mut [bool],
         function_signature_index: &Arc<FunctionSignatureIndex>,
         program_owner: u32,
+        visible_bindings: &FxHashMap<u32, u32>,
         registered_module_types: &FxHashMap<Name, RegisteredModuleType>,
     ) -> Result<Option<(Name, Option<TypeId>)>, IrVerifyError> {
         let step = self.store.driver_steps[step_index];
@@ -1612,6 +1627,13 @@ impl FullProgram {
                 if identity.flags & 1 == 0 && identity.owner != program_owner {
                     return Err(IrVerifyError::new(
                         "named driver slot identity has the wrong owner",
+                    ));
+                }
+                if identity.flags & 1 == 0
+                    && visible_bindings.get(&identity.name) != Some(&slot.binding_identity)
+                {
+                    return Err(IrVerifyError::new(
+                        "driver slot identity is not the currently visible binding",
                     ));
                 }
                 if identity.flags & 1 != 0
@@ -18165,6 +18187,63 @@ run true
         .unwrap()
     }
 
+    fn shadowed_driver_alias_read_fixture() -> FullProgram {
+        let entry_source = "use model as selected\n\
+                           let before = selected.identity(false)\n\
+                           use other as selected\n\
+                           let after = selected.identity(false)\n";
+        let module_source = "export pure identity(value) { value }\n";
+        let mut sources = SourceMap::new();
+        let entry_source_id = sources.add_file("entry.xsh", entry_source);
+        let model_source_id = sources.add_file("model.xsh", module_source);
+        let other_source_id = sources.add_file("other.xsh", module_source);
+        let mut builder = crate::syntax::arena::ArenaProgramBuilder::with_token_capacity(128);
+        let entry = Parser::parse_source_into_arena_builder(
+            entry_source_id,
+            entry_source,
+            &mut builder,
+        );
+        let model = Parser::parse_source_into_arena_builder(
+            model_source_id,
+            module_source,
+            &mut builder,
+        );
+        let other = Parser::parse_source_into_arena_builder(
+            other_source_id,
+            module_source,
+            &mut builder,
+        );
+        assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
+        assert!(model.diagnostics.is_empty(), "{:?}", model.diagnostics);
+        assert!(other.diagnostics.is_empty(), "{:?}", other.diagnostics);
+        let (model_name, other_name) = builder.symbol_owner().with_current(|| {
+            (Name::intern("model"), Name::intern("other"))
+        });
+        builder.push_arena_module("model".to_string(), model_name, model.statements);
+        builder.push_arena_module("other".to_string(), other_name, other.statements);
+        for statement in builder.statement_ids(entry.statements) {
+            if let Some((use_id, path, _)) = builder.use_stmt_for_statement(statement) {
+                let resolved = path.first().expect("module path has a name").as_str();
+                builder.set_use_resolved(use_id, Arc::from(resolved));
+            }
+        }
+        let arena = builder.finish_with_statements(entry.statements);
+        let declarations = Checker::check_compact_declarations(&arena, &sources, entry_source_id);
+        assert!(
+            declarations.diagnostics.is_empty(),
+            "{:?}",
+            declarations.diagnostics
+        );
+        FullBuilder::build_compact(
+            &arena,
+            &declarations,
+            entry_source,
+            Arc::new(sources),
+            entry_source_id,
+        )
+        .unwrap()
+    }
+
     fn imported_scheme_fixture_after_frontend_drop() -> FullProgram {
         let entry_source = "use model\nproc main() [error] -> Result[Unit] {\n  assert model.identity(false) == false\n  assert model.name_of({name: \"package\", version: \"1.0\"}) == \"package\"\n  return Ok()\n}\n";
         let model_source = "##! Exports used by the generic callable verifier.\n## Returns its input unchanged.\nexport pure identity(value) { value }\n## Projects the package name.\nexport pure name_of(value) { value.name }\n## Exposes a declared dynamic contract.\nexport pure dynamic(value: Any) -> Any { value }\n";
@@ -18761,6 +18840,87 @@ run true
                 .unwrap()
                 .unwrap(),
             Value::Int(100)
+        );
+    }
+
+    #[test]
+    fn full_verifier_rejects_future_and_stale_visible_driver_slot_identities() {
+        let program = shadowed_driver_alias_read_fixture();
+        FullVerifier::verify(&program).unwrap();
+        let _symbols = program.symbol_owner().enter();
+        let mut selected_writers = Vec::new();
+        for (step_index, step) in program.store.driver_steps.iter().enumerate() {
+            let writers = step
+                .writers
+                .bounds(program.store.driver_writers.len())
+                .unwrap();
+            for writer in &program.store.driver_writers[writers] {
+                let identity = program.store.binding_identities[writer.binding_identity as usize];
+                if identity.owner == IR_NONE
+                    && program.store.string(identity.name).unwrap() == "selected"
+                {
+                    selected_writers.push((step_index, writer.binding_identity));
+                }
+            }
+        }
+        assert_eq!(selected_writers.len(), 2);
+
+        let mut selected_reads = Vec::new();
+        for (step_index, step) in program.store.driver_steps.iter().enumerate() {
+            if step.tag != FullDriverTag::Let {
+                continue;
+            }
+            let slots = step.slots.bounds(program.store.driver_slots.len()).unwrap();
+            for (offset, slot_index) in slots.enumerate() {
+                let slot = program.store.driver_slots[slot_index];
+                if program.store.string(slot.name).unwrap() == "selected" {
+                    selected_reads.push((
+                        step_index,
+                        step.slots.start as usize + offset,
+                        slot.binding_identity,
+                        slot.type_id,
+                    ));
+                }
+            }
+        }
+        assert_eq!(selected_reads.len(), 2);
+        assert_eq!(selected_reads[0].2, selected_writers[0].1);
+        assert_eq!(selected_reads[1].2, selected_writers[1].1);
+        assert!(selected_reads[0].0 < selected_writers[1].0);
+        assert!(selected_writers[1].0 < selected_reads[1].0);
+        assert_eq!(
+            program
+                .store
+                .semantic
+                .to_type(selected_reads[0].3)
+                .unwrap(),
+            program
+                .store
+                .semantic
+                .to_type(selected_reads[1].3)
+                .unwrap()
+        );
+
+        let mut future = program.clone();
+        future.store.driver_slots[selected_reads[0].1].binding_identity = selected_writers[1].1;
+        let error = FullVerifier::verify(&future).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("driver slot identity is not the currently visible binding"),
+            "{}",
+            error.message
+        );
+
+        let mut stale = program.clone();
+        stale.store.driver_slots[selected_reads[1].1].binding_identity = selected_writers[0].1;
+        let error = FullVerifier::verify(&stale).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("driver slot identity is not the currently visible binding"),
+            "{}",
+            error.message
         );
     }
 
