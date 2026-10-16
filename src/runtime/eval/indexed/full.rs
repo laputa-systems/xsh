@@ -17033,6 +17033,8 @@ run true
                 [crate::runtime::eval::LoweredParamKind::Erased]
             ));
             assert!(matches!(header.return_kind, LoweredReturnKind::Erased));
+            let model_namespace = program_name(&program, "model");
+            let model_import_step = scheme_fixture_use_step(&program, model_namespace);
             for force_frames in [false, true] {
                 let mut evaluator =
                     Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
@@ -17048,20 +17050,72 @@ run true
                     .expect("generic identity executes")
                     .expect("generic identity returns a value");
                 assert_eq!(identity_result, Value::Bool(false));
-                let result = evaluator
+                let main_key = LoweredFunctionKey::Name(program_name(&program, "main"));
+                let missing_import = evaluator
                     .call_indexed_direct(
-                        LoweredFunctionKey::Name(program_name(&program, "main")),
+                        main_key,
                         LoweredFunctionKind::Proc,
                         &[],
                         Span::new(program.store.source_id, 0, 0),
                     )
-                    .expect("generic importer exists");
+                    .expect("generic importer exists")
+                    .unwrap_err();
+                assert_eq!(missing_import.kind, "unknown-name");
+                assert_eq!(missing_import.message, "unknown captured name `model`");
+                let import_flow = evaluator
+                    .eval_indexed_driver_step(
+                        model_import_step,
+                        Span::new(program.store.source_id, 0, 0),
+                    )
+                    .expect("verified module import has a direct executor")
+                    .expect("module import executes");
+                assert!(import_flow.is_some());
+                let result = evaluator
+                    .call_indexed_direct(
+                        main_key,
+                        LoweredFunctionKind::Proc,
+                        &[],
+                        Span::new(program.store.source_id, 0, 0),
+                    )
+                    .expect("generic importer exists after its import runs");
                 assert_eq!(
                     result.unwrap(),
                     Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Unit)))
                 );
             }
         });
+    }
+
+    fn scheme_fixture_use_step(program: &FullProgram, namespace: Name) -> usize {
+        let _symbols = program.symbol_owner().enter();
+        let mut matching_steps = (0..program.driver_step_count().expect("verified root driver"))
+            .filter(|index| {
+                let view = program
+                    .driver_step_view(*index)
+                    .expect("verified root driver step");
+                if view.tag() != FullDriverTag::Use {
+                    return false;
+                }
+                let execution = view.execution().expect("verified use execution");
+                let payload = view.payload().expect("verified use payload");
+                matches!(
+                    view.decode_payload(&execution, payload)
+                        .expect("verified use payload decodes"),
+                    schema::DriverPayloadView::Use {
+                        namespace: imported_namespace,
+                        alias,
+                        ..
+                    } if imported_namespace == namespace && alias.unwrap_or(imported_namespace) == namespace
+                )
+            });
+        let index = matching_steps
+            .next()
+            .expect("scheme fixture imports its model module");
+        assert!(
+            matching_steps.next().is_none(),
+            "scheme fixture imports its model module once"
+        );
+        index
     }
 
     fn scheme_fixture_function(program: &FullProgram, name: &str) -> usize {
