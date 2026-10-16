@@ -17005,6 +17005,15 @@ run true
         run_with_large_stack(|| {
             let program = Arc::new(imported_scheme_fixture_after_frontend_drop());
             FullVerifier::verify(&program).unwrap();
+            for name in ["identity", "name_of"] {
+                let return_instruction = scheme_fixture_return(&program, name);
+                let return_payload = program
+                    .store
+                    .payload(program.store.data[return_instruction].range())
+                    .unwrap();
+                assert_eq!(return_payload.len(), 1);
+                assert_ne!(return_payload[0], IR_NONE);
+            }
             let identity_key = LoweredFunctionKey::Qualified(QualifiedName::new(
                 program_name(&program, "model"),
                 program_name(&program, "identity"),
@@ -17076,6 +17085,17 @@ run true
             })
             .map(|fact| fact.instruction)
             .expect("scheme fixture call exists")
+    }
+
+    fn scheme_fixture_return(program: &FullProgram, name: &str) -> usize {
+        let function = &program.store.functions[scheme_fixture_function(program, name)];
+        let block = &program.store.blocks[function.body as usize];
+        let statements = program.store.payload(block.instructions).unwrap();
+        assert_eq!(statements.first(), Some(&1));
+        assert_eq!(statements.len(), 2);
+        let instruction = statements[1] as usize;
+        assert_eq!(program.store.tags[instruction], FullTag::StmtReturn);
+        instruction
     }
 
     fn scheme_fixture_string(program: &FullProgram, text: &str) -> u32 {
@@ -17253,6 +17273,16 @@ run true
             .row_arguments
             .len += 1;
         assert!(FullVerifier::verify(&duplicate_row_binder).is_err());
+
+        let mut missing_return_expression = program.clone();
+        let return_instruction = scheme_fixture_return(&program, "identity");
+        let return_payload = missing_return_expression.store.data[return_instruction]
+            .range()
+            .bounds(missing_return_expression.store.extra.len())
+            .unwrap();
+        assert_eq!(return_payload.len(), 1);
+        missing_return_expression.store.extra[return_payload.start] = IR_NONE;
+        assert!(FullVerifier::verify(&missing_return_expression).is_err());
 
         let mut projection_range = program.store.function_instruction_range(name_of).unwrap();
         let projection_instruction = projection_range

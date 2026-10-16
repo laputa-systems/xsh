@@ -721,16 +721,16 @@ fn verify_scheme_body_facts(
             .get(function.body as usize)
             .ok_or_else(|| IrVerifyError::new("generic function body block is out of bounds"))?;
         let statement_words = store.payload(body_block.instructions)?;
-        let mut statement_values = Vec::new();
+        let mut statement_returns = Vec::new();
         for &raw in statement_words.iter().skip(1) {
             let instruction = raw as usize;
             match store.tags.get(instruction) {
-                Some(FullTag::StmtValue) => statement_values.push(instruction),
-                _ => return Err(IrVerifyError::new("generic body is not a sole value chain")),
+                Some(FullTag::StmtReturn) => statement_returns.push(instruction),
+                _ => return Err(IrVerifyError::new("generic body is not a sole return chain")),
             }
         }
-        if statement_values.len() != 1 {
-            return Err(IrVerifyError::new("generic body must have exactly one value tail"));
+        if statement_returns.len() != 1 {
+            return Err(IrVerifyError::new("generic body must have exactly one return"));
         }
 
         let fact_range = scheme
@@ -760,20 +760,24 @@ fn verify_scheme_body_facts(
                     expression_facts.insert(instruction, fact.ty);
                 }
                 FullSchemeBodyFactKind::Tail => {
-                    if store.tags[instruction] != FullTag::StmtValue {
-                        return Err(IrVerifyError::new("generic tail fact is not a value statement"));
+                    if store.tags[instruction] != FullTag::StmtReturn {
+                        return Err(IrVerifyError::new("generic tail fact is not a return statement"));
                     }
                     tail_facts.push((instruction, fact.ty));
                 }
             }
         }
-        let stmt_payload = store.payload(store.data[statement_values[0]].range())?;
-        let value_instruction = *stmt_payload
-            .first()
-            .ok_or_else(|| IrVerifyError::new("generic value tail has no expression"))?
+        let return_instruction = statement_returns[0];
+        let stmt_payload = store.payload(store.data[return_instruction].range())?;
+        if stmt_payload.len() != 1 {
+            return Err(IrVerifyError::new("generic return payload is invalid"));
+        }
+        let value_instruction = (stmt_payload[0] != IR_NONE)
+            .then_some(stmt_payload[0])
+            .ok_or_else(|| IrVerifyError::new("generic return has no expression"))?
             as usize;
         let bare_tail = match tail_facts.as_slice() {
-            [(instruction, ty)] if *instruction == statement_values[0] => {
+            [(instruction, ty)] if *instruction == return_instruction => {
                 if !scheme_type_equal(store, *ty, scheme.return_type, &mut equality_cache, 0)? {
                     return Err(IrVerifyError::new("generic body tail does not match its scheme return"));
                 }
@@ -781,10 +785,10 @@ fn verify_scheme_body_facts(
             }
             [] => {
                 let Some(&value_type) = expression_facts.get(&value_instruction) else {
-                    return Err(IrVerifyError::new("generic value expression has no body fact"));
+                    return Err(IrVerifyError::new("generic return expression has no body fact"));
                 };
                 if !scheme_type_equal(store, value_type, scheme.return_type, &mut equality_cache, 0)? {
-                    return Err(IrVerifyError::new("generic body value does not match its scheme return"));
+                    return Err(IrVerifyError::new("generic body return does not match its scheme return"));
                 }
                 false
             }
