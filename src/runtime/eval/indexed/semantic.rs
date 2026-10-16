@@ -14,7 +14,7 @@ const MAX_SEMANTIC_TYPE_DEPTH: usize = 256;
 const MAX_SEMANTIC_TYPE_MATERIALIZATION_WORK: usize = 100_000;
 
 #[derive(Default)]
-struct TypeMaterializationBudget {
+pub(super) struct TypeMaterializationBudget {
     expanded_nodes: usize,
 }
 
@@ -533,7 +533,15 @@ impl SemanticPools {
     }
 
     pub(super) fn to_type(&self, id: TypeId) -> Result<Type, IrVerifyError> {
-        self.to_type_inner(id, 0, &mut TypeMaterializationBudget::default())
+        self.to_type_with_budget(id, &mut TypeMaterializationBudget::default())
+    }
+
+    pub(super) fn to_type_with_budget(
+        &self,
+        id: TypeId,
+        budget: &mut TypeMaterializationBudget,
+    ) -> Result<Type, IrVerifyError> {
+        self.to_type_inner(id, 0, budget)
     }
 
     fn to_type_inner(
@@ -1719,6 +1727,34 @@ mod tests {
         pools.verify().unwrap();
         assert!(pools
             .to_type(inner)
+            .unwrap_err()
+            .message
+            .contains("work limit"));
+    }
+
+    #[test]
+    fn to_type_shared_budget_limits_aggregate_type_materialization() {
+        let mut pools = SemanticPools::default();
+        pools.type_tags.push(TypeTag::Int);
+        pools.type_data.push(IrData::ZERO);
+        let mut inner = TypeId::new(0).unwrap();
+        let mut expanded_nodes = 1usize;
+        while expanded_nodes <= MAX_SEMANTIC_TYPE_MATERIALIZATION_WORK / 2 {
+            let id = TypeId::new(pools.type_tags.len()).unwrap();
+            pools.type_tags.push(TypeTag::Result);
+            pools
+                .type_data
+                .push(IrData::new(inner.raw(), inner.raw()));
+            inner = id;
+            expanded_nodes = 1 + 2 * expanded_nodes;
+        }
+        pools.verify().unwrap();
+
+        let mut budget = TypeMaterializationBudget::default();
+        assert!(pools.to_type_with_budget(inner, &mut budget).is_ok());
+        assert!(pools.to_type(inner).is_ok());
+        assert!(pools
+            .to_type_with_budget(inner, &mut budget)
             .unwrap_err()
             .message
             .contains("work limit"));
