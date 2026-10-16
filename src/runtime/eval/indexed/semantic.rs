@@ -10,6 +10,33 @@ use std::mem::size_of;
 const PARAM_DEFAULTED: u32 = 1;
 const PARAM_REST: u32 = 1 << 1;
 const MODULE_EXPORT_OPTIONAL: u32 = 1 << 2;
+const MAX_SEMANTIC_TYPE_DEPTH: usize = 256;
+const MAX_SEMANTIC_TYPE_MATERIALIZATION_WORK: usize = 100_000;
+
+#[derive(Default)]
+struct TypeMaterializationBudget {
+    expanded_nodes: usize,
+}
+
+impl TypeMaterializationBudget {
+    fn enter(&mut self, depth: usize) -> Result<(), IrVerifyError> {
+        if depth > MAX_SEMANTIC_TYPE_DEPTH {
+            return Err(IrVerifyError::new("semantic type nesting is too deep"));
+        }
+        self.charge(1)
+    }
+
+    fn charge(&mut self, amount: usize) -> Result<(), IrVerifyError> {
+        self.expanded_nodes = self
+            .expanded_nodes
+            .checked_add(amount)
+            .filter(|expanded| *expanded <= MAX_SEMANTIC_TYPE_MATERIALIZATION_WORK)
+            .ok_or_else(|| {
+                IrVerifyError::new("semantic type materialization exceeds its work limit")
+            })?;
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(u8)]
@@ -506,20 +533,18 @@ impl SemanticPools {
     }
 
     pub(super) fn to_type(&self, id: TypeId) -> Result<Type, IrVerifyError> {
-        self.to_type_inner(id, 0)
+        self.to_type_inner(id, 0, &mut TypeMaterializationBudget::default())
     }
 
-    fn to_type_inner(&self, id: TypeId, depth: usize) -> Result<Type, IrVerifyError> {
-        if depth > self.type_tags.len() {
-            return Err(IrVerifyError::new("type graph contains a cycle"));
-        }
+    fn to_type_inner(
+        &self,
+        id: TypeId,
+        depth: usize,
+        budget: &mut TypeMaterializationBudget,
+    ) -> Result<Type, IrVerifyError> {
+        budget.enter(depth)?;
         let tag = self.type_tag(id)?;
         let data = self.type_data[id.index()];
-        let child = |raw: u32| {
-            TypeId::from_raw(raw)
-                .ok_or_else(|| IrVerifyError::new("type child id is invalid"))
-                .and_then(|id| self.to_type_inner(id, depth + 1))
-        };
         Ok(match tag {
             TypeTag::Any => Type::Any,
             TypeTag::ErasedRecord => Type::ErasedRecord,
@@ -535,15 +560,18 @@ impl SemanticPools {
             TypeTag::Digest => Type::Digest,
             TypeTag::Regex => Type::Regex,
             TypeTag::Path => Type::Path,
-            TypeTag::List => Type::List(Box::new(child(data.lhs)?)),
-            TypeTag::Map => Type::Map(Box::new(child(data.lhs)?), Box::new(child(data.rhs)?)),
-            TypeTag::Stream => Type::Stream(Box::new(child(data.lhs)?)),
-            TypeTag::Set => Type::Set(Box::new(child(data.lhs)?)),
+            TypeTag::List => Type::List(Box::new(self.to_type_child(data.lhs, depth, budget)?)),
+            TypeTag::Map => Type::Map(
+                Box::new(self.to_type_child(data.lhs, depth, budget)?),
+                Box::new(self.to_type_child(data.rhs, depth, budget)?),
+            ),
+            TypeTag::Stream => Type::Stream(Box::new(self.to_type_child(data.lhs, depth, budget)?)),
+            TypeTag::Set => Type::Set(Box::new(self.to_type_child(data.lhs, depth, budget)?)),
             TypeTag::Record => {
                 let (names, raw_types) = self.record_fields(id)?;
                 let mut fields = BTreeMap::new();
                 for (name, raw) in names.iter().copied().zip(raw_types.iter().copied()) {
-                    fields.insert(name, child(raw)?);
+                    fields.insert(name, self.to_type_child(raw, depth, budget)?);
                 }
                 Type::Record(fields.into())
             }
@@ -565,24 +593,26 @@ impl SemanticPools {
                     let optional = export[0] & MODULE_EXPORT_OPTIONAL != 0;
                     let value = match export[0] & 0b11 {
                         0 => ModuleExportType::Value {
-                            ty: child(export[1])?,
+                            ty: self.to_type_child(export[1], depth, budget)?,
                             optional,
                         },
                         1 => ModuleExportType::Proc {
-                            sig: self.to_signature(
+                            sig: self.to_signature_with_budget(
                                 SignatureId::from_raw(export[1]).ok_or_else(|| {
                                     IrVerifyError::new("module proc signature id is invalid")
                                 })?,
                                 depth + 1,
+                                budget,
                             )?,
                             optional,
                         },
                         2 => ModuleExportType::Pure {
-                            sig: self.to_signature(
+                            sig: self.to_signature_with_budget(
                                 SignatureId::from_raw(export[1]).ok_or_else(|| {
                                     IrVerifyError::new("module pure signature id is invalid")
                                 })?,
                                 depth + 1,
+                                budget,
                             )?,
                             optional,
                         },
@@ -597,7 +627,10 @@ impl SemanticPools {
                     exact: tag == TypeTag::ExactModule,
                 }))
             }
-            TypeTag::Result => Type::Result(Box::new(child(data.lhs)?), Box::new(child(data.rhs)?)),
+            TypeTag::Result => Type::Result(
+                Box::new(self.to_type_child(data.lhs, depth, budget)?),
+                Box::new(self.to_type_child(data.rhs, depth, budget)?),
+            ),
             TypeTag::Status => Type::Status,
             TypeTag::EnvPathList => Type::EnvPathList,
             TypeTag::Error => Type::Error,
@@ -615,7 +648,11 @@ impl SemanticPools {
             TypeTag::TypedProc | TypeTag::TypedPure => {
                 Type::Callable(std::sync::Arc::new(crate::sema::types::TypedCallable {
                     pure: tag == TypeTag::TypedPure,
-                    sig: self.to_signature(self.typed_callable_signature(id)?, depth + 1)?,
+                    sig: self.to_signature_with_budget(
+                        self.typed_callable_signature(id)?,
+                        depth + 1,
+                        budget,
+                    )?,
                 }))
             }
             TypeTag::Command => Type::Command,
@@ -625,12 +662,18 @@ impl SemanticPools {
             TypeTag::FsLock => Type::FsLock,
             TypeTag::Unit => Type::Unit,
             TypeTag::Tag => Type::Tag(Name::from_symbol(Symbol::from_raw(data.lhs))),
-            TypeTag::Optional => Type::Optional(Box::new(child(data.lhs)?)),
+            TypeTag::Optional => {
+                Type::Optional(Box::new(self.to_type_child(data.lhs, depth, budget)?))
+            }
             TypeTag::Validated => {
                 let validation = Validation::from_code(data.rhs)
                     .ok_or_else(|| IrVerifyError::new("validated type names no validation"))?;
                 Type::Validated(Box::new(
-                    ValidatedType::new(validation, child(data.lhs)?).map_err(|_| {
+                    ValidatedType::new(
+                        validation,
+                        self.to_type_child(data.lhs, depth, budget)?,
+                    )
+                    .map_err(|_| {
                         IrVerifyError::new("validated type has a base its validation rejects")
                     })?,
                 ))
@@ -638,7 +681,7 @@ impl SemanticPools {
             TypeTag::Nominal => Type::Validated(Box::new(
                 ValidatedType::new(
                     Validation::Nominal(Name::from_symbol(Symbol::from_raw(data.rhs))),
-                    child(data.lhs)?,
+                    self.to_type_child(data.lhs, depth, budget)?,
                 )
                 .map_err(|_| IrVerifyError::new("nominal type is not over a record type"))?,
             )),
@@ -646,25 +689,53 @@ impl SemanticPools {
                 let (low, high) = self.bounds(id)?;
                 let range = crate::sema::validated::IntRange::new(low, high)
                     .ok_or_else(|| IrVerifyError::new("bounded type admits no value"))?;
-                Type::bounded(range, child(data.lhs)?).map_err(|_| {
+                Type::bounded(range, self.to_type_child(data.lhs, depth, budget)?).map_err(|_| {
                     IrVerifyError::new("bounded type has a base its bounds do not fit")
                 })?
             }
             TypeTag::Union => Type::Union(
                 self.union_members(id)?
                     .iter()
-                    .map(|raw| child(*raw))
+                    .map(|raw| self.to_type_child(*raw, depth, budget))
                     .collect::<Result<_, _>>()?,
             ),
         })
     }
 
-    fn to_signature(&self, id: SignatureId, depth: usize) -> Result<CallableType, IrVerifyError> {
-        if depth > self.type_tags.len() + self.signature_data.len() {
-            return Err(IrVerifyError::new("semantic graph contains a cycle"));
-        }
+    fn to_type_child(
+        &self,
+        raw: u32,
+        depth: usize,
+        budget: &mut TypeMaterializationBudget,
+    ) -> Result<Type, IrVerifyError> {
+        let id = TypeId::from_raw(raw)
+            .ok_or_else(|| IrVerifyError::new("type child id is invalid"))?;
+        self.to_type_inner(id, depth + 1, budget)
+    }
+
+    fn to_signature(
+        &self,
+        id: SignatureId,
+        depth: usize,
+    ) -> Result<CallableType, IrVerifyError> {
+        self.to_signature_with_budget(id, depth, &mut TypeMaterializationBudget::default())
+    }
+
+    fn to_signature_with_budget(
+        &self,
+        id: SignatureId,
+        depth: usize,
+        budget: &mut TypeMaterializationBudget,
+    ) -> Result<CallableType, IrVerifyError> {
+        budget.enter(depth)?;
         let payload = self.signature_payload(id)?;
         let effect_count = signature_effect_count(payload)?;
+        let param_count = payload[2] as usize;
+        budget.charge(
+            effect_count
+                .checked_add(param_count)
+                .ok_or_else(|| IrVerifyError::new("semantic signature expansion overflows"))?,
+        )?;
         let effects = if payload[1] == IR_NONE {
             None
         } else {
@@ -683,7 +754,7 @@ impl SemanticPools {
             }
             Some(effects)
         };
-        let mut params = Vec::with_capacity(payload[2] as usize);
+        let mut params = Vec::with_capacity(param_count);
         for raw in payload[3 + effect_count..].as_chunks::<3>().0 {
             params.push(CallableParamType {
                 name: Name::from_symbol(Symbol::from_raw(raw[0])),
@@ -691,6 +762,7 @@ impl SemanticPools {
                     TypeId::from_raw(raw[1])
                         .ok_or_else(|| IrVerifyError::new("parameter type id is invalid"))?,
                     depth + 1,
+                    budget,
                 )?,
                 defaulted: raw[2] & PARAM_DEFAULTED != 0,
                 rest: raw[2] & PARAM_REST != 0,
@@ -703,6 +775,7 @@ impl SemanticPools {
                     TypeId::from_raw(payload[0])
                         .ok_or_else(|| IrVerifyError::new("return type id is invalid"))?,
                     depth + 1,
+                    budget,
                 )?,
             ),
             effects,
@@ -711,8 +784,8 @@ impl SemanticPools {
 
     #[cfg(test)]
     fn display_type_inner(&self, id: TypeId, depth: usize) -> Result<String, IrVerifyError> {
-        if depth > self.type_tags.len() {
-            return Err(IrVerifyError::new("type graph contains a cycle"));
+        if depth > MAX_SEMANTIC_TYPE_DEPTH {
+            return Err(IrVerifyError::new("semantic type nesting is too deep"));
         }
         let tag = self.type_tag(id)?;
         let data = self.type_data[id.index()];
@@ -796,7 +869,9 @@ impl SemanticPools {
                 Name::from_symbol(Symbol::from_raw(data.rhs))
             )),
             TypeTag::Validated | TypeTag::Nominal | TypeTag::Bounded => {
-                Ok(self.to_type_inner(id, depth)?.to_string())
+                Ok(self
+                    .to_type_inner(id, depth, &mut TypeMaterializationBudget::default())?
+                    .to_string())
             }
             TypeTag::Union => {
                 let mut members = Vec::new();
@@ -808,7 +883,9 @@ impl SemanticPools {
                 Ok(format!("Union[{}]", members.join(", ")))
             }
             TypeTag::TypedProc | TypeTag::TypedPure => {
-                Ok(self.to_type_inner(id, depth)?.to_string())
+                Ok(self
+                    .to_type_inner(id, depth, &mut TypeMaterializationBudget::default())?
+                    .to_string())
             }
             _ => Err(IrVerifyError::new("type tag has no display schema")),
         }
@@ -1581,6 +1658,50 @@ mod tests {
     use super::*;
     use crate::sema::types::{CallableParamType, CallableType};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn to_type_rejects_semantic_type_graphs_beyond_nesting_limit() {
+        let mut pools = SemanticPools::default();
+        pools.type_tags.push(TypeTag::Int);
+        pools.type_data.push(IrData::ZERO);
+        let mut inner = TypeId::new(0).unwrap();
+        for _ in 0..=MAX_SEMANTIC_TYPE_DEPTH {
+            let id = TypeId::new(pools.type_tags.len()).unwrap();
+            pools.type_tags.push(TypeTag::List);
+            pools.type_data.push(IrData::new(inner.raw(), 0));
+            inner = id;
+        }
+        pools.verify().unwrap();
+        assert!(pools
+            .to_type(inner)
+            .unwrap_err()
+            .message
+            .contains("type nesting"));
+    }
+
+    #[test]
+    fn to_type_rejects_exponential_expansion_of_shared_type_graphs() {
+        let mut pools = SemanticPools::default();
+        pools.type_tags.push(TypeTag::Int);
+        pools.type_data.push(IrData::ZERO);
+        let mut inner = TypeId::new(0).unwrap();
+        let mut expanded_nodes = 1usize;
+        while expanded_nodes <= MAX_SEMANTIC_TYPE_MATERIALIZATION_WORK {
+            let id = TypeId::new(pools.type_tags.len()).unwrap();
+            pools.type_tags.push(TypeTag::Result);
+            pools
+                .type_data
+                .push(IrData::new(inner.raw(), inner.raw()));
+            inner = id;
+            expanded_nodes = 1 + 2 * expanded_nodes;
+        }
+        pools.verify().unwrap();
+        assert!(pools
+            .to_type(inner)
+            .unwrap_err()
+            .message
+            .contains("work limit"));
+    }
 
     fn module_type(
         exports: BTreeMap<Name, ModuleExportType>,
