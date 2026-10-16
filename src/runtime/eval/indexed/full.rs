@@ -1805,14 +1805,12 @@ impl FullProgram {
         let step = self.store.driver_steps[step_index];
         let view = self.driver_step_view_absolute(step_index)?;
         let execution = view.execution()?;
-        let (expected, assignment, annotation) =
+        let (expected, assignment) =
             match view.decode_payload(&execution, view.payload()?)? {
             schema::DriverPayloadView::Use {
                 namespace, alias, ..
-            } => (vec![(alias.unwrap_or(namespace), None)], None, None),
-            schema::DriverPayloadView::Let {
-                target, annotation, ..
-            } => (vec![(target, None)], None, annotation),
+            } => (vec![(alias.unwrap_or(namespace), None)], None),
+            schema::DriverPayloadView::Let { target, .. } => (vec![(target, None)], None),
             schema::DriverPayloadView::LetRecord { fields, .. } => (
                 fields
                     .collect::<Result<Vec<_>, _>>()?
@@ -1820,19 +1818,18 @@ impl FullProgram {
                     .map(|(name, slot)| (name, Some(slot)))
                     .collect(),
                 None,
-                None,
             ),
             schema::DriverPayloadView::Assign {
                 target,
                 binding_identity,
                 ..
-            } => (Vec::new(), Some((target, binding_identity)), None),
+            } => (Vec::new(), Some((target, binding_identity))),
             schema::DriverPayloadView::Skip {}
             | schema::DriverPayloadView::Discard { .. }
             | schema::DriverPayloadView::Stmt { .. }
             | schema::DriverPayloadView::Expr { .. }
             | schema::DriverPayloadView::Defer { .. }
-            | schema::DriverPayloadView::SignalHook { .. } => (Vec::new(), None, None),
+            | schema::DriverPayloadView::SignalHook { .. } => (Vec::new(), None),
         };
         let step_location_id = IrLocationId::from_raw(step.location)
             .ok_or_else(|| IrVerifyError::new("driver writer location is invalid"))?;
@@ -1856,36 +1853,6 @@ impl FullProgram {
             .bounds(self.store.driver_slots.len())
             .ok_or_else(|| IrVerifyError::new("driver writer slot range is invalid"))?;
         let driver_slots = &self.store.driver_slots[slots];
-        if let Some(annotation) = annotation {
-            let Some((target, None)) = expected.first() else {
-                return Err(IrVerifyError::new(
-                    "driver annotation has no single named writer",
-                ));
-            };
-            let annotation_type = self.store.semantic.to_type(annotation.id)?;
-            let mut slot_type = None;
-            for driver_slot in driver_slots {
-                if driver_slot.name != IR_NONE
-                    && self.store.string(driver_slot.name)? == target.as_str()
-                {
-                    if slot_type.replace(driver_slot.type_id).is_some() {
-                        return Err(IrVerifyError::new(
-                            "driver annotation matches multiple named slots",
-                        ));
-                    }
-                }
-            }
-            let Some(slot_type) = slot_type else {
-                return Err(IrVerifyError::new(
-                    "driver annotation has no matching named slot",
-                ));
-            };
-            if self.store.semantic.to_type(slot_type)? != annotation_type {
-                return Err(IrVerifyError::new(
-                    "driver slot type fact disagrees with its declaration annotation",
-                ));
-            }
-        }
         if let Some((target, binding_identity)) = assignment {
             let identity = self
                 .store

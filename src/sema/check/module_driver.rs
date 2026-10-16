@@ -812,7 +812,11 @@ mod tests {
             assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
             let program = &parsed.arena;
             program.symbol_owner().with_current(|| {
-                let output = Checker::check_arena(program, &source);
+                let output = Checker::check_arena_with_options(
+                    program,
+                    &source,
+                    CheckOptions::for_execution(),
+                );
                 assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
                 let body_entries = output.function_body_check_entries;
                 let call_facts = output.call_instantiations.len();
