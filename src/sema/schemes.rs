@@ -3,7 +3,7 @@ use super::types::Type;
 use crate::symbol::Name;
 use crate::syntax::node::Effect;
 use crate::sema::validated::Validation;
-use crate::syntax::arena::ExprId;
+use crate::syntax::arena::{ExprId, StmtId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -92,6 +92,7 @@ pub(crate) struct RowEvidence {
 pub(crate) struct SchemeBodyFacts {
     scheme: Arc<TypeScheme>,
     expression_types: BTreeMap<ExprId, SchemeType>,
+    tail_types: BTreeMap<StmtId, SchemeType>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -463,6 +464,7 @@ impl SchemeBodyFacts {
     pub(crate) fn new(
         scheme: Arc<TypeScheme>,
         expression_types: BTreeMap<ExprId, SchemeType>,
+        tail_types: BTreeMap<StmtId, SchemeType>,
     ) -> Result<Self, SchemeBuildError> {
         let type_ids = scheme.type_parameters().iter().copied().collect::<BTreeSet<_>>();
         let row_ids = scheme
@@ -473,7 +475,7 @@ impl SchemeBodyFacts {
         let mut used_types = BTreeSet::new();
         let mut used_rows = BTreeSet::new();
         let mut row_requirements = BTreeMap::new();
-        for ty in expression_types.values() {
+        for ty in expression_types.values().chain(tail_types.values()) {
             if let Some(error) = ty.body_build_error() {
                 return Err(error);
             }
@@ -488,6 +490,7 @@ impl SchemeBodyFacts {
         Ok(Self {
             scheme,
             expression_types,
+            tail_types,
         })
     }
 
@@ -499,12 +502,24 @@ impl SchemeBodyFacts {
         &self.expression_types
     }
 
+    pub(crate) fn tail_types(&self) -> &BTreeMap<StmtId, SchemeType> {
+        &self.tail_types
+    }
+
     pub(crate) fn retained_bytes(&self) -> usize {
         use std::mem::size_of;
         size_of::<Self>()
             .saturating_add(self.scheme.retained_bytes())
+            .saturating_add(self.expression_types.len() * size_of::<(ExprId, SchemeType)>())
             .saturating_add(
                 self.expression_types
+                    .values()
+                    .map(SchemeType::retained_bytes)
+                    .sum::<usize>(),
+            )
+            .saturating_add(self.tail_types.len() * size_of::<(StmtId, SchemeType)>())
+            .saturating_add(
+                self.tail_types
                     .values()
                     .map(SchemeType::retained_bytes)
                     .sum::<usize>(),

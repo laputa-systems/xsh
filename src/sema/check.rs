@@ -1104,10 +1104,20 @@ impl PendingFunctionSig {
         }
     }
 
+    pub(super) fn generalized_tail_types(
+        &self,
+    ) -> Option<&BTreeMap<StmtId, super::schemes::SchemeType>> {
+        match &self.callable {
+            PendingCallable::Provisional(_) => None,
+            PendingCallable::Generalized(callable) => Some(&callable.tail_types),
+        }
+    }
+
     pub(super) fn generalize(
         &mut self,
         callable: Arc<super::schemes::CallableScheme>,
         body_types: BTreeMap<ExprId, super::schemes::SchemeType>,
+        tail_types: BTreeMap<StmtId, super::schemes::SchemeType>,
     ) {
         assert!(
             matches!(self.callable, PendingCallable::Provisional(_)),
@@ -1116,6 +1126,7 @@ impl PendingFunctionSig {
         self.callable = PendingCallable::Generalized(GeneralizedCallable {
             callable,
             body_types,
+            tail_types,
         });
     }
 }
@@ -1124,6 +1135,7 @@ impl PendingFunctionSig {
 struct GeneralizedCallable {
     callable: Arc<super::schemes::CallableScheme>,
     body_types: BTreeMap<ExprId, super::schemes::SchemeType>,
+    tail_types: BTreeMap<StmtId, super::schemes::SchemeType>,
 }
 
 #[derive(Clone, Debug)]

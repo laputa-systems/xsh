@@ -556,6 +556,7 @@ mod tests {
                     ExprId::from_index(0),
                     SchemeType::Parameter(type_parameter),
                 )]),
+                std::collections::BTreeMap::new(),
             )
             .unwrap();
             declarations.functions.insert(

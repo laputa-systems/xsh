@@ -50,12 +50,30 @@ fn check_scopes<'a>(
     let scheme_body_resource_facts = checker
         .declaration_inference
         .pending_entries()
-        .flat_map(|(_, signature)| signature.generalized_body_types().into_iter().flatten())
-        .filter_map(|(&expression, ty)| {
-            ty.contains_parameter().then_some((
-                view.program.arena.expr(expression).span,
-                ty.may_hold_resource(),
-            ))
+        .flat_map(|(_, signature)| {
+            let expression_types = signature
+                .generalized_body_types()
+                .into_iter()
+                .flat_map(|types| {
+                    types.iter().filter_map(|(&expression, ty)| {
+                        ty.contains_parameter().then_some((
+                            view.program.arena.expr(expression).span,
+                            ty.may_hold_resource(),
+                        ))
+                    })
+                });
+            let tail_types = signature
+                .generalized_tail_types()
+                .into_iter()
+                .flat_map(|types| {
+                    types.iter().filter_map(|(&statement, ty)| {
+                        ty.contains_parameter().then_some((
+                            view.program.arena.stmt(statement).span,
+                            ty.may_hold_resource(),
+                        ))
+                    })
+                });
+            expression_types.chain(tail_types)
         })
         .collect();
     Analyzer {
@@ -973,7 +991,7 @@ mod tests {
             .scheme_body_facts
             .as_ref()
             .expect("generic identity body facts")
-            .expression_types()
+            .tail_types()
             .values()
             .any(|ty| matches!(ty, crate::sema::schemes::SchemeType::Parameter(_))));
     }

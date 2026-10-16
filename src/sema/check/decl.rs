@@ -27,11 +27,11 @@ thread_local! {
     pub(super) static USER_MODULE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn collect_body_expression_types(
+fn collect_body_type_facts(
     program: &ArenaProgram,
     body: BlockId,
     checked: &BTreeMap<Span, Type>,
-) -> BTreeMap<ExprId, Type> {
+) -> (BTreeMap<ExprId, Type>, BTreeMap<StmtId, Type>) {
     let arena = &program.arena;
     let mut pending = vec![ArenaChild::Block(body)];
     let mut expressions = FxHashSet::default();
@@ -42,6 +42,7 @@ fn collect_body_expression_types(
     let mut assign_targets = FxHashSet::default();
     let mut builder_blocks = FxHashSet::default();
     let mut types = BTreeMap::new();
+    let mut tail_types = BTreeMap::new();
     while let Some(child) = pending.pop() {
         match child {
             ArenaChild::Expr(id) if expressions.insert(id) => {
@@ -51,8 +52,14 @@ fn collect_body_expression_types(
                 arena.for_each_expr_child(id, |child| pending.push(child));
             }
             ArenaChild::Stmt(id) if statements.insert(id) => {
+                let statement = arena.stmt(id);
+                if matches!(statement.kind, ArenaStmtKind::TailBareIdent(_))
+                    && let Some(ty) = checked.get(&statement.span)
+                {
+                    tail_types.insert(id, ty.clone());
+                }
                 if !matches!(
-                    arena.stmt(id).kind,
+                    statement.kind,
                     ArenaStmtKind::ProcDef(_)
                         | ArenaStmtKind::PureDef(_)
                         | ArenaStmtKind::StreamDef(_)
@@ -87,7 +94,7 @@ fn collect_body_expression_types(
             | ArenaChild::BuilderBlock(_) => {}
         }
     }
-    types
+    (types, tail_types)
 }
 
 impl Checker {
@@ -123,10 +130,10 @@ impl Checker {
                 .cloned()
                 .unwrap_or_else(|| shape.return_ty().clone()),
         );
-        let body_types = collect_body_expression_types(program, def.body, &self.expr_types);
-        let (generalized, generalized_body_types) = match self
+        let (body_types, tail_types) = collect_body_type_facts(program, def.body, &self.expr_types);
+        let (generalized, generalized_body_types, generalized_tail_types) = match self
             .type_constraints
-            .generalize_callable_body(&types, &body_types, 0)
+            .generalize_callable_body(&types, &body_types, &tail_types, 0)
         {
             Ok(generalized) => generalized,
             Err(crate::sema::constraints::SchemeOperationError::Build(
@@ -203,10 +210,14 @@ impl Checker {
                 ty.contains_parameter()
                     .then_some(program.arena.expr(expression).span)
             })
+            .chain(generalized_tail_types.iter().filter_map(|(&statement, ty)| {
+                ty.contains_parameter()
+                    .then_some(program.arena.stmt(statement).span)
+            }))
             .collect::<std::collections::BTreeSet<_>>();
         self.declaration_inference
             .pending_mut(declaration)?
-            .generalize(callable, generalized_body_types);
+            .generalize(callable, generalized_body_types, generalized_tail_types);
         for span in generalized_body_spans {
             self.expr_types.remove(&span);
         }
@@ -363,6 +374,7 @@ impl Checker {
             match super::super::schemes::SchemeBodyFacts::new(
                 Arc::clone(&scheme),
                 pending.generalized_body_types()?.clone(),
+                pending.generalized_tail_types()?.clone(),
             ) {
                 Ok(facts) => Some(facts),
                 Err(_) => {

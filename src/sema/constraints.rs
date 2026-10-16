@@ -4,7 +4,7 @@ use super::schemes::{
     SchemeRowParameterId, SchemeRowTail, SchemeType, SchemeTypeParameterId, TypeScheme,
 };
 use crate::source::Span;
-use crate::syntax::arena::ExprId;
+use crate::syntax::arena::{ExprId, StmtId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -387,8 +387,13 @@ impl TypeConstraints {
         &self,
         callable_types: &[Type],
         body_types: &BTreeMap<ExprId, Type>,
+        tail_types: &BTreeMap<StmtId, Type>,
         environment_level: u32,
-    ) -> Result<(GeneralizedTypes, BTreeMap<ExprId, SchemeType>), SchemeOperationError> {
+    ) -> Result<(
+        GeneralizedTypes,
+        BTreeMap<ExprId, SchemeType>,
+        BTreeMap<StmtId, SchemeType>,
+    ), SchemeOperationError> {
         let mut generalization = Generalization::default();
         let types = callable_types
             .iter()
@@ -401,6 +406,15 @@ impl TypeConstraints {
             .map(|(&id, ty)| {
                 Ok((
                     id,
+                    self.generalize_type(ty, environment_level, &mut generalization, 0)?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>, SchemeOperationError>>()?;
+        let tail_types = tail_types
+            .iter()
+            .map(|(&statement, ty)| {
+                Ok((
+                    statement,
                     self.generalize_type(ty, environment_level, &mut generalization, 0)?,
                 ))
             })
@@ -419,6 +433,7 @@ impl TypeConstraints {
                 row_parameters: generalization.row_parameters,
             },
             body_types,
+            tail_types,
         ))
     }
 

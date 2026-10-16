@@ -1013,21 +1013,30 @@ mod tests {
                 definition_start + expression_start + expression.len(),
             )
         };
+        let exported_identity_body =
+            source_span("export pure identity(value) { value }", "value");
         let identity_body = source_span("pure private_identity(value) { value }", "value");
         let name_projection = source_span("pure name_of(value) { value.name }", "value.name");
         let helper_body = source_span("pure helper(value: Int) -> Int { value }", "value");
         let any_body = source_span("pure explicit_any(value: Any) -> Any { value }", "value");
         let private_scheme = private_identity.scheme.as_ref().expect("private identity scheme");
         assert_eq!(private_scheme.type_parameters().len(), 1);
+        assert!(exported
+            .scheme_body_facts
+            .as_ref()
+            .expect("exported identity body facts")
+            .tail_types()
+            .values()
+            .any(|ty| matches!(ty, crate::sema::schemes::SchemeType::Parameter(_))));
         assert!(explicit_any.scheme_body_facts.is_none());
         let identity_body_type = private_identity
             .scheme_body_facts
             .as_ref()
             .expect("private identity body facts")
-            .expression_types()
+            .tail_types()
             .iter()
-            .find_map(|(&expression, ty)| {
-                (program.arena.expr(expression).span == identity_body).then_some(ty)
+            .find_map(|(&statement, ty)| {
+                (program.arena.stmt(statement).span == identity_body).then_some(ty)
             });
         assert!(matches!(
             identity_body_type,
@@ -1050,6 +1059,10 @@ mod tests {
             Some(crate::sema::schemes::SchemeType::Parameter(_))
         ));
         assert!(!checked.output.expr_types.contains_key(&identity_body));
+        assert!(!checked
+            .output
+            .expr_types
+            .contains_key(&exported_identity_body));
         assert!(!checked.output.expr_types.contains_key(&name_projection));
         assert!(!checked
             .output
