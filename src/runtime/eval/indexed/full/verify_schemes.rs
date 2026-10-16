@@ -4,9 +4,8 @@ use super::schemes::{
     FullSchemeRowParameter, FullSchemeTypeParameter, FullTypeArgument, SchemeTypeId,
 };
 use super::{
-    FullDecoder, FullFunction, FullStore, FullTag, IrBlockId, IrFunctionId, IrRange, IrVerifyError,
-    TypeId,
-    DRIVER_OWNER_BIT, IR_NONE,
+    driver_owner, FullDecoder, FullFunction, FullStore, FullTag, IrBlockId, IrFunctionId, IrRange,
+    IrVerifyError, TypeId, IR_NONE,
 };
 use super::super::semantic::TypeMaterializationBudget;
 use crate::sema::types::Type;
@@ -1712,7 +1711,8 @@ fn decoder_for_instruction(
             let step = store.driver_steps[index];
             return Ok(FullDecoder {
                 store,
-                owner: DRIVER_OWNER_BIT | index as u32,
+                owner: driver_owner(index)
+                    .map_err(|_| IrVerifyError::new("driver owner is invalid"))?,
                 instruction_range: range,
                 instruction_states: None,
                 instruction_proof: None,
