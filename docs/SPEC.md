@@ -1770,8 +1770,10 @@ print $absolute $escaping $text $glued $above $plain $widened
 Inference is local and predictable. A `let` or `var` without an annotation
 takes its initializer's type. An annotation supplies the expected type, and the
 initializer must fit it. Annotations never convert or validate data: they only
-state what the checker must prove. Callers never supply types to a function's
-body, and a function's body never supplies types to its callers' arguments.
+state what the checker must prove. A pure function may infer required parameter
+types from its own body. The checker fixes its signature at the declaration;
+each direct call instantiates a quantified signature independently. One call
+never changes the declaration or another call's instance.
 
 An unannotated empty list (`[]`) or `map.empty()` has an unresolved element
 type that later writes, arguments, and returns in the same function resolve,
@@ -3758,9 +3760,21 @@ its first pull. Overloads (standard APIs only) are chosen by argument names and
 types.
 
 A `pure` declaration may omit the annotation on a required parameter. The
-checker infers that parameter's type as part of the function's rank-1 scheme.
-Required parameters in `proc` and `stream` declarations, callable types, and
-module contracts need annotations.
+checker infers that type from the declaration body. An explicit `Any` remains a
+dynamic type and is never treated as a type variable. Required parameters in
+`proc` and `stream` declarations, callable types, and module contracts still
+need annotations.
+
+When a checked pure signature retains quantified type or row variables, its
+executable body must consist of one value tail: either a bare parameter name or
+a chain of ordinary required `.field` projections rooted at a parameter. The
+body cannot contain other statements, an explicit `return`, operators,
+optional field access, indexing, calls, or constructed values. The checker
+reports `check.local-inference` when a quantified body falls outside this
+shape. A fully concrete inferred signature has no such body restriction.
+
+Even after `xsht check` succeeds, a well-typed quantified pure declaration with
+any defaulted parameter currently cannot be lowered for execution.
 
 ### 9.3 Return types
 
@@ -3769,9 +3783,9 @@ command statement's value. A final `Result[Unit]` call in a `Unit` or
 `Result[Unit]` body propagates as a statement.
 
 Pure functions can omit their return annotation when the checker infers one
-closed rank-1 scheme from explicit returns and reachable tails. This rule also
-allows exported pure functions to omit return annotations. Recursive pure
-functions still need an explicit return annotation.
+closed type or rank-1 scheme from explicit returns and reachable tails. This
+rule also allows exported pure functions to omit return annotations. Recursive
+pure functions still need an explicit return annotation.
 
 - A private `proc` with value tails infers `Result[T]`. A `Result` tail keeps
   its shape, and a plain `T` is wrapped in `Ok`. If every completion is
@@ -5941,7 +5955,9 @@ These are deliberately absent:
 - truthiness and implicit conversions between strings, numbers, and Booleans;
 - exceptions and `try`/`catch` (failures are `Result` data);
 - futures, `await`, asynchronous callbacks, and event loops;
-- generic functions and expression-level type arguments;
+- first-class polymorphic function values or aliases, and expression-level
+  type arguments. Inferred quantified pure declarations are available through
+  direct calls (9.2);
 - first-class command blocks and script-level job control;
 - tagged JSON.
 

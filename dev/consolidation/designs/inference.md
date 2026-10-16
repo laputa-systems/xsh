@@ -78,6 +78,21 @@ callable-kind rules remain in force. In particular, an omitted parameter
 annotation is new inference input, while an explicit `Any` remains a dynamic
 contract and must not become a unification variable.
 
+## Current checker and executor boundary
+
+The accepted rank-1 design above is broader than the current executable slice.
+When a pure signature retains quantified type or row variables, the checker
+accepts a body only when it has one value tail: a bare parameter read or a
+required field chain rooted at a parameter. It reports `check.local-inference`
+for other quantified body shapes. A fully concrete inferred signature does not
+use this body gate.
+
+The indexed lowerer erases quantified parameters from physical parameter and
+return kinds. Checked call instantiations supply their concrete types. The
+lowerer never substitutes `Any` for a scheme parameter. A quantified pure
+declaration with any defaulted parameter is not lowerable, even when checking
+succeeds.
+
 The first checkpoint leaves the approved broader acceptance in force. Later
 inference coverage includes aliases, declaration reordering,
 alpha-renaming, nested and optional record fields, mutation-invalidated
