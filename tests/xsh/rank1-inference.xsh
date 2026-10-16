@@ -29,6 +29,39 @@ test rank1_exported_identity_instantiates_each_import_root { |ctx|
   assert boolean.stdout == "false\n"
 }
 
+test rank1_immutable_alias_instantiates_independent_direct_calls { |ctx|
+  let result = test.run_xsh(
+    ctx,
+    r"""pure identity(value) {
+  value
+}
+let shared = identity
+let integer: Int = shared(42)
+let text: Str = shared("demo")
+let boolean: Bool = shared(false)
+assert !boolean
+print integer
+print text
+print boolean
+""",
+  )?
+  assert result.success, result.stderr
+  assert result.stdout == "42\ndemo\nfalse\n"
+}
+
+test rank1_generic_function_cannot_be_stored_as_typed_callable { |ctx|
+  let result = test.run_xsh(
+    ctx,
+    r"""type StringIdentity = pure(value: Str) -> Str
+pure identity(value) {
+  value
+}
+let stored: StringIdentity = identity
+""",
+  )?
+  assert !result.success, result.stderr
+}
+
 test rank1_private_and_exported_projections_accept_different_rows { |ctx|
   let modules = test.temp_dir(ctx, name: "rank1-projections")?
   fp"{modules}/projection.xsh".write(r"""##! Open record projection.
