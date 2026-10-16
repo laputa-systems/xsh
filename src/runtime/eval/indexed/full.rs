@@ -18509,12 +18509,12 @@ pure use_bool() -> Bool { let value = false; identity(value) }
             .iter()
             .map(|instruction| scheme_fixture_call_arguments(&program, *instruction))
             .collect::<Vec<_>>();
-        let empty_rest = call_arguments
+        let no_rest = call_arguments
             .iter()
             .position(|arguments| {
                 arguments.iter().map(|arg| arg.0).collect::<Vec<_>>() == vec![0, 0]
             })
-            .expect("zero-rest call exists");
+            .expect("call without rest arguments exists");
         let multiple_rest = call_arguments
             .iter()
             .position(|arguments| {
@@ -18534,6 +18534,30 @@ pure use_bool() -> Bool { let value = false; identity(value) }
             .store
             .function_instruction_range(use_rest)
             .unwrap();
+        let decoder = function_view_decoder(&program.store, use_rest);
+        let empty_splice = calls
+            .iter()
+            .zip(&call_arguments)
+            .position(|(instruction, arguments)| {
+                use_rest_instructions.contains(&(**instruction as usize))
+                    && arguments.iter().any(|(slot, value)| {
+                        if *slot != 2 {
+                            return false;
+                        }
+                        matches!(
+                            decoder.expression_view(*value as usize),
+                            Ok(schema::ExprView::List(mut values)) if values.next().is_none()
+                        )
+                    })
+            })
+            .expect("empty list splice call exists");
+        assert_eq!(
+            call_arguments[empty_splice]
+                .iter()
+                .map(|argument| argument.0)
+                .collect::<Vec<_>>(),
+            vec![0, 0, 2]
+        );
         assert_eq!(
             calls
                 .iter()
@@ -18543,9 +18567,8 @@ pure use_bool() -> Bool { let value = false; identity(value) }
                         && arguments.iter().map(|arg| arg.0).collect::<Vec<_>>() == vec![0, 0]
                 })
                 .count(),
-            2
+            1
         );
-        let decoder = stage_view_decoder(&program.store);
 
         let mut empty_splice_with_binder = program.clone();
         let rest_type = empty_splice_with_binder.store.scheme_params[scheme_params.start + 2].ty;
@@ -18603,8 +18626,8 @@ pure use_bool() -> Bool { let value = false; identity(value) }
         let mut missing_fixed_argument = program.clone();
         replace_scheme_fixture_call_arguments(
             &mut missing_fixed_argument,
-            calls[empty_rest],
-            &call_arguments[empty_rest][..1],
+            calls[no_rest],
+            &call_arguments[no_rest][..1],
         );
         assert!(FullVerifier::verify(&missing_fixed_argument).is_err());
 
@@ -18662,7 +18685,7 @@ pure use_bool() -> Bool { let value = false; identity(value) }
         assert!(FullVerifier::verify(&wrong_splice_item).is_err());
 
         let mut wrong_scalar = program.clone();
-        let scalar = call_arguments[empty_rest][0].1 as usize;
+        let scalar = call_arguments[no_rest][0].1 as usize;
         let string_value = program
             .store
             .function_instruction_range(use_rest)
@@ -19388,7 +19411,8 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         );
 
         let list_int_argument = scheme_fixture_call_arguments(&program, list_int)[0].1 as usize;
-        let decoder = stage_view_decoder(&program.store);
+        let list_int_function = scheme_fixture_root_function(&program, "use_list_int");
+        let decoder = function_view_decoder(&program.store, list_int_function);
         let schema::ExprView::List(mut list_items) =
             decoder.expression_view(list_int_argument).unwrap()
         else {
