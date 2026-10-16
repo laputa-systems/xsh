@@ -5109,9 +5109,11 @@ impl<'a> FullDecoder<'a> {
     }
 
     fn is_parameter_or_capture_slot(&self, slot: usize) -> Result<bool, IrVerifyError> {
-        let Some(function_id) = IrFunctionId::from_raw(self.owner) else {
+        if driver_owner_index(self.owner).is_some() {
             return Ok(false);
-        };
+        }
+        let function_id = IrFunctionId::from_raw(self.owner)
+            .ok_or_else(|| IrVerifyError::new("generic argument function owner is invalid"))?;
         let function = self
             .store
             .functions
@@ -5134,7 +5136,9 @@ impl<'a> FullDecoder<'a> {
     }
 
     fn is_temporary_slot(&self, slot: usize) -> Result<bool, IrVerifyError> {
-        if let Some(function_id) = IrFunctionId::from_raw(self.owner) {
+        if driver_owner_index(self.owner).is_none() {
+            let function_id = IrFunctionId::from_raw(self.owner)
+                .ok_or_else(|| IrVerifyError::new("generic argument function owner is invalid"))?;
             let function = self
                 .store
                 .functions
