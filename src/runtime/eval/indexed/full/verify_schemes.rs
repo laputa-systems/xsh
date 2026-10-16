@@ -1686,6 +1686,15 @@ fn checked_argument_type(
                     .driver_local_let_source(slot, |amount| materialization.charge(amount))?
                 {
                     let slot_type = decoder.checked_slot_type(slot)?;
+                    let initializer_decoder = decoder_for_driver_step(store, source.step)?;
+                    if !initializer_decoder
+                        .instruction_range
+                        .contains(&source.initializer)
+                    {
+                        return Err(IrVerifyError::new(
+                            "driver local initializer belongs to another step",
+                        ));
+                    }
                     if let Some(annotation) = source.annotation {
                         let Some(slot_type) = slot_type else {
                             return Err(IrVerifyError::new(
@@ -1705,16 +1714,13 @@ fn checked_argument_type(
                                 "driver slot type fact disagrees with its declaration annotation",
                             ));
                         }
-                        return Ok(Some(CheckedArgumentType::Known(annotated)));
-                    }
-                    let initializer_decoder = decoder_for_driver_step(store, source.step)?;
-                    if !initializer_decoder
-                        .instruction_range
-                        .contains(&source.initializer)
-                    {
-                        return Err(IrVerifyError::new(
-                            "driver local initializer belongs to another step",
-                        ));
+                        verify_driver_annotation_runtime_type(
+                            store,
+                            source.runtime_type,
+                            source.validation_type,
+                            &annotated,
+                            materialization,
+                        )?;
                     }
                     let Some(actual) = checked_argument_type(
                         store,
@@ -1727,6 +1733,18 @@ fn checked_argument_type(
                     else {
                         return Ok(None);
                     };
+                    if let Some(annotation) = source.annotation {
+                        let annotation = store.semantic.to_type_with_budget(
+                            annotation,
+                            &mut materialization.semantic_types,
+                        )?;
+                        return validate_annotated_initializer_type(
+                            actual,
+                            &annotation,
+                            materialization,
+                        )
+                        .map(Some);
+                    }
                     let Some(slot_type) = slot_type else {
                         return Ok(Some(actual));
                     };
@@ -1765,6 +1783,9 @@ fn checked_argument_type(
                 if has_local_write {
                     let annotation = decoder.local_immutable_let_annotation(slot)?;
                     let slot_type = decoder.checked_slot_type(slot)?;
+                    let Some(initializer) = initializer else {
+                        return Ok(None);
+                    };
                     if let Some(annotation) = annotation {
                         let Some(slot_type) = slot_type else {
                             return Err(IrVerifyError::new(
@@ -1784,11 +1805,7 @@ fn checked_argument_type(
                                 "local slot type fact disagrees with its declaration annotation",
                             ));
                         }
-                        return Ok(Some(CheckedArgumentType::Known(annotated)));
                     }
-                    let Some(initializer) = initializer else {
-                        return Ok(None);
-                    };
                     let Some(actual) = checked_argument_type(
                         store,
                         decoder,
@@ -1800,6 +1817,18 @@ fn checked_argument_type(
                     else {
                         return Ok(None);
                     };
+                    if let Some(annotation) = annotation {
+                        let annotation = store.semantic.to_type_with_budget(
+                            annotation,
+                            &mut materialization.semantic_types,
+                        )?;
+                        return validate_annotated_initializer_type(
+                            actual,
+                            &annotation,
+                            materialization,
+                        )
+                        .map(Some);
+                    }
                     let Some(type_id) = slot_type else {
                         return Ok(Some(actual));
                     };
@@ -1908,6 +1937,202 @@ fn checked_argument_type(
     decoder
         .derive_checked_expression_type(instruction as usize)
         .map(|ty| ty.map(CheckedArgumentType::Known))
+}
+
+fn verify_driver_annotation_runtime_type(
+    store: &FullStore,
+    runtime_type: Option<TypeId>,
+    validation_type: Option<TypeId>,
+    annotation: &Type,
+    materialization: &mut SchemeInstantiationBudget,
+) -> Result<(), IrVerifyError> {
+    let runtime_type = runtime_type
+        .ok_or_else(|| IrVerifyError::new("annotated driver local has no runtime type"))?;
+    let runtime_type = store
+        .semantic
+        .to_type_with_budget(runtime_type, &mut materialization.semantic_types)?;
+    let annotation_kind = super::lowered_type_from_type(annotation)?;
+    if super::lowered_type_from_type(&runtime_type)? != annotation_kind {
+        return Err(IrVerifyError::new(
+            "driver annotation disagrees with its runtime type",
+        ));
+    }
+    if let Some(validation_type) = validation_type {
+        let validation = store
+            .semantic
+            .to_type_with_budget(validation_type, &mut materialization.semantic_types)?;
+        if validation != *annotation {
+            return Err(IrVerifyError::new(
+                "driver annotation disagrees with its runtime validation",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_annotated_initializer_type(
+    actual: CheckedArgumentType,
+    annotation: &Type,
+    materialization: &mut SchemeInstantiationBudget,
+) -> Result<CheckedArgumentType, IrVerifyError> {
+    let matches = match actual {
+        CheckedArgumentType::Known(actual) => {
+            ensure_closed_type(&actual)?;
+            initializer_type_matches_annotation(&actual, annotation, materialization, 0)?
+        }
+        CheckedArgumentType::ListItems(items) => {
+            let Some(expected_item) = expected_list_item(annotation, !items.is_empty()) else {
+                return Err(IrVerifyError::new("local initializer disagrees with its declaration annotation"));
+            };
+            let mut matches = true;
+            for item in &items {
+                ensure_closed_type(item)?;
+                if !initializer_type_matches_annotation(
+                    item,
+                    expected_item,
+                    materialization,
+                    0,
+                )? {
+                    matches = false;
+                    break;
+                }
+            }
+            matches
+        }
+        CheckedArgumentType::EmptyList(Some(actual)) => {
+            ensure_closed_type(&actual)?;
+            matches!(&actual, Type::List(_))
+                && initializer_type_matches_annotation(
+                    &actual,
+                    annotation,
+                    materialization,
+                    0,
+                )?
+        }
+        CheckedArgumentType::EmptyList(None) => matches!(annotation, Type::List(_)),
+    };
+    if !matches {
+        return Err(IrVerifyError::new(
+            "local initializer disagrees with its declaration annotation",
+        ));
+    }
+    materialization.charge_clone(annotation)?;
+    Ok(CheckedArgumentType::Known(annotation.clone()))
+}
+
+fn initializer_type_matches_annotation(
+    actual: &Type,
+    annotation: &Type,
+    materialization: &mut SchemeInstantiationBudget,
+    depth: usize,
+) -> Result<bool, IrVerifyError> {
+    if depth > 128 {
+        return Err(IrVerifyError::new(
+            "annotated initializer type nesting is too deep",
+        ));
+    }
+    materialization.charge(1)?;
+    match (actual, annotation) {
+        (Type::Int, Type::UInt) => Ok(false),
+        (Type::Validated(actual), Type::Validated(annotation)) => {
+            Ok(actual.validation().implies(annotation.validation())
+                && initializer_type_matches_annotation(
+                    actual.base(),
+                    annotation.base(),
+                    materialization,
+                    depth + 1,
+                )?)
+        }
+        (Type::Validated(actual), annotation) => initializer_type_matches_annotation(
+            actual.base(),
+            annotation,
+            materialization,
+            depth + 1,
+        ),
+        (Type::Union(actual), Type::Union(annotation)) => {
+            for actual_member in actual {
+                let mut matched = false;
+                for annotation_member in annotation {
+                    if initializer_type_matches_annotation(
+                        actual_member,
+                        annotation_member,
+                        materialization,
+                        depth + 1,
+                    )? {
+                        matched = true;
+                        break;
+                    }
+                }
+                if !matched {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (actual, Type::Union(members)) => {
+            for member in members {
+                if initializer_type_matches_annotation(
+                    actual,
+                    member,
+                    materialization,
+                    depth + 1,
+                )? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        (Type::Union(members), annotation) => {
+            for member in members {
+                if !initializer_type_matches_annotation(
+                    member,
+                    annotation,
+                    materialization,
+                    depth + 1,
+                )? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (Type::Null, Type::Optional(_)) => Ok(true),
+        (actual, Type::Optional(annotation)) => initializer_type_matches_annotation(
+            actual,
+            annotation,
+            materialization,
+            depth + 1,
+        ),
+        (Type::Result(actual_ok, actual_error), Type::Result(annotation_ok, annotation_error)) => {
+            Ok(initializer_type_matches_annotation(
+                actual_ok,
+                annotation_ok,
+                materialization,
+                depth + 1,
+            )? && initializer_type_matches_annotation(
+                actual_error,
+                annotation_error,
+                materialization,
+                depth + 1,
+            )?)
+        }
+        (Type::Record(actual_fields), Type::Record(annotation_fields)) => {
+            for (name, annotation_field) in annotation_fields.iter() {
+                let Some(actual_field) = actual_fields.get(name) else {
+                    return Ok(false);
+                };
+                if !initializer_type_matches_annotation(
+                    actual_field,
+                    annotation_field,
+                    materialization,
+                    depth + 1,
+                )? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(actual.matches_expected(annotation)),
+    }
 }
 
 fn merge_list_item_types(

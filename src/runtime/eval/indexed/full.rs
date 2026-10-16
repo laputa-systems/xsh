@@ -4304,6 +4304,8 @@ struct DriverLocalLetSource {
     step: usize,
     initializer: usize,
     annotation: Option<TypeId>,
+    runtime_type: Option<TypeId>,
+    validation_type: Option<TypeId>,
 }
 
 /// The blocks one owner's verification entered. Tracking only those keeps
@@ -5085,8 +5087,10 @@ impl<'a> FullDecoder<'a> {
                     let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
                     let target = Name::decode(self, &mut payload)?;
                     let context = DecodeContext::from_decoder(self);
-                    let _ = Option::<LoweredType>::borrow(context, &mut payload)?;
-                    let _ = Option::<LoweredTypeCheck>::borrow(context, &mut payload)?;
+                    let runtime_type =
+                        Option::<LoweredType>::borrow(context, &mut payload)?.map(|ty| ty.id);
+                    let validation_type = Option::<LoweredTypeCheck>::borrow(context, &mut payload)?
+                        .map(|check| check.ty.id);
                     let mutable = bool::decode(self, &mut payload)?;
                     let initializer = payload.raw()? as usize;
                     Span::decode(self, &mut payload)?;
@@ -5098,6 +5102,8 @@ impl<'a> FullDecoder<'a> {
                             step: step_index,
                             initializer,
                             annotation,
+                            runtime_type,
+                            validation_type,
                         });
                     }
                 }
@@ -18612,14 +18618,19 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let source = "pure identity(value) { value }\n\
                       let empty: List[Int] = []\n\
                       let number = 1\n\
+                      let flag: Bool = false\n\
                       let empty_result = identity(empty)\n\
-                      let number_result = identity(number)\n";
+                      let number_result = identity(number)\n\
+                      let flag_result = identity(flag)\n";
         let program = fixture("generic-driver-local-provenance.xsh", source);
+        let _symbols = program.symbol_owner().enter();
         FullVerifier::verify(&program).unwrap();
         let (empty_call, empty_slot) =
             scheme_fixture_driver_call_for_slot(&program, "identity", "empty");
         let (number_call, number_slot) =
             scheme_fixture_driver_call_for_slot(&program, "identity", "number");
+        let (flag_call, flag_slot) =
+            scheme_fixture_driver_call_for_slot(&program, "identity", "flag");
 
         let mut forged_empty = program.clone();
         let uint_list = SemanticPoolBuilder::default()
@@ -18639,13 +18650,156 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             error.message
         );
 
-        let mut forged_number = program;
+        let mut forged_number = program.clone();
         let uint = SemanticPoolBuilder::default()
             .intern_type(&mut forged_number.store.semantic, &Type::UInt)
             .unwrap();
         forged_number.store.driver_slots[number_slot].type_id = uint;
         replace_scheme_fixture_call_type(&mut forged_number, number_call, uint);
         assert!(FullVerifier::verify(&forged_number).is_err());
+
+        let mut forged_flag = program.clone();
+        let int = SemanticPoolBuilder::default()
+            .intern_type(&mut forged_flag.store.semantic, &Type::Int)
+            .unwrap();
+        forged_flag.store.driver_slots[flag_slot].type_id = int;
+        replace_scheme_fixture_call_type(&mut forged_flag, flag_call, int);
+        let flag_data = {
+            let decoder = stage_view_decoder(&forged_flag.store);
+            forged_flag
+                .store
+                .driver_steps
+                .iter()
+                .find(|step| {
+                    if step.tag != FullDriverTag::Let {
+                        return false;
+                    }
+                    let payload = forged_flag.store.payload(step.data.range()).unwrap();
+                    let mut cursor = FullCursor::new(payload);
+                    Name::decode(&decoder, &mut cursor).unwrap().as_str() == "flag"
+                })
+                .map(|step| step.data)
+                .expect("annotated driver local exists")
+        };
+        let flag_payload = flag_data.range();
+        let flag_start = flag_payload.start as usize;
+        assert_eq!(forged_flag.store.extra[flag_start + 1], 1);
+        assert_eq!(forged_flag.store.extra[flag_start + 3], 0);
+        assert_eq!(forged_flag.store.extra[flag_start + 4], 1);
+        forged_flag.store.extra[flag_start + 2] = int.raw();
+        forged_flag.store.extra[flag_start + 5] = int.raw();
+        let error = FullVerifier::verify(&forged_flag).unwrap_err();
+        assert!(
+            error.message.contains("local initializer disagrees with its declaration annotation"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn full_verifier_rejects_forged_local_initializer_annotations() {
+        let source = "pure identity(value) { value }\n\
+                      pure use_scalar() -> Int {\n\
+                        let flag: Bool = false\n\
+                        identity(flag)\n\
+                      }\n\
+                      pure use_unsigned() -> Any {\n\
+                        let number: Int = 1\n\
+                        identity(number)\n\
+                      }\n\
+                      pure use_list() -> Any {\n\
+                        let text: Str = \"wrong\"\n\
+                        let values: List[Int] = [1]\n\
+                        identity(values)\n\
+                      }\n";
+        let program = fixture("generic-local-annotation-provenance.xsh", source);
+        let _symbols = program.symbol_owner().enter();
+        FullVerifier::verify(&program).unwrap();
+        let decoder = stage_view_decoder(&program.store);
+
+        for (caller, annotation) in [
+            ("use_scalar", Type::Int),
+            ("use_unsigned", Type::UInt),
+            ("use_list", Type::List(Box::new(Type::UInt))),
+        ] {
+            let function = scheme_fixture_function(&program, caller);
+            let instructions = program.store.function_instruction_range(function).unwrap();
+            let let_instruction = instructions
+                .clone()
+                .find(|instruction| {
+                    if program.store.tags[*instruction] != FullTag::StmtLet {
+                        return false;
+                    }
+                    matches!(
+                        decoder.statement_view(*instruction).unwrap(),
+                        schema::StmtView::Let {
+                            annotation: Some(annotation),
+                            ..
+                        } if program.store.semantic.to_type(annotation.id).unwrap()
+                            == match caller {
+                                "use_scalar" => Type::Bool,
+                                "use_unsigned" => Type::Int,
+                                "use_list" => Type::List(Box::new(Type::Int)),
+                                _ => unreachable!(),
+                            }
+                    )
+                })
+                .expect("caller has an annotated local");
+            let schema::StmtView::Let {
+                slot,
+                annotation: Some(declared),
+                ..
+            } = decoder.statement_view(let_instruction).unwrap()
+            else {
+                panic!("caller local retains its annotation");
+            };
+            let call = scheme_fixture_calls(&program, "identity")
+                .into_iter()
+                .find(|call| instructions.contains(&(*call as usize)))
+                .expect("caller has a generic identity call");
+            let mut forged = program.clone();
+            let annotation_id = SemanticPoolBuilder::default()
+                .intern_type(&mut forged.store.semantic, &annotation)
+                .unwrap();
+            assert_eq!(declared.id, program.store.functions[function].slot_type_facts
+                .bounds(program.store.slot_type_facts.len())
+                .and_then(|slots| slots.get(slot))
+                .and_then(|raw| TypeId::from_raw(*raw))
+                .expect("annotated local has a matching checked type fact"));
+            let annotation_payload = forged.store.data[let_instruction].range();
+            let annotation_start = annotation_payload.start as usize;
+            assert_eq!(forged.store.extra[annotation_start + 2], 1);
+            forged.store.extra[annotation_start + 3] = annotation_id.raw();
+            let slots = forged.store.functions[function]
+                .slot_type_facts
+                .bounds(forged.store.slot_type_facts.len())
+                .unwrap();
+            forged.store.slot_type_facts[slots.start + slot] = annotation_id.raw();
+            replace_scheme_fixture_call_type(&mut forged, call, annotation_id);
+            assert!(FullVerifier::verify(&forged).is_err(), "{caller}");
+        }
+
+        let list_function = scheme_fixture_function(&program, "use_list");
+        let list_instructions = program
+            .store
+            .function_instruction_range(list_function)
+            .unwrap();
+        let list_literal = list_instructions
+            .clone()
+            .find(|instruction| program.store.tags[*instruction] == FullTag::ExprList)
+            .expect("annotated list initializer has a list literal");
+        let string_literal = list_instructions
+            .find(|instruction| program.store.tags[*instruction] == FullTag::ExprStr)
+            .expect("caller has a string literal");
+        let schema::ExprView::List(mut items) = decoder.expression_view(list_literal).unwrap()
+        else {
+            panic!("annotated initializer is a list literal");
+        };
+        let item = items.next().unwrap().unwrap().raw() as usize;
+        let mut wrong_item = program.clone();
+        wrong_item.store.tags[item] = FullTag::ExprStr;
+        wrong_item.store.data[item] = wrong_item.store.data[string_literal];
+        assert!(FullVerifier::verify(&wrong_item).is_err());
     }
 
     #[test]
