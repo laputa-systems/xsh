@@ -934,6 +934,184 @@ mod tests {
     }
 
     #[test]
+    fn imported_open_row_scheme_instantiates_independently_across_roots() {
+        let first_text = "use shared\nlet package: Str = shared.name_of({name: \"package\", version: \"1.0\"})\n";
+        let second_text = "use shared\nlet count: Int = shared.name_of({name: 42, enabled: true})\n";
+        let module_text = concat!(
+            "##! Shared open record projection.\n",
+            "## Return the required name field.\n",
+            "export pure name_of(value) { value.name }\n",
+        );
+        let mut sources = SourceMap::new();
+        let first_source = sources.add_file("first.xsh", first_text);
+        let second_source = sources.add_file("second.xsh", second_text);
+        let module_source = sources.add_file("shared.xsh", module_text);
+        let mut builder = ArenaProgramBuilder::with_token_capacity(128);
+        let first = Parser::parse_source_into_arena_builder(first_source, first_text, &mut builder);
+        let second =
+            Parser::parse_source_into_arena_builder(second_source, second_text, &mut builder);
+        let shared =
+            Parser::parse_source_into_arena_builder(module_source, module_text, &mut builder);
+        assert!(first.diagnostics.is_empty(), "{:?}", first.diagnostics);
+        assert!(second.diagnostics.is_empty(), "{:?}", second.diagnostics);
+        assert!(shared.diagnostics.is_empty(), "{:?}", shared.diagnostics);
+        let shared_name = builder.symbol_owner().intern("shared");
+        builder.push_arena_module("shared".to_string(), shared_name, shared.statements);
+        for root in [first.statements, second.statements] {
+            for statement in builder.statement_ids(root) {
+                if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
+                    builder.set_use_resolved(use_id, Arc::from("shared"));
+                }
+            }
+        }
+        let program = Arc::new(builder.finish_with_statements(first.statements));
+        let sources = Arc::new(sources);
+        USER_MODULE_CHECKS.with(|checks| checks.set(0));
+        let session = CheckSession::new(Arc::clone(&program), sources);
+        let first_output = session.check(first.statements, first_source, CheckOptions::default());
+        let first_record = session
+            .records
+            .lock()
+            .expect("module record cache poisoned")
+            .values()
+            .find(|record| record.source_id() == module_source)
+            .expect("first root prepared the shared module")
+            .clone();
+        let first_checked = first_record.check_once(None, || unreachable!("module check is cached"));
+        let second_output =
+            session.check(second.statements, second_source, CheckOptions::default());
+        let second_record = session
+            .records
+            .lock()
+            .expect("module record cache poisoned")
+            .values()
+            .find(|record| record.source_id() == module_source)
+            .expect("second root retained the shared module")
+            .clone();
+        let second_checked =
+            second_record.check_once(None, || unreachable!("module check is cached"));
+
+        assert!(first_output.diagnostics.is_empty(), "{:?}", first_output.diagnostics);
+        assert!(second_output.diagnostics.is_empty(), "{:?}", second_output.diagnostics);
+        assert_eq!(USER_MODULE_CHECKS.with(std::cell::Cell::get), 2);
+        assert!(Arc::ptr_eq(&first_record, &second_record));
+        assert!(Arc::ptr_eq(&first_checked, &second_checked));
+        let first_scheme = first_checked
+            .signature
+            .as_ref()
+            .expect("shared module signature")
+            .pures
+            .values()
+            .next()
+            .expect("exported projection scheme")
+            .scheme();
+        let second_scheme = second_checked
+            .signature
+            .as_ref()
+            .expect("shared module signature")
+            .pures
+            .values()
+            .next()
+            .expect("exported projection scheme")
+            .scheme();
+        assert!(Arc::ptr_eq(first_scheme, second_scheme));
+        assert_eq!(first_scheme.type_parameters().len(), 1);
+        assert_eq!(first_scheme.row_parameters().len(), 1);
+
+        let call_span = |source_id, source: &str, call: &str| {
+            let start = source.find(call).expect("projection call expression");
+            crate::source::Span::new(source_id, start, start + call.len())
+        };
+        let first_call = "shared.name_of({name: \"package\", version: \"1.0\"})";
+        let second_call = "shared.name_of({name: 42, enabled: true})";
+        let first_instantiation = first_output
+            .call_instantiations
+            .get(&call_span(first_source, first_text, first_call))
+            .expect("first root has a checked call instantiation");
+        let second_instantiation = second_output
+            .call_instantiations
+            .get(&call_span(second_source, second_text, second_call))
+            .expect("second root has a checked call instantiation");
+        assert_eq!(
+            first_instantiation.type_arguments().values().collect::<Vec<_>>(),
+            [&crate::sema::check::Type::Str]
+        );
+        assert_eq!(
+            second_instantiation.type_arguments().values().collect::<Vec<_>>(),
+            [&crate::sema::check::Type::Int]
+        );
+        let first_row = first_instantiation
+            .row_arguments()
+            .values()
+            .next()
+            .expect("first root has open-row evidence")
+            .fields();
+        let second_row = second_instantiation
+            .row_arguments()
+            .values()
+            .next()
+            .expect("second root has open-row evidence")
+            .fields();
+        assert_eq!(first_row.len(), 1);
+        assert_eq!(
+            first_row.iter().next().map(|(name, ty)| (name.as_str(), ty)),
+            Some(("version", &crate::sema::check::Type::Str))
+        );
+        assert_eq!(second_row.len(), 1);
+        assert_eq!(
+            second_row.iter().next().map(|(name, ty)| (name.as_str(), ty)),
+            Some(("enabled", &crate::sema::check::Type::Bool))
+        );
+    }
+
+    #[test]
+    fn recursive_component_remains_monomorphic() {
+        let source = concat!(
+            "pure first(value: Int) -> Int { second(value) }\n",
+            "pure second(value: Int) -> Int { first(value) }\n",
+        );
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let checked = Checker::check_arena_with_options(
+            &parsed.arena,
+            source,
+            CheckOptions::default(),
+        );
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        assert_eq!(checked.checked_declarations.functions.len(), 2);
+        assert_eq!(checked.selected_function_calls.len(), 2);
+        assert!(checked.call_instantiations.is_empty());
+        for declaration in checked.checked_declarations.functions.values() {
+            let scheme = declaration.scheme.as_ref().expect("recursive function scheme");
+            assert!(scheme.type_parameters().is_empty());
+            assert!(scheme.row_parameters().is_empty());
+            assert_eq!(scheme.params().len(), 1);
+            assert!(matches!(
+                &scheme.params()[0].ty,
+                crate::sema::schemes::SchemeType::Ground(crate::sema::check::Type::Int)
+            ));
+            assert_eq!(
+                scheme.return_type(),
+                &crate::sema::schemes::SchemeType::Ground(crate::sema::check::Type::Int)
+            );
+        }
+        let first_call_start = source.find("second(value)").expect("first recursive call");
+        let first_call = crate::source::Span::new(
+            SourceId::new(0),
+            first_call_start,
+            first_call_start + "second(value)".len(),
+        );
+        let second_call_start = source.find("first(value)").expect("second recursive call");
+        let second_call = crate::source::Span::new(
+            SourceId::new(0),
+            second_call_start,
+            second_call_start + "first(value)".len(),
+        );
+        assert_eq!(checked.expr_types.get(&first_call), Some(&crate::sema::check::Type::Int));
+        assert_eq!(checked.expr_types.get(&second_call), Some(&crate::sema::check::Type::Int));
+    }
+
+    #[test]
     fn exported_generic_scheme_is_published_from_module_declaration_identity() {
         let mut sources = SourceMap::new();
         let entry_text = "use shared\nlet number: Int = shared.identity(1)\n";
