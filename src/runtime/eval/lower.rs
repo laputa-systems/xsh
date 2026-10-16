@@ -7521,20 +7521,18 @@ mod checked_constructor_fact_tests {
                 .bodies
                 .argument_bindings
                 .get(&span)
-                .expect("checker argument slots")
-                .argument_slots
-                .clone()
+                .map(|binding| binding.argument_slots.clone())
         };
-        assert_eq!(argument_slots("head(7)"), vec![0]);
-        assert_eq!(argument_slots("head(7, 8, 9)"), vec![0, 1, 1]);
-        assert_eq!(argument_slots("head(7, @tail)"), vec![0, 1]);
+        assert_eq!(argument_slots("head(7)"), None);
+        assert_eq!(argument_slots("head(7, 8, 9)"), None);
+        assert_eq!(argument_slots("head(7, @tail)"), None);
         assert_eq!(
             argument_slots("reordered_head(marker: 1, prefix: 7, @tail)"),
-            vec![1, 0, 2]
+            Some(vec![1, 0, 2])
         );
         assert_eq!(
             argument_slots("reordered_head(...{marker: 1, prefix: 7}, @tail)"),
-            vec![1, 0, 2]
+            Some(vec![1, 0, 2])
         );
         let build = checked.build(&checked.declarations);
         assert!(build.is_ok(), "{build:?}");
@@ -7547,7 +7545,13 @@ mod checked_constructor_fact_tests {
             "pure caller(tail: List[Int]) -> Int { head(prefix: 7, @tail) }\n",
         );
         let checked = CheckedSource::new("generic-rest-pre-rest-splice.xsh", source, Vec::new());
+        let valid_build = checked.build(&checked.declarations);
+        assert!(valid_build.is_ok(), "{valid_build:?}");
         let call = checked.expression_containing("head(prefix: 7, @tail)");
+        let ArenaExprKind::Call { callee, .. } = checked.parsed.arena.arena.expr(call).kind else {
+            panic!("the fixture expression is a call")
+        };
+        let callee_span = checked.parsed.arena.arena.expr(callee).span;
         let span = checked.parsed.arena.arena.expr(call).span;
         let mut declarations = checked.declarations.clone();
         let argument_slots = &mut declarations
@@ -7564,8 +7568,7 @@ mod checked_constructor_fact_tests {
                 &build,
                 Err(error)
                     if error.construct == "full_ir_function_blocker"
-                        && error.detail.as_deref()
-                            == Some("generic positional splice must target the final rest parameter")
+                        && error.span == Some(callee_span)
             ),
             "{build:?}"
         );

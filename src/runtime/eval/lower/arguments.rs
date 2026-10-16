@@ -839,49 +839,51 @@ mod named_spread_lowering_tests {
 
     #[test]
     fn generic_rest_splice_validation_uses_checked_named_slots() {
-        let argument = |name: Option<&str>, splice: bool| CallArgument {
-            name: name.map(Name::intern),
-            splice,
-            source: if splice {
-                crate::sema::arguments::ArgumentValueSource::PositionalSplice(
-                    ExprId::from_index(0),
-                )
-            } else {
-                crate::sema::arguments::ArgumentValueSource::Expression(ExprId::from_index(0))
-            },
-            ty: Type::Int,
-            span: Span::at(crate::source::SourceId::new(0), 0),
-            lowered: None,
-        };
-        let prepended = [argument(None, true), argument(None, false)];
-        assert_eq!(first_invalid_generic_rest_splice(&prepended, 1, None), Some(0));
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let argument = |name: Option<&str>, splice: bool| CallArgument {
+                name: name.map(Name::intern),
+                splice,
+                source: if splice {
+                    crate::sema::arguments::ArgumentValueSource::PositionalSplice(
+                        ExprId::from_index(0),
+                    )
+                } else {
+                    crate::sema::arguments::ArgumentValueSource::Expression(ExprId::from_index(0))
+                },
+                ty: Type::Int,
+                span: Span::at(crate::source::SourceId::new(0), 0),
+                lowered: None,
+            };
+            let prepended = [argument(None, true), argument(None, false)];
+            assert_eq!(first_invalid_generic_rest_splice(&prepended, 1, None), Some(0));
 
-        let positional_tail = [
-            argument(None, false),
-            argument(None, true),
-            argument(None, true),
-        ];
-        assert_eq!(
-            first_invalid_generic_rest_splice(&positional_tail, 1, None),
-            None
-        );
+            let positional_tail = [
+                argument(None, false),
+                argument(None, true),
+                argument(None, true),
+            ];
+            assert_eq!(
+                first_invalid_generic_rest_splice(&positional_tail, 1, None),
+                None
+            );
 
-        let reordered = [
-            argument(Some("marker"), false),
-            argument(Some("prefix"), false),
-            argument(None, true),
-        ];
-        assert_eq!(
-            first_invalid_generic_rest_splice(&reordered, 2, Some(&[1, 0, 2])),
-            None
-        );
-        assert_eq!(
-            first_invalid_generic_rest_splice(&reordered, 2, Some(&[1, 0, 1])),
-            Some(2)
-        );
-        assert_eq!(
-            first_invalid_generic_rest_splice(&reordered, 2, Some(&[1, 0])),
-            Some(2)
-        );
+            let reordered = [
+                argument(Some("marker"), false),
+                argument(Some("prefix"), false),
+                argument(None, true),
+            ];
+            assert_eq!(
+                first_invalid_generic_rest_splice(&reordered, 2, Some(&[1, 0, 2])),
+                None
+            );
+            assert_eq!(
+                first_invalid_generic_rest_splice(&reordered, 2, Some(&[1, 0, 1])),
+                Some(2)
+            );
+            assert_eq!(
+                first_invalid_generic_rest_splice(&reordered, 2, Some(&[1, 0])),
+                Some(2)
+            );
+        });
     }
 }
