@@ -3759,7 +3759,7 @@ order, after the supplied arguments. A stream producer evaluates its defaults on
 its first pull. Overloads (standard APIs only) are chosen by argument names and
 types.
 
-A `pure` declaration may omit the annotation on a required parameter. The
+A required parameter in a `pure` declaration may omit its type annotation. The
 checker infers that type from the declaration body. An explicit `Any` remains a
 dynamic type and is never treated as a type variable. Required parameters in
 `proc` and `stream` declarations, callable types, and module contracts still
@@ -3871,6 +3871,10 @@ that function's full signature (labels, defaults, return type, and effects):
 let build = toolchain.build
 build(root, jobs: 4)
 ```
+
+An alias to a quantified pure function can be a direct call target; each call
+instantiates the function's scheme independently. It cannot be stored where a
+first-class callable type is required (`check.callable-mismatch`).
 
 A `var`, a conditional selection, or an explicit `Pure`/`Proc` annotation gives
 a dynamic callable instead. An exported alias must still state its own return
@@ -5955,9 +5959,9 @@ These are deliberately absent:
 - truthiness and implicit conversions between strings, numbers, and Booleans;
 - exceptions and `try`/`catch` (failures are `Result` data);
 - futures, `await`, asynchronous callbacks, and event loops;
-- first-class polymorphic function values or aliases, and expression-level
-  type arguments. Inferred quantified pure declarations are available through
-  direct calls (9.2);
+- first-class polymorphic function values, and expression-level type
+  arguments. Inferred quantified pure declarations are available through
+  direct calls, including calls through immutable aliases (9.2, 9.4);
 - first-class command blocks and script-level job control;
 - tagged JSON.
 
