@@ -395,18 +395,7 @@ impl CallInstantiation {
         if type_arguments.values().any(Type::contains_any) {
             return Err(SchemeBuildError::DynamicType);
         }
-        if row_arguments
-            .values()
-            .flat_map(|evidence| evidence.fields.values())
-            .any(Type::contains_any)
-        {
-            return Err(SchemeBuildError::DynamicType);
-        }
-        for ty in type_arguments.values().chain(
-            row_arguments
-                .values()
-                .flat_map(|evidence| evidence.fields.values()),
-        ) {
+        for ty in type_arguments.values() {
             validate_ground(ty)?;
         }
         if callable.row_parameters.iter().any(|parameter| {
@@ -849,12 +838,14 @@ mod tests {
     }
 
     #[test]
-    fn row_evidence_and_call_instantiations_reject_any() {
+    fn row_evidence_rejects_any_and_call_instantiations_require_valid_evidence() {
         crate::symbol::SymbolOwner::new().with_current(|| {
             let field = Name::intern("dynamic");
-            let fields = BTreeMap::from([(field, Type::Set(Box::new(Type::Any)))]);
             assert_eq!(
-                RowEvidence::new(fields.clone()),
+                RowEvidence::new(BTreeMap::from([(
+                    field,
+                    Type::Set(Box::new(Type::Any)),
+                )])),
                 Err(SchemeBuildError::DynamicType)
             );
 
@@ -880,16 +871,13 @@ mod tests {
                 false,
             )
             .unwrap();
-            let evidence = RowEvidence { fields };
-
-            assert_eq!(
-                CallInstantiation::new(
-                    &callable,
-                    BTreeMap::new(),
-                    BTreeMap::from([(row_id, evidence)]),
-                ),
-                Err(SchemeBuildError::DynamicType)
-            );
+            let evidence = RowEvidence::new(BTreeMap::from([(field, Type::Int)])).unwrap();
+            assert!(CallInstantiation::new(
+                &callable,
+                BTreeMap::new(),
+                BTreeMap::from([(row_id, evidence)]),
+            )
+            .is_ok());
             assert!(TypeScheme::new(
                 SchemeCallableKind::Pure,
                 Vec::new(),
