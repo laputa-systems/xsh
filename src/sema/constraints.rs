@@ -3775,7 +3775,7 @@ mod tests {
         assert_eq!(parent(&base, &variables[7]), Some(variable_id(&variables[6])));
         assert_eq!(parent(&base, &variables[6]), Some(variable_id(&variables[4])));
 
-        let mut probe = base.clone();
+        let probe = base.clone();
         assert_eq!(probe.resolve(&variables[7]), Ok(variables[0].clone()));
         assert_eq!(parent(&probe, &variables[7]), Some(variable_id(&variables[0])));
         assert_eq!(parent(&base, &variables[7]), Some(variable_id(&variables[6])));

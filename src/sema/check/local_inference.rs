@@ -691,6 +691,7 @@ mod tests {
                     name,
                     namespace: None,
                     internal: false,
+                    exported: false,
                     kind: super::super::CheckedFunctionKind::Proc,
                     signature: None,
                     scheme: None,

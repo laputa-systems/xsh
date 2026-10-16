@@ -69,6 +69,7 @@ pub struct CheckedFunctionDeclaration {
     pub name: Name,
     pub namespace: Option<Name>,
     pub internal: bool,
+    pub(crate) exported: bool,
     pub kind: CheckedFunctionKind,
     pub signature: Option<CompactFunctionSig>,
     pub(crate) scheme: Option<std::sync::Arc<TypeScheme>>,
@@ -131,6 +132,7 @@ impl CheckedDeclarations {
                 name,
                 namespace,
                 internal,
+                exported,
                 kind,
                 signature,
                 scheme,
@@ -148,6 +150,13 @@ impl CheckedDeclarations {
                     "generic body facts retain their published scheme"
                 );
                 assert!(output.scheme_bodies.insert(body, scheme_body_facts).is_none());
+            }
+            if exported
+                && let (Some(namespace), Some(scheme)) = (namespace, scheme.as_ref())
+            {
+                let _ = output
+                    .function_schemes
+                    .insert(QualifiedName::new(namespace, name), std::sync::Arc::clone(scheme));
             }
             let Some(signature) = signature else { continue; };
             match output.function_signatures.entry(body) {
@@ -311,6 +320,7 @@ impl Checker {
         self.checked_declarations.functions.insert(id, CheckedFunctionDeclaration {
             name: def.name, namespace: self.current_namespace,
             internal: self.current_namespace.is_some_and(|owner| program.is_internal_namespace(owner)),
+            exported: self.current_exported,
             kind, signature, scheme, scheme_body_facts,
             body: program.arena.span(program.arena.block(def.body).span),
             parameter_spans: program.arena.params(def.params).iter().map(|param| program.arena.span(param.span)).collect(),
@@ -347,10 +357,13 @@ impl Checker {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CheckOptions, Checker, CompactTypeDefInfo, Type};
+    use super::super::{CheckOptions, Checker, CompactFunctionSig, CompactTypeDefInfo, Type};
+    use super::{CheckedDeclarations, CheckedFunctionDeclaration, CheckedFunctionKind};
     use crate::diagnostic::DiagnosticCode;
-    use crate::sema::schemes::SchemeType;
-    use crate::source::SourceId;
+    use crate::sema::schemes::{SchemeCallableKind, SchemeType, TypeScheme};
+    use crate::source::{SourceId, Span};
+    use crate::symbol::{Name, QualifiedName, SymbolOwner};
+    use crate::syntax::arena::{FunctionDefId, TypeExprId};
     use crate::syntax::parser::Parser;
 
     // Native commands stop after a check error; this boundary exercises the
@@ -448,7 +461,7 @@ mod tests {
     #[test]
     fn exported_identity_publishes_one_shared_type_binder() {
         use crate::syntax::arena::ArenaStmtKind;
-        let source = "export pure identity(value) { value }\n";
+        let source = "export pure identity(value) { value }\npure helper(value) { value }\n";
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let checked = Checker::check_arena_with_options(
@@ -457,13 +470,15 @@ mod tests {
             CheckOptions { embedded_bodies: true, ..CheckOptions::default() },
         );
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let mut statements = parsed.arena.statement_ids();
         let ArenaStmtKind::Export(inner) = parsed.arena.arena.stmt(
-            parsed.arena.statement_ids().next().unwrap(),
+            statements.next().unwrap(),
         ).kind else { panic!("export declaration"); };
         let ArenaStmtKind::PureDef(function) = parsed.arena.arena.stmt(inner).kind else {
             panic!("pure function declaration");
         };
         let declaration = &checked.checked_declarations.functions[&function];
+        assert!(declaration.exported);
         let scheme = declaration.scheme.as_ref().expect("checked function scheme");
         assert_eq!(scheme.type_parameters().len(), 1);
         assert!(scheme.row_parameters().is_empty());
@@ -475,5 +490,75 @@ mod tests {
             .as_ref()
             .expect("generic body facts");
         assert!(std::sync::Arc::ptr_eq(scheme, body_facts.scheme()));
+
+        let ArenaStmtKind::PureDef(private_function) = parsed
+            .arena
+            .arena
+            .stmt(statements.next().unwrap())
+            .kind
+        else {
+            panic!("private pure function declaration");
+        };
+        let private_declaration = &checked.checked_declarations.functions[&private_function];
+        assert!(!private_declaration.exported);
+        assert!(private_declaration.scheme_body_facts.is_some());
+    }
+
+    #[test]
+    fn qualified_scheme_index_copies_only_module_exports() {
+        SymbolOwner::new().with_current(|| {
+            let namespace = Name::intern("sample");
+            let exported_name = Name::intern("identity");
+            let private_name = Name::intern("helper");
+            let scheme = std::sync::Arc::new(
+                TypeScheme::new(
+                    SchemeCallableKind::Pure,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    SchemeType::Ground(Type::Int),
+                    None,
+                    true,
+                    None,
+                    false,
+                )
+                .unwrap(),
+            );
+            let declaration = |name, exported, index| CheckedFunctionDeclaration {
+                name,
+                namespace: Some(namespace),
+                internal: false,
+                exported,
+                kind: CheckedFunctionKind::Pure,
+                signature: Some(CompactFunctionSig {
+                    params: Vec::new(),
+                    parameter_schemas: Vec::new(),
+                    return_ty: Type::Int,
+                    return_type_expr: TypeExprId::from_index(0),
+                    inferred_effects: false,
+                    effects: None,
+                }),
+                scheme: Some(std::sync::Arc::clone(&scheme)),
+                scheme_body_facts: None,
+                body: Span::at(SourceId::new(0), index),
+                parameter_spans: Vec::new(),
+            };
+            let mut declarations = CheckedDeclarations::default();
+            declarations.functions.insert(
+                FunctionDefId::from_index(0),
+                declaration(exported_name, true, 0),
+            );
+            declarations.functions.insert(
+                FunctionDefId::from_index(1),
+                declaration(private_name, false, 1),
+            );
+
+            let compact = declarations.into_compact();
+            let exported = QualifiedName::new(namespace, exported_name);
+            let private = QualifiedName::new(namespace, private_name);
+            assert_eq!(compact.function_schemes.len(), 1);
+            assert!(std::sync::Arc::ptr_eq(&compact.function_schemes[&exported], &scheme));
+            assert!(!compact.function_schemes.contains_key(&private));
+        });
     }
 }

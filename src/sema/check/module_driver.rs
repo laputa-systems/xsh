@@ -462,36 +462,12 @@ impl Checker {
         checker.publish_command_binding_sites();
         checker.record_constructors = record.prepared_facts().record_constructors.clone();
         let mut output = checker.into_output();
-        output.function_schemes = qualified_export_schemes(module.name, &signature);
         CheckedModuleFacts {
             signature: Some(signature),
             output,
             module_diagnostic_position: 0,
             suppressed_body_transfers,
         }
-    }
-
-    fn qualified_export_schemes(
-        namespace: crate::symbol::Name,
-        signature: &UserModuleSig,
-    ) -> std::collections::BTreeMap<
-        crate::symbol::QualifiedName,
-        Arc<crate::sema::schemes::TypeScheme>,
-    > {
-        let mut schemes = std::collections::BTreeMap::new();
-        for (name, function) in signature
-            .procs
-            .iter()
-            .chain(signature.pures.iter())
-            .chain(signature.streams.iter())
-        {
-            let previous = schemes.insert(
-                crate::symbol::QualifiedName::new(namespace, *name),
-                Arc::clone(function.scheme()),
-            );
-            assert!(previous.is_none(), "one qualified export has one scheme");
-        }
-        schemes
     }
 
     fn session_effect_checker(
@@ -667,49 +643,6 @@ mod tests {
             actual.checked_declarations.cli_entries.len(),
             expected.checked_declarations.cli_entries.len()
         );
-    }
-
-    #[test]
-    fn qualified_scheme_index_copies_only_module_exports() {
-        crate::symbol::SymbolOwner::new().with_current(|| {
-            let namespace = crate::symbol::Name::intern("sample");
-            let exported_name = crate::symbol::Name::intern("identity");
-            let private_name = crate::symbol::Name::intern("helper");
-            let exported_scheme = Arc::new(
-                crate::sema::schemes::TypeScheme::new(
-                    crate::sema::schemes::SchemeCallableKind::Pure,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    crate::sema::schemes::SchemeType::Ground(
-                        crate::sema::types::Type::Int,
-                    ),
-                    None,
-                    true,
-                    None,
-                    false,
-                )
-                .unwrap(),
-            );
-            let mut signature = UserModuleSig::default();
-            signature.pures.insert(
-                exported_name,
-                crate::sema::check::FunctionSig {
-                    effect_declaration: None,
-                    is_alias: false,
-                    definition: None,
-                    definition_target: None,
-                    scheme: Arc::clone(&exported_scheme),
-                },
-            );
-            let indexed = qualified_export_schemes(namespace, &signature);
-
-            let exported = crate::symbol::QualifiedName::new(namespace, exported_name);
-            let private = crate::symbol::QualifiedName::new(namespace, private_name);
-            assert_eq!(indexed.len(), 1);
-            assert!(Arc::ptr_eq(&indexed[&exported], &exported_scheme));
-            assert!(!indexed.contains_key(&private));
-        });
     }
 
     #[test]
