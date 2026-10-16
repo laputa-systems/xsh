@@ -941,7 +941,10 @@ mod tests {
             "##! Shared identity module.\n",
             "## Returns the supplied value.\n",
             "export pure identity(value) { value }\n",
+            "pure private_identity(value) { value }\n",
+            "pure name_of(value) { value.name }\n",
             "pure helper(value: Int) -> Int { value }\n",
+            "pure explicit_any(value: Any) -> Any { value }\n",
         );
         let entry_source = sources.add_file("entry.xsh", entry_text);
         let module_source = sources.add_file("shared.xsh", module_text);
@@ -984,8 +987,93 @@ mod tests {
             .values()
             .find(|declaration| declaration.name.as_str() == "helper")
             .expect("checked private helper");
+        let private_identity = functions
+            .values()
+            .find(|declaration| declaration.name.as_str() == "private_identity")
+            .expect("checked private identity");
+        let name_of = functions
+            .values()
+            .find(|declaration| declaration.name.as_str() == "name_of")
+            .expect("checked private name projection");
+        let explicit_any = functions
+            .values()
+            .find(|declaration| declaration.name.as_str() == "explicit_any")
+            .expect("checked explicit Any function");
         assert!(exported.exported);
         assert!(!private.exported);
+        assert!(!private_identity.exported);
+        assert!(!name_of.exported);
+
+        let source_span = |definition: &str, expression: &str| {
+            let definition_start = module_text.find(definition).expect("function source");
+            let expression_start = definition.rfind(expression).expect("body expression");
+            crate::source::Span::new(
+                module_source,
+                definition_start + expression_start,
+                definition_start + expression_start + expression.len(),
+            )
+        };
+        let identity_body = source_span("pure private_identity(value) { value }", "value");
+        let name_projection = source_span("pure name_of(value) { value.name }", "value.name");
+        let helper_body = source_span("pure helper(value: Int) -> Int { value }", "value");
+        let any_body = source_span("pure explicit_any(value: Any) -> Any { value }", "value");
+        let private_scheme = private_identity.scheme.as_ref().expect("private identity scheme");
+        assert_eq!(private_scheme.type_parameters().len(), 1);
+        assert!(explicit_any.scheme_body_facts.is_none());
+        let identity_body_type = private_identity
+            .scheme_body_facts
+            .as_ref()
+            .expect("private identity body facts")
+            .expression_types()
+            .iter()
+            .find_map(|(&expression, ty)| {
+                (program.arena.expr(expression).span == identity_body).then_some(ty)
+            });
+        assert!(matches!(
+            identity_body_type,
+            Some(crate::sema::schemes::SchemeType::Parameter(_))
+        ));
+        let name_scheme = name_of.scheme.as_ref().expect("name projection scheme");
+        assert_eq!(name_scheme.type_parameters().len(), 1);
+        assert_eq!(name_scheme.row_parameters().len(), 1);
+        let name_body_type = name_of
+            .scheme_body_facts
+            .as_ref()
+            .expect("name projection body facts")
+            .expression_types()
+            .iter()
+            .find_map(|(&expression, ty)| {
+                (program.arena.expr(expression).span == name_projection).then_some(ty)
+            });
+        assert!(matches!(
+            name_body_type,
+            Some(crate::sema::schemes::SchemeType::Parameter(_))
+        ));
+        assert!(!checked.output.expr_types.contains_key(&identity_body));
+        assert!(!checked.output.expr_types.contains_key(&name_projection));
+        assert!(!checked
+            .output
+            .parameter_types
+            .contains_key(&private_identity.parameter_spans[0]));
+        assert!(!checked
+            .output
+            .function_return_types
+            .contains_key(&private_identity.body));
+        assert_eq!(
+            checked.output.expr_types.get(&helper_body),
+            Some(&crate::sema::check::Type::Int)
+        );
+        assert_eq!(
+            checked.output.expr_types.get(&any_body),
+            Some(&crate::sema::check::Type::Any)
+        );
+        assert_eq!(
+            checked
+                .output
+                .parameter_types
+                .get(&explicit_any.parameter_spans[0]),
+            Some(&crate::sema::check::Type::Any)
+        );
 
         program.symbol_owner().with_current(|| {
             let compact = checked.output.checked_declarations.clone().into_compact();
@@ -998,6 +1086,20 @@ mod tests {
             let checked_scheme = exported.scheme.as_ref().expect("checked scheme");
             assert!(Arc::ptr_eq(published, checked_scheme));
         });
+    }
+
+    #[test]
+    fn unresolved_nongeneric_material_still_requires_an_annotation() {
+        let source = "let unresolved = []\n";
+        let program = Parser::parse_source_arena_only(SourceId::new(0), source).arena;
+        let checked = Checker::check_arena_with_options(
+            &program,
+            source,
+            CheckOptions::default(),
+        );
+        assert!(checked.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == Some(crate::diagnostic::DiagnosticCode::CheckLocalInference)
+        }));
     }
 
     #[test]

@@ -568,6 +568,34 @@ impl SchemeType {
         }
     }
 
+    pub(crate) fn may_hold_resource(&self) -> bool {
+        let mut pending = vec![self];
+        while let Some(ty) = pending.pop() {
+            match ty {
+                Self::Ground(ty) if ty.may_hold_resource() => return true,
+                Self::Ground(_) => {}
+                Self::Parameter(_) => return true,
+                Self::List(inner)
+                | Self::Set(inner)
+                | Self::Optional(inner)
+                | Self::Validated(_, inner) => pending.push(inner),
+                Self::Stream(_) => return true,
+                Self::Map(key, value) | Self::Result(key, value) => {
+                    pending.push(key);
+                    pending.push(value);
+                }
+                Self::Record { fields, tail } => {
+                    if matches!(tail, SchemeRowTail::Parameter(_)) {
+                        return true;
+                    }
+                    pending.extend(fields.values());
+                }
+                Self::Union(members) => pending.extend(members),
+            }
+        }
+        false
+    }
+
     fn map_ground_types(&mut self, map: &mut impl FnMut(&mut Type)) {
         match self {
             Self::Ground(ty) => map(ty),

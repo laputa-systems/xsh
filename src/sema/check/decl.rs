@@ -179,9 +179,37 @@ impl Checker {
             )
             .ok()?,
         );
+        for (parameter, scheme_parameter) in
+            params.iter().zip(callable.params())
+        {
+            if scheme_parameter.ty.contains_parameter() {
+                self.parameter_types
+                    .remove(&program.arena.span(parameter.span));
+            }
+        }
+        if callable.return_type().contains_parameter() {
+            self.function_return_types.remove(&body_span);
+            self.annotation_facts.retain(|fact| {
+                !matches!(
+                    &fact.kind,
+                    super::AnnotationFactKind::InferredPureReturn { body }
+                        if *body == body_span
+                )
+            });
+        }
+        let generalized_body_spans = generalized_body_types
+            .iter()
+            .filter_map(|(&expression, ty)| {
+                ty.contains_parameter()
+                    .then_some(program.arena.expr(expression).span)
+            })
+            .collect::<std::collections::BTreeSet<_>>();
         self.declaration_inference
             .pending_mut(declaration)?
             .generalize(callable, generalized_body_types);
+        for span in generalized_body_spans {
+            self.expr_types.remove(&span);
+        }
         Some(())
     }
 
