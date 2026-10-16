@@ -1349,6 +1349,16 @@ impl Checker {
         assert!(previous.is_none(), "a call instantiation is recorded once");
     }
 
+    pub(super) fn without_pending_call_instantiations<T>(
+        &mut self,
+        check: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let pending = std::mem::take(&mut self.pending_call_instantiations);
+        let result = check(self);
+        self.pending_call_instantiations = pending;
+        result
+    }
+
     pub(super) fn local_function_call_contract(
         &mut self,
         declaration: super::FunctionDeclarationId,
