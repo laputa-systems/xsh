@@ -86,12 +86,23 @@ let spliced: Int = head(9, @[1, 2])
 let named: Int = head(...{prefix: 10}, @[])
 let text: Str = head("demo")
 let boolean: Bool = head(false)
+let shared = head
+let alias_integer: Int = shared(11)
+let alias_multiple: Int = shared(12, 2, 3)
+let alias_spliced: Int = shared(13, @[4, 5])
+let alias_text: Str = shared("alias")
+let alias_boolean: Bool = shared(false)
 assert integer == 7
 assert multiple == 8
 assert spliced == 9
 assert named == 10
 assert text == "demo"
 assert !boolean
+assert alias_integer == 11
+assert alias_multiple == 12
+assert alias_spliced == 13
+assert alias_text == "alias"
+assert !alias_boolean
 print $integer
 print $multiple
 print $spliced
@@ -115,6 +126,77 @@ let stored: StringIdentity = identity
 """,
   )?
   assert !result.success, result.stderr
+
+  let aliased = test.run_xsh(
+    ctx,
+    r"""type StringIdentity = pure(value: Str) -> Str
+pure identity(value) {
+  value
+}
+let shared = identity
+let stored: StringIdentity = shared
+""",
+  )?
+  assert !aliased.success, aliased.stderr
+  assert "[check.callable-mismatch]" in aliased.stderr, aliased.stderr
+}
+
+test rank1_generic_rest_items_reject_wrong_element_types { |ctx|
+  for source in [
+    r"""pure head(prefix, ...items: List[Int]) {
+  prefix
+}
+let result: Int = head(7, "wrong")
+""",
+    r"""pure head(prefix, ...items: List[Int]) {
+  prefix
+}
+let words: List[Str] = ["wrong"]
+let result: Int = head(7, @words)
+""",
+  ] {
+    test.expect(
+      ctx,
+      source,
+      status: 2,
+      stderr: ["[check.type-mismatch]"],
+    )?
+  }
+}
+
+test rank1_generic_rest_splice_before_fixed_slot_fails_closed { |ctx|
+  test.expect(
+    ctx,
+    r"""pure head(prefix, ...items: List[Int]) {
+  prefix
+}
+pure selected() -> Int {
+  head(@[7, 8], 7)
+}
+let result: Int = selected()
+""",
+    status: 2,
+    stderr: [
+      "[compact.indexed-build]",
+      "generic positional splice must target the final rest parameter",
+    ],
+  )?
+}
+
+test rank1_generic_default_parameters_fail_closed_in_lowering { |ctx|
+  test.expect(
+    ctx,
+    r"""pure first(value, ignored = 0) {
+  value
+}
+let result: Str = first("ok")
+""",
+    status: 2,
+    stderr: [
+      "[compact.indexed-build]",
+      "generic function parameters with defaults are not lowerable",
+    ],
+  )?
 }
 
 test rank1_private_and_exported_projections_accept_different_rows { |ctx|
@@ -218,6 +300,10 @@ test rank1_quantified_bodies_reject_prefix_returns_and_optional_fields { |ctx|
 """,
     r"""pure optional_name(value) {
   value?.name
+}
+""",
+    r"""pure wrapped(value) {
+  [value]
 }
 """,
   ] {
