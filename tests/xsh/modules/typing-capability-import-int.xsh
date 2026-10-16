@@ -7,3 +7,5 @@ export let value: Int = identity.public_identity(42)
 
 ## Exposes the projected name as an integer.
 export let name: Int = identity.public_name({name: 7, enabled: true})
+
+export let marker_seen: Int = identity.marker
