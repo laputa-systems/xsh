@@ -5033,6 +5033,191 @@ impl<'a> FullDecoder<'a> {
             .map_or((false, None), |initializer| (true, *initializer)))
     }
 
+    fn match_bind_initializer_for_use(
+        &self,
+        use_instruction: usize,
+        slot: usize,
+    ) -> Result<Option<usize>, IrVerifyError> {
+        if !self.instruction_range.contains(&use_instruction) {
+            return Err(IrVerifyError::new(
+                "generic argument use is outside its executable owner",
+            ));
+        }
+        let temporary = self.is_temporary_slot(slot)?;
+        let mut scoped_initializers = Vec::new();
+        for instruction in self.instruction_range.clone() {
+            if self.store.tags[instruction] != FullTag::ExprMatch {
+                continue;
+            }
+            let schema::ExprView::MatchExpr { value, mut arms, .. } =
+                self.expression_view(instruction)?
+            else {
+                unreachable!("match tag and generated view agree")
+            };
+            let Some(arm) = arms.next() else {
+                continue;
+            };
+            let (pattern, guard, body) = arm?;
+            if arms.next().is_some() || guard.is_some() {
+                continue;
+            }
+            if !matches!(
+                self.checked_pattern_view(pattern.raw())?,
+                schema::PatternView::Bind { slot: bound } if bound == slot
+            ) {
+                continue;
+            }
+            if self.match_bind_body_reaches_use(body.raw() as usize, use_instruction)? {
+                scoped_initializers.push(value.raw() as usize);
+            }
+        }
+        if scoped_initializers.is_empty() && !temporary {
+            return Ok(None);
+        }
+        if self.is_parameter_or_capture_slot(slot)? {
+            return Err(IrVerifyError::new(
+                "generic argument MatchExpr binding aliases a parameter or capture",
+            ));
+        }
+        let [scoped_initializer] = scoped_initializers.as_slice() else {
+            return Err(IrVerifyError::new(
+                "generic argument temporary is not bound on a unique path to its use",
+            ));
+        };
+        let writers = self.temporary_slot_writers(&BTreeSet::from([slot]))?;
+        let Some(writers) = writers.get(&slot) else {
+            return Err(IrVerifyError::new(
+                "generic argument temporary has no MatchExpr initializer",
+            ));
+        };
+        if writers.other {
+            return Err(IrVerifyError::new(
+                "generic argument temporary has another slot writer",
+            ));
+        }
+        let [initializer] = writers.initializers.as_slice() else {
+            return Err(IrVerifyError::new(
+                "generic argument temporary has ambiguous MatchExpr initializers",
+            ));
+        };
+        if scoped_initializer != initializer {
+            return Err(IrVerifyError::new(
+                "generic argument temporary initializer is not its scoped MatchExpr value",
+            ));
+        }
+        Ok(Some(*initializer))
+    }
+
+    fn is_parameter_or_capture_slot(&self, slot: usize) -> Result<bool, IrVerifyError> {
+        let Some(function_id) = IrFunctionId::from_raw(self.owner) else {
+            return Ok(false);
+        };
+        let function = self
+            .store
+            .functions
+            .get(function_id.index())
+            .ok_or_else(|| IrVerifyError::new("generic argument function owner is invalid"))?;
+        let params = function
+            .params
+            .bounds(self.store.params.len())
+            .ok_or_else(|| IrVerifyError::new("generic function parameter range is invalid"))?;
+        if slot < params.len() {
+            return Ok(true);
+        }
+        let captures = function
+            .captures
+            .bounds(self.store.captures.len())
+            .ok_or_else(|| IrVerifyError::new("generic function capture range is invalid"))?;
+        Ok(self.store.captures[captures].iter().any(|capture| {
+            (capture.slot_and_flags & !(1 << 31)) as usize == slot
+        }))
+    }
+
+    fn is_temporary_slot(&self, slot: usize) -> Result<bool, IrVerifyError> {
+        if let Some(function_id) = IrFunctionId::from_raw(self.owner) {
+            let function = self
+                .store
+                .functions
+                .get(function_id.index())
+                .ok_or_else(|| IrVerifyError::new("generic argument function owner is invalid"))?;
+            let params = function
+                .params
+                .bounds(self.store.params.len())
+                .ok_or_else(|| IrVerifyError::new("generic function parameter range is invalid"))?;
+            if slot < params.len() {
+                return Ok(false);
+            }
+            let captures = function
+                .captures
+                .bounds(self.store.captures.len())
+                .ok_or_else(|| IrVerifyError::new("generic function capture range is invalid"))?;
+            if self.store.captures[captures].iter().any(|capture| {
+                (capture.slot_and_flags & !(1 << 31)) as usize == slot
+            }) {
+                return Ok(false);
+            }
+            if slot >= function.slot_count as usize {
+                return Err(IrVerifyError::new(
+                    "generic argument temporary slot is out of bounds",
+                ));
+            }
+            return Ok(true);
+        }
+        let Some(driver_index) = driver_owner_index(self.owner) else {
+            return Err(IrVerifyError::new("generic argument executable owner is invalid"));
+        };
+        let step = self
+            .store
+            .driver_steps
+            .get(driver_index)
+            .ok_or_else(|| IrVerifyError::new("generic argument driver owner is invalid"))?;
+        let slots = step
+            .slots
+            .bounds(self.store.driver_slots.len())
+            .ok_or_else(|| IrVerifyError::new("generic argument driver slot range is invalid"))?;
+        let Some(driver_slot) = self.store.driver_slots[slots]
+            .iter()
+            .find(|driver_slot| driver_slot.slot as usize == slot)
+        else {
+            return Ok(false);
+        };
+        Ok(driver_slot.flags & DRIVER_SLOT_TEMPORARY != 0)
+    }
+
+    fn match_bind_body_reaches_use(
+        &self,
+        mut body: usize,
+        use_instruction: usize,
+    ) -> Result<bool, IrVerifyError> {
+        let mut visited = BTreeSet::new();
+        for _ in 0..self.instruction_range.len() {
+            if body == use_instruction {
+                return Ok(true);
+            }
+            if !self.instruction_range.contains(&body) || !visited.insert(body) {
+                return Ok(false);
+            }
+            let schema::ExprView::MatchExpr { mut arms, .. } = self.expression_view(body)? else {
+                return Ok(false);
+            };
+            let Some(arm) = arms.next() else {
+                return Ok(false);
+            };
+            let (pattern, guard, result) = arm?;
+            if arms.next().is_some()
+                || guard.is_some()
+                || !matches!(
+                    self.checked_pattern_view(pattern.raw())?,
+                    schema::PatternView::Bind { .. }
+                )
+            {
+                return Ok(false);
+            }
+            body = result.raw() as usize;
+        }
+        Ok(false)
+    }
+
     fn local_immutable_let_initializers_uncached(
         &self,
     ) -> Result<FxHashMap<usize, Option<usize>>, IrVerifyError> {
@@ -17241,6 +17426,74 @@ run true
             .chunks_exact(2)
             .map(|argument| (argument[0], argument[1]))
             .collect()
+    }
+
+    #[test]
+    fn generic_named_argument_bindings_require_their_unique_initializer() {
+        let program = fixture(
+            "generic-named-argument-bindings.xsh",
+            "pure head(prefix, ...items: List[Int]) { prefix }\n\
+             pure caller(tail: List[Int]) -> Int { head(prefix: 7, @tail) }\n",
+        );
+        FullVerifier::verify(&program).unwrap();
+        let call = scheme_fixture_call(&program, "head");
+        let arguments = scheme_fixture_call_arguments(&program, call);
+        assert_eq!(arguments.len(), 2);
+        let argument_slots = arguments
+            .iter()
+            .map(|(_, instruction)| {
+                let instruction = *instruction as usize;
+                assert_eq!(program.store.tags[instruction], FullTag::ExprParam);
+                let payload = program.store.payload(program.store.data[instruction].range()).unwrap();
+                assert_eq!(payload.len(), 1);
+                payload[0] as usize
+            })
+            .collect::<Vec<_>>();
+        assert_ne!(argument_slots[0], argument_slots[1]);
+
+        let call = call as usize;
+        let function_index = (0..program.store.functions.len())
+            .find(|&index| {
+                program
+                    .store
+                    .function_instruction_range(index)
+                    .is_ok_and(|range| range.contains(&call))
+            })
+            .expect("named call belongs to caller function");
+        let instruction_range = program.store.function_instruction_range(function_index).unwrap();
+        let decoder = stage_view_decoder(&program.store);
+        let mut binding_pattern = None;
+        for instruction in instruction_range {
+            if program.store.tags[instruction] != FullTag::ExprMatch {
+                continue;
+            }
+            let schema::ExprView::MatchExpr { mut arms, .. } =
+                decoder.expression_view(instruction).unwrap()
+            else {
+                unreachable!("match tag and generated view agree")
+            };
+            let Some(arm) = arms.next() else {
+                continue;
+            };
+            let (pattern, guard, _) = arm.unwrap();
+            if arms.next().is_some() || guard.is_some() {
+                continue;
+            }
+            if matches!(
+                decoder.checked_pattern_view(pattern.raw()).unwrap(),
+                schema::PatternView::Bind { slot } if slot == argument_slots[0]
+            ) {
+                binding_pattern = Some(pattern.raw() as usize);
+                break;
+            }
+        }
+        let binding_pattern = binding_pattern.expect("first argument has a MatchExpr binding");
+
+        let mut aliased_binding = program.clone();
+        let pattern_payload = aliased_binding.store.pattern_data[binding_pattern].range();
+        let pattern_payload = pattern_payload.bounds(aliased_binding.store.extra.len()).unwrap();
+        aliased_binding.store.extra[pattern_payload.start] = argument_slots[1] as u32;
+        assert!(FullVerifier::verify(&aliased_binding).is_err());
     }
 
     fn replace_scheme_fixture_call_arguments(

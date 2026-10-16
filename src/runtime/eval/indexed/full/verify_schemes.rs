@@ -1287,6 +1287,7 @@ fn verify_instantiated_call_arguments(
         let actual = checked_argument_type(
             store,
             &decoder,
+            instruction,
             value.raw() as usize,
             materialization,
             0,
@@ -1578,6 +1579,7 @@ fn verify_scheme_list_shape(store: &FullStore, id: SchemeTypeId) -> Result<(), I
 fn checked_argument_type(
     store: &FullStore,
     decoder: &FullDecoder<'_>,
+    use_instruction: usize,
     instruction: usize,
     materialization: &mut SchemeInstantiationBudget,
     depth: usize,
@@ -1598,6 +1600,7 @@ fn checked_argument_type(
                 let Some(item) = checked_argument_type(
                     store,
                     decoder,
+                    use_instruction,
                     value?.raw() as usize,
                     materialization,
                     depth + 1,
@@ -1625,6 +1628,7 @@ fn checked_argument_type(
                 let Some(actual) = checked_argument_type(
                     store,
                     decoder,
+                    use_instruction,
                     value.raw() as usize,
                     materialization,
                     depth + 1,
@@ -1677,72 +1681,89 @@ fn checked_argument_type(
             }
             return Ok(Some(CheckedArgumentType::ListItems(item_types)));
         }
-        schema::ExprView::Param(slot) if super::driver_owner_index(decoder.owner).is_none() => {
-            let (has_local_write, initializer) = decoder.local_immutable_let_initializer(slot)?;
-            if has_local_write {
-                let slot_type = decoder.checked_slot_type(slot)?;
-                let Some(initializer) = initializer else {
-                    return slot_type
-                        .map(|type_id| {
-                            store
-                                .semantic
-                                .to_type_with_budget(type_id, &mut materialization.semantic_types)
-                                .map(CheckedArgumentType::Known)
-                        })
-                        .transpose();
-                };
-                let Some(type_id) = slot_type else {
-                    return checked_argument_type(
+        schema::ExprView::Param(slot) => {
+            if super::driver_owner_index(decoder.owner).is_none() {
+                let (has_local_write, initializer) = decoder.local_immutable_let_initializer(slot)?;
+                if has_local_write {
+                    let slot_type = decoder.checked_slot_type(slot)?;
+                    let Some(initializer) = initializer else {
+                        return slot_type
+                            .map(|type_id| {
+                                store
+                                    .semantic
+                                    .to_type_with_budget(type_id, &mut materialization.semantic_types)
+                                    .map(CheckedArgumentType::Known)
+                            })
+                            .transpose();
+                    };
+                    let Some(type_id) = slot_type else {
+                        return checked_argument_type(
+                            store,
+                            decoder,
+                            use_instruction,
+                            initializer,
+                            materialization,
+                            depth + 1,
+                        );
+                    };
+                    let declared = store
+                        .semantic
+                        .to_type_with_budget(type_id, &mut materialization.semantic_types)?;
+                    if declared.contains_any() {
+                        return Ok(Some(CheckedArgumentType::Known(declared)));
+                    }
+                    let Some(actual) = checked_argument_type(
                         store,
                         decoder,
+                        use_instruction,
                         initializer,
                         materialization,
                         depth + 1,
-                    );
-                };
-                let declared = store
-                    .semantic
-                    .to_type_with_budget(type_id, &mut materialization.semantic_types)?;
-                if declared.contains_any() {
-                    return Ok(Some(CheckedArgumentType::Known(declared)));
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    return match actual {
+                        CheckedArgumentType::Known(actual)
+                            if actual.matches_expected(&declared) =>
+                        {
+                            Ok(Some(CheckedArgumentType::Known(actual)))
+                        }
+                        CheckedArgumentType::ListItems(items) => {
+                            let Some(expected_item) =
+                                expected_list_item(&declared, !items.is_empty())
+                            else {
+                                return Ok(None);
+                            };
+                            if items
+                                .iter()
+                                .all(|item| item.matches_expected(expected_item))
+                            {
+                                Ok(Some(CheckedArgumentType::ListItems(items)))
+                            } else {
+                                Ok(None)
+                            }
+                        }
+                        CheckedArgumentType::EmptyList(_) => Ok(Some(
+                            CheckedArgumentType::EmptyList(Some(declared)),
+                        )),
+                        _ => Ok(None),
+                    };
                 }
-                let Some(actual) = checked_argument_type(
+            }
+            if let Some(initializer) =
+                decoder.match_bind_initializer_for_use(use_instruction, slot)?
+            {
+                return checked_argument_type(
                     store,
                     decoder,
+                    use_instruction,
                     initializer,
                     materialization,
                     depth + 1,
-                )?
-                else {
-                    return Ok(None);
-                };
-                return match actual {
-                    CheckedArgumentType::Known(actual)
-                        if actual.matches_expected(&declared) =>
-                    {
-                        Ok(Some(CheckedArgumentType::Known(actual)))
-                    }
-                    CheckedArgumentType::ListItems(items) => {
-                        let Some(expected_item) =
-                            expected_list_item(&declared, !items.is_empty())
-                        else {
-                            return Ok(None);
-                        };
-                        if items
-                            .iter()
-                            .all(|item| item.matches_expected(expected_item))
-                        {
-                            Ok(Some(CheckedArgumentType::ListItems(items)))
-                        } else {
-                            Ok(None)
-                        }
-                    }
-                    CheckedArgumentType::EmptyList(_) => Ok(Some(
-                        CheckedArgumentType::EmptyList(Some(declared)),
-                    )),
-                    _ => Ok(None),
-                };
-            } else if let Some(type_id) = decoder.checked_slot_type(slot)? {
+                );
+            }
+            if let Some(type_id) = decoder.checked_slot_type(slot)? {
                 return store
                     .semantic
                     .to_type_with_budget(type_id, &mut materialization.semantic_types)
