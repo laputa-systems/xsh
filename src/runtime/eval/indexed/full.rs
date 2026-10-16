@@ -17966,7 +17966,10 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .iter()
             .position(|arguments| {
                 let value = arguments[1].1 as usize;
-                matches!(decoder.expression_view(value), Ok(schema::ExprView::List(mut items)) if items.next().is_none())
+                match decoder.expression_view(value) {
+                    Ok(schema::ExprView::List(mut items)) => items.next().is_none(),
+                    _ => false,
+                }
             })
             .expect("fixed empty list call exists");
         let heterogeneous_call = 1 - empty_call;
