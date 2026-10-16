@@ -17092,6 +17092,67 @@ run true
             .expect("scheme fixture call exists")
     }
 
+    fn scheme_fixture_calls(program: &FullProgram, name: &str) -> Vec<u32> {
+        let target = program
+            .store
+            .functions
+            .iter()
+            .position(|function| program.store.string(function.name).unwrap() == name)
+            .expect("scheme fixture target exists");
+        program
+            .store
+            .checked_call_targets
+            .iter()
+            .filter(|fact| fact.function.index() == target)
+            .map(|fact| fact.instruction)
+            .collect()
+    }
+
+    fn scheme_fixture_call_argument_block(program: &FullProgram, instruction: u32) -> IrBlockId {
+        let decoder = stage_view_decoder(&program.store);
+        let payload = program
+            .store
+            .payload(program.store.data[instruction as usize].range())
+            .unwrap();
+        let mut cursor = FullCursor::new(payload);
+        LoweredFunctionKey::decode(&decoder, &mut cursor).unwrap();
+        let block = IrBlockId::from_raw(cursor.raw().unwrap()).unwrap();
+        block
+    }
+
+    fn scheme_fixture_call_arguments(program: &FullProgram, instruction: u32) -> Vec<(u32, u32)> {
+        let block = scheme_fixture_call_argument_block(program, instruction);
+        let range = program.store.blocks[block.index()]
+            .instructions
+            .bounds(program.store.extra.len())
+            .unwrap();
+        let words = &program.store.extra[range];
+        let count = words[0] as usize;
+        assert_eq!(words.len(), 1 + count * 2);
+        words[1..]
+            .chunks_exact(2)
+            .map(|argument| (argument[0], argument[1]))
+            .collect()
+    }
+
+    fn replace_scheme_fixture_call_arguments(
+        program: &mut FullProgram,
+        instruction: u32,
+        arguments: &[(u32, u32)],
+    ) {
+        let block = scheme_fixture_call_argument_block(program, instruction);
+        let start = u32::try_from(program.store.extra.len()).unwrap();
+        let mut words = Vec::with_capacity(1 + arguments.len() * 2);
+        words.push(u32::try_from(arguments.len()).unwrap());
+        for (tag, value) in arguments {
+            words.push(*tag);
+            words.push(*value);
+        }
+        let len = u32::try_from(words.len()).unwrap();
+        program.store.extra.extend(words);
+        program.store.blocks[block.index()].instructions = IrRange::new(start, len);
+    }
+
     fn scheme_fixture_return(program: &FullProgram, name: &str) -> usize {
         let function = &program.store.functions[scheme_fixture_function(program, name)];
         let body = IrBlockId::from_raw(function.body).unwrap();
@@ -17226,6 +17287,84 @@ run true
             TypeId::from_raw(IR_NONE - 1).unwrap();
         assert!(FullVerifier::verify(&escaped_type_id).is_err());
 
+    }
+
+    #[test]
+    fn full_verifier_checks_generic_rest_call_arguments() {
+        let source = "pure select(prefix, label: Str, ...items: List[Int]) { prefix }\n\
+                      pure use_rest() -> Int {\n\
+                        let tail: List[Int] = [8, 9]\n\
+                        return select(7, \"label\") + select(7, \"label\", 8, 9)\n\
+                          + select(7, \"label\", @tail)\n\
+                      }\n";
+        let program = fixture("generic-rest.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+
+        let select = program
+            .store
+            .functions
+            .iter()
+            .position(|function| program.store.string(function.name).unwrap() == "select")
+            .expect("generic rest function exists");
+        let select_params = program.store.functions[select]
+            .params
+            .bounds(program.store.params.len())
+            .unwrap();
+        assert_eq!(program.store.params[select_params.start + 2].flags & 1, 1);
+        let calls = scheme_fixture_calls(&program, "select");
+        assert_eq!(calls.len(), 3);
+        let call_arguments = calls
+            .iter()
+            .map(|instruction| scheme_fixture_call_arguments(&program, *instruction))
+            .collect::<Vec<_>>();
+        let empty_rest = call_arguments
+            .iter()
+            .position(|arguments| {
+                arguments.iter().map(|arg| arg.0).collect::<Vec<_>>() == vec![0, 0]
+            })
+            .expect("zero-rest call exists");
+        let multiple_rest = call_arguments
+            .iter()
+            .position(|arguments| {
+                arguments.iter().map(|arg| arg.0).collect::<Vec<_>>() == vec![0, 0, 0, 0]
+            })
+            .expect("multiple-single rest call exists");
+        assert!(call_arguments.iter().any(|arguments| {
+            arguments.iter().map(|arg| arg.0).collect::<Vec<_>>() == vec![0, 0, 1]
+        }));
+
+        let mut missing_fixed_argument = program.clone();
+        replace_scheme_fixture_call_arguments(
+            &mut missing_fixed_argument,
+            calls[empty_rest],
+            &call_arguments[empty_rest][..1],
+        );
+        assert!(FullVerifier::verify(&missing_fixed_argument).is_err());
+
+        let mut wrong_rest_item = program.clone();
+        let use_rest = wrong_rest_item
+            .store
+            .functions
+            .iter()
+            .position(|function| wrong_rest_item.store.string(function.name).unwrap() == "use_rest")
+            .expect("generic rest caller exists");
+        let range = wrong_rest_item.store.function_instruction_range(use_rest).unwrap();
+        let string_value = range
+            .clone()
+            .find(|instruction| wrong_rest_item.store.tags[*instruction] == FullTag::ExprStr)
+            .expect("caller contains a string argument");
+        let mut wrong_arguments = call_arguments[multiple_rest].clone();
+        wrong_arguments[2].1 = u32::try_from(string_value).unwrap();
+        replace_scheme_fixture_call_arguments(
+            &mut wrong_rest_item,
+            calls[multiple_rest],
+            &wrong_arguments,
+        );
+        assert!(FullVerifier::verify(&wrong_rest_item).is_err());
+
+        let mut nonfinal_rest = program;
+        nonfinal_rest.store.params[select_params.start].flags |= 1;
+        assert!(FullVerifier::verify(&nonfinal_rest).is_err());
     }
 
     #[test]

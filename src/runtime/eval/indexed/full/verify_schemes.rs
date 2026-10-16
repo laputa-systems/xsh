@@ -173,9 +173,17 @@ fn verify_function_schemes(store: &FullStore) -> Result<Vec<Option<SchemeScope>>
         if params.len() != function_params.len() {
             return Err(IrVerifyError::new("generic scheme parameters do not match the function"));
         }
-        for function_param in function_params {
+        for (index, (function_param, scheme_param)) in
+            function_params.iter().zip(&params).enumerate()
+        {
             if function_param.reserved != [0; 3] {
                 return Err(IrVerifyError::new("generic function parameter metadata is invalid"));
+            }
+            if function_param.flags & 1 != 0 {
+                if index + 1 != function_params.len() {
+                    return Err(IrVerifyError::new("generic rest parameter is not final"));
+                }
+                scheme_list_item(store, scheme_param.ty)?;
             }
         }
         let scope = make_scope(store, type_parameters, row_parameters)?;
@@ -1183,58 +1191,106 @@ fn verify_instantiated_call_arguments(
         arguments.push(arg?);
     }
     let params = bounded(target.params, &store.params, "generic target parameter range is invalid")?;
-    let scheme_params = bounded(scheme.params, &store.scheme_params, "scheme parameter range is invalid")?;
-    if arguments.len() != params.len() || params.len() != scheme_params.len() {
-        return Err(IrVerifyError::new("generic call arguments do not match checked parameter slots"));
+    let scheme_params = bounded(
+        scheme.params,
+        &store.scheme_params,
+        "scheme parameter range is invalid",
+    )?;
+    if params.len() != scheme_params.len() {
+        return Err(IrVerifyError::new(
+            "generic call parameters do not match checked parameter slots",
+        ));
     }
-    for (index, ((argument, param), scheme_param)) in arguments
-        .iter()
-        .zip(params)
-        .zip(scheme_params)
-        .enumerate()
+    let rest_index = params.iter().position(|param| param.flags & 1 != 0);
+    if rest_index.is_some_and(|index| index + 1 != params.len()) {
+        return Err(IrVerifyError::new("generic rest parameter is not final"));
+    }
+    let fixed_count = rest_index.unwrap_or(params.len());
+    if arguments.len() < fixed_count
+        || (rest_index.is_none() && arguments.len() != params.len())
     {
-        match argument {
-            super::decode::CallArgView::Default(slot) => {
-                if *slot != index || param.flags & 2 == 0 {
-                    return Err(IrVerifyError::new("generic call default does not match its parameter slot"));
-                }
+        return Err(IrVerifyError::new(
+            "generic call arguments do not match checked parameter slots",
+        ));
+    }
+    let rest_item = rest_index
+        .map(|index| scheme_list_item(store, scheme_params[index].ty))
+        .transpose()?;
+    for (index, argument) in arguments.iter().enumerate() {
+        let (value, expected_scheme_type) = match argument {
+            super::decode::CallArgView::Default(_) => {
+                return Err(IrVerifyError::new("generic call cannot use a default argument"));
             }
-            super::decode::CallArgView::Single(value)
-            | super::decode::CallArgView::Splice(value) => {
-                if matches!(argument, super::decode::CallArgView::Splice(_)) && param.flags & 1 == 0 {
-                    return Err(IrVerifyError::new("generic call splice targets a non-rest parameter"));
-                }
-                let expected = instantiate_scheme_type(
-                    store,
-                    scope,
-                    scheme_param.ty,
-                    substitution,
-                    materialization,
-                    0,
-                )?;
-                let actual = checked_argument_type(
-                    store,
-                    &decoder,
-                    value.raw() as usize,
-                    &mut materialization.semantic_types,
-                )?
-                    .ok_or_else(|| IrVerifyError::new("generic call argument has no closed checked type"))?;
-                ensure_closed_type(&actual)?;
-                if !actual.matches_expected(&expected) {
-                    return Err(IrVerifyError::new("generic call argument does not match its checked parameter slot"));
-                }
-                verify_row_evidence_match(
-                    store,
-                    scope,
-                    scheme_param.ty,
-                    &actual,
-                    substitution,
-                    0,
-                )?;
+            super::decode::CallArgView::Single(value) if index < fixed_count => {
+                (value, scheme_params[index].ty)
+            }
+            super::decode::CallArgView::Single(value) => {
+                let item = rest_item.ok_or_else(|| {
+                    IrVerifyError::new("generic extra argument has no rest parameter")
+                })?;
+                (value, item)
+            }
+            super::decode::CallArgView::Splice(_) if index < fixed_count => {
+                return Err(IrVerifyError::new(
+                    "generic fixed parameter cannot be supplied by a splice",
+                ));
+            }
+            super::decode::CallArgView::Splice(value) => {
+                let rest = rest_index
+                    .ok_or_else(|| IrVerifyError::new("generic splice has no rest parameter"))?;
+                (value, scheme_params[rest].ty)
+            }
+        };
+        let expected = instantiate_scheme_type(
+            store,
+            scope,
+            expected_scheme_type,
+            substitution,
+            materialization,
+            0,
+        )?;
+        let actual = checked_argument_type(
+            store,
+            &decoder,
+            value.raw() as usize,
+            &mut materialization.semantic_types,
+        )?
+        .ok_or_else(|| {
+            IrVerifyError::new("generic call argument has no closed checked type")
+        })?;
+        ensure_closed_type(&actual)?;
+        if !actual.matches_expected(&expected) {
+            return Err(IrVerifyError::new(
+                "generic call argument does not match its checked parameter slot",
+            ));
+        }
+        verify_row_evidence_match(
+            store,
+            scope,
+            expected_scheme_type,
+            &actual,
+            substitution,
+            0,
+        )?;
+    }
+    Ok(())
+}
+
+fn scheme_list_item(store: &FullStore, id: SchemeTypeId) -> Result<SchemeTypeId, IrVerifyError> {
+    let mut current = id;
+    for _ in 0..=128 {
+        let node = store.scheme_type(current)?;
+        match node.tag {
+            FullSchemeTypeTag::List => return SchemeTypeId::from_raw(node.first),
+            FullSchemeTypeTag::Validated => current = SchemeTypeId::from_raw(node.first)?,
+            _ => {
+                return Err(IrVerifyError::new(
+                    "generic rest parameter does not have a List type",
+                ));
             }
         }
     }
-    Ok(())
+    Err(IrVerifyError::new("generic rest parameter type is too deep"))
 }
 
 fn checked_argument_type(
