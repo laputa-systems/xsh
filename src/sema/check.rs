@@ -633,6 +633,7 @@ pub struct CheckOutput {
     /// Checker-selected declarations for static calls and function values,
     /// keyed by expression or statement span.
     pub(crate) selected_function_calls: BTreeMap<Span, CheckedFunctionTarget>,
+    pub(crate) call_instantiations: BTreeMap<Span, super::schemes::CallInstantiation>,
     /// List index expressions whose index is a negative integer literal,
     /// with the distance from the end it names: `items[-2]` is 2. Only these
     /// count from the end; lowering reads this instead of looking at the
@@ -706,6 +707,8 @@ impl CheckOutput {
             .append(&mut module.static_callable_aliases);
         self.selected_function_calls
             .append(&mut module.selected_function_calls);
+        self.call_instantiations
+            .append(&mut module.call_instantiations);
         self.local_binding_types
             .append(&mut module.local_binding_types);
         self.proven_nonnull_fallback_receivers
@@ -1087,23 +1090,45 @@ impl PendingFunctionSig {
     pub(super) fn generalized(&self) -> Option<&Arc<super::schemes::CallableScheme>> {
         match &self.callable {
             PendingCallable::Provisional(_) => None,
-            PendingCallable::Generalized(callable) => Some(callable),
+            PendingCallable::Generalized(callable) => Some(&callable.callable),
         }
     }
 
-    pub(super) fn generalize(&mut self, callable: Arc<super::schemes::CallableScheme>) {
+    pub(super) fn generalized_body_types(
+        &self,
+    ) -> Option<&BTreeMap<ExprId, super::schemes::SchemeType>> {
+        match &self.callable {
+            PendingCallable::Provisional(_) => None,
+            PendingCallable::Generalized(callable) => Some(&callable.body_types),
+        }
+    }
+
+    pub(super) fn generalize(
+        &mut self,
+        callable: Arc<super::schemes::CallableScheme>,
+        body_types: BTreeMap<ExprId, super::schemes::SchemeType>,
+    ) {
         assert!(
             matches!(self.callable, PendingCallable::Provisional(_)),
             "a provisional callable shape generalizes once"
         );
-        self.callable = PendingCallable::Generalized(callable);
+        self.callable = PendingCallable::Generalized(GeneralizedCallable {
+            callable,
+            body_types,
+        });
     }
+}
+
+#[derive(Clone, Debug)]
+struct GeneralizedCallable {
+    callable: Arc<super::schemes::CallableScheme>,
+    body_types: BTreeMap<ExprId, super::schemes::SchemeType>,
 }
 
 #[derive(Clone, Debug)]
 enum PendingCallable {
     Provisional(PendingCallableShape),
-    Generalized(Arc<super::schemes::CallableScheme>),
+    Generalized(GeneralizedCallable),
 }
 
 #[derive(Clone, Debug)]
@@ -1154,7 +1179,13 @@ pub(super) struct FunctionCallContract {
     pub(super) effect_declaration: Option<EffectDeclarationId>,
     pub(super) definition_target: Option<CheckedFunctionTarget>,
     pub(super) explicit_return: bool,
+    instantiation: Option<PendingCallInstantiation>,
 }
+
+type PendingCallInstantiation = (
+    Arc<super::schemes::CallableScheme>,
+    super::constraints::InstantiatedScheme,
+);
 
 impl FunctionSig {
     pub(super) fn ground(
@@ -1632,6 +1663,9 @@ pub struct Checker {
     static_callable_aliases: BTreeMap<Span, StaticCallableAlias>,
     typed_callable_calls: BTreeMap<Span, Arc<crate::sema::types::TypedCallable>>,
     selected_function_calls: BTreeMap<Span, CheckedFunctionTarget>,
+    pending_call_instantiations: BTreeMap<Span, PendingCallInstantiation>,
+    call_instantiations: BTreeMap<Span, super::schemes::CallInstantiation>,
+    prepared_function_call_contracts: BTreeMap<Span, FunctionCallContract>,
     argument_projection_types: FxHashMap<crate::syntax::arena::ExprId, Type>,
     argument_projection_sources:
         FxHashMap<crate::syntax::arena::ExprId, crate::syntax::arena::ExprId>,
@@ -1921,6 +1955,8 @@ impl Checker {
     }
 
     fn into_output(mut self) -> CheckOutput {
+        assert!(self.pending_call_instantiations.is_empty());
+        assert!(self.prepared_function_call_contracts.is_empty());
         let callable_effects = self.callable_effects();
         let checked_declarations = self.take_checked_declarations();
         CheckOutput {
@@ -1929,6 +1965,7 @@ impl Checker {
             static_callable_aliases: self.static_callable_aliases,
             typed_callable_calls: self.typed_callable_calls,
             selected_function_calls: self.selected_function_calls,
+            call_instantiations: self.call_instantiations,
             local_binding_types: self.local_inference.checked_bindings,
             resolved_bindings: self.resolved_bindings,
             assignment_facts: self.assignment_facts,
@@ -2019,6 +2056,9 @@ impl Checker {
             static_callable_aliases: BTreeMap::new(),
             typed_callable_calls: BTreeMap::new(),
             selected_function_calls: BTreeMap::new(),
+            pending_call_instantiations: BTreeMap::new(),
+            call_instantiations: BTreeMap::new(),
+            prepared_function_call_contracts: BTreeMap::new(),
             scopes: vec![FxHashMap::default()],
             declaration_inference: DeclarationInference::default(),
             procs: FxHashMap::default(),

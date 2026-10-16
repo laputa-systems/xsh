@@ -1,6 +1,7 @@
 use super::{BTreeMap, Checker, CompactDeclOutput, CompactFunctionSig, CompactTypeDefInfo,
     ErrorFamilyInfo, FxHashMap, Name, QualifiedName, Span, TagVariantInfo, Type};
 use crate::sema::constants::{CheckedRecordConstructor, RecordConstructors, SchemaInstance};
+use crate::sema::schemes::{SchemeBodyFacts, TypeScheme};
 use crate::sema::types::{CallableParamType, CallableType, ModuleExportType};
 use crate::syntax::arena::{ArenaModuleContractEntryKind, ArenaProgram, ArenaTypeDefBody,
     ErrorDefId, FunctionDefId, TypeDefId, TypeExprId};
@@ -70,6 +71,8 @@ pub struct CheckedFunctionDeclaration {
     pub internal: bool,
     pub kind: CheckedFunctionKind,
     pub signature: Option<CompactFunctionSig>,
+    pub(crate) scheme: Option<std::sync::Arc<TypeScheme>>,
+    pub(crate) scheme_body_facts: Option<SchemeBodyFacts>,
     pub body: Span,
     pub parameter_spans: Vec<Span>,
 }
@@ -124,10 +127,36 @@ impl CheckedDeclarations {
             output.error_families_by_name.insert(declaration.name, declaration.family);
         }
         for (_, declaration) in self.functions {
+            let CheckedFunctionDeclaration {
+                name,
+                namespace,
+                internal,
+                kind,
+                signature,
+                scheme,
+                scheme_body_facts,
+                body,
+                parameter_spans,
+            } = declaration;
             output.function_defs += 1;
-            output.params += declaration.parameter_spans.len();
-            let Some(signature) = declaration.signature else { continue; };
-            match output.function_signatures.entry(declaration.body) {
+            output.params += parameter_spans.len();
+            if let Some(scheme_body_facts) = scheme_body_facts {
+                assert!(
+                    scheme.as_ref().is_some_and(|scheme| {
+                        std::sync::Arc::ptr_eq(scheme, scheme_body_facts.scheme())
+                    }),
+                    "generic body facts retain their published scheme"
+                );
+                assert!(output.scheme_bodies.insert(body, scheme_body_facts).is_none());
+            }
+            if let (Some(namespace), Some(scheme)) = (namespace, scheme.as_ref()) {
+                let previous = output
+                    .function_schemes
+                    .insert(QualifiedName::new(namespace, name), std::sync::Arc::clone(scheme));
+                assert!(previous.is_none(), "one qualified declaration has one scheme");
+            }
+            let Some(signature) = signature else { continue; };
+            match output.function_signatures.entry(body) {
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     entry.insert(signature.clone());
                 }
@@ -135,20 +164,20 @@ impl CheckedDeclarations {
                     assert_eq!(entry.get(), &signature, "one function body has one checked signature");
                 }
             }
-            if let Some(namespace) = declaration.namespace {
-                let name = QualifiedName::new(namespace, declaration.name);
-                match declaration.kind {
+            if let Some(namespace) = namespace {
+                let name = QualifiedName::new(namespace, name);
+                match kind {
                     CheckedFunctionKind::Proc => { output.qualified_procs.insert(name, signature.clone()); }
                     CheckedFunctionKind::Pure => { output.qualified_pures.insert(name, signature.clone()); }
                     CheckedFunctionKind::Stream => { output.qualified_streams.insert(name, signature.clone()); }
                     CheckedFunctionKind::CliMain => unreachable!("CLI entries do not publish ordinary signatures"),
                 }
             }
-            if declaration.internal { continue; }
-            match declaration.kind {
-                CheckedFunctionKind::Proc => { output.procs.insert(declaration.name, signature); }
-                CheckedFunctionKind::Pure => { output.pures.insert(declaration.name, signature); }
-                CheckedFunctionKind::Stream => { output.streams.insert(declaration.name, signature); }
+            if internal { continue; }
+            match kind {
+                CheckedFunctionKind::Proc => { output.procs.insert(name, signature); }
+                CheckedFunctionKind::Pure => { output.pures.insert(name, signature); }
+                CheckedFunctionKind::Stream => { output.streams.insert(name, signature); }
                 CheckedFunctionKind::CliMain => unreachable!("CLI entries do not publish ordinary signatures"),
             }
         }
@@ -255,9 +284,11 @@ impl Checker {
     }
 
     pub(super) fn publish_function_declaration(&mut self, program: &ArenaProgram, id: FunctionDefId,
-        kind: CheckedFunctionKind, signature: Option<&super::FunctionSig>) {
+        kind: CheckedFunctionKind, signature: Option<&super::FunctionSig>,
+        scheme_body_facts: Option<SchemeBodyFacts>) {
         if self.collecting_effects { return; }
         let def = program.arena.function_def(id);
+        let scheme = signature.map(|sig| std::sync::Arc::clone(sig.scheme()));
         let signature = signature.and_then(|sig| {
             let params = sig.scheme().params().iter().map(|param| {
                 let super::super::schemes::SchemeType::Ground(ty) = &param.ty else {
@@ -286,7 +317,8 @@ impl Checker {
         self.checked_declarations.functions.insert(id, CheckedFunctionDeclaration {
             name: def.name, namespace: self.current_namespace,
             internal: self.current_namespace.is_some_and(|owner| program.is_internal_namespace(owner)),
-            kind, signature, body: program.arena.span(program.arena.block(def.body).span),
+            kind, signature, scheme, scheme_body_facts,
+            body: program.arena.span(program.arena.block(def.body).span),
             parameter_spans: program.arena.params(def.params).iter().map(|param| program.arena.span(param.span)).collect(),
         });
     }

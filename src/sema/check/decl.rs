@@ -17,14 +17,77 @@ use crate::sema::schemes::{
 };
 use crate::syntax::arena::{
     ArenaBindingTargetKind, ArenaChild, ArenaModuleContractEntryKind, ArenaProgram, ArenaRange,
-    ArenaStmtKind, ArenaTypeDef, ArenaTypeDefBody, ArenaUserModule, ErrorDefId, FunctionDefId,
-    StmtId, TypeDefId, TypeExprId,
+    ArenaStmtKind, ArenaTypeDef, ArenaTypeDefBody, ArenaUserModule, BlockId, ErrorDefId, ExprId,
+    FunctionDefId, SugarView, TypeDefId, TypeExprId,
 };
 use std::sync::Arc;
 
 #[cfg(test)]
 thread_local! {
     pub(super) static USER_MODULE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn collect_body_expression_types(
+    program: &ArenaProgram,
+    body: BlockId,
+    checked: &BTreeMap<Span, Type>,
+) -> BTreeMap<ExprId, Type> {
+    let arena = &program.arena;
+    let mut pending = vec![ArenaChild::Block(body)];
+    let mut expressions = FxHashSet::default();
+    let mut statements = FxHashSet::default();
+    let mut blocks = FxHashSet::default();
+    let mut patterns = FxHashSet::default();
+    let mut binding_targets = FxHashSet::default();
+    let mut assign_targets = FxHashSet::default();
+    let mut builder_blocks = FxHashSet::default();
+    let mut types = BTreeMap::new();
+    while let Some(child) = pending.pop() {
+        match child {
+            ArenaChild::Expr(id) if expressions.insert(id) => {
+                if let Some(ty) = checked.get(&arena.expr(id).span) {
+                    types.insert(id, ty.clone());
+                }
+                arena.for_each_expr_child(id, |child| pending.push(child));
+            }
+            ArenaChild::Stmt(id) if statements.insert(id) => {
+                if !matches!(
+                    arena.stmt(id).kind,
+                    ArenaStmtKind::ProcDef(_)
+                        | ArenaStmtKind::PureDef(_)
+                        | ArenaStmtKind::StreamDef(_)
+                        | ArenaStmtKind::CliMain(_)
+                        | ArenaStmtKind::SignalHook(_)
+                ) {
+                    arena.for_each_stmt_child(id, SugarView::Core, |child| pending.push(child));
+                }
+            }
+            ArenaChild::Block(id) if blocks.insert(id) => {
+                arena.for_each_block_child(id, |child| pending.push(child));
+            }
+            ArenaChild::Pattern(id) if patterns.insert(id) => {
+                arena.for_each_pattern_child(id, |child| pending.push(child));
+            }
+            ArenaChild::BindingTarget(id) if binding_targets.insert(id) => {
+                arena.for_each_binding_target_child(id, |child| pending.push(child));
+            }
+            ArenaChild::AssignTarget(id) if assign_targets.insert(id) => {
+                arena.for_each_assign_target_child(id, |child| pending.push(child));
+            }
+            ArenaChild::BuilderBlock(id) if builder_blocks.insert(id) => {
+                arena.for_each_builder_child(id, |child| pending.push(child));
+            }
+            ArenaChild::Expr(_)
+            | ArenaChild::Stmt(_)
+            | ArenaChild::Block(_)
+            | ArenaChild::Pattern(_)
+            | ArenaChild::BindingTarget(_)
+            | ArenaChild::AssignTarget(_)
+            | ArenaChild::TypeExpr(_)
+            | ArenaChild::BuilderBlock(_) => {}
+        }
+    }
+    types
 }
 
 impl Checker {
@@ -60,7 +123,24 @@ impl Checker {
                 .cloned()
                 .unwrap_or_else(|| shape.return_ty().clone()),
         );
-        let generalized = self.type_constraints.generalize_types(&types, 0).ok()?;
+        let body_types = collect_body_expression_types(program, def.body, &self.expr_types);
+        let (generalized, generalized_body_types) = match self
+            .type_constraints
+            .generalize_callable_body(&types, &body_types, 0)
+        {
+            Ok(generalized) => generalized,
+            Err(crate::sema::constraints::SchemeOperationError::Build(
+                crate::sema::schemes::SchemeBuildError::BodyTypeNotBound,
+            )) => {
+                self.error(
+                    body_span,
+                    "function body retains a type variable outside its callable signature",
+                    DiagnosticCode::CheckLocalInference,
+                );
+                return None;
+            }
+            Err(_) => return None,
+        };
         if !pending.generalizable()
             && (!generalized.type_parameters.is_empty() || !generalized.row_parameters.is_empty())
         {
@@ -101,7 +181,7 @@ impl Checker {
         );
         self.declaration_inference
             .pending_mut(declaration)?
-            .generalize(callable);
+            .generalize(callable, generalized_body_types);
         Some(())
     }
 
@@ -238,20 +318,42 @@ impl Checker {
         let callable = Arc::clone(pending.generalized()?);
         let effects = effect_fact.and_then(|fact| fact.effective.clone());
         let inferred_effects = effect_fact.is_some_and(|fact| fact.inferred);
+        let scheme = Arc::new(
+            TypeScheme::with_callable(
+                pending.kind,
+                Arc::clone(&callable),
+                effects,
+                inferred_effects,
+            )
+            .ok()?,
+        );
+        let scheme_body_facts = if callable.type_parameters().is_empty()
+            && callable.row_parameters().is_empty()
+        {
+            None
+        } else {
+            match super::super::schemes::SchemeBodyFacts::new(
+                Arc::clone(&scheme),
+                pending.generalized_body_types()?.clone(),
+            ) {
+                Ok(facts) => Some(facts),
+                Err(_) => {
+                    let message = "generic function body has a type outside its checked scheme";
+                    self.error(
+                        program.arena.span(program.arena.block(def.body).span),
+                        message,
+                        DiagnosticCode::CheckLocalInference,
+                    );
+                    return None;
+                }
+            }
+        };
         let signature = super::FunctionSig {
             effect_declaration: pending.effect_declaration,
             is_alias: pending.is_alias,
             definition: pending.definition,
             definition_target: pending.definition_target,
-            scheme: Arc::new(
-                TypeScheme::with_callable(
-                    pending.kind,
-                    callable,
-                    effects,
-                    inferred_effects,
-                )
-                .ok()?,
-            ),
+            scheme,
         };
         self.declaration_inference
             .mark_checked(declaration, signature.clone())
@@ -260,7 +362,7 @@ impl Checker {
             SchemeCallableKind::Pure => CheckedFunctionKind::Pure,
             SchemeCallableKind::Proc => CheckedFunctionKind::Proc,
             SchemeCallableKind::Stream => CheckedFunctionKind::Stream,
-        }, Some(&signature));
+        }, Some(&signature), scheme_body_facts);
         Some(signature)
     }
 
@@ -1094,7 +1196,7 @@ impl Checker {
         };
         self.declaration_inference
             .insert_pending(declaration, signature);
-        self.publish_function_declaration(program, def_id, kind, None);
+        self.publish_function_declaration(program, def_id, kind, None, None);
         declaration
     }
 

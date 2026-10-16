@@ -351,8 +351,8 @@ impl Checker {
                     );
                 }
             }
-            self.check_function_call_arguments_arena(
-                arena, source, args, &contract.params, span, checked_argument,
+            self.check_function_contract_arguments_arena(
+                arena, source, args, &contract, span, checked_argument,
             );
             if !alias.pure {
                 self.invalidate_mutable_narrowings();
@@ -423,8 +423,8 @@ impl Checker {
                         span,
                     );
                 }
-                self.check_function_call_arguments_arena(
-                    arena, source, args, &sig.params, span, checked_argument,
+                self.check_function_contract_arguments_arena(
+                    arena, source, args, &sig, span, checked_argument,
                 );
                 // A procedure may change mutable lexical captures before the next statement.
                 self.invalidate_mutable_narrowings();
@@ -435,8 +435,8 @@ impl Checker {
                 && let Some(sig) = self.local_function_call_contract(declaration, span)
             {
                 self.record_function_call_target(span, sig.definition_target);
-                self.check_function_call_arguments_arena(
-                    arena, source, args, &sig.params, span, checked_argument,
+                self.check_function_contract_arguments_arena(
+                    arena, source, args, &sig, span, checked_argument,
                 );
                 self.record_callee_propagation(&sig.effects, &sig.return_ty, span);
                 return sig.return_ty;
@@ -458,8 +458,8 @@ impl Checker {
                         span,
                     );
                 }
-                self.check_function_call_arguments_arena(
-                    arena, source, args, &sig.params, span, checked_argument,
+                self.check_function_contract_arguments_arena(
+                    arena, source, args, &sig, span, checked_argument,
                 );
                 self.record_callee_propagation(&sig.effects, &sig.return_ty, span);
                 return sig.return_ty;
@@ -586,8 +586,8 @@ impl Checker {
                 {
                     let contract = self.function_call_contract(&sig, span);
                     self.record_function_call_target(span, contract.definition_target);
-                    self.check_function_call_arguments_arena(
-                        arena, source, args, &contract.params, span, checked_argument,
+                    self.check_function_contract_arguments_arena(
+                        arena, source, args, &contract, span, checked_argument,
                     );
                     self.record_callee_propagation(&contract.effects, &contract.return_ty, span);
                     return contract.return_ty;
@@ -606,8 +606,8 @@ impl Checker {
                     } else {
                         self.check_resolved_callable_effects(&sig, &qualified.to_string(), span);
                     }
-                    self.check_function_call_arguments_arena(
-                        arena, source, args, &contract.params, span, checked_argument,
+                    self.check_function_contract_arguments_arena(
+                        arena, source, args, &contract, span, checked_argument,
                     );
                     self.record_callee_propagation(&contract.effects, &contract.return_ty, span);
                     return contract.return_ty;
@@ -626,8 +626,8 @@ impl Checker {
                     } else {
                         self.check_resolved_callable_effects(&sig, &qualified.to_string(), span);
                     }
-                    self.check_function_call_arguments_arena(
-                        arena, source, args, &contract.params, span, checked_argument,
+                    self.check_function_contract_arguments_arena(
+                        arena, source, args, &contract, span, checked_argument,
                     );
                     self.record_callee_propagation(&contract.effects, &contract.return_ty, span);
                     return contract.return_ty;
@@ -1078,7 +1078,10 @@ impl Checker {
         if let Some(signature) = &signature {
             self.record_function_call_target(span, signature.definition_target);
         }
-        let parameters = signature.map(|signature| signature.params).or_else(|| {
+        let parameters = signature
+            .as_ref()
+            .map(|signature| signature.params.clone())
+            .or_else(|| {
             let definition = self.record_constructors.constructor_definition(
                 &arena.arena,
                 callee,
@@ -1111,7 +1114,7 @@ impl Checker {
                     })
                     .collect(),
             )
-        });
+            });
         let mut parameters_by_name = super::FxHashMap::default();
         if let Some(parameters) = &parameters {
             for parameter in parameters.iter().filter(|parameter| !parameter.rest) {
@@ -1272,6 +1275,12 @@ impl Checker {
             });
         }
         let args = temporary.arena.append_call_arguments(&inputs);
+        if let Some(signature) = signature {
+            let previous = self
+                .prepared_function_call_contracts
+                .insert(span, signature);
+            assert!(previous.is_none(), "a spread call prepares one signature");
+        }
         let result =
             self.check_call_arena(&temporary, source, callee, args, span, expected_context);
         for id in projections {
@@ -1310,16 +1319,48 @@ impl Checker {
         self.record_function_call_target(span, signature.definition_target());
     }
 
+    pub(super) fn resolve_pending_call_instantiations(&mut self) {
+        for (span, (callable, instantiated)) in
+            std::mem::take(&mut self.pending_call_instantiations)
+        {
+            match self
+                .type_constraints
+                .resolve_call_instantiation(&callable, &instantiated)
+            {
+                Ok(instantiation) => {
+                    let previous = self.call_instantiations.insert(span, instantiation);
+                    assert!(previous.is_none(), "a call instantiation is published once");
+                }
+                Err(_) => {
+                    let message = "generic call leaves an unresolved type or row variable";
+                    self.error(span, message, DiagnosticCode::CheckLocalInference);
+                }
+            }
+        }
+    }
+
+    pub(super) fn record_pending_call_instantiation(
+        &mut self,
+        span: Span,
+        instantiation: super::PendingCallInstantiation,
+    ) {
+        let previous = self.pending_call_instantiations.insert(span, instantiation);
+        assert!(previous.is_none(), "a call instantiation is recorded once");
+    }
+
     pub(super) fn local_function_call_contract(
         &mut self,
         declaration: super::FunctionDeclarationId,
         span: Span,
     ) -> Option<super::FunctionCallContract> {
+        if let Some(contract) = self.prepared_function_call_contracts.remove(&span) {
+            return Some(contract);
+        }
         if let Some(signature) = self.declaration_inference.checked(declaration).cloned() {
             return Some(self.function_call_contract(&signature, span));
         }
         let signature = self.declaration_inference.pending(declaration)?.clone();
-        let (params, return_ty, explicit_return) = if let Some(shape) = signature.provisional() {
+        let (params, return_ty, explicit_return, instantiation) = if let Some(shape) = signature.provisional() {
             (
                 shape
                     .params()
@@ -1328,6 +1369,7 @@ impl Checker {
                     .collect(),
                 shape.return_ty().clone(),
                 shape.explicit_return,
+                None,
             )
         } else {
             let callable = signature.generalized()?;
@@ -1335,6 +1377,9 @@ impl Checker {
                 .type_constraints
                 .instantiate_callable(callable, signature.solver_level(), span)
                 .expect("a checked pending callable scheme instantiates");
+            let instantiation = (!callable.type_parameters().is_empty()
+                || !callable.row_parameters().is_empty())
+                .then(|| (Arc::clone(callable), instantiated.clone()));
             let params = callable
                 .params()
                 .iter()
@@ -1347,7 +1392,12 @@ impl Checker {
                     rest: parameter.rest,
                 })
                 .collect();
-            (params, instantiated.return_type, callable.explicit_return())
+            (
+                params,
+                instantiated.return_type.clone(),
+                callable.explicit_return(),
+                instantiation,
+            )
         };
         Some(super::FunctionCallContract {
             params,
@@ -1356,6 +1406,7 @@ impl Checker {
             effect_declaration: signature.effect_declaration(),
             definition_target: signature.definition_target(),
             explicit_return,
+            instantiation,
         })
     }
 
@@ -1364,11 +1415,18 @@ impl Checker {
         signature: &super::FunctionSig,
         span: Span,
     ) -> super::FunctionCallContract {
+        if let Some(contract) = self.prepared_function_call_contracts.remove(&span) {
+            return contract;
+        }
         let scheme = signature.scheme();
+        let callable = Arc::clone(scheme.callable());
         let instantiated = self
             .type_constraints
-            .instantiate_scheme(scheme, 1, span)
+            .instantiate_callable(&callable, 1, span)
             .expect("a checked function scheme instantiates");
+        let call_instantiation = (!callable.type_parameters().is_empty()
+            || !callable.row_parameters().is_empty())
+            .then(|| (callable, instantiated.clone()));
         let params = scheme
             .params()
             .iter()
@@ -1388,6 +1446,7 @@ impl Checker {
             effect_declaration: signature.effect_declaration(),
             definition_target: signature.definition_target(),
             explicit_return: scheme.explicit_return(),
+            instantiation: call_instantiation,
         }
     }
 

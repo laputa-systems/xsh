@@ -200,6 +200,7 @@ impl Checker {
                 }
             }
         }
+        self.resolve_pending_call_instantiations();
     }
 
     pub(super) fn record_inert_local_discard(
@@ -316,6 +317,10 @@ impl Checker {
         let static_callable_aliases = std::mem::take(&mut self.static_callable_aliases);
         let typed_callable_calls = std::mem::take(&mut self.typed_callable_calls);
         let selected_function_calls = std::mem::take(&mut self.selected_function_calls);
+        let pending_call_instantiations = std::mem::take(&mut self.pending_call_instantiations);
+        let call_instantiations = std::mem::take(&mut self.call_instantiations);
+        let prepared_function_call_contracts =
+            std::mem::take(&mut self.prepared_function_call_contracts);
         let diagnostics = std::mem::take(&mut self.diagnostics);
         let annotation_facts = std::mem::take(&mut self.annotation_facts);
         let reveal_types = std::mem::take(&mut self.reveal_types);
@@ -348,6 +353,9 @@ impl Checker {
         self.static_callable_aliases = static_callable_aliases;
         self.typed_callable_calls = typed_callable_calls;
         self.selected_function_calls = selected_function_calls;
+        self.pending_call_instantiations = pending_call_instantiations;
+        self.call_instantiations = call_instantiations;
+        self.prepared_function_call_contracts = prepared_function_call_contracts;
         self.diagnostics = diagnostics;
         self.annotation_facts = annotation_facts;
         self.reveal_types = reveal_types;
@@ -685,6 +693,8 @@ mod tests {
                     internal: false,
                     kind: super::super::CheckedFunctionKind::Proc,
                     signature: None,
+                    scheme: None,
+                    scheme_body_facts: None,
                     body: contract,
                     parameter_spans: Vec::new(),
                 },

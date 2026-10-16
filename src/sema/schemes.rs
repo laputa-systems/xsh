@@ -3,6 +3,7 @@ use super::types::Type;
 use crate::symbol::Name;
 use crate::syntax::node::Effect;
 use crate::sema::validated::Validation;
+use crate::syntax::arena::ExprId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -76,6 +77,23 @@ pub(crate) struct TypeScheme {
     inferred_effects: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CallInstantiation {
+    type_arguments: BTreeMap<SchemeTypeParameterId, Type>,
+    row_arguments: BTreeMap<SchemeRowParameterId, RowEvidence>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RowEvidence {
+    fields: BTreeMap<Name, Type>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SchemeBodyFacts {
+    scheme: Arc<TypeScheme>,
+    expression_types: BTreeMap<ExprId, SchemeType>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SchemeBuildError {
     RecoveryType,
@@ -91,6 +109,8 @@ pub(crate) enum SchemeBuildError {
     DuplicateRowParameter,
     RowLacksMismatch,
     GeneralizationNotPure,
+    DynamicType,
+    BodyTypeNotBound,
 }
 
 impl TypeScheme {
@@ -352,6 +372,147 @@ impl CallableScheme {
     }
 }
 
+impl CallInstantiation {
+    pub(crate) fn new(
+        callable: &CallableScheme,
+        type_arguments: BTreeMap<SchemeTypeParameterId, Type>,
+        row_arguments: BTreeMap<SchemeRowParameterId, RowEvidence>,
+    ) -> Result<Self, SchemeBuildError> {
+        if type_arguments.keys().copied().collect::<BTreeSet<_>>()
+            != callable.type_parameters.iter().copied().collect()
+        {
+            return Err(SchemeBuildError::UnboundTypeParameter);
+        }
+        if row_arguments.keys().copied().collect::<BTreeSet<_>>()
+            != callable
+                .row_parameters
+                .iter()
+                .map(|parameter| parameter.id)
+                .collect()
+        {
+            return Err(SchemeBuildError::UnboundRowParameter);
+        }
+        if type_arguments.values().any(Type::contains_any) {
+            return Err(SchemeBuildError::DynamicType);
+        }
+        for ty in type_arguments.values().chain(
+            row_arguments
+                .values()
+                .flat_map(|evidence| evidence.fields.values()),
+        ) {
+            validate_ground(ty)?;
+        }
+        if callable.row_parameters.iter().any(|parameter| {
+            row_arguments
+                .get(&parameter.id)
+                .is_some_and(|evidence| {
+                    evidence.fields.keys().any(|field| parameter.lacks.contains(field))
+                })
+        }) {
+            return Err(SchemeBuildError::RowLacksMismatch);
+        }
+        Ok(Self {
+            type_arguments,
+            row_arguments,
+        })
+    }
+
+    pub(crate) fn type_arguments(&self) -> &BTreeMap<SchemeTypeParameterId, Type> {
+        &self.type_arguments
+    }
+
+    pub(crate) fn row_arguments(&self) -> &BTreeMap<SchemeRowParameterId, RowEvidence> {
+        &self.row_arguments
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        use std::mem::size_of;
+        size_of::<Self>()
+            .saturating_add(self.type_arguments.values().map(Type::retained_bytes).sum::<usize>())
+            .saturating_add(
+                self.row_arguments
+                    .values()
+                    .map(RowEvidence::retained_bytes)
+                    .sum::<usize>(),
+            )
+    }
+}
+
+impl RowEvidence {
+    pub(crate) fn new(fields: BTreeMap<Name, Type>) -> Result<Self, SchemeBuildError> {
+        for ty in fields.values() {
+            validate_ground(ty)?;
+        }
+        Ok(Self { fields })
+    }
+
+    pub(crate) fn fields(&self) -> &BTreeMap<Name, Type> {
+        &self.fields
+    }
+
+    fn retained_bytes(&self) -> usize {
+        use std::mem::size_of;
+        size_of::<Self>()
+            .saturating_add(self.fields.len() * size_of::<(Name, Type)>())
+            .saturating_add(self.fields.iter().map(|(name, ty)| {
+                name.as_str().len() + ty.retained_bytes().saturating_sub(size_of::<Type>())
+            }).sum::<usize>())
+    }
+}
+
+impl SchemeBodyFacts {
+    pub(crate) fn new(
+        scheme: Arc<TypeScheme>,
+        expression_types: BTreeMap<ExprId, SchemeType>,
+    ) -> Result<Self, SchemeBuildError> {
+        let type_ids = scheme.type_parameters().iter().copied().collect::<BTreeSet<_>>();
+        let row_ids = scheme
+            .row_parameters()
+            .iter()
+            .map(|parameter| parameter.id)
+            .collect::<BTreeSet<_>>();
+        let mut used_types = BTreeSet::new();
+        let mut used_rows = BTreeSet::new();
+        let mut row_requirements = BTreeMap::new();
+        for ty in expression_types.values() {
+            if let Some(error) = ty.body_build_error() {
+                return Err(error);
+            }
+            ty.validate(
+                &type_ids,
+                &row_ids,
+                &mut used_types,
+                &mut used_rows,
+                &mut row_requirements,
+            )?;
+        }
+        Ok(Self {
+            scheme,
+            expression_types,
+        })
+    }
+
+    pub(crate) fn scheme(&self) -> &Arc<TypeScheme> {
+        &self.scheme
+    }
+
+    pub(crate) fn expression_types(&self) -> &BTreeMap<ExprId, SchemeType> {
+        &self.expression_types
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        use std::mem::size_of;
+        size_of::<Self>()
+            .saturating_add(self.scheme.retained_bytes())
+            .saturating_add(
+                self.expression_types
+                    .values()
+                    .map(SchemeType::retained_bytes)
+                    .sum::<usize>(),
+            )
+    }
+}
+
 fn schema_expectation_retained_bytes(
     expectation: &SchemaExpectation,
     counted_children: &mut BTreeSet<usize>,
@@ -435,6 +596,27 @@ impl SchemeType {
                 }
             }
             Self::Parameter(_) => {}
+        }
+    }
+
+    fn body_build_error(&self) -> Option<SchemeBuildError> {
+        match self {
+            Self::Ground(ty) if ty.contains_any() => Some(SchemeBuildError::DynamicType),
+            Self::Ground(ty) if ty.contains_recovery() => Some(SchemeBuildError::RecoveryType),
+            Self::Ground(ty) if ty.contains_inference() => Some(SchemeBuildError::UnresolvedType),
+            Self::Ground(_) | Self::Parameter(_) => None,
+            Self::List(inner)
+            | Self::Stream(inner)
+            | Self::Set(inner)
+            | Self::Optional(inner)
+            | Self::Validated(_, inner) => inner.body_build_error(),
+            Self::Map(key, value) | Self::Result(key, value) => {
+                key.body_build_error().or_else(|| value.body_build_error())
+            }
+            Self::Record { fields, .. } => {
+                fields.values().find_map(Self::body_build_error)
+            }
+            Self::Union(members) => members.iter().find_map(Self::body_build_error),
         }
     }
 
@@ -629,10 +811,10 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            SchemeType::Ground(Type::Map(
-                Box::new(Type::Int),
-                Box::new(Type::Int),
-            )),
+            SchemeType::Map(
+                Box::new(SchemeType::Ground(Type::Int)),
+                Box::new(SchemeType::Ground(Type::Int)),
+            ),
             None,
             false,
             None,
@@ -648,10 +830,10 @@ mod tests {
 
         assert_eq!(
             mapped.return_type(),
-            &SchemeType::Ground(Type::Map(
-                Box::new(Type::Str),
-                Box::new(Type::Str),
-            ))
+            &SchemeType::Map(
+                Box::new(SchemeType::Ground(Type::Str)),
+                Box::new(SchemeType::Ground(Type::Str)),
+            )
         );
     }
 

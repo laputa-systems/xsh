@@ -1,9 +1,10 @@
 use super::types::{CallableType, ModuleExportType, Type};
 use super::schemes::{
-    CallableScheme, SchemeBuildError, SchemeRowParameter, SchemeRowParameterId, SchemeRowTail,
-    SchemeType, SchemeTypeParameterId, TypeScheme,
+    CallInstantiation, CallableScheme, RowEvidence, SchemeBuildError, SchemeRowParameter,
+    SchemeRowParameterId, SchemeRowTail, SchemeType, SchemeTypeParameterId, TypeScheme,
 };
 use crate::source::Span;
+use crate::syntax::arena::ExprId;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -382,6 +383,45 @@ impl TypeConstraints {
         })
     }
 
+    pub(crate) fn generalize_callable_body(
+        &self,
+        callable_types: &[Type],
+        body_types: &BTreeMap<ExprId, Type>,
+        environment_level: u32,
+    ) -> Result<(GeneralizedTypes, BTreeMap<ExprId, SchemeType>), SchemeOperationError> {
+        let mut generalization = Generalization::default();
+        let types = callable_types
+            .iter()
+            .map(|ty| self.generalize_type(ty, environment_level, &mut generalization, 0))
+            .collect::<Result<Vec<_>, _>>()?;
+        let type_parameter_count = generalization.type_parameters.len();
+        let row_parameter_count = generalization.row_parameters.len();
+        let body_types = body_types
+            .iter()
+            .map(|(&id, ty)| {
+                Ok((
+                    id,
+                    self.generalize_type(ty, environment_level, &mut generalization, 0)?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>, SchemeOperationError>>()?;
+        if generalization.type_parameters.len() != type_parameter_count
+            || generalization.row_parameters.len() != row_parameter_count
+        {
+            return Err(SchemeOperationError::Build(
+                SchemeBuildError::BodyTypeNotBound,
+            ));
+        }
+        Ok((
+            GeneralizedTypes {
+                types,
+                type_parameters: generalization.type_parameters,
+                row_parameters: generalization.row_parameters,
+            },
+            body_types,
+        ))
+    }
+
     pub(crate) fn instantiate_scheme(
         &mut self,
         scheme: &TypeScheme,
@@ -437,6 +477,42 @@ impl TypeConstraints {
             type_arguments,
             row_arguments,
         })
+    }
+
+    pub(crate) fn resolve_call_instantiation(
+        &self,
+        callable: &CallableScheme,
+        instantiated: &InstantiatedScheme,
+    ) -> Result<CallInstantiation, SchemeOperationError> {
+        let type_arguments = instantiated
+            .type_arguments
+            .iter()
+            .map(|(&id, ty)| Ok((id, self.resolve(ty)?)))
+            .collect::<Result<BTreeMap<_, _>, SchemeOperationError>>()?;
+        let mut row_arguments = BTreeMap::new();
+        for parameter in callable.row_parameters() {
+            let id = *instantiated
+                .row_arguments
+                .get(&parameter.id)
+                .ok_or(SchemeOperationError::Build(
+                    SchemeBuildError::UnboundRowParameter,
+                ))?;
+            let row = self.resolve_row(&RowShape {
+                fields: BTreeMap::new(),
+                tail: RowTail::Variable(id),
+            })?;
+            if row.tail != RowTail::Closed {
+                return Err(SchemeOperationError::Build(SchemeBuildError::UnresolvedRow));
+            }
+            let fields = row
+                .fields
+                .into_iter()
+                .map(|(name, ty)| Ok((name, self.resolve(&ty)?)))
+                .collect::<Result<BTreeMap<_, _>, SchemeOperationError>>()?;
+            row_arguments.insert(parameter.id, RowEvidence::new(fields).map_err(SchemeOperationError::Build)?);
+        }
+        CallInstantiation::new(callable, type_arguments, row_arguments)
+            .map_err(SchemeOperationError::Build)
     }
 
     fn generalize_type(
