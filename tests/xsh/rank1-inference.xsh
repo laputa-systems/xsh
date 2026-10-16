@@ -9,17 +9,17 @@ export pure identity(value) {
 
   let integer = test.run_xsh(
     ctx,
-    "use identity as shared\nlet value: Int = shared.identity(42)\nprint value\n",
+    "use identity as shared\nlet value: Int = shared.identity(42)\nprint $value\n",
     env: {XSH_MODULE_PATH: modules},
   )?
   let text = test.run_xsh(
     ctx,
-    "use identity as shared\nlet value: Str = shared.identity(\"demo\")\nprint value\n",
+    "use identity as shared\nlet value: Str = shared.identity(\"demo\")\nprint $value\n",
     env: {XSH_MODULE_PATH: modules},
   )?
   let boolean = test.run_xsh(
     ctx,
-    "use identity as shared\nlet value: Bool = shared.identity(false)\nassert !value\nprint value\n",
+    "use identity as shared\nlet value: Bool = shared.identity(false)\nassert !value\nprint $value\n",
     env: {XSH_MODULE_PATH: modules},
   )?
 
@@ -42,9 +42,9 @@ let integer: Int = shared(42)
 let text: Str = shared("demo")
 let boolean: Bool = shared(false)
 assert !boolean
-print integer
-print text
-print boolean
+print $integer
+print $text
+print $boolean
 """,
   )?
   assert result.success, result.stderr
@@ -67,7 +67,7 @@ proc mark_text(label: Str, value: Str) [io] -> Result[Str] {
 }
 let selected: Bool = choose(second: mark_text("second", "ignored")?, first: mark_bool("first", false)?)
 assert !selected
-print selected
+print $selected
 """,
   )?
   assert result.success, result.stderr
@@ -107,9 +107,9 @@ let package: Str = projection.name_of({name: "package", version: "1.0"})
 let count: Int = projection.name_of({name: 42, enabled: true})
 let chosen: Bool = projection.choose(second: "ignored", first: false)
 assert !chosen
-print package
-print count
-print chosen
+print $package
+print $count
+print $chosen
 """,
     env: {XSH_MODULE_PATH: modules},
   )?
@@ -128,11 +128,11 @@ let package: Str = name_of({name: "private", version: "2.0"})
 let enabled: Bool = name_of({name: false, count: 3})
 assert !boolean
 assert !enabled
-print integer
-print text
-print boolean
-print package
-print enabled
+print $integer
+print $text
+print $boolean
+print $package
+print $enabled
 """,
   )?
 
