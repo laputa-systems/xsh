@@ -1580,7 +1580,7 @@ mod tests {
             let value = Type::Module(module_type(BTreeMap::from([(
                 Name::intern("value"),
                 ModuleExportType::Value {
-                    ty: Type::Set(Box::new(Type::Unknown)),
+                    ty: Type::Unknown,
                     optional: false,
                 },
             )])));
@@ -1605,7 +1605,7 @@ mod tests {
                 ModuleExportType::Pure {
                     sig: CallableType {
                         params: Vec::new(),
-                        return_ty: Box::new(Type::Set(Box::new(Type::Unknown))),
+                        return_ty: Box::new(Type::Unknown),
                         effects: Some(Vec::new()),
                     },
                     optional: false,
