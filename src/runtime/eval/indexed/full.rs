@@ -18177,6 +18177,7 @@ run true
                            pure root_count() -> Int { count }\n";
         let model_source = "##! Exposes the module-local count.\n\
                            let count: Int = 100\n\
+                           let observed = count\n\
                            ## Returns this module's count.\n\
                            export pure module_count() -> Int { count }\n";
         let mut sources = SourceMap::new();
@@ -18274,8 +18275,8 @@ run true
             "pure identity(value) { value }\n\
              let selected = false\n\
              let before = identity(selected)\n\
-             let selected = true\n\
-             let after = identity(selected)\n",
+             let later = true\n\
+             let after = identity(later)\n",
         )
     }
 
@@ -18880,9 +18881,101 @@ run true
 
     #[test]
     fn full_verifier_rejects_future_and_stale_visible_driver_slot_identities() {
-        let program = shadowed_driver_binding_read_fixture();
+        let mut program = shadowed_driver_binding_read_fixture();
         FullVerifier::verify(&program).unwrap();
         let _symbols = program.symbol_owner().enter();
+        let selected_name = program
+            .store
+            .binding_identities
+            .iter()
+            .find(|identity| {
+                identity.owner == IR_NONE
+                    && program.store.string(identity.name).unwrap() == "selected"
+            })
+            .expect("first selected binding exists")
+            .name;
+        let later_identity = program
+            .store
+            .binding_identities
+            .iter()
+            .position(|identity| {
+                identity.owner == IR_NONE
+                    && program.store.string(identity.name).unwrap() == "later"
+            })
+            .expect("later binding exists") as u32;
+        let later_writer_step = program
+            .store
+            .driver_steps
+            .iter()
+            .position(|step| {
+                step.writers
+                    .bounds(program.store.driver_writers.len())
+                    .unwrap()
+                    .any(|writer| {
+                        program.store.driver_writers[writer].binding_identity == later_identity
+                    })
+            })
+            .expect("later binding has a driver writer");
+        assert_eq!(
+            program.store.string(
+                program.store.extra
+                    [program.store.driver_steps[later_writer_step].data.range().start as usize]
+            )
+            .unwrap(),
+            "later"
+        );
+        program.store.extra
+            [program.store.driver_steps[later_writer_step].data.range().start as usize] =
+            selected_name;
+        program.store.binding_identities[later_identity as usize].name = selected_name;
+        for slot in &mut program.store.driver_slots {
+            if slot.binding_identity == later_identity {
+                slot.name = selected_name;
+            }
+        }
+        let mut sync_rows = Vec::new();
+        for region_index in 0..program.store.driver_regions.len() {
+            let region = program.store.driver_regions[region_index];
+            let steps = region
+                .steps
+                .bounds(program.store.driver_steps.len())
+                .expect("driver region step range is valid");
+            let mut expected = BTreeMap::<u32, (TypeId, u8)>::new();
+            for step in &program.store.driver_steps[steps] {
+                let slots = step
+                    .slots
+                    .bounds(program.store.driver_slots.len())
+                    .expect("driver region slot range is valid");
+                for slot in &program.store.driver_slots[slots] {
+                    if slot.flags & DRIVER_SLOT_TEMPORARY != 0 {
+                        continue;
+                    }
+                    let flags = slot.flags & (DRIVER_SLOT_READ | DRIVER_SLOT_WRITE);
+                    if let Some((type_id, existing)) = expected.get_mut(&slot.name) {
+                        assert_eq!(*type_id, slot.type_id);
+                        *existing |= flags;
+                    } else {
+                        expected.insert(slot.name, (slot.type_id, flags));
+                    }
+                }
+            }
+            let sync_start = u32::try_from(sync_rows.len()).unwrap();
+            for (name, (type_id, flags)) in expected {
+                sync_rows.push(FullDriverSync {
+                    name,
+                    type_id,
+                    flags,
+                    reserved: [0; 3],
+                });
+            }
+            program.store.driver_regions[region_index].sync = IrRange::new(
+                sync_start,
+                u32::try_from(sync_rows.len()).unwrap() - sync_start,
+            );
+        }
+        program.store.driver_sync = sync_rows;
+        FullVerifier::verify(&program).unwrap();
+
         let mut selected_writers = Vec::new();
         for (step_index, step) in program.store.driver_steps.iter().enumerate() {
             let writers = step
@@ -19144,7 +19237,7 @@ run true
         assert!(
             error
                 .message
-                .contains("driver assignment uses a binding before its defining writer"),
+                .contains("driver slot identity is not the currently visible binding"),
             "{}",
             error.message
         );
@@ -19376,8 +19469,8 @@ run true
             .runtime_binding_identity(identity_index)
             .expect("driver writer identity resolves");
         assert_eq!(runtime_identity.source.as_ref(), "single-driver-writer.xsh");
-        assert_eq!(runtime_identity.start, source.find("flag").unwrap() as u32);
-        assert_eq!(runtime_identity.len, "flag".len() as u32);
+        assert_eq!(runtime_identity.start, source.find("let flag").unwrap() as u32);
+        assert_eq!(runtime_identity.len, "let flag = false".len() as u32);
         FullVerifier::verify(&program).unwrap();
     }
 
@@ -19729,6 +19822,12 @@ pure invoke(n: Int) -> Int { f(n) }
             (*program.sources).clone(),
         );
         evaluator.indexed_program = Some(Arc::clone(&program));
+        for step in 0..program.driver_step_count().unwrap() {
+            evaluator
+                .eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0))
+                .expect("verified driver step is executable")
+                .expect("driver step executes");
+        }
         assert_eq!(
             evaluator
                 .call_indexed_direct(
