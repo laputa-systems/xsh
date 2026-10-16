@@ -106,8 +106,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             LoweredFunctionKey::Name(_) => None,
         }
         .or_else(|| {
-            let definition = self.function_index().definition(function)?;
-            let body = self.program.arena.function_def(definition.id).body;
+            let definition = self.function_index().definition(function)?.id;
+            let body = self.program.arena.function_def(definition).body;
             let body_span = self
                 .program
                 .arena

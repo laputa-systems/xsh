@@ -13,7 +13,7 @@ use crate::sema::check::{
     standard_record_type,
 };
 use crate::sema::schemes::{
-    CallableScheme, SchemeCallableKind, SchemeParameter, SchemeType, TypeScheme,
+    CallableScheme, SchemeCallableKind, SchemeParameter, TypeScheme,
 };
 use crate::syntax::arena::{
     ArenaBindingTargetKind, ArenaChild, ArenaModuleContractEntryKind, ArenaProgram, ArenaRange,
