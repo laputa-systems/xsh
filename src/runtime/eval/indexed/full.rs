@@ -8060,6 +8060,7 @@ impl<'a> FullDecoder<'a> {
             return Ok(Some(ty));
         }
         match self.expression_view(instruction)? {
+            schema::ExprView::Int(_) => Ok(Some(Type::Int)),
             schema::ExprView::Str(_) => Ok(Some(Type::Str)),
             schema::ExprView::FmtString(_) => Ok(Some(Type::Str)),
             schema::ExprView::Bytes(_) => Ok(Some(Type::Bytes)),

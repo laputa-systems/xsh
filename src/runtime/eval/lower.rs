@@ -669,7 +669,7 @@ pub(super) fn lower_compact_function_units_into(
     // cursor per module produces every function's prefix in a single pass. A
     // fresh scan per function would make preparation quadratic in a module's
     // size.
-    let recorder = CompactLowerConstructProbe {
+    let mut recorder = CompactLowerConstructProbe {
         program,
         scope: Rc::clone(&scope),
         declarations,
@@ -688,6 +688,7 @@ pub(super) fn lower_compact_function_units_into(
     };
     let mut prefixes: FxHashMap<Option<Name>, CompactTopLevelPrefix> = FxHashMap::default();
     for function in index.defs.iter().copied() {
+        recorder.current_namespace = function.namespace;
         let prefix = prefixes
             .entry(function.namespace)
             .or_insert_with(|| {
