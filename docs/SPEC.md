@@ -3761,9 +3761,9 @@ types.
 
 A required parameter in a `pure` declaration may omit its type annotation. The
 checker infers that type from the declaration body. An explicit `Any` remains a
-dynamic type and is never treated as a type variable. Required parameters in
-`proc` and `stream` declarations, callable types, and module contracts still
-need annotations.
+dynamic type and is never treated as a type variable; it may appear beside
+quantified parameters. Required parameters in `proc` and `stream` declarations,
+callable types, and module contracts still need annotations.
 
 When a checked pure signature retains quantified type or row variables, its
 executable body must consist of one value tail: either a bare parameter name or
@@ -3773,8 +3773,18 @@ optional field access, indexing, calls, or constructed values. The checker
 reports `check.local-inference` when a quantified body falls outside this
 shape. A fully concrete inferred signature has no such body restriction.
 
+At a direct call to an inferred quantified pure declaration, supply all fixed
+required parameters first. Zero or more trailing rest items or list splices may
+then fill only the final rest parameter, whose annotation is `List[T]`; each
+item contributes its checked type and each splice its checked list element
+type to the call's inference evidence. This call form also works through a
+direct immutable alias, and ordinary monomorphic calls keep their existing
+behavior. A positional splice that could expand into a fixed parameter before
+the final rest parameter currently blocks lowering. The body restriction above
+still applies to quantified declarations that have rest parameters.
+
 Even after `xsht check` succeeds, a well-typed quantified pure declaration with
-any defaulted parameter currently cannot be lowered for execution.
+any defaulted parameter currently blocks lowering for the whole function.
 
 ### 9.3 Return types
 
