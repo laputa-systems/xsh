@@ -17094,7 +17094,8 @@ run true
 
     fn scheme_fixture_return(program: &FullProgram, name: &str) -> usize {
         let function = &program.store.functions[scheme_fixture_function(program, name)];
-        let block = &program.store.blocks[function.body as usize];
+        let body = IrBlockId::from_raw(function.body).unwrap();
+        let block = &program.store.blocks[body.index()];
         let statements = program.store.payload(block.instructions).unwrap();
         assert_eq!(statements.first(), Some(&1));
         assert_eq!(statements.len(), 2);
@@ -17246,6 +17247,15 @@ run true
             .iter()
             .position(|function| program.store.string(function.name).unwrap() == "main")
             .expect("entry function exists");
+
+        let mut zero_body_block = program.clone();
+        zero_body_block.store.functions[identity].body = 0;
+        assert!(FullVerifier::verify(&zero_body_block).is_err());
+
+        let mut out_of_bounds_body_block = program.clone();
+        out_of_bounds_body_block.store.functions[identity].body =
+            u32::try_from(out_of_bounds_body_block.store.blocks.len() + 1).unwrap();
+        assert!(FullVerifier::verify(&out_of_bounds_body_block).is_err());
 
         let mut lacks_violation = program.clone();
         let row = lacks_violation.store.call_instantiations[projection_instantiation]

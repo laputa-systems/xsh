@@ -4,7 +4,8 @@ use super::schemes::{
     FullSchemeRowParameter, FullSchemeTypeParameter, FullTypeArgument, SchemeTypeId,
 };
 use super::{
-    FullDecoder, FullFunction, FullStore, FullTag, IrFunctionId, IrRange, IrVerifyError, TypeId,
+    FullDecoder, FullFunction, FullStore, FullTag, IrBlockId, IrFunctionId, IrRange, IrVerifyError,
+    TypeId,
     DRIVER_OWNER_BIT, IR_NONE,
 };
 use super::super::semantic::TypeMaterializationBudget;
@@ -716,9 +717,11 @@ fn verify_scheme_body_facts(
             .map_err(|_| IrVerifyError::new("generic function id is invalid"))?;
         let instruction_range = store.function_instruction_range(function_index)?;
         let function = store.functions[function_index];
+        let body_id = IrBlockId::from_raw(function.body)
+            .ok_or_else(|| IrVerifyError::new("generic function body block is invalid"))?;
         let body_block = store
             .blocks
-            .get(function.body as usize)
+            .get(body_id.index())
             .ok_or_else(|| IrVerifyError::new("generic function body block is out of bounds"))?;
         let statement_words = store.payload(body_block.instructions)?;
         let mut statement_returns = Vec::new();
