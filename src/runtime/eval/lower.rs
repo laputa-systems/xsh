@@ -2935,7 +2935,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             _ => return self.block_scheme_lowering(block),
         };
-        let return_statement = push_build_row!(self, stmt, BuildStmtRow::Value { value });
+        let return_statement = push_build_row!(self, stmt, BuildStmtRow::Return { value });
         let mut tail_types = BTreeMap::new();
         if let Some(ty) = tail_type {
             tail_types.insert(return_statement, ty);
