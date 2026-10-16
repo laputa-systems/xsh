@@ -17311,6 +17311,25 @@ run true
             .bounds(program.store.params.len())
             .unwrap();
         assert_eq!(program.store.params[select_params.start + 2].flags & 1, 1);
+        let select_scheme = match program.store.functions[select].contract {
+            FullCallableContract::Scheme(scheme_id) => scheme_id,
+            FullCallableContract::Ground(_) => panic!("select has a generic scheme"),
+        };
+        let scheme_params = program.store.schemes[select_scheme.index()]
+            .params
+            .bounds(program.store.scheme_params.len())
+            .unwrap();
+        let rest_node = program
+            .store
+            .scheme_type(program.store.scheme_params[scheme_params.start + 2].ty)
+            .unwrap();
+        assert_eq!(rest_node.tag, schema::FullSchemeTypeTag::Ground);
+        let rest_type = program
+            .store
+            .semantic
+            .to_type(TypeId::from_raw(rest_node.first).unwrap())
+            .unwrap();
+        assert!(matches!(rest_type, Type::List(item) if *item == Type::Int));
         let calls = scheme_fixture_calls(&program, "select");
         assert_eq!(calls.len(), 3);
         let call_arguments = calls

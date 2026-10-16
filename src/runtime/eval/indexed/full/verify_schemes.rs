@@ -32,6 +32,11 @@ struct CallSubstitution {
     rows: Vec<BTreeMap<Name, Type>>,
 }
 
+enum SchemeTypeExpectation {
+    Encoded(SchemeTypeId),
+    Ground(Type),
+}
+
 struct SchemeInstantiationBudget {
     remaining: usize,
     semantic_types: TypeMaterializationBudget,
@@ -173,6 +178,7 @@ fn verify_function_schemes(store: &FullStore) -> Result<Vec<Option<SchemeScope>>
         if params.len() != function_params.len() {
             return Err(IrVerifyError::new("generic scheme parameters do not match the function"));
         }
+        let mut semantic_types = TypeMaterializationBudget::default();
         for (index, (function_param, scheme_param)) in
             function_params.iter().zip(&params).enumerate()
         {
@@ -183,7 +189,7 @@ fn verify_function_schemes(store: &FullStore) -> Result<Vec<Option<SchemeScope>>
                 if index + 1 != function_params.len() {
                     return Err(IrVerifyError::new("generic rest parameter is not final"));
                 }
-                scheme_list_item(store, scheme_param.ty)?;
+                scheme_list_item(store, scheme_param.ty, &mut semantic_types)?;
             }
         }
         let scope = make_scope(store, type_parameters, row_parameters)?;
@@ -1214,21 +1220,30 @@ fn verify_instantiated_call_arguments(
         ));
     }
     let rest_item = rest_index
-        .map(|index| scheme_list_item(store, scheme_params[index].ty))
+        .map(|index| {
+            scheme_list_item(
+                store,
+                scheme_params[index].ty,
+                &mut materialization.semantic_types,
+            )
+        })
         .transpose()?;
     for (index, argument) in arguments.iter().enumerate() {
-        let (value, expected_scheme_type) = match argument {
+        let (value, expected_scheme_type, expected_ground_type) = match argument {
             super::decode::CallArgView::Default(_) => {
                 return Err(IrVerifyError::new("generic call cannot use a default argument"));
             }
             super::decode::CallArgView::Single(value) if index < fixed_count => {
-                (value, scheme_params[index].ty)
+                (value, Some(scheme_params[index].ty), None)
             }
             super::decode::CallArgView::Single(value) => {
-                let item = rest_item.ok_or_else(|| {
+                let item = rest_item.as_ref().ok_or_else(|| {
                     IrVerifyError::new("generic extra argument has no rest parameter")
                 })?;
-                (value, item)
+                match item {
+                    SchemeTypeExpectation::Encoded(id) => (value, Some(*id), None),
+                    SchemeTypeExpectation::Ground(ty) => (value, None, Some(ty)),
+                }
             }
             super::decode::CallArgView::Splice(_) if index < fixed_count => {
                 return Err(IrVerifyError::new(
@@ -1238,17 +1253,25 @@ fn verify_instantiated_call_arguments(
             super::decode::CallArgView::Splice(value) => {
                 let rest = rest_index
                     .ok_or_else(|| IrVerifyError::new("generic splice has no rest parameter"))?;
-                (value, scheme_params[rest].ty)
+                (value, Some(scheme_params[rest].ty), None)
             }
         };
-        let expected = instantiate_scheme_type(
-            store,
-            scope,
-            expected_scheme_type,
-            substitution,
-            materialization,
-            0,
-        )?;
+        let expected = expected_scheme_type
+            .map(|id| {
+                instantiate_scheme_type(
+                    store,
+                    scope,
+                    id,
+                    substitution,
+                    materialization,
+                    0,
+                )
+            })
+            .transpose()?;
+        let expected = expected
+            .as_ref()
+            .or(expected_ground_type)
+            .ok_or_else(|| IrVerifyError::new("generic call argument type is invalid"))?;
         let actual = checked_argument_type(
             store,
             &decoder,
@@ -1259,30 +1282,47 @@ fn verify_instantiated_call_arguments(
             IrVerifyError::new("generic call argument has no closed checked type")
         })?;
         ensure_closed_type(&actual)?;
-        if !actual.matches_expected(&expected) {
+        if !actual.matches_expected(expected) {
             return Err(IrVerifyError::new(
                 "generic call argument does not match its checked parameter slot",
             ));
         }
-        verify_row_evidence_match(
-            store,
-            scope,
-            expected_scheme_type,
-            &actual,
-            substitution,
-            0,
-        )?;
+        if let Some(id) = expected_scheme_type {
+            verify_row_evidence_match(store, scope, id, &actual, substitution, 0)?;
+        }
     }
     Ok(())
 }
 
-fn scheme_list_item(store: &FullStore, id: SchemeTypeId) -> Result<SchemeTypeId, IrVerifyError> {
+fn scheme_list_item(
+    store: &FullStore,
+    id: SchemeTypeId,
+    materialization: &mut TypeMaterializationBudget,
+) -> Result<SchemeTypeExpectation, IrVerifyError> {
     let mut current = id;
     for _ in 0..=128 {
         let node = store.scheme_type(current)?;
         match node.tag {
-            FullSchemeTypeTag::List => return SchemeTypeId::from_raw(node.first),
+            FullSchemeTypeTag::List => {
+                return Ok(SchemeTypeExpectation::Encoded(SchemeTypeId::from_raw(
+                    node.first,
+                )?));
+            }
             FullSchemeTypeTag::Validated => current = SchemeTypeId::from_raw(node.first)?,
+            FullSchemeTypeTag::Ground => {
+                let type_id = TypeId::from_raw(node.first)
+                    .ok_or_else(|| IrVerifyError::new("scheme ground type id is invalid"))?;
+                let ty = store
+                    .semantic
+                    .to_type_with_budget(type_id, materialization)?
+                    .into_unvalidated();
+                return match ty {
+                    Type::List(item) => Ok(SchemeTypeExpectation::Ground(*item)),
+                    _ => Err(IrVerifyError::new(
+                        "generic rest parameter does not have a List type",
+                    )),
+                };
+            }
             _ => {
                 return Err(IrVerifyError::new(
                     "generic rest parameter does not have a List type",
