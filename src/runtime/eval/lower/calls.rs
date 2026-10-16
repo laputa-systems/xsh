@@ -22,10 +22,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         item_slot: Option<usize>,
     ) -> Option<BuildExprId> {
         let function = self.function_index().checked_target_key(target)?;
-        let params = self.compact_function_sig_for_key(function)?.params.clone();
+        let params = self
+            .compact_function_sig_for_key(function)
+            .map(|signature| signature.params.clone());
         let lowered_args = self.lower_function_call_args(
             args,
-            Some(&params),
+            params.as_deref(),
             self.call_argument_slots(id),
             Some((function, 0)),
             slots,

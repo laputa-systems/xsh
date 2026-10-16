@@ -2971,9 +2971,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 };
                 BuildExprRow::Param(slot)
             }
-            ArenaExprKind::Field { base, name }
-                if self.bodies.projections.contains(&expression) =>
-            {
+            ArenaExprKind::Field { base, name } => {
                 let Some(SchemeType::Record { fields, .. }) =
                     facts.expression_types().get(&base)
                 else {
