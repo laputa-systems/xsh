@@ -17878,6 +17878,47 @@ run true
     }
 
     #[test]
+    fn checker_rejects_mixed_integer_types_in_generic_rest_arguments() {
+        let check = |name: &str, source: &str| {
+            let mut sources = SourceMap::new();
+            let source_id = sources.add_file(name, source);
+            let parsed = crate::syntax::parser::Parser::parse_source_arena_only(source_id, source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            Checker::check_arena(&parsed.arena, source)
+        };
+        let homogeneous = check(
+            "generic-rest-integer-controls.xsh",
+            "pure collect(...items) { items }\n\
+             pure use_int() -> List[Int] { collect(-1, 2) }\n\
+             pure use_uint() -> List[UInt] { collect(1KiB, 2KiB) }\n",
+        );
+        assert!(homogeneous.diagnostics.is_empty(), "{:?}", homogeneous.diagnostics);
+
+        for (name, source) in [
+            (
+                "generic-rest-uint-then-int.xsh",
+                "pure collect(...items) { items }\n\
+                 pure use() -> List[UInt] { collect(1KiB, -1) }\n",
+            ),
+            (
+                "generic-rest-int-then-uint.xsh",
+                "pure collect(...items) { items }\n\
+                 pure use() -> List[Int] { collect(-1, 1KiB) }\n",
+            ),
+        ] {
+            let checked = check(name, source);
+            assert!(
+                checked.diagnostics.iter().any(|diagnostic| {
+                    diagnostic.code == Some(crate::diagnostic::DiagnosticCode::CheckTypeMismatch)
+                }),
+                "{}: {:?}",
+                name,
+                checked.diagnostics
+            );
+        }
+    }
+
+    #[test]
     fn full_verifier_rejects_forged_generic_rows_and_body_facts() {
         let program = imported_scheme_fixture_after_frontend_drop();
         FullVerifier::verify(&program).unwrap();
