@@ -461,7 +461,7 @@ impl Checker {
         checker.finalize_user_module_functions(program, module, &mut signature);
         checker.publish_command_binding_sites();
         checker.record_constructors = record.prepared_facts().record_constructors.clone();
-        let mut output = checker.into_output();
+        let output = checker.into_output();
         CheckedModuleFacts {
             signature: Some(signature),
             output,
