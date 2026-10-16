@@ -18225,7 +18225,7 @@ run true
         for statement in builder.statement_ids(entry.statements) {
             if let Some((use_id, path, _)) = builder.use_stmt_for_statement(statement) {
                 let resolved = path.first().expect("module path has a name").as_str();
-                builder.set_use_resolved(use_id, Arc::from(resolved));
+                builder.set_use_resolved(use_id, resolved.into_arc());
             }
         }
         let arena = builder.finish_with_statements(entry.statements);
@@ -19016,7 +19016,7 @@ run true
                     && identity.owner == IR_NONE
             })
             .expect("root count identity exists") as u32;
-        let slot_range = program.store.driver_steps[assignment_step]
+        let mut slot_range = program.store.driver_steps[assignment_step]
             .slots
             .bounds(program.store.driver_slots.len())
             .unwrap();
@@ -19065,7 +19065,7 @@ run true
             .iter()
             .position(|step| step.tag == FullDriverTag::Assign)
             .expect("root assignment step exists");
-        let slots = program.store.driver_steps[assignment_step]
+        let mut slots = program.store.driver_steps[assignment_step]
             .slots
             .bounds(program.store.driver_slots.len())
             .unwrap();
