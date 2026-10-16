@@ -416,7 +416,10 @@ impl SchemeType {
             | Self::Set(inner)
             | Self::Optional(inner)
             | Self::Validated(_, inner) => inner.map_ground_types(map),
-            Self::Map(_, value) => value.map_ground_types(map),
+            Self::Map(key, value) => {
+                key.map_ground_types(map);
+                value.map_ground_types(map);
+            }
             Self::Result(ok, err) => {
                 ok.map_ground_types(map);
                 err.map_ground_types(map);
@@ -617,6 +620,39 @@ mod tests {
         )
         .unwrap();
         assert!(Arc::ptr_eq(scheme.callable(), &callable));
+    }
+
+    #[test]
+    fn scheme_ground_type_mapping_visits_both_map_components() {
+        let scheme = TypeScheme::new(
+            SchemeCallableKind::Pure,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            SchemeType::Ground(Type::Map(
+                Box::new(Type::Int),
+                Box::new(Type::Int),
+            )),
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+
+        let mapped = scheme.map_ground_types(|ty| {
+            if *ty == Type::Int {
+                *ty = Type::Str;
+            }
+        });
+
+        assert_eq!(
+            mapped.return_type(),
+            &SchemeType::Ground(Type::Map(
+                Box::new(Type::Str),
+                Box::new(Type::Str),
+            ))
+        );
     }
 
     #[test]
