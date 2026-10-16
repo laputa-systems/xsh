@@ -266,6 +266,13 @@ impl Checker {
 
     pub(super) fn expect_type(&mut self, expected: &Type, actual: &Type, span: Span) {
         if expected.contains_inference() || actual.contains_inference() {
+            if let Ok(Some(missing)) = self
+                .type_constraints
+                .missing_required_open_record_field(expected, actual)
+            {
+                self.report_unknown_field(span, missing, std::iter::empty());
+                return;
+            }
             let constrained = if expected.contains_inference() {
                 self.type_constraints.constrain(expected, actual, span)
             } else {

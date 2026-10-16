@@ -829,6 +829,32 @@ impl TypeConstraints {
         self.constrain_with_authority(expected, actual, contribution, false)
     }
 
+    pub(crate) fn missing_required_open_record_field(
+        &self,
+        expected: &Type,
+        actual: &Type,
+    ) -> Result<Option<crate::symbol::Name>, ConstraintResolutionError> {
+        let Type::Inference(id) = expected else {
+            return Ok(None);
+        };
+        let Some(expected_record) = self.record_binding(*id)? else {
+            return Ok(None);
+        };
+        if !matches!(expected_record.shape.tail, RowTail::Variable(_)) {
+            return Ok(None);
+        }
+        let expected_row = self.resolve_row(&expected_record.shape)?;
+        let actual = self.resolve(actual)?;
+        let Type::Record(actual_fields) = actual.unvalidated() else {
+            return Ok(None);
+        };
+        Ok(expected_row
+            .fields
+            .keys()
+            .find(|field| !actual_fields.contains_key(field))
+            .copied())
+    }
+
     /// A checked annotation may deliberately choose Null, Any, or an exact
     /// empty shape. Such choices cannot be inferred from ordinary operands.
     pub fn constrain_annotation(
@@ -4366,6 +4392,52 @@ mod tests {
             assert!(constraints
                 .constrain_rows(&expected, &actual, span(1))
                 .is_err());
+        });
+    }
+
+    #[test]
+    fn open_record_requirements_identify_a_missing_field() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut constraints = TypeConstraints::default();
+            let required = crate::symbol::Name::intern("name");
+            let present = crate::symbol::Name::intern("version");
+            let receiver = constraints.fresh_at_level(span(1), 1);
+            constraints
+                .project_record_field(&receiver, required, 1, span(2))
+                .unwrap();
+            let missing = Type::Record(Arc::new(BTreeMap::from([(present, Type::Str)])));
+            assert_eq!(
+                constraints
+                    .missing_required_open_record_field(&receiver, &missing)
+                    .unwrap(),
+                Some(required)
+            );
+
+            let present_record = Type::Record(Arc::new(BTreeMap::from([
+                (required, Type::Str),
+                (present, Type::Str),
+            ])));
+            assert_eq!(
+                constraints
+                    .missing_required_open_record_field(&receiver, &present_record)
+                    .unwrap(),
+                None
+            );
+
+            let closed_expected = constraints.fresh(span(3));
+            constraints
+                .constrain(
+                    &closed_expected,
+                    &Type::Record(Arc::new(BTreeMap::from([(required, Type::Str)]))),
+                    span(4),
+                )
+                .unwrap();
+            assert_eq!(
+                constraints
+                    .missing_required_open_record_field(&closed_expected, &missing)
+                    .unwrap(),
+                None
+            );
         });
     }
 
