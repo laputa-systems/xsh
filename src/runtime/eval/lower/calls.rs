@@ -33,12 +33,43 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             item_slot,
         )?;
         let span = self.program.arena.expr(id).span;
-        self.lower_checked_function_call_values(
+        let lowered = self.lower_checked_function_call_values(
             function,
             lowered_args,
             span,
             current_function,
-        )
+        )?;
+        if let Some(instantiation) = self.bodies.call_instantiations.get(&id)
+            && (!instantiation.type_arguments().is_empty()
+                || !instantiation.row_arguments().is_empty())
+        {
+            let Some(ty) = self.bodies.expr_types.get(&id).cloned().filter(|ty| {
+                !ty.contains_inference() && !ty.contains_recovery() && !ty.contains_any()
+            }) else {
+                self.last_blocker_detail = Some((
+                    span,
+                    "generic call has no closed checked result type".to_string(),
+                ));
+                return None;
+            };
+            let ty = self.canonicalize_checked_type(ty);
+            let mut scratch = self.scratch.borrow_mut();
+            if !scratch.record_call_instantiation(lowered, instantiation.clone()) {
+                self.last_blocker_detail = Some((
+                    span,
+                    "checked generic call substitution conflicts with its lowered call".to_string(),
+                ));
+                return None;
+            }
+            if !scratch.record_checked_call_result_type(lowered, ty) {
+                self.last_blocker_detail = Some((
+                    span,
+                    "generic call result has conflicting checked types".to_string(),
+                ));
+                return None;
+            }
+        }
+        Some(lowered)
     }
 
     fn lower_checked_function_call_values(

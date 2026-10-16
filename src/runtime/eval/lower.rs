@@ -442,11 +442,11 @@ use super::{
     LoweredCompTarget, LoweredFmtPart,
     LoweredFunctionBlocker, LoweredFunctionKey, LoweredFunctionKind, LoweredFunctionUnit,
     LoweredModuleExport, LoweredModuleExportKind, LoweredParamChecks, LoweredParamDefaults,
-    LoweredParamKinds, LoweredParamNames, LoweredParamRest, LoweredPipelineStage,
+    LoweredParamKind, LoweredParamKinds, LoweredParamNames, LoweredParamRest, LoweredPipelineStage,
     LoweredReturnKind, LoweredRunArg, LoweredRunArgKind, LoweredRunEnv, LoweredRunPipelineSegment,
     LoweredRunRedirection, LoweredStrPredicate, LoweredTopLevelBinding, LoweredTopLevelSlot,
     LoweredTopLevelSlots, LoweredType, LoweredTypeCheck, LoweredValue, ProgramBuild, ReduceByOp,
-    ScanBytes, ScanCheck, ScanCondition, StmtFlow, lowered_method_name,
+    ScanBytes, ScanCheck, ScanCondition, SchemeBodyFacts, SchemeType, StmtFlow, lowered_method_name,
 };
 
 pub(super) fn lowered_arena_type(
@@ -455,6 +455,60 @@ pub(super) fn lowered_arena_type(
     namespace: Option<Name>,
 ) -> Option<LoweredType> {
     checked_type_annotation(declarations, namespace, ty).and_then(lowered_checked_type)
+}
+
+fn lowered_scheme_parameter_kind(ty: &SchemeType) -> Option<LoweredParamKind> {
+    match ty {
+        SchemeType::Parameter(_) => Some(LoweredParamKind::Erased),
+        ty => lowered_scheme_physical_type(ty).map(LoweredParamKind::Typed),
+    }
+}
+
+fn lowered_scheme_physical_type(ty: &SchemeType) -> Option<LoweredType> {
+    match ty {
+        SchemeType::Ground(ty) => lowered_checked_type(ty).filter(|kind| *kind != LoweredType::Any),
+        SchemeType::List(_) => Some(LoweredType::List),
+        SchemeType::Map(_, _) => Some(LoweredType::Map),
+        SchemeType::Stream(_) => Some(LoweredType::Stream),
+        SchemeType::Set(_) => Some(LoweredType::Set),
+        SchemeType::Record { .. } => Some(LoweredType::Record),
+        SchemeType::Result(_, _) => Some(LoweredType::Result),
+        SchemeType::Parameter(_)
+        | SchemeType::Optional(_)
+        | SchemeType::Union(_)
+        | SchemeType::Validated(_, _) => None,
+    }
+}
+
+fn lowered_scheme_return_kind(ty: &SchemeType) -> Option<LoweredReturnKind> {
+    match ty {
+        SchemeType::Ground(ty) => match ty.unvalidated() {
+            Type::Result(ok, _) => {
+                lowered_scheme_physical_type(&SchemeType::Ground((**ok).clone()))
+                    .map(LoweredReturnKind::Result)
+            }
+            Type::Optional(inner) if matches!(inner.unvalidated(), Type::Result(_, _)) => {
+                Some(LoweredReturnKind::OptionalResult)
+            }
+            _ => lowered_scheme_physical_type(&SchemeType::Ground(ty.clone()))
+                .map(LoweredReturnKind::Plain),
+        },
+        SchemeType::Parameter(_) => Some(LoweredReturnKind::Erased),
+        SchemeType::Result(ok, _) => {
+            lowered_scheme_physical_type(ok).map(LoweredReturnKind::Result)
+        }
+        SchemeType::Optional(inner) if matches!(inner.as_ref(), SchemeType::Result(_, _)) => {
+            Some(LoweredReturnKind::OptionalResult)
+        }
+        SchemeType::Record { .. } => Some(LoweredReturnKind::Plain(LoweredType::Record)),
+        SchemeType::List(_) => Some(LoweredReturnKind::Plain(LoweredType::List)),
+        SchemeType::Map(_, _) => Some(LoweredReturnKind::Plain(LoweredType::Map)),
+        SchemeType::Stream(_) => Some(LoweredReturnKind::Plain(LoweredType::Stream)),
+        SchemeType::Set(_) => Some(LoweredReturnKind::Plain(LoweredType::Set)),
+        SchemeType::Optional(_)
+        | SchemeType::Union(_)
+        | SchemeType::Validated(_, _) => None,
+    }
 }
 
 pub(super) fn probe_compact_lower_constructed_bodies(
@@ -2435,6 +2489,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .program
             .arena
             .span(self.program.arena.block(def.body).span);
+        let scheme_body_facts = self.declarations.scheme_bodies.get(&body_span).cloned();
+        let scheme = scheme_body_facts
+            .as_ref()
+            .map(|facts| Arc::clone(facts.scheme()));
         let inferred_kind = self
             .declarations
             .function_return_types
@@ -2449,13 +2507,21 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     lowered_checked_type(ty).map(LoweredReturnKind::Plain)
                 }
             });
-        let return_kind = match inferred_kind.or_else(|| self.lowered_return_kind(def.return_ty)) {
+        let inferred_return_kind = match scheme.as_deref().map(|scheme| scheme.return_type()) {
+            Some(scheme_return) => lowered_scheme_return_kind(scheme_return),
+            None => inferred_kind.or_else(|| self.lowered_return_kind(def.return_ty)),
+        };
+        let return_kind = match inferred_return_kind {
             Some(kind) => kind,
             None => {
-                self.last_blocker_detail = Some((
-                    self.program.arena.type_expr_span(def.return_ty),
-                    "unsupported return type annotation".to_string(),
-                ));
+                let span = if scheme.is_some() {
+                    self.program
+                        .arena
+                        .span(self.program.arena.block(def.body).span)
+                } else {
+                    self.program.arena.type_expr_span(def.return_ty)
+                };
+                self.last_blocker_detail = Some((span, "unsupported return representation".to_string()));
                 return Err(CompactFunctionBlocker::ReturnType);
             }
         };
@@ -2466,50 +2532,123 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let mut params: LoweredParamNames = Default::default();
         let mut checked_params = Vec::new();
         let mut expression_defaults = Vec::new();
-        for (index, param) in self.program.arena.params(def.params).iter().enumerate() {
-            let expected = self
-                .declarations
-                .parameter_types
-                .get(&self.program.arena.span(param.span))
-                .cloned()
-                .or_else(|| {
-                    param.annotation.and_then(|annotation| {
-                        checked_type_annotation(
-                            self.declarations,
-                            self.current_namespace,
-                            annotation,
-                        )
-                        .cloned()
+        if scheme.as_ref().is_some_and(|scheme| {
+            scheme.params().len() != self.program.arena.params(def.params).len()
+                || scheme
+                    .params()
+                    .iter()
+                    .zip(self.program.arena.params(def.params))
+                    .any(|(scheme_param, param)| {
+                        scheme_param.name != param.name
+                            || scheme_param.defaulted != param.default.is_some()
+                            || scheme_param.rest != param.rest
                     })
-                })
-                .ok_or(CompactFunctionBlocker::ParamType)?;
-            let expected = self.canonicalize_checked_type(expected);
-            let kind = lowered_checked_type(&expected).ok_or(CompactFunctionBlocker::ParamType)?;
-            let check = if matches!(expected, Type::Callable(_)) {
-                Some(LoweredTypeCheck {
-                    schema: None,
-                    ty: expected.clone(),
-                    name: Arc::from(expected.to_string()),
-                })
-            } else if param.annotation.is_none() {
-                (lowered_type_needs_static_check(kind) || expected.validated().is_some()).then(
-                    || LoweredTypeCheck {
+        }) {
+            self.last_blocker_detail = Some((
+                self.program
+                    .arena
+                    .span(self.program.arena.block(def.body).span),
+                "generic function scheme does not match its declared parameters".to_string(),
+            ));
+            return Err(CompactFunctionBlocker::ParamType);
+        }
+        if scheme.is_some()
+            && let Some(parameter) = self
+                .program
+                .arena
+                .params(def.params)
+                .iter()
+                .find(|parameter| parameter.default.is_some())
+        {
+            self.last_blocker_detail = Some((
+                self.program.arena.span(parameter.span),
+                "generic function parameters with defaults are not lowerable".to_string(),
+            ));
+            return Err(CompactFunctionBlocker::ParamDefault);
+        }
+        for (index, param) in self.program.arena.params(def.params).iter().enumerate() {
+            let scheme_parameter = scheme
+                .as_ref()
+                .and_then(|scheme| scheme.params().get(index));
+            let expected = match scheme_parameter.map(|parameter| &parameter.ty) {
+                Some(SchemeType::Ground(ty)) => Some(ty.clone()),
+                Some(_) => None,
+                None => self
+                    .declarations
+                    .parameter_types
+                    .get(&self.program.arena.span(param.span))
+                    .cloned()
+                    .or_else(|| {
+                        param.annotation.and_then(|annotation| {
+                            checked_type_annotation(
+                                self.declarations,
+                                self.current_namespace,
+                                annotation,
+                            )
+                            .cloned()
+                        })
+                    }),
+            };
+            let expected = expected.map(|ty| self.canonicalize_checked_type(ty));
+            let kind = match scheme_parameter {
+                Some(parameter) => {
+                    let Some(kind) = lowered_scheme_parameter_kind(&parameter.ty) else {
+                        self.last_blocker_detail = Some((
+                            self.program.arena.span(param.span),
+                            "generic parameter has no supported runtime representation".to_string(),
+                        ));
+                        return Err(CompactFunctionBlocker::ParamType);
+                    };
+                    kind
+                }
+                None => {
+                    let Some(expected) = expected.as_ref() else {
+                        return Err(CompactFunctionBlocker::ParamType);
+                    };
+                    LoweredParamKind::Typed(
+                        lowered_checked_type(expected).ok_or(CompactFunctionBlocker::ParamType)?,
+                    )
+                }
+            };
+            let checked_kind = match kind {
+                LoweredParamKind::Typed(kind) => Some(kind),
+                LoweredParamKind::Erased => None,
+            };
+            let check = match (expected.as_ref(), checked_kind) {
+                (Some(expected), Some(_)) if matches!(expected, Type::Callable(_)) => {
+                    Some(LoweredTypeCheck {
                         schema: None,
                         ty: expected.clone(),
                         name: Arc::from(expected.to_string()),
-                    },
-                )
-            } else {
-                compact_type_check(
+                    })
+                }
+                (Some(expected), Some(kind)) if param.annotation.is_none() => {
+                    (lowered_type_needs_static_check(kind) || expected.validated().is_some()).then(
+                        || LoweredTypeCheck {
+                            schema: None,
+                            ty: expected.clone(),
+                            name: Arc::from(expected.to_string()),
+                        },
+                    )
+                }
+                (Some(expected), Some(kind)) => compact_type_check(
                     kind,
-                    &expected,
+                    expected,
                     compact_type_expr_name(
                         &self.program.arena,
                         param.annotation.expect("annotated parameter has a type expression"),
                     ),
-                )
+                ),
+                _ => None,
             };
             let default = if let Some(expr) = param.default {
+                let (Some(expected), Some(kind)) = (expected.as_ref(), checked_kind) else {
+                    self.last_blocker_detail = Some((
+                        self.program.arena.expr(expr).span,
+                        "generic parameter defaults require a ground type".to_string(),
+                    ));
+                    return Err(CompactFunctionBlocker::ParamDefault);
+                };
                 let prepared = self
                     .declarations
                     .prepared_constants
@@ -2579,21 +2718,28 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             let parameter = &self.program.arena.params(def.params)[slot];
             let binding = self.declaration_binding(self.program.arena.span(parameter.span), name)
                 .ok_or(CompactFunctionBlocker::ParamType)?;
-            slots.bind_source_at(binding, name, slot, Some(ty));
+            slots.bind_source_at(binding, name, slot, ty);
         }
-        let mut body = self
-            .lower_tail_block(def.body, &mut slots, Some(def.name), None)
-            .ok_or_else(|| {
-                if self.last_blocker_detail.is_none() {
-                    self.last_blocker_detail = Some((
-                        self.program
-                            .arena
-                            .span(self.program.arena.block(def.body).span),
-                        "unsupported statement in body".to_string(),
-                    ));
-                }
-                CompactFunctionBlocker::Body
-            })?;
+        let (mut body, scheme_body_types, scheme_tail_types) =
+            if let Some(facts) = scheme_body_facts.as_ref() {
+                self.lower_scheme_body(def.body, &slots, params.len(), facts)
+                    .ok_or(CompactFunctionBlocker::Body)?
+            } else {
+                let body = self
+                    .lower_tail_block(def.body, &mut slots, Some(def.name), None)
+                    .ok_or_else(|| {
+                        if self.last_blocker_detail.is_none() {
+                            self.last_blocker_detail = Some((
+                                self.program
+                                    .arena
+                                    .span(self.program.arena.block(def.body).span),
+                                "unsupported statement in body".to_string(),
+                            ));
+                        }
+                        CompactFunctionBlocker::Body
+                    })?;
+                (body, BTreeMap::new(), BTreeMap::new())
+            };
         default_prefix.append(&mut body);
         body = default_prefix;
         // The construct probe is permissive: it substitutes `Unit` for any
@@ -2614,17 +2760,19 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             return Err(CompactFunctionBlocker::Body);
         }
-        let tail_is_value = self
-            .program
-            .arena
-            .stmt_ids(self.program.arena.block(def.body).statements)
-            .last()
-            .map(|tail| self.program.arena.core_stmt_id(tail))
-            .is_some_and(|tail| {
-                self.bodies.statement_positions.get(&tail)
-                    != Some(&crate::sema::check::StatementPosition::Statement)
-            });
-        let body_cannot_fall_through =
+        let body_cannot_fall_through = if scheme_body_facts.is_some() {
+            true
+        } else {
+            let tail_is_value = self
+                .program
+                .arena
+                .stmt_ids(self.program.arena.block(def.body).statements)
+                .last()
+                .map(|tail| self.program.arena.core_stmt_id(tail))
+                .is_some_and(|tail| {
+                    self.bodies.statement_positions.get(&tail)
+                        != Some(&crate::sema::check::StatementPosition::Statement)
+                });
             block_callable_body_cannot_fall_through_arena(
                 self.program,
                 def.body,
@@ -2634,7 +2782,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 &self.bodies.conversions,
                 &self.bodies.argument_bindings,
                 &self.bodies.checked_control_flow,
-            );
+            )
+        };
         if !body_cannot_fall_through {
             if matches!(return_kind, LoweredReturnKind::Plain(LoweredType::Stream)) {
             } else if lowered_return_kind_accepts_unit_fallthrough(return_kind) {
@@ -2659,31 +2808,38 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         for ty in slot_type_facts.iter_mut().flatten() {
             *ty = self.canonicalize_checked_type(ty.clone());
         }
-        let checked_return_type = self
-            .declarations
-            .function_return_types
-            .get(&body_span)
-            .cloned()
-            .or_else(|| {
-                checked_type_annotation(
-                    self.declarations,
-                    self.current_namespace,
-                    def.return_ty,
-                )
+        let checked_return_type = if let Some(scheme) = scheme.as_ref() {
+            match scheme.return_type() {
+                SchemeType::Ground(ty) => Some(self.canonicalize_checked_type(ty.clone())),
+                _ => None,
+            }
+        } else {
+            self.declarations
+                .function_return_types
+                .get(&body_span)
                 .cloned()
-            })
-            .map(|ty| self.canonicalize_checked_type(ty));
-        let checked_function_signature = self
-            .declarations
-            .function_signatures
-            .get(&body_span)
-            .map(|signature| {
-                self.canonicalize_checked_callable(CallableType {
-                    params: signature.params.clone(),
-                    return_ty: Box::new(signature.return_ty.clone()),
-                    effects: signature.effects.clone(),
+                .or_else(|| {
+                    checked_type_annotation(
+                        self.declarations,
+                        self.current_namespace,
+                        def.return_ty,
+                    )
+                    .cloned()
                 })
-            });
+                .map(|ty| self.canonicalize_checked_type(ty))
+        };
+        let checked_function_signature = scheme.is_none().then(|| {
+            self.declarations
+                .function_signatures
+                .get(&body_span)
+                .map(|signature| {
+                    self.canonicalize_checked_callable(CallableType {
+                        params: signature.params.clone(),
+                        return_ty: Box::new(signature.return_ty.clone()),
+                        effects: signature.effects.clone(),
+                    })
+                })
+        }).flatten();
         let return_check = checked_return_type
             .clone()
             .filter(Type::has_unsigned_constraint)
@@ -2706,8 +2862,196 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             slot_count: slots.count(),
             slot_type_facts,
             body,
+            scheme,
+            scheme_body_types,
+            scheme_tail_types,
             scratch: self.scratch.clone(),
         })
+    }
+
+    fn lower_scheme_body(
+        &mut self,
+        block: crate::syntax::arena::BlockId,
+        slots: &SlotScope,
+        parameter_count: usize,
+        facts: &SchemeBodyFacts,
+    ) -> Option<(
+        Vec<BuildStmtId>,
+        BTreeMap<BuildExprId, SchemeType>,
+        BTreeMap<BuildStmtId, SchemeType>,
+    )> {
+        let block_data = self.program.arena.block(block);
+        let statements = self.program.arena.stmt_ids(block_data.statements).collect::<Vec<_>>();
+        if !block_data.params.is_empty() || statements.len() != 1 {
+            return self.block_scheme_lowering(block);
+        }
+        let source_tail = statements[0];
+        let (value, expression_types, tail_type) = match self.program.arena.stmt(source_tail).kind {
+            ArenaStmtKind::TailBareIdent(_) => {
+                if !facts.expression_types().is_empty() {
+                    return self.block_scheme_lowering(block);
+                }
+                let Some(ty) = facts.tail_types().get(&source_tail).cloned() else {
+                    return self.block_scheme_lowering_stmt(source_tail);
+                };
+                let Some(binding) = self.bodies.resolved_bindings.tails.get(&source_tail) else {
+                    return self.block_scheme_lowering_stmt(source_tail);
+                };
+                let Some(slot) = slots
+                    .resolve_binding(*binding)
+                    .filter(|slot| *slot < parameter_count)
+                else {
+                    return self.block_scheme_lowering_stmt(source_tail);
+                };
+                if &ty != facts.scheme().return_type() {
+                    return self.block_scheme_lowering(block);
+                }
+                (
+                    push_build_row!(self, expr, BuildExprRow::Param(slot)),
+                    BTreeMap::new(),
+                    Some(ty),
+                )
+            }
+            ArenaStmtKind::Expr(expression)
+                if self.bodies.statement_positions.get(&source_tail)
+                    == Some(&crate::sema::check::StatementPosition::Value) =>
+            {
+                if !facts.tail_types().is_empty() {
+                    return self.block_scheme_lowering(block);
+                }
+                let mut expression_types = BTreeMap::new();
+                let mut visited = FxHashSet::default();
+                let value = self.lower_scheme_expression(
+                    expression,
+                    slots,
+                    parameter_count,
+                    facts,
+                    &mut visited,
+                    &mut expression_types,
+                )?;
+                if visited.len() != facts.expression_types().len()
+                    || expression_types.get(&value) != Some(facts.scheme().return_type())
+                {
+                    return self.block_scheme_lowering(block);
+                }
+                (value, expression_types, None)
+            }
+            _ => return self.block_scheme_lowering(block),
+        };
+        let return_statement = push_build_row!(
+            self,
+            stmt,
+            BuildStmtRow::Return { value }
+        );
+        let mut tail_types = BTreeMap::new();
+        if let Some(ty) = tail_type {
+            tail_types.insert(return_statement, ty);
+        }
+        Some((vec![return_statement], expression_types, tail_types))
+    }
+
+    fn lower_scheme_expression(
+        &mut self,
+        expression: ExprId,
+        slots: &SlotScope,
+        parameter_count: usize,
+        facts: &SchemeBodyFacts,
+        visited: &mut FxHashSet<ExprId>,
+        lowered_types: &mut BTreeMap<BuildExprId, SchemeType>,
+    ) -> Option<BuildExprId> {
+        if !visited.insert(expression) {
+            return self.block_scheme_lowering_expr(expression);
+        }
+        let Some(ty) = facts.expression_types().get(&expression).cloned() else {
+            return self.block_scheme_lowering_expr(expression);
+        };
+        let row = match self.program.arena.expr(expression).kind {
+            ArenaExprKind::Ident(_) => {
+                let Some(binding) = self.expression_binding(expression) else {
+                    return self.block_scheme_lowering_expr(expression);
+                };
+                let Some(slot) = slots
+                    .resolve_binding(binding)
+                    .filter(|slot| *slot < parameter_count)
+                else {
+                    return self.block_scheme_lowering_expr(expression);
+                };
+                BuildExprRow::Param(slot)
+            }
+            ArenaExprKind::Field { base, name }
+                if self.bodies.projections.contains(&expression) =>
+            {
+                let Some(SchemeType::Record { fields, .. }) =
+                    facts.expression_types().get(&base)
+                else {
+                    return self.block_scheme_lowering_expr(expression);
+                };
+                if fields.get(&name) != Some(&ty) {
+                    return self.block_scheme_lowering_expr(expression);
+                }
+                let Some(lowered_base) = self.lower_scheme_expression(
+                    base,
+                    slots,
+                    parameter_count,
+                    facts,
+                    visited,
+                    lowered_types,
+                ) else {
+                    return None;
+                };
+                BuildExprRow::Field {
+                    base: lowered_base,
+                    name: name.as_str(),
+                    span: self.program.arena.expr(expression).span,
+                }
+            }
+            _ => return self.block_scheme_lowering_expr(expression),
+        };
+        let lowered = push_build_row!(self, expr, row);
+        lowered_types.insert(lowered, ty);
+        Some(lowered)
+    }
+
+    fn block_scheme_lowering(
+        &mut self,
+        block: crate::syntax::arena::BlockId,
+    ) -> Option<(
+        Vec<BuildStmtId>,
+        BTreeMap<BuildExprId, SchemeType>,
+        BTreeMap<BuildStmtId, SchemeType>,
+    )> {
+        self.last_blocker_detail = Some((
+            self.program
+                .arena
+                .span(self.program.arena.block(block).span),
+            "generic body is outside the supported parameter projection path".to_string(),
+        ));
+        None
+    }
+
+    fn block_scheme_lowering_expr(&mut self, expression: ExprId) -> Option<BuildExprId> {
+        self.last_blocker_detail = Some((
+            self.program.arena.expr(expression).span,
+            "generic expression is outside the supported parameter projection path".to_string(),
+        ));
+        None
+    }
+
+    fn block_scheme_lowering_stmt(
+        &mut self,
+        statement: StmtId,
+    ) -> Option<(
+        Vec<BuildStmtId>,
+        BTreeMap<BuildExprId, SchemeType>,
+        BTreeMap<BuildStmtId, SchemeType>,
+    )> {
+        self.last_blocker_detail = Some((
+            self.program
+                .arena
+                .span(self.program.arena.stmt(statement).span),
+            "generic tail has no checked parameter identity fact".to_string(),
+        ));
+        None
     }
 
     fn record_top_level_blocker_detail(&mut self, id: StmtId, blocker: CompactTopLevelBlocker) {
@@ -7080,6 +7424,97 @@ mod checked_constructor_fact_tests {
             Ok(_) => panic!("an incomplete checked-flow carrier cannot prove no fallthrough"),
         };
         assert_eq!(error.construct, "full_ir_function_blocker");
+    }
+
+    #[test]
+    fn generic_bare_tail_identity_lowers_from_statement_fact() {
+        let source = "pure identity(value) { value }\nlet answer = identity(false)\n";
+        let checked = CheckedSource::new("generic-bare-tail-identity.xsh", source, Vec::new());
+        assert_eq!(checked.declarations.scheme_bodies.len(), 1);
+        let facts = checked
+            .declarations
+            .scheme_bodies
+            .values()
+            .next()
+            .expect("identity scheme body facts");
+        assert_eq!(facts.tail_types().len(), 1);
+        let call = checked.expression_containing("identity(false)");
+        assert!(checked
+            .declarations
+            .bodies
+            .call_instantiations
+            .contains_key(&call));
+        assert_eq!(
+            checked.declarations.bodies.expr_types.get(&call),
+            Some(&Type::Bool)
+        );
+        assert!(checked.build(&checked.declarations).is_ok());
+    }
+
+    #[test]
+    fn generic_required_field_chain_lowers_from_expression_facts() {
+        let source = concat!(
+            "pure nested_name(value) { value.person.name }\n",
+            "let answer = nested_name({person: {name: \"Ada\"}})\n",
+        );
+        let checked = CheckedSource::new("generic-required-field-chain.xsh", source, Vec::new());
+        assert_eq!(checked.declarations.scheme_bodies.len(), 1);
+        let facts = checked
+            .declarations
+            .scheme_bodies
+            .values()
+            .next()
+            .expect("nested name scheme body facts");
+        assert!(facts.expression_types().len() >= 3);
+        assert!(checked.build(&checked.declarations).is_ok());
+    }
+
+    #[test]
+    fn generic_list_body_remains_a_lowering_blocker() {
+        let source = "pure wrap(value) { [value] }\nlet answer = wrap(false)\n";
+        let checked = CheckedSource::new("generic-list-body-blocker.xsh", source, Vec::new());
+        assert_eq!(checked.declarations.scheme_bodies.len(), 1);
+        let output = super::probe_compact_lower_constructed_bodies(
+            &checked.parsed.arena,
+            &checked.declarations,
+            &checked.source,
+        );
+        assert_eq!(output.functions, 1);
+        assert_eq!(output.constructed_functions, 0);
+        assert_eq!(output.function_blockers[4], 1);
+    }
+
+    #[test]
+    fn generic_result_return_without_a_payload_kind_is_blocked() {
+        let source = "pure as_result(value) { Ok(value) }\nlet answer = as_result(false)\n";
+        let checked = CheckedSource::new("generic-result-return-blocker.xsh", source, Vec::new());
+        assert_eq!(checked.declarations.scheme_bodies.len(), 1);
+        let output = super::probe_compact_lower_constructed_bodies(
+            &checked.parsed.arena,
+            &checked.declarations,
+            &checked.source,
+        );
+        assert_eq!(output.functions, 1);
+        assert_eq!(output.constructed_functions, 0);
+        assert_eq!(output.function_blockers[0], 1);
+    }
+
+    #[test]
+    fn generic_parameter_default_remains_a_lowering_blocker() {
+        let source = concat!(
+            "pure defaulted(value, flag = false) { value }\n",
+            "let answer = defaulted(false)\n",
+        );
+        let checked = CheckedSource::new("generic-default-blocker.xsh", source, Vec::new());
+        assert_eq!(checked.declarations.scheme_bodies.len(), 1);
+        let output = super::probe_compact_lower_constructed_bodies(
+            &checked.parsed.arena,
+            &checked.declarations,
+            &checked.source,
+        );
+        assert_eq!(output.functions, 1);
+        assert_eq!(output.constructed_functions, 0);
+        assert_eq!(output.function_blockers[1], 1);
     }
 }
 

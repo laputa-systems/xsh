@@ -22,6 +22,7 @@ use crate::runtime::value::{
     RuntimeError, StreamOwner, StreamSource, StreamValue, Value,
 };
 use crate::sema::check::{CheckBundleView, Checker, CompactDeclOutput};
+use crate::sema::schemes::{CallInstantiation, SchemeBodyFacts, SchemeType, TypeScheme};
 use crate::sema::types::{CallableType, Type};
 use crate::source::{SourceId, SourceMap, Span};
 use crate::symbol::{Name, QualifiedName};
@@ -672,7 +673,7 @@ pub(super) struct TestCall {
 
 macro_rules! build_id {
     ($name:ident) => {
-        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         #[repr(transparent)]
         struct $name(u32);
 
@@ -706,6 +707,8 @@ struct BuildScratch {
     /// Lowered identities of checker-selected declarations, aligned with
     /// expressions until instruction encoding.
     checked_call_targets: Vec<Option<CheckedCallTarget>>,
+    call_instantiations: Vec<Option<CallInstantiation>>,
+    checked_call_result_types: Vec<Option<Type>>,
     /// Binary expressions with a checked operand other than Int (a Duration,
     /// even when the result is an Int interval count, or Str concatenation)
     /// prohibit integer-only specialization.
@@ -756,6 +759,8 @@ impl BuildScratch {
         self.expressions.push(row);
         self.checked_expr_types.push(None);
         self.checked_call_targets.push(None);
+        self.call_instantiations.push(None);
+        self.checked_call_result_types.push(None);
         id
     }
 
@@ -772,6 +777,36 @@ impl BuildScratch {
             Some(existing) => *existing == checked,
             None => {
                 *target = Some(checked);
+                true
+            }
+        }
+    }
+
+    fn record_call_instantiation(
+        &mut self,
+        id: BuildExprId,
+        instantiation: CallInstantiation,
+    ) -> bool {
+        let Some(fact) = self.call_instantiations.get_mut(id.index()) else {
+            return false;
+        };
+        match fact {
+            Some(existing) => *existing == instantiation,
+            None => {
+                *fact = Some(instantiation);
+                true
+            }
+        }
+    }
+
+    fn record_checked_call_result_type(&mut self, id: BuildExprId, ty: Type) -> bool {
+        let Some(fact) = self.checked_call_result_types.get_mut(id.index()) else {
+            return false;
+        };
+        match fact {
+            Some(existing) => *existing == ty,
+            None => {
+                *fact = Some(ty);
                 true
             }
         }
@@ -872,6 +907,9 @@ struct FunctionBuild {
     /// One exact checked type per local dense slot when all source bindings agree.
     slot_type_facts: Vec<Option<Type>>,
     body: Vec<BuildStmtId>,
+    scheme: Option<Arc<TypeScheme>>,
+    scheme_body_types: BTreeMap<BuildExprId, SchemeType>,
+    scheme_tail_types: BTreeMap<BuildStmtId, SchemeType>,
     scratch: Rc<RefCell<BuildScratch>>,
 }
 
@@ -1255,6 +1293,13 @@ enum LoweredReturnKind {
     /// an `Err` as the value it is. An `Err` here is data the caller asked
     /// for, not a failure of the call.
     OptionalResult,
+    Erased,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LoweredParamKind {
+    Typed(LoweredType),
+    Erased,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1290,7 +1335,7 @@ enum LoweredType {
 }
 
 type LoweredParamNames = SmallVec<[Name; 4]>;
-type LoweredParamKinds = SmallVec<[LoweredType; 4]>;
+type LoweredParamKinds = SmallVec<[LoweredParamKind; 4]>;
 type LoweredParamChecks = SmallVec<[Option<LoweredTypeCheck>; 4]>;
 type LoweredParamRest = SmallVec<[bool; 4]>;
 type LoweredParamDefaults = SmallVec<[Option<LoweredValue>; 4]>;
@@ -5165,7 +5210,8 @@ impl Evaluator {
         });
         if let Some(param_kinds) = indexed_param_kinds {
             for (index, arg) in args.iter_mut().enumerate() {
-                if param_kinds.get(index).copied() == Some(LoweredType::Path)
+                if param_kinds.get(index).copied()
+                    == Some(LoweredParamKind::Typed(LoweredType::Path))
                     && let Value::Str(text) = arg
                     && let Ok(path) = PathValue::from_text(&text)
                 {
