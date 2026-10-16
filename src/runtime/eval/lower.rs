@@ -690,7 +690,14 @@ pub(super) fn lower_compact_function_units_into(
     for function in index.defs.iter().copied() {
         let prefix = prefixes
             .entry(function.namespace)
-            .or_insert_with(|| CompactTopLevelPrefix::for_namespace(program, &scope, function.namespace));
+            .or_insert_with(|| {
+                CompactTopLevelPrefix::for_namespace(
+                    program,
+                    &scope,
+                    declarations,
+                    function.namespace,
+                )
+            });
         prefix.advance_to_recording(&recorder, function.id);
         let top_level_known = prefix.known.clone();
         let mut probe = CompactLowerConstructProbe {
@@ -828,7 +835,7 @@ fn compact_function_top_level_known(
         scratch: Rc::new(RefCell::new(BuildScratch::default())),
         with_error_source_exprs: FxHashMap::default(),
     };
-    let mut prefix = CompactTopLevelPrefix::for_namespace(program, scope, namespace);
+    let mut prefix = CompactTopLevelPrefix::for_namespace(program, scope, declarations, namespace);
     prefix.advance_to_recording(&probe, function_id);
     prefix.known
 }
@@ -849,6 +856,7 @@ impl CompactTopLevelPrefix {
     fn for_namespace(
         program: &ArenaProgram,
         scope: &CompactRootScope<'_>,
+        declarations: &CompactDeclOutput,
         namespace: Option<Name>,
     ) -> Self {
         let statements = match namespace {
@@ -860,7 +868,11 @@ impl CompactTopLevelPrefix {
         };
         Self {
             statements,
-            known: top_level_known_with_runtime_bindings(),
+            known: top_level_known_with_runtime_bindings(script_arguments_type(
+                program,
+                scope,
+                declarations,
+            )),
             position: 0,
         }
     }
@@ -2226,7 +2238,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         &self,
         statements: &[StmtId],
     ) -> FxHashMap<Name, LoweredTopLevelBinding> {
-        let mut known = top_level_known_with_runtime_bindings();
+        let mut known = top_level_known_with_runtime_bindings(self.script_arguments_type());
         self.attach_runtime_bindings(&mut known);
         for stmt in statements {
             self.record_top_level_binding(*stmt, &mut known);
@@ -2237,8 +2249,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     fn attach_runtime_bindings(&self, known: &mut FxHashMap<Name, LoweredTopLevelBinding>) {
         if let Some(args) = known.get_mut(&Name::intern("args")) {
             args.binding_identity = Some(self.script_args_binding_identity());
-            args.checked = self.binding_expression_type(BindingId::args());
+            args.checked = self
+                .binding_expression_type(BindingId::args())
+                .or_else(|| args.checked.clone());
         }
+    }
+
+    fn script_arguments_type(&self) -> Type {
+        script_arguments_type(self.program, &self.scope, self.declarations)
     }
 
     fn append_immutable_top_level_captures(&self, slots: &mut SlotScope) -> LoweredTopLevelSlots {
@@ -2293,7 +2311,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     fn lower_program_statements(&mut self, statements: &[StmtId]) -> ProgramBuild {
-        let mut known = top_level_known_with_runtime_bindings();
+        let mut known = top_level_known_with_runtime_bindings(self.script_arguments_type());
         self.attach_runtime_bindings(&mut known);
         let mut lowered = ProgramBuild {
             statements: Vec::with_capacity(statements.len()),
@@ -6937,11 +6955,28 @@ fn is_env_module_expr(
     }
 }
 
-fn top_level_known_with_runtime_bindings() -> FxHashMap<Name, LoweredTopLevelBinding> {
+fn script_arguments_type(
+    program: &ArenaProgram,
+    scope: &CompactRootScope<'_>,
+    declarations: &CompactDeclOutput,
+) -> Type {
+    let item = if crate::sema::check::byte_argument_main_for_root(
+        program,
+        scope.root_statements(),
+        &declarations.parameter_types,
+    ) {
+        Type::Bytes
+    } else {
+        Type::Str
+    };
+    Type::List(Box::new(item))
+}
+
+fn top_level_known_with_runtime_bindings(args_type: Type) -> FxHashMap<Name, LoweredTopLevelBinding> {
     let mut known = FxHashMap::default();
     let args = LoweredTopLevelBinding {
         kind: LoweredType::List,
-        checked: None,
+        checked: Some(args_type),
         binding_identity: None,
         mutable: false,
         slot: true,
@@ -7638,6 +7673,24 @@ mod checked_constructor_fact_tests {
                 .contains(&call));
         }
         assert!(checked.build(&checked.declarations).is_ok());
+    }
+
+    #[test]
+    fn unused_script_arguments_keep_the_byte_entry_type() {
+        let checked = CheckedSource::new(
+            "unused-byte-arguments.xsh",
+            "proc main(...argv: List[Bytes]) {}\n",
+            Vec::new(),
+        );
+        let scope = super::CompactRootScope::whole_program(&checked.parsed.arena);
+        assert_eq!(
+            super::script_arguments_type(
+                &checked.parsed.arena,
+                &scope,
+                &checked.declarations,
+            ),
+            Type::List(Box::new(Type::Bytes))
+        );
     }
 
     #[test]

@@ -5956,16 +5956,29 @@ impl<'a> FullDecoder<'a> {
                 let validation: Option<LoweredTypeCheck> =
                     FullCodec::decode(&decoder, &mut payload)?;
                 let mutable: bool = FullCodec::decode(&decoder, &mut payload)?;
-                let value: BuildExprId = FullCodec::decode(&decoder, &mut payload)?;
+                let value_instruction = *payload
+                    .words
+                    .get(payload.index)
+                    .ok_or_else(|| IrVerifyError::new("top-level let initializer is missing"))?
+                    as usize;
+                let _: BuildExprId = FullCodec::decode(&decoder, &mut payload)?;
                 let _: Span = FullCodec::decode(&decoder, &mut payload)?;
                 payload.finish()?;
                 if mutable {
                     return Ok(None);
                 }
                 let actual_type = match validation {
-                    Some(validation) => Some(validation.ty),
+                    Some(validation) => {
+                        if validation.ty.contains_typed_callable() {
+                            decoder.checked_expression_matches_type(
+                                value_instruction,
+                                &validation.ty,
+                            )?;
+                        }
+                        Some(validation.ty)
+                    }
                     None if ty == Some(LoweredType::Any) => Some(Type::Any),
-                    None => decoder.derive_checked_expression_type(value.index())?,
+                    None => decoder.derive_checked_expression_type(value_instruction)?,
                 };
                 let Some(actual_type) = actual_type else {
                     return Ok(None);
@@ -19331,6 +19344,22 @@ run true
     #[test]
     fn full_verifier_accepts_direct_let_and_use_writers_before_reads_and_captures() {
         let program = Arc::new(direct_let_use_binding_fixture());
+        let args_slot = program
+            .store
+            .driver_slots
+            .iter()
+            .find(|slot| {
+                program
+                    .store
+                    .binding_identities
+                    .get(slot.binding_identity as usize)
+                    .is_some_and(|identity| identity.flags & 1 != 0)
+            })
+            .expect("script argument driver slot exists");
+        assert!(matches!(
+            program.store.semantic.to_type(args_slot.type_id).unwrap(),
+            Type::List(item) if *item == Type::Str
+        ));
         FullVerifier::verify(&program).unwrap();
         let _symbols = program.symbol_owner().enter();
 
@@ -19435,6 +19464,85 @@ run true
                 .unwrap(),
             Value::Bool(false)
         );
+    }
+
+    #[test]
+    fn full_verifier_rejects_direct_typed_callable_let_with_wrong_function_ref() {
+        let program = fixture(
+            "direct-typed-callable-let-writer.xsh",
+            r#"type Scale = pure(n: Int) -> Int
+pure good(n: Int) -> Int { n }
+pure bad(n: Int) -> Str { "bad" }
+let f: Scale = good
+pure invoke(n: Int) -> Int { f(n) }
+"#,
+        );
+        FullVerifier::verify(&program).unwrap();
+        let _symbols = program.symbol_owner().enter();
+        let binding_identity = program
+            .store
+            .binding_identities
+            .iter()
+            .position(|identity| {
+                program.store.string(identity.name).unwrap() == "f"
+                    && identity.owner == IR_NONE
+            })
+            .expect("typed callable binding identity exists")
+            as u32;
+        let step_index = program
+            .store
+            .driver_steps
+            .iter()
+            .position(|step| {
+                step.writers
+                    .bounds(program.store.driver_writers.len())
+                    .unwrap()
+                    .any(|writer| {
+                        program.store.driver_writers[writer].binding_identity == binding_identity
+                    })
+            })
+            .expect("typed callable writer step exists");
+        assert_eq!(
+            program.store.driver_steps[step_index].tag,
+            FullDriverTag::Let
+        );
+        let bad_instruction = program
+            .store
+            .checked_expr_types
+            .iter()
+            .find(|fact| {
+                fact.function_ref.is_some_and(|(function, pure)| {
+                    pure && function.as_name() == Some(Name::intern("bad"))
+                })
+            })
+            .expect("bad function reference has a checked fact")
+            .instruction as usize;
+        assert_eq!(
+            program.store.tags[bad_instruction],
+            FullTag::ExprFunctionRef
+        );
+
+        let step_view = program.driver_step_view_absolute(step_index).unwrap();
+        let execution = step_view.execution().unwrap();
+        let mut payload = step_view.payload().unwrap();
+        let _ = payload.borrow::<Name>(&execution).unwrap();
+        let _ = payload.borrow::<Option<LoweredType>>(&execution).unwrap();
+        let _ = payload
+            .borrow::<Option<LoweredTypeCheck>>(&execution)
+            .unwrap();
+        let _ = payload.borrow::<bool>(&execution).unwrap();
+        let value_offset = payload.cursor.index;
+        let original_instruction = payload
+            .borrow::<BuildExprId>(&execution)
+            .unwrap()
+            .raw() as usize;
+        assert_ne!(original_instruction, bad_instruction);
+
+        let mut forged = program.clone();
+        let payload_start = forged.store.driver_steps[step_index].data.range().start as usize;
+        forged.store.extra[payload_start + value_offset] =
+            u32::try_from(bad_instruction).unwrap();
+        assert!(FullVerifier::verify(&forged).is_err());
     }
 
     #[test]
