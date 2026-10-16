@@ -18586,8 +18586,8 @@ pure use_bool() -> Bool { let value = false; identity(value) }
             calls
                 .iter()
                 .filter(|instruction| {
-                    use_rest_instructions.contains(&(*instruction as usize))
-                        && call_has_empty_list_splice(*instruction)
+                use_rest_instructions.contains(&(**instruction as usize))
+                    && call_has_empty_list_splice(**instruction)
                 })
                 .count(),
             1
