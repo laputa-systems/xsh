@@ -87,11 +87,13 @@ required field chain rooted at a parameter. It reports `check.local-inference`
 for other quantified body shapes. A fully concrete inferred signature does not
 use this body gate.
 
-The indexed lowerer erases quantified parameters from physical parameter and
-return kinds. Checked call instantiations supply their concrete types. The
-lowerer never substitutes `Any` for a scheme parameter. A quantified pure
-declaration with any defaulted parameter is not lowerable, even when checking
-succeeds.
+When a physical parameter or return kind is itself a bare quantified type
+parameter (`SchemeType::Parameter`), the indexed lowerer represents that kind
+as `Erased`. Representable records and other composites retain their physical
+kind; an unsupported physical shape blocks lowering. Checked call
+instantiations supply concrete types. The lowerer never substitutes `Any` for
+a scheme parameter. A quantified pure declaration with any defaulted
+parameter is not lowerable, even when checking succeeds.
 
 The first checkpoint leaves the approved broader acceptance in force. Later
 inference coverage includes aliases, declaration reordering,
@@ -189,8 +191,10 @@ Put immutable scheme data in `src/sema/schemes.rs`. `TypeScheme` is the one
 published callable contract. It owns quantified binders, ordered parameter
 labels, parameter and return `SchemeType`s, schema expectations, default and
 rest flags, and finalized callable effects, including whether they were
-inferred. `FunctionSig` in `src/sema/check.rs` owns declaration identity and
-checking metadata plus one `Arc<TypeScheme>`. It does not keep another
+inferred. Schema expectations remain structural validation metadata; they do
+not establish nominal identity for a runtime value. `FunctionSig` in
+`src/sema/check.rs` owns declaration identity and checking metadata plus one
+`Arc<TypeScheme>`. It does not keep another
 parameter, return, or effect contract. `EffectDeclarationId` remains an
 analysis identity, not a second effect contract. The existing `CallableType`
 and `CompactFunctionSig` remain ground projections. They do not represent
@@ -486,17 +490,23 @@ indexed execution after frontend disposal.
 
 ## Exact implementation ownership
 
-Keep two inference lanes before acceptance. The representations cross parser,
-checker, lowerer, and verifier boundaries. One end-to-end owner keeps those
-interfaces compileable and gives every published scheme fact a consumer. The
-integrator owns shared-path merges.
+The integrator owns the coherent checker-to-executor pipeline and its
+interfaces. Disjoint checker, encoding, lowering, verifier, runtime,
+documentation, and testing lanes may overlap while consolidation is active,
+under exclusive source ownership and agreed boundaries. Shared files stay
+serialized by their owner. Main inference integration and its accepted
+performance baseline wait until consolidation closes. The integrator then
+merges the lanes at reviewed boundaries so every published scheme fact has a
+consumer.
 
 **Union-find prerequisite.** Own `src/sema/constraints.rs` only. Start after the
 frozen 400-alias red baseline is recorded. Preserve public methods and error
 variants, ranked representatives, rollback, provenance, and the 256 semantic-
 depth limit.
 
-**Rank-1 compiler slice.** Own these paths together:
+**Rank-1 compiler paths.** The implementation spans these paths. The
+integrator assigns disjoint ownership and serializes edits when a change crosses
+their boundaries:
 
 - Syntax and existing parser controls: `src/syntax/arena.rs`,
   `src/syntax/parser.rs`, `src/syntax/parser/stmt.rs`,
@@ -514,15 +524,21 @@ depth limit.
   `src/runtime/eval/indexed/full/schema.rs`, and
   `src/runtime/eval/indexed/full/decode.rs`.
 
-Start after the union-find prerequisite is accepted and the completed Clippy
-changes below are integrated or rebased. Own the full optional-annotation
-migration, scheme production and import, scheme body facts, call
-instantiation, lowering, verification, and focused Rust tests together. Do not
-split out parser-only or scheme-record-only lanes.
+Assign exclusive checker, encoding, lowering, verification, runtime,
+documentation, and testing work around the shared pipeline interfaces while
+consolidation is active. Start main inference integration after consolidation
+closes, the union-find prerequisite is accepted, and the completed Clippy
+changes below are integrated or rebased. The integrator keeps scheme
+production and import, scheme body facts, call instantiation, lowering, and
+verification coherent. Shared paths are serialized; parser-only or
+scheme-record-only changes do not publish an incomplete contract.
 
-**Language contract docs.** Own `docs/templates/SPEC.md`,
-`docs/templates/user-tour.md`, `docs/SPEC.md`, and `docs/user-tour.md` after the
-end-to-end behavior is accepted. Update templates before generated docs.
+**Language contract docs.** The documentation lane owns
+`docs/templates/SPEC.md`, `docs/templates/user-tour.md`, `docs/SPEC.md`, and
+`docs/user-tour.md`. It may prepare source edits alongside implementation and
+must limit claims to behavior confirmed by the corresponding lane. Update
+templates before generated docs; generated changes do not imply end-to-end
+acceptance.
 
 The completed source-only Clippy commits own these paths:
 
@@ -540,10 +556,10 @@ The completed source-only Clippy commits own these paths:
 Integrate or rebase those commits before the rank-1 compiler lane starts.
 Preserve their changes and do not repeat their Clippy cleanup.
 
-The union-find lane can proceed independently while Phase A runs. The rank-1
-compiler lane follows its accepted API and the Clippy integration, then runs in
-an isolated worktree while Phase A continues. The integrator merges overlapping
-paths after Phase A closes and reviews each boundary. The first inference slice
+The union-find prerequisite and disjoint rank-1 compiler lanes can proceed in
+isolated worktrees while consolidation is active, with shared-path edits
+serialized. After consolidation closes, the integrator starts main inference
+integration and the accepted performance baseline. The first inference slice
 does not depend on Lean. Lean remains paused.
 
 ## Focused acceptance and instrumentation
@@ -607,7 +623,8 @@ and calls instantiate the declaration scheme. This slice permits omitted
 parameter annotations and extends inferred pure returns to the approved
 exported identity case. It retains the explicit-return requirement for
 recursive pure declarations in this checkpoint. Update `docs/templates/SPEC.md`
-§5.1, §§9.2–9.3, and the current exclusion of generic functions. Regenerate the
+§5.1, §§9.2–9.3, and the current exclusion of first-class polymorphic function
+values. Regenerate the
 user-facing docs after behavior is frozen.
 
 The frontend exposes `CompactFunctionSig`, `CompactModuleGraph`, and checked
