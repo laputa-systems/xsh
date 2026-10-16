@@ -160,8 +160,10 @@ struct ConstraintCounters {
     occurs_visits: AtomicU64,
     row_field_visits: AtomicU64,
     scheme_instantiations: AtomicU64,
+    successful_generic_call_resolutions: AtomicU64,
     worklist_wakeups: AtomicU64,
     rollbacks: AtomicU64,
+    rollback_changes: AtomicU64,
 }
 
 impl Clone for ConstraintCounters {
@@ -183,8 +185,12 @@ impl Clone for ConstraintCounters {
             scheme_instantiations: AtomicU64::new(
                 self.scheme_instantiations.load(Ordering::Relaxed),
             ),
+            successful_generic_call_resolutions: AtomicU64::new(
+                self.successful_generic_call_resolutions.load(Ordering::Relaxed),
+            ),
             worklist_wakeups: AtomicU64::new(self.worklist_wakeups.load(Ordering::Relaxed)),
             rollbacks: AtomicU64::new(self.rollbacks.load(Ordering::Relaxed)),
+            rollback_changes: AtomicU64::new(self.rollback_changes.load(Ordering::Relaxed)),
         }
     }
 }
@@ -199,8 +205,10 @@ pub(crate) struct ConstraintMetrics {
     pub(crate) occurs_visits: u64,
     pub(crate) row_field_visits: u64,
     pub(crate) scheme_instantiations: u64,
+    pub(crate) successful_generic_call_resolutions: u64,
     pub(crate) worklist_wakeups: u64,
     pub(crate) rollbacks: u64,
+    pub(crate) rollback_changes: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -355,9 +363,30 @@ impl TypeConstraints {
             occurs_visits: self.counters.occurs_visits.load(Ordering::Relaxed),
             row_field_visits: self.counters.row_field_visits.load(Ordering::Relaxed),
             scheme_instantiations: self.counters.scheme_instantiations.load(Ordering::Relaxed),
+            successful_generic_call_resolutions: self
+                .counters
+                .successful_generic_call_resolutions
+                .load(Ordering::Relaxed),
             worklist_wakeups: self.counters.worklist_wakeups.load(Ordering::Relaxed),
             rollbacks: self.counters.rollbacks.load(Ordering::Relaxed),
+            rollback_changes: self.counters.rollback_changes.load(Ordering::Relaxed),
         }
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let mut retained = size_of::<Self>()
+            .saturating_add(
+                self.variables.capacity() * size_of::<(TypeVariableId, Variable)>(),
+            )
+            .saturating_add(self.rows.capacity() * size_of::<(RowVariableId, RowVariable)>());
+        for variable in self.variables.values() {
+            retained = retained.saturating_add(variable_owned_payload_bytes(variable));
+        }
+        for row in self.rows.values() {
+            retained = retained.saturating_add(row_owned_payload_bytes(row));
+        }
+        retained
     }
 
     pub(crate) fn note_scheme_instantiation(&self) {
@@ -526,8 +555,15 @@ impl TypeConstraints {
                 .collect::<Result<BTreeMap<_, _>, SchemeOperationError>>()?;
             row_arguments.insert(parameter.id, RowEvidence::new(fields).map_err(SchemeOperationError::Build)?);
         }
-        CallInstantiation::new(callable, type_arguments, row_arguments)
-            .map_err(SchemeOperationError::Build)
+        let evidence =
+            CallInstantiation::new(callable, type_arguments, row_arguments)
+                .map_err(SchemeOperationError::Build)?;
+        if !callable.type_parameters().is_empty() || !callable.row_parameters().is_empty() {
+            self.counters
+                .successful_generic_call_resolutions
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(evidence)
     }
 
     fn generalize_type(
@@ -957,7 +993,12 @@ impl TypeConstraints {
             tail: RowTail::Variable(row_variable),
         };
         let result = match receiver {
-            Type::Inference(id) => self.bind_record(*id, &required, contribution),
+            Type::Inference(id) => {
+                self.counters
+                    .generated_constraints
+                    .fetch_add(1, Ordering::Relaxed);
+                self.bind_record(*id, &required, contribution)
+            }
             Type::Record(fields) => self.constrain_rows(
                 &required,
                 &RowShape {
@@ -1330,10 +1371,10 @@ impl TypeConstraints {
         let mut left_only = BTreeMap::new();
         let mut right_only = BTreeMap::new();
         for (name, expected_field) in &expected.fields {
+            self.counters
+                .row_field_visits
+                .fetch_add(1, Ordering::Relaxed);
             if let Some(actual_field) = actual.fields.get(name) {
-                self.counters
-                    .row_field_visits
-                    .fetch_add(1, Ordering::Relaxed);
                 self.constrain_inner(
                     expected_field,
                     actual_field,
@@ -1347,6 +1388,9 @@ impl TypeConstraints {
             }
         }
         for (name, actual_field) in &actual.fields {
+            self.counters
+                .row_field_visits
+                .fetch_add(1, Ordering::Relaxed);
             if !expected.fields.contains_key(name) {
                 right_only.insert(*name, actual_field.clone());
             }
@@ -3056,6 +3100,9 @@ impl TypeConstraints {
     }
 
     fn rollback(&mut self, changes: Vec<ConstraintChange>) {
+        self.counters
+            .rollback_changes
+            .fetch_add(changes.len() as u64, Ordering::Relaxed);
         for change in changes.into_iter().rev() {
             match change {
                 ConstraintChange::Type(id, previous) => {
@@ -3176,6 +3223,78 @@ impl TypeConstraints {
             }
             Some(Binding::Rigid { .. }) | None => Ok(()),
         }
+    }
+}
+
+fn variable_owned_payload_bytes(variable: &Variable) -> usize {
+    match variable {
+        Variable::Representative(representative) => match &representative.binding {
+            Some(Binding::Type { ty, .. }) => type_owned_payload_bytes(ty),
+            Some(Binding::Record(record)) => row_shape_owned_payload_bytes(&record.shape),
+            Some(Binding::Rigid { .. }) | None => 0,
+        },
+        Variable::Parent(_) => 0,
+    }
+}
+
+fn row_owned_payload_bytes(row: &RowVariable) -> usize {
+    match row {
+        RowVariable::Representative(representative) => {
+            let lacks_bytes = representative.lacks.len()
+                .saturating_mul(std::mem::size_of::<crate::symbol::Name>());
+            lacks_bytes.saturating_add(representative.binding.as_ref().map_or(0, |binding| {
+                row_shape_owned_payload_bytes(&binding.shape)
+            }))
+        }
+        RowVariable::Parent(_) => 0,
+    }
+}
+
+fn row_shape_owned_payload_bytes(shape: &RowShape) -> usize {
+    let entries = shape
+        .fields
+        .len()
+        .saturating_mul(std::mem::size_of::<(crate::symbol::Name, Type)>());
+    let fields = shape
+        .fields
+        .values()
+        .map(type_owned_payload_bytes)
+        .fold(0usize, usize::saturating_add);
+    entries.saturating_add(fields)
+}
+
+fn type_owned_payload_bytes(ty: &Type) -> usize {
+    use std::mem::{size_of, size_of_val};
+    match ty {
+        Type::List(inner)
+        | Type::Stream(inner)
+        | Type::Set(inner)
+        | Type::Optional(inner) => {
+            size_of::<Type>().saturating_add(type_owned_payload_bytes(inner))
+        }
+        Type::Map(key, value) | Type::Result(key, value) => {
+            2usize
+                .saturating_mul(size_of::<Type>())
+                .saturating_add(type_owned_payload_bytes(key))
+                .saturating_add(type_owned_payload_bytes(value))
+        }
+        Type::Union(members) => {
+            members
+                .capacity()
+                .saturating_mul(size_of::<Type>())
+                .saturating_add(
+                    members
+                        .iter()
+                        .map(type_owned_payload_bytes)
+                        .fold(0usize, usize::saturating_add),
+                )
+        }
+        Type::Validated(validated) => {
+            size_of_val(validated.as_ref())
+                .saturating_add(type_owned_payload_bytes(validated.base()))
+        }
+        Type::Record(_) | Type::Module(_) | Type::Callable(_) => 0,
+        _ => 0,
     }
 }
 
@@ -3387,6 +3506,152 @@ mod tests {
             .constrain(&variables[0], &Type::Int, span)
             .unwrap();
         assert_eq!(constraints.resolve(&variables[399]), Ok(Type::Int));
+        let metrics = constraints.metrics();
+        assert_eq!(metrics.fresh_variables, 400);
+        assert_eq!(metrics.generated_constraints, 400);
+        assert_eq!(metrics.representative_hops, 7_560);
+        assert_eq!(metrics.compression_writes, 0);
+        assert_eq!(metrics.unifications, 400);
+    }
+
+    #[test]
+    fn alias_chain_metrics_scale_with_chain_length() {
+        for (length, expected_hops) in [(1, 0), (4, 36), (16, 264), (64, 1_176)] {
+            let mut constraints = TypeConstraints::default();
+            let variables = (0..length)
+                .map(|index| constraints.fresh(span(index)))
+                .collect::<Vec<_>>();
+            for index in (1..length).rev() {
+                constraints
+                    .constrain(&variables[index], &variables[index - 1], span(index))
+                    .unwrap();
+            }
+            constraints
+                .constrain(&variables[0], &Type::Int, span(length))
+                .unwrap();
+            assert_eq!(constraints.resolve(variables.last().unwrap()), Ok(Type::Int));
+
+            let metrics = constraints.metrics();
+            assert_eq!(metrics.fresh_variables, length as u64);
+            assert_eq!(metrics.generated_constraints, length as u64);
+            assert_eq!(metrics.unifications, length as u64);
+            assert_eq!(metrics.representative_hops, expected_hops);
+            assert_eq!(metrics.compression_writes, 0);
+        }
+    }
+
+    #[test]
+    fn row_field_visit_metrics_count_both_operand_scans() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            for width in [1, 4, 16, 64] {
+                let fields = (0..width)
+                    .map(|index| {
+                        (
+                            crate::symbol::Name::intern(format!("field_{index}")),
+                            Type::Int,
+                        )
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                let row = RowShape {
+                    fields: fields.clone(),
+                    tail: RowTail::Closed,
+                };
+                let mut constraints = TypeConstraints::default();
+                constraints.constrain_rows(&row, &row, span(width)).unwrap();
+
+                let metrics = constraints.metrics();
+                assert_eq!(metrics.row_field_visits, 2 * width as u64);
+                assert_eq!(metrics.generated_constraints, 1);
+                assert_eq!(metrics.unifications, width as u64 + 1);
+                assert_eq!(metrics.worklist_wakeups, width as u64 + 1);
+
+                let disjoint = (width..2 * width)
+                    .map(|index| {
+                        (
+                            crate::symbol::Name::intern(format!("field_{index}")),
+                            Type::Int,
+                        )
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                let mut rejected = TypeConstraints::default();
+                assert!(rejected
+                    .constrain_rows(
+                        &row,
+                        &RowShape {
+                            fields: disjoint,
+                            tail: RowTail::Closed,
+                        },
+                        span(width + 100),
+                    )
+                    .is_err());
+                assert_eq!(rejected.metrics().row_field_visits, 2 * width as u64);
+            }
+        });
+    }
+
+    #[test]
+    fn generic_call_resolution_counts_fresh_evidence_separately_from_scheme_instantiation() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let parameter = SchemeTypeParameterId(0);
+            let callable = CallableScheme::new(
+                vec![parameter],
+                Vec::new(),
+                vec![super::super::schemes::SchemeParameter {
+                    name: crate::symbol::Name::intern("value"),
+                    ty: SchemeType::Parameter(parameter),
+                    schema_expectation: None,
+                    defaulted: false,
+                    rest: false,
+                }],
+                SchemeType::Parameter(parameter),
+                None,
+                false,
+            )
+            .unwrap();
+            let monomorphic = CallableScheme::new(
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                SchemeType::Ground(Type::Int),
+                None,
+                false,
+            )
+            .unwrap();
+            let mut constraints = TypeConstraints::default();
+
+            let integer = constraints
+                .instantiate_callable(&callable, 1, span(1))
+                .unwrap();
+            let text = constraints
+                .instantiate_callable(&callable, 1, span(2))
+                .unwrap();
+            assert_ne!(integer.params[0], text.params[0]);
+            constraints
+                .constrain(&integer.params[0], &Type::Int, span(11))
+                .unwrap();
+            constraints
+                .constrain(&text.params[0], &Type::Str, span(12))
+                .unwrap();
+            let integer_evidence = constraints
+                .resolve_call_instantiation(&callable, &integer)
+                .unwrap();
+            let text_evidence = constraints
+                .resolve_call_instantiation(&callable, &text)
+                .unwrap();
+            assert_eq!(integer_evidence.type_arguments().get(&parameter), Some(&Type::Int));
+            assert_eq!(text_evidence.type_arguments().get(&parameter), Some(&Type::Str));
+
+            let instantiated = constraints
+                .instantiate_callable(&monomorphic, 1, span(3))
+                .unwrap();
+            constraints
+                .resolve_call_instantiation(&monomorphic, &instantiated)
+                .unwrap();
+
+            let metrics = constraints.metrics();
+            assert_eq!(metrics.scheme_instantiations, 3);
+            assert_eq!(metrics.successful_generic_call_resolutions, 2);
+        });
     }
 
     #[test]
@@ -3816,11 +4081,20 @@ mod tests {
         assert_eq!(parent(&base, &variables[7]), Some(variable_id(&variables[6])));
         assert_eq!(parent(&base, &variables[6]), Some(variable_id(&variables[4])));
 
+        let base_metrics = base.metrics();
         let probe = base.clone();
+        let probe_metrics = probe.metrics();
         assert_eq!(probe.resolve(&variables[7]), Ok(variables[0].clone()));
+        let probe_after = probe.metrics();
+        assert_eq!(probe_after.representative_hops - probe_metrics.representative_hops, 3);
+        assert_eq!(probe_after.compression_writes - probe_metrics.compression_writes, 2);
+        assert_eq!(base.metrics(), base_metrics);
         assert_eq!(parent(&probe, &variables[7]), Some(variable_id(&variables[0])));
         assert_eq!(parent(&base, &variables[7]), Some(variable_id(&variables[6])));
         assert_eq!(base.resolve(&variables[7]), Ok(variables[0].clone()));
+        let base_after = base.metrics();
+        assert_eq!(base_after.representative_hops - base_metrics.representative_hops, 3);
+        assert_eq!(base_after.compression_writes - base_metrics.compression_writes, 2);
         assert_eq!(parent(&base, &variables[7]), Some(variable_id(&variables[0])));
     }
 
@@ -3852,7 +4126,14 @@ mod tests {
             )),
             Box::new(Type::Str),
         );
+        let before_failure = constraints.metrics();
         assert!(constraints.constrain(&expected, &actual, span(81)).is_err());
+        let after_failure = constraints.metrics();
+        assert_eq!(after_failure.rollbacks - before_failure.rollbacks, 1);
+        assert!(after_failure.compression_writes > before_failure.compression_writes);
+        assert!(after_failure.rollback_changes > before_failure.rollback_changes);
+        assert!(after_failure.rollback_changes - before_failure.rollback_changes
+            >= after_failure.compression_writes - before_failure.compression_writes);
 
         assert_eq!(rank(&constraints, &variables[0]), 3);
         assert_eq!(rank(&constraints, &variables[8]), 3);
@@ -4034,11 +4315,46 @@ mod tests {
                 crate::symbol::Name::intern("value"),
                 foreign,
             )])));
+            let receiver = TypeConstraints::default();
 
             assert_eq!(
-                TypeConstraints::default().resolve(&record),
+                receiver.resolve(&record),
                 Err(ConstraintResolutionError::ForeignVariable)
             );
+            assert_eq!(receiver.metrics().representative_hops, 0);
+            assert_eq!(receiver.metrics().compression_writes, 0);
+            assert_eq!(receiver.metrics().rollback_changes, 0);
+        });
+    }
+
+    #[test]
+    fn retained_bytes_cover_solver_tables_and_owned_row_structure() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let empty = TypeConstraints::default();
+            let empty_bytes = empty.retained_bytes();
+            assert!(empty_bytes >= std::mem::size_of::<TypeConstraints>());
+
+            let mut constraints = TypeConstraints::default();
+            let receiver = constraints.fresh(span(1));
+            let field = crate::symbol::Name::intern("retained_field");
+            let projected = constraints
+                .project_record_field(&receiver, field, 0, span(2))
+                .unwrap();
+            assert_eq!(constraints.metrics().generated_constraints, 1);
+            let row_bytes = constraints.retained_bytes();
+            assert!(row_bytes > empty_bytes);
+            assert!(row_bytes
+                >= std::mem::size_of::<TypeConstraints>()
+                    + constraints.variables.capacity()
+                        * std::mem::size_of::<(TypeVariableId, Variable)>()
+                    + constraints.rows.capacity()
+                        * std::mem::size_of::<(RowVariableId, RowVariable)>());
+
+            constraints
+                .constrain(&projected, &Type::List(Box::new(Type::Str)), span(3))
+                .unwrap();
+            assert_eq!(constraints.metrics().generated_constraints, 2);
+            assert!(constraints.retained_bytes() > row_bytes);
         });
     }
 

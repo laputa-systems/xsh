@@ -425,7 +425,13 @@ impl CallInstantiation {
     pub(crate) fn retained_bytes(&self) -> usize {
         use std::mem::size_of;
         size_of::<Self>()
+            .saturating_add(
+                self.type_arguments.len() * size_of::<SchemeTypeParameterId>(),
+            )
             .saturating_add(self.type_arguments.values().map(Type::retained_bytes).sum::<usize>())
+            .saturating_add(
+                self.row_arguments.len() * size_of::<SchemeRowParameterId>(),
+            )
             .saturating_add(
                 self.row_arguments
                     .values()
@@ -1214,6 +1220,55 @@ mod tests {
                 + std::mem::size_of::<Type>()
                 + std::mem::size_of::<(SchemaComponent, SchemaExpectation)>();
             assert!(scheme.retained_bytes() >= plain.retained_bytes() + required_payload_bytes);
+        });
+    }
+
+    #[test]
+    fn call_instantiation_retained_bytes_include_keys_and_evidence_payloads() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let type_id = super::SchemeTypeParameterId(0);
+            let row_id = SchemeRowParameterId(0);
+            let field = Name::intern("payload");
+            let extra = Name::intern("extra");
+            let callable = CallableScheme::new(
+                vec![type_id],
+                vec![SchemeRowParameter {
+                    id: row_id,
+                    lacks: BTreeSet::from([field]),
+                }],
+                vec![SchemeParameter {
+                    name: Name::intern("record"),
+                    ty: SchemeType::Record {
+                        fields: BTreeMap::from([(
+                            field,
+                            SchemeType::Parameter(type_id),
+                        )]),
+                        tail: SchemeRowTail::Parameter(row_id),
+                    },
+                    schema_expectation: None,
+                    defaulted: false,
+                    rest: false,
+                }],
+                SchemeType::Parameter(type_id),
+                None,
+                false,
+            )
+            .unwrap();
+            let type_argument = Type::List(Box::new(Type::Str));
+            let row_evidence = RowEvidence::new(BTreeMap::from([(extra, Type::Bool)])).unwrap();
+            let instantiation = CallInstantiation::new(
+                &callable,
+                BTreeMap::from([(type_id, type_argument.clone())]),
+                BTreeMap::from([(row_id, row_evidence)]),
+            )
+            .unwrap();
+
+            let required_bytes = std::mem::size_of::<CallInstantiation>()
+                + std::mem::size_of::<super::SchemeTypeParameterId>()
+                + type_argument.retained_bytes()
+                + std::mem::size_of::<SchemeRowParameterId>()
+                + instantiation.row_arguments().get(&row_id).unwrap().retained_bytes();
+            assert!(instantiation.retained_bytes() >= required_bytes);
         });
     }
 }
