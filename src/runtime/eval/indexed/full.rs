@@ -18601,11 +18601,20 @@ pure use_bool() -> Bool { let value = false; identity(value) }
             empty_splice_with_binder.store.scheme_type(item_type).unwrap().tag,
             schema::FullSchemeTypeTag::Parameter
         );
-        let rest_node = &mut empty_splice_with_binder.store.scheme_types[rest_type.index()];
-        rest_node.first = item_type.raw();
-        rest_node.second = 0;
-        rest_node.children = IrRange::default();
-        rest_node.tag = schema::FullSchemeTypeTag::List;
+        let rest_item_type = SchemeTypeId::from_raw(
+            empty_splice_with_binder
+                .store
+                .scheme_type(rest_type)
+                .unwrap()
+                .first,
+        )
+        .unwrap();
+        let item_node = *empty_splice_with_binder.store.scheme_type(item_type).unwrap();
+        assert_eq!(
+            empty_splice_with_binder.store.scheme_type(rest_item_type).unwrap().tag,
+            schema::FullSchemeTypeTag::Ground
+        );
+        empty_splice_with_binder.store.scheme_types[rest_item_type.index()] = item_node;
         FullVerifier::verify(&empty_splice_with_binder).unwrap();
 
         let use_spliced_tail = program
