@@ -1944,29 +1944,16 @@ impl FullProgram {
                     "binding identity location is outside its defining statement",
                 ));
             }
-            if writer.slot == IR_NONE {
-                let name = self.store.string(identity.name)?;
-                let matching_slots = driver_slots
-                    .iter()
-                    .filter(|slot| {
-                        slot.flags & DRIVER_SLOT_TEMPORARY == 0
-                            && slot.binding_identity == writer.binding_identity
-                            && self.store.string(slot.name).is_ok_and(|slot_name| slot_name == name)
-                    })
-                    .count();
-                if matching_slots != 1 {
-                    return Err(IrVerifyError::new(
-                        "driver writer does not identify one defining slot",
-                    ));
-                }
-            } else if !driver_slots.iter().any(|slot| {
-                slot.slot == writer.slot
-                    && slot.binding_identity == writer.binding_identity
-                    && self
-                        .store
-                        .string(slot.name)
-                        .is_ok_and(|slot_name| slot_name == identity_name)
-            }) {
+            if writer.slot != IR_NONE
+                && !driver_slots.iter().any(|slot| {
+                    slot.slot == writer.slot
+                        && slot.binding_identity == writer.binding_identity
+                        && self
+                            .store
+                            .string(slot.name)
+                            .is_ok_and(|slot_name| slot_name == identity_name)
+                })
+            {
                 return Err(IrVerifyError::new(
                     "driver writer does not identify its defining slot",
                 ));
@@ -5742,6 +5729,7 @@ impl<'a> FullDecoder<'a> {
                 let Some(actual_type_id) = self.checked_binding_identity_type(
                     capture.binding_identity,
                     capture.owner,
+                    capture.type_id,
                 )? else {
                     return Ok(None);
                 };
@@ -5826,8 +5814,11 @@ impl<'a> FullDecoder<'a> {
             return Ok(None);
         }
         let program_owner = identity.owner;
-        let Some(actual_type) =
-            self.checked_binding_identity_type(binding.binding_identity, program_owner)?
+        let Some(actual_type) = self.checked_binding_identity_type(
+            binding.binding_identity,
+            program_owner,
+            binding.type_id,
+        )?
         else {
             return Ok(None);
         };
@@ -5843,6 +5834,7 @@ impl<'a> FullDecoder<'a> {
         &self,
         binding_identity: u32,
         owner: u32,
+        expected_type_id: TypeId,
     ) -> Result<Option<TypeId>, IrVerifyError> {
         let identity = self
             .store
@@ -5862,7 +5854,11 @@ impl<'a> FullDecoder<'a> {
                 "binding writer type proof contains a cycle",
             ));
         }
-        let result = self.checked_binding_identity_writer_type(binding_identity, owner);
+        let result = self.checked_binding_identity_writer_type(
+            binding_identity,
+            owner,
+            expected_type_id,
+        );
         self.binding_identity_stack
             .borrow_mut()
             .remove(&binding_identity);
@@ -5873,6 +5869,7 @@ impl<'a> FullDecoder<'a> {
         &self,
         binding_identity: u32,
         program_owner: u32,
+        expected_type_id: TypeId,
     ) -> Result<Option<TypeId>, IrVerifyError> {
         let mut writer = None;
         for program in &self.store.driver_programs {
@@ -5912,25 +5909,24 @@ impl<'a> FullDecoder<'a> {
             .bounds(self.store.driver_slots.len())
             .ok_or_else(|| IrVerifyError::new("binding writer slot range is invalid"))?;
         let driver_slots = &self.store.driver_slots[slots];
-        let slot = if writer_slot == IR_NONE {
-            driver_slots
-                .iter()
-                .find(|slot| slot.binding_identity == binding_identity)
-                .map(|slot| slot.slot as usize)
-        } else {
-            Some(writer_slot as usize)
-        };
-        let Some(slot) = slot else {
-            return Ok(None);
-        };
         if step.tag != FullDriverTag::Let && step.tag != FullDriverTag::LetRecord {
             return Ok(None);
         }
-        if driver_slots
-            .iter()
-            .find(|driver_slot| driver_slot.slot as usize == slot)
-            .is_some_and(|driver_slot| driver_slot.flags & DRIVER_SLOT_MUTABLE != 0)
-        {
+        if step.tag == FullDriverTag::LetRecord {
+            if writer_slot == IR_NONE
+                || driver_slots
+                    .iter()
+                    .find(|driver_slot| {
+                        driver_slot.slot == writer_slot
+                            && driver_slot.binding_identity == binding_identity
+                    })
+                    .is_none_or(|driver_slot| {
+                        driver_slot.flags & DRIVER_SLOT_MUTABLE != 0
+                    })
+            {
+                return Ok(None);
+            }
+        } else if writer_slot != IR_NONE {
             return Ok(None);
         }
         let instruction_range = self.store.driver_instruction_range(step_index)?;
@@ -5971,13 +5967,17 @@ impl<'a> FullDecoder<'a> {
                     None if ty == Some(LoweredType::Any) => Some(Type::Any),
                     None => decoder.derive_checked_expression_type(value.index())?,
                 };
-                self.checked_writer_slot_type(
-                    binding_identity,
-                    driver_slots,
-                    actual_type,
-                )
+                let Some(actual_type) = actual_type else {
+                    return Ok(None);
+                };
+                if self.store.semantic.to_type(expected_type_id)? == actual_type {
+                    Ok(Some(expected_type_id))
+                } else {
+                    Ok(None)
+                }
             }
             FullDriverTag::LetRecord => {
+                let slot = writer_slot as usize;
                 let source: BuildExprId = FullCodec::decode(&decoder, &mut payload)?;
                 let _: Vec<(Name, usize)> = FullCodec::decode(&decoder, &mut payload)?;
                 let target: LoweredCompTarget = FullCodec::decode(&decoder, &mut payload)?;
@@ -18047,8 +18047,12 @@ run true
                            use model\n\
                            pure root_capture() -> Bool { model.identity(flag) }\n\
                            pure parameter_shadow(flag: Bool) -> Bool { model.identity(flag) }\n";
-        let model_source = "export let flag: Int = 1\n\
+        let model_source = "##! Module exports used by binding identity tests.\n\
+                           ## The module-local flag has an independent binding.\n\
+                           export let flag: Int = 1\n\
+                           ## Returns its input unchanged.\n\
                            export pure identity(value) { value }\n\
+                           ## Reads the module-local flag.\n\
                            export pure invoke() -> Int { identity(flag) }\n";
         let mut sources = SourceMap::new();
         let entry_source_id = sources.add_file("entry.xsh", entry_source);
@@ -18092,12 +18096,64 @@ run true
         .unwrap()
     }
 
+    fn direct_let_use_binding_fixture() -> FullProgram {
+        let entry_source = "use model\n\
+                           let flag = false\n\
+                           let checked = model.identity(flag)\n\
+                           pure read_flag() -> Bool { flag }\n";
+        let module_source = "##! Generic identity used by driver binding checks.\n\
+                             ## Returns its input unchanged.\n\
+                             export pure identity(value) { value }\n";
+        let mut sources = SourceMap::new();
+        let entry_source_id = sources.add_file("entry.xsh", entry_source);
+        let model_source_id = sources.add_file("model.xsh", module_source);
+        let mut builder = crate::syntax::arena::ArenaProgramBuilder::with_token_capacity(128);
+        let entry = Parser::parse_source_into_arena_builder(
+            entry_source_id,
+            entry_source,
+            &mut builder,
+        );
+        let model = Parser::parse_source_into_arena_builder(
+            model_source_id,
+            module_source,
+            &mut builder,
+        );
+        assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
+        assert!(model.diagnostics.is_empty(), "{:?}", model.diagnostics);
+        let model_name = builder
+            .symbol_owner()
+            .with_current(|| Name::intern("model"));
+        builder.push_arena_module("model".to_string(), model_name, model.statements);
+        for statement in builder.statement_ids(entry.statements) {
+            if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
+                builder.set_use_resolved(use_id, Arc::from("model"));
+            }
+        }
+        let arena = builder.finish_with_statements(entry.statements);
+        let declarations = Checker::check_compact_declarations(&arena, &sources, entry_source_id);
+        assert!(
+            declarations.diagnostics.is_empty(),
+            "{:?}",
+            declarations.diagnostics
+        );
+        FullBuilder::build_compact(
+            &arena,
+            &declarations,
+            entry_source,
+            Arc::new(sources),
+            entry_source_id,
+        )
+        .unwrap()
+    }
+
     fn shadowed_driver_assignment_fixture() -> FullProgram {
         let entry_source = "var count: Int = 1\n\
                            use model\n\
                            count += 1\n\
                            pure root_count() -> Int { count }\n";
-        let model_source = "var count: Int = 100\n\
+        let model_source = "##! Exposes the module-local count.\n\
+                           var count: Int = 100\n\
+                           ## Returns this module's count.\n\
                            export pure module_count() -> Int { count }\n";
         let mut sources = SourceMap::new();
         let entry_source_id = sources.add_file("entry.xsh", entry_source);
@@ -18193,7 +18249,9 @@ run true
                            let before = selected.identity(false)\n\
                            use other as selected\n\
                            let after = selected.identity(false)\n";
-        let module_source = "export pure identity(value) { value }\n";
+        let module_source = "##! Identity modules for alias visibility tests.\n\
+                             ## Returns its input unchanged.\n\
+                             export pure identity(value) { value }\n";
         let mut sources = SourceMap::new();
         let entry_source_id = sources.add_file("entry.xsh", entry_source);
         let model_source_id = sources.add_file("model.xsh", module_source);
@@ -19268,6 +19326,115 @@ run true
             }
         }
         assert!(FullVerifier::verify(&duplicate_writer).is_err());
+    }
+
+    #[test]
+    fn full_verifier_accepts_direct_let_and_use_writers_before_reads_and_captures() {
+        let program = Arc::new(direct_let_use_binding_fixture());
+        FullVerifier::verify(&program).unwrap();
+        let _symbols = program.symbol_owner().enter();
+
+        let identity_for = |name: &str| {
+            program
+                .store
+                .binding_identities
+                .iter()
+                .position(|identity| {
+                    program.store.string(identity.name).unwrap() == name
+                        && identity.owner == IR_NONE
+                })
+                .expect("root binding identity exists") as u32
+        };
+        let writer_for = |binding_identity: u32| {
+            let writer_index = program
+                .store
+                .driver_writers
+                .iter()
+                .position(|writer| writer.binding_identity == binding_identity)
+                .expect("driver writer exists");
+            let step_index = program
+                .store
+                .driver_steps
+                .iter()
+                .position(|step| {
+                    step.writers
+                        .bounds(program.store.driver_writers.len())
+                        .unwrap()
+                        .contains(&writer_index)
+                })
+                .expect("driver writer step exists");
+            (writer_index, step_index)
+        };
+        let has_later_read = |binding_identity: u32, writer_step: usize| {
+            program
+                .store
+                .driver_steps
+                .iter()
+                .enumerate()
+                .skip(writer_step + 1)
+                .any(|(_, step)| {
+                    let slots = step.slots.bounds(program.store.driver_slots.len()).unwrap();
+                    program.store.driver_slots[slots]
+                        .iter()
+                        .any(|slot| slot.binding_identity == binding_identity)
+                })
+        };
+
+        let flag_identity = identity_for("flag");
+        let (flag_writer_index, flag_writer_step) = writer_for(flag_identity);
+        assert_eq!(program.store.driver_writers[flag_writer_index].slot, IR_NONE);
+        let flag_writer_slots = program.store.driver_steps[flag_writer_step]
+            .slots
+            .bounds(program.store.driver_slots.len())
+            .unwrap();
+        assert!(!program.store.driver_slots[flag_writer_slots]
+            .iter()
+            .any(|slot| slot.binding_identity == flag_identity));
+        assert!(has_later_read(flag_identity, flag_writer_step));
+
+        let module_identity = identity_for("model");
+        let (module_writer_index, module_writer_step) = writer_for(module_identity);
+        assert_eq!(
+            program.store.driver_steps[module_writer_step].tag,
+            FullDriverTag::Use
+        );
+        assert_eq!(program.store.driver_writers[module_writer_index].slot, IR_NONE);
+
+        let read_function = program
+            .store
+            .functions
+            .iter()
+            .position(|function| program.store.string(function.name).unwrap() == "read_flag")
+            .expect("capture reader exists");
+        let captures = program.store.functions[read_function]
+            .captures
+            .bounds(program.store.captures.len())
+            .unwrap();
+        assert!(program.store.captures[captures]
+            .iter()
+            .any(|capture| capture.binding_identity == flag_identity));
+
+        let span = Span::new(program.store.source_id, 0, 0);
+        let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+        evaluator.indexed_program = Some(Arc::clone(&program));
+        for step in 0..program.driver_step_count().unwrap() {
+            evaluator
+                .eval_indexed_driver_step(step, span)
+                .expect("verified driver step is executable")
+                .expect("driver step executes");
+        }
+        assert_eq!(
+            evaluator
+                .call_indexed_direct(
+                    LoweredFunctionKey::Name(program_name(&program, "read_flag")),
+                    LoweredFunctionKind::Pure,
+                    &[],
+                    span,
+                )
+                .unwrap()
+                .unwrap(),
+            Value::Bool(false)
+        );
     }
 
     #[test]
