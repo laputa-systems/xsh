@@ -2280,7 +2280,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 slot,
                 kind,
                 checked_type,
-                binding_identity,
+                binding_identity: Some(binding_identity),
                 runtime_identity: None,
                 mutable,
             });

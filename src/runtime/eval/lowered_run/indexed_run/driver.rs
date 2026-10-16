@@ -237,9 +237,9 @@ impl Evaluator {
                         Binding {
                             value: Value::Module(RecordMap::from_name_values(record_fields)),
                             mutable: false,
-                            identity: view
+                            identity: Some(view
                                 .writer_identity(import_name, None)
-                                .map_err(|error| indexed_error(error, span))?,
+                                .map_err(|error| indexed_error(error, span))?),
                         },
                     );
                     Flow::Continue(Value::Unit)
@@ -305,14 +305,20 @@ impl Evaluator {
                         Binding {
                             value,
                             mutable,
-                            identity: view
+                            identity: Some(view
                                 .writer_identity(target, None)
-                                .map_err(|error| indexed_error(error, call_span))?,
+                                .map_err(|error| indexed_error(error, call_span))?),
                         },
                     );
                     Flow::Continue(Value::Unit)
                 }
-                DriverPayloadView::Assign { target, op, value, span } => {
+                DriverPayloadView::Assign {
+                    target,
+                    binding_identity,
+                    op,
+                    value,
+                    span,
+                } => {
                     let identity = view
                         .assignment_identity(target, binding_identity)
                         .map_err(|error| indexed_error(error, call_span))?;
@@ -362,9 +368,9 @@ impl Evaluator {
                             Binding {
                                 value: slots[slot].clone().into_value(),
                                 mutable,
-                                identity: view
+                                identity: Some(view
                                     .writer_identity(name, Some(slot))
-                                    .map_err(|error| indexed_error(error, call_span))?,
+                                    .map_err(|error| indexed_error(error, call_span))?),
                             },
                         );
                     }

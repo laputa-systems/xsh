@@ -5911,8 +5911,9 @@ impl<'a> FullDecoder<'a> {
             .slots
             .bounds(self.store.driver_slots.len())
             .ok_or_else(|| IrVerifyError::new("binding writer slot range is invalid"))?;
+        let driver_slots = &self.store.driver_slots[slots];
         let slot = if writer_slot == IR_NONE {
-            self.store.driver_slots[slots]
+            driver_slots
                 .iter()
                 .find(|slot| slot.binding_identity == binding_identity)
                 .map(|slot| slot.slot as usize)
@@ -5925,7 +5926,7 @@ impl<'a> FullDecoder<'a> {
         if step.tag != FullDriverTag::Let && step.tag != FullDriverTag::LetRecord {
             return Ok(None);
         }
-        if self.store.driver_slots[slots]
+        if driver_slots
             .iter()
             .find(|driver_slot| driver_slot.slot as usize == slot)
             .is_some_and(|driver_slot| driver_slot.flags & DRIVER_SLOT_MUTABLE != 0)
@@ -5972,7 +5973,7 @@ impl<'a> FullDecoder<'a> {
                 };
                 self.checked_writer_slot_type(
                     binding_identity,
-                    &self.store.driver_slots[slots],
+                    driver_slots,
                     actual_type,
                 )
             }
@@ -5994,20 +5995,20 @@ impl<'a> FullDecoder<'a> {
                 let Some(path) = Self::checked_target_field_path(&target, slot) else {
                     return Ok(None);
                 };
-                let mut field_type = source_type.unvalidated();
+                let mut field_type = source_type.unvalidated().clone();
                 for field in path {
-                    let Type::Record(fields) = field_type else {
+                    let Type::Record(fields) = field_type.unvalidated() else {
                         return Ok(None);
                     };
                     let Some(next) = fields.get(&field).cloned() else {
                         return Ok(None);
                     };
-                    field_type = next.unvalidated();
+                    field_type = next;
                 }
                 self.checked_writer_slot_type(
                     binding_identity,
-                    &self.store.driver_slots[slots],
-                    Some(field_type.clone()),
+                    driver_slots,
+                    Some(field_type.unvalidated().clone()),
                 )
             }
             _ => Ok(None),
