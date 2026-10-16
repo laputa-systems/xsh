@@ -4073,6 +4073,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 {
                     return None;
                 }
+                let annotation = match ty {
+                    Some(ty) => Some(
+                        checked_type_annotation(self.declarations, self.current_namespace, ty)?
+                            .clone(),
+                    ),
+                    None => None,
+                };
                 let value = if self.is_empty_record_in_map_context(value, ty) {
                     push_build_row!(self, expr, BuildExprRow::EmptyMap)
                 } else {
@@ -4088,7 +4095,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 };
                 let binding_is_int = matches!(binding_ty, Some(Type::Int));
                 let slot = slots.declare_source(self.bodies.resolved_bindings.target(target)?, name, binding_ty);
-                if binding_is_int
+                if annotation.is_none()
+                    && binding_is_int
                     && let Some(value) = self.lower_int_expr_candidate(&value)
                     && !self.lowered_int_expr_needs_type_context(&value)
                 {
@@ -4097,7 +4105,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         stmt,
                         BuildStmtRow::LetInt { slot, value }
                     ))
-                } else if let Some(value) = self.lower_bool_expr_candidate(&value)
+                } else if annotation.is_none()
+                    && let Some(value) = self.lower_bool_expr_candidate(&value)
                     && !self.lowered_bool_expr_needs_type_context(&value)
                 {
                     Some(push_build_row!(
@@ -4109,7 +4118,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     Some(push_build_row!(
                         self,
                         stmt,
-                        BuildStmtRow::Let { slot, value }
+                        BuildStmtRow::Let {
+                            slot,
+                            value,
+                            annotation,
+                        }
                     ))
                 }
             }
@@ -4147,6 +4160,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 if let Some(ty) = ty {
                     lowered_arena_type(ty, self.declarations, self.current_namespace)?;
                 }
+                let annotation = match ty {
+                    Some(ty) => Some(
+                        checked_type_annotation(self.declarations, self.current_namespace, ty)?
+                            .clone(),
+                    ),
+                    None => None,
+                };
                 let value =
                     self.lower_run_binding_value(run, slots, current_function, item_slot)?;
                 let binding_ty = match ty {
@@ -4165,7 +4185,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 Some(push_build_row!(
                     self,
                     stmt,
-                    BuildStmtRow::Let { slot, value }
+                    BuildStmtRow::Let {
+                        slot,
+                        value,
+                        annotation,
+                    }
                 ))
             }
             ArenaStmtKind::Assign { target, value, .. }
@@ -5095,7 +5119,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             ty == &Type::UInt
                 && matches!(
                     self.scratch.borrow().expressions.get(lowered.index()),
-                    Some(BuildExprRow::Int(_))
+                    Some(BuildExprRow::UInt(_))
                 )
         });
         let Some(ty) = self
@@ -5338,7 +5362,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 .arena
                 .int_literal(value)
                 .value()
-                .map(|value| push_build_row!(self, expr, BuildExprRow::Int(value))),
+                .map(|value| {
+                    if self.bodies.expr_types.get(&id) == Some(&Type::UInt) {
+                        push_build_row!(self, expr, BuildExprRow::UInt(value))
+                    } else {
+                        push_build_row!(self, expr, BuildExprRow::Int(value))
+                    }
+                }),
             ArenaExprKind::Float(value) => self
                 .program
                 .arena
@@ -6357,7 +6387,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let lowered = (|| {
                     let empty = push_build_row!(self, expr, BuildExprRow::List(Vec::new()));
                     let bind =
-                        push_build_row!(self, stmt, BuildStmtRow::Let { slot, value: empty });
+                        push_build_row!(
+                            self,
+                            stmt,
+                            BuildStmtRow::Let {
+                                slot,
+                                value: empty,
+                                annotation: None,
+                            }
+                        );
                     let body = self.lower_block(block, slots, current_function, item_slot)?;
                     let body = push_build_row!(self, expr, BuildExprRow::ValueBlock { body, span });
                     let run = push_build_row!(self, stmt, BuildStmtRow::Expr { value: body, span });

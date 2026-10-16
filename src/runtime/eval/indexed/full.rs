@@ -5016,8 +5016,6 @@ impl<'a> FullDecoder<'a> {
         Ok(Some(binding.type_id))
     }
 
-    // Function-body instructions share an owner range, so index writes once
-    // before proving local expression types from unique `let` initializers.
     fn local_immutable_let_initializer(
         &self,
         slot: usize,
@@ -5031,6 +5029,38 @@ impl<'a> FullDecoder<'a> {
             .as_ref()
             .and_then(|initializers| initializers.get(&slot))
             .map_or((false, None), |initializer| (true, *initializer)))
+    }
+
+    fn local_immutable_let_annotation(
+        &self,
+        slot: usize,
+    ) -> Result<Option<TypeId>, IrVerifyError> {
+        let mut found = false;
+        let mut declaration = None;
+        for instruction in self.instruction_range.clone() {
+            if self.store.tags[instruction] != FullTag::StmtLet {
+                continue;
+            }
+            let schema::StmtView::Let {
+                slot: declared_slot,
+                annotation,
+                ..
+            } = self.statement_view(instruction)?
+            else {
+                unreachable!("let tag and generated view agree")
+            };
+            if declared_slot != slot {
+                continue;
+            }
+            if found {
+                return Err(IrVerifyError::new(
+                    "local let annotation has an ambiguous declaration",
+                ));
+            }
+            found = true;
+            declaration = annotation.map(|annotation| annotation.id);
+        }
+        Ok(declaration)
     }
 
     fn match_bind_initializer_for_use(
@@ -5289,7 +5319,7 @@ impl<'a> FullDecoder<'a> {
         let mut written_slots = Vec::new();
         let mut initializer = None;
         match self.statement_view(instruction)? {
-            schema::StmtView::Let { slot, value } => {
+            schema::StmtView::Let { slot, value, .. } => {
                 written_slots.push(slot);
                 initializer = Some((slot, value.raw() as usize));
             }
@@ -6227,6 +6257,7 @@ impl<'a> FullDecoder<'a> {
             schema::ExprView::Null
             | schema::ExprView::Unit
             | schema::ExprView::Int(_)
+            | schema::ExprView::UInt(_)
             | schema::ExprView::Float(_)
             | schema::ExprView::Duration(_)
             | schema::ExprView::Bool(_)
@@ -6671,6 +6702,7 @@ impl<'a> FullDecoder<'a> {
             }
             schema::ExprView::Unit
             | schema::ExprView::Int(_)
+            | schema::ExprView::UInt(_)
             | schema::ExprView::Float(_)
             | schema::ExprView::Duration(_)
             | schema::ExprView::Bool(_)
@@ -7123,6 +7155,7 @@ impl<'a> FullDecoder<'a> {
             schema::ExprView::Null
             | schema::ExprView::Unit
             | schema::ExprView::Int(_)
+            | schema::ExprView::UInt(_)
             | schema::ExprView::Float(_)
             | schema::ExprView::Duration(_)
             | schema::ExprView::Bool(_)
@@ -7265,6 +7298,7 @@ impl<'a> FullDecoder<'a> {
             schema::ExprView::Duration(_) => Ok(Some(Type::Duration)),
             schema::ExprView::Unit => Ok(Some(Type::Unit)),
             schema::ExprView::Int(_) => Ok(Some(Type::Int)),
+            schema::ExprView::UInt(_) => Ok(Some(Type::UInt)),
             schema::ExprView::Binary {
                 op,
                 left,
@@ -7842,7 +7876,7 @@ impl<'a> FullDecoder<'a> {
             _ => false,
         };
         let checked_unsigned_integer_literal =
-            matches!(&view, schema::ExprView::Int(_)) && ty == Type::UInt;
+            matches!(&view, schema::ExprView::UInt(_)) && ty == Type::UInt;
         if !ty.contains_typed_callable()
             && !fact.with_error_source
             && !matches!(ty, Type::ErrorVariant { .. })
@@ -7884,14 +7918,13 @@ impl<'a> FullDecoder<'a> {
             }
         };
         match view {
-            schema::ExprView::Int(value)
-                if *ty.unvalidated() == Type::UInt && value < 0 =>
-            {
+            schema::ExprView::UInt(value) if value < 0 => {
                 return Err(IrVerifyError::new(
                     "checked UInt integer literal is negative",
                 ));
             }
-            schema::ExprView::Int(_) if matches!(ty, Type::Int | Type::UInt) => {}
+            schema::ExprView::Int(_) if ty == Type::Int => {}
+            schema::ExprView::UInt(_) if ty == Type::UInt => {}
             schema::ExprView::Float(_) if ty == Type::Float => {}
             schema::ExprView::Duration(_) if ty == Type::Duration => {}
             schema::ExprView::Bool(_) if ty == Type::Bool => {}
@@ -8631,6 +8664,7 @@ impl<'a> FullDecoder<'a> {
                 require_child(value.raw() as usize, value_type)?;
             }
             schema::ExprView::Int(_)
+            | schema::ExprView::UInt(_)
             | schema::ExprView::Float(_)
             | schema::ExprView::Duration(_)
             | schema::ExprView::Bool(_)
@@ -8796,6 +8830,27 @@ impl<'a> FullDecoder<'a> {
         Ok(())
     }
 
+    fn verify_local_let_annotation(
+        &self,
+        slot: usize,
+        annotation: Option<decode::TypeRef<'a>>,
+    ) -> Result<(), IrVerifyError> {
+        let Some(annotation) = annotation else {
+            return Ok(());
+        };
+        let slot_type = self
+            .checked_slot_type(slot)?
+            .ok_or_else(|| IrVerifyError::new("annotated local has no checked slot type"))?;
+        if self.store.semantic.to_type(slot_type)?
+            != self.store.semantic.to_type(annotation.id)?
+        {
+            return Err(IrVerifyError::new(
+                "local slot type fact disagrees with its declaration annotation",
+            ));
+        }
+        Ok(())
+    }
+
     fn verify_callable_slot_without_checked_initializer(
         &self,
         slot: usize,
@@ -8835,6 +8890,7 @@ impl<'a> FullDecoder<'a> {
             schema::ExprView::Null
             | schema::ExprView::Unit
             | schema::ExprView::Int(_)
+            | schema::ExprView::UInt(_)
             | schema::ExprView::Float(_)
             | schema::ExprView::Duration(_)
             | schema::ExprView::Bool(_)
@@ -10537,6 +10593,7 @@ impl<'a> FullDecoder<'a> {
             schema::ExprView::Null
             | schema::ExprView::Unit
             | schema::ExprView::Int(_)
+            | schema::ExprView::UInt(_)
             | schema::ExprView::Float(_)
             | schema::ExprView::Duration(_)
             | schema::ExprView::Bool(_)
@@ -10840,8 +10897,15 @@ impl<'a> FullDecoder<'a> {
                 continue;
             }
             match self.statement_view(instruction)? {
-                schema::StmtView::Let { slot, value }
-                | schema::StmtView::Assign { slot, value, .. }
+                schema::StmtView::Let {
+                    slot,
+                    value,
+                    annotation,
+                } => {
+                    self.verify_local_let_annotation(slot, annotation)?;
+                    self.verify_callable_slot_initializer(slot, value.raw() as usize)?;
+                }
+                schema::StmtView::Assign { slot, value, .. }
                 | schema::StmtView::DefaultParameter { slot, value, .. } => {
                     self.verify_callable_slot_initializer(slot, value.raw() as usize)?;
                 }
@@ -11074,6 +11138,7 @@ impl<'a> FullDecoder<'a> {
             schema::ExprView::Null
             | schema::ExprView::Unit
             | schema::ExprView::Int(_)
+            | schema::ExprView::UInt(_)
             | schema::ExprView::Float(_)
             | schema::ExprView::Duration(_)
             | schema::ExprView::Bool(_)
@@ -11865,10 +11930,11 @@ fn indexed_int_literal(
             schema::ExprView::Int(value) => {
                 return Ok(if negate { value.checked_neg() } else { Some(value) });
             }
+            schema::ExprView::UInt(value) => {
+                return Ok(if negate { value.checked_neg() } else { Some(value) });
+            }
             schema::ExprView::MatchExpr { .. } => {
                 if let Some(subject) = indexed_identity_match_subject(decoder, instruction)? {
-                    // Checked count conversions lower as a single unguarded
-                    // bind followed by the same value; other matches remain unknown.
                     instruction = subject as usize;
                 } else {
                     return Ok(None);
@@ -11879,14 +11945,16 @@ fn indexed_int_literal(
                 left,
                 right,
                 ..
-            } if matches!(decoder.expression_view(left.raw() as usize)?, schema::ExprView::Int(0)) => {
+            } if matches!(
+                decoder.expression_view(left.raw() as usize)?,
+                schema::ExprView::Int(0) | schema::ExprView::UInt(0)
+            ) => {
                 negate = !negate;
                 instruction = right.raw() as usize;
             }
             _ => return Ok(None),
         }
     }
-    // A malformed cycle cannot establish a literal value.
     Ok(None)
 }
 
@@ -13732,7 +13800,7 @@ impl FullVerifier {
                     matches!(function.contract, FullCallableContract::Scheme(_))
                 });
             let checked_unsigned_integer_literal =
-                store.tags[instruction] == FullTag::ExprInt && ty == Type::UInt;
+                store.tags[instruction] == FullTag::ExprUInt && ty == Type::UInt;
             if (structured_error != (store.tags[instruction] == FullTag::ExprError))
                 && !(structured_error && generic_call_result)
             {
@@ -16330,6 +16398,10 @@ fn assert_expression_instruction_matches(
             assert_eq!(tag, FullTag::ExprInt);
             assert_eq!(i64::decode(&decoder, &mut payload).unwrap(), *value);
         }
+        BuildExprRow::UInt(value) => {
+            assert_eq!(tag, FullTag::ExprUInt);
+            assert_eq!(i64::decode(&decoder, &mut payload).unwrap(), *value);
+        }
         BuildExprRow::Bool(value) => {
             assert_eq!(tag, FullTag::ExprBool);
             assert_eq!(bool::decode(&decoder, &mut payload).unwrap(), *value);
@@ -18161,15 +18233,35 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
 
         let calls = scheme_fixture_calls(&program, "identity");
         assert_eq!(calls.len(), 2);
+        let annotated_empty_function = scheme_fixture_root_function(&program, "use_annotated_empty");
+        let annotated_empty_slot = program
+            .store
+            .function_instruction_range(annotated_empty_function)
+            .unwrap()
+            .find_map(|instruction| {
+                if program.store.tags[instruction] != FullTag::StmtLet {
+                    return None;
+                }
+                match decoder.statement_view(instruction).unwrap() {
+                    schema::StmtView::Let {
+                        slot,
+                        annotation: Some(_),
+                        ..
+                    } => Some(slot),
+                    _ => None,
+                }
+            })
+            .expect("annotated empty local retains its declaration contract");
+        let annotated_function = program.store.functions[annotated_empty_function];
+        let annotated_slots = annotated_function
+            .slot_type_facts
+            .bounds(program.store.slot_type_facts.len())
+            .unwrap();
+        let annotated_slot_fact = annotated_slots.start + annotated_empty_slot;
         let annotated_empty_call = calls
             .iter()
             .find(|instruction| {
-                program
-                    .store
-                    .function_instruction_range(scheme_fixture_root_function(
-                        &program,
-                        "use_annotated_empty",
-                    ))
+                program.store.function_instruction_range(annotated_empty_function)
                     .unwrap()
                     .contains(&(**instruction as usize))
             })
@@ -18182,6 +18274,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
                 &Type::List(Box::new(Type::UInt)),
             )
             .unwrap();
+        wrong_empty_type.store.slot_type_facts[annotated_slot_fact] = uint_list.raw();
         let instantiation = wrong_empty_type
             .store
             .call_instantiations
@@ -18196,7 +18289,14 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .find(|fact| fact.instruction == annotated_empty_call)
             .unwrap()
             .type_id = uint_list;
-        assert!(FullVerifier::verify(&wrong_empty_type).is_err());
+        let error = FullVerifier::verify(&wrong_empty_type).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("local slot type fact disagrees with its declaration annotation"),
+            "{}",
+            error.message
+        );
 
         let list_build_call = calls
             .iter()
@@ -18255,8 +18355,8 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .store
             .function_instruction_range(use_function)
             .unwrap()
-            .find(|instruction| program.store.tags[*instruction] == FullTag::ExprInt)
-            .expect("size literal lowers to an integer row");
+            .find(|instruction| program.store.tags[*instruction] == FullTag::ExprUInt)
+            .expect("size literal lowers to an unsigned integer row");
         let literal_fact = program
             .store
             .checked_expr_types
@@ -18276,6 +18376,157 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let error = FullVerifier::verify(&negative_uint).unwrap_err();
         assert!(
             error.message.contains("checked UInt integer literal is negative"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn full_verifier_requires_intrinsic_integer_literal_type_evidence() {
+        let source = "pure identity(value) { value }\n\
+                      pure run_scalar() -> Int { identity(1) }\n\
+                      pure run_list() -> List[Int] { identity([1]) }\n";
+        let program = fixture("generic-integer-literal-provenance.xsh", source);
+        let _symbols = program.symbol_owner().enter();
+        FullVerifier::verify(&program).unwrap();
+
+        let scalar_function = scheme_fixture_function(&program, "run_scalar");
+        let scalar_call = scheme_fixture_calls(&program, "identity")
+            .into_iter()
+            .find(|call| {
+                program
+                    .store
+                    .function_instruction_range(scalar_function)
+                    .unwrap()
+                    .contains(&(*call as usize))
+            })
+            .expect("scalar identity call exists");
+        let scalar_literal = scheme_fixture_call_arguments(&program, scalar_call)[0].1 as usize;
+        assert_eq!(program.store.tags[scalar_literal], FullTag::ExprInt);
+
+        let list_function = scheme_fixture_function(&program, "run_list");
+        let list_call = scheme_fixture_calls(&program, "identity")
+            .into_iter()
+            .find(|call| {
+                program
+                    .store
+                    .function_instruction_range(list_function)
+                    .unwrap()
+                    .contains(&(*call as usize))
+            })
+            .expect("list identity call exists");
+        let list_argument = scheme_fixture_call_arguments(&program, list_call)[0].1 as usize;
+        let schema::ExprView::List(mut list_items) =
+            stage_view_decoder(&program.store)
+                .expression_view(list_argument)
+                .unwrap()
+        else {
+            panic!("list identity argument is a list expression");
+        };
+        let list_literal = list_items.next().unwrap().unwrap().raw() as usize;
+        assert_eq!(program.store.tags[list_literal], FullTag::ExprInt);
+
+        let mut forged_scalar = program.clone();
+        let uint_type = SemanticPoolBuilder::default()
+            .intern_type(&mut forged_scalar.store.semantic, &Type::UInt)
+            .unwrap();
+        let scalar_instantiation = forged_scalar
+            .store
+            .call_instantiations
+            .iter()
+            .find(|row| row.instruction == scalar_call)
+            .unwrap();
+        let scalar_type_arguments = scalar_instantiation
+            .type_arguments
+            .bounds(forged_scalar.store.call_type_arguments.len())
+            .unwrap();
+        assert_eq!(scalar_type_arguments.len(), 1);
+        forged_scalar.store.call_type_arguments[scalar_type_arguments.start].ty = uint_type;
+        forged_scalar
+            .store
+            .checked_expr_types
+            .iter_mut()
+            .find(|fact| fact.instruction == scalar_call)
+            .unwrap()
+            .type_id = uint_type;
+        let forged_literal_fact = FullCheckedExprType {
+            instruction: scalar_literal as u32,
+            type_id: uint_type,
+            function_ref: None,
+            with_error_source: false,
+        };
+        assert!(forged_scalar
+            .store
+            .checked_expr_types
+            .binary_search_by_key(&forged_literal_fact.instruction, |fact| fact.instruction)
+            .is_err());
+        let insert = forged_scalar
+            .store
+            .checked_expr_types
+            .partition_point(|fact| fact.instruction < forged_literal_fact.instruction);
+        forged_scalar
+            .store
+            .checked_expr_types
+            .insert(insert, forged_literal_fact);
+        let error = FullVerifier::verify(&forged_scalar).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("checked expression fact is neither callable"),
+            "{}",
+            error.message
+        );
+
+        let mut forged_list = program.clone();
+        let uint_type = SemanticPoolBuilder::default()
+            .intern_type(&mut forged_list.store.semantic, &Type::UInt)
+            .unwrap();
+        let uint_list = SemanticPoolBuilder::default()
+            .intern_type(&mut forged_list.store.semantic, &Type::List(Box::new(Type::UInt)))
+            .unwrap();
+        let list_instantiation = forged_list
+            .store
+            .call_instantiations
+            .iter()
+            .find(|row| row.instruction == list_call)
+            .unwrap();
+        let list_type_arguments = list_instantiation
+            .type_arguments
+            .bounds(forged_list.store.call_type_arguments.len())
+            .unwrap();
+        assert_eq!(list_type_arguments.len(), 1);
+        forged_list.store.call_type_arguments[list_type_arguments.start].ty = uint_list;
+        forged_list
+            .store
+            .checked_expr_types
+            .iter_mut()
+            .find(|fact| fact.instruction == list_call)
+            .unwrap()
+            .type_id = uint_list;
+        let forged_literal_fact = FullCheckedExprType {
+            instruction: list_literal as u32,
+            type_id: uint_type,
+            function_ref: None,
+            with_error_source: false,
+        };
+        assert!(forged_list
+            .store
+            .checked_expr_types
+            .binary_search_by_key(&forged_literal_fact.instruction, |fact| fact.instruction)
+            .is_err());
+        let insert = forged_list
+            .store
+            .checked_expr_types
+            .partition_point(|fact| fact.instruction < forged_literal_fact.instruction);
+        forged_list
+            .store
+            .checked_expr_types
+            .insert(insert, forged_literal_fact);
+        let error = FullVerifier::verify(&forged_list).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("checked expression fact is neither callable"),
             "{}",
             error.message
         );
@@ -19936,7 +20187,7 @@ proc main() [env, error] -> Result[Unit] {
 
     fn duplicate_fixture_leaf_expression(program: &mut FullProgram, instruction: usize) -> usize {
         let tag = program.store.tags[instruction];
-        assert!(matches!(tag, FullTag::ExprParam | FullTag::ExprInt));
+        assert!(matches!(tag, FullTag::ExprParam | FullTag::ExprInt | FullTag::ExprUInt));
         let payload = program
             .store
             .payload(program.store.data[instruction].range())
@@ -20345,6 +20596,7 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
             ExprNull
             ExprUnit
             ExprInt
+            ExprUInt
             ExprFloat
             ExprDuration
             ExprBool
@@ -20479,8 +20731,16 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
         "#;
         let names: Vec<_> = expected.split_whitespace().collect();
         let dead_ordinals = [50, 64, 95, 97, 98, 147];
-        assert_eq!(schema::INSTRUCTION_TAGS.len(), 152);
-        let expected_ordinals = (0usize..158).filter(|ordinal| !dead_ordinals.contains(ordinal));
+        assert_eq!(schema::INSTRUCTION_TAGS.len(), 153);
+        let existing_ordinals = (0usize..158)
+            .filter(|ordinal| !dead_ordinals.contains(ordinal))
+            .collect::<Vec<_>>();
+        let expected_ordinals = existing_ordinals[..21]
+            .iter()
+            .copied()
+            .chain([158])
+            .chain(existing_ordinals[21..].iter().copied())
+            .collect::<Vec<_>>();
         for ((tag, name), ordinal) in schema::INSTRUCTION_TAGS.iter().zip(names).zip(expected_ordinals) {
             assert_eq!(*tag as usize, ordinal);
             assert_eq!(tag.name(), name);
@@ -20579,7 +20839,7 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
         builder.current_owner = Some(0);
         let mut words = Vec::new();
         for row in [
-            BuildExprRow::Int(-1), BuildExprRow::Bool(true),
+            BuildExprRow::Int(-1), BuildExprRow::UInt(1), BuildExprRow::Bool(true),
             BuildExprRow::Str(Arc::from("borrowed")),
             BuildExprRow::Bytes(Arc::from(b"bytes".as_slice())),
             BuildExprRow::Unit,
@@ -20588,12 +20848,12 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
         }
         BuildIntRow::Int(i64::MIN).encode(&mut builder, &mut words).unwrap();
         BuildBoolRow::Bool(false).encode(&mut builder, &mut words).unwrap();
-        assert_eq!(words, [0, 1, 2, 3, 4, 5, 6]);
-        assert_eq!(builder.store.tags, [FullTag::ExprInt, FullTag::ExprBool, FullTag::ExprStr,
+        assert_eq!(words, [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(builder.store.tags, [FullTag::ExprInt, FullTag::ExprUInt, FullTag::ExprBool, FullTag::ExprStr,
             FullTag::ExprBytes, FullTag::ExprUnit, FullTag::IntInt, FullTag::BoolBool]);
         let payloads: Vec<_> = builder.store.data.iter()
             .map(|data| builder.store.payload(data.range()).unwrap()).collect();
-        assert_eq!(payloads, [vec![u32::MAX, u32::MAX], vec![1], vec![1],
+        assert_eq!(payloads, [vec![u32::MAX, u32::MAX], vec![1, 0], vec![1], vec![1],
             vec![1], vec![], vec![0, 0x8000_0000], vec![0]]);
         let execution = schema_execution(&builder.store);
         let (raw, expected) = (0, -1);
@@ -20601,21 +20861,25 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
         let schema::ExprView::Int(actual) = schema::ExprView::decode(&execution, tag, payload).unwrap()
             else { panic!("integer view") };
         assert_eq!(actual, expected);
-        let (tag, payload) = execution.instruction_id(2).unwrap();
+        let (tag, payload) = execution.instruction_id(1).unwrap();
+        let schema::ExprView::UInt(actual) = schema::ExprView::decode(&execution, tag, payload).unwrap()
+            else { panic!("unsigned integer view") };
+        assert_eq!(actual, 1);
+        let (tag, payload) = execution.instruction_id(3).unwrap();
         let schema::ExprView::Str(text) = schema::ExprView::decode(&execution, tag, payload).unwrap()
             else { panic!("string view") };
         assert_eq!(text, "borrowed");
         assert_eq!(text.as_ptr(), builder.store.string_bytes.as_ptr());
-        let (tag, payload) = execution.instruction_id(3).unwrap();
+        let (tag, payload) = execution.instruction_id(4).unwrap();
         let schema::ExprView::Bytes(bytes) = schema::ExprView::decode(&execution, tag, payload).unwrap()
             else { panic!("bytes view") };
         assert_eq!(bytes, b"bytes");
         assert_eq!(bytes.as_ptr(), builder.store.byte_data.as_ptr());
-        let (tag, payload) = execution.instruction_id(5).unwrap();
+        let (tag, payload) = execution.instruction_id(6).unwrap();
         let schema::IntView::Int(value) = schema::IntView::decode(&execution, tag, payload).unwrap()
             else { panic!("specialized integer view") };
         assert_eq!(value, i64::MIN);
-        let (tag, payload) = execution.instruction_id(6).unwrap();
+        let (tag, payload) = execution.instruction_id(7).unwrap();
         assert!(matches!(schema::BoolView::decode(&execution, tag, payload).unwrap(), schema::BoolView::Bool(false)));
     }
 

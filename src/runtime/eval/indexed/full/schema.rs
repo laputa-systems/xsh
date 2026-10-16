@@ -882,6 +882,7 @@ instruction_schema! {
         Null => ExprNull = 18 [0; Operands; FrameApply; EagerAtom];
         Unit => ExprUnit = 19 [0; Operands; FrameApply; EagerAtom];
         Int(value: i64) => ExprInt = 20 [0; Operands; FrameApply; EagerAtom];
+        UInt(value: i64) => ExprUInt = 158 [0; Operands; FrameApply; EagerAtom];
         Float(value: FloatValue) => ExprFloat = 21 [0; Operands; FrameApply; EagerAtom];
         Duration(value: DurationValue) => ExprDuration = 22 [0; Operands; FrameApply; EagerAtom];
         Bool(value: bool) => ExprBool = 23 [0; Operands; FrameApply; EagerAtom];
@@ -1275,6 +1276,7 @@ instruction_schema! {
         Let {
             slot: usize,
             value: BuildExprId,
+            annotation: Option<Type>,
         } => StmtLet = 115 [0; Scheduled; FrameControl];
         /// `guard let slot = value else { |failure| ... }`: evaluate
         /// `value` (a `Result`); on `Ok`, bind its inner value to `slot` and
@@ -1619,6 +1621,7 @@ mod tests {
             ExprNull
             ExprUnit
             ExprInt
+            ExprUInt
             ExprFloat
             ExprDuration
             ExprBool
@@ -1649,7 +1652,7 @@ mod tests {
             ExprTry
         "#;
         let names: Vec<_> = operands.split_whitespace().collect();
-        assert_eq!(names.len(), 49);
+        assert_eq!(names.len(), 50);
         for tag in INSTRUCTION_TAGS {
             let expected = if names.contains(&tag.name()) { InPlaceClass::Operands } else { InPlaceClass::Scheduled };
             assert_eq!(tag.in_place_class(), expected, "{}", tag.name());
@@ -1745,6 +1748,7 @@ mod tests {
                 "ExprNull",
                 "ExprUnit",
                 "ExprInt",
+                "ExprUInt",
                 "ExprFloat",
                 "ExprDuration",
                 "ExprBool",
@@ -1863,6 +1867,7 @@ mod tests {
             FullTag::ExprNull,
             FullTag::ExprUnit,
             FullTag::ExprInt,
+            FullTag::ExprUInt,
             FullTag::ExprFloat,
             FullTag::ExprDuration,
             FullTag::ExprBool,

@@ -1684,33 +1684,32 @@ fn checked_argument_type(
             if super::driver_owner_index(decoder.owner).is_none() {
                 let (has_local_write, initializer) = decoder.local_immutable_let_initializer(slot)?;
                 if has_local_write {
+                    let annotation = decoder.local_immutable_let_annotation(slot)?;
                     let slot_type = decoder.checked_slot_type(slot)?;
-                    let Some(initializer) = initializer else {
-                        return slot_type
-                            .map(|type_id| {
-                                store
-                                    .semantic
-                                    .to_type_with_budget(type_id, &mut materialization.semantic_types)
-                                    .map(CheckedArgumentType::Known)
-                            })
-                            .transpose();
-                    };
-                    let Some(type_id) = slot_type else {
-                        return checked_argument_type(
-                            store,
-                            decoder,
-                            use_instruction,
-                            initializer,
-                            materialization,
-                            depth + 1,
-                        );
-                    };
-                    let declared = store
-                        .semantic
-                        .to_type_with_budget(type_id, &mut materialization.semantic_types)?;
-                    if declared.contains_any() {
-                        return Ok(Some(CheckedArgumentType::Known(declared)));
+                    if let Some(annotation) = annotation {
+                        let Some(slot_type) = slot_type else {
+                            return Err(IrVerifyError::new(
+                                "annotated local has no checked slot type",
+                            ));
+                        };
+                        let annotated = store.semantic.to_type_with_budget(
+                            annotation,
+                            &mut materialization.semantic_types,
+                        )?;
+                        let checked = store.semantic.to_type_with_budget(
+                            slot_type,
+                            &mut materialization.semantic_types,
+                        )?;
+                        if checked != annotated {
+                            return Err(IrVerifyError::new(
+                                "local slot type fact disagrees with its declaration annotation",
+                            ));
+                        }
+                        return Ok(Some(CheckedArgumentType::Known(annotated)));
                     }
+                    let Some(initializer) = initializer else {
+                        return Ok(None);
+                    };
                     let Some(actual) = checked_argument_type(
                         store,
                         decoder,
@@ -1722,6 +1721,12 @@ fn checked_argument_type(
                     else {
                         return Ok(None);
                     };
+                    let Some(type_id) = slot_type else {
+                        return Ok(Some(actual));
+                    };
+                    let declared = store
+                        .semantic
+                        .to_type_with_budget(type_id, &mut materialization.semantic_types)?;
                     return match actual {
                         CheckedArgumentType::Known(actual)
                             if actual.matches_expected(&declared) =>
@@ -1743,9 +1748,9 @@ fn checked_argument_type(
                                 Ok(None)
                             }
                         }
-                        CheckedArgumentType::EmptyList(_) => Ok(Some(
-                            CheckedArgumentType::EmptyList(Some(declared)),
-                        )),
+                        CheckedArgumentType::EmptyList(_) => {
+                            Ok(Some(CheckedArgumentType::EmptyList(None)))
+                        }
                         _ => Ok(None),
                     };
                 }

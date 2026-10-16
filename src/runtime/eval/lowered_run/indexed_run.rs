@@ -312,6 +312,7 @@ fn indexed_eager_atom_value<'e>(
         ExprView::Null => LoweredValue::Null,
         ExprView::Unit => LoweredValue::Unit,
         ExprView::Int(value) => LoweredValue::Int(value),
+        ExprView::UInt(value) => LoweredValue::Int(value),
         ExprView::Float(value) => LoweredValue::Float(value),
         ExprView::Duration(value) => LoweredValue::Duration(value),
         ExprView::Bool(value) => LoweredValue::Bool(value),

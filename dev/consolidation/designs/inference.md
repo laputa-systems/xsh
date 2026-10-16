@@ -95,6 +95,14 @@ instantiations supply concrete types. The lowerer never substitutes `Any` for
 a scheme parameter. A quantified pure declaration with any defaulted
 parameter is not lowerable, even when checking succeeds.
 
+The lowered IR retains integer literal kind with separate `ExprInt` and
+`ExprUInt` tags while both evaluate to the existing `Int(i64)` runtime value.
+A function-local explicit annotation is carried by its `StmtLet` row.
+Verification checks that annotation against the slot type fact before using an
+empty local initializer as type evidence. A checked type fact alone cannot
+change a signed literal or an annotated empty local into a different generic
+substitution.
+
 The first checkpoint leaves the approved broader acceptance in force. Later
 inference coverage includes aliases, declaration reordering,
 alpha-renaming, nested and optional record fields, mutation-invalidated

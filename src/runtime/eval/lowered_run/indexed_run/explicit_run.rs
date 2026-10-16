@@ -5756,7 +5756,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Ok(())
             }
             FullTag::StmtLet => {
-                let StmtView::Let { slot, value } = StmtView::decode(
+                let StmtView::Let { slot, value, .. } = StmtView::decode(
                     &execution,
                     tag,
                     payload,
