@@ -244,7 +244,8 @@ impl TypeScheme {
             }))
             .saturating_add(self.effects.as_ref().map_or(0, |effects| {
                 effects.len() * size_of::<Effect>()
-            }))
+            }));
+        bytes
     }
 }
 
