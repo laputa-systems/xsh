@@ -693,12 +693,13 @@ impl SemanticPools {
                     IrVerifyError::new("bounded type has a base its bounds do not fit")
                 })?
             }
-            TypeTag::Union => Type::Union(
-                self.union_members(id)?
-                    .iter()
-                    .map(|raw| self.to_type_child(*raw, depth, budget))
-                    .collect::<Result<_, _>>()?,
-            ),
+            TypeTag::Union => {
+                let mut members = Vec::new();
+                for raw in self.union_members(id)? {
+                    members.push(self.to_type_child(*raw, depth, budget)?);
+                }
+                Type::Union(members)
+            }
         })
     }
 
@@ -1680,6 +1681,26 @@ mod tests {
     }
 
     #[test]
+    fn to_type_accepts_semantic_type_graph_at_nesting_limit() {
+        let mut pools = SemanticPools::default();
+        pools.type_tags.push(TypeTag::Int);
+        pools.type_data.push(IrData::ZERO);
+        let mut inner = TypeId::new(0).unwrap();
+        for _ in 0..MAX_SEMANTIC_TYPE_DEPTH {
+            let id = TypeId::new(pools.type_tags.len()).unwrap();
+            pools.type_tags.push(TypeTag::List);
+            pools.type_data.push(IrData::new(inner.raw(), 0));
+            inner = id;
+        }
+        pools.verify().unwrap();
+        let mut expected = Type::Int;
+        for _ in 0..MAX_SEMANTIC_TYPE_DEPTH {
+            expected = Type::List(Box::new(expected));
+        }
+        assert_eq!(pools.to_type(inner).unwrap(), expected);
+    }
+
+    #[test]
     fn to_type_rejects_exponential_expansion_of_shared_type_graphs() {
         let mut pools = SemanticPools::default();
         pools.type_tags.push(TypeTag::Int);
@@ -1698,6 +1719,28 @@ mod tests {
         pools.verify().unwrap();
         assert!(pools
             .to_type(inner)
+            .unwrap_err()
+            .message
+            .contains("work limit"));
+    }
+
+    #[test]
+    fn to_type_rejects_wide_union_beyond_materialization_work_limit() {
+        let mut pools = SemanticPools::default();
+        let member_count = MAX_SEMANTIC_TYPE_MATERIALIZATION_WORK;
+        let offset = pools.type_extra.len() as u32;
+        for index in 0..member_count {
+            let id = TypeId::new(pools.type_tags.len()).unwrap();
+            pools.type_tags.push(TypeTag::Tag);
+            pools.type_data.push(IrData::new(index as u32 + 32, 0));
+            pools.type_extra.push(id.raw());
+        }
+        let union = TypeId::new(pools.type_tags.len()).unwrap();
+        pools.type_tags.push(TypeTag::Union);
+        pools.type_data.push(IrData::new(member_count as u32, offset));
+
+        assert!(pools
+            .to_type(union)
             .unwrap_err()
             .message
             .contains("work limit"));
