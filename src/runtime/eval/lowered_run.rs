@@ -1611,7 +1611,8 @@ fn prepare_dynamic_module(
                 span,
             ));
         }
-        let module_program = Arc::new(
+        let binding_namespace = super::indexed::full::FullProgram::fresh_binding_namespace();
+        let mut module_program =
             super::indexed::full::FullBuilder::build_compact_external_stdlib(
                 &parsed.arena,
                 &declarations,
@@ -1632,8 +1633,9 @@ fn prepare_dynamic_module(
                     message,
                 )
                 .with_span(span)
-            })?,
-        );
+            })?;
+        module_program.set_binding_namespace(binding_namespace);
+        let module_program = Arc::new(module_program);
         let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
         let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
 
@@ -1667,6 +1669,9 @@ fn prepare_dynamic_module(
                     )
                     .with_span(span)
                 })?;
+            if let Some(program) = child.indexed_program.as_mut() {
+                Arc::make_mut(program).set_binding_namespace(binding_namespace);
+            }
             Some(PreparedModuleHarvest {
                 plan,
                 shared: child.lowered_shared_state(),
@@ -7212,16 +7217,24 @@ impl Evaluator {
     ) -> Result<smallvec::SmallVec<[(usize, LoweredValue); 4]>, RuntimeError> {
         let mut values = smallvec::SmallVec::new();
         for capture in &lowered.captures {
-            let Some(binding) = self.lookup(capture.name) else {
+            let binding = match capture.runtime_identity.as_ref() {
+                Some(identity) => self.binding_values.get(identity),
+                None => self.lookup(capture.name),
+            };
+            let Some(binding) = binding else {
                 return Err(RuntimeError::new(
                     "unknown-name",
                     format!("unknown captured name `{}`", capture.name),
                 )
                 .with_span(call_span));
             };
-            let Some(value) = self
-                .lookup_lowered_capture(capture.name, capture.kind)
-                .or_else(|| lowered_value_from_runtime_any(&binding.value))
+            let value = if capture.runtime_identity.is_some() {
+                lowered_value_from_runtime(&binding.value, capture.kind)
+            } else {
+                self.lookup_lowered_capture(capture.name, capture.kind)
+                    .or_else(|| lowered_value_from_runtime_any(&binding.value))
+            };
+            let Some(value) = value
             else {
                 let detail = if capture.kind == LoweredType::Module {
                     format!(
@@ -7266,11 +7279,12 @@ impl Evaluator {
     ) -> Result<(), RuntimeError> {
         for capture in &lowered.captures {
             if capture.mutable {
-                self.assign(
-                    &capture.name.as_str(),
-                    slots[capture.slot].clone().into_value(),
-                    call_span,
-                )?;
+                let value = slots[capture.slot].clone().into_value();
+                if let Some(identity) = capture.runtime_identity.as_ref() {
+                    self.assign_binding_identity(identity, value, call_span)?;
+                } else {
+                    self.assign(&capture.name.as_str(), value, call_span)?;
+                }
             }
         }
         Ok(())
@@ -7643,6 +7657,16 @@ impl Evaluator {
         path: PathValue,
         span: Span,
     ) -> Result<RecordMap, RuntimeError> {
+        let result = self.load_dynamic_module_inner(path, span);
+        self.prune_binding_values();
+        result
+    }
+
+    fn load_dynamic_module_inner(
+        &mut self,
+        path: PathValue,
+        span: Span,
+    ) -> Result<RecordMap, RuntimeError> {
         let module_path = self.host_path(&path);
         let key = crate::loader::module_key(&module_path);
         let display_path = module_path.to_string_lossy().into_owned();
@@ -7736,20 +7760,14 @@ impl Evaluator {
             // Make the module's top-level bindings resolvable so its functions
             // (installed under the module namespace) can read the module-scope
             // values they capture when invoked.
-            for (name, value) in bindings {
+            for (name, binding) in bindings {
                 if self
                     .lookup(name)
                     .is_some_and(|binding| matches!(binding.value, Value::Module(_)))
                 {
                     continue;
                 }
-                self.define(
-                    name,
-                    super::Binding {
-                        value,
-                        mutable: false,
-                    },
-                );
+                self.define(name, binding);
             }
             record
         } else {
@@ -7924,7 +7942,7 @@ impl Evaluator {
         &mut self,
         plan: &super::CompactIndexedRunPlan,
         exported_let_names: &[Name],
-    ) -> Result<(RecordMap, Vec<(Name, Value)>), RuntimeError> {
+    ) -> Result<(RecordMap, Vec<(Name, super::Binding)>), RuntimeError> {
         let mut defers = Vec::new();
         for (index, statement) in plan.statements.iter().enumerate() {
             let span = statement.span;
@@ -7988,7 +8006,7 @@ impl Evaluator {
             .map(|scope| {
                 scope
                     .iter()
-                    .map(|(name, binding)| (*name, binding.value.clone()))
+                    .map(|(name, binding)| (*name, binding.clone()))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();

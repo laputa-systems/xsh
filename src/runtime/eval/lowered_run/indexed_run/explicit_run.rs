@@ -5,7 +5,7 @@ use super::serial_pipeline::{
 };
 use super::super::LoweredRetryDelays;
 use super::{
-    Arc, AssignOp, BTreeMap, BinaryOp, CommandPlan, ControlFlow,
+    Arc, AssignOp, BTreeMap, BinaryOp, BindingNamespaceLease, CommandPlan, ControlFlow,
     Evaluator,
     FormatSpec, FrameStrategy, FullExecution, FullFunctionView, FullPayload, FullProgram, FullTag,
     FunctionHeader,
@@ -551,6 +551,7 @@ proc parent() {
                     crate::runtime::eval::Binding {
                         value: Value::Int(0),
                         mutable: true,
+                        identity: None,
                     },
                 );
                 let mut frames = ExplicitFrames::new(&mut evaluator, &program);
@@ -2860,6 +2861,7 @@ pub(super) struct CallFrame<'p> {
     cancelled: bool,
     pub(super) scope_id: u64,
     pub(super) execution: FullExecution<'p>,
+    _binding_namespace_lease: Option<BindingNamespaceLease>,
     /// Keeps a cross-program frame's interned names current through cleanup.
     _symbol_owner: Option<crate::symbol::SymbolOwnerGuard>,
     pub(super) slots: FrameSlots<'p>,
@@ -3069,6 +3071,7 @@ impl Evaluator {
             cancelled: false,
             scope_id,
             execution: execution.thread_local(),
+            _binding_namespace_lease: None,
             _symbol_owner: None,
             slots: FrameSlots::Lent(slots),
             slot_scopes,
@@ -3565,6 +3568,7 @@ impl<'p> CallFrame<'p> {
             cancelled: false,
             scope_id: state.scope_id,
             execution,
+            _binding_namespace_lease: None,
             _symbol_owner: symbol_owner,
             slots: FrameSlots::Owned(state.slots),
             slot_scopes: state.slot_scopes,
@@ -4519,6 +4523,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.evaluator.trace_lowered_utils_cache_result(*span);
             }
         }
+        self.evaluator.prune_binding_values();
     }
 
     fn resolve_active_call(
@@ -5099,12 +5104,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .evaluator
             .frame_scratch
             .take_slot_scopes(slots.len(), scope_id);
+        let binding_namespace_lease = self
+            .evaluator
+            .retain_binding_namespace(execution.program().binding_namespace());
         self.calls.push(CallFrame {
             owner: FrameOwner::Function(function, kind),
             producer: false,
             cancelled: false,
             scope_id,
             execution,
+            _binding_namespace_lease: Some(binding_namespace_lease),
             _symbol_owner: symbol_owner,
             slots: FrameSlots::Owned(slots),
             slot_scopes,
@@ -11567,12 +11576,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 Err(error)
             }
-            Ok(value) => {
-                write_back?;
-                cleanup?;
-                Ok(value)
-            }
+            Ok(value) => match write_back {
+                Err(error) => Err(error),
+                Ok(()) => cleanup.map(|()| value),
+            },
         };
+        drop(call._binding_namespace_lease.take());
+        self.evaluator.prune_binding_values();
         match (call.return_to, value) {
             (Some(next), Ok(value)) => {
                 let parent = self.calls.len() - 1;

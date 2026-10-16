@@ -315,6 +315,8 @@ impl LoweredTopLevelSlotView<'_> {
             slot: self.slot,
             kind: self.kind.materialize_lowered()?,
             checked_type: None,
+            binding_identity: None,
+            runtime_identity: None,
             mutable: self.mutable,
         })
     }

@@ -71,11 +71,20 @@ impl Evaluator {
             .map_err(|error| indexed_error(error, call_span))?;
         let mut slots = vec![LoweredValue::Unit; view.slot_count()];
         for slot in &top_level_slots {
-            let Some(binding) = self.lookup(slot.name) else {
+            let binding = match slot.runtime_identity.as_ref() {
+                Some(identity) => self.binding_values.get(identity),
+                None => self.lookup(slot.name),
+            };
+            let Some(binding) = binding else {
                 return Ok(None);
             };
-            let Some(value) = lowered_value_from_runtime(&binding.value, slot.kind)
-                .or_else(|| lowered_value_from_runtime_any(&binding.value))
+            let value = if slot.runtime_identity.is_some() {
+                lowered_value_from_runtime(&binding.value, slot.kind)
+            } else {
+                lowered_value_from_runtime(&binding.value, slot.kind)
+                    .or_else(|| lowered_value_from_runtime_any(&binding.value))
+            };
+            let Some(value) = value
             else {
                 return Ok(None);
             };
@@ -125,7 +134,7 @@ impl Evaluator {
                         if let Some(scope) = self.scopes.last() {
                             for (&name, binding) in scope {
                                 if let Value::Module(record) = &binding.value {
-                                    modules_before.push((name, record.clone()));
+                                modules_before.push((name, record.clone(), binding.identity.clone()));
                                 }
                             }
                         }
@@ -145,7 +154,7 @@ impl Evaluator {
                                 .with_span(child_span));
                             }
                         }
-                        for (name, record) in &modules_before {
+                        for (name, record, identity) in &modules_before {
                             if let Some(binding) = self.lookup(*name)
                                 && !matches!(&binding.value, Value::Module(_))
                             {
@@ -154,6 +163,7 @@ impl Evaluator {
                                     Binding {
                                         value: Value::Module(record.clone()),
                                         mutable: false,
+                                        identity: identity.clone(),
                                     },
                                 );
                             }
@@ -163,7 +173,7 @@ impl Evaluator {
                     if let Some(scope) = self.scopes.last() {
                         for (&name, binding) in scope {
                             if let Value::Module(record) = &binding.value {
-                                modules_protected.push((name, record.clone()));
+                                modules_protected.push((name, record.clone(), binding.identity.clone()));
                             }
                         }
                     }
@@ -196,7 +206,7 @@ impl Evaluator {
                         };
                         record_fields.push((export.name, value));
                     }
-                    for (name, module_record) in modules_protected {
+                    for (name, module_record, identity) in modules_protected {
                         if let Some(binding) = self.lookup(name)
                             && !matches!(&binding.value, Value::Module(_))
                         {
@@ -205,6 +215,7 @@ impl Evaluator {
                                 Binding {
                                     value: Value::Module(module_record),
                                     mutable: false,
+                                    identity,
                                 },
                             );
                         }
@@ -214,6 +225,9 @@ impl Evaluator {
                         Binding {
                             value: Value::Module(RecordMap::from_name_values(record_fields)),
                             mutable: false,
+                            identity: view
+                                .writer_identity(import_name, None)
+                                .map_err(|error| indexed_error(error, span))?,
                         },
                     );
                     Flow::Continue(Value::Unit)
@@ -274,7 +288,16 @@ impl Evaluator {
                     {
                         value = Value::Map(Default::default());
                     }
-                    self.define(target, Binding { value, mutable });
+                    self.define(
+                        target,
+                        Binding {
+                            value,
+                            mutable,
+                            identity: view
+                                .writer_identity(target, None)
+                                .map_err(|error| indexed_error(error, call_span))?,
+                        },
+                    );
                     Flow::Continue(Value::Unit)
                 }
                 DriverPayloadView::Assign { target, op, value, span } => {
@@ -324,6 +347,9 @@ impl Evaluator {
                             Binding {
                                 value: slots[slot].clone().into_value(),
                                 mutable,
+                                identity: view
+                                    .writer_identity(name, Some(slot))
+                                    .map_err(|error| indexed_error(error, call_span))?,
                             },
                         );
                     }
@@ -464,13 +490,25 @@ impl Evaluator {
                 if !Self::indexed_root_value_unchanged(slot, previous) {
                     *slot =
                         Self::share_indexed_root_value(std::mem::replace(slot, LoweredValue::Unit));
-                    self.assign(&binding.name.as_str(), slot.clone().into_value(), span)?;
-                } else if scope_changed
-                    && let Some(value) = self
-                        .lookup(binding.name)
-                        .and_then(|binding| lowered_value_from_runtime_any(&binding.value))
-                {
-                    *slot = Self::share_indexed_root_value(value);
+                    let value = slot.clone().into_value();
+                    if let Some(identity) = binding.runtime_identity.as_ref() {
+                        self.assign_binding_identity(identity, value, span)?;
+                    } else {
+                        self.assign(&binding.name.as_str(), value, span)?;
+                    }
+                } else if scope_changed {
+                    let value = match binding.runtime_identity.as_ref() {
+                        Some(identity) => self
+                            .binding_values
+                            .get(identity)
+                            .and_then(|stored| lowered_value_from_runtime(&stored.value, binding.kind)),
+                        None => self
+                            .lookup(binding.name)
+                            .and_then(|binding| lowered_value_from_runtime_any(&binding.value)),
+                    };
+                    if let Some(value) = value {
+                        *slot = Self::share_indexed_root_value(value);
+                    }
                 }
                 *previous = slot.clone();
             }

@@ -439,7 +439,7 @@ use super::{
     COMPACT_COMMAND_BLOCKER_KIND_COUNT, COMPACT_STMT_KIND_COUNT,
     COMPACT_TYPE_EXPR_TAG_COUNT, CompactLowerConstructProbeOutput, Flow, FunctionBuild,
     LowerableFunctions, LoweredAssignPath, LoweredAssignStep, LoweredCallArg, LoweredCompFields,
-    LoweredCompTarget, LoweredFmtPart,
+    LoweredBindingIdentity, LoweredCompTarget, LoweredFmtPart,
     LoweredFunctionBlocker, LoweredFunctionKey, LoweredFunctionKind, LoweredFunctionUnit,
     LoweredModuleExport, LoweredModuleExportKind, LoweredParamChecks, LoweredParamDefaults,
     LoweredParamKind, LoweredParamKinds, LoweredParamNames, LoweredParamRest, LoweredPipelineStage,
@@ -2241,17 +2241,35 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             })
             .filter_map(|(&id, declaration)| {
                 let binding = self.top_level_known.get(&declaration.name)?;
-                binding.slot.then_some((id, declaration.name, binding.kind, binding.mutable))
+                binding.slot.then_some((
+                    id,
+                    declaration.name,
+                    binding.kind,
+                    binding.mutable,
+                    (id != BindingId::args()).then_some(LoweredBindingIdentity {
+                        id,
+                        name: declaration.name,
+                        span: declaration.span,
+                        owner: declaration.namespace,
+                        built_in: false,
+                    }),
+                ))
             })
             .collect::<Vec<_>>();
-        bindings.sort_unstable_by_key(|(_, name, _, _)| *name);
+        bindings.sort_unstable_by_key(|(_, name, _, _, _)| *name);
         let mut captures: LoweredTopLevelSlots = Default::default();
-        for (binding, name, kind, mutable) in bindings {
+        for (binding, name, kind, mutable, binding_identity) in bindings {
             let slot = slots.reserve("captured global");
             let checked_type = self.top_level_known[&name].checked.clone();
             slots.bind_source_at(binding, name, slot, checked_type.clone());
             captures.push(LoweredTopLevelSlot {
-                name, slot, kind, checked_type, mutable,
+                name,
+                slot,
+                kind,
+                checked_type,
+                binding_identity,
+                runtime_identity: None,
+                mutable,
             });
         }
         captures
@@ -3285,6 +3303,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         namespace,
                         exports,
                         checked_type,
+                        binding_identity: self.binding_identity_at(
+                            self.program.arena.stmt(id).span,
+                            namespace,
+                        ),
                         module_statements,
                         span: self.program.arena.stmt(id).span,
                     },
@@ -3312,6 +3334,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 {
                     let mut slots = top_level_slots(known, &self.bodies.resolved_bindings, self.current_namespace);
                     let checked = self.top_level_binding_checked_type(ty, value);
+                    let binding_identities = self
+                        .binding_identities_for_target(target)
+                        .into_iter()
+                        .collect::<Vec<_>>();
                     let source = self.lower_binding_expr_value(
                         ty,
                         checked.as_ref(),
@@ -3334,9 +3360,21 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             }
                         })
                         .collect();
+                    let binding_identities = binding_identities
+                        .into_iter()
+                        .filter_map(|identity| {
+                            slots
+                                .indices
+                                .get(&identity.name)
+                                .copied()
+                                .filter(|_| !known.contains_key(&identity.name))
+                                .map(|slot| (identity, slot))
+                        })
+                        .collect();
                     return Some(self.lowered_top_level_stmt(BuildTopKind::LetRecord {
                             source,
                             fields: field_names,
+                            binding_identities,
                             target,
                             mutable: matches!(
                                 self.program.arena.stmt(id).kind,
@@ -3403,6 +3441,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         target,
                         ty,
                         validation,
+                        binding_identity: self.binding_identity_for_simple_target(id),
                         mutable: matches!(
                             self.program.arena.stmt(id).kind,
                             ArenaStmtKind::Var { .. }
@@ -3469,6 +3508,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         target,
                         ty,
                         validation,
+                        binding_identity: self.binding_identity_for_simple_target(id),
                         mutable: matches!(
                             self.program.arena.stmt(id).kind,
                             ArenaStmtKind::Var { .. }
@@ -3530,7 +3570,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     slots,
                 ))
             }
-            ArenaStmtKind::Guard { .. } => {
+            ArenaStmtKind::Guard { target, .. } => {
                 // The success bindings outlive the statement, so the guard is
                 // the source of a binding step that publishes its new slots.
                 let mut slots = top_level_slots(known, &self.bodies.resolved_bindings, self.current_namespace);
@@ -3543,6 +3583,18 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     .filter(|(name, slot)| outer.get(*name) != Some(*slot))
                     .map(|(name, slot)| (*name, *slot))
                     .collect();
+                let binding_identities = self
+                    .binding_identities_for_target(target)
+                    .into_iter()
+                    .filter_map(|identity| {
+                        slots
+                            .indices
+                            .get(&identity.name)
+                            .copied()
+                            .filter(|_| !outer.contains_key(&identity.name))
+                            .map(|slot| (identity, slot))
+                    })
+                    .collect();
                 let source = push_build_row!(
                     self,
                     expr,
@@ -3554,6 +3606,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 Some(self.lowered_top_level_stmt(BuildTopKind::LetRecord {
                         source,
                         fields,
+                        binding_identities,
                         target: LoweredCompTarget::Discard,
                         mutable: false,
                         span,
@@ -3639,6 +3692,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             slot,
                             kind: binding.kind,
                             checked_type: binding.checked.clone(),
+                            binding_identity: binding.binding_identity,
+                            runtime_identity: None,
                             mutable: binding.mutable,
                         })
                     })
@@ -3727,6 +3782,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                     LoweredTopLevelBinding {
                                         kind: self.top_level_binding(inner, ty, false).kind,
                                         checked: None,
+                                        binding_identity: self
+                                            .binding_identities_for_target(target)
+                                            .into_iter()
+                                            .find(|identity| identity.name == name),
                                         mutable: false,
                                         slot: true,
                                     },
@@ -3739,6 +3798,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                     LoweredTopLevelBinding {
                                         kind: LoweredType::Proc,
                                         checked: None,
+                                        binding_identity: None,
                                         mutable: false,
                                         slot: false,
                                     },
@@ -3751,6 +3811,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                     LoweredTopLevelBinding {
                                         kind: LoweredType::Pure,
                                         checked: None,
+                                        binding_identity: None,
                                         mutable: false,
                                         slot: false,
                                     },
@@ -3768,6 +3829,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             id,
                             namespace,
                             resolved.as_ref(),
+                        ),
+                        binding_identity: self.binding_identity_at(
+                            self.program.arena.stmt(id).span,
+                            namespace,
                         ),
                         mutable: false,
                         slot: true,
@@ -3806,6 +3871,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             LoweredTopLevelBinding {
                                 kind,
                                 checked,
+                                binding_identity: self
+                                    .binding_identities_for_target(target)
+                                    .into_iter()
+                                    .find(|identity| identity.name == name),
                                 mutable,
                                 slot: true,
                             },
@@ -3846,6 +3915,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         LoweredTopLevelBinding {
                             kind,
                             checked,
+                            binding_identity: self
+                                .binding_identities_for_target(target)
+                                .into_iter()
+                                .find(|identity| identity.name == name),
                             mutable: false,
                             slot: true,
                         },
@@ -3885,6 +3958,70 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .cloned()
     }
 
+    fn binding_identity_at(&self, span: Span, name: Name) -> Option<LoweredBindingIdentity> {
+        let id = *self
+            .bodies
+            .resolved_bindings
+            .declaration_sites
+            .get(&(span, name))?;
+        self.binding_identity(id)
+    }
+
+    fn binding_identity(&self, id: BindingId) -> Option<LoweredBindingIdentity> {
+        let declaration = self.bodies.resolved_bindings.declarations.get(&id)?;
+        Some(LoweredBindingIdentity {
+            id,
+            name: declaration.name,
+            span: declaration.span,
+            owner: declaration.namespace,
+            built_in: id == BindingId::args(),
+        })
+    }
+
+    fn binding_identity_for_simple_target(
+        &self,
+        statement: StmtId,
+    ) -> Option<LoweredBindingIdentity> {
+        let target = match self.program.arena.stmt(statement).kind {
+            ArenaStmtKind::Let { target, .. }
+            | ArenaStmtKind::Const { target, .. }
+            | ArenaStmtKind::Var { target, .. } => target,
+            _ => return None,
+        };
+        self.binding_identities_for_target(target).into_iter().next()
+    }
+
+    fn binding_identities_for_target(
+        &self,
+        root: crate::syntax::arena::BindingTargetId,
+    ) -> Vec<LoweredBindingIdentity> {
+        let mut pending = vec![root];
+        let mut identities = Vec::new();
+        while let Some(target) = pending.pop() {
+            match self.program.arena.binding_target(target).kind {
+                ArenaBindingTargetKind::Name(_) => {
+                    if let Some(identity) = self
+                        .bodies
+                        .resolved_bindings
+                        .target(target)
+                        .and_then(|id| self.binding_identity(id))
+                    {
+                        identities.push(identity);
+                    }
+                }
+                ArenaBindingTargetKind::Record { fields, .. } => {
+                    pending.extend(
+                        self.program
+                            .arena
+                            .destructure_fields(fields)
+                            .map(|field| field.target),
+                    );
+                }
+            }
+        }
+        identities
+    }
+
     /// A top-level binding's representation comes from its annotation, else
     /// from the checker's published binding type.
     fn top_level_binding(
@@ -3893,6 +4030,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         ty: Option<TypeExprId>,
         mutable: bool,
     ) -> LoweredTopLevelBinding {
+        let target = match self.program.arena.stmt(id).kind {
+            ArenaStmtKind::Let { target, .. }
+            | ArenaStmtKind::Const { target, .. }
+            | ArenaStmtKind::Var { target, .. } => Some(target),
+            _ => None,
+        };
+        let binding_identity = target
+            .and_then(|target| self.binding_identities_for_target(target).into_iter().next());
         if let Some(ty) = ty {
             #[cfg(all(test, debug_assertions))]
             self.note_checked_type_fact_mismatch(id, ty);
@@ -3905,6 +4050,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     ty,
                 )
                 .cloned(),
+                binding_identity,
                 mutable,
                 slot: true,
             };
@@ -3918,6 +4064,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 .and_then(lowered_checked_type)
                 .unwrap_or(LoweredType::Any),
             checked: checked.filter(|ty| concrete_checked_fact(ty)).cloned(),
+            binding_identity,
             mutable,
             slot: true,
         }
@@ -6612,6 +6759,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         .checked
                         .clone()
                         .map(|ty| self.canonicalize_checked_type(ty)),
+                    binding_identity: binding.binding_identity,
+                    runtime_identity: None,
                     mutable: binding.mutable,
                 })
             })
@@ -6736,6 +6885,7 @@ fn top_level_known_with_runtime_bindings() -> FxHashMap<Name, LoweredTopLevelBin
     let args = LoweredTopLevelBinding {
         kind: LoweredType::List,
         checked: None,
+        binding_identity: None,
         mutable: false,
         slot: true,
     };
