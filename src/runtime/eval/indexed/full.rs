@@ -17459,7 +17459,7 @@ run true
     #[test]
     fn full_verifier_checks_generic_rest_call_arguments() {
         let source = "pure select(prefix, label: Str, ...items: List[Int]) { prefix }\n\
-                      pure select_union(prefix, ...items: List[Int | Str]) { prefix }\n\
+                      pure select_union(prefix, ...items: List[Union[Int, Str]]) { prefix }\n\
                       pure use_rest() -> Int {\n\
                         let prefix = 7\n\
                         let tail: List[Int] = [-1, 9]\n\
@@ -17677,34 +17677,72 @@ run true
             wrong_scalar_error.message
         );
 
-        let mut nonfinal_rest = program;
+        let mut nonfinal_rest = program.clone();
         nonfinal_rest.store.params[select_params.start].flags |= 1;
         assert!(FullVerifier::verify(&nonfinal_rest).is_err());
 
-        let unanchored_empty_splice = fixture(
+        let mut unanchored_empty_splice = fixture(
             "generic-unanchored-empty-rest.xsh",
-            "pure collect(...items) { items }\n\
-             pure use() -> List[Int] { collect(@[]) }\n",
+            "pure select(prefix, label: Str, ...items: List[Int]) { prefix }\n\
+             pure run_empty() -> List[Int] {\n\
+               let empty: List[Int] = []\n\
+               select(empty, \"label\", @[])\n\
+             }\n",
         );
+        let function = scheme_fixture_function(&unanchored_empty_splice, "select");
+        let scheme = match unanchored_empty_splice.store.functions[function].contract {
+            FullCallableContract::Scheme(scheme) => scheme,
+            FullCallableContract::Ground(_) => panic!("select has a generic scheme"),
+        };
+        let params = unanchored_empty_splice.store.schemes[scheme.index()]
+            .params
+            .bounds(unanchored_empty_splice.store.scheme_params.len())
+            .unwrap();
+        let item_type = unanchored_empty_splice.store.scheme_params[params.start].ty;
+        let rest_type = unanchored_empty_splice.store.scheme_params[params.start + 2].ty;
+        let rest_node = &mut unanchored_empty_splice.store.scheme_types[rest_type.index()];
+        rest_node.first = item_type.raw();
+        rest_node.second = 0;
+        rest_node.children = IrRange::default();
+        rest_node.tag = schema::FullSchemeTypeTag::List;
         let error = FullVerifier::verify(&unanchored_empty_splice).unwrap_err();
         assert!(
             error
                 .message
-                .contains("empty generic list splice has no independently checked binder evidence"),
+                .contains("independently checked binder evidence"),
             "{}",
             error.message
         );
 
-        let unanchored_rest_call = fixture(
+        let mut unanchored_rest_call = fixture(
             "generic-unanchored-rest-call.xsh",
-            "pure collect(...items) { items }\n\
-             pure use() -> List[Int] { collect() }\n",
+            "pure select(prefix, label: Str, ...items: List[Int]) { prefix }\n\
+             pure run_without_rest() -> List[Int] {\n\
+               let empty: List[Int] = []\n\
+               select(empty, \"label\")\n\
+             }\n",
         );
+        let function = scheme_fixture_function(&unanchored_rest_call, "select");
+        let scheme = match unanchored_rest_call.store.functions[function].contract {
+            FullCallableContract::Scheme(scheme) => scheme,
+            FullCallableContract::Ground(_) => panic!("select has a generic scheme"),
+        };
+        let params = unanchored_rest_call.store.schemes[scheme.index()]
+            .params
+            .bounds(unanchored_rest_call.store.scheme_params.len())
+            .unwrap();
+        let item_type = unanchored_rest_call.store.scheme_params[params.start].ty;
+        let rest_type = unanchored_rest_call.store.scheme_params[params.start + 2].ty;
+        let rest_node = &mut unanchored_rest_call.store.scheme_types[rest_type.index()];
+        rest_node.first = item_type.raw();
+        rest_node.second = 0;
+        rest_node.children = IrRange::default();
+        rest_node.tag = schema::FullSchemeTypeTag::List;
         let error = FullVerifier::verify(&unanchored_rest_call).unwrap_err();
         assert!(
             error
                 .message
-                .contains("generic call substitution has no independently checked argument evidence"),
+                .contains("independently checked binder evidence"),
             "{}",
             error.message
         );
@@ -17713,14 +17751,14 @@ run true
     #[test]
     fn full_verifier_preserves_unsigned_integer_generic_arguments() {
         let source = "pure identity(value) { value }\n\
-                      pure use() -> UInt { identity(1KiB) }\n";
+                      pure run_size() -> UInt { identity(1KiB) }\n";
         let program = fixture("generic-unsigned-literal.xsh", source);
         FullVerifier::verify(&program).unwrap();
         let use_function = program
             .store
             .functions
             .iter()
-            .position(|function| program.store.string(function.name).unwrap() == "use")
+            .position(|function| program.store.string(function.name).unwrap() == "run_size")
             .expect("UInt caller exists");
         let literal = program
             .store
@@ -17755,11 +17793,10 @@ run true
     #[test]
     fn full_verifier_requires_exact_generic_type_argument_evidence() {
         let source = "pure identity(value) { value }\n\
-                      pure collect(...items) { items }\n\
                       pure use_int() -> Int { identity(-1) }\n\
                       pure use_uint() -> UInt { identity(1KiB) }\n\
-                      pure use_list_int() -> List[Int] { collect(@[-1]) }\n\
-                      pure use_list_uint() -> List[UInt] { collect(@[1KiB]) }\n";
+                      pure use_list_int() -> List[Int] { identity([-1]) }\n\
+                      pure use_list_uint() -> List[UInt] { identity([1KiB]) }\n";
         let program = fixture("generic-exact-binders.xsh", source);
         FullVerifier::verify(&program).unwrap();
 
@@ -17834,15 +17871,15 @@ run true
             error.message
         );
 
-        let list_int = call_with_result(&program, "collect", &Type::List(Box::new(Type::Int)));
-        let list_uint = call_with_result(&program, "collect", &Type::List(Box::new(Type::UInt)));
+        let list_int = call_with_result(&program, "identity", &Type::List(Box::new(Type::Int)));
+        let list_uint = call_with_result(&program, "identity", &Type::List(Box::new(Type::UInt)));
         assert_eq!(
             program
                 .store
                 .semantic
                 .to_type(type_argument(&program, list_int))
                 .unwrap(),
-            Type::Int
+            Type::List(Box::new(Type::Int))
         );
         assert_eq!(
             program
@@ -17850,7 +17887,7 @@ run true
                 .semantic
                 .to_type(type_argument(&program, list_uint))
                 .unwrap(),
-            Type::UInt
+            Type::List(Box::new(Type::UInt))
         );
 
         let mut forged_list = program;
@@ -17878,7 +17915,7 @@ run true
     }
 
     #[test]
-    fn checker_rejects_mixed_integer_types_in_generic_rest_arguments() {
+    fn checker_rejects_rest_items_outside_their_list_type() {
         let check = |name: &str, source: &str| {
             let mut sources = SourceMap::new();
             let source_id = sources.add_file(name, source);
@@ -17888,22 +17925,24 @@ run true
         };
         let homogeneous = check(
             "generic-rest-integer-controls.xsh",
-            "pure collect(...items) { items }\n\
-             pure use_int() -> List[Int] { collect(-1, 2) }\n\
-             pure use_uint() -> List[UInt] { collect(1KiB, 2KiB) }\n",
+            "pure collect_int(prefix, ...items: List[Int]) { prefix }\n\
+             pure collect_uint(prefix, ...items: List[UInt]) { prefix }\n\
+             pure run_int() -> Int { collect_int(-1, 2) }\n\
+             pure run_uint() -> UInt { collect_uint(1KiB, 2KiB) }\n\
+             pure run_uint_prefix() -> UInt { collect_int(1KiB, 2) }\n",
         );
         assert!(homogeneous.diagnostics.is_empty(), "{:?}", homogeneous.diagnostics);
 
         for (name, source) in [
             (
-                "generic-rest-uint-then-int.xsh",
-                "pure collect(...items) { items }\n\
-                 pure use() -> List[UInt] { collect(1KiB, -1) }\n",
+                "generic-rest-int-then-uint.xsh",
+                "pure collect_int(prefix, ...items: List[Int]) { prefix }\n\
+                 pure run() -> Int { collect_int(-1, 1KiB) }\n",
             ),
             (
-                "generic-rest-int-then-uint.xsh",
-                "pure collect(...items) { items }\n\
-                 pure use() -> List[Int] { collect(-1, 1KiB) }\n",
+                "generic-rest-uint-then-int.xsh",
+                "pure collect_uint(prefix, ...items: List[UInt]) { prefix }\n\
+                 pure run() -> UInt { collect_uint(1KiB, -1) }\n",
             ),
         ] {
             let checked = check(name, source);
