@@ -3043,9 +3043,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         BTreeMap<BuildStmtId, SchemeType>,
     )> {
         self.last_blocker_detail = Some((
-            self.program
-                .arena
-                .span(self.program.arena.stmt(statement).span),
+            self.program.arena.stmt(statement).span,
             "generic tail has no checked parameter identity fact".to_string(),
         ));
         None

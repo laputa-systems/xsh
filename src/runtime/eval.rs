@@ -1285,7 +1285,7 @@ struct LoweredTypeCheck {
     name: Arc<str>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LoweredReturnKind {
     Plain(LoweredType),
     Result(LoweredType),
