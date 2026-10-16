@@ -887,6 +887,19 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
+    fn build_instruction_resolution_skips_empty_rows_and_keeps_forwarded_ids() {
+        assert_eq!(
+            super::super::emitted_build_instruction(&[], 0, 0, false).unwrap(),
+            None
+        );
+        assert!(super::super::emitted_build_instruction(&[], 0, 0, true).is_err());
+        assert_eq!(
+            super::super::emitted_build_instruction(&[3, 1], 1, 2, true).unwrap(),
+            Some(1)
+        );
+    }
+
+    #[test]
     fn generic_binders_encode_outside_the_ground_type_pool() {
         crate::symbol::SymbolOwner::new().with_current(|| {
             let binder = SchemeTypeParameterId(7);

@@ -3074,22 +3074,16 @@ impl FullBuilder {
     fn record_checked_call_target(
         &mut self,
         target: CheckedCallTarget,
-        instruction_start: usize,
+        instruction: usize,
     ) -> Result<(), IrBuildError> {
-        let instruction = self
-            .store
-            .tags
-            .len()
-            .checked_sub(1)
-            .filter(|instruction| *instruction >= instruction_start)
-            .ok_or_else(|| {
-                IrBuildError::format(
-                    "checked_call_target_instruction",
-                    None,
-                    0,
-                    self.store.tags.len(),
-                )
-            })?;
+        if instruction >= self.store.tags.len() {
+            return Err(IrBuildError::format(
+                "checked_call_target_instruction",
+                None,
+                0,
+                self.store.tags.len(),
+            ));
+        }
         let function = self
             .function_ids
             .get(&target.function)
@@ -15495,6 +15489,39 @@ no_scheme_body_facts!(BuildPatternId);
 no_scheme_body_facts!(BuildIntId);
 no_scheme_body_facts!(BuildBoolId);
 
+fn emitted_build_instruction(
+    output: &[u32],
+    output_start: usize,
+    instruction_count: usize,
+    required: bool,
+) -> Result<Option<usize>, IrBuildError> {
+    if !required {
+        return Ok(None);
+    }
+    let Some(raw) = output
+        .get(output_start..)
+        .and_then(|instructions| instructions.last())
+        .copied()
+    else {
+        return Err(IrBuildError::format(
+            "indexed_build_instruction",
+            None,
+            0,
+            instruction_count,
+        ));
+    };
+    let instruction = raw as usize;
+    if instruction >= instruction_count {
+        return Err(IrBuildError::format(
+            "indexed_build_instruction",
+            None,
+            0,
+            instruction_count,
+        ));
+    }
+    Ok(Some(instruction))
+}
+
 macro_rules! impl_build_id_codec {
     ($id:ty, $rows:ident, $row:ty, $resource_transfer:literal, $checked_expr_type:literal) => {
         impl FullCodec for $id {
@@ -15556,23 +15583,30 @@ macro_rules! impl_build_id_codec {
                 } else {
                     false
                 };
-                let instruction_start = builder.store.tags.len();
+                let needs_instruction = checked_expr_type.is_some()
+                    || transfers_resource
+                    || checked_call_target.is_some()
+                    || call_instantiation.is_some()
+                    || checked_call_result.is_some()
+                    || scheme_body_type.is_some()
+                    || scheme_tail_type.is_some();
+                let output_start = output.len();
                 row.encode(builder, output)?;
+                let instruction = emitted_build_instruction(
+                    output,
+                    output_start,
+                    builder.store.tags.len(),
+                    needs_instruction,
+                )?;
                 if let Some(ty) = checked_expr_type {
-                    let instruction = builder
-                        .store
-                        .tags
-                        .len()
-                        .checked_sub(1)
-                        .filter(|instruction| *instruction >= instruction_start)
-                        .ok_or_else(|| {
-                            IrBuildError::format(
-                                "indexed_checked_expr_instruction",
-                                None,
-                                0,
-                                builder.store.tags.len(),
-                            )
-                        })?;
+                    let instruction = instruction.ok_or_else(|| {
+                        IrBuildError::format(
+                            "indexed_checked_expr_instruction",
+                            None,
+                            0,
+                            builder.store.tags.len(),
+                        )
+                    })?;
                     if !builder.store.tags[instruction]
                         .kind()
                         .eq(&schema::InstructionKind::Expr)
@@ -15602,20 +15636,14 @@ macro_rules! impl_build_id_codec {
                     });
                 }
                 if transfers_resource {
-                    let instruction = builder
-                        .store
-                        .tags
-                        .len()
-                        .checked_sub(1)
-                        .filter(|instruction| *instruction >= instruction_start)
-                        .ok_or_else(|| {
-                            IrBuildError::format(
-                                "indexed_resource_transfer_instruction",
-                                None,
-                                0,
-                                builder.store.tags.len(),
-                            )
-                        })?;
+                    let instruction = instruction.ok_or_else(|| {
+                        IrBuildError::format(
+                            "indexed_resource_transfer_instruction",
+                            None,
+                            0,
+                            builder.store.tags.len(),
+                        )
+                    })?;
                     if !is_resource_transfer_instruction(builder.store.tags[instruction]) {
                         return Err(IrBuildError::format(
                             "indexed_resource_transfer_tag",
@@ -15627,24 +15655,26 @@ macro_rules! impl_build_id_codec {
                     builder.store.resource_transfers[instruction] = true;
                 }
                 if let Some(target) = checked_call_target {
-                    builder.record_checked_call_target(target, instruction_start)?;
-                }
-                let instruction = builder
-                    .store
-                    .tags
-                    .len()
-                    .checked_sub(1)
-                    .filter(|instruction| *instruction >= instruction_start)
-                    .ok_or_else(|| {
+                    let instruction = instruction.ok_or_else(|| {
                         IrBuildError::format(
-                            "indexed_build_instruction",
+                            "checked_call_target_instruction",
                             None,
                             0,
                             builder.store.tags.len(),
                         )
                     })?;
+                    builder.record_checked_call_target(target, instruction)?;
+                }
                 match (call_instantiation, checked_call_result) {
                     (Some(instantiation), Some(result_type)) => {
+                        let instruction = instruction.ok_or_else(|| {
+                            IrBuildError::format(
+                                "indexed_build_instruction",
+                                None,
+                                0,
+                                builder.store.tags.len(),
+                            )
+                        })?;
                         builder.record_call_instantiation(instruction, &instantiation)?;
                         builder.record_checked_call_result(instruction, &result_type)?;
                     }
@@ -15654,11 +15684,19 @@ macro_rules! impl_build_id_codec {
                             "scheme_call_evidence_pair",
                             None,
                             0,
-                            instruction,
+                            builder.store.tags.len(),
                         ));
                     }
                 }
                 if let Some(ty) = scheme_body_type {
+                    let instruction = instruction.ok_or_else(|| {
+                        IrBuildError::format(
+                            "scheme_body_fact_instruction",
+                            None,
+                            0,
+                            builder.store.tags.len(),
+                        )
+                    })?;
                     let scheme = builder.active_scheme.ok_or_else(|| {
                         IrBuildError::format("scheme_body_fact_without_scheme", None, 0, instruction)
                     })?;
@@ -15677,6 +15715,14 @@ macro_rules! impl_build_id_codec {
                     )?;
                 }
                 if let Some(ty) = scheme_tail_type {
+                    let instruction = instruction.ok_or_else(|| {
+                        IrBuildError::format(
+                            "scheme_tail_fact_instruction",
+                            None,
+                            0,
+                            builder.store.tags.len(),
+                        )
+                    })?;
                     let scheme = builder.active_scheme.ok_or_else(|| {
                         IrBuildError::format("scheme_tail_fact_without_scheme", None, 0, instruction)
                     })?;
