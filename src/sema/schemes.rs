@@ -395,6 +395,13 @@ impl CallInstantiation {
         if type_arguments.values().any(Type::contains_any) {
             return Err(SchemeBuildError::DynamicType);
         }
+        if row_arguments
+            .values()
+            .flat_map(|evidence| evidence.fields.values())
+            .any(Type::contains_any)
+        {
+            return Err(SchemeBuildError::DynamicType);
+        }
         for ty in type_arguments.values().chain(
             row_arguments
                 .values()
@@ -441,6 +448,9 @@ impl CallInstantiation {
 impl RowEvidence {
     pub(crate) fn new(fields: BTreeMap<Name, Type>) -> Result<Self, SchemeBuildError> {
         for ty in fields.values() {
+            if ty.contains_any() {
+                return Err(SchemeBuildError::DynamicType);
+            }
             validate_ground(ty)?;
         }
         Ok(Self { fields })

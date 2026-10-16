@@ -1476,6 +1476,9 @@ impl TypeConstraints {
         let mut access = ResolutionAccess::Journal(changes);
         let shape = self.resolve_row_inner(&shape, depth, &mut access).map_err(Some)?;
         drop(access);
+        if shape.fields.values().any(Type::contains_any) {
+            return Err(None);
+        }
         if let Some(binding) = self.row_binding(root).map_err(Some)?.cloned() {
             return self
                 .unify_rows_inner(&binding.shape, &shape, contribution, depth, changes)
