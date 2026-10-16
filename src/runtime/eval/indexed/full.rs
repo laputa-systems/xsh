@@ -19106,6 +19106,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
                       pure use_list_int() -> List[Int] { identity([-1]) }\n\
                       pure use_list_uint() -> List[UInt] { identity([1KiB]) }\n";
         let program = fixture("generic-exact-binders.xsh", source);
+        let _symbols = program.symbol_owner().enter();
         FullVerifier::verify(&program).unwrap();
 
         let type_argument = |program: &FullProgram, instruction: u32| {
@@ -19250,8 +19251,9 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
     fn full_verifier_authenticates_unsigned_runtime_check_evidence() {
         let source = "pure identity(value) { value }\n\
                       pure use_list_uint() -> List[UInt] { identity([1KiB]) }\n\
-                      pure use_dynamic(raw: Any) -> UInt { identity(raw.require(UInt)?) }\n";
+                      pure use_dynamic(raw: Any) -> Result[UInt] { identity(raw.require(UInt)?) }\n";
         let program = fixture("generic-checked-value-evidence.xsh", source);
+        let _symbols = program.symbol_owner().enter();
         FullVerifier::verify(&program).unwrap();
 
         let list_uint = Type::List(Box::new(Type::UInt));
