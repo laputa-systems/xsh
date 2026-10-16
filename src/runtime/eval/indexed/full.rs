@@ -19471,9 +19471,11 @@ run true
         let program = fixture(
             "direct-typed-callable-let-writer.xsh",
             r#"type Scale = pure(n: Int) -> Int
+type OtherScale = pure(n: Int) -> Str
 pure good(n: Int) -> Int { n }
 pure bad(n: Int) -> Str { "bad" }
 let f: Scale = good
+let bad_value: OtherScale = bad
 pure invoke(n: Int) -> Int { f(n) }
 "#,
         );
@@ -19506,21 +19508,26 @@ pure invoke(n: Int) -> Int { f(n) }
             program.store.driver_steps[step_index].tag,
             FullDriverTag::Let
         );
-        let bad_instruction = program
+        let bad_fact = program
             .store
             .checked_expr_types
             .iter()
+            .copied()
             .find(|fact| {
                 fact.function_ref.is_some_and(|(function, pure)| {
                     pure && function.as_name() == Some(Name::intern("bad"))
                 })
             })
-            .expect("bad function reference has a checked fact")
-            .instruction as usize;
-        assert_eq!(
-            program.store.tags[bad_instruction],
-            FullTag::ExprFunctionRef
-        );
+            .expect("bad function reference has a checked fact");
+        let bad_type = program
+            .store
+            .semantic
+            .to_type(bad_fact.type_id)
+            .unwrap();
+        assert!(matches!(
+            bad_type,
+            Type::Callable(callable) if *callable.sig.return_ty == Type::Str
+        ));
 
         let step_view = program.driver_step_view_absolute(step_index).unwrap();
         let execution = step_view.execution().unwrap();
@@ -19536,12 +19543,37 @@ pure invoke(n: Int) -> Int { f(n) }
             .borrow::<BuildExprId>(&execution)
             .unwrap()
             .raw() as usize;
-        assert_ne!(original_instruction, bad_instruction);
+        assert_eq!(
+            program.store.tags[original_instruction],
+            FullTag::ExprFunctionRef
+        );
+        let original_fact_index = program
+            .store
+            .checked_expr_types
+            .iter()
+            .position(|fact| fact.instruction as usize == original_instruction)
+            .expect("initializer has an authenticated checked fact");
+        assert_eq!(
+            program.store.checked_expr_types[original_fact_index]
+                .function_ref
+                .and_then(|(function, _)| function.as_name()),
+            Some(Name::intern("good"))
+        );
 
         let mut forged = program.clone();
         let payload_start = forged.store.driver_steps[step_index].data.range().start as usize;
-        forged.store.extra[payload_start + value_offset] =
-            u32::try_from(bad_instruction).unwrap();
+        assert_eq!(
+            forged.store.extra[payload_start + value_offset],
+            u32::try_from(original_instruction).unwrap()
+        );
+        let function_ref_payload =
+            forged.store.data[original_instruction].range().start as usize;
+        assert_eq!(forged.store.extra[function_ref_payload], 0);
+        assert_eq!(forged.store.extra[function_ref_payload + 2], 1);
+        forged.store.extra[function_ref_payload + 1] = Name::intern("bad").symbol().raw();
+        forged.store.checked_expr_types[original_fact_index].type_id = bad_fact.type_id;
+        forged.store.checked_expr_types[original_fact_index].function_ref =
+            Some((FunctionName::name(Name::intern("bad")), true));
         assert!(FullVerifier::verify(&forged).is_err());
     }
 
