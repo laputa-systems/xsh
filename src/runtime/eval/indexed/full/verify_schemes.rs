@@ -7,6 +7,7 @@ use super::{
     FullDecoder, FullFunction, FullStore, FullTag, IrFunctionId, IrRange, IrVerifyError, TypeId,
     DRIVER_OWNER_BIT, IR_NONE,
 };
+use super::super::semantic::TypeMaterializationBudget;
 use crate::sema::types::Type;
 use crate::sema::validated::{IntRange, ValidatedType, Validation};
 use crate::symbol::Name;
@@ -28,6 +29,49 @@ struct SchemeScope {
 struct CallSubstitution {
     types: Vec<Type>,
     rows: Vec<BTreeMap<Name, Type>>,
+}
+
+struct SchemeInstantiationBudget {
+    remaining: usize,
+    semantic_types: TypeMaterializationBudget,
+}
+
+impl SchemeInstantiationBudget {
+    fn new(store: &FullStore) -> Self {
+        Self {
+            remaining: scheme_type_work_limit(store),
+            semantic_types: TypeMaterializationBudget::default(),
+        }
+    }
+
+    fn charge(&mut self, amount: usize) -> Result<(), IrVerifyError> {
+        self.remaining = self
+            .remaining
+            .checked_sub(amount)
+            .ok_or_else(|| IrVerifyError::new("generic call type materialization exceeds its work bound"))?;
+        Ok(())
+    }
+
+    fn charge_clone(&mut self, ty: &Type) -> Result<(), IrVerifyError> {
+        let mut pending = vec![ty];
+        while let Some(ty) = pending.pop() {
+            self.charge(1)?;
+            match ty {
+                Type::List(inner)
+                | Type::Stream(inner)
+                | Type::Set(inner)
+                | Type::Optional(inner) => pending.push(inner),
+                Type::Map(key, value) | Type::Result(key, value) => {
+                    pending.push(key);
+                    pending.push(value);
+                }
+                Type::Union(members) => pending.extend(members),
+                Type::Validated(validated) => pending.push(validated.base()),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
 }
 
 struct SchemaCoverage {
@@ -362,7 +406,7 @@ fn visit_scheme_type(
             }
             let raw = TypeId::from_raw(node.first)
                 .ok_or_else(|| IrVerifyError::new("ground scheme type id is invalid"))?;
-            ensure_closed_type(store.semantic.to_type(raw)?)?;
+            ensure_closed_type(&store.semantic.to_type(raw)?)?;
         }
         FullSchemeTypeTag::Parameter => {
             require_empty_children(node.children)?;
@@ -610,7 +654,7 @@ fn verify_schema_expectation(
             "scheme schema argument range is invalid",
         )?;
         for &argument in arguments {
-            ensure_closed_type(store.semantic.to_type(argument)?)?;
+            ensure_closed_type(&store.semantic.to_type(argument)?)?;
         }
     }
     let children = mark_range(
@@ -946,6 +990,7 @@ fn verify_call_instantiations(
             row_rows,
             &mut row_field_coverage,
         )?;
+        let mut materialization = SchemeInstantiationBudget::new(store);
         verify_instantiated_call_arguments(
             store,
             instruction,
@@ -953,12 +998,22 @@ fn verify_call_instantiations(
             scheme,
             scope,
             &substitution,
+            &mut materialization,
         )?;
         let result = checked_expression_type_id(store, instantiation.instruction)
             .ok_or_else(|| IrVerifyError::new("generic call has no checked result type"))?;
-        let checked_result = store.semantic.to_type(result)?;
-        ensure_closed_type(checked_result.clone())?;
-        let expected_result = instantiate_scheme_type(store, scope, scheme.return_type, &substitution, 0)?;
+        let checked_result = store
+            .semantic
+            .to_type_with_budget(result, &mut materialization.semantic_types)?;
+        ensure_closed_type(&checked_result)?;
+        let expected_result = instantiate_scheme_type(
+            store,
+            scope,
+            scheme.return_type,
+            &substitution,
+            &mut materialization,
+            0,
+        )?;
         if checked_result != expected_result {
             return Err(IrVerifyError::new("generic call result does not match its checked instantiation"));
         }
@@ -1031,6 +1086,7 @@ fn build_substitution(
     row_field_coverage: &mut [bool],
 ) -> Result<CallSubstitution, IrVerifyError> {
     let mut types = vec![None; scope.type_parameters.len()];
+    let mut materialization = TypeMaterializationBudget::default();
     let mut type_ids = BTreeSet::new();
     for row in type_rows {
         if !type_ids.insert(row.binder) {
@@ -1039,8 +1095,10 @@ fn build_substitution(
         let Some(&binder) = scope.type_binders.get(&row.binder) else {
             return Err(IrVerifyError::new("generic call type binder is out of scope"));
         };
-        let ty = store.semantic.to_type(row.ty)?;
-        ensure_substitution_type(ty.clone())?;
+        let ty = store
+            .semantic
+            .to_type_with_budget(row.ty, &mut materialization)?;
+        ensure_substitution_type(&ty)?;
         if types[binder].replace(ty).is_some() {
             return Err(IrVerifyError::new("generic call type binder is duplicated"));
         }
@@ -1075,8 +1133,10 @@ fn build_substitution(
             if scope.row_lacks[binder].contains(&name) {
                 return Err(IrVerifyError::new("generic call row evidence violates a lacks constraint"));
             }
-            let ty = store.semantic.to_type(field.ty)?;
-            ensure_substitution_type(ty.clone())?;
+            let ty = store
+                .semantic
+                .to_type_with_budget(field.ty, &mut materialization)?;
+            ensure_substitution_type(&ty)?;
             if fields.insert(name, ty).is_some() {
                 return Err(IrVerifyError::new("generic call row field is duplicated"));
             }
@@ -1101,6 +1161,7 @@ fn verify_instantiated_call_arguments(
     scheme: &FullScheme,
     scope: &SchemeScope,
     substitution: &CallSubstitution,
+    materialization: &mut SchemeInstantiationBudget,
 ) -> Result<(), IrVerifyError> {
     let decoder = decoder_for_instruction(store, instruction)?;
     let view = decoder.expression_view(instruction)?;
@@ -1136,10 +1197,22 @@ fn verify_instantiated_call_arguments(
                 if matches!(argument, super::decode::CallArgView::Splice(_)) && param.flags & 1 == 0 {
                     return Err(IrVerifyError::new("generic call splice targets a non-rest parameter"));
                 }
-                let expected = instantiate_scheme_type(store, scope, scheme_param.ty, substitution, 0)?;
-                let actual = checked_argument_type(store, &decoder, value.raw() as usize)?
+                let expected = instantiate_scheme_type(
+                    store,
+                    scope,
+                    scheme_param.ty,
+                    substitution,
+                    materialization,
+                    0,
+                )?;
+                let actual = checked_argument_type(
+                    store,
+                    &decoder,
+                    value.raw() as usize,
+                    &mut materialization.semantic_types,
+                )?
                     .ok_or_else(|| IrVerifyError::new("generic call argument has no closed checked type"))?;
-                ensure_closed_type(actual.clone())?;
+                ensure_closed_type(&actual)?;
                 if !actual.matches_expected(&expected) {
                     return Err(IrVerifyError::new("generic call argument does not match its checked parameter slot"));
                 }
@@ -1161,13 +1234,14 @@ fn checked_argument_type(
     store: &FullStore,
     decoder: &FullDecoder<'_>,
     instruction: usize,
+    materialization: &mut TypeMaterializationBudget,
 ) -> Result<Option<Type>, IrVerifyError> {
     let instruction = u32::try_from(instruction)
         .map_err(|_| IrVerifyError::new("checked argument instruction is out of bounds"))?;
     if let Some(type_id) = checked_expression_type_id(store, instruction) {
         return store
             .semantic
-            .to_type(type_id)
+            .to_type_with_budget(type_id, materialization)
             .map(Some);
     }
     decoder.derive_checked_expression_type(instruction as usize)
@@ -1212,9 +1286,13 @@ fn verify_row_evidence_match(
             let actual_extras = actual_fields
                 .iter()
                 .filter(|(name, _)| !explicit.contains_key(name))
-                .map(|(name, ty)| (*name, ty.clone()))
+                .map(|(name, ty)| (*name, ty))
                 .collect::<BTreeMap<_, _>>();
-            if actual_extras != *evidence {
+            if actual_extras.len() != evidence.len()
+                || actual_extras
+                    .iter()
+                    .any(|(name, ty)| evidence.get(name).is_none_or(|expected| expected != *ty))
+            {
                 return Err(IrVerifyError::new("generic row substitution disagrees with the checked argument"));
             }
             for (name, field_type) in explicit {
@@ -1388,10 +1466,12 @@ fn instantiate_scheme_type(
     scope: &SchemeScope,
     id: SchemeTypeId,
     substitution: &CallSubstitution,
+    budget: &mut SchemeInstantiationBudget,
     depth: usize,
 ) -> Result<Type, IrVerifyError> {
-    let mut remaining = scheme_type_work_limit(store);
-    instantiate_scheme_type_inner(store, scope, id, substitution, depth, &mut remaining)
+    let ty = instantiate_scheme_type_inner(store, scope, id, substitution, budget, depth)?;
+    ensure_closed_type(&ty)?;
+    Ok(ty)
 }
 
 fn instantiate_scheme_type_inner(
@@ -1399,46 +1479,47 @@ fn instantiate_scheme_type_inner(
     scope: &SchemeScope,
     id: SchemeTypeId,
     substitution: &CallSubstitution,
+    budget: &mut SchemeInstantiationBudget,
     depth: usize,
-    remaining: &mut usize,
 ) -> Result<Type, IrVerifyError> {
     if depth > 128 {
         return Err(IrVerifyError::new("generic call result type nesting is too deep"));
     }
-    *remaining = (*remaining)
-        .checked_sub(1)
-        .ok_or_else(|| IrVerifyError::new("generic call type materialization exceeds its work bound"))?;
+    budget.charge(1)?;
     let node = store.scheme_type(id)?;
     let ty = match node.tag {
         FullSchemeTypeTag::Ground => {
             let id = TypeId::from_raw(node.first)
                 .ok_or_else(|| IrVerifyError::new("ground scheme type id is invalid"))?;
-            store.semantic.to_type(id)?
+            store
+                .semantic
+                .to_type_with_budget(id, &mut budget.semantic_types)?
         }
         FullSchemeTypeTag::Parameter => {
             let binder = node.first as usize;
             if binder >= scope.type_parameters.len() {
                 return Err(IrVerifyError::new("scheme type parameter is out of scope"));
             }
+            budget.charge_clone(&substitution.types[binder])?;
             substitution.types[binder].clone()
         }
-        FullSchemeTypeTag::List => Type::List(Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1, remaining)?)),
-        FullSchemeTypeTag::Stream => Type::Stream(Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1, remaining)?)),
-        FullSchemeTypeTag::Set => Type::Set(Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1, remaining)?)),
-        FullSchemeTypeTag::Optional => Type::Optional(Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1, remaining)?)),
+        FullSchemeTypeTag::List => Type::List(Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, budget, depth + 1)?)),
+        FullSchemeTypeTag::Stream => Type::Stream(Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, budget, depth + 1)?)),
+        FullSchemeTypeTag::Set => Type::Set(Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, budget, depth + 1)?)),
+        FullSchemeTypeTag::Optional => Type::Optional(Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, budget, depth + 1)?)),
         FullSchemeTypeTag::Map => Type::Map(
-            Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1, remaining)?),
-            Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.second)?, substitution, depth + 1, remaining)?),
+            Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, budget, depth + 1)?),
+            Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.second)?, substitution, budget, depth + 1)?),
         ),
         FullSchemeTypeTag::Result => Type::Result(
-            Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1, remaining)?),
-            Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.second)?, substitution, depth + 1, remaining)?),
+            Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, budget, depth + 1)?),
+            Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.second)?, substitution, budget, depth + 1)?),
         ),
         FullSchemeTypeTag::Record => {
             let mut fields = BTreeMap::new();
             for field in bounded(node.children, &store.scheme_fields, "scheme record field range is invalid")? {
                 let name = Name::intern(store.string(field.name)?);
-                let ty = instantiate_scheme_type_inner(store, scope, field.ty, substitution, depth + 1, remaining)?;
+                let ty = instantiate_scheme_type_inner(store, scope, field.ty, substitution, budget, depth + 1)?;
                 if fields.insert(name, ty).is_some() {
                     return Err(IrVerifyError::new("scheme record fields are duplicated"));
                 }
@@ -1449,6 +1530,8 @@ fn instantiate_scheme_type_inner(
                     return Err(IrVerifyError::new("scheme row parameter is out of scope"));
                 }
                 for (name, ty) in &substitution.rows[binder] {
+                    budget.charge(1)?;
+                    budget.charge_clone(ty)?;
                     if fields.insert(*name, ty.clone()).is_some() {
                         return Err(IrVerifyError::new("generic row evidence repeats a required field"));
                     }
@@ -1459,7 +1542,7 @@ fn instantiate_scheme_type_inner(
         FullSchemeTypeTag::Union => {
             let members = bounded(node.children, &store.scheme_children, "scheme union child range is invalid")?
                 .iter()
-                .map(|child| instantiate_scheme_type_inner(store, scope, *child, substitution, depth + 1, remaining))
+                .map(|child| instantiate_scheme_type_inner(store, scope, *child, substitution, budget, depth + 1))
                 .collect::<Result<Vec<_>, _>>()?;
             if crate::sema::types::union_member_error(&members).is_some() {
                 return Err(IrVerifyError::new("instantiated generic union is invalid"));
@@ -1467,7 +1550,7 @@ fn instantiate_scheme_type_inner(
             Type::Union(members)
         }
         FullSchemeTypeTag::Validated => {
-            let base = instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1, remaining)?;
+            let base = instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, budget, depth + 1)?;
             let row = *store
                 .scheme_validations
                 .get(node.second as usize)
@@ -1479,7 +1562,6 @@ fn instantiate_scheme_type_inner(
             ))
         }
     };
-    ensure_closed_type(ty.clone())?;
     Ok(ty)
 }
 
@@ -1542,7 +1624,7 @@ fn decoder_for_function(store: &FullStore, function_index: usize) -> Result<Full
     })
 }
 
-fn ensure_closed_type(ty: Type) -> Result<(), IrVerifyError> {
+fn ensure_closed_type(ty: &Type) -> Result<(), IrVerifyError> {
     if ty.contains_inference() || ty.contains_recovery() {
         return Err(IrVerifyError::new(
             "scheme type contains an inference or recovery type",
@@ -1551,8 +1633,8 @@ fn ensure_closed_type(ty: Type) -> Result<(), IrVerifyError> {
     Ok(())
 }
 
-fn ensure_substitution_type(ty: Type) -> Result<(), IrVerifyError> {
-    ensure_closed_type(ty.clone())?;
+fn ensure_substitution_type(ty: &Type) -> Result<(), IrVerifyError> {
+    ensure_closed_type(ty)?;
     if ty.contains_any() {
         return Err(IrVerifyError::new(
             "generic call substitution contains a dynamic type",
@@ -1582,6 +1664,50 @@ fn mark_range<'a, T>(
     }
     coverage[bounds.clone()].fill(true);
     Ok(&values[bounds])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::super::semantic::SemanticPoolBuilder;
+
+    #[test]
+    fn substitutions_share_one_type_materialization_budget() {
+        let mut store = FullStore::default();
+        let mut semantic = SemanticPoolBuilder::default();
+        let mut ty = Type::Int;
+        for _ in 0..15 {
+            ty = Type::Result(Box::new(ty.clone()), Box::new(ty));
+        }
+        let type_id = semantic.intern_type(&mut store.semantic, &ty).unwrap();
+        assert!(store.semantic.to_type(type_id).is_ok());
+
+        let scope = SchemeScope {
+            type_parameters: vec![
+                FullSchemeTypeParameter { id: 10, binder: 0 },
+                FullSchemeTypeParameter { id: 11, binder: 1 },
+            ],
+            row_parameters: Vec::new(),
+            type_binders: BTreeMap::from([(10, 0), (11, 1)]),
+            row_binders: BTreeMap::new(),
+            row_lacks: Vec::new(),
+        };
+        let type_rows = [
+            FullTypeArgument {
+                binder: 10,
+                ty: type_id,
+            },
+            FullTypeArgument {
+                binder: 11,
+                ty: type_id,
+            },
+        ];
+        let error = build_substitution(&store, &scope, &type_rows, &[], &mut [])
+            .err()
+            .expect("aggregate type materialization should exceed the shared budget");
+
+        assert!(error.message.contains("semantic type materialization exceeds its work limit"));
+    }
 }
 
 fn require_empty_children(range: IrRange) -> Result<(), IrVerifyError> {

@@ -16903,8 +16903,8 @@ run true
     }
 
     fn imported_scheme_fixture_after_frontend_drop() -> FullProgram {
-        let entry_source = "use model\npure main() -> Bool {\n  let checked: Bool = model.identity(false)\n  assert checked == false\n  let projected: Str = model.name_of({name: \"package\", version: \"1.0\"})\n  projected == \"package\"\n}\n";
-        let model_source = "export pure identity(value) { value }\nexport pure name_of(value) { value.name }\nexport pure dynamic(value: Any) -> Any { value }\n";
+        let entry_source = "use model\nproc main() [error] -> Result[Unit] {\n  assert model.identity(false) == false\n  assert model.name_of({name: \"package\", version: \"1.0\"}) == \"package\"\n  return Ok()\n}\n";
+        let model_source = "##! Exports used by the generic callable verifier.\n## Returns its input unchanged.\nexport pure identity(value) { value }\n## Projects the package name.\nexport pure name_of(value) { value.name }\n## Exposes a declared dynamic contract.\nexport pure dynamic(value: Any) -> Any { value }\n";
         let mut sources = SourceMap::new();
         let entry_source_id = sources.add_file("entry.xsh", entry_source);
         let model_source_id = sources.add_file("model.xsh", model_source);
@@ -16991,12 +16991,15 @@ run true
                 let result = evaluator
                     .call_indexed_direct(
                         LoweredFunctionKey::Name(program_name(&program, "main")),
-                        LoweredFunctionKind::Pure,
+                        LoweredFunctionKind::Proc,
                         &[],
                         Span::new(program.store.source_id, 0, 0),
                     )
                     .expect("generic importer exists");
-                assert_eq!(result.unwrap(), Value::Bool(true));
+                assert_eq!(
+                    result.unwrap(),
+                    Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Unit)))
+                );
             }
         });
     }
