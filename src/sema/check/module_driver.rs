@@ -1309,7 +1309,6 @@ mod tests {
             false_value.return_type(),
             &SchemeType::Ground(Type::Bool)
         );
-
         let name_of = exported_scheme(&facts, "name_of");
         let [type_binder] = name_of.type_parameters() else {
             panic!("name_of has exactly one type binder: {name_of:?}");
