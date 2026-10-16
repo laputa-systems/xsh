@@ -1,5 +1,5 @@
 use super::{
-    Arc, AssignOp, BTreeMap, BinaryOp, Binding, BindingNamespaceLease, CommandPlan, ControlFlow, Duration, DurationValue,
+    Arc, AssignOp, BTreeMap, BinaryOp, Binding, CommandPlan, ControlFlow, Duration, DurationValue,
     Evaluator, FileRedirectionMode, Flow, FormatSpec, FunctionHeader, FunctionName,
     LoweredFunctionKey, LoweredFunctionKind, LoweredMapCursor,
     LoweredModuleExportKind, LoweredProjectedReduceState, LoweredReduceProjection,
@@ -45,6 +45,7 @@ use super::{
 };
 use crate::map_key::MapKey;
 use crate::runtime::eval::BuildExprId;
+use crate::runtime::eval::BindingNamespaceLease;
 use crate::runtime::eval::route_witness::{
     RouteWitnessMode, recursive_route,
 };

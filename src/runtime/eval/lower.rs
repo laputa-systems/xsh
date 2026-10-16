@@ -4014,6 +4014,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         self.program
                             .arena
                             .destructure_fields(fields)
+                            .iter()
                             .map(|field| field.target),
                     );
                 }

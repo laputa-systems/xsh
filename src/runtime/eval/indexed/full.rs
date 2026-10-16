@@ -1680,6 +1680,7 @@ impl FullProgram {
             } => vec![(alias.unwrap_or(namespace), None)],
             schema::DriverPayloadView::Let { target, .. } => vec![(target, None)],
             schema::DriverPayloadView::LetRecord { fields, .. } => fields
+                .collect::<Result<Vec<_>, _>>()?
                 .into_iter()
                 .map(|(name, slot)| (name, Some(slot)))
                 .collect(),
@@ -3256,14 +3257,15 @@ impl FullBuilder {
             .and_then(|index| index.checked_add(1))
             .filter(|raw| *raw != IR_NONE)
             .ok_or_else(|| IrBuildError::format("driver_program_overflow", None, 0, 0))?;
+        let owner = module_owner
+            .map(|owner| self.intern_string(&owner.as_str()).map(IrStringId::raw))
+            .transpose()?
+            .unwrap_or(IR_NONE);
         self.store.driver_programs.push(FullDriverProgram {
             steps,
             regions,
             effects,
-            owner: module_owner
-                .map(|owner| self.intern_string(&owner.as_str()).map(IrStringId::raw))
-                .transpose()?
-                .unwrap_or(IR_NONE),
+            owner,
         });
         Ok(program_id)
     }
@@ -5730,7 +5732,7 @@ impl<'a> FullDecoder<'a> {
                 let actual_type = match validation {
                     Some(validation) => Some(validation.ty),
                     None if ty == Some(LoweredType::Any) => Some(Type::Any),
-                    None => decoder.derive_checked_expression_type(value.raw() as usize)?,
+                    None => decoder.derive_checked_expression_type(value.index())?,
                 };
                 self.checked_writer_slot_type(
                     binding_identity,
@@ -5749,7 +5751,7 @@ impl<'a> FullDecoder<'a> {
                     return Ok(None);
                 }
                 let Some(source_type) =
-                    decoder.derive_checked_expression_type(source.raw() as usize)?
+                    decoder.derive_checked_expression_type(source.index())?
                 else {
                     return Ok(None);
                 };
@@ -5769,7 +5771,7 @@ impl<'a> FullDecoder<'a> {
                 self.checked_writer_slot_type(
                     binding_identity,
                     &self.store.driver_slots[slots],
-                    Some(field_type),
+                    Some(field_type.clone()),
                 )
             }
             _ => Ok(None),
@@ -18486,7 +18488,7 @@ run true
             .iter()
             .position(|function| program.store.string(function.name).unwrap() == "parameter_shadow")
             .expect("parameter shadow function exists");
-        let parameter_captures = program.store.functions[parameter_shadow]
+        let mut parameter_captures = program.store.functions[parameter_shadow]
             .captures
             .bounds(program.store.captures.len())
             .unwrap();

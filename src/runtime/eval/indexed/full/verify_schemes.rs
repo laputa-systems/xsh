@@ -13,6 +13,7 @@ use crate::sema::validated::{IntRange, ValidatedType, Validation};
 use crate::symbol::Name;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 const SCHEME_TYPE_WORK_PER_NODE: usize = 8;
@@ -1720,6 +1721,7 @@ fn decoder_for_instruction(
                 slot_count: step.slot_count,
                 pattern_ceiling: Cell::new(usize::MAX),
                 local_immutable_let_initializers: RefCell::default(),
+                binding_identity_stack: Rc::new(RefCell::new(BTreeSet::new())),
                 proven_callable_writers: RefCell::default(),
                 function_signature_index: None,
                 return_analysis: RefCell::default(),
@@ -1747,6 +1749,7 @@ fn decoder_for_function(store: &FullStore, function_index: usize) -> Result<Full
         slot_count: function.slot_count,
         pattern_ceiling: Cell::new(usize::MAX),
         local_immutable_let_initializers: RefCell::default(),
+        binding_identity_stack: Rc::new(RefCell::new(BTreeSet::new())),
         proven_callable_writers: RefCell::default(),
         function_signature_index: None,
         return_analysis: RefCell::default(),
