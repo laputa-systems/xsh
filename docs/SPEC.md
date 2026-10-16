@@ -3766,12 +3766,15 @@ quantified parameters. Required parameters in `proc` and `stream` declarations,
 callable types, and module contracts still need annotations.
 
 When a checked pure signature retains quantified type or row variables, its
-executable body must consist of one value tail: either a bare parameter name or
-a chain of ordinary required `.field` projections rooted at a parameter. The
-body cannot contain other statements, an explicit `return`, operators,
-optional field access, indexing, calls, or constructed values. The checker
-reports `check.local-inference` when a quantified body falls outside this
-shape. A fully concrete inferred signature has no such body restriction.
+executable body must consist of one value tail rooted at a parameter. The tail
+may be a bare parameter name, a chain of ordinary required `.field`
+projections, or a chain that also calls statically selected quantified pure
+functions. Each call must supply the target's one required parameter as one
+positional argument. The body cannot contain other statements, an explicit
+`return`, operators, optional field access, indexing, calls to monomorphic or
+dynamically selected functions, or constructed values. The checker reports
+`check.local-inference` when a quantified body falls outside this shape. A
+fully concrete inferred signature has no such body restriction.
 
 At a direct call to an inferred quantified pure declaration, supply all fixed
 required parameters first. Zero or more trailing rest items or list splices may
