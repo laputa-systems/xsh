@@ -4,7 +4,7 @@ use super::{
     RuntimeError, Span, StmtFlow, Type, Value,
     bind_lowered_comp_target, compound_assignment_value, indexed_error,
     lowered_stmt_flow_to_flow, lowered_type_name,
-    lowered_value_from_runtime, lowered_value_from_runtime_any, runtime_error_from_value,
+    lowered_value_from_runtime, runtime_error_from_value,
     ValueView, value_matches_static_type,
 };
 use crate::symbol::QualifiedName;
@@ -71,23 +71,35 @@ impl Evaluator {
             .map_err(|error| indexed_error(error, call_span))?;
         let mut slots = vec![LoweredValue::Unit; view.slot_count()];
         for slot in &top_level_slots {
-            let binding = match slot.runtime_identity.as_ref() {
-                Some(identity) => self.binding_values.get(identity),
-                None => self.lookup(slot.name),
-            };
-            let Some(binding) = binding else {
-                return Ok(None);
-            };
-            let value = if slot.runtime_identity.is_some() {
-                lowered_value_from_runtime(&binding.value, slot.kind)
-            } else {
-                lowered_value_from_runtime(&binding.value, slot.kind)
-                    .or_else(|| lowered_value_from_runtime_any(&binding.value))
-            };
-            let Some(value) = value
-            else {
-                return Ok(None);
-            };
+            let identity = slot.runtime_identity.as_ref().ok_or_else(|| {
+                RuntimeError::new("indexed-ir", "driver slot has no lexical binding identity")
+                    .with_span(call_span)
+            })?;
+            let binding = self.binding_by_identity(identity).ok_or_else(|| {
+                RuntimeError::new(
+                    "unknown-name",
+                    format!("unknown captured binding `{}`", slot.name),
+                )
+                .with_span(call_span)
+            })?;
+            let value = lowered_value_from_runtime(&binding.value, slot.kind).ok_or_else(|| {
+                RuntimeError::new(
+                    "type-error",
+                    format!("driver binding `{}` no longer matches its checked type", slot.name),
+                )
+                .with_span(call_span)
+            })?;
+            if identity.is_script_args()
+                && slot.checked_type.as_ref().is_some_and(|ty| {
+                    !value_matches_static_type(ValueView::Runtime(&binding.value), ty)
+                })
+            {
+                return Err(RuntimeError::new(
+                    "type-error",
+                    "script arguments do not match their checked type",
+                )
+                .with_span(call_span));
+            }
             slots[slot.slot] = Self::share_indexed_root_value(value);
         }
         let previous_root_slots = self
@@ -301,6 +313,9 @@ impl Evaluator {
                     Flow::Continue(Value::Unit)
                 }
                 DriverPayloadView::Assign { target, op, value, span } => {
+                    let identity = view
+                        .assignment_identity(target, binding_identity)
+                        .map_err(|error| indexed_error(error, call_span))?;
                     let value =
                         match self.eval_indexed_expr(&execution, value.raw(), &mut slots, call_span)? {
                             ControlFlow::Continue(value) => value.into_value(),
@@ -314,14 +329,14 @@ impl Evaluator {
                         value
                     } else {
                         let current = self
-                            .lookup(target)
+                            .binding_by_identity(&identity)
                             .map(|binding| binding.value.clone())
                             .ok_or_else(|| {
                                 RuntimeError::new("unresolved-name", target).with_span(span)
                             })?;
                         compound_assignment_value(op, current, value, span)?
                     };
-                    self.assign(&target.as_str(), value, span)?;
+                    self.assign_binding_identity(&identity, value, span)?;
                     Flow::Continue(Value::Unit)
                 }
                 DriverPayloadView::LetRecord {
@@ -401,12 +416,39 @@ impl Evaluator {
                 } => {
                     let mut materialized_slots: Vec<LoweredTopLevelSlot> =
                         Vec::with_capacity(hook_slots.len());
+                    let driver_slots = view
+                        .slots()
+                        .map_err(|error| indexed_error(error, call_span))?;
                     for slot in hook_slots.by_ref() {
-                        materialized_slots.push(
-                            slot.map_err(|error| indexed_error(error, call_span))?
-                                .materialize()
-                                .map_err(|error| indexed_error(error, call_span))?,
-                        );
+                        let slot = slot
+                            .map_err(|error| indexed_error(error, call_span))?
+                            .materialize()
+                            .map_err(|error| indexed_error(error, call_span))?;
+                        let driver_slot = driver_slots
+                            .iter()
+                            .find(|driver_slot| {
+                                driver_slot.slot == slot.slot && driver_slot.name == slot.name
+                            })
+                            .ok_or_else(|| {
+                                RuntimeError::new(
+                                    "indexed-ir",
+                                    "signal hook slot has no driver slot authority",
+                                )
+                                .with_span(call_span)
+                            })?;
+                        let identity = driver_slot.runtime_identity.clone()
+                            .ok_or_else(|| {
+                                RuntimeError::new(
+                                    "indexed-ir",
+                                    "signal hook slot has no lexical binding identity",
+                                )
+                                .with_span(call_span)
+                            })?;
+                        materialized_slots.push(LoweredTopLevelSlot {
+                            runtime_identity: Some(identity),
+                            checked_type: driver_slot.checked_type.clone(),
+                            ..slot
+                        });
                     }
                     let program = Arc::clone(
                         self.indexed_program
@@ -491,24 +533,37 @@ impl Evaluator {
                     *slot =
                         Self::share_indexed_root_value(std::mem::replace(slot, LoweredValue::Unit));
                     let value = slot.clone().into_value();
-                    if let Some(identity) = binding.runtime_identity.as_ref() {
-                        self.assign_binding_identity(identity, value, span)?;
-                    } else {
-                        self.assign(&binding.name.as_str(), value, span)?;
-                    }
+                    let identity = binding.runtime_identity.as_ref().ok_or_else(|| {
+                        RuntimeError::new(
+                            "indexed-ir",
+                            "driver slot has no lexical binding identity",
+                        )
+                        .with_span(span)
+                    })?;
+                    self.assign_binding_identity(identity, value, span)?;
                 } else if scope_changed {
-                    let value = match binding.runtime_identity.as_ref() {
-                        Some(identity) => self
-                            .binding_values
-                            .get(identity)
-                            .and_then(|stored| lowered_value_from_runtime(&stored.value, binding.kind)),
-                        None => self
-                            .lookup(binding.name)
-                            .and_then(|binding| lowered_value_from_runtime_any(&binding.value)),
-                    };
-                    if let Some(value) = value {
-                        *slot = Self::share_indexed_root_value(value);
-                    }
+                    let identity = binding.runtime_identity.as_ref().ok_or_else(|| {
+                        RuntimeError::new(
+                            "indexed-ir",
+                            "driver slot has no lexical binding identity",
+                        )
+                        .with_span(span)
+                    })?;
+                    let stored = self.binding_by_identity(identity).ok_or_else(|| {
+                        RuntimeError::new(
+                            "unknown-name",
+                            format!("unknown captured binding `{}`", binding.name),
+                        )
+                        .with_span(span)
+                    })?;
+                    let value = lowered_value_from_runtime(&stored.value, binding.kind).ok_or_else(|| {
+                        RuntimeError::new(
+                            "type-error",
+                            format!("driver binding `{}` no longer matches its checked type", binding.name),
+                        )
+                        .with_span(span)
+                    })?;
+                    *slot = Self::share_indexed_root_value(value);
                 }
                 *previous = slot.clone();
             }

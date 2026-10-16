@@ -95,14 +95,16 @@ instantiations supply concrete types. The lowerer never substitutes `Any` for
 a scheme parameter. A quantified pure declaration with any defaulted
 parameter is not lowerable, even when checking succeeds.
 
-The private Full IR gives each captured lexical binding with a resolved
-writer a dense identity and owner. One driver writer must define each identity,
-and the verifier matches that writer to its payload name, slot, owner, and
-source span. The verifier derives the writer's actual type from runtime
-validation, a registered module type, or its initializer, then checks the
-capture type against that result. Runtime capture lookup uses the same
-identity to select the defining value. A name-only lookup does not satisfy
-this invariant. A capture without a proven source type remains available to
+The private Full IR gives each ordinary captured lexical binding a dense
+identity and owner. Each identity must have exactly one driver writer, and the
+verifier matches that writer to its payload name, slot, owner, and source span.
+The verifier derives the writer's actual type from runtime validation, a
+registered module type, or its initializer, then checks the capture type
+against that result. Runtime capture lookup uses the same identity to select
+the defining value. A name-only lookup does not satisfy this invariant. The
+built-in `args` binding is the only writerless exception. Its captures must be
+immutable and typed `List[Str]` or `List[Bytes]`, and runtime checks the value
+against that type. A capture without a proven source type remains available to
 ordinary execution but cannot justify a generic substitution.
 
 The first checkpoint leaves the approved broader acceptance in force. Later

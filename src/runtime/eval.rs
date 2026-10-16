@@ -574,6 +574,31 @@ pub(super) struct RuntimeBindingIdentity {
     owner: Option<Arc<str>>,
 }
 
+impl RuntimeBindingIdentity {
+    pub(super) fn script_args() -> Self {
+        static IDENTITY: std::sync::OnceLock<RuntimeBindingIdentity> = std::sync::OnceLock::new();
+        IDENTITY
+            .get_or_init(|| Self {
+                namespace: 0,
+                name: Arc::from("args"),
+                source: Arc::from(""),
+                start: 0,
+                len: 0,
+                owner: None,
+            })
+            .clone()
+    }
+
+    pub(super) fn is_script_args(&self) -> bool {
+        self.namespace == 0
+            && self.name.as_ref() == "args"
+            && self.source.is_empty()
+            && self.start == 0
+            && self.len == 0
+            && self.owner.is_none()
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct BindingNamespaceLeases {
     active: Arc<Mutex<FxHashMap<u64, usize>>>,
@@ -1276,6 +1301,7 @@ enum BuildTopKind {
     },
     Assign {
         target: Name,
+        binding_identity: LoweredBindingIdentity,
         op: AssignOp,
         value: BuildExprId,
         span: Span,
@@ -3228,7 +3254,7 @@ impl Evaluator {
             Binding {
                 value: argv,
                 mutable: false,
-                identity: None,
+                identity: Some(RuntimeBindingIdentity::script_args()),
             },
         );
         evaluator
@@ -3824,15 +3850,43 @@ impl Evaluator {
         let slot_count = hook.indexed_body.slot_count;
         let mut slots = vec![LoweredValue::Unit; slot_count];
         for slot_info in &hook.lowered_slots {
-            let binding = match slot_info.runtime_identity.as_ref() {
-                Some(identity) => self.binding_values.get(identity),
-                None => self.lookup(slot_info.name),
+            let Some(identity) = slot_info.runtime_identity.as_ref() else {
+                self.scopes = saved_scopes;
+                return Err(RuntimeError::new(
+                    "indexed-ir",
+                    "signal hook slot has no lexical binding identity",
+                )
+                .with_span(call_span));
             };
-            if let Some(binding) = binding {
-                if let Some(value) = lowered_value_from_runtime(&binding.value, slot_info.kind) {
-                    slots[slot_info.slot] = value;
-                }
+            let Some(binding) = self.binding_by_identity(identity) else {
+                self.scopes = saved_scopes;
+                return Err(RuntimeError::new(
+                    "unknown-name",
+                    format!("unknown captured binding `{}`", slot_info.name),
+                )
+                .with_span(call_span));
+            };
+            if identity.is_script_args()
+                && slot_info.checked_type.as_ref().is_some_and(|ty| {
+                    !value_matches_static_type(ValueView::Runtime(&binding.value), ty)
+                })
+            {
+                self.scopes = saved_scopes;
+                return Err(RuntimeError::new(
+                    "type-error",
+                    "script arguments do not match their checked type",
+                )
+                .with_span(call_span));
             }
+            let Some(value) = lowered_value_from_runtime(&binding.value, slot_info.kind) else {
+                self.scopes = saved_scopes;
+                return Err(RuntimeError::new(
+                    "type-error",
+                    format!("signal hook binding `{}` no longer matches its checked type", slot_info.name),
+                )
+                .with_span(call_span));
+            };
+            slots[slot_info.slot] = value;
         }
         let indexed_body = &hook.indexed_body;
         let program = Arc::clone(&indexed_body.program);
@@ -4360,7 +4414,11 @@ impl Evaluator {
             }).collect::<Option<Vec<_>>>().ok_or_else(|| compact_lowerability_diagnostic(
                 zero_span(), "byte script arguments must be bytes or UTF-8 words",
                 DiagnosticCode::CompactMainArgs))?;
-            self.define("args", Binding { value: Value::List(words), mutable: false, identity: None });
+            self.define("args", Binding {
+                value: Value::List(words),
+                mutable: false,
+                identity: Some(RuntimeBindingIdentity::script_args()),
+            });
         }
         self.install_compact_runtime_declarations(&declarations);
         let source_id = program.source_text_source_id().unwrap_or(source_id);
@@ -5971,10 +6029,37 @@ impl Evaluator {
 
     fn lookup<N: Into<Name>>(&self, name: N) -> Option<&Binding> {
         let name = name.into();
-        self.scopes.iter().rev().find_map(|scope| scope.get(&name))
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(&name))
+            .or_else(|| {
+                (name == Name::intern("args"))
+                    .then(|| self.binding_values.get(&RuntimeBindingIdentity::script_args()))
+                    .flatten()
+            })
     }
 
     fn define<N: Into<Name>>(&mut self, name: N, binding: Binding) {
+        if let Some(identity) = binding
+            .identity
+            .as_ref()
+            .filter(|identity| identity.is_script_args())
+            .cloned()
+        {
+            let mut binding = binding;
+            binding.identity = None;
+            Arc::make_mut(&mut self.binding_values).insert(identity, binding);
+            return;
+        }
+        self.publish_binding_identity(&binding);
+        self.scopes
+            .last_mut()
+            .expect("evaluator has a scope")
+            .insert(name.into(), binding);
+    }
+
+    pub(super) fn publish_binding_identity(&mut self, binding: &Binding) {
         if let Some(identity) = binding.identity.clone() {
             Arc::make_mut(&mut self.binding_values).insert(
                 identity,
@@ -5985,14 +6070,18 @@ impl Evaluator {
                 },
             );
         }
-        self.scopes
-            .last_mut()
-            .expect("evaluator has a scope")
-            .insert(name.into(), binding);
+    }
+
+    pub(super) fn binding_by_identity(
+        &self,
+        identity: &RuntimeBindingIdentity,
+    ) -> Option<&Binding> {
+        self.binding_values.get(identity)
     }
 
     fn prune_binding_values(&mut self) {
         let mut namespaces = FxHashSet::default();
+        namespaces.insert(0);
         if let Some(program) = &self.indexed_program {
             namespaces.insert(program.binding_namespace());
         }

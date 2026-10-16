@@ -525,7 +525,9 @@ export proc reload_then_increment(path: Path, replacement: Str) [fs, error] -> R
 """
   let output = test.run_script(
     ctx,
-    r"""type ReloadingModule = module {
+    r"""use state
+
+type ReloadingModule = module {
   export proc reload_then_increment(path: Path, replacement: Str) [fs, error] -> Result[Int, Error]
 }
 

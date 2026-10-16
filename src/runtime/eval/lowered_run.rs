@@ -7217,10 +7217,11 @@ impl Evaluator {
     ) -> Result<smallvec::SmallVec<[(usize, LoweredValue); 4]>, RuntimeError> {
         let mut values = smallvec::SmallVec::new();
         for capture in &lowered.captures {
-            let binding = match capture.runtime_identity.as_ref() {
-                Some(identity) => self.binding_values.get(identity),
-                None => self.lookup(capture.name),
-            };
+            let identity = capture.runtime_identity.as_ref().ok_or_else(|| {
+                RuntimeError::new("indexed-ir", "capture has no lexical binding identity")
+                    .with_span(call_span)
+            })?;
+            let binding = self.binding_by_identity(identity);
             let Some(binding) = binding else {
                 return Err(RuntimeError::new(
                     "unknown-name",
@@ -7228,12 +7229,7 @@ impl Evaluator {
                 )
                 .with_span(call_span));
             };
-            let value = if capture.runtime_identity.is_some() {
-                lowered_value_from_runtime(&binding.value, capture.kind)
-            } else {
-                self.lookup_lowered_capture(capture.name, capture.kind)
-                    .or_else(|| lowered_value_from_runtime_any(&binding.value))
-            };
+            let value = lowered_value_from_runtime(&binding.value, capture.kind);
             let Some(value) = value
             else {
                 let detail = if capture.kind == LoweredType::Module {
@@ -7258,17 +7254,20 @@ impl Evaluator {
                 )
                 .with_span(call_span));
             };
+            if identity.is_script_args()
+                && capture.checked_type.as_ref().is_some_and(|ty| {
+                    !value_matches_static_type(ValueView::Runtime(&binding.value), ty)
+                })
+            {
+                return Err(RuntimeError::new(
+                    "type-error",
+                    "script arguments do not match their checked type",
+                )
+                .with_span(call_span));
+            }
             values.push((capture.slot, value));
         }
         Ok(values)
-    }
-
-    fn lookup_lowered_capture(&self, name: Name, kind: LoweredType) -> Option<LoweredValue> {
-        self.scopes.iter().rev().find_map(|scope| {
-            scope
-                .get(&name)
-                .and_then(|binding| lowered_value_from_runtime(&binding.value, kind))
-        })
     }
 
     fn write_back_lowered_captures(
@@ -7280,11 +7279,11 @@ impl Evaluator {
         for capture in &lowered.captures {
             if capture.mutable {
                 let value = slots[capture.slot].clone().into_value();
-                if let Some(identity) = capture.runtime_identity.as_ref() {
-                    self.assign_binding_identity(identity, value, call_span)?;
-                } else {
-                    self.assign(&capture.name.as_str(), value, call_span)?;
-                }
+                let identity = capture.runtime_identity.as_ref().ok_or_else(|| {
+                    RuntimeError::new("indexed-ir", "capture has no lexical binding identity")
+                        .with_span(call_span)
+                })?;
+                self.assign_binding_identity(identity, value, call_span)?;
             }
         }
         Ok(())
@@ -7765,6 +7764,7 @@ impl Evaluator {
                     .lookup(name)
                     .is_some_and(|binding| matches!(binding.value, Value::Module(_)))
                 {
+                    self.publish_binding_identity(&binding);
                     continue;
                 }
                 self.define(name, binding);

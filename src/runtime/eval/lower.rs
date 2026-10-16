@@ -871,6 +871,7 @@ impl CompactTopLevelPrefix {
         recorder: &CompactLowerConstructProbe<'_, '_>,
         function_id: FunctionDefId,
     ) {
+        recorder.attach_runtime_bindings(&mut self.known);
         while let Some(stmt) = self.statements.get(self.position).copied() {
             if compact_stmt_contains_function_def(recorder.program, stmt, function_id) {
                 break;
@@ -2226,10 +2227,18 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         statements: &[StmtId],
     ) -> FxHashMap<Name, LoweredTopLevelBinding> {
         let mut known = top_level_known_with_runtime_bindings();
+        self.attach_runtime_bindings(&mut known);
         for stmt in statements {
             self.record_top_level_binding(*stmt, &mut known);
         }
         known
+    }
+
+    fn attach_runtime_bindings(&self, known: &mut FxHashMap<Name, LoweredTopLevelBinding>) {
+        if let Some(args) = known.get_mut(&Name::intern("args")) {
+            args.binding_identity = Some(self.script_args_binding_identity());
+            args.checked = self.binding_expression_type(BindingId::args());
+        }
     }
 
     fn append_immutable_top_level_captures(&self, slots: &mut SlotScope) -> LoweredTopLevelSlots {
@@ -2241,26 +2250,30 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             })
             .filter_map(|(&id, declaration)| {
                 let binding = self.top_level_known.get(&declaration.name)?;
+                if binding
+                    .binding_identity
+                    .is_none_or(|identity| identity.id != id)
+                {
+                    return None;
+                }
+                let checked_type = binding.checked.clone();
+                if id == BindingId::args() && checked_type.is_none() {
+                    return None;
+                }
                 binding.slot.then_some((
                     id,
                     declaration.name,
                     binding.kind,
                     binding.mutable,
-                    (id != BindingId::args()).then_some(LoweredBindingIdentity {
-                        id,
-                        name: declaration.name,
-                        span: declaration.span,
-                        owner: declaration.namespace,
-                        built_in: false,
-                    }),
+                    self.binding_identity(id)?,
+                    checked_type,
                 ))
             })
             .collect::<Vec<_>>();
-        bindings.sort_unstable_by_key(|(_, name, _, _, _)| *name);
+        bindings.sort_unstable_by_key(|(_, name, _, _, _, _)| *name);
         let mut captures: LoweredTopLevelSlots = Default::default();
-        for (binding, name, kind, mutable, binding_identity) in bindings {
+        for (binding, name, kind, mutable, binding_identity, checked_type) in bindings {
             let slot = slots.reserve("captured global");
-            let checked_type = self.top_level_known[&name].checked.clone();
             slots.bind_source_at(binding, name, slot, checked_type.clone());
             captures.push(LoweredTopLevelSlot {
                 name,
@@ -2281,6 +2294,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
 
     fn lower_program_statements(&mut self, statements: &[StmtId]) -> ProgramBuild {
         let mut known = top_level_known_with_runtime_bindings();
+        self.attach_runtime_bindings(&mut known);
         let mut lowered = ProgramBuild {
             statements: Vec::with_capacity(statements.len()),
             scratch: self.scratch.clone(),
@@ -3560,11 +3574,18 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         self.lower_run_binding_value(run, &mut slots, None, None)?
                     }
                 };
+                let span = self.program.arena.stmt(id).span;
+                let binding_identity = self
+                    .bodies
+                    .resolved_bindings
+                    .at(span, target)
+                    .and_then(|binding| self.binding_identity(binding))?;
                 Some(self.lowered_top_level_stmt(BuildTopKind::Assign {
                         target,
+                        binding_identity,
                         op,
                         value,
-                        span: self.program.arena.stmt(id).span,
+                        span,
                     },
                     known,
                     slots,
@@ -3969,6 +3990,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
 
     fn binding_identity(&self, id: BindingId) -> Option<LoweredBindingIdentity> {
         let declaration = self.bodies.resolved_bindings.declarations.get(&id)?;
+        if id == BindingId::args() {
+            return Some(self.script_args_binding_identity());
+        }
         Some(LoweredBindingIdentity {
             id,
             name: declaration.name,
@@ -3976,6 +4000,38 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             owner: declaration.namespace,
             built_in: id == BindingId::args(),
         })
+    }
+
+    fn script_args_binding_identity(&self) -> LoweredBindingIdentity {
+        let id = BindingId::args();
+        let span = self
+            .bodies
+            .resolved_bindings
+            .declarations
+            .get(&id)
+            .map_or_else(
+                || Span::at(crate::source::SourceId::new(0), 0),
+                |declaration| declaration.span,
+            );
+        LoweredBindingIdentity {
+            id,
+            name: Name::intern("args"),
+            span,
+            owner: None,
+            built_in: true,
+        }
+    }
+
+    fn binding_expression_type(&self, binding: BindingId) -> Option<Type> {
+        self.bodies
+            .resolved_bindings
+            .expressions
+            .iter()
+            .find_map(|(expression, resolved)| {
+                (*resolved == binding)
+                    .then(|| self.bodies.expr_types.get(expression).cloned())
+                    .flatten()
+            })
     }
 
     fn binding_identity_for_simple_target(

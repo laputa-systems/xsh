@@ -10,7 +10,8 @@ use super::{
     LoweredFunctionKey, LoweredPipelineStage, LoweredProcessCommandArgv,
     LoweredProcessCommandBuilderEntry, LoweredRecordEntry, LoweredRecordUpdates,
     LoweredRunCapture, LoweredRunEnv, LoweredRunPipelineSegment, LoweredSpawnRun,
-    LoweredModuleExport, LoweredStrPredicate, LoweredTopLevelSlot, LoweredType, LoweredTypeCheck,
+    LoweredBindingIdentity, LoweredModuleExport, LoweredStrPredicate, LoweredTopLevelSlot,
+    LoweredType, LoweredTypeCheck,
     LoweredValue, Name, NameText, PathValue,
     PreparedConstantValue, QualifiedName, RegexValue, RuntimeOp, ScanBytes, ScanCheck, Span,
     Type, text_hole_kind, verify_node_metadata,
@@ -1954,6 +1955,9 @@ macro_rules! driver_encode_field {
             IrBuildError::format("signal_hook_slot_overflow", Some($span), 0, 0)
         })?);
     };
+    ($field:ident, $builder:ident, $output:ident, $span:ident, identity) => {
+        $output.push($builder.intern_binding_identity(*$field)?);
+    };
 }
 
 macro_rules! driver_borrow_field {
@@ -2110,6 +2114,7 @@ driver_schema! {
     }
     Assign {
         target: Name => Name,
+        binding_identity: LoweredBindingIdentity => u32 [identity],
         op: AssignOp => AssignOp,
         value: BuildExprId => BuildExprId,
         span: Span => Span,
