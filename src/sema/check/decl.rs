@@ -31,7 +31,11 @@ fn collect_body_type_facts(
     program: &ArenaProgram,
     body: BlockId,
     checked: &BTreeMap<Span, Type>,
-) -> (BTreeMap<ExprId, Type>, BTreeMap<StmtId, Type>) {
+) -> (
+    BTreeMap<ExprId, Type>,
+    BTreeMap<StmtId, Type>,
+    std::collections::BTreeSet<Span>,
+) {
     let arena = &program.arena;
     let mut pending = vec![ArenaChild::Block(body)];
     let mut expressions = FxHashSet::default();
@@ -41,11 +45,13 @@ fn collect_body_type_facts(
     let mut binding_targets = FxHashSet::default();
     let mut assign_targets = FxHashSet::default();
     let mut builder_blocks = FxHashSet::default();
+    let mut expression_spans = std::collections::BTreeSet::new();
     let mut types = BTreeMap::new();
     let mut tail_types = BTreeMap::new();
     while let Some(child) = pending.pop() {
         match child {
             ArenaChild::Expr(id) if expressions.insert(id) => {
+                expression_spans.insert(arena.expr(id).span);
                 if let Some(ty) = checked.get(&arena.expr(id).span) {
                     types.insert(id, ty.clone());
                 }
@@ -94,7 +100,7 @@ fn collect_body_type_facts(
             | ArenaChild::BuilderBlock(_) => {}
         }
     }
-    (types, tail_types)
+    (types, tail_types, expression_spans)
 }
 
 impl Checker {
@@ -130,10 +136,24 @@ impl Checker {
                 .cloned()
                 .unwrap_or_else(|| shape.return_ty().clone()),
         );
-        let (body_types, tail_types) = collect_body_type_facts(program, def.body, &self.expr_types);
-        let (generalized, generalized_body_types, generalized_tail_types) = match self
-            .type_constraints
-            .generalize_callable_body(&types, &body_types, &tail_types, 0)
+        let (body_types, tail_types, expression_spans) =
+            collect_body_type_facts(program, def.body, &self.expr_types);
+        let calls = self
+            .pending_call_instantiations
+            .iter()
+            .filter(|(span, _)| expression_spans.contains(span))
+            .map(|(&span, (callable, instantiated))| {
+                (span, (Arc::clone(callable), instantiated.clone()))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let (generalized, generalized_body_types, generalized_tail_types, generalized_calls) =
+            match self.type_constraints.generalize_callable_body_with_calls(
+                &types,
+                &body_types,
+                &tail_types,
+                &calls,
+                0,
+            )
         {
             Ok(generalized) => generalized,
             Err(crate::sema::constraints::SchemeOperationError::Build(
@@ -163,14 +183,36 @@ impl Checker {
                         .copied()
                 })
                 .collect::<super::FxHashSet<_>>();
+            let generic_pure_targets = self
+                .declaration_inference
+                .pending_entries()
+                .filter_map(|(_, signature)| {
+                    let callable = signature.generalized()?;
+                    (signature.kind() == SchemeCallableKind::Pure
+                        && (!callable.type_parameters().is_empty()
+                            || !callable.row_parameters().is_empty()))
+                    .then(|| signature.definition_target())
+                    .flatten()
+                })
+                .collect::<super::FxHashSet<_>>();
+            let generic_pure_calls = self
+                .pending_call_instantiations
+                .keys()
+                .filter_map(|span| {
+                    self.selected_function_calls
+                        .get(span)
+                        .filter(|target| generic_pure_targets.contains(target))
+                        .map(|_| *span)
+                })
+                .collect::<super::FxHashSet<_>>();
             if !super::scheme_body::supports_generalized_body(
                 program,
                 def.body,
                 &self.resolved_bindings,
                 &parameter_bindings,
+                &generic_pure_calls,
             ) {
-                let message =
-                    "generic function body must be a parameter read or required field projection";
+                let message = "generic pure body must directly compose parameter reads or required field projections through generic pure functions";
                 let reported = self.diagnostics.iter().any(|diagnostic| {
                     diagnostic.code == Some(DiagnosticCode::CheckLocalInference)
                         && diagnostic.message == message
@@ -250,6 +292,10 @@ impl Checker {
         self.declaration_inference
             .pending_mut(declaration)?
             .generalize(callable, generalized_body_types, generalized_tail_types);
+        for (span, instantiation) in generalized_calls {
+            let previous = self.call_instantiations.insert(span, instantiation);
+            assert!(previous.is_none(), "a call instantiation is published once");
+        }
         for span in generalized_body_spans {
             self.expr_types.remove(&span);
         }

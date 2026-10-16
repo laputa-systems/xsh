@@ -206,7 +206,7 @@ pub(super) struct FullCallInstantiation {
 #[repr(C)]
 pub(super) struct FullTypeArgument {
     pub(super) binder: u32,
-    pub(super) ty: TypeId,
+    pub(super) ty: SchemeTypeId,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -214,13 +214,14 @@ pub(super) struct FullTypeArgument {
 pub(super) struct FullRowArgument {
     pub(super) binder: u32,
     pub(super) fields: IrRange,
+    pub(super) tail: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(C)]
 pub(super) struct FullRowEvidenceField {
     pub(super) name: u32,
-    pub(super) ty: TypeId,
+    pub(super) ty: SchemeTypeId,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -388,9 +389,19 @@ impl FullBuilder {
                 instruction,
             ));
         }
+        let type_parameters = self
+            .active_scheme
+            .map(|scheme| self.scheme_type_parameter_map(scheme))
+            .transpose()?
+            .unwrap_or_default();
+        let row_parameters = self
+            .active_scheme
+            .map(|scheme| self.scheme_row_parameter_map(scheme))
+            .transpose()?
+            .unwrap_or_default();
         let type_arguments_start = self.store.call_type_arguments.len();
         for (binder, ty) in instantiation.type_arguments() {
-            let ty = self.intern_scheme_substitution_type(ty)?;
+            let ty = self.intern_scheme_type(ty, &type_parameters, &row_parameters)?;
             self.store.call_type_arguments.push(FullTypeArgument {
                 binder: binder.0,
                 ty,
@@ -402,10 +413,22 @@ impl FullBuilder {
         )?;
         let row_arguments_start = self.store.call_row_arguments.len();
         for (binder, evidence) in instantiation.row_arguments() {
-            let fields = self.intern_row_evidence(evidence)?;
+            let fields = self.intern_row_evidence(evidence, &type_parameters, &row_parameters)?;
+            let tail = match evidence.tail() {
+                SchemeRowTail::Closed => IR_NONE,
+                SchemeRowTail::Parameter(id) => *row_parameters.get(&id).ok_or_else(|| {
+                    IrBuildError::format(
+                        "scheme_call_row_tail_out_of_scope",
+                        None,
+                        0,
+                        instruction,
+                    )
+                })?,
+            };
             self.store.call_row_arguments.push(FullRowArgument {
                 binder: binder.0,
                 fields,
+                tail,
             });
         }
         let row_arguments = super::table_range(
@@ -691,18 +714,6 @@ impl FullBuilder {
             .intern_type(&mut self.store.semantic, &super::executable_type(ty))
     }
 
-    fn intern_scheme_substitution_type(&mut self, ty: &Type) -> Result<TypeId, IrBuildError> {
-        if ty.contains_any() {
-            return Err(IrBuildError::format(
-                "scheme_substitution_type_dynamic",
-                None,
-                0,
-                self.store.tags.len(),
-            ));
-        }
-        self.intern_scheme_ground_type(ty)
-    }
-
     fn intern_scheme_validation(&mut self, validation: Validation) -> Result<u32, IrBuildError> {
         let row = match validation {
             Validation::NonEmpty => FullSchemeValidation {
@@ -850,6 +861,8 @@ impl FullBuilder {
     fn intern_row_evidence(
         &mut self,
         evidence: &RowEvidence,
+        type_parameters: &BTreeMap<SchemeTypeParameterId, u32>,
+        row_parameters: &BTreeMap<SchemeRowParameterId, u32>,
     ) -> Result<IrRange, IrBuildError> {
         let start = self.store.call_row_fields.len();
         let mut fields = evidence.fields().iter().collect::<Vec<_>>();
@@ -858,7 +871,7 @@ impl FullBuilder {
         });
         for (name, ty) in fields {
             let name = self.intern_string(name.as_str().as_str())?.raw();
-            let ty = self.intern_scheme_substitution_type(ty)?;
+            let ty = self.intern_scheme_type(ty, type_parameters, row_parameters)?;
             self.store.call_row_fields.push(FullRowEvidenceField {
                 name,
                 ty,
@@ -1007,7 +1020,6 @@ mod tests {
                     .unwrap(),
                 Type::Any
             );
-            assert!(builder.intern_scheme_substitution_type(&Type::Any).is_err());
         });
     }
 
@@ -1047,13 +1059,15 @@ mod tests {
             .unwrap();
             let evidence = RowEvidence::new(BTreeMap::from([(
                 Name::intern("extra"),
-                Type::Str,
-            )]))
+                SchemeType::Ground(Type::Str),
+            )]), SchemeRowTail::Closed)
             .unwrap();
             let instantiation = CallInstantiation::new(
                 scheme.callable(),
-                BTreeMap::from([(type_parameter, Type::Bool)]),
+                BTreeMap::from([(type_parameter, SchemeType::Ground(Type::Bool))]),
                 BTreeMap::from([(row_parameter, evidence)]),
+                &[],
+                &[],
             )
             .unwrap();
             let mut builder = super::super::FullBuilder::new(crate::source::SourceId::new(0));
@@ -1109,7 +1123,11 @@ mod tests {
                 builder
                     .store
                     .semantic
-                    .to_type(builder.store.call_type_arguments[type_args.start].ty)
+                    .to_type(super::super::TypeId::from_raw(
+                        builder.store.scheme_type(
+                            builder.store.call_type_arguments[type_args.start].ty,
+                        ).unwrap().first,
+                    ).unwrap())
                     .unwrap(),
                 Type::Bool
             );

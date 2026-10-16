@@ -17745,6 +17745,17 @@ macro_rules! impl_build_id_codec {
                         builder.record_call_instantiation(instruction, &instantiation)?;
                         builder.record_checked_call_result(instruction, &result_type)?;
                     }
+                    (Some(instantiation), None) if scheme_body_type.is_some() => {
+                        let instruction = instruction.ok_or_else(|| {
+                            IrBuildError::format(
+                                "indexed_build_instruction",
+                                None,
+                                0,
+                                builder.store.tags.len(),
+                            )
+                        })?;
+                        builder.record_call_instantiation(instruction, &instantiation)?;
+                    }
                     (None, None) => {}
                     _ => {
                         return Err(IrBuildError::format(
@@ -18843,6 +18854,7 @@ pipeline_stage_schema! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::schema::FullSchemeTypeTag;
     use crate::runtime::eval::Evaluator;
     use crate::runtime::eval::route_witness::{
         RouteWitnessMode, RouteWitnessRoute, RouteWitnessSink,
@@ -19525,6 +19537,15 @@ run true
             .expect("scheme fixture function exists")
     }
 
+    fn scheme_fixture_named_function(program: &FullProgram, name: &str) -> usize {
+        program
+            .store
+            .functions
+            .iter()
+            .position(|function| program.store.string(function.name).unwrap() == name)
+            .expect("scheme fixture function exists")
+    }
+
     fn scheme_fixture_root_function(program: &FullProgram, name: &str) -> usize {
         program
             .store
@@ -19550,6 +19571,55 @@ run true
             })
             .map(|fact| fact.instruction)
             .expect("scheme fixture call exists")
+    }
+
+    fn scheme_fixture_call_in_function(
+        program: &FullProgram,
+        target_name: &str,
+        caller_name: &str,
+    ) -> u32 {
+        let caller = program
+            .store
+            .functions
+            .iter()
+            .position(|function| program.store.string(function.name).unwrap() == caller_name)
+            .expect("scheme fixture caller exists");
+        let range = program.store.function_instruction_range(caller).unwrap();
+        program
+            .store
+            .checked_call_targets
+            .iter()
+            .find(|fact| {
+                range.contains(&(fact.instruction as usize))
+                    && program.store.string(
+                        program.store.functions[fact.function.index()].name,
+                    ).unwrap() == target_name
+            })
+            .map(|fact| fact.instruction)
+            .expect("scheme fixture call in function exists")
+    }
+
+    fn scheme_fixture_root_call(program: &FullProgram, target_name: &str) -> u32 {
+        program
+            .store
+            .checked_call_targets
+            .iter()
+            .find(|fact| {
+                let instruction = fact.instruction as usize;
+                program
+                    .store
+                    .functions
+                    .iter()
+                    .enumerate()
+                    .all(|(index, _)| {
+                        !program.store.function_instruction_range(index).unwrap().contains(&instruction)
+                    })
+                    && program.store.string(
+                        program.store.functions[fact.function.index()].name,
+                    ).unwrap() == target_name
+            })
+            .map(|fact| fact.instruction)
+            .expect("scheme fixture root call exists")
     }
 
     fn scheme_fixture_calls(program: &FullProgram, name: &str) -> Vec<u32> {
@@ -19677,18 +19747,18 @@ run true
         instruction: u32,
         type_id: TypeId,
     ) {
-        let instantiation = program
+        let type_argument_index = program
             .store
             .call_instantiations
             .iter()
             .find(|row| row.instruction == instruction)
-            .expect("scheme call substitution exists");
-        let arguments = instantiation
+            .expect("scheme call substitution exists")
             .type_arguments
             .bounds(program.store.call_type_arguments.len())
             .unwrap();
-        assert_eq!(arguments.len(), 1);
-        program.store.call_type_arguments[arguments.start].ty = type_id;
+        assert_eq!(type_argument_index.len(), 1);
+        let scheme_type = program.store.call_type_arguments[type_argument_index.start].ty;
+        program.store.scheme_types[scheme_type.index()].first = type_id.raw();
         program
             .store
             .checked_expr_types
@@ -19696,6 +19766,114 @@ run true
             .find(|fact| fact.instruction == instruction)
             .expect("scheme call checked result exists")
             .type_id = type_id;
+    }
+
+    fn remove_scheme_fixture_call_type_argument(
+        program: &mut FullProgram,
+        instruction: u32,
+        argument_index: usize,
+    ) {
+        let instantiation_index = program
+            .store
+            .call_instantiations
+            .iter()
+            .position(|row| row.instruction == instruction)
+            .expect("scheme call substitution exists");
+        let range = program.store.call_instantiations[instantiation_index].type_arguments;
+        assert!(argument_index < range.len as usize);
+        let removed_type = program.store.call_type_arguments
+            [range.start as usize + argument_index]
+        .ty;
+        assert_eq!(program.store.scheme_types[removed_type.index()].tag, FullSchemeTypeTag::Ground);
+        program
+            .store
+            .call_type_arguments
+            .remove(range.start as usize + argument_index);
+        program.store.call_instantiations[instantiation_index]
+            .type_arguments
+            .len -= 1;
+        for instantiation in &mut program.store.call_instantiations {
+            if instantiation.type_arguments.start > range.start {
+                instantiation.type_arguments.start -= 1;
+            }
+        }
+        let removed_index = removed_type.index();
+        program.store.scheme_types.remove(removed_index);
+        for scheme in &mut program.store.schemes {
+            shift_scheme_type_id(&mut scheme.return_type, removed_index);
+        }
+        for parameter in &mut program.store.scheme_params {
+            shift_scheme_type_id(&mut parameter.ty, removed_index);
+        }
+        for field in &mut program.store.scheme_fields {
+            shift_scheme_type_id(&mut field.ty, removed_index);
+        }
+        for child in &mut program.store.scheme_children {
+            shift_scheme_type_id(child, removed_index);
+        }
+        for argument in &mut program.store.call_type_arguments {
+            shift_scheme_type_id(&mut argument.ty, removed_index);
+        }
+        for field in &mut program.store.call_row_fields {
+            shift_scheme_type_id(&mut field.ty, removed_index);
+        }
+        for fact in &mut program.store.scheme_body_facts {
+            shift_scheme_type_id(&mut fact.ty, removed_index);
+        }
+        for node in &mut program.store.scheme_types {
+            match node.tag {
+                FullSchemeTypeTag::List
+                | FullSchemeTypeTag::Stream
+                | FullSchemeTypeTag::Set
+                | FullSchemeTypeTag::Optional
+                | FullSchemeTypeTag::Validated => {
+                    shift_raw_scheme_type_id(&mut node.first, removed_index);
+                }
+                FullSchemeTypeTag::Map | FullSchemeTypeTag::Result => {
+                    shift_raw_scheme_type_id(&mut node.first, removed_index);
+                    shift_raw_scheme_type_id(&mut node.second, removed_index);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn remove_scheme_fixture_call_row_argument(
+        program: &mut FullProgram,
+        instruction: u32,
+        argument_index: usize,
+    ) {
+        let instantiation_index = program
+            .store
+            .call_instantiations
+            .iter()
+            .position(|row| row.instruction == instruction)
+            .expect("scheme call substitution exists");
+        let range = program.store.call_instantiations[instantiation_index].row_arguments;
+        assert!(argument_index < range.len as usize);
+        let row_index = range.start as usize + argument_index;
+        assert_eq!(program.store.call_row_arguments[row_index].fields.len, 0);
+        program.store.call_row_arguments.remove(row_index);
+        program.store.call_instantiations[instantiation_index]
+            .row_arguments
+            .len -= 1;
+        for instantiation in &mut program.store.call_instantiations {
+            if instantiation.row_arguments.start > range.start {
+                instantiation.row_arguments.start -= 1;
+            }
+        }
+    }
+
+    fn shift_scheme_type_id(type_id: &mut SchemeTypeId, removed_index: usize) {
+        if type_id.index() > removed_index {
+            *type_id = SchemeTypeId::new(type_id.index() - 1).unwrap();
+        }
+    }
+
+    fn shift_raw_scheme_type_id(raw: &mut u32, removed_index: usize) {
+        if *raw as usize > removed_index {
+            *raw -= 1;
+        }
     }
 
     fn scheme_fixture_call_argument_block(program: &FullProgram, instruction: u32) -> IrBlockId {
@@ -19947,6 +20125,7 @@ run true
             .expect("explicit Any type exists in the semantic pool")
     }
 
+
     fn scheme_fixture_export_word(
         program: &FullProgram,
         use_step: usize,
@@ -20181,30 +20360,25 @@ run true
         );
         FullVerifier::verify(&numeric_program).unwrap();
         let numeric_call = scheme_fixture_call(&numeric_program, "identity");
-        let numeric_instantiation = numeric_program
-            .store
-            .call_instantiations
-            .iter()
-            .position(|row| row.instruction == numeric_call)
-            .expect("numeric identity call substitution exists");
         let mut wrong_type = numeric_program.clone();
-        let type_argument = wrong_type.store.call_instantiations[numeric_instantiation]
-            .type_arguments
-            .start as usize;
         let uint = SemanticPoolBuilder::default()
             .intern_type(&mut wrong_type.store.semantic, &Type::UInt)
             .unwrap();
-        wrong_type.store.call_type_arguments[type_argument].ty = uint;
+        replace_scheme_fixture_call_type(&mut wrong_type, numeric_call, uint);
         let error = FullVerifier::verify(&wrong_type).unwrap_err();
         assert_eq!(
             error.message,
             "generic type binder disagrees with the checked argument"
         );
 
-        let mut missing_binder = program.clone();
-        missing_binder.store.call_instantiations[identity_instantiation]
-            .type_arguments
-            .len = 0;
+        let two_binder_program = fixture(
+            "generic-two-binder-substitution.xsh",
+            "pure pair(left, right) { left }\nlet result = pair(1, \"unused\")\n",
+        );
+        FullVerifier::verify(&two_binder_program).unwrap();
+        let pair_call = scheme_fixture_call(&two_binder_program, "pair");
+        let mut missing_binder = two_binder_program.clone();
+        remove_scheme_fixture_call_type_argument(&mut missing_binder, pair_call, 1);
         let error = FullVerifier::verify(&missing_binder).unwrap_err();
         assert_eq!(error.message, "generic call type substitution is incomplete");
 
@@ -20220,28 +20394,25 @@ run true
         let type_argument = dynamic_type.store.call_instantiations[identity_instantiation]
             .type_arguments
             .start as usize;
-        dynamic_type.store.call_type_arguments[type_argument].ty =
-            scheme_fixture_any_type(&program);
+        let any_type = scheme_fixture_any_type(&program);
+        let any_scheme = dynamic_type.store.call_type_arguments[type_argument].ty;
+        dynamic_type.store.scheme_types[any_scheme.index()].first = any_type.raw();
         let error = FullVerifier::verify(&dynamic_type).unwrap_err();
         assert_eq!(error.message, "generic call substitution contains a dynamic type");
 
-        let mut duplicate_binder = program.clone();
-        assert_eq!(duplicate_binder.store.call_instantiations.len(), 2);
-        assert_eq!(duplicate_binder.store.call_type_arguments.len(), 2);
-        let identity_range = duplicate_binder.store.call_instantiations[identity_instantiation]
-            .type_arguments;
-        let duplicate = duplicate_binder.store.call_type_arguments[identity_range.start as usize];
-        duplicate_binder.store.call_type_arguments = vec![duplicate, duplicate];
-        duplicate_binder.store.call_instantiations[identity_instantiation].type_arguments =
-            IrRange::new(0, 2);
-        let projection_instantiation = duplicate_binder
+        let mut duplicate_binder = two_binder_program.clone();
+        let pair_instantiation = duplicate_binder
             .store
             .call_instantiations
             .iter()
-            .position(|row| row.instruction == projection_call)
-            .expect("projection call substitution exists");
-        duplicate_binder.store.call_instantiations[projection_instantiation]
-            .type_arguments = IrRange::new(2, 0);
+            .position(|row| row.instruction == pair_call)
+            .expect("pair call substitution exists");
+        let pair_range = duplicate_binder.store.call_instantiations[pair_instantiation]
+            .type_arguments;
+        assert_eq!(pair_range.len, 2);
+        let first_binder = duplicate_binder.store.call_type_arguments[pair_range.start as usize].binder;
+        duplicate_binder.store.call_type_arguments[pair_range.start as usize + 1].binder =
+            first_binder;
         let error = FullVerifier::verify(&duplicate_binder).unwrap_err();
         assert_eq!(error.message, "generic call type binder is duplicated");
 
@@ -20298,10 +20469,182 @@ run true
             .type_arguments
             .start as usize;
         escaped_type_id.store.call_type_arguments[type_argument].ty =
-            TypeId::from_raw(IR_NONE - 1).unwrap();
+            SchemeTypeId::from_raw(IR_NONE - 1).unwrap();
         let error = FullVerifier::verify(&escaped_type_id).unwrap_err();
-        assert_eq!(error.message, "type id is out of bounds");
+        assert_eq!(error.message, "scheme type id is out of bounds");
 
+    }
+
+    #[test]
+    fn full_verifier_checks_symbolic_generic_call_scopes_and_facts() {
+        let program = fixture(
+            "generic-symbolic-composition.xsh",
+            "pure identity(value) { value }\n\
+             pure name_of(value) { value.name }\n\
+             pure project(value) { identity(name_of(value)) }\n\
+             let integer: Int = project({name: 42, enabled: true})\n",
+        );
+        FullVerifier::verify(&program).unwrap();
+        let identity_call = scheme_fixture_call_in_function(&program, "identity", "project");
+        let name_of_call = scheme_fixture_call_in_function(&program, "name_of", "project");
+        let identity_instantiation = program
+            .store
+            .call_instantiations
+            .iter()
+            .position(|row| row.instruction == identity_call)
+            .unwrap();
+
+        let mut out_of_scope_type = program.clone();
+        let argument = out_of_scope_type.store.call_instantiations[identity_instantiation]
+            .type_arguments
+            .start as usize;
+        let scheme_type = out_of_scope_type.store.call_type_arguments[argument].ty;
+        assert_eq!(out_of_scope_type.store.scheme_types[scheme_type.index()].tag, FullSchemeTypeTag::Parameter);
+        out_of_scope_type.store.scheme_types[scheme_type.index()].first = IR_NONE - 1;
+        let error = FullVerifier::verify(&out_of_scope_type).unwrap_err();
+        assert_eq!(error.message, "scheme type parameter is out of scope");
+
+        let name_of_instantiation = program
+            .store
+            .call_instantiations
+            .iter()
+            .position(|row| row.instruction == name_of_call)
+            .unwrap();
+        let mut out_of_scope_row = program.clone();
+        let row = out_of_scope_row.store.call_instantiations[name_of_instantiation]
+            .row_arguments
+            .start as usize;
+        out_of_scope_row.store.call_row_arguments[row].tail = IR_NONE - 1;
+        let error = FullVerifier::verify(&out_of_scope_row).unwrap_err();
+        assert_eq!(error.message, "generic call row tail is out of scope");
+
+        let nested_program = fixture(
+            "generic-symbolic-row-lacks.xsh",
+            "pure identity(value) { value }\n\
+             pure name_of(value) { value.name }\n\
+             pure project(value) { identity(name_of(value.node)) }\n\
+             let integer: Int = project({node: {name: 42, extra: true}, enabled: false})\n",
+        );
+        FullVerifier::verify(&nested_program).unwrap();
+        let project = scheme_fixture_named_function(&nested_program, "project");
+        let FullCallableContract::Scheme(project_scheme_id) =
+            nested_program.store.functions[project].contract
+        else {
+            panic!("project has a scheme contract");
+        };
+        let project_scheme = nested_program.store.schemes[project_scheme_id.index()];
+        let row_parameters = project_scheme
+            .row_parameters
+            .bounds(nested_program.store.scheme_row_parameters.len())
+            .unwrap();
+        let name_binder = row_parameters
+            .map(|index| nested_program.store.scheme_row_parameters[index])
+            .find(|row| {
+                !row.lacks
+                    .bounds(nested_program.store.scheme_row_lacks.len())
+                    .unwrap()
+                    .any(|index| nested_program.store.string(nested_program.store.scheme_row_lacks[index]).unwrap() == "name")
+            })
+            .expect("caller has a row binder that does not exclude `name`")
+            .binder;
+        let name_of_call = scheme_fixture_call_in_function(&nested_program, "name_of", "project");
+        let name_of_instantiation = nested_program
+            .store
+            .call_instantiations
+            .iter()
+            .position(|row| row.instruction == name_of_call)
+            .unwrap();
+        let mut wrong_row_lacks = nested_program.clone();
+        let row = wrong_row_lacks.store.call_instantiations[name_of_instantiation]
+            .row_arguments
+            .start as usize;
+        wrong_row_lacks.store.call_row_arguments[row].tail = name_binder;
+        let error = FullVerifier::verify(&wrong_row_lacks).unwrap_err();
+        assert_eq!(
+            error.message,
+            "generic call row tail lacks do not cover the callee contract"
+        );
+
+        let wrong_argument_program = fixture(
+            "generic-symbolic-argument-fact.xsh",
+            "pure identity(value) { value }\n\
+             pure name_of(value) { value.name }\n\
+             pure project(value, other) { identity(name_of(value)) }\n\
+             let integer: Int = project({name: 42}, true)\n",
+        );
+        FullVerifier::verify(&wrong_argument_program).unwrap();
+        let identity_call = scheme_fixture_call_in_function(&wrong_argument_program, "identity", "project");
+        let identity_instantiation = wrong_argument_program
+            .store
+            .call_instantiations
+            .iter()
+            .position(|row| row.instruction == identity_call)
+            .unwrap();
+        let project = scheme_fixture_named_function(&wrong_argument_program, "project");
+        let FullCallableContract::Scheme(project_scheme_id) =
+            wrong_argument_program.store.functions[project].contract
+        else {
+            panic!("project has a scheme contract");
+        };
+        let project_scheme = wrong_argument_program.store.schemes[project_scheme_id.index()];
+        let params = project_scheme
+            .params
+            .bounds(wrong_argument_program.store.scheme_params.len())
+            .unwrap();
+        let second_parameter_type = wrong_argument_program.store.scheme_params[params.start + 1].ty;
+        let second_parameter = wrong_argument_program.store.scheme_types[second_parameter_type.index()];
+        assert_eq!(second_parameter.tag, FullSchemeTypeTag::Parameter);
+        let mut wrong_argument = wrong_argument_program.clone();
+        let argument = wrong_argument.store.call_instantiations[identity_instantiation]
+            .type_arguments
+            .start as usize;
+        let scheme_type = wrong_argument.store.call_type_arguments[argument].ty;
+        wrong_argument.store.scheme_types[scheme_type.index()].first = second_parameter.first;
+        let error = FullVerifier::verify(&wrong_argument).unwrap_err();
+        assert_eq!(
+            error.message,
+            "generic call argument does not match its checked scheme fact"
+        );
+
+        let root_program = fixture(
+            "generic-ground-root-call.xsh",
+            "pure identity(value) { value }\n\
+             pure name_of(value) { value.name }\n\
+             let integer: Int = identity(42)\n\
+             let projected: Int = name_of({name: 7, extra: true})\n",
+        );
+        FullVerifier::verify(&root_program).unwrap();
+        let root_identity = scheme_fixture_root_call(&root_program, "identity");
+        let identity_instantiation = root_program
+            .store
+            .call_instantiations
+            .iter()
+            .position(|row| row.instruction == root_identity)
+            .unwrap();
+        let mut symbolic_root_type = root_program.clone();
+        let argument = symbolic_root_type.store.call_instantiations[identity_instantiation]
+            .type_arguments
+            .start as usize;
+        let scheme_type = symbolic_root_type.store.call_type_arguments[argument].ty;
+        symbolic_root_type.store.scheme_types[scheme_type.index()].tag = FullSchemeTypeTag::Parameter;
+        symbolic_root_type.store.scheme_types[scheme_type.index()].first = 0;
+        let error = FullVerifier::verify(&symbolic_root_type).unwrap_err();
+        assert_eq!(error.message, "scheme type parameter is out of scope");
+
+        let root_name_of = scheme_fixture_root_call(&root_program, "name_of");
+        let name_of_instantiation = root_program
+            .store
+            .call_instantiations
+            .iter()
+            .position(|row| row.instruction == root_name_of)
+            .unwrap();
+        let mut symbolic_root_row = root_program.clone();
+        let row = symbolic_root_row.store.call_instantiations[name_of_instantiation]
+            .row_arguments
+            .start as usize;
+        symbolic_root_row.store.call_row_arguments[row].tail = 0;
+        let error = FullVerifier::verify(&symbolic_root_row).unwrap_err();
+        assert_eq!(error.message, "ground generic call carries a symbolic row tail");
     }
 
     #[test]
@@ -20352,7 +20695,8 @@ run true
 
         let mut forged = program.clone();
         forged.store.captures[capture].type_id = int_type;
-        forged.store.call_type_arguments[type_argument].ty = int_type;
+        let int_scheme = forged.store.call_type_arguments[type_argument].ty;
+        forged.store.scheme_types[int_scheme.index()].first = int_type.raw();
         forged
             .store
             .checked_expr_types
@@ -21909,9 +22253,10 @@ pure use_bool() -> Bool { let value = false; identity(value) }
             .iter()
             .find(|row| row.instruction == calls[spliced_tail])
             .unwrap();
-        wrong_generic_rest_item.store.call_type_arguments
+        let argument = wrong_generic_rest_item.store.call_type_arguments
             [instantiation.type_arguments.start as usize]
-            .ty = uint_type;
+            .ty;
+        wrong_generic_rest_item.store.scheme_types[argument.index()].first = uint_type.raw();
         wrong_generic_rest_item.store.checked_expr_types
             .iter_mut()
             .find(|fact| fact.instruction == calls[spliced_tail])
@@ -22140,9 +22485,10 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .iter()
             .find(|row| row.instruction == annotated_empty_call)
             .unwrap();
-        wrong_empty_type.store.call_type_arguments
+        let argument = wrong_empty_type.store.call_type_arguments
             [instantiation.type_arguments.start as usize]
-            .ty = uint_list;
+            .ty;
+        wrong_empty_type.store.scheme_types[argument.index()].first = uint_list.raw();
         wrong_empty_type.store.checked_expr_types
             .iter_mut()
             .find(|fact| fact.instruction == annotated_empty_call)
@@ -22592,7 +22938,8 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .bounds(forged_scalar.store.call_type_arguments.len())
             .unwrap();
         assert_eq!(scalar_type_arguments.len(), 1);
-        forged_scalar.store.call_type_arguments[scalar_type_arguments.start].ty = uint_type;
+        let scalar_argument = forged_scalar.store.call_type_arguments[scalar_type_arguments.start].ty;
+        forged_scalar.store.scheme_types[scalar_argument.index()].first = uint_type.raw();
         forged_scalar
             .store
             .checked_expr_types
@@ -22643,7 +22990,8 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .bounds(forged_list.store.call_type_arguments.len())
             .unwrap();
         assert_eq!(list_type_arguments.len(), 1);
-        forged_list.store.call_type_arguments[list_type_arguments.start].ty = uint_list;
+        let list_argument = forged_list.store.call_type_arguments[list_type_arguments.start].ty;
+        forged_list.store.scheme_types[list_argument.index()].first = uint_list.raw();
         forged_list
             .store
             .checked_expr_types
@@ -22696,7 +23044,12 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
                 .find(|row| row.instruction == instruction)
                 .expect("generic call substitution exists");
             let argument = instantiation.type_arguments.start as usize;
-            program.store.call_type_arguments[argument].ty
+            let node = program
+                .store
+                .scheme_type(program.store.call_type_arguments[argument].ty)
+                .unwrap();
+            assert_eq!(node.tag, schema::FullSchemeTypeTag::Ground);
+            TypeId::from_raw(node.first).unwrap()
         };
         let result_type = |program: &FullProgram, instruction: u32| {
             program
@@ -22739,14 +23092,16 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let mut forged_scalar = program.clone();
         let uint_argument = type_argument(&program, scalar_uint);
         let uint_result = result_type(&program, scalar_uint);
-        let scalar_instantiation = forged_scalar
+        let scalar_argument_index = forged_scalar
             .store
             .call_instantiations
             .iter()
             .find(|row| row.instruction == scalar_int)
-            .unwrap();
-        forged_scalar.store.call_type_arguments[scalar_instantiation.type_arguments.start as usize]
-            .ty = uint_argument;
+            .unwrap()
+            .type_arguments
+            .start as usize;
+        let argument = forged_scalar.store.call_type_arguments[scalar_argument_index].ty;
+        forged_scalar.store.scheme_types[argument.index()].first = uint_argument.raw();
         forged_scalar.store.checked_expr_types
             .iter_mut()
             .find(|fact| fact.instruction == scalar_int)
@@ -22806,14 +23161,16 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let mut forged_list = program;
         let uint_argument = type_argument(&forged_list, list_uint);
         let uint_result = result_type(&forged_list, list_uint);
-        let list_instantiation = forged_list
+        let list_argument_index = forged_list
             .store
             .call_instantiations
             .iter()
             .find(|row| row.instruction == list_int)
-            .unwrap();
-        forged_list.store.call_type_arguments[list_instantiation.type_arguments.start as usize]
-            .ty = uint_argument;
+            .unwrap()
+            .type_arguments
+            .start as usize;
+        let argument = forged_list.store.call_type_arguments[list_argument_index].ty;
+        forged_list.store.scheme_types[argument.index()].first = uint_argument.raw();
         forged_list.store.checked_expr_types
             .iter_mut()
             .find(|fact| fact.instruction == list_int)
@@ -22983,17 +23340,30 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .row_arguments
             .start as usize;
         let field = wrong_row_field_type.store.call_row_arguments[row].fields.start as usize;
-        wrong_row_field_type.store.call_row_fields[field].ty = uint_type;
+        let field_type = wrong_row_field_type.store.call_row_fields[field].ty;
+        wrong_row_field_type.store.scheme_types[field_type.index()].first = uint_type.raw();
         let error = FullVerifier::verify(&wrong_row_field_type).unwrap_err();
         assert_eq!(
             error.message,
             "generic row substitution disagrees with the checked argument"
         );
 
-        let mut missing_row_binder = program.clone();
-        missing_row_binder.store.call_instantiations[projection_instantiation]
-            .row_arguments
-            .len = 0;
+        let missing_row_program = fixture(
+            "generic-missing-row-substitution.xsh",
+            "pure deep_name(value) { value.node.name }\n\
+             let result: Int = deep_name({node: {name: 42}})\n",
+        );
+        FullVerifier::verify(&missing_row_program).unwrap();
+        let deep_name_call = scheme_fixture_call(&missing_row_program, "deep_name");
+        let deep_name_instantiation = missing_row_program
+            .store
+            .call_instantiations
+            .iter()
+            .find(|row| row.instruction == deep_name_call)
+            .unwrap();
+        assert_eq!(deep_name_instantiation.row_arguments.len, 2);
+        let mut missing_row_binder = missing_row_program.clone();
+        remove_scheme_fixture_call_row_argument(&mut missing_row_binder, deep_name_call, 1);
         let error = FullVerifier::verify(&missing_row_binder).unwrap_err();
         assert_eq!(error.message, "generic call row substitution is incomplete");
 
@@ -23008,6 +23378,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .push(super::schemes::FullRowArgument {
                 binder: duplicate.binder,
                 fields: IrRange::new(empty_fields, 0),
+                tail: duplicate.tail,
             });
         duplicate_row_binder.store.call_instantiations[projection_instantiation]
             .row_arguments
@@ -26223,6 +26594,9 @@ pure selected() -> Str {
         assert_eq!(size_of::<FullDriverSync>(), 12);
         assert_eq!(size_of::<FullDriverRegion>(), 20);
         assert_eq!(size_of::<FullDriverProgram>(), 24);
+        assert_eq!(size_of::<schemes::FullTypeArgument>(), 8);
+        assert_eq!(size_of::<schemes::FullRowEvidenceField>(), 8);
+        assert_eq!(size_of::<schemes::FullRowArgument>(), 16);
         assert_eq!(size_of::<BuildExprId>(), 4);
         assert_eq!(size_of::<BuildStmtId>(), 4);
         assert_eq!(size_of::<BuildPatternId>(), 4);

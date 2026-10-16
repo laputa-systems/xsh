@@ -430,16 +430,18 @@ impl TypeConstraints {
         })
     }
 
-    pub(crate) fn generalize_callable_body(
+    pub(crate) fn generalize_callable_body_with_calls(
         &self,
         callable_types: &[Type],
         body_types: &BTreeMap<ExprId, Type>,
         tail_types: &BTreeMap<StmtId, Type>,
+        calls: &BTreeMap<Span, (Arc<CallableScheme>, InstantiatedScheme)>,
         environment_level: u32,
     ) -> Result<(
         GeneralizedTypes,
         BTreeMap<ExprId, SchemeType>,
         BTreeMap<StmtId, SchemeType>,
+        BTreeMap<Span, CallInstantiation>,
     ), SchemeOperationError> {
         let mut generalization = Generalization::default();
         let types = callable_types
@@ -473,6 +475,27 @@ impl TypeConstraints {
                 SchemeBuildError::BodyTypeNotBound,
             ));
         }
+        let call_type_parameter_count = generalization.type_parameters.len();
+        let call_row_parameter_count = generalization.row_parameters.len();
+        let ground_caller = call_type_parameter_count == 0 && call_row_parameter_count == 0;
+        let mut call_instantiations = BTreeMap::new();
+        for (&span, (callable, instantiated)) in calls {
+            let call = self.generalize_call_instantiation(
+                callable,
+                instantiated,
+                &mut generalization,
+                environment_level,
+                ground_caller,
+            )?;
+            call_instantiations.insert(span, call);
+        }
+        if generalization.type_parameters.len() != call_type_parameter_count
+            || generalization.row_parameters.len() != call_row_parameter_count
+        {
+            return Err(SchemeOperationError::Build(
+                SchemeBuildError::BodyTypeNotBound,
+            ));
+        }
         Ok((
             GeneralizedTypes {
                 types,
@@ -481,7 +504,81 @@ impl TypeConstraints {
             },
             body_types,
             tail_types,
+            call_instantiations,
         ))
+    }
+
+    fn generalize_call_instantiation(
+        &self,
+        callable: &CallableScheme,
+        instantiated: &InstantiatedScheme,
+        generalization: &mut Generalization,
+        environment_level: u32,
+        ground_caller: bool,
+    ) -> Result<CallInstantiation, SchemeOperationError> {
+        let type_arguments = instantiated
+            .type_arguments
+            .iter()
+            .map(|(&id, ty)| {
+                let ty = self.generalize_type(ty, environment_level, generalization, 0)?;
+                let ty = if ground_caller {
+                    ty.closed_ground_type()
+                        .map(SchemeType::Ground)
+                        .unwrap_or(ty)
+                } else {
+                    ty
+                };
+                Ok((id, ty))
+            })
+            .collect::<Result<BTreeMap<_, _>, SchemeOperationError>>()?;
+        let mut row_arguments = BTreeMap::new();
+        for parameter in callable.row_parameters() {
+            let id = *instantiated
+                .row_arguments
+                .get(&parameter.id)
+                .ok_or(SchemeOperationError::Build(
+                    SchemeBuildError::UnboundRowParameter,
+                ))?;
+            let evidence = self.generalize_row(
+                &RowShape {
+                    fields: BTreeMap::new(),
+                    tail: RowTail::Variable(id),
+                },
+                environment_level,
+                generalization,
+                0,
+            )?;
+            let SchemeType::Record { fields, tail } = evidence else {
+                return Err(SchemeOperationError::Build(SchemeBuildError::UnresolvedRow));
+            };
+            let fields = if ground_caller {
+                fields
+                    .into_iter()
+                    .map(|(name, ty)| {
+                        Ok((
+                            name,
+                            ty.closed_ground_type()
+                                .map(SchemeType::Ground)
+                                .unwrap_or(ty),
+                        ))
+                    })
+                    .collect::<Result<_, SchemeOperationError>>()?
+            } else {
+                fields
+            };
+            row_arguments.insert(
+                parameter.id,
+                RowEvidence::new(fields, tail).map_err(SchemeOperationError::Build)?,
+            );
+        }
+        CallInstantiation::new(
+            callable,
+            type_arguments,
+            row_arguments,
+            &generalization.type_parameters,
+            &generalization.row_parameters,
+        )
+        .map_err(SchemeOperationError::Build)
     }
 
     #[cfg(test)]
@@ -550,7 +647,7 @@ impl TypeConstraints {
         let type_arguments = instantiated
             .type_arguments
             .iter()
-            .map(|(&id, ty)| Ok((id, self.resolve(ty)?)))
+            .map(|(&id, ty)| Ok((id, SchemeType::Ground(self.resolve(ty)?))) )
             .collect::<Result<BTreeMap<_, _>, SchemeOperationError>>()?;
         let mut row_arguments = BTreeMap::new();
         for parameter in callable.row_parameters() {
@@ -570,13 +667,16 @@ impl TypeConstraints {
             let fields = row
                 .fields
                 .into_iter()
-                .map(|(name, ty)| Ok((name, self.resolve(&ty)?)))
+                .map(|(name, ty)| Ok((name, SchemeType::Ground(self.resolve(&ty)?))) )
                 .collect::<Result<BTreeMap<_, _>, SchemeOperationError>>()?;
-            row_arguments.insert(parameter.id, RowEvidence::new(fields).map_err(SchemeOperationError::Build)?);
+            row_arguments.insert(
+                parameter.id,
+                RowEvidence::new(fields, SchemeRowTail::Closed)
+                    .map_err(SchemeOperationError::Build)?,
+            );
         }
-        let evidence =
-            CallInstantiation::new(callable, type_arguments, row_arguments)
-                .map_err(SchemeOperationError::Build)?;
+        let evidence = CallInstantiation::new(callable, type_arguments, row_arguments, &[], &[])
+            .map_err(SchemeOperationError::Build)?;
         if !callable.type_parameters().is_empty() || !callable.row_parameters().is_empty() {
             self.counters
                 .successful_generic_call_resolutions
@@ -3706,8 +3806,14 @@ mod tests {
             let text_evidence = constraints
                 .resolve_call_instantiation(&callable, &text)
                 .unwrap();
-            assert_eq!(integer_evidence.type_arguments().get(&parameter), Some(&Type::Int));
-            assert_eq!(text_evidence.type_arguments().get(&parameter), Some(&Type::Str));
+            assert_eq!(
+                integer_evidence.type_arguments().get(&parameter),
+                Some(&SchemeType::Ground(Type::Int))
+            );
+            assert_eq!(
+                text_evidence.type_arguments().get(&parameter),
+                Some(&SchemeType::Ground(Type::Str))
+            );
 
             let instantiated = constraints
                 .instantiate_callable(&monomorphic, 1, span(3))
@@ -3719,6 +3825,96 @@ mod tests {
             let metrics = constraints.metrics();
             assert_eq!(metrics.scheme_instantiations, 3);
             assert_eq!(metrics.successful_generic_call_resolutions, 2);
+        });
+    }
+
+    #[test]
+    fn callable_body_generalization_rejects_call_only_binders() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let parameter = SchemeTypeParameterId(0);
+            let generic = CallableScheme::new(
+                vec![parameter],
+                Vec::new(),
+                vec![super::super::schemes::SchemeParameter {
+                    name: crate::symbol::Name::intern("value"),
+                    ty: SchemeType::Parameter(parameter),
+                    schema_expectation: None,
+                    defaulted: false,
+                    rest: false,
+                }],
+                SchemeType::Parameter(parameter),
+                None,
+                false,
+            )
+            .unwrap();
+            let mut constraints = TypeConstraints::default();
+            let instantiated = constraints
+                .instantiate_callable(&generic, 1, span(30))
+                .unwrap();
+            let calls = BTreeMap::from([(
+                span(31),
+                (Arc::new(generic), instantiated),
+            )]);
+            let error = constraints
+                .generalize_callable_body_with_calls(
+                    &[Type::Int],
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    &calls,
+                    0,
+                )
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                SchemeOperationError::Build(SchemeBuildError::BodyTypeNotBound)
+            ));
+
+            let row_parameter = SchemeRowParameterId(1);
+            let required = crate::symbol::Name::intern("required");
+            let row_callable = CallableScheme::new(
+                Vec::new(),
+                vec![SchemeRowParameter {
+                    id: row_parameter,
+                    lacks: BTreeSet::from([required]),
+                }],
+                vec![super::super::schemes::SchemeParameter {
+                    name: crate::symbol::Name::intern("value"),
+                    ty: SchemeType::Record {
+                        fields: BTreeMap::from([(
+                            crate::symbol::Name::intern("required"),
+                            SchemeType::Ground(Type::Int),
+                        )]),
+                        tail: SchemeRowTail::Parameter(row_parameter),
+                    },
+                    schema_expectation: None,
+                    defaulted: false,
+                    rest: false,
+                }],
+                SchemeType::Ground(Type::Int),
+                None,
+                false,
+            )
+            .unwrap();
+            let instantiated = constraints
+                .instantiate_callable(&row_callable, 1, span(32))
+                .unwrap();
+            let calls = BTreeMap::from([(
+                span(33),
+                (Arc::new(row_callable), instantiated),
+            )]);
+            let error = constraints
+                .generalize_callable_body_with_calls(
+                    &[Type::Int],
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    &calls,
+                    0,
+                )
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                SchemeOperationError::Build(SchemeBuildError::BodyTypeNotBound)
+            ));
         });
     }
 

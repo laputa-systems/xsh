@@ -130,7 +130,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         (params.len().checked_sub(1) == Some(rest_slot)).then_some(rest_slot)
     }
 
-    fn lower_checked_function_call_values(
+    pub(super) fn lower_checked_function_call_values(
         &mut self,
         function: LoweredFunctionKey,
         lowered_args: Vec<LoweredCallArg>,

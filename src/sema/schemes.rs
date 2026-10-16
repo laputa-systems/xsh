@@ -79,13 +79,14 @@ pub(crate) struct TypeScheme {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CallInstantiation {
-    type_arguments: BTreeMap<SchemeTypeParameterId, Type>,
+    type_arguments: BTreeMap<SchemeTypeParameterId, SchemeType>,
     row_arguments: BTreeMap<SchemeRowParameterId, RowEvidence>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RowEvidence {
-    fields: BTreeMap<Name, Type>,
+    fields: BTreeMap<Name, SchemeType>,
+    tail: SchemeRowTail,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -378,8 +379,10 @@ impl CallableScheme {
 impl CallInstantiation {
     pub(crate) fn new(
         callable: &CallableScheme,
-        type_arguments: BTreeMap<SchemeTypeParameterId, Type>,
+        type_arguments: BTreeMap<SchemeTypeParameterId, SchemeType>,
         row_arguments: BTreeMap<SchemeRowParameterId, RowEvidence>,
+        caller_types: &[SchemeTypeParameterId],
+        caller_rows: &[SchemeRowParameter],
     ) -> Result<Self, SchemeBuildError> {
         if type_arguments.keys().copied().collect::<BTreeSet<_>>()
             != callable.type_parameters.iter().copied().collect()
@@ -395,18 +398,66 @@ impl CallInstantiation {
         {
             return Err(SchemeBuildError::UnboundRowParameter);
         }
-        if type_arguments.values().any(Type::contains_any) {
-            return Err(SchemeBuildError::DynamicType);
-        }
+        let caller_type_ids = caller_types.iter().copied().collect::<BTreeSet<_>>();
+        let caller_row_parameters = caller_rows
+            .iter()
+            .map(|parameter| (parameter.id, parameter))
+            .collect::<BTreeMap<_, _>>();
+        let caller_row_ids = caller_row_parameters.keys().copied().collect::<BTreeSet<_>>();
+        let mut used_types = BTreeSet::new();
+        let mut used_rows = BTreeSet::new();
+        let mut row_requirements = BTreeMap::new();
         for ty in type_arguments.values() {
-            validate_ground(ty)?;
+            if let Some(error) = ty.body_build_error() {
+                return Err(error);
+            }
+            ty.validate(
+                &caller_type_ids,
+                &caller_row_ids,
+                &mut used_types,
+                &mut used_rows,
+                &mut row_requirements,
+            )?;
         }
-        if callable.row_parameters.iter().any(|parameter| {
-            row_arguments
-                .get(&parameter.id)
-                .is_some_and(|evidence| {
-                    evidence.fields.keys().any(|field| parameter.lacks.contains(field))
-                })
+        for parameter in callable.row_parameters() {
+            let evidence = &row_arguments[&parameter.id];
+            for ty in evidence.fields.values() {
+                if let Some(error) = ty.body_build_error() {
+                    return Err(error);
+                }
+                ty.validate(
+                    &caller_type_ids,
+                    &caller_row_ids,
+                    &mut used_types,
+                    &mut used_rows,
+                    &mut row_requirements,
+                )?;
+            }
+            if evidence
+                .fields
+                .keys()
+                .any(|field| parameter.lacks.contains(field))
+            {
+                return Err(SchemeBuildError::RowLacksMismatch);
+            }
+            if let SchemeRowTail::Parameter(id) = evidence.tail {
+                let Some(caller) = caller_row_parameters.get(&id) else {
+                    return Err(SchemeBuildError::UnboundRowParameter);
+                };
+                if !parameter
+                    .lacks
+                    .iter()
+                    .chain(evidence.fields.keys())
+                    .all(|field| caller.lacks.contains(field))
+                {
+                    return Err(SchemeBuildError::RowLacksMismatch);
+                }
+            }
+        }
+        if row_requirements.iter().any(|(id, required)| {
+            caller_row_parameters
+                .get(id)
+                .is_none_or(|caller| !required.is_subset(&caller.lacks))
         }) {
             return Err(SchemeBuildError::RowLacksMismatch);
         }
@@ -416,7 +467,7 @@ impl CallInstantiation {
         })
     }
 
-    pub(crate) fn type_arguments(&self) -> &BTreeMap<SchemeTypeParameterId, Type> {
+    pub(crate) fn type_arguments(&self) -> &BTreeMap<SchemeTypeParameterId, SchemeType> {
         &self.type_arguments
     }
 
@@ -430,7 +481,7 @@ impl CallInstantiation {
             .saturating_add(
                 self.type_arguments.len() * size_of::<SchemeTypeParameterId>(),
             )
-            .saturating_add(self.type_arguments.values().map(Type::retained_bytes).sum::<usize>())
+            .saturating_add(self.type_arguments.values().map(SchemeType::retained_bytes).sum::<usize>())
             .saturating_add(
                 self.row_arguments.len() * size_of::<SchemeRowParameterId>(),
             )
@@ -444,26 +495,32 @@ impl CallInstantiation {
 }
 
 impl RowEvidence {
-    pub(crate) fn new(fields: BTreeMap<Name, Type>) -> Result<Self, SchemeBuildError> {
+    pub(crate) fn new(
+        fields: BTreeMap<Name, SchemeType>,
+        tail: SchemeRowTail,
+    ) -> Result<Self, SchemeBuildError> {
         for ty in fields.values() {
-            if ty.contains_any() {
-                return Err(SchemeBuildError::DynamicType);
+            if let Some(error) = ty.body_build_error() {
+                return Err(error);
             }
-            validate_ground(ty)?;
         }
-        Ok(Self { fields })
+        Ok(Self { fields, tail })
     }
 
-    pub(crate) fn fields(&self) -> &BTreeMap<Name, Type> {
+    pub(crate) fn fields(&self) -> &BTreeMap<Name, SchemeType> {
         &self.fields
+    }
+
+    pub(crate) fn tail(&self) -> SchemeRowTail {
+        self.tail
     }
 
     fn retained_bytes(&self) -> usize {
         use std::mem::size_of;
         size_of::<Self>()
-            .saturating_add(self.fields.len() * size_of::<(Name, Type)>())
+            .saturating_add(self.fields.len() * size_of::<(Name, SchemeType)>())
             .saturating_add(self.fields.iter().map(|(name, ty)| {
-                name.as_str().len() + ty.retained_bytes().saturating_sub(size_of::<Type>())
+                name.as_str().len() + ty.retained_bytes().saturating_sub(size_of::<SchemeType>())
             }).sum::<usize>())
     }
 }
@@ -1113,10 +1170,13 @@ mod tests {
         crate::symbol::SymbolOwner::new().with_current(|| {
             let field = Name::intern("dynamic");
             assert_eq!(
-                RowEvidence::new(BTreeMap::from([(
-                    field,
-                    Type::Set(Box::new(Type::Any)),
-                )])),
+                RowEvidence::new(
+                    BTreeMap::from([(
+                        field,
+                        SchemeType::Ground(Type::Set(Box::new(Type::Any))),
+                    )]),
+                    SchemeRowTail::Closed,
+                ),
                 Err(SchemeBuildError::DynamicType)
             );
 
@@ -1142,11 +1202,17 @@ mod tests {
                 false,
             )
             .unwrap();
-            let evidence = RowEvidence::new(BTreeMap::from([(field, Type::Int)])).unwrap();
+            let evidence = RowEvidence::new(
+                BTreeMap::from([(field, SchemeType::Ground(Type::Int))]),
+                SchemeRowTail::Closed,
+            )
+            .unwrap();
             assert!(CallInstantiation::new(
                 &callable,
                 BTreeMap::new(),
                 BTreeMap::from([(row_id, evidence)]),
+                &[],
+                &[],
             )
             .is_ok());
             assert!(TypeScheme::new(
@@ -1161,6 +1227,48 @@ mod tests {
                 false,
             )
             .is_ok());
+        });
+    }
+
+    #[test]
+    fn call_instantiation_checks_nested_record_row_requirements() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let type_id = super::SchemeTypeParameterId(0);
+            let row_id = SchemeRowParameterId(0);
+            let field = Name::intern("name");
+            let callable = CallableScheme::new(
+                vec![type_id],
+                Vec::new(),
+                vec![SchemeParameter {
+                    name: Name::intern("value"),
+                    ty: SchemeType::Parameter(type_id),
+                    schema_expectation: None,
+                    defaulted: false,
+                    rest: false,
+                }],
+                SchemeType::Parameter(type_id),
+                None,
+                false,
+            )
+            .unwrap();
+            let type_argument = SchemeType::Record {
+                fields: BTreeMap::from([(field, SchemeType::Ground(Type::Int))]),
+                tail: SchemeRowTail::Parameter(row_id),
+            };
+
+            assert_eq!(
+                CallInstantiation::new(
+                    &callable,
+                    BTreeMap::from([(type_id, type_argument)]),
+                    BTreeMap::new(),
+                    &[],
+                    &[SchemeRowParameter {
+                        id: row_id,
+                        lacks: BTreeSet::new(),
+                    }],
+                ),
+                Err(SchemeBuildError::RowLacksMismatch),
+            );
         });
     }
 
@@ -1258,11 +1366,17 @@ mod tests {
             )
             .unwrap();
             let type_argument = Type::List(Box::new(Type::Str));
-            let row_evidence = RowEvidence::new(BTreeMap::from([(extra, Type::Bool)])).unwrap();
+            let row_evidence = RowEvidence::new(
+                BTreeMap::from([(extra, SchemeType::Ground(Type::Bool))]),
+                SchemeRowTail::Closed,
+            )
+            .unwrap();
             let instantiation = CallInstantiation::new(
                 &callable,
-                BTreeMap::from([(type_id, type_argument.clone())]),
+                BTreeMap::from([(type_id, SchemeType::Ground(type_argument.clone()))]),
                 BTreeMap::from([(row_id, row_evidence)]),
+                &[],
+                &[],
             )
             .unwrap();
 

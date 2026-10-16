@@ -1366,6 +1366,9 @@ impl Checker {
         for (span, (callable, instantiated)) in
             std::mem::take(&mut self.pending_call_instantiations)
         {
+            if self.call_instantiations.contains_key(&span) {
+                continue;
+            }
             match self
                 .type_constraints
                 .resolve_call_instantiation(&callable, &instantiated)
@@ -3142,7 +3145,7 @@ mod reveal_type_tests {
 mod generic_alias_call_tests {
     use crate::diagnostic::DiagnosticCode;
     use crate::sema::check::{CheckOptions, CheckOutput, Checker};
-    use crate::sema::schemes::CallInstantiation;
+    use crate::sema::schemes::{CallInstantiation, SchemeType};
     use crate::sema::types::Type;
     use crate::source::SourceId;
     use crate::syntax::parser::Parser;
@@ -3162,7 +3165,7 @@ mod generic_alias_call_tests {
             })
     }
 
-    fn type_arguments(instantiations: impl Iterator<Item = CallInstantiation>) -> Vec<Type> {
+    fn type_arguments(instantiations: impl Iterator<Item = CallInstantiation>) -> Vec<SchemeType> {
         instantiations
             .flat_map(|instantiation| {
                 instantiation
@@ -3189,7 +3192,13 @@ mod generic_alias_call_tests {
         let arguments = type_arguments(accepted.call_instantiations.values().cloned());
         assert_eq!(arguments.len(), 3);
         for expected in [Type::Int, Type::Str, Type::Bool] {
-            assert_eq!(arguments.iter().filter(|ty| **ty == expected).count(), 1);
+            assert_eq!(
+                arguments
+                    .iter()
+                    .filter(|ty| **ty == SchemeType::Ground(expected.clone()))
+                    .count(),
+                1
+            );
         }
 
         let rejected = checked(

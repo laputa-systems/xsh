@@ -31,6 +31,58 @@ export pure identity(value) {
   assert boolean.stdout == "false\n"
 }
 
+test rank1_exported_composition_calls_identity_and_projection { |ctx|
+  let modules = test.temp_dir(ctx, name: "rank1-composition")?
+  fp"{modules}/composition.xsh".write(r"""##! Exports a generic helper composed from identity and projection.
+## Returns the required name field through both generic helpers.
+export pure identity(value) {
+  value
+}
+## Projects the required name field.
+export pure name_of(value) {
+  value.name
+}
+## Preserves the projected type through generic composition.
+export pure project_identity(value) {
+  identity(name_of(value))
+}
+""")?
+  fp"{modules}/composition-int.xsh".write(r"""##! Integer specialization of the composed helper.
+use composition as helpers
+## Exposes the integer specialization of the composed helper.
+export let value: Int = helpers.project_identity({name: 42, enabled: true})
+""")?
+  fp"{modules}/composition-text.xsh".write(r"""##! Text specialization of the composed helper.
+use composition as helpers
+## Exposes the text specialization of the composed helper.
+export let value: Str = helpers.project_identity({name: "demo", version: "1.0"})
+""")?
+
+  let integer_first = test.run_xsh(
+    ctx,
+    "use composition-int as integer\nuse composition-text as text\nassert integer.value == 42\nassert text.value == \"demo\"\nprint $integer.value\nprint $text.value\n",
+    env: {XSH_MODULE_PATH: modules},
+  )?
+  let text_first = test.run_xsh(
+    ctx,
+    "use composition-text as text\nuse composition-int as integer\nassert integer.value == 42\nassert text.value == \"demo\"\nprint $integer.value\nprint $text.value\n",
+    env: {XSH_MODULE_PATH: modules},
+  )?
+
+  assert integer_first.success, integer_first.stderr
+  assert integer_first.stdout == "42\ndemo\n"
+  assert text_first.success, text_first.stderr
+  assert text_first.stdout == "42\ndemo\n"
+
+  let missing_projection = test.run_xsh(
+    ctx,
+    "use composition as helpers\nlet invalid = helpers.project_identity({enabled: true})\n",
+    env: {XSH_MODULE_PATH: modules},
+  )?
+  assert !missing_projection.success, missing_projection.stderr
+  assert "err[check.unknown-field]" in missing_projection.stderr, missing_projection.stderr
+}
+
 test rank1_immutable_alias_instantiates_independent_direct_calls { |ctx|
   let result = test.run_xsh(
     ctx,

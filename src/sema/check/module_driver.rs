@@ -769,14 +769,14 @@ mod tests {
         }
         for instantiation in output.call_instantiations.values() {
             for ty in instantiation.type_arguments().values() {
-                assert!(!ty.contains_inference(), "{ty:?}");
+                assert_no_inference_in_scheme_type(ty);
             }
             for ty in instantiation
                 .row_arguments()
                 .values()
                 .flat_map(|row| row.fields().values())
             {
-                assert!(!ty.contains_inference(), "{ty:?}");
+                assert_no_inference_in_scheme_type(ty);
             }
         }
         for declaration in output.checked_declarations.functions.values() {
@@ -1237,11 +1237,11 @@ mod tests {
             .expect("second root has a checked call instantiation");
         assert_eq!(
             first_instantiation.type_arguments().values().collect::<Vec<_>>(),
-            [&crate::sema::check::Type::Str]
+            [&SchemeType::Ground(crate::sema::check::Type::Str)]
         );
         assert_eq!(
             second_instantiation.type_arguments().values().collect::<Vec<_>>(),
-            [&crate::sema::check::Type::Int]
+            [&SchemeType::Ground(crate::sema::check::Type::Int)]
         );
         let first_row = first_instantiation
             .row_arguments()
@@ -1258,12 +1258,12 @@ mod tests {
         assert_eq!(first_row.len(), 1);
         assert_eq!(
             first_row.get(&program.symbol_owner().intern("version")),
-            Some(&crate::sema::check::Type::Str)
+            Some(&SchemeType::Ground(crate::sema::check::Type::Str))
         );
         assert_eq!(second_row.len(), 1);
         assert_eq!(
             second_row.get(&program.symbol_owner().intern("enabled")),
-            Some(&crate::sema::check::Type::Bool)
+            Some(&SchemeType::Ground(crate::sema::check::Type::Bool))
         );
     }
 
@@ -1414,8 +1414,8 @@ mod tests {
             .cloned()
             .collect::<Vec<_>>();
         assert_eq!(arguments.len(), 2);
-        assert!(arguments.contains(&Type::Int));
-        assert!(arguments.contains(&Type::Str));
+        assert!(arguments.contains(&SchemeType::Ground(Type::Int)));
+        assert!(arguments.contains(&SchemeType::Ground(Type::Str)));
     }
 
     #[test]
@@ -1517,7 +1517,8 @@ mod tests {
             .cloned()
             .collect::<Vec<_>>();
         for expected in expected {
-            let Some(position) = actual.iter().position(|actual| actual == expected) else {
+            let expected = SchemeType::Ground(expected.clone());
+            let Some(position) = actual.iter().position(|actual| actual == &expected) else {
                 panic!("missing call argument type {expected:?} in {actual:?}");
             };
             actual.remove(position);

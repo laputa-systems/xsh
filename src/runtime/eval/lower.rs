@@ -2842,7 +2842,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         }
         let (mut body, scheme_body_types, scheme_tail_types) =
             if let Some(facts) = scheme_body_facts.as_ref() {
-                self.lower_scheme_body(def.body, &slots, params.len(), facts)
+                self.lower_scheme_body(def.body, &mut slots, params.len(), def.name, facts)
                     .ok_or(CompactFunctionBlocker::Body)?
             } else {
                 let body = self
@@ -2989,8 +2989,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     fn lower_scheme_body(
         &mut self,
         block: crate::syntax::arena::BlockId,
-        slots: &SlotScope,
+        slots: &mut SlotScope,
         parameter_count: usize,
+        current_function: Name,
         facts: &SchemeBodyFacts,
     ) -> Option<(
         Vec<BuildStmtId>,
@@ -3042,6 +3043,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     expression,
                     slots,
                     parameter_count,
+                    current_function,
                     facts,
                     &mut visited,
                     &mut expression_types,
@@ -3066,8 +3068,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     fn lower_scheme_expression(
         &mut self,
         expression: ExprId,
-        slots: &SlotScope,
+        slots: &mut SlotScope,
         parameter_count: usize,
+        current_function: Name,
         facts: &SchemeBodyFacts,
         visited: &mut FxHashSet<ExprId>,
         lowered_types: &mut BTreeMap<BuildExprId, SchemeType>,
@@ -3104,6 +3107,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     base,
                     slots,
                     parameter_count,
+                    current_function,
                     facts,
                     visited,
                     lowered_types,
@@ -3115,6 +3119,55 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     name: name.as_str(),
                     span: self.program.arena.expr(expression).span,
                 }
+            }
+            ArenaExprKind::Call { callee: _, args } => {
+                let [argument] = self.program.arena.call_args(args) else {
+                    return self.block_scheme_lowering_expr(expression);
+                };
+                let crate::syntax::arena::ArenaCallArgKind::Positional(argument) = argument.kind
+                else {
+                    return self.block_scheme_lowering_expr(expression);
+                };
+                let Some(lowered_argument) = self.lower_scheme_expression(
+                    argument,
+                    slots,
+                    parameter_count,
+                    current_function,
+                    facts,
+                    visited,
+                    lowered_types,
+                ) else {
+                    return None;
+                };
+                let Some(target) = self.bodies.selected_function_calls.get(&expression).copied()
+                else {
+                    return self.block_scheme_lowering_expr(expression);
+                };
+                let Some(instantiation) = self.bodies.call_instantiations.get(&expression).cloned()
+                else {
+                    return self.block_scheme_lowering_expr(expression);
+                };
+                let Some(function) = self.function_index().checked_target_key(target) else {
+                    return self.block_scheme_lowering_expr(expression);
+                };
+                let span = self.program.arena.expr(expression).span;
+                let Some(lowered) = self.lower_checked_function_call_values(
+                    function,
+                    vec![LoweredCallArg::Single(lowered_argument)],
+                    span,
+                    Some(current_function),
+                ) else {
+                    return None;
+                };
+                if !self
+                    .scratch
+                    .borrow_mut()
+                    .record_call_instantiation(lowered, instantiation)
+                {
+                    return self.block_scheme_lowering_expr(expression);
+                }
+                lowered_types.insert(lowered, ty);
+                return Some(lowered);
             }
             _ => return self.block_scheme_lowering_expr(expression),
         };
@@ -7411,7 +7464,7 @@ mod checked_constructor_fact_tests {
                 declarations.diagnostics.iter().any(|diagnostic| {
                     diagnostic.code == Some(crate::diagnostic::DiagnosticCode::CheckLocalInference)
                         && diagnostic.message
-                            == "generic function body must be a parameter read or required field projection"
+                            == "generic pure body must directly compose parameter reads or required field projections through generic pure functions"
                 }),
                 "{:?}",
                 declarations.diagnostics
