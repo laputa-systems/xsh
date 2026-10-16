@@ -19400,6 +19400,62 @@ run true
             .collect()
     }
 
+    fn scheme_fixture_erase_local_as_any(
+        program: &mut FullProgram,
+        function: usize,
+        expected_slot: usize,
+    ) {
+        let (instruction, slot) = {
+            let decoder = function_view_decoder(&program.store, function);
+            let instruction = program
+                .store
+                .function_instruction_range(function)
+                .unwrap()
+                .find(|instruction| {
+                    if program.store.tags[*instruction] != FullTag::StmtLet {
+                        return false;
+                    }
+                    matches!(
+                        decoder.statement_view(*instruction).unwrap(),
+                        schema::StmtView::Let { slot, .. } if slot == expected_slot
+                    )
+                })
+                .expect("scheme fixture local declaration exists");
+            let schema::StmtView::Let {
+                slot,
+                annotation: None,
+                ..
+            } = decoder.statement_view(instruction).unwrap()
+            else {
+                panic!("scheme fixture local has no source annotation");
+            };
+            (instruction, slot)
+        };
+        let any_type = SemanticPoolBuilder::default()
+            .intern_type(&mut program.store.semantic, &Type::Any)
+            .unwrap();
+        let old_range = program.store.data[instruction]
+            .range()
+            .bounds(program.store.extra.len())
+            .unwrap();
+        let mut payload = program.store.extra[old_range].to_vec();
+        assert_eq!(payload.len(), 3);
+        assert_eq!(payload[2], 0);
+        payload[2] = 1;
+        payload.insert(3, any_type.raw());
+        let payload_start = u32::try_from(program.store.extra.len()).unwrap();
+        let payload_len = u32::try_from(payload.len()).unwrap();
+        program.store.extra.extend_from_slice(&payload);
+        program.store.data[instruction] =
+            IrData::from_range(IrRange::new(payload_start, payload_len));
+        let slot_facts = program.store.functions[function]
+            .slot_type_facts
+            .bounds(program.store.slot_type_facts.len())
+            .unwrap();
+        assert_ne!(program.store.slot_type_facts[slot_facts.start + slot], IR_NONE);
+        program.store.slot_type_facts[slot_facts.start + slot] = IR_NONE;
+    }
+
     #[test]
     fn generic_named_argument_bindings_require_their_unique_initializer() {
         let program = fixture(
@@ -19695,7 +19751,23 @@ run true
             .checked_call_targets
             .retain(|fact| fact.instruction != identity_call);
         let error = FullVerifier::verify(&missing_target_marker).unwrap_err();
-        assert_eq!(error.message, "generic direct call has incomplete checked evidence");
+        assert_eq!(
+            error.message,
+            "checked expression type row is neither callable, a structured error, nor a With error source"
+        );
+
+        let mut missing_target_evidence = program.clone();
+        missing_target_evidence.store.checked_call_target_required[identity_call_index] = false;
+        missing_target_evidence
+            .store
+            .checked_call_targets
+            .retain(|fact| fact.instruction != identity_call);
+        missing_target_evidence
+            .store
+            .checked_expr_types
+            .retain(|fact| fact.instruction != identity_call);
+        let error = FullVerifier::verify(&missing_target_evidence).unwrap_err();
+        assert_eq!(error.message, "generic call has no checked target");
 
         let mut escaped_type_id = program.clone();
         let type_argument = escaped_type_id.store.call_instantiations[identity_instantiation]
@@ -21880,6 +21952,53 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
     }
 
     #[test]
+    fn full_verifier_rejects_generic_field_evidence_from_erased_any_locals() {
+        fn reject_erased_field(source: &str, target: &str) {
+            let program = fixture("generic-erased-field-evidence.xsh", source);
+            let _symbols = program.symbol_owner().enter();
+            FullVerifier::verify(&program).unwrap();
+            let caller = scheme_fixture_root_function(&program, "caller");
+            let call = scheme_fixture_call(&program, target);
+            let (_, argument) = scheme_fixture_call_arguments(&program, call)[0];
+            let argument = argument as usize;
+            assert_eq!(program.store.tags[argument], FullTag::ExprField);
+            let decoder = function_view_decoder(&program.store, caller);
+            let schema::ExprView::Field { base, .. } =
+                decoder.expression_view(argument).unwrap()
+            else {
+                panic!("generic call argument is a field projection");
+            };
+            let schema::ExprView::Param(slot) =
+                decoder.expression_view(base.raw() as usize).unwrap()
+            else {
+                panic!("field projection reads the local binding");
+            };
+
+            let mut forged = program.clone();
+            scheme_fixture_erase_local_as_any(&mut forged, caller, slot);
+            let error = FullVerifier::verify(&forged).unwrap_err();
+            assert_eq!(error.message, "generic call argument has no closed checked type");
+        }
+
+        reject_erased_field(
+            "pure identity(value) { value }\n\
+             pure caller() -> Str {\n\
+               let record = {name: \"text\"}\n\
+               identity(record.name)\n\
+             }\n",
+            "identity",
+        );
+        reject_erased_field(
+            "pure name_of(value) { value.name }\n\
+             pure caller() -> Str {\n\
+               let record = {nested: {name: \"text\", version: 1}}\n\
+               name_of(record.nested)\n\
+             }\n",
+            "name_of",
+        );
+    }
+
+    #[test]
     fn full_verifier_requires_intrinsic_integer_literal_type_evidence() {
         let source = "pure identity(value) { value }\n\
                       pure run_scalar() -> Int { identity(1) }\n\
@@ -21966,12 +22085,9 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .checked_expr_types
             .insert(insert, forged_literal_fact);
         let error = FullVerifier::verify(&forged_scalar).unwrap_err();
-        assert!(
-            error
-                .message
-                .contains("checked expression fact is neither callable"),
-            "{}",
-            error.message
+        assert_eq!(
+            error.message,
+            "checked expression type row is neither callable, a structured error, nor a With error source"
         );
 
         let mut forged_list = program.clone();
@@ -22020,12 +22136,9 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .checked_expr_types
             .insert(insert, forged_literal_fact);
         let error = FullVerifier::verify(&forged_list).unwrap_err();
-        assert!(
-            error
-                .message
-                .contains("checked expression fact is neither callable"),
-            "{}",
-            error.message
+        assert_eq!(
+            error.message,
+            "checked expression type row is neither callable, a structured error, nor a With error source"
         );
     }
 
@@ -22542,11 +22655,21 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .bounds(program.store.scheme_params.len())
             .unwrap();
         let wrong_return_type = program.store.scheme_params[param_range.start + 1].ty;
-        assert_ne!(
-            wrong_return_type,
-            program.store.schemes[identity_scheme.index()].return_type
+        let wrong_return = program.store.scheme_types[wrong_return_type.index()];
+        assert_eq!(wrong_return.tag, schema::FullSchemeTypeTag::Ground);
+        let tail_type = program.store.scheme_body_facts[tail_fact].ty;
+        assert_ne!(tail_type, wrong_return_type);
+        assert_eq!(
+            program.store.scheme_types[tail_type.index()].tag,
+            schema::FullSchemeTypeTag::Parameter
         );
-        forged.store.scheme_body_facts[tail_fact].ty = wrong_return_type;
+        forged.store.scheme_types[tail_type.index()] = schemes::FullSchemeTypeNode {
+            first: wrong_return.first,
+            second: 0,
+            children: IrRange::new(0, 0),
+            tag: schema::FullSchemeTypeTag::Ground,
+            reserved: [0; 3],
+        };
         let error = FullVerifier::verify(&forged).unwrap_err();
         assert_eq!(error.message, "generic body tail does not match its scheme return");
     }

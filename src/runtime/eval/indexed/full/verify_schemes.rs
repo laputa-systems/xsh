@@ -1941,36 +1941,27 @@ fn checked_argument_type(
                 && decoder.instruction_range.contains(&base_instruction)
                 && decoder.store.tags.get(base_instruction) == Some(&FullTag::ExprParam)
             {
-                let schema::ExprView::Param(slot) = decoder.expression_view(base_instruction)? else {
-                    unreachable!("parameter tag and generated view agree")
+                let Some(CheckedArgumentType::Known(base_type)) = checked_argument_type(
+                    store,
+                    decoder,
+                    use_instruction,
+                    base_instruction,
+                    materialization,
+                    depth + 1,
+                )?
+                else {
+                    return Ok(None);
                 };
-                let initializer = {
-                    let mut charge = |amount| materialization.charge(amount);
-                    decoder.match_bind_initializer_for_use(use_instruction, slot, &mut charge)?
+                ensure_closed_type(&base_type)?;
+                let Type::Record(fields) = base_type.into_unvalidated() else {
+                    return Ok(None);
                 };
-                if let Some(initializer) = initializer {
-                    let Some(CheckedArgumentType::Known(base_type)) = checked_argument_type(
-                        store,
-                        decoder,
-                        use_instruction,
-                        initializer,
-                        materialization,
-                        depth + 1,
-                    )?
-                    else {
-                        return Ok(None);
-                    };
-                    ensure_closed_type(&base_type)?;
-                    let Type::Record(fields) = base_type.into_unvalidated() else {
-                        return Ok(None);
-                    };
-                    let field = Name::intern(name);
-                    let Some(field_type) = fields.get(&field) else {
-                        return Ok(None);
-                    };
-                    materialization.charge_clone(field_type)?;
-                    return Ok(Some(CheckedArgumentType::Known(field_type.clone())));
-                }
+                let field = Name::intern(name);
+                let Some(field_type) = fields.get(&field) else {
+                    return Ok(None);
+                };
+                materialization.charge_clone(field_type)?;
+                return Ok(Some(CheckedArgumentType::Known(field_type.clone())));
             }
         }
         _ => {}
