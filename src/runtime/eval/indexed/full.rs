@@ -18711,6 +18711,18 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
                         let text: Str = \"wrong\"\n\
                         let values: List[Int] = [1]\n\
                         identity(values)\n\
+                      }\n\
+                      pure use_map() -> Any {\n\
+                        let values: Map[Str, List[Int]] = {entry: [1]}\n\
+                        identity(values)\n\
+                      }\n\
+                      pure use_set() -> Any {\n\
+                        let values: Set[Int] = {1,}\n\
+                        identity(values)\n\
+                      }\n\
+                      pure use_optional(value: Int?) -> Any {\n\
+                        let maybe: Int? = value\n\
+                        identity(maybe)\n\
                       }\n";
         let program = fixture("generic-local-annotation-provenance.xsh", source);
         let _symbols = program.symbol_owner().enter();
@@ -18721,6 +18733,14 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             ("use_scalar", Type::Int),
             ("use_unsigned", Type::UInt),
             ("use_list", Type::List(Box::new(Type::UInt))),
+            (
+                "use_map",
+                Type::Map(
+                    Box::new(Type::Str),
+                    Box::new(Type::List(Box::new(Type::UInt))),
+                ),
+            ),
+            ("use_set", Type::Set(Box::new(Type::UInt))),
         ] {
             let function = scheme_fixture_function(&program, caller);
             let instructions = program.store.function_instruction_range(function).unwrap();
@@ -18740,6 +18760,11 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
                                 "use_scalar" => Type::Bool,
                                 "use_unsigned" => Type::Int,
                                 "use_list" => Type::List(Box::new(Type::Int)),
+                                "use_map" => Type::Map(
+                                    Box::new(Type::Str),
+                                    Box::new(Type::List(Box::new(Type::Int))),
+                                ),
+                                "use_set" => Type::Set(Box::new(Type::Int)),
                                 _ => unreachable!(),
                             }
                     )

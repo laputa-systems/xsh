@@ -2095,6 +2095,30 @@ fn initializer_type_matches_annotation(
             }
             Ok(true)
         }
+        (Type::List(actual), Type::List(annotation))
+        | (Type::Stream(actual), Type::Stream(annotation))
+        | (Type::Set(actual), Type::Set(annotation))
+        | (Type::Optional(actual), Type::Optional(annotation)) => {
+            initializer_type_matches_annotation(
+                actual,
+                annotation,
+                materialization,
+                depth + 1,
+            )
+        }
+        (Type::Map(actual_key, actual_value), Type::Map(annotation_key, annotation_value)) => {
+            Ok(initializer_types_match_invariant(
+                actual_key,
+                annotation_key,
+                materialization,
+                depth + 1,
+            )? && initializer_type_matches_annotation(
+                actual_value,
+                annotation_value,
+                materialization,
+                depth + 1,
+            )?)
+        }
         (Type::Null, Type::Optional(_)) => Ok(true),
         (actual, Type::Optional(annotation)) => initializer_type_matches_annotation(
             actual,
@@ -2132,6 +2156,103 @@ fn initializer_type_matches_annotation(
             Ok(true)
         }
         _ => Ok(actual.matches_expected(annotation)),
+    }
+}
+
+fn initializer_types_match_invariant(
+    actual: &Type,
+    annotation: &Type,
+    materialization: &mut SchemeInstantiationBudget,
+    depth: usize,
+) -> Result<bool, IrVerifyError> {
+    if depth > 128 {
+        return Err(IrVerifyError::new(
+            "annotated initializer type nesting is too deep",
+        ));
+    }
+    materialization.charge(1)?;
+    if actual == annotation {
+        return Ok(true);
+    }
+    match (actual, annotation) {
+        (Type::Validated(actual), Type::Validated(annotation)) => {
+            Ok(actual.validation() == annotation.validation()
+                && initializer_types_match_invariant(
+                    actual.base(),
+                    annotation.base(),
+                    materialization,
+                    depth + 1,
+                )?)
+        }
+        (Type::List(actual), Type::List(annotation))
+        | (Type::Stream(actual), Type::Stream(annotation))
+        | (Type::Set(actual), Type::Set(annotation))
+        | (Type::Optional(actual), Type::Optional(annotation)) => {
+            initializer_types_match_invariant(
+                actual,
+                annotation,
+                materialization,
+                depth + 1,
+            )
+        }
+        (Type::Map(actual_key, actual_value), Type::Map(annotation_key, annotation_value))
+        | (
+            Type::Result(actual_key, actual_value),
+            Type::Result(annotation_key, annotation_value),
+        ) => Ok(initializer_types_match_invariant(
+            actual_key,
+            annotation_key,
+            materialization,
+            depth + 1,
+        )? && initializer_types_match_invariant(
+            actual_value,
+            annotation_value,
+            materialization,
+            depth + 1,
+        )?),
+        (Type::Record(actual_fields), Type::Record(annotation_fields)) => {
+            if actual_fields.len() != annotation_fields.len() {
+                return Ok(false);
+            }
+            for (name, actual_field) in actual_fields.iter() {
+                let Some(annotation_field) = annotation_fields.get(name) else {
+                    return Ok(false);
+                };
+                if !initializer_types_match_invariant(
+                    actual_field,
+                    annotation_field,
+                    materialization,
+                    depth + 1,
+                )? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (Type::Union(actual_members), Type::Union(annotation_members)) => {
+            if actual_members.len() != annotation_members.len() {
+                return Ok(false);
+            }
+            for actual_member in actual_members {
+                let mut matched = false;
+                for annotation_member in annotation_members {
+                    if initializer_types_match_invariant(
+                        actual_member,
+                        annotation_member,
+                        materialization,
+                        depth + 1,
+                    )? {
+                        matched = true;
+                        break;
+                    }
+                }
+                if !matched {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
     }
 }
 
