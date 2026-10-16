@@ -1448,7 +1448,7 @@ impl FullProgram {
         program_states: &mut [u8],
         step_states: &mut [u8],
         writer_states: &mut [u8],
-        identity_writers: &mut [Option<(usize, u32)>],
+        identity_writers: &mut [Option<(usize, usize, u32)>],
         owned_blocks: &FxHashMap<u32, usize>,
         in_place_marks: &mut [bool],
         function_signature_index: &Arc<FunctionSignatureIndex>,
@@ -1489,6 +1489,7 @@ impl FullProgram {
                 _ => unreachable!("driver step state is bounded"),
             }
             let registered_import = self.verify_driver_step(
+                index,
                 step_index,
                 program_states,
                 step_states,
@@ -1525,11 +1526,12 @@ impl FullProgram {
 
     fn verify_driver_step(
         &self,
+        program_index: usize,
         step_index: usize,
         program_states: &mut [u8],
         step_states: &mut [u8],
         writer_states: &mut [u8],
-        identity_writers: &mut [Option<(usize, u32)>],
+        identity_writers: &mut [Option<(usize, usize, u32)>],
         owned_blocks: &FxHashMap<u32, usize>,
         in_place_marks: &mut [bool],
         function_signature_index: &Arc<FunctionSignatureIndex>,
@@ -1607,16 +1609,23 @@ impl FullProgram {
                         "driver slot differs from its lexical binding identity",
                     ));
                 }
+                if identity.flags & 1 == 0 && identity.owner != program_owner {
+                    return Err(IrVerifyError::new(
+                        "named driver slot identity has the wrong owner",
+                    ));
+                }
                 if identity.flags & 1 != 0
                     && (self.store.string(identity.name)? != "args"
                         || identity.owner != IR_NONE
                         || slot.flags & DRIVER_SLOT_MUTABLE != 0
-                        || driver_slot_runtime_kind(
-                            &self.store.semantic.to_type(slot.type_id)?,
-                        )? != LoweredType::List)
+                        || !matches!(
+                            self.store.semantic.to_type(slot.type_id)?,
+                            Type::List(item)
+                                if matches!(item.as_ref(), Type::Str | Type::Bytes)
+                        ))
                 {
                     return Err(IrVerifyError::new(
-                        "built-in argument slot is not an immutable list",
+                        "built-in argument slot is not an immutable string or byte list",
                     ));
                 }
             }
@@ -1633,6 +1642,7 @@ impl FullProgram {
         self.verify_driver_hook_slots(step_index)?;
         self.verify_driver_writers(
             step_index,
+            program_index,
             program_owner,
             writer_states,
             identity_writers,
@@ -1756,9 +1766,10 @@ impl FullProgram {
     fn verify_driver_writers(
         &self,
         step_index: usize,
+        program_index: usize,
         program_owner: u32,
         writer_states: &mut [u8],
-        identity_writers: &mut [Option<(usize, u32)>],
+        identity_writers: &mut [Option<(usize, usize, u32)>],
     ) -> Result<(), IrVerifyError> {
         let step = self.store.driver_steps[step_index];
         let view = self.driver_step_view_absolute(step_index)?;
@@ -1828,6 +1839,19 @@ impl FullProgram {
             {
                 return Err(IrVerifyError::new(
                     "driver assignment identity does not match one mutable target slot",
+                ));
+            }
+            if !identity_writers
+                .get(binding_identity as usize)
+                .and_then(|writer| *writer)
+                .is_some_and(|(writer_program, writer_step, writer_owner)| {
+                    writer_program == program_index
+                        && writer_step < step_index
+                        && writer_owner == program_owner
+                })
+            {
+                return Err(IrVerifyError::new(
+                    "driver assignment uses a binding before its defining writer",
                 ));
             }
         }
@@ -1928,7 +1952,10 @@ impl FullProgram {
             let identity_writer = identity_writers
                 .get_mut(writer.binding_identity as usize)
                 .ok_or_else(|| IrVerifyError::new("binding writer identity is out of bounds"))?;
-            if identity_writer.replace((step_index, program_owner)).is_some() {
+            if identity_writer
+                .replace((program_index, step_index, program_owner))
+                .is_some()
+            {
                 return Err(IrVerifyError::new(
                     "binding identity has multiple defining driver writers",
                 ));
@@ -18091,6 +18118,53 @@ run true
         .unwrap()
     }
 
+    fn future_driver_assignment_fixture() -> FullProgram {
+        let entry_source = "var count: Int = 1\n\
+                           count += 1\n\
+                           use model\n";
+        let model_source = "var count: Int = 100\n";
+        let mut sources = SourceMap::new();
+        let entry_source_id = sources.add_file("entry.xsh", entry_source);
+        let model_source_id = sources.add_file("model.xsh", model_source);
+        let mut builder = crate::syntax::arena::ArenaProgramBuilder::with_token_capacity(128);
+        let entry = Parser::parse_source_into_arena_builder(
+            entry_source_id,
+            entry_source,
+            &mut builder,
+        );
+        let model = Parser::parse_source_into_arena_builder(
+            model_source_id,
+            model_source,
+            &mut builder,
+        );
+        assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
+        assert!(model.diagnostics.is_empty(), "{:?}", model.diagnostics);
+        let model_name = builder
+            .symbol_owner()
+            .with_current(|| Name::intern("model"));
+        builder.push_arena_module("model".to_string(), model_name, model.statements);
+        for statement in builder.statement_ids(entry.statements) {
+            if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
+                builder.set_use_resolved(use_id, Arc::from("model"));
+            }
+        }
+        let arena = builder.finish_with_statements(entry.statements);
+        let declarations = Checker::check_compact_declarations(&arena, &sources, entry_source_id);
+        assert!(
+            declarations.diagnostics.is_empty(),
+            "{:?}",
+            declarations.diagnostics
+        );
+        FullBuilder::build_compact(
+            &arena,
+            &declarations,
+            entry_source,
+            Arc::new(sources),
+            entry_source_id,
+        )
+        .unwrap()
+    }
+
     fn imported_scheme_fixture_after_frontend_drop() -> FullProgram {
         let entry_source = "use model\nproc main() [error] -> Result[Unit] {\n  assert model.identity(false) == false\n  assert model.name_of({name: \"package\", version: \"1.0\"}) == \"package\"\n  return Ok()\n}\n";
         let model_source = "##! Exports used by the generic callable verifier.\n## Returns its input unchanged.\nexport pure identity(value) { value }\n## Projects the package name.\nexport pure name_of(value) { value.name }\n## Exposes a declared dynamic contract.\nexport pure dynamic(value: Any) -> Any { value }\n";
@@ -18691,6 +18765,184 @@ run true
     }
 
     #[test]
+    fn full_verifier_rejects_driver_slot_identity_from_another_program() {
+        let program = shadowed_driver_assignment_fixture();
+        FullVerifier::verify(&program).unwrap();
+        let _symbols = program.symbol_owner().enter();
+        let root_identity = program
+            .store
+            .binding_identities
+            .iter()
+            .position(|identity| {
+                program.store.string(identity.name).unwrap() == "count"
+                    && identity.owner == IR_NONE
+            })
+            .expect("root count identity exists") as u32;
+        let module_identity = program
+            .store
+            .binding_identities
+            .iter()
+            .position(|identity| {
+                program.store.string(identity.name).unwrap() == "count"
+                    && program.store.string(identity.owner).unwrap_or_default() == "model"
+            })
+            .expect("module count identity exists") as u32;
+        let root_slot = program
+            .store
+            .driver_slots
+            .iter()
+            .position(|slot| slot.binding_identity == root_identity)
+            .expect("root count driver slot exists");
+        let module_slot = program
+            .store
+            .driver_slots
+            .iter()
+            .find(|slot| slot.binding_identity == module_identity)
+            .expect("module count driver slot exists");
+        assert_eq!(
+            program
+                .store
+                .semantic
+                .to_type(program.store.driver_slots[root_slot].type_id)
+                .unwrap(),
+            program.store.semantic.to_type(module_slot.type_id).unwrap()
+        );
+
+        let mut forged = program.clone();
+        forged.store.driver_slots[root_slot].binding_identity = module_identity;
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("named driver slot identity has the wrong owner"),
+            "{}",
+            error.message
+        );
+
+        let root_module_identity = program
+            .store
+            .binding_identities
+            .iter()
+            .position(|identity| {
+                program.store.string(identity.name).unwrap() == "model"
+                    && identity.owner == IR_NONE
+            })
+            .expect("root module binding identity exists") as u32;
+        let mut wrong_name = program.clone();
+        wrong_name.store.driver_slots[root_slot].binding_identity = root_module_identity;
+        assert!(FullVerifier::verify(&wrong_name)
+            .unwrap_err()
+            .message
+            .contains("driver slot differs from its lexical binding identity"));
+    }
+
+    #[test]
+    fn full_verifier_rejects_assignment_without_mutable_driver_slot() {
+        let program = shadowed_driver_assignment_fixture();
+        FullVerifier::verify(&program).unwrap();
+        let assignment_step = program
+            .store
+            .driver_steps
+            .iter()
+            .position(|step| step.tag == FullDriverTag::Assign)
+            .expect("assignment step exists");
+        let root_identity = program
+            .store
+            .binding_identities
+            .iter()
+            .position(|identity| {
+                program.store.string(identity.name).unwrap() == "count"
+                    && identity.owner == IR_NONE
+            })
+            .expect("root count identity exists") as u32;
+        let slot_range = program.store.driver_steps[assignment_step]
+            .slots
+            .bounds(program.store.driver_slots.len())
+            .unwrap();
+        let slot = slot_range
+            .find(|slot| {
+                program.store.driver_slots[*slot].binding_identity == root_identity
+            })
+            .expect("assignment step has the root count slot");
+
+        let mut forged = program.clone();
+        forged.store.driver_slots[slot].flags &= !DRIVER_SLOT_MUTABLE;
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("driver assignment identity does not match one mutable target slot"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn full_verifier_rejects_assignment_before_its_lexical_writer() {
+        let program = future_driver_assignment_fixture();
+        FullVerifier::verify(&program).unwrap();
+        let module_identity = program
+            .store
+            .binding_identities
+            .iter()
+            .position(|identity| {
+                program.store.string(identity.name).unwrap() == "count"
+                    && program.store.string(identity.owner).unwrap_or_default() == "model"
+            })
+            .expect("future module count identity exists") as u32;
+        let module_program = program
+            .store
+            .driver_programs
+            .iter()
+            .position(|driver| {
+                program.store.string(driver.owner).unwrap_or_default() == "model"
+            })
+            .expect("module driver program exists");
+        let assignment_step = program
+            .store
+            .driver_steps
+            .iter()
+            .position(|step| step.tag == FullDriverTag::Assign)
+            .expect("root assignment step exists");
+        let slots = program.store.driver_steps[assignment_step]
+            .slots
+            .bounds(program.store.driver_slots.len())
+            .unwrap();
+        let assignment_slot = slots
+            .find(|slot| {
+                program
+                    .store
+                    .string(program.store.driver_slots[*slot].name)
+                    .unwrap()
+                    == "count"
+            })
+            .expect("assignment step has the mutable root count slot");
+        let payload_start = program.store.driver_steps[assignment_step].data.range().start as usize;
+
+        let mut invalid_identity = program.clone();
+        invalid_identity.store.extra[payload_start + 1] = IR_NONE;
+        assert!(FullVerifier::verify(&invalid_identity)
+            .unwrap_err()
+            .message
+            .contains("driver binding identity is out of bounds"));
+
+        let mut forged = program.clone();
+        forged.store.driver_programs[module_program].owner = IR_NONE;
+        forged.store.binding_identities[module_identity as usize].owner = IR_NONE;
+        forged.store.driver_slots[assignment_slot].binding_identity = module_identity;
+        forged.store.extra[payload_start + 1] = module_identity;
+
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("driver assignment uses a binding before its defining writer"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
     fn full_verifier_authenticates_capture_owner_and_defining_writer() {
         let program = same_named_binding_capture_fixture();
         FullVerifier::verify(&program).unwrap();
@@ -18861,7 +19113,8 @@ run true
     fn script_arguments_use_the_explicit_immutable_capture_identity() {
         let program = Arc::new(fixture(
             "script-args-capture.xsh",
-            "pure read_args() { args }\n",
+            "let numbers: List[Int] = []\n\
+             pure read_args() { args }\n",
         ));
         FullVerifier::verify(&program).unwrap();
         let _symbols = program.symbol_owner().enter();
@@ -18888,6 +19141,34 @@ run true
             program.store.semantic.to_type(capture.type_id).unwrap(),
             Type::List(item) if *item == Type::Str
         ));
+
+        let int_list = (0..program.store.semantic.type_count())
+            .map(|index| TypeId::from_raw(u32::try_from(index + 1).unwrap()).unwrap())
+            .find(|type_id| {
+                matches!(
+                    program.store.semantic.to_type(*type_id),
+                    Ok(Type::List(item)) if *item == Type::Int
+                )
+            })
+            .expect("List[Int] type is present");
+        let args_slot = program
+            .store
+            .driver_slots
+            .iter()
+            .position(|slot| {
+                program
+                    .store
+                    .binding_identities
+                    .get(slot.binding_identity as usize)
+                    .is_some_and(|identity| identity.flags & 1 != 0)
+            })
+            .expect("script argument driver slot exists");
+        let mut invalid_args_slot = (*program).clone();
+        invalid_args_slot.store.driver_slots[args_slot].type_id = int_list;
+        assert!(FullVerifier::verify(&invalid_args_slot)
+            .unwrap_err()
+            .message
+            .contains("built-in argument slot is not an immutable string or byte list"));
 
         let mut evaluator = Evaluator::new_with_sources(
             vec!["word".to_string()],
@@ -22594,6 +22875,100 @@ pure selected() -> Str {
 
         let error = FullVerifier::verify(&malformed).unwrap_err();
         assert!(error.message.contains("optional payload tag is invalid"));
+    }
+
+    #[test]
+    fn driver_verifier_authenticates_signal_hook_slots() {
+        fn slot_block(program: &FullProgram, step_index: usize) -> usize {
+            let step = program.store.driver_steps[step_index];
+            let view = program.driver_step_view_absolute(step_index).unwrap();
+            let execution = view.execution().unwrap();
+            let decoder = execution.decoder();
+            let words = program.store.payload(step.data.range()).unwrap();
+            let mut payload = FullCursor::new(words);
+            Name::decode(&decoder, &mut payload).unwrap();
+            Option::<String>::decode(&decoder, &mut payload).unwrap();
+            Vec::<BuildStmtId>::decode(&decoder, &mut payload).unwrap();
+            IrBlockId::from_raw(payload.raw().unwrap()).unwrap().index()
+        }
+
+        let mut sources = SourceMap::new();
+        let source_id = sources.add_file("signal-hook-slots.xsh", TOP_LEVEL_DRIVER_BOUNDARY);
+        let parsed = Parser::parse_source_arena_only(source_id, TOP_LEVEL_DRIVER_BOUNDARY);
+        let declarations = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        let program = FullBuilder::build_compact(
+            &parsed.arena,
+            &declarations,
+            TOP_LEVEL_DRIVER_BOUNDARY,
+            Arc::new(sources),
+            source_id,
+        )
+        .unwrap();
+        FullVerifier::verify(&program).unwrap();
+        let step_index = program
+            .store
+            .driver_steps
+            .iter()
+            .position(|step| step.tag == FullDriverTag::SignalHook)
+            .expect("boundary fixture includes a signal hook");
+        let block_index = slot_block(&program, step_index);
+        let row_start = program.store.blocks[block_index].instructions.start as usize;
+        let row_count = program.store.extra[row_start] as usize;
+        assert!(row_count >= 2);
+
+        let mut duplicate = program.clone();
+        let second_slot = row_start + 1 + 4 + 1;
+        let first_slot = row_start + 1 + 1;
+        duplicate.store.extra[second_slot] = duplicate.store.extra[first_slot];
+        assert!(FullVerifier::verify(&duplicate)
+            .unwrap_err()
+            .message
+            .contains("signal hook repeats a driver slot identity"));
+
+        let mut omitted = program.clone();
+        omitted.store.extra[row_start] = 0;
+        omitted.store.blocks[block_index].instructions.len = 1;
+        assert!(FullVerifier::verify(&omitted)
+            .unwrap_err()
+            .message
+            .contains("signal hook does not carry every lexical driver slot"));
+
+        let mut wrong_slot = program.clone();
+        wrong_slot.store.extra[first_slot] =
+            wrong_slot.store.driver_steps[step_index].slot_count + 1;
+        assert!(FullVerifier::verify(&wrong_slot)
+            .unwrap_err()
+            .message
+            .contains("signal hook slot has no driver slot authority"));
+
+        let mut wrong_name = program.clone();
+        let second_name = row_start + 1 + 4;
+        wrong_name.store.extra[row_start + 1] = wrong_name.store.extra[second_name];
+        assert!(FullVerifier::verify(&wrong_name)
+            .unwrap_err()
+            .message
+            .contains("signal hook slot differs from its lexical driver slot"));
+
+        let mut wrong_mutability = program.clone();
+        let driver_slots = program.store.driver_steps[step_index]
+            .slots
+            .bounds(program.store.driver_slots.len())
+            .unwrap();
+        let mutable_slot = program.store.driver_slots[driver_slots]
+            .iter()
+            .find(|slot| slot.flags & DRIVER_SLOT_MUTABLE != 0)
+            .expect("boundary signal hook reads a mutable binding");
+        let row = (0..row_count)
+            .find(|row| {
+                wrong_mutability.store.extra[row_start + 1 + row * 4 + 1] == mutable_slot.slot
+            })
+            .expect("mutable driver slot is represented in the hook payload");
+        let mutable_word = row_start + 1 + row * 4 + 3;
+        wrong_mutability.store.extra[mutable_word] ^= 1;
+        assert!(FullVerifier::verify(&wrong_mutability)
+            .unwrap_err()
+            .message
+            .contains("signal hook slot differs from its lexical driver slot"));
     }
 
     #[test]

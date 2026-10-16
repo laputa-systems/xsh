@@ -98,14 +98,18 @@ parameter is not lowerable, even when checking succeeds.
 The private Full IR gives each ordinary captured lexical binding a dense
 identity and owner. Each identity must have exactly one driver writer, and the
 verifier matches that writer to its payload name, slot, owner, and source span.
+Named driver slots must carry an identity owned by that driver program, and an
+assignment can use only a defining writer already visited earlier in the same
+program. An imported module's same-named writer cannot authorize a root slot.
 The verifier derives the writer's actual type from runtime validation, a
 registered module type, or its initializer, then checks the capture type
 against that result. Runtime capture lookup uses the same identity to select
 the defining value. A name-only lookup does not satisfy this invariant. The
 built-in `args` binding is the only writerless exception. Its captures must be
 immutable and typed `List[Str]` or `List[Bytes]`, and runtime checks the value
-against that type. A capture without a proven source type remains available to
-ordinary execution but cannot justify a generic substitution.
+against that type. Its driver slots also require one of those item types. A
+capture without a proven source type remains available to ordinary execution
+but cannot justify a generic substitution.
 
 The first checkpoint leaves the approved broader acceptance in force. Later
 inference coverage includes aliases, declaration reordering,
