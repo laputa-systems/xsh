@@ -1801,7 +1801,7 @@ fn checked_argument_type(
                     let Type::Record(fields) = base_type.into_unvalidated() else {
                         return Ok(None);
                     };
-                    let field = Name::intern(name.as_str());
+                    let field = Name::intern(name);
                     let Some(field_type) = fields.get(&field) else {
                         return Ok(None);
                     };
