@@ -118,6 +118,7 @@ impl Checker {
         span: Span,
         checked_argument: Option<CheckedCallArgument<'_>>,
     ) {
+        let diagnostics_before_arguments = self.diagnostics.len();
         self.check_function_call_arguments_arena(
             arena,
             source,
@@ -126,7 +127,18 @@ impl Checker {
             span,
             checked_argument,
         );
-        if let Some(instantiation) = &contract.instantiation {
+        let argument_error = self.diagnostics[diagnostics_before_arguments..]
+            .iter()
+            .any(|diagnostic| {
+                diagnostic.severity == crate::diagnostic::Severity::Error
+                    && diagnostic.labels.iter().any(|label| {
+                        label.style == crate::diagnostic::LabelStyle::Primary
+                            && label.span.source_id == span.source_id
+                            && span.start() <= label.span.start()
+                            && label.span.end() <= span.end()
+                    })
+            });
+        if !argument_error && let Some(instantiation) = &contract.instantiation {
             self.record_pending_call_instantiation(span, instantiation.clone());
         }
     }

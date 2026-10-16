@@ -1324,18 +1324,6 @@ impl Checker {
         for (span, (callable, instantiated)) in
             std::mem::take(&mut self.pending_call_instantiations)
         {
-            let call_has_error = self.diagnostics.iter().any(|diagnostic| {
-                diagnostic.severity == crate::diagnostic::Severity::Error
-                    && diagnostic.labels.iter().any(|label| {
-                        label.style == crate::diagnostic::LabelStyle::Primary
-                            && label.span.source_id == span.source_id
-                            && span.start() <= label.span.start()
-                            && label.span.end() <= span.end()
-                    })
-            });
-            if call_has_error {
-                continue;
-            }
             match self
                 .type_constraints
                 .resolve_call_instantiation(&callable, &instantiated)

@@ -264,37 +264,58 @@ impl Checker {
         }
     }
 
+    fn constrain_inferred_expectation(
+        &mut self,
+        expected: &Type,
+        actual: &Type,
+        span: Span,
+    ) -> Result<(), crate::sema::constraints::ConstraintConflict> {
+        if expected.contains_inference() {
+            self.type_constraints.constrain(expected, actual, span)
+        } else {
+            self.type_constraints
+                .constrain_context(expected, actual, span)
+        }
+    }
+
+    fn report_inferred_type_conflict(
+        &mut self,
+        conflict: crate::sema::constraints::ConstraintConflict,
+    ) {
+        let mut diagnostic = Diagnostic::error("inferred types disagree")
+            .with_code(DiagnosticCode::CheckTypeMismatch)
+            .with_label(Label::primary(
+                conflict.contribution,
+                format!("expected {}, found {}", conflict.expected, conflict.actual),
+            ));
+        if let Some(origin) = conflict.initializer {
+            diagnostic =
+                diagnostic.with_label(Label::secondary(origin, "type inference started here"));
+        }
+        if let Some(established) = conflict.established {
+            diagnostic =
+                diagnostic.with_label(Label::secondary(established, "type established here"));
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
     pub(super) fn expect_type(&mut self, expected: &Type, actual: &Type, span: Span) {
         if expected.contains_inference() || actual.contains_inference() {
-            if let Ok(Some(missing)) = self
-                .type_constraints
-                .missing_required_open_record_field(expected, actual)
-            {
-                self.report_unknown_field(span, missing, std::iter::empty());
-                return;
-            }
-            let constrained = if expected.contains_inference() {
-                self.type_constraints.constrain(expected, actual, span)
-            } else {
-                self.type_constraints
-                    .constrain_context(expected, actual, span)
-            };
-            if let Err(conflict) = constrained {
-                let mut diagnostic = Diagnostic::error("inferred types disagree")
-                    .with_code(DiagnosticCode::CheckTypeMismatch)
-                    .with_label(Label::primary(
-                        conflict.contribution,
-                        format!("expected {}, found {}", conflict.expected, conflict.actual),
-                    ));
-                if let Some(origin) = conflict.initializer {
-                    diagnostic = diagnostic
-                        .with_label(Label::secondary(origin, "type inference started here"));
+            match self.constrain_inferred_expectation(expected, actual, span) {
+                Ok(()) => return,
+                Err(conflict) => match self
+                    .type_constraints
+                    .missing_required_open_record_field(expected, actual)
+                {
+                    Ok(Some(missing)) => {
+                        self.report_unknown_field(span, missing, std::iter::empty());
+                    }
+                    Ok(None)
+                    | Err(
+                        crate::sema::constraints::ConstraintResolutionError::ForeignVariable
+                        | crate::sema::constraints::ConstraintResolutionError::TypeDepth,
+                    ) => self.report_inferred_type_conflict(conflict),
                 }
-                if let Some(established) = conflict.established {
-                    diagnostic = diagnostic
-                        .with_label(Label::secondary(established, "type established here"));
-                }
-                self.diagnostics.push(diagnostic);
             }
             return;
         }

@@ -840,10 +840,10 @@ impl TypeConstraints {
         let Some(expected_record) = self.record_binding(*id)? else {
             return Ok(None);
         };
-        if !matches!(expected_record.shape.tail, RowTail::Variable(_)) {
+        let expected_row = self.resolve_row(&expected_record.shape)?;
+        if !matches!(expected_row.tail, RowTail::Variable(_)) {
             return Ok(None);
         }
-        let expected_row = self.resolve_row(&expected_record.shape)?;
         let actual = self.resolve(actual)?;
         let Type::Record(actual_fields) = actual.unvalidated() else {
             return Ok(None);
@@ -4435,6 +4435,27 @@ mod tests {
             assert_eq!(
                 constraints
                     .missing_required_open_record_field(&closed_expected, &missing)
+                    .unwrap(),
+                None
+            );
+
+            let resolved_closed_expected = constraints.fresh_at_level(span(5), 1);
+            constraints
+                .project_record_field(&resolved_closed_expected, required, 1, span(6))
+                .unwrap();
+            constraints
+                .constrain(
+                    &resolved_closed_expected,
+                    &Type::Record(Arc::new(BTreeMap::from([
+                        (required, Type::Str),
+                        (present, Type::Str),
+                    ]))),
+                    span(7),
+                )
+                .unwrap();
+            assert_eq!(
+                constraints
+                    .missing_required_open_record_field(&resolved_closed_expected, &missing)
                     .unwrap(),
                 None
             );
