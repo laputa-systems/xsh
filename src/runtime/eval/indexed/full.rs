@@ -13572,20 +13572,19 @@ impl FullVerifier {
             if metadata.owner != IR_NONE {
                 store.string(metadata.owner)?;
             }
-            if function.checked_return_type != IR_NONE {
-                let ty = TypeId::from_raw(function.checked_return_type).ok_or_else(|| {
-                    IrVerifyError::new("function checked return type id is invalid")
-                })?;
-                let signature_return = store
-                    .semantic
-                    .signature_return_type(function.signature)?;
-                let checked_return = store.semantic.to_type(ty)?;
-                let declared_return = store.semantic.to_type(signature_return)?;
-                // A body may produce a narrower value than the public return contract.
-                if !checked_return.matches_expected(&declared_return) {
-                    return Err(IrVerifyError::new(
-                        "checked return type disagrees with the function signature",
-                    ));
+            if let FullCallableContract::Ground(signature) = function.contract {
+                if function.checked_return_type != IR_NONE {
+                    let ty = TypeId::from_raw(function.checked_return_type).ok_or_else(|| {
+                        IrVerifyError::new("function checked return type id is invalid")
+                    })?;
+                    let signature_return = store.semantic.signature_return_type(signature)?;
+                    let checked_return = store.semantic.to_type(ty)?;
+                    let declared_return = store.semantic.to_type(signature_return)?;
+                    if !checked_return.matches_expected(&declared_return) {
+                        return Err(IrVerifyError::new(
+                            "checked return type disagrees with the function signature",
+                        ));
+                    }
                 }
             }
             if metadata.flags & !0b1 != 0 {
@@ -13627,17 +13626,47 @@ impl FullVerifier {
                 })?;
                 store.semantic.to_type(ty)?;
             }
-            let signature_param_count = store.semantic.signature_param_count(function.signature)?;
+            let signature_param_count = match function.contract {
+                FullCallableContract::Ground(signature) => {
+                    store.semantic.signature_param_count(signature)?
+                }
+                FullCallableContract::Scheme(scheme_id) => store
+                    .scheme(scheme_id)?
+                    .params
+                    .bounds(store.scheme_params.len())
+                    .ok_or_else(|| IrVerifyError::new("scheme parameter range is invalid"))?
+                    .len(),
+            };
             if signature_param_count != params.len() {
                 return Err(IrVerifyError::new(
-                    "function parameters do not match its signature",
+                    "function parameters do not match its callable contract",
                 ));
             }
-            for param in &store.params[params.clone()] {
+            for (offset, param) in store.params[params.clone()].iter().enumerate() {
                 store.string(param.name)?;
-                store.semantic.type_tag(param.type_id)?;
                 if param.flags & !0b111 != 0 {
                     return Err(IrVerifyError::new("parameter flags are invalid"));
+                }
+                match function.contract {
+                    FullCallableContract::Ground(signature) => {
+                        let (name, type_id, flags) =
+                            store.semantic.signature_param(signature, offset)?;
+                        store.semantic.type_tag(type_id)?;
+                        let encoded_name = Name::intern(store.string(param.name)?);
+                        let encoded_flags = u32::from(param.flags & 2 != 0)
+                            | (u32::from(param.flags & 1 != 0) << 1);
+                        if encoded_name != name || encoded_flags != flags {
+                            return Err(IrVerifyError::new(
+                                "function parameter metadata disagrees with its signature",
+                            ));
+                        }
+                    }
+                    FullCallableContract::Scheme(_) if param.flags & 0b110 != 0 => {
+                        return Err(IrVerifyError::new(
+                            "generic function parameters cannot have defaults",
+                        ));
+                    }
+                    FullCallableContract::Scheme(_) => {}
                 }
             }
             for capture in &store.captures[captures.clone()] {
@@ -13764,17 +13793,23 @@ impl FullVerifier {
                     }
                 }
             }
-            let return_type = store
-                .semantic
-                .to_type(store.semantic.signature_return_type(function.signature)?)?;
+            let return_is_stream = match function.contract {
+                FullCallableContract::Ground(signature) => matches!(
+                    store
+                        .semantic
+                        .to_type(store.semantic.signature_return_type(signature)?)?,
+                    Type::Stream(_)
+                ),
+                FullCallableContract::Scheme(_) => false,
+            };
             // A stream producer's body ending ends the stream, so the empty
             // body is the degenerate empty stream rather than a missing return.
-            if body_payload.first().copied() == Some(0) && !matches!(return_type, Type::Stream(_)) {
+            if body_payload.first().copied() == Some(0) && !return_is_stream {
                 return Err(IrVerifyError::new(format!(
                     "function {index} has an empty body"
                 )));
             }
-            if !matches!(return_type, Type::Stream(_))
+            if !return_is_stream
                 && {
                     let body_can_return =
                         indexed_block_can_return_with_decoder(store, body_id, Some(&decoder))?;
@@ -14015,6 +14050,7 @@ impl FullVerifier {
                 "full IR contains instructions outside executable owner ranges",
             ));
         }
+        verify_schemes::verify(store)?;
         let marks = store.in_place.get_or_init(|| in_place_marks.clone());
         if marks != &in_place_marks {
             return Err(IrVerifyError::new(
@@ -16867,6 +16903,316 @@ run true
             source_id,
         )
         .unwrap()
+    }
+
+    fn imported_scheme_fixture_after_frontend_drop() -> FullProgram {
+        let entry_source = "use model\npure main() -> Bool {\n  let checked: Bool = model.identity(false)\n  assert checked == false\n  let projected: Str = model.name_of({name: \"package\", version: \"1.0\"})\n  projected == \"package\"\n}\n";
+        let model_source = "export pure identity(value) { value }\nexport pure name_of(value) { value.name }\nexport pure dynamic(value: Any) -> Any { value }\n";
+        let mut sources = SourceMap::new();
+        let entry_source_id = sources.add_file("entry.xsh", entry_source);
+        let model_source_id = sources.add_file("model.xsh", model_source);
+        let mut builder = crate::syntax::arena::ArenaProgramBuilder::with_token_capacity(128);
+        let entry = Parser::parse_source_into_arena_builder(
+            entry_source_id,
+            entry_source,
+            &mut builder,
+        );
+        let model = Parser::parse_source_into_arena_builder(
+            model_source_id,
+            model_source,
+            &mut builder,
+        );
+        assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
+        assert!(model.diagnostics.is_empty(), "{:?}", model.diagnostics);
+        let model_name = builder
+            .symbol_owner()
+            .with_current(|| Name::intern("model"));
+        builder.push_arena_module("model".to_string(), model_name, model.statements);
+        for statement in builder.statement_ids(entry.statements) {
+            if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
+                builder.set_use_resolved(use_id, Arc::from("model"));
+            }
+        }
+        let arena = builder.finish_with_statements(entry.statements);
+        let declarations = Checker::check_compact_declarations(&arena, &sources, entry_source_id);
+        assert!(
+            declarations.diagnostics.is_empty(),
+            "{:?}",
+            declarations.diagnostics
+        );
+        let sources = Arc::new(sources);
+        let program = FullBuilder::build_compact(
+            &arena,
+            &declarations,
+            entry_source,
+            Arc::clone(&sources),
+            entry_source_id,
+        )
+        .unwrap();
+        drop(sources);
+        drop(declarations);
+        drop(arena);
+        drop(entry);
+        drop(model);
+        program
+    }
+
+    #[test]
+    fn user_schemes_execute_after_frontend_drop_on_both_routes() {
+        run_with_large_stack(|| {
+            let program = Arc::new(imported_scheme_fixture_after_frontend_drop());
+            FullVerifier::verify(&program).unwrap();
+            let identity_key = LoweredFunctionKey::Qualified(QualifiedName::new(
+                program_name(&program, "model"),
+                program_name(&program, "identity"),
+            ));
+            let identity = program
+                .function_view(identity_key, LoweredFunctionKind::Pure)
+                .unwrap()
+                .expect("imported generic identity exists");
+            let header = identity.header().unwrap();
+            assert!(matches!(
+                header.param_kinds.as_slice(),
+                [crate::runtime::eval::LoweredParamKind::Erased]
+            ));
+            assert!(matches!(header.return_kind, LoweredReturnKind::Erased));
+            for force_frames in [false, true] {
+                let mut evaluator =
+                    Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                evaluator.force_frames = force_frames;
+                let identity_result = evaluator
+                    .call_indexed_direct(
+                        identity_key,
+                        LoweredFunctionKind::Pure,
+                        &[Value::Bool(false)],
+                        Span::new(program.store.source_id, 0, 0),
+                    )
+                    .expect("generic identity executes")
+                    .expect("generic identity returns a value");
+                assert_eq!(identity_result, Value::Bool(false));
+                let result = evaluator
+                    .call_indexed_direct(
+                        LoweredFunctionKey::Name(program_name(&program, "main")),
+                        LoweredFunctionKind::Pure,
+                        &[],
+                        Span::new(program.store.source_id, 0, 0),
+                    )
+                    .expect("generic importer exists");
+                assert_eq!(result.unwrap(), Value::Bool(true));
+            }
+        });
+    }
+
+    fn scheme_fixture_function(program: &FullProgram, name: &str) -> usize {
+        program
+            .store
+            .functions
+            .iter()
+            .enumerate()
+            .find(|(index, function)| {
+                program.store.string(function.name).unwrap() == name
+                    && program.store.string(program.store.function_metadata[*index].owner).unwrap()
+                        == "model"
+            })
+            .map(|(index, _)| index)
+            .expect("scheme fixture function exists")
+    }
+
+    fn scheme_fixture_call(program: &FullProgram, name: &str) -> u32 {
+        program
+            .store
+            .checked_call_targets
+            .iter()
+            .find(|fact| {
+                program.store.string(program.store.functions[fact.function.index()].name).unwrap()
+                    == name
+            })
+            .map(|fact| fact.instruction)
+            .expect("scheme fixture call exists")
+    }
+
+    fn scheme_fixture_string(program: &FullProgram, text: &str) -> u32 {
+        (0..program.store.strings.len())
+            .map(|index| u32::try_from(index + 1).unwrap())
+            .find(|raw| program.store.string(*raw).unwrap() == text)
+            .expect("scheme fixture string exists")
+    }
+
+    fn scheme_fixture_any_type(program: &FullProgram) -> TypeId {
+        (0..program.store.semantic.type_count())
+            .map(|index| TypeId::from_raw(u32::try_from(index + 1).unwrap()).unwrap())
+            .find(|type_id| program.store.semantic.to_type(*type_id).unwrap() == Type::Any)
+            .expect("explicit Any type exists in the semantic pool")
+    }
+
+    #[test]
+    fn full_verifier_rejects_forged_generic_call_substitutions() {
+        let program = imported_scheme_fixture_after_frontend_drop();
+        FullVerifier::verify(&program).unwrap();
+        let identity_call = scheme_fixture_call(&program, "identity");
+        let projection_call = scheme_fixture_call(&program, "name_of");
+        let identity_call_index = identity_call as usize;
+        let identity_instantiation = program
+            .store
+            .call_instantiations
+            .iter()
+            .position(|row| row.instruction == identity_call)
+            .expect("identity call substitution exists");
+        let projection_result = program
+            .store
+            .checked_call_results
+            .iter()
+            .find(|row| row.instruction == projection_call)
+            .expect("projection result fact exists")
+            .type_id;
+
+        let mut wrong_type = program.clone();
+        let type_argument = wrong_type.store.call_instantiations[identity_instantiation]
+            .type_arguments
+            .start as usize;
+        wrong_type.store.call_type_arguments[type_argument].ty = projection_result;
+        assert!(FullVerifier::verify(&wrong_type).is_err());
+
+        let mut missing_binder = program.clone();
+        missing_binder.store.call_instantiations[identity_instantiation]
+            .type_arguments
+            .len = 0;
+        assert!(FullVerifier::verify(&missing_binder).is_err());
+
+        let mut out_of_scope = program.clone();
+        let type_argument = out_of_scope.store.call_instantiations[identity_instantiation]
+            .type_arguments
+            .start as usize;
+        out_of_scope.store.call_type_arguments[type_argument].binder = IR_NONE - 1;
+        assert!(FullVerifier::verify(&out_of_scope).is_err());
+
+        let mut dynamic_type = program.clone();
+        let type_argument = dynamic_type.store.call_instantiations[identity_instantiation]
+            .type_arguments
+            .start as usize;
+        dynamic_type.store.call_type_arguments[type_argument].ty =
+            scheme_fixture_any_type(&program);
+        assert!(FullVerifier::verify(&dynamic_type).is_err());
+
+        let mut duplicate_binder = program.clone();
+        assert_eq!(duplicate_binder.store.call_instantiations.len(), 2);
+        assert_eq!(duplicate_binder.store.call_type_arguments.len(), 2);
+        let identity_range = duplicate_binder.store.call_instantiations[identity_instantiation]
+            .type_arguments;
+        let duplicate = duplicate_binder.store.call_type_arguments[identity_range.start as usize];
+        duplicate_binder.store.call_type_arguments = vec![duplicate, duplicate];
+        duplicate_binder.store.call_instantiations[identity_instantiation].type_arguments =
+            IrRange::new(0, 2);
+        let projection_instantiation = duplicate_binder
+            .store
+            .call_instantiations
+            .iter()
+            .position(|row| row.instruction == projection_call)
+            .expect("projection call substitution exists");
+        duplicate_binder.store.call_instantiations[projection_instantiation]
+            .type_arguments = IrRange::new(2, 0);
+        assert!(FullVerifier::verify(&duplicate_binder).is_err());
+
+        let mut wrong_result = program.clone();
+        let result = wrong_result
+            .store
+            .checked_call_results
+            .iter_mut()
+            .find(|row| row.instruction == identity_call)
+            .expect("identity result fact exists");
+        result.type_id = projection_result;
+        assert!(FullVerifier::verify(&wrong_result).is_err());
+
+        let mut missing_target_marker = program.clone();
+        missing_target_marker.store.checked_call_target_required[identity_call_index] = false;
+        missing_target_marker
+            .store
+            .checked_call_targets
+            .retain(|fact| fact.instruction != identity_call);
+        assert!(FullVerifier::verify(&missing_target_marker).is_err());
+
+        let mut escaped_type_id = program.clone();
+        let type_argument = escaped_type_id.store.call_instantiations[identity_instantiation]
+            .type_arguments
+            .start as usize;
+        escaped_type_id.store.call_type_arguments[type_argument].ty =
+            TypeId::from_raw(IR_NONE - 1).unwrap();
+        assert!(FullVerifier::verify(&escaped_type_id).is_err());
+
+    }
+
+    #[test]
+    fn full_verifier_rejects_forged_generic_rows_and_body_facts() {
+        let program = imported_scheme_fixture_after_frontend_drop();
+        FullVerifier::verify(&program).unwrap();
+        let projection_call = scheme_fixture_call(&program, "name_of");
+        let projection_instantiation = program
+            .store
+            .call_instantiations
+            .iter()
+            .position(|row| row.instruction == projection_call)
+            .expect("projection call substitution exists");
+        let name_of = scheme_fixture_function(&program, "name_of");
+        let identity = scheme_fixture_function(&program, "identity");
+        let main = program
+            .store
+            .functions
+            .iter()
+            .position(|function| program.store.string(function.name).unwrap() == "main")
+            .expect("entry function exists");
+
+        let mut lacks_violation = program.clone();
+        let row = lacks_violation.store.call_instantiations[projection_instantiation]
+            .row_arguments
+            .start as usize;
+        let field = lacks_violation.store.call_row_arguments[row].fields.start as usize;
+        lacks_violation.store.call_row_fields[field].name =
+            scheme_fixture_string(&program, "name");
+        assert!(FullVerifier::verify(&lacks_violation).is_err());
+
+        let projection_range = program.store.function_instruction_range(name_of).unwrap();
+        let projection_instruction = projection_range
+            .clone()
+            .find(|instruction| program.store.tags[*instruction] == FullTag::ExprField)
+            .expect("name_of body contains its required projection");
+        let mut missing_projection = program.clone();
+        let field_name = scheme_fixture_string(&program, "version");
+        let payload_start = missing_projection.store.data[projection_instruction].lhs as usize;
+        missing_projection.store.extra[payload_start + 1] = field_name;
+        assert!(FullVerifier::verify(&missing_projection).is_err());
+
+        let scheme_id = match program.store.functions[identity].contract {
+            FullCallableContract::Scheme(scheme_id) => scheme_id,
+            FullCallableContract::Ground(_) => panic!("identity has a generic scheme"),
+        };
+        let fact_range = program.store.schemes[scheme_id.index()]
+            .body_facts
+            .bounds(program.store.scheme_body_facts.len())
+            .unwrap();
+        let mut cross_function_fact = program.clone();
+        cross_function_fact.store.scheme_body_facts[fact_range.start].function =
+            IrFunctionId::new(main).unwrap();
+        assert!(FullVerifier::verify(&cross_function_fact).is_err());
+
+        let mut escaped_scheme_type = program.clone();
+        escaped_scheme_type.store.scheme_body_facts[fact_range.start].ty =
+            SchemeTypeId::from_raw(IR_NONE - 1).unwrap();
+        assert!(FullVerifier::verify(&escaped_scheme_type).is_err());
+
+        let value_read = projection_range
+            .find(|instruction| program.store.tags[*instruction] == FullTag::ExprParam)
+            .expect("name_of body reads its parameter");
+        let mut duplicate_binder_read = program.clone();
+        let start = u32::try_from(duplicate_binder_read.store.extra.len()).unwrap();
+        duplicate_binder_read
+            .store
+            .extra
+            .extend_from_slice(&[2, value_read as u32, value_read as u32]);
+        duplicate_binder_read.store.tags[projection_instruction] = FullTag::ExprList;
+        duplicate_binder_read.store.data[projection_instruction] =
+            IrData::from_range(IrRange::new(start, 3));
+        assert!(FullVerifier::verify(&duplicate_binder_read).is_err());
     }
 
     fn pipeline_payload_fixture() -> (FullProgram, usize) {
