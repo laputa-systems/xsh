@@ -678,10 +678,6 @@ impl CheckOutput {
     }
 
     pub(super) fn merge_module_facts(&mut self, mut module: Self) {
-        self.function_body_check_entries = self
-            .function_body_check_entries
-            .checked_add(module.function_body_check_entries)
-            .expect("function body check entry count overflowed");
         // Each checked module owns command-word bindings resolved from its body.
         // The entry record already owns aggregate constructor facts; module records
         // also carry dependency views that would publish their instances repeatedly.
