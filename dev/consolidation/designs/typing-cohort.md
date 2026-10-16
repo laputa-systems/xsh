@@ -45,7 +45,25 @@ For each eligible class, divide sites removed in a passing joint candidate by th
 
 The later harness needs one AST visitor over the parser's `AstArena`. Start at the pinned root paths, follow the same module loader as `xsht check`, and de-duplicate loaded modules by source identity. Count local type annotations, callable parameter annotations, explicit return annotations, and explicit effect lists by their owning AST nodes and source spans. Classify declarations using the checker’s module visibility and schema information. Do not count type definition fields, casts, or imports as removable annotations. Use `xsht ast` or `xsht grep` only to spot-check visitor selections.
 
-Exact counts for all annotation classes remain pending that AST inventory. No line-search count is an annotation count. The inventory must print per-file counts and category totals before the candidate copy is edited. It must not add a repository configuration file or a committed provenance log.
+The source-qualified AST inventory is recorded in [typing-cohort-inventory.tsv](../evidence/typing-cohort-inventory.tsv). It uses XSH program source `ddc17d3d53c819c343f9ecaa738ac67d59e9033a`, read-only Laputa source `ca658ce1da9d89c55209c25268dfdf687ff4fdc6`, and helper source commit `cbc34b991bf1ca256ed9d2193752822354700e66`. The standalone helper was linked against the XSH library pair built from source `037dbfbe4a191fe68f07e7f7e93f3e16e1ed1e27`; that artifact qualifies the inventory tool's API, not a later consolidation checker.
+
+The inventory run exited zero after verifying the loaded files and selected project configs against their source pins. The first launch stopped before loading sources because Git rejected the nested XSH worktree path; the authorized rerun supplied the exact source roots as safe directories. The TSV is 2,593,425 bytes and contains all per-file rows, source spans, and site classifications.
+
+The 11 explicit roots produced 48 unique source files: 38 in XSH and 10 in Laputa. Four explicit roots were represented by their imported module identities; the imports contributed 37 additional unique files. Each explicit root appears once in the inventory.
+
+| Site kind | Sites | Preliminary classification |
+|---|---:|---|
+| Local type | 702 | 386 local-candidate-review; 316 semantic-boundary-review |
+| Parameter type | 2,287 | 964 internal-signature-candidate-review; 327 semantic-boundary-review; 996 exported-interface |
+| Return type | 1,326 | 382 internal-signature-candidate-review; 329 semantic-boundary-review; 615 exported-interface |
+| Effect list | 474 | 206 internal-signature-candidate-review; 268 exported-interface |
+| Module contract | 41 | 41 exported-interface |
+| Schema site | 4,364 | 4,364 domain-wire-schema |
+| Effect bound | 0 | Preserved separately |
+
+The preliminary class totals are 386 local-candidate-review, 1,552 internal-signature-candidate-review, 972 semantic-boundary-review, 1,920 exported-interface, and 4,364 domain-wire-schema. The candidate-review and semantic-boundary-review sites need semantic review before the eligible lists are frozen. Exported interfaces remain separate for comparison; the count does not classify every site as an intentional public restriction. Domain and wire schemas remain outside removal denominators. The inventory records no annotation removals and computes no removal percentage. The output explicitly leaves the consolidation compiler identity unqualified by the program-source pins; Phase E freezes the performance baseline compiler separately after consolidation closes.
+
+No line-search count is an annotation count. The inventory must print per-file counts and category totals before the candidate copy is edited. It must not add a repository configuration file or a committed provenance log.
 
 ## Pair checks and execution
 
