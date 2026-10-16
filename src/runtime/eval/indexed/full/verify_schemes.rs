@@ -42,6 +42,12 @@ enum CheckedArgumentType {
     EmptyList(Option<Type>),
 }
 
+#[derive(Clone, Default)]
+struct SchemeBinderEvidence {
+    types: BTreeSet<usize>,
+    rows: BTreeSet<usize>,
+}
+
 struct SchemeInstantiationBudget {
     remaining: usize,
     semantic_types: TypeMaterializationBudget,
@@ -1232,6 +1238,7 @@ fn verify_instantiated_call_arguments(
             )
         })
         .transpose()?;
+    let mut checked_arguments = Vec::with_capacity(arguments.len());
     for (index, argument) in arguments.iter().enumerate() {
         let (value, expected_scheme_type, expected_ground_type, is_splice) = match argument {
             super::decode::CallArgView::Default(_) => {
@@ -1273,8 +1280,7 @@ fn verify_instantiated_call_arguments(
             })
             .transpose()?;
         let expected = expected
-            .as_ref()
-            .or(expected_ground_type)
+            .or_else(|| expected_ground_type.cloned())
             .ok_or_else(|| IrVerifyError::new("generic call argument type is invalid"))?;
         let actual = checked_argument_type(
             store,
@@ -1286,37 +1292,40 @@ fn verify_instantiated_call_arguments(
         .ok_or_else(|| {
             IrVerifyError::new("generic call argument has no closed checked type")
         })?;
-        let actual = match actual {
-            CheckedArgumentType::EmptyList(declared) => {
-                let has_binders = expected_scheme_type
-                    .map(|id| scheme_type_contains_binders(store, id))
-                    .transpose()?
-                    .unwrap_or(false);
-                if !is_splice || has_binders || !matches!(expected, Type::List(_)) {
+        checked_arguments.push((expected, expected_scheme_type, is_splice, actual));
+    }
+    let mut binder_evidence = SchemeBinderEvidence::default();
+    for (expected, expected_scheme_type, is_splice, actual) in &checked_arguments {
+        match actual {
+            CheckedArgumentType::EmptyList(_) => {}
+            CheckedArgumentType::Known(actual) => {
+                ensure_closed_type(actual)?;
+                if !actual.matches_expected(expected) {
                     return Err(IrVerifyError::new(
-                        "empty generic list splice has no concrete list contract",
+                        "generic call argument does not match its checked parameter slot",
                     ));
                 }
-                if let Some(declared) = declared {
-                    ensure_closed_type(&declared)?;
-                    if !matches!(&declared, Type::List(_))
-                        || !declared.matches_expected(expected)
-                    {
-                        return Err(IrVerifyError::new(
-                            "empty list initializer disagrees with its checked slot type",
-                        ));
-                    }
+                if let Some(id) = expected_scheme_type {
+                    verify_scheme_argument_evidence(
+                        store,
+                        scope,
+                        *id,
+                        actual,
+                        substitution,
+                        &mut binder_evidence,
+                        materialization,
+                        0,
+                    )?;
                 }
-                continue;
             }
-            CheckedArgumentType::ListItems(items) => {
+            CheckedArgumentType::ListItems(items) if *is_splice => {
                 let expected_item = expected_list_item(expected, !items.is_empty())
                     .ok_or_else(|| {
                         IrVerifyError::new(
                             "generic list literal does not match a list parameter",
                         )
                     })?;
-                for item in &items {
+                for item in items {
                     ensure_closed_type(item)?;
                     if !item.matches_expected(expected_item) {
                         return Err(IrVerifyError::new(
@@ -1325,41 +1334,91 @@ fn verify_instantiated_call_arguments(
                     }
                 }
                 if let Some(id) = expected_scheme_type
-                    && matches!(
-                        store.scheme_type(id)?.tag,
-                        FullSchemeTypeTag::List | FullSchemeTypeTag::Validated
-                    )
-                {
-                    if let SchemeTypeExpectation::Encoded(item_id) = scheme_list_item(
+                    && let SchemeTypeExpectation::Encoded(item_id) = scheme_list_item(
                         store,
-                        id,
+                        *id,
                         &mut materialization.semantic_types,
-                    )? {
-                        for item in &items {
-                            verify_row_evidence_match(
-                                store,
-                                scope,
-                                item_id,
-                                item,
-                                substitution,
-                                0,
-                            )?;
-                        }
+                    )?
+                {
+                    for item in items {
+                        verify_scheme_argument_evidence(
+                            store,
+                            scope,
+                            item_id,
+                            item,
+                            substitution,
+                            &mut binder_evidence,
+                            materialization,
+                            0,
+                        )?;
                     }
                 }
-                continue;
             }
-            CheckedArgumentType::Known(actual) => actual,
+            CheckedArgumentType::ListItems(items) => {
+                let actual = merge_list_item_types(items).ok_or_else(|| {
+                    IrVerifyError::new("generic list literal has no closed checked type")
+                })?;
+                ensure_closed_type(&actual)?;
+                if !actual.matches_expected(expected) {
+                    return Err(IrVerifyError::new(
+                        "generic call argument does not match its checked parameter slot",
+                    ));
+                }
+                if let Some(id) = expected_scheme_type {
+                    verify_scheme_argument_evidence(
+                        store,
+                        scope,
+                        *id,
+                        &actual,
+                        substitution,
+                        &mut binder_evidence,
+                        materialization,
+                        0,
+                    )?;
+                }
+            }
+        }
+    }
+    for (expected, expected_scheme_type, is_splice, actual) in &checked_arguments {
+        let CheckedArgumentType::EmptyList(declared) = actual else {
+            continue;
         };
-        ensure_closed_type(&actual)?;
-        if !actual.matches_expected(expected) {
+        if !*is_splice || !matches!(expected, Type::List(_)) {
             return Err(IrVerifyError::new(
-                "generic call argument does not match its checked parameter slot",
+                "empty generic list splice has no concrete list contract",
             ));
         }
         if let Some(id) = expected_scheme_type {
-            verify_row_evidence_match(store, scope, id, &actual, substitution, 0)?;
+            let (required_types, required_rows) = scheme_type_binders(
+                store,
+                *id,
+                materialization,
+            )?;
+            if !required_types.is_subset(&binder_evidence.types)
+                || !required_rows.is_subset(&binder_evidence.rows)
+            {
+                return Err(IrVerifyError::new(
+                    "empty generic list splice has no independently checked binder evidence",
+                ));
+            }
         }
+        if let Some(declared) = declared {
+            ensure_closed_type(declared)?;
+            if !matches!(declared, Type::List(_)) || !declared.matches_expected(expected) {
+                return Err(IrVerifyError::new(
+                    "empty list initializer disagrees with its checked slot type",
+                ));
+            }
+        }
+    }
+    let required_types = (0..scope.type_parameters.len()).collect::<BTreeSet<_>>();
+    let required_rows = (0..scope.row_parameters.len()).collect::<BTreeSet<_>>();
+    if !required_types.is_subset(&binder_evidence.types)
+        || !required_rows.is_subset(&binder_evidence.rows)
+    {
+        return Err(IrVerifyError::new(
+            "generic call substitution has no independently checked argument evidence",
+        ));
     }
     Ok(())
 }
@@ -1584,19 +1643,25 @@ fn expected_list_item(ty: &Type, nonempty: bool) -> Option<&Type> {
     }
 }
 
-fn scheme_type_contains_binders(
+fn scheme_type_binders(
     store: &FullStore,
     root: SchemeTypeId,
-) -> Result<bool, IrVerifyError> {
+    materialization: &mut SchemeInstantiationBudget,
+) -> Result<(BTreeSet<usize>, BTreeSet<usize>), IrVerifyError> {
     let mut pending = vec![root];
     let mut visited = BTreeSet::new();
+    let mut types = BTreeSet::new();
+    let mut rows = BTreeSet::new();
     while let Some(id) = pending.pop() {
         if !visited.insert(id) {
             continue;
         }
+        materialization.charge(1)?;
         let node = store.scheme_type(id)?;
         match node.tag {
-            FullSchemeTypeTag::Parameter => return Ok(true),
+            FullSchemeTypeTag::Parameter => {
+                types.insert(node.first as usize);
+            }
             FullSchemeTypeTag::List
             | FullSchemeTypeTag::Stream
             | FullSchemeTypeTag::Set
@@ -1607,7 +1672,7 @@ fn scheme_type_contains_binders(
             }
             FullSchemeTypeTag::Record => {
                 if node.first != IR_NONE {
-                    return Ok(true);
+                    rows.insert(node.first as usize);
                 }
                 for field in bounded(
                     node.children,
@@ -1630,7 +1695,7 @@ fn scheme_type_contains_binders(
             FullSchemeTypeTag::Ground => {}
         }
     }
-    Ok(false)
+    Ok((types, rows))
 }
 
 fn checked_expression_type_id(store: &FullStore, instruction: u32) -> Option<TypeId> {
@@ -1641,29 +1706,44 @@ fn checked_expression_type_id(store: &FullStore, instruction: u32) -> Option<Typ
         .map(|index| store.checked_expr_types[index].type_id)
 }
 
-fn verify_row_evidence_match(
+fn verify_scheme_argument_evidence(
     store: &FullStore,
     scope: &SchemeScope,
     scheme_type: SchemeTypeId,
     actual: &Type,
     substitution: &CallSubstitution,
+    evidence: &mut SchemeBinderEvidence,
+    materialization: &mut SchemeInstantiationBudget,
     depth: usize,
 ) -> Result<(), IrVerifyError> {
     if depth > 128 {
         return Err(IrVerifyError::new("generic call argument type nesting is too deep"));
     }
+    materialization.charge(1)?;
     let node = store.scheme_type(scheme_type)?;
-    let actual = actual.unvalidated();
+    let actual_shape = actual.unvalidated();
     match node.tag {
+        FullSchemeTypeTag::Parameter => {
+            let binder = node.first as usize;
+            if binder >= scope.type_parameters.len() {
+                return Err(IrVerifyError::new("scheme type parameter is out of scope"));
+            }
+            if substitution.types.get(binder) != Some(actual) {
+                return Err(IrVerifyError::new(
+                    "generic type binder disagrees with the checked argument",
+                ));
+            }
+            evidence.types.insert(binder);
+        }
         FullSchemeTypeTag::Record if node.first != IR_NONE => {
-            let Type::Record(actual_fields) = actual else {
+            let Type::Record(actual_fields) = actual_shape else {
                 return Err(IrVerifyError::new("generic row argument is not a checked record"));
             };
             let binder = node.first as usize;
             if binder >= scope.row_parameters.len() {
                 return Err(IrVerifyError::new("scheme row parameter is out of scope"));
             }
-            let evidence = &substitution.rows[binder];
+            let row_evidence = &substitution.rows[binder];
             let fields = bounded(node.children, &store.scheme_fields, "scheme record field range is invalid")?;
             let explicit = fields
                 .iter()
@@ -1674,41 +1754,162 @@ fn verify_row_evidence_match(
                 .filter(|(name, _)| !explicit.contains_key(name))
                 .map(|(name, ty)| (*name, ty))
                 .collect::<BTreeMap<_, _>>();
-            if actual_extras.len() != evidence.len()
+            if actual_extras.len() != row_evidence.len()
                 || actual_extras
                     .iter()
-                    .any(|(name, ty)| evidence.get(name).is_none_or(|expected| expected != *ty))
+                    .any(|(name, ty)| row_evidence.get(name).is_none_or(|expected| expected != *ty))
             {
                 return Err(IrVerifyError::new("generic row substitution disagrees with the checked argument"));
             }
+            evidence.rows.insert(binder);
             for (name, field_type) in explicit {
                 let actual_field = actual_fields
                     .get(&name)
                     .ok_or_else(|| IrVerifyError::new("generic call is missing a required record field"))?;
-                verify_row_evidence_match(store, scope, field_type, actual_field, substitution, depth + 1)?;
+                verify_scheme_argument_evidence(
+                    store,
+                    scope,
+                    field_type,
+                    actual_field,
+                    substitution,
+                    evidence,
+                    materialization,
+                    depth + 1,
+                )?;
             }
             return Ok(());
         }
-        FullSchemeTypeTag::List | FullSchemeTypeTag::Stream | FullSchemeTypeTag::Set | FullSchemeTypeTag::Optional => {
-            let inner = match (node.tag, actual) {
+        FullSchemeTypeTag::Record => {
+            if let Type::Record(actual_fields) = actual_shape {
+                for field in bounded(node.children, &store.scheme_fields, "scheme record field range is invalid")? {
+                    let name = Name::intern(store.string(field.name)?);
+                    if let Some(actual_field) = actual_fields.get(&name) {
+                        verify_scheme_argument_evidence(
+                            store,
+                            scope,
+                            field.ty,
+                            actual_field,
+                            substitution,
+                            evidence,
+                            materialization,
+                            depth + 1,
+                        )?;
+                    }
+                }
+            }
+        }
+        FullSchemeTypeTag::List | FullSchemeTypeTag::Stream | FullSchemeTypeTag::Set => {
+            let inner = match (node.tag, actual_shape) {
                 (FullSchemeTypeTag::List, Type::List(inner))
                 | (FullSchemeTypeTag::Stream, Type::Stream(inner))
-                | (FullSchemeTypeTag::Set, Type::Set(inner))
-                | (FullSchemeTypeTag::Optional, Type::Optional(inner)) => inner,
+                | (FullSchemeTypeTag::Set, Type::Set(inner)) => inner,
                 _ => return Ok(()),
             };
-            verify_row_evidence_match(store, scope, SchemeTypeId::from_raw(node.first)?, inner, substitution, depth + 1)?;
+            verify_scheme_argument_evidence(
+                store,
+                scope,
+                SchemeTypeId::from_raw(node.first)?,
+                inner,
+                substitution,
+                evidence,
+                materialization,
+                depth + 1,
+            )?;
+        }
+        FullSchemeTypeTag::Optional => {
+            if matches!(actual_shape, Type::Null) {
+                return Ok(());
+            }
+            let inner = match actual_shape {
+                Type::Optional(inner) => inner,
+                actual => actual,
+            };
+            verify_scheme_argument_evidence(
+                store,
+                scope,
+                SchemeTypeId::from_raw(node.first)?,
+                inner,
+                substitution,
+                evidence,
+                materialization,
+                depth + 1,
+            )?;
         }
         FullSchemeTypeTag::Map => {
-            if let Type::Map(key, value) = actual {
-                verify_row_evidence_match(store, scope, SchemeTypeId::from_raw(node.first)?, key, substitution, depth + 1)?;
-                verify_row_evidence_match(store, scope, SchemeTypeId::from_raw(node.second)?, value, substitution, depth + 1)?;
+            if let Type::Map(key, value) = actual_shape {
+                verify_scheme_argument_evidence(store, scope, SchemeTypeId::from_raw(node.first)?, key, substitution, evidence, materialization, depth + 1)?;
+                verify_scheme_argument_evidence(store, scope, SchemeTypeId::from_raw(node.second)?, value, substitution, evidence, materialization, depth + 1)?;
             }
         }
         FullSchemeTypeTag::Result => {
-            if let Type::Result(ok, error) = actual {
-                verify_row_evidence_match(store, scope, SchemeTypeId::from_raw(node.first)?, ok, substitution, depth + 1)?;
-                verify_row_evidence_match(store, scope, SchemeTypeId::from_raw(node.second)?, error, substitution, depth + 1)?;
+            if let Type::Result(ok, error) = actual_shape {
+                verify_scheme_argument_evidence(store, scope, SchemeTypeId::from_raw(node.first)?, ok, substitution, evidence, materialization, depth + 1)?;
+                verify_scheme_argument_evidence(store, scope, SchemeTypeId::from_raw(node.second)?, error, substitution, evidence, materialization, depth + 1)?;
+            }
+        }
+        FullSchemeTypeTag::Validated => {
+            verify_scheme_argument_evidence(
+                store,
+                scope,
+                SchemeTypeId::from_raw(node.first)?,
+                actual_shape,
+                substitution,
+                evidence,
+                materialization,
+                depth + 1,
+            )?;
+        }
+        FullSchemeTypeTag::Union => {
+            let members = match actual_shape {
+                Type::Union(members) => members.iter().map(|member| member.as_ref()).collect(),
+                actual => vec![actual],
+            };
+            let children = bounded(
+                node.children,
+                &store.scheme_children,
+                "scheme union child range is invalid",
+            )?;
+            for actual_member in members {
+                let mut best = None;
+                let mut best_evidence = evidence.types.len() + evidence.rows.len();
+                for child in children {
+                    let child_expected = instantiate_scheme_type(
+                        store,
+                        scope,
+                        *child,
+                        substitution,
+                        materialization,
+                        depth + 1,
+                    )?;
+                    if !actual_member.matches_expected(&child_expected) {
+                        continue;
+                    }
+                    let mut candidate = evidence.clone();
+                    if verify_scheme_argument_evidence(
+                        store,
+                        scope,
+                        *child,
+                        actual_member,
+                        substitution,
+                        &mut candidate,
+                        materialization,
+                        depth + 1,
+                    )
+                    .is_ok()
+                    {
+                        let candidate_count = candidate.types.len() + candidate.rows.len();
+                        if best.is_none() || candidate_count > best_evidence {
+                            best = Some(candidate);
+                            best_evidence = candidate_count;
+                        }
+                    }
+                }
+                let Some(best) = best else {
+                    return Err(IrVerifyError::new(
+                        "generic union argument disagrees with its checked substitution",
+                    ));
+                };
+                *evidence = best;
             }
         }
         _ => {}

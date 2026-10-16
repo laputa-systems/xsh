@@ -17462,13 +17462,20 @@ run true
                       pure select_union(prefix, ...items: List[Int | Str]) { prefix }\n\
                       pure use_rest() -> Int {\n\
                         let prefix = 7\n\
-                        let tail: List[Int] = [8, 9]\n\
+                        let tail: List[Int] = [-1, 9]\n\
                         return select(7, \"label\") + select(prefix, \"label\", 8, 9)\n\
                           + select(7, \"label\", @tail)\n\
                       }\n";
         let source = source.replace(
             "select(7, \"label\", @tail)",
             "select(7, \"label\", @tail) + select(7, \"label\", @[]) + select_union(7, @[8, \"label\"])",
+        );
+        let source = format!(
+            "{source}\
+             pure use_spliced_tail() -> Int {{\n\
+               let tail: List[Int] = [-1, 9]\n\
+               return select(7, \"label\", @tail)\n\
+             }}\n"
         );
         let program = fixture("generic-rest.xsh", &source);
         FullVerifier::verify(&program).unwrap();
@@ -17504,7 +17511,7 @@ run true
             .unwrap();
         assert!(matches!(rest_type, Type::List(item) if *item == Type::Int));
         let calls = scheme_fixture_calls(&program, "select");
-        assert_eq!(calls.len(), 4);
+        assert_eq!(calls.len(), 5);
         let call_arguments = calls
             .iter()
             .map(|instruction| scheme_fixture_call_arguments(&program, *instruction))
@@ -17547,13 +17554,45 @@ run true
         rest_node.second = 0;
         rest_node.children = IrRange::default();
         rest_node.tag = schema::FullSchemeTypeTag::List;
-        let empty_binder_error = FullVerifier::verify(&empty_splice_with_binder).unwrap_err();
+        FullVerifier::verify(&empty_splice_with_binder).unwrap();
+
+        let use_spliced_tail = program
+            .store
+            .functions
+            .iter()
+            .position(|function| program.store.string(function.name).unwrap() == "use_spliced_tail")
+            .expect("isolated spliced tail caller exists");
+        let use_spliced_tail_instructions = program
+            .store
+            .function_instruction_range(use_spliced_tail)
+            .unwrap();
+        let spliced_tail = calls
+            .iter()
+            .position(|instruction| use_spliced_tail_instructions.contains(&(*instruction as usize)))
+            .expect("spliced rest call exists");
+        let mut wrong_generic_rest_item = empty_splice_with_binder;
+        let uint_type = SemanticPoolBuilder::default()
+            .intern_type(&mut wrong_generic_rest_item.store.semantic, &Type::UInt)
+            .unwrap();
+        let instantiation = wrong_generic_rest_item
+            .store
+            .call_instantiations
+            .iter()
+            .find(|row| row.instruction == calls[spliced_tail])
+            .unwrap();
+        wrong_generic_rest_item.store.call_type_arguments
+            [instantiation.type_arguments.start as usize]
+            .ty = uint_type;
+        wrong_generic_rest_item.store.checked_expr_types
+            .iter_mut()
+            .find(|fact| fact.instruction == calls[spliced_tail])
+            .unwrap()
+            .type_id = uint_type;
+        let error = FullVerifier::verify(&wrong_generic_rest_item).unwrap_err();
         assert!(
-            empty_binder_error
-                .message
-                .contains("empty generic list splice has no concrete list contract"),
+            error.message.contains("generic type binder disagrees with the checked argument"),
             "{}",
-            empty_binder_error.message
+            error.message
         );
 
         let mut missing_fixed_argument = program.clone();
@@ -17639,6 +17678,34 @@ run true
         let mut nonfinal_rest = program;
         nonfinal_rest.store.params[select_params.start].flags |= 1;
         assert!(FullVerifier::verify(&nonfinal_rest).is_err());
+
+        let unanchored_empty_splice = fixture(
+            "generic-unanchored-empty-rest.xsh",
+            "pure collect(...items) { items }\n\
+             pure use() -> List[Int] { collect(@[]) }\n",
+        );
+        let error = FullVerifier::verify(&unanchored_empty_splice).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("empty generic list splice has no independently checked binder evidence"),
+            "{}",
+            error.message
+        );
+
+        let unanchored_rest_call = fixture(
+            "generic-unanchored-rest-call.xsh",
+            "pure collect(...items) { items }\n\
+             pure use() -> List[Int] { collect() }\n",
+        );
+        let error = FullVerifier::verify(&unanchored_rest_call).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("generic call substitution has no independently checked argument evidence"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
@@ -17678,6 +17745,131 @@ run true
         let error = FullVerifier::verify(&negative_uint).unwrap_err();
         assert!(
             error.message.contains("checked UInt integer literal is negative"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn full_verifier_requires_exact_generic_type_argument_evidence() {
+        let source = "pure identity(value) { value }\n\
+                      pure collect(...items) { items }\n\
+                      pure use_int() -> Int { identity(-1) }\n\
+                      pure use_uint() -> UInt { identity(1KiB) }\n\
+                      pure use_list_int() -> List[Int] { collect(@[-1]) }\n\
+                      pure use_list_uint() -> List[UInt] { collect(@[1KiB]) }\n";
+        let program = fixture("generic-exact-binders.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+
+        let type_argument = |program: &FullProgram, instruction: u32| {
+            let instantiation = program
+                .store
+                .call_instantiations
+                .iter()
+                .find(|row| row.instruction == instruction)
+                .expect("generic call substitution exists");
+            let argument = instantiation.type_arguments.start as usize;
+            program.store.call_type_arguments[argument].ty
+        };
+        let result_type = |program: &FullProgram, instruction: u32| {
+            program
+                .store
+                .checked_expr_types
+                .iter()
+                .find(|fact| fact.instruction == instruction)
+                .expect("generic call result fact exists")
+                .type_id
+        };
+        let call_with_result = |program: &FullProgram, name: &str, expected: &Type| {
+            scheme_fixture_calls(program, name)
+                .into_iter()
+                .find(|instruction| {
+                    let type_id = result_type(program, *instruction);
+                    program.store.semantic.to_type(type_id).unwrap() == *expected
+                })
+                .expect("generic call with expected result type exists")
+        };
+
+        let scalar_int = call_with_result(&program, "identity", &Type::Int);
+        let scalar_uint = call_with_result(&program, "identity", &Type::UInt);
+        assert_eq!(
+            program
+                .store
+                .semantic
+                .to_type(type_argument(&program, scalar_int))
+                .unwrap(),
+            Type::Int
+        );
+        assert_eq!(
+            program
+                .store
+                .semantic
+                .to_type(type_argument(&program, scalar_uint))
+                .unwrap(),
+            Type::UInt
+        );
+
+        let mut forged_scalar = program.clone();
+        let uint_argument = type_argument(&program, scalar_uint);
+        let uint_result = result_type(&program, scalar_uint);
+        let scalar_instantiation = forged_scalar
+            .store
+            .call_instantiations
+            .iter()
+            .find(|row| row.instruction == scalar_int)
+            .unwrap();
+        forged_scalar.store.call_type_arguments[scalar_instantiation.type_arguments.start as usize]
+            .ty = uint_argument;
+        forged_scalar.store.checked_expr_types
+            .iter_mut()
+            .find(|fact| fact.instruction == scalar_int)
+            .unwrap()
+            .type_id = uint_result;
+        let error = FullVerifier::verify(&forged_scalar).unwrap_err();
+        assert!(
+            error.message.contains("generic type binder disagrees with the checked argument"),
+            "{}",
+            error.message
+        );
+
+        let list_int = call_with_result(&program, "collect", &Type::List(Box::new(Type::Int)));
+        let list_uint = call_with_result(&program, "collect", &Type::List(Box::new(Type::UInt)));
+        assert_eq!(
+            program
+                .store
+                .semantic
+                .to_type(type_argument(&program, list_int))
+                .unwrap(),
+            Type::Int
+        );
+        assert_eq!(
+            program
+                .store
+                .semantic
+                .to_type(type_argument(&program, list_uint))
+                .unwrap(),
+            Type::UInt
+        );
+
+        let mut forged_list = program;
+        let uint_argument = type_argument(&forged_list, list_uint);
+        let uint_result = result_type(&forged_list, list_uint);
+        let list_instantiation = forged_list
+            .store
+            .call_instantiations
+            .iter()
+            .find(|row| row.instruction == list_int)
+            .unwrap();
+        forged_list.store.call_type_arguments[list_instantiation.type_arguments.start as usize]
+            .ty = uint_argument;
+        forged_list.store.checked_expr_types
+            .iter_mut()
+            .find(|fact| fact.instruction == list_int)
+            .unwrap()
+            .type_id = uint_result;
+        let error = FullVerifier::verify(&forged_list).unwrap_err();
+        assert!(
+            error.message.contains("generic type binder disagrees with the checked argument"),
             "{}",
             error.message
         );
