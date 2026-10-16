@@ -607,7 +607,11 @@ mod tests {
     use super::*;
     use crate::sema::check::CheckOptions;
     use crate::sema::check::decl::USER_MODULE_CHECKS;
-    use crate::syntax::arena::ArenaProgramBuilder;
+    use crate::sema::constraints::{ConstraintType, TypeConstraints};
+    use crate::sema::schemes::{SchemeType, TypeScheme};
+    use crate::sema::types::Type;
+    use crate::source::Span;
+    use crate::syntax::arena::{ArenaProgramBuilder, ArenaRange};
     use crate::syntax::parser::Parser;
 
     fn no_interactive_commands(_: &str) -> bool {
@@ -643,6 +647,146 @@ mod tests {
             actual.checked_declarations.cli_entries.len(),
             expected.checked_declarations.cli_entries.len()
         );
+    }
+
+    struct TypingWorkspace {
+        program: Arc<ArenaProgram>,
+        sources: Arc<SourceMap>,
+        roots: Vec<(ArenaRange, SourceId)>,
+        module_source: SourceId,
+    }
+
+    fn typing_workspace(root_sources: &[&str]) -> TypingWorkspace {
+        assert!(!root_sources.is_empty());
+        let module_text = concat!(
+            "##! Shared generic functions.\n",
+            "## Returns its supplied value.\n",
+            "export pure identity(value) { value }\n",
+            "## Return the required name field.\n",
+            "export pure name_of(value) { value.name }\n",
+            "## Return a boolean literal.\n",
+            "export pure false_value() { false }\n",
+            "## Return an explicit dynamic value.\n",
+            "export pure explicit_any(value: Any) -> Any { value }\n",
+        );
+        let mut sources = SourceMap::new();
+        let mut builder = ArenaProgramBuilder::with_token_capacity(256);
+        let mut roots = Vec::with_capacity(root_sources.len());
+        for (index, text) in root_sources.iter().enumerate() {
+            let source_id = sources.add_file(format!("root-{index}.xsh"), *text);
+            let parsed =
+                Parser::parse_source_into_arena_builder(source_id, text, &mut builder);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            roots.push((parsed.statements, source_id));
+        }
+        let module_source = sources.add_file("shared.xsh", module_text);
+        let module = Parser::parse_source_into_arena_builder(
+            module_source,
+            module_text,
+            &mut builder,
+        );
+        assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+        let module_name = builder.symbol_owner().intern("shared");
+        builder.push_arena_module("shared".to_string(), module_name, module.statements);
+        for &(statements, _) in &roots {
+            for statement in builder.statement_ids(statements) {
+                if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
+                    builder.set_use_resolved(use_id, Arc::from("shared"));
+                }
+            }
+        }
+        let program = Arc::new(builder.finish_with_statements(roots[0].0));
+        TypingWorkspace {
+            program,
+            sources: Arc::new(sources),
+            roots,
+            module_source,
+        }
+    }
+
+    fn checked_module_facts(
+        session: &CheckSession,
+        module_source: SourceId,
+    ) -> Arc<CheckedModuleFacts> {
+        let record = session
+            .records
+            .lock()
+            .expect("module record cache poisoned")
+            .values()
+            .find(|record| record.source_id() == module_source)
+            .expect("root prepared the shared module")
+            .clone();
+        record.check_once(None, || unreachable!("module check is cached"))
+    }
+
+    fn exported_scheme(facts: &CheckedModuleFacts, name: &str) -> Arc<TypeScheme> {
+        facts
+            .signature
+            .as_ref()
+            .expect("checked module signature")
+            .pures
+            .get(&crate::symbol::Name::intern(name))
+            .unwrap_or_else(|| panic!("missing exported pure function `{name}`"))
+            .scheme()
+            .clone()
+    }
+
+    fn assert_no_inference_in_scheme_type(ty: &SchemeType) {
+        match ty {
+            SchemeType::Ground(ty) => assert!(!ty.contains_inference(), "{ty:?}"),
+            SchemeType::Parameter(_) => {}
+            SchemeType::List(inner)
+            | SchemeType::Stream(inner)
+            | SchemeType::Set(inner)
+            | SchemeType::Optional(inner)
+            | SchemeType::Validated(_, inner) => assert_no_inference_in_scheme_type(inner),
+            SchemeType::Map(key, value) | SchemeType::Result(key, value) => {
+                assert_no_inference_in_scheme_type(key);
+                assert_no_inference_in_scheme_type(value);
+            }
+            SchemeType::Record { fields, .. } => {
+                for field in fields.values() {
+                    assert_no_inference_in_scheme_type(field);
+                }
+            }
+            SchemeType::Union(members) => {
+                for member in members {
+                    assert_no_inference_in_scheme_type(member);
+                }
+            }
+        }
+    }
+
+    fn assert_no_inference_in_output(output: &CheckOutput) {
+        for ty in output
+            .local_binding_types
+            .values()
+            .chain(output.function_return_types.values())
+            .chain(output.parameter_types.values())
+            .chain(output.expr_types.values())
+        {
+            assert!(!ty.contains_inference(), "{ty:?}");
+        }
+        for instantiation in output.call_instantiations.values() {
+            for ty in instantiation.type_arguments().values() {
+                assert!(!ty.contains_inference(), "{ty:?}");
+            }
+            for ty in instantiation
+                .row_arguments()
+                .values()
+                .flat_map(|row| row.fields().values())
+            {
+                assert!(!ty.contains_inference(), "{ty:?}");
+            }
+        }
+        for declaration in output.checked_declarations.functions.values() {
+            if let Some(scheme) = declaration.scheme.as_ref() {
+                for parameter in scheme.params() {
+                    assert_no_inference_in_scheme_type(&parameter.ty);
+                }
+                assert_no_inference_in_scheme_type(scheme.return_type());
+            }
+        }
     }
 
     #[test]
@@ -1066,6 +1210,294 @@ mod tests {
     }
 
     #[test]
+    fn checked_identity_scheme_is_rank1_and_reuses_one_binder() {
+        let workspace = typing_workspace(&[
+            "use shared\nlet value: Int = shared.identity(42)\n",
+        ]);
+        let _symbols = workspace.program.symbol_owner().enter();
+        let session = CheckSession::new(
+            Arc::clone(&workspace.program),
+            Arc::clone(&workspace.sources),
+        );
+        let (root, source) = workspace.roots[0];
+        let output = session.check(root, source, CheckOptions::default());
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+
+        let facts = checked_module_facts(&session, workspace.module_source);
+        let identity = exported_scheme(&facts, "identity");
+        let [binder] = identity.type_parameters() else {
+            panic!("identity has exactly one type binder: {identity:?}");
+        };
+        assert!(identity.row_parameters().is_empty());
+        assert_eq!(identity.params().len(), 1);
+        assert_eq!(
+            identity.params()[0].ty,
+            SchemeType::Parameter(*binder)
+        );
+        assert_eq!(identity.return_type(), &SchemeType::Parameter(*binder));
+
+        let checked_identity = facts
+            .output
+            .checked_declarations
+            .functions
+            .values()
+            .find(|declaration| declaration.name.as_str() == "identity")
+            .expect("checked exported identity");
+        assert!(checked_identity.exported);
+        assert!(Arc::ptr_eq(
+            checked_identity.scheme.as_ref().expect("checked identity scheme"),
+            &identity,
+        ));
+
+        let explicit_any = exported_scheme(&facts, "explicit_any");
+        assert!(explicit_any.type_parameters().is_empty());
+        assert!(explicit_any.row_parameters().is_empty());
+        assert_eq!(
+            explicit_any.params()[0].ty,
+            SchemeType::Ground(Type::Any)
+        );
+        assert_eq!(
+            explicit_any.return_type(),
+            &SchemeType::Ground(Type::Any)
+        );
+
+        let false_value = exported_scheme(&facts, "false_value");
+        assert!(false_value.type_parameters().is_empty());
+        assert!(false_value.row_parameters().is_empty());
+        assert!(false_value.params().is_empty());
+        assert_eq!(
+            false_value.return_type(),
+            &SchemeType::Ground(Type::Bool)
+        );
+    }
+
+    #[test]
+    fn scheme_instantiation_is_fresh_and_does_not_escape() {
+        let workspace = typing_workspace(&[
+            "use shared\nlet number: Int = shared.identity(42)\nlet text: Str = shared.identity(\"demo\")\n",
+        ]);
+        let _symbols = workspace.program.symbol_owner().enter();
+        let session = CheckSession::new(
+            Arc::clone(&workspace.program),
+            Arc::clone(&workspace.sources),
+        );
+        let (root, source) = workspace.roots[0];
+        let output = session.check(root, source, CheckOptions::default());
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        assert_eq!(output.call_instantiations.len(), 2);
+        assert_no_inference_in_output(&output);
+
+        let facts = checked_module_facts(&session, workspace.module_source);
+        assert_no_inference_in_output(&facts.output);
+        let scheme = exported_scheme(&facts, "identity");
+        let [binder] = scheme.type_parameters() else {
+            panic!("identity has exactly one type binder: {scheme:?}");
+        };
+        let origin = Span::new(source, 0, 0);
+        let mut constraints = TypeConstraints::default();
+        let integer = constraints
+            .instantiate_scheme(&scheme, 1, origin)
+            .expect("integer identity instantiation");
+        let text = constraints
+            .instantiate_scheme(&scheme, 1, origin)
+            .expect("text identity instantiation");
+        assert_eq!(integer.params.len(), 1);
+        assert_eq!(text.params.len(), 1);
+        assert_eq!(integer.params[0], integer.return_type);
+        assert_eq!(text.params[0], text.return_type);
+        assert_eq!(integer.type_arguments.get(binder), Some(&integer.params[0]));
+        assert_eq!(text.type_arguments.get(binder), Some(&text.params[0]));
+        let Type::Inference(integer_id) = &integer.params[0] else {
+            panic!("an ununified scheme instance is an inference variable");
+        };
+        let Type::Inference(text_id) = &text.params[0] else {
+            panic!("an ununified scheme instance is an inference variable");
+        };
+        assert_ne!(integer_id, text_id, "calls get fresh type variables");
+
+        constraints
+            .constrain_types(
+                &ConstraintType::Variable(*integer_id),
+                &ConstraintType::Ground(Type::Int),
+                origin,
+            )
+            .expect("integer use specializes its own instance");
+        constraints
+            .constrain_types(
+                &ConstraintType::Variable(*text_id),
+                &ConstraintType::Ground(Type::Str),
+                origin,
+            )
+            .expect("text use specializes its own instance");
+        assert_eq!(constraints.resolve(&integer.return_type), Ok(Type::Int));
+        assert_eq!(constraints.resolve(&text.return_type), Ok(Type::Str));
+
+        let arguments = output
+            .call_instantiations
+            .values()
+            .flat_map(|instantiation| instantiation.type_arguments().values())
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(arguments.len(), 2);
+        assert!(arguments.contains(&Type::Int));
+        assert!(arguments.contains(&Type::Str));
+    }
+
+    #[test]
+    fn imported_identity_and_projection_schemes_are_order_independent_across_roots() {
+        let workspace = typing_workspace(&[
+            "use shared\nlet identity: Str = shared.identity(\"demo\")\nlet name: Str = shared.name_of({name: \"package\", version: \"1.0\"})\n",
+            "use shared\nlet identity: Int = shared.identity(42)\nlet name: Int = shared.name_of({name: 7, enabled: true})\n",
+            "use shared\nlet integer_identity: Int = shared.identity(42)\nlet text_identity: Str = shared.identity(\"demo\")\nlet integer_name: Int = shared.name_of({name: 7, enabled: true})\nlet text_name: Str = shared.name_of({name: \"package\", version: \"1.0\"})\n",
+        ]);
+        let _symbols = workspace.program.symbol_owner().enter();
+
+        let check_root = |root_index: usize| {
+            let session = CheckSession::new(
+                Arc::clone(&workspace.program),
+                Arc::clone(&workspace.sources),
+            );
+            let (root, source) = workspace.roots[root_index];
+            let output = session.check(root, source, CheckOptions::default());
+            assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+            assert_no_inference_in_output(&output);
+            let facts = checked_module_facts(&session, workspace.module_source);
+            let identity = exported_scheme(&facts, "identity");
+            let projection = exported_scheme(&facts, "name_of");
+            (session, output, identity, projection)
+        };
+
+        let (root_a_only_session, root_a_only, root_a_identity, root_a_projection) =
+            check_root(0);
+        let (root_b_only_session, root_b_only, root_b_identity, root_b_projection) =
+            check_root(1);
+        assert_eq!(root_a_identity.as_ref(), root_b_identity.as_ref());
+        assert_eq!(root_a_projection.as_ref(), root_b_projection.as_ref());
+        assert_call_type_arguments(&root_a_only, &[Type::Str, Type::Str]);
+        assert_call_type_arguments(&root_b_only, &[Type::Int, Type::Int]);
+        drop(root_a_only_session);
+        drop(root_b_only_session);
+
+        let session_ab = CheckSession::new(
+            Arc::clone(&workspace.program),
+            Arc::clone(&workspace.sources),
+        );
+        let (root_a, source_a) = workspace.roots[0];
+        let output_a = session_ab.check(root_a, source_a, CheckOptions::default());
+        assert!(output_a.diagnostics.is_empty(), "{:?}", output_a.diagnostics);
+        let identity_after_a =
+            exported_scheme(&checked_module_facts(&session_ab, workspace.module_source), "identity");
+        let projection_after_a =
+            exported_scheme(&checked_module_facts(&session_ab, workspace.module_source), "name_of");
+        let (root_b, source_b) = workspace.roots[1];
+        let output_b = session_ab.check(root_b, source_b, CheckOptions::default());
+        assert!(output_b.diagnostics.is_empty(), "{:?}", output_b.diagnostics);
+        let facts_after_b = checked_module_facts(&session_ab, workspace.module_source);
+        let identity_after_b = exported_scheme(&facts_after_b, "identity");
+        let projection_after_b = exported_scheme(&facts_after_b, "name_of");
+        assert!(Arc::ptr_eq(&identity_after_a, &identity_after_b));
+        assert!(Arc::ptr_eq(&projection_after_a, &projection_after_b));
+        assert_call_type_arguments(&output_a, &[Type::Str, Type::Str]);
+        assert_call_type_arguments(&output_b, &[Type::Int, Type::Int]);
+
+        let session_ba = CheckSession::new(
+            Arc::clone(&workspace.program),
+            Arc::clone(&workspace.sources),
+        );
+        let output_b = session_ba.check(root_b, source_b, CheckOptions::default());
+        assert!(output_b.diagnostics.is_empty(), "{:?}", output_b.diagnostics);
+        let identity_after_b =
+            exported_scheme(&checked_module_facts(&session_ba, workspace.module_source), "identity");
+        let projection_after_b =
+            exported_scheme(&checked_module_facts(&session_ba, workspace.module_source), "name_of");
+        let output_a = session_ba.check(root_a, source_a, CheckOptions::default());
+        assert!(output_a.diagnostics.is_empty(), "{:?}", output_a.diagnostics);
+        let facts_after_a = checked_module_facts(&session_ba, workspace.module_source);
+        assert!(Arc::ptr_eq(
+            &identity_after_b,
+            &exported_scheme(&facts_after_a, "identity"),
+        ));
+        assert!(Arc::ptr_eq(
+            &projection_after_b,
+            &exported_scheme(&facts_after_a, "name_of"),
+        ));
+        assert_call_type_arguments(&output_b, &[Type::Int, Type::Int]);
+        assert_call_type_arguments(&output_a, &[Type::Str, Type::Str]);
+
+        let (joint_session, joint, joint_identity, joint_projection) = check_root(2);
+        assert_eq!(joint_identity.as_ref(), root_a_identity.as_ref());
+        assert_eq!(joint_projection.as_ref(), root_a_projection.as_ref());
+        assert_call_type_arguments(
+            &joint,
+            &[Type::Int, Type::Int, Type::Str, Type::Str],
+        );
+        drop(joint_session);
+    }
+
+    fn assert_call_type_arguments(output: &CheckOutput, expected: &[Type]) {
+        let mut actual = output
+            .call_instantiations
+            .values()
+            .flat_map(|instantiation| instantiation.type_arguments().values())
+            .cloned()
+            .collect::<Vec<_>>();
+        for expected in expected {
+            let Some(position) = actual.iter().position(|actual| actual == expected) else {
+                panic!("missing call argument type {expected:?} in {actual:?}");
+            };
+            actual.remove(position);
+        }
+        assert!(actual.is_empty(), "unexpected call argument types: {actual:?}");
+    }
+
+    #[test]
+    fn captured_mutable_bindings_are_not_generalized() {
+        let source = "var captured = [1]\npure read_captured() { captured }\n";
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let checked = parsed.arena.symbol_owner().with_current(|| {
+            Checker::check_arena_with_options(
+                &parsed.arena,
+                source,
+                CheckOptions::default(),
+            )
+        });
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let reader = checked
+            .checked_declarations
+            .functions
+            .values()
+            .find(|declaration| declaration.name.as_str() == "read_captured")
+            .expect("reader of the mutable binding");
+        let scheme = reader.scheme.as_ref().expect("checked reader scheme");
+        assert!(scheme.type_parameters().is_empty());
+        assert!(scheme.row_parameters().is_empty());
+        assert_eq!(
+            scheme.return_type(),
+            &SchemeType::List(Box::new(SchemeType::Ground(Type::Int)))
+        );
+        assert_no_inference_in_output(&checked);
+
+        let conflicting_source = concat!(
+            "var captured = [1]\n",
+            "pure read_captured() { captured }\n",
+            "captured = [\"wrong\"]\n",
+        );
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), conflicting_source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let checked = parsed.arena.symbol_owner().with_current(|| {
+            Checker::check_arena_with_options(
+                &parsed.arena,
+                conflicting_source,
+                CheckOptions::default(),
+            )
+        });
+        assert!(checked.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == Some(crate::diagnostic::DiagnosticCode::CheckTypeMismatch)
+        }), "{:?}", checked.diagnostics);
+    }
+
+    #[test]
     fn recursive_component_remains_monomorphic() {
         let source = concat!(
             "pure first(value: Int) -> Int { second(value) }\n",
@@ -1079,6 +1511,7 @@ mod tests {
             CheckOptions::default(),
         );
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        assert_no_inference_in_output(&checked);
         assert_eq!(checked.checked_declarations.functions.len(), 2);
         assert_eq!(checked.selected_function_calls.len(), 2);
         assert!(checked.call_instantiations.is_empty());
