@@ -1160,7 +1160,7 @@ fn json_string(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        CorpusFrontendStats, FileFrontendStats, measure_check_output,
+        CorpusFrontendStats, FileFrontendStats, file_json, measure_check_output,
         measure_compact_declarations, measure_source,
     };
     use crate::sema::check::{CheckOutput, CompactDeclOutput, ResourceTransferSite};

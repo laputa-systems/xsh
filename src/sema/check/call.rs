@@ -16,7 +16,7 @@ use std::sync::Arc;
 fn call_instantiation_error_message(
     error: crate::sema::constraints::SchemeOperationError,
 ) -> String {
-    use crate::sema::constraints::{ConstraintResolutionError, SchemeOperationError};
+    use crate::sema::constraints::SchemeOperationError;
     use crate::sema::schemes::SchemeBuildError;
 
     match error {
@@ -1367,7 +1367,7 @@ impl Checker {
                 }
                 Err(error) => {
                     let message = call_instantiation_error_message(error);
-                    self.error(span, message, DiagnosticCode::CheckLocalInference);
+                    self.error(span, &message, DiagnosticCode::CheckLocalInference);
                 }
             }
         }
