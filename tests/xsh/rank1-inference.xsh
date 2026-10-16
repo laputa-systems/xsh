@@ -381,3 +381,43 @@ test rank1_nongeneric_unresolved_function_material_still_needs_annotation { |ctx
     stderr: ["[check.local-inference]"],
   )?
 }
+
+test rank1_concrete_module_error_branches_retain_callable_signatures { |ctx|
+  let modules = test.temp_dir(ctx, name: "rank1-concrete-error-exports")?
+  fp"{modules}/requests.xsh".write(r"""##! Concrete functions with an absent Result arm.
+## A rejected request.
+export error RequestError = Rejected
+## Builds a rejected request without a success value.
+export pure rejected() -> Result[Int, Error] {
+  Err(RequestError.Rejected())
+}
+## Accepts seven and rejects every other integer.
+export proc execute(value: Int) [error] -> Result[Unit, Error] {
+  return when value == 7
+  Err(RequestError.Rejected())
+}
+""")?
+  let accepted = test.run_xsh(
+    ctx,
+    "use requests as actions\nactions.execute(7)?\nassert actions.rejected() is Err(_)\nprint \"accepted\"\n",
+    env: {XSH_MODULE_PATH: modules},
+  )?
+  assert accepted.success, accepted.stderr
+  assert accepted.stdout == "accepted\n"
+
+  let rejected = test.run_xsh(
+    ctx,
+    "use requests as actions\nactions.execute(8)?\n",
+    env: {XSH_MODULE_PATH: modules},
+  )?
+  assert rejected.status == 3, rejected.stderr
+  assert "Rejected" in rejected.stderr, rejected.stderr
+
+  let wrong_argument = test.run_xsh(
+    ctx,
+    "use requests as actions\nactions.execute(\"seven\")?\n",
+    env: {XSH_MODULE_PATH: modules},
+  )?
+  assert wrong_argument.status == 2, wrong_argument.stderr
+  assert "[check.type-mismatch]" in wrong_argument.stderr, wrong_argument.stderr
+}

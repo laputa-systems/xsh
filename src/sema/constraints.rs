@@ -450,8 +450,10 @@ impl TypeConstraints {
             .collect::<Result<Vec<_>, _>>()?;
         let type_parameter_count = generalization.type_parameters.len();
         let row_parameter_count = generalization.row_parameters.len();
+        let quantified = type_parameter_count != 0 || row_parameter_count != 0;
         let body_types = body_types
             .iter()
+            .filter(|_| quantified)
             .map(|(&id, ty)| {
                 Ok((
                     id,
@@ -461,6 +463,7 @@ impl TypeConstraints {
             .collect::<Result<BTreeMap<_, _>, SchemeOperationError>>()?;
         let tail_types = tail_types
             .iter()
+            .filter(|_| quantified)
             .map(|(&statement, ty)| {
                 Ok((
                     statement,
@@ -3826,6 +3829,31 @@ mod tests {
             assert_eq!(metrics.scheme_instantiations, 3);
             assert_eq!(metrics.successful_generic_call_resolutions, 2);
         });
+    }
+
+    #[test]
+    fn monomorphic_callable_does_not_generalize_absent_result_arms() {
+        let result = Type::Result(Box::new(Type::Int), Box::new(Type::Error));
+        let body = BTreeMap::from([(
+            ExprId::from_index(0),
+            Type::Result(Box::new(Type::Unknown), Box::new(Type::Error)),
+        )]);
+        let constraints = TypeConstraints::default();
+        let (callable, body, tails, calls) = constraints
+            .generalize_callable_body_with_calls(
+                &[result.clone()],
+                &body,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                0,
+            )
+            .unwrap();
+        assert!(callable.type_parameters.is_empty());
+        assert!(callable.row_parameters.is_empty());
+        assert_eq!(callable.types[0].closed_ground_type(), Some(result));
+        assert!(body.is_empty());
+        assert!(tails.is_empty());
+        assert!(calls.is_empty());
     }
 
     #[test]
