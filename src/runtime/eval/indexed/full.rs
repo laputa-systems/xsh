@@ -18917,17 +18917,23 @@ run true
                     })
             })
             .expect("later binding has a driver writer");
-        assert_eq!(
-            program.store.string(
-                program.store.extra
-                    [program.store.driver_steps[later_writer_step].data.range().start as usize]
-            )
-            .unwrap(),
-            "later"
-        );
+        let later_writer_view = program
+            .driver_step_view_absolute(later_writer_step)
+            .unwrap();
+        let execution = later_writer_view.execution().unwrap();
+        let payload = later_writer_view.payload().unwrap();
+        let schema::DriverPayloadView::Let { target, .. } =
+            later_writer_view.decode_payload(&execution, payload).unwrap()
+        else {
+            panic!("later binding writer has a let payload");
+        };
+        assert!(target.with_str(|name| name == "later"));
+        let selected_payload_name = Name::intern(program.store.string(selected_name).unwrap())
+            .symbol()
+            .raw();
         program.store.extra
             [program.store.driver_steps[later_writer_step].data.range().start as usize] =
-            selected_name;
+            selected_payload_name;
         program.store.binding_identities[later_identity as usize].name = selected_name;
         for slot in &mut program.store.driver_slots {
             if slot.binding_identity == later_identity {
@@ -19308,7 +19314,9 @@ run true
             .index();
         let root_location = program.store.locations[root_location_index];
         let root_source = program.store.location_sources[root_location_index];
-        let duplicate_location = u32::try_from(program.store.locations.len()).unwrap();
+        let duplicate_location = IrLocationId::new(program.store.locations.len())
+            .unwrap()
+            .raw();
         let mut duplicate_origin = program.clone();
         duplicate_origin.store.locations.push(root_location);
         duplicate_origin.store.location_sources.push(root_source);
@@ -19318,11 +19326,11 @@ run true
             .store
             .binding_identities
             .push(duplicate_binding);
+        let duplicate_error = FullVerifier::verify(&duplicate_origin).unwrap_err();
         assert!(
-            FullVerifier::verify(&duplicate_origin)
-                .unwrap_err()
-                .message
-                .contains("duplicate lexical origins")
+            duplicate_error.message.contains("duplicate lexical origins"),
+            "{}",
+            duplicate_error.message
         );
 
         let parameter_shadow = program
@@ -19471,7 +19479,13 @@ run true
             .expect("driver writer identity resolves");
         assert_eq!(runtime_identity.source.as_ref(), "single-driver-writer.xsh");
         assert_eq!(runtime_identity.start, source.find("let flag").unwrap() as u32);
-        assert_eq!(runtime_identity.len, "let flag = false".len() as u32);
+        assert_eq!(
+            source.get(
+                runtime_identity.start as usize
+                    ..(runtime_identity.start + runtime_identity.len) as usize
+            ),
+            Some("let flag = false\n")
+        );
         FullVerifier::verify(&program).unwrap();
     }
 
