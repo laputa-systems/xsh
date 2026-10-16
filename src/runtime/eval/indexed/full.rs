@@ -1725,6 +1725,7 @@ impl FullProgram {
                     namespace,
                     &exports,
                     child_program,
+                    identity_writers,
                 )?;
             }
             registered_import = Some((namespace, module_type));
@@ -6850,6 +6851,7 @@ impl<'a> FullDecoder<'a> {
         _namespace: Name,
         exports: &[LoweredModuleExport],
         child: u32,
+        identity_writers: &[Option<(usize, usize, u32)>],
     ) -> Result<(), IrVerifyError> {
         let Type::Module(module) = self.store.semantic.to_type(module_type_id)? else {
             return Err(IrVerifyError::new(
@@ -6887,7 +6889,13 @@ impl<'a> FullDecoder<'a> {
                     },
                     ModuleExportType::Value { ty, optional: false },
                 ) => {
-                    self.verify_registered_module_value(child, name, *binding, ty)?;
+                    self.verify_registered_module_value(
+                        child,
+                        name,
+                        *binding,
+                        ty,
+                        identity_writers,
+                    )?;
                 }
                 (
                     LoweredModuleExport::Pure {
@@ -6944,7 +6952,13 @@ impl<'a> FullDecoder<'a> {
                         pure: matches!(checked, ModuleExportType::Pure { .. }),
                         sig: sig.clone(),
                     }));
-                    self.verify_registered_module_value(child, name, *binding, &callable)?;
+                    self.verify_registered_module_value(
+                        child,
+                        name,
+                        *binding,
+                        &callable,
+                        identity_writers,
+                    )?;
                 }
                 _ => {
                     return Err(IrVerifyError::new(
@@ -6962,6 +6976,7 @@ impl<'a> FullDecoder<'a> {
         name: Name,
         binding_identity: u32,
         expected: &Type,
+        identity_writers: &[Option<(usize, usize, u32)>],
     ) -> Result<(), IrVerifyError> {
         let program_index = child
             .checked_sub(1)
@@ -6980,72 +6995,89 @@ impl<'a> FullDecoder<'a> {
                 "module value export identity is not an exported child binding",
             ));
         }
-        let steps = program
-            .steps
-            .bounds(self.store.driver_steps.len())
-            .ok_or_else(|| IrVerifyError::new("module child step range is invalid"))?;
-        let mut found = false;
-        for step_index in steps {
-            let step = self.store.driver_steps[step_index];
-            if step.tag != FullDriverTag::Let {
-                continue;
-            }
-            let mut writers = step.writers.bounds(self.store.driver_writers.len())
-                .ok_or_else(|| IrVerifyError::new("module child writer range is invalid"))?;
-            if !writers.any(|writer| {
-                self.store.driver_writers[writer].binding_identity == binding_identity
-            }) {
-                continue;
-            }
-            let instruction_range = self.store.driver_instruction_range(step_index)?;
-            let decoder = FullDecoder {
-                store: self.store,
-                owner: driver_owner(step_index)
-                    .map_err(|_| IrVerifyError::new("module child owner is invalid"))?,
-                instruction_states: None,
-                instruction_proof: None,
-                instruction_range,
-                block_states: None,
-                slot_count: step.slot_count,
-                pattern_ceiling: Cell::new(usize::MAX),
-                local_immutable_let_initializers: RefCell::default(),
-                binding_identity_stack: Rc::new(RefCell::new(BTreeSet::new())),
-                proven_callable_writers: RefCell::default(),
-                function_signature_index: self.function_signature_index.clone(),
-                return_analysis: RefCell::default(),
-                verified: false,
-            };
-            let mut payload = decoder.cursor(self.store.payload(step.data.range())?);
-            if Name::decode(&decoder, &mut payload)? != name {
-                return Err(IrVerifyError::new(
-                    "module value export writer name differs from its identity",
-                ));
-            }
-            Option::<LoweredType>::decode(&decoder, &mut payload)?;
-            Option::<LoweredTypeCheck>::decode(&decoder, &mut payload)?;
-            Option::<Type>::borrow(DecodeContext::from_decoder(&decoder), &mut payload)?;
-            bool::decode(&decoder, &mut payload)?;
-            let value = payload.raw()? as usize;
-            if decoder.store.tags.get(value).is_none_or(|tag| {
-                tag.kind() != schema::InstructionKind::Expr
-                    || !decoder.instruction_range.contains(&value)
-            }) {
-                return Err(IrVerifyError::new(
-                    "module value export initializer belongs to another driver step",
-                ));
-            }
-            if std::mem::replace(&mut found, true) {
-                return Err(IrVerifyError::new(
-                    "module value export has multiple child declarations",
-                ));
-            }
-            decoder.checked_expression_matches_type(value, expected)?;
+        let (writer_program_index, writer_step_index, writer_owner) = identity_writers
+            .get(binding_identity as usize)
+            .and_then(|writer| *writer)
+            .ok_or_else(|| IrVerifyError::new("module value export has no child declaration"))?;
+        let writer_program = self
+            .store
+            .driver_programs
+            .get(writer_program_index)
+            .ok_or_else(|| IrVerifyError::new("module value export writer program is invalid"))?;
+        if writer_owner != program.owner
+            || writer_program.owner != program.owner
+            || !writer_program
+                .steps
+                .bounds(self.store.driver_steps.len())
+                .is_some_and(|steps| steps.contains(&writer_step_index))
+        {
+            return Err(IrVerifyError::new(
+                "module value export writer is outside its child module",
+            ));
         }
-        if found {
-            Ok(())
-        } else {
-            Err(IrVerifyError::new("module value export has no child declaration"))
+        let step = *self
+            .store
+            .driver_steps
+            .get(writer_step_index)
+            .ok_or_else(|| IrVerifyError::new("module value export writer step is invalid"))?;
+        if step.tag != FullDriverTag::Let {
+            return Err(IrVerifyError::new(
+                "module value export writer is not a let declaration",
+            ));
         }
+        let writers = step
+            .writers
+            .bounds(self.store.driver_writers.len())
+            .ok_or_else(|| IrVerifyError::new("module child writer range is invalid"))?;
+        if writers
+            .filter(|writer| {
+                self.store.driver_writers[*writer].binding_identity == binding_identity
+            })
+            .count()
+            != 1
+        {
+            return Err(IrVerifyError::new(
+                "module value export does not have one child writer",
+            ));
+        }
+        let instruction_range = self.store.driver_instruction_range(writer_step_index)?;
+        let decoder = FullDecoder {
+            store: self.store,
+            owner: driver_owner(writer_step_index)
+                .map_err(|_| IrVerifyError::new("module child owner is invalid"))?,
+            instruction_states: None,
+            instruction_proof: None,
+            instruction_range,
+            block_states: None,
+            slot_count: step.slot_count,
+            pattern_ceiling: Cell::new(usize::MAX),
+            local_immutable_let_initializers: RefCell::default(),
+            binding_identity_stack: Rc::new(RefCell::new(BTreeSet::new())),
+            proven_callable_writers: RefCell::default(),
+            function_signature_index: self.function_signature_index.clone(),
+            return_analysis: RefCell::default(),
+            verified: false,
+        };
+        let mut payload = decoder.cursor(self.store.payload(step.data.range())?);
+        if Name::decode(&decoder, &mut payload)? != name {
+            return Err(IrVerifyError::new(
+                "module value export writer name differs from its identity",
+            ));
+        }
+        Option::<LoweredType>::decode(&decoder, &mut payload)?;
+        Option::<LoweredTypeCheck>::decode(&decoder, &mut payload)?;
+        Option::<Type>::borrow(DecodeContext::from_decoder(&decoder), &mut payload)?;
+        bool::decode(&decoder, &mut payload)?;
+        let value = payload.raw()? as usize;
+        if decoder.store.tags.get(value).is_none_or(|tag| {
+            tag.kind() != schema::InstructionKind::Expr
+                || !decoder.instruction_range.contains(&value)
+        }) {
+            return Err(IrVerifyError::new(
+                "module value export initializer belongs to another driver step",
+            ));
+        }
+        decoder.checked_expression_matches_type(value, expected)
     }
 
     fn verify_registered_module_generic_pure(
