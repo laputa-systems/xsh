@@ -3775,11 +3775,12 @@ shape. A fully concrete inferred signature has no such body restriction.
 
 At a direct call to an inferred quantified pure declaration, supply all fixed
 required parameters first. Zero or more trailing rest items or list splices may
-then fill only the final rest parameter, whose annotation is `List[T]`; each
-item contributes its checked type and each splice its checked list element
-type to the call's inference evidence. This call form also works through a
-direct immutable alias, and ordinary monomorphic calls keep their existing
-behavior. A positional splice that could expand into a fixed parameter before
+then fill only the final rest parameter, whose annotation is `List[T]`. Each
+rest item must match the annotated list element type. A splice must be a list
+whose element type matches it. The fixed required arguments provide type
+evidence for instantiating quantified parameters. This call form also works
+through a direct immutable alias. Ordinary monomorphic calls keep their
+existing behavior. A positional splice that could expand into a fixed parameter before
 the final rest parameter currently blocks lowering. The body restriction above
 still applies to quantified declarations that have rest parameters.
 
