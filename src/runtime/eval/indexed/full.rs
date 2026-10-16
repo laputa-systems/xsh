@@ -10168,12 +10168,16 @@ impl<'a> FullDecoder<'a> {
         let Some(annotation) = annotation else {
             return Ok(());
         };
-        let slot_type = self
-            .checked_slot_type(slot)?
-            .ok_or_else(|| IrVerifyError::new("annotated local has no checked slot type"))?;
-        if self.store.semantic.to_type(slot_type)?
-            != self.store.semantic.to_type(annotation.id)?
-        {
+        let annotation_type = self.store.semantic.to_type(annotation.id)?;
+        let Some(slot_type) = self.checked_slot_type(slot)? else {
+            if annotation_type == Type::Any {
+                return Ok(());
+            }
+            return Err(IrVerifyError::new(
+                "annotated local has no checked slot type",
+            ));
+        };
+        if self.store.semantic.to_type(slot_type)? != annotation_type {
             return Err(IrVerifyError::new(
                 "local slot type fact disagrees with its declaration annotation",
             ));
@@ -19017,7 +19021,7 @@ run true
     }
 
     fn imported_scheme_fixture_after_frontend_drop() -> FullProgram {
-        let entry_source = "use model\nproc main() [error] -> Result[Unit] {\n  assert model.identity(false) == false\n  assert model.name_of({name: \"package\", version: 1}) == \"package\"\n  return Ok()\n}\n";
+        let entry_source = "use model\nproc main() [error] -> Result[Unit] {\n  assert model.identity(false) == false\n  assert model.name_of({name: \"package\", version: \"1.0\"}) == \"package\"\n  return Ok()\n}\n";
         let model_source = "##! Exports used by the generic callable verifier.\n## Returns its input unchanged.\nexport pure identity(value) { value }\n## Projects the package name.\nexport pure name_of(value) { value.name }\n## Exposes a declared dynamic contract.\nexport pure dynamic(value: Any) -> Any { value }\n";
         let mut sources = SourceMap::new();
         let entry_source_id = sources.add_file("entry.xsh", entry_source);
@@ -19533,7 +19537,11 @@ run true
     }
 
     fn scheme_fixture_return(program: &FullProgram, name: &str) -> usize {
-        let function = &program.store.functions[scheme_fixture_function(program, name)];
+        scheme_fixture_return_for_function(program, scheme_fixture_function(program, name))
+    }
+
+    fn scheme_fixture_return_for_function(program: &FullProgram, function_index: usize) -> usize {
+        let function = &program.store.functions[function_index];
         let body = IrBlockId::from_raw(function.body).unwrap();
         let block = &program.store.blocks[body.index()];
         let statements = program.store.payload(block.instructions).unwrap();
@@ -19589,7 +19597,7 @@ run true
         let numeric_program = fixture(
             "generic-int-to-uint-substitution.xsh",
             "pure identity(value) { value }\n\
-             pure run() -> Int { identity(1) }\n",
+             pure use_number() -> Int { identity(1) }\n",
         );
         FullVerifier::verify(&numeric_program).unwrap();
         let numeric_call = scheme_fixture_call(&numeric_program, "identity");
@@ -19759,7 +19767,7 @@ run true
         let error = FullVerifier::verify(&forged).unwrap_err();
         assert_eq!(
             error.message,
-            "generic call substitution has no independently checked argument evidence"
+            "generic call argument has no closed checked type"
         );
 
         let forged = Arc::new(forged);
@@ -21906,7 +21914,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             })
             .expect("list identity call exists");
         let list_argument = scheme_fixture_call_arguments(&program, list_call)[0].1 as usize;
-        let decoder = stage_view_decoder(&program.store);
+        let decoder = function_view_decoder(&program.store, list_function);
         let schema::ExprView::List(mut list_items) =
             decoder.expression_view(list_argument).unwrap()
         else {
@@ -22460,35 +22468,41 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         };
         let scheme = program.store.schemes[scheme_id.index()];
         let parameter_range = scheme.params.bounds(program.store.scheme_params.len()).unwrap();
-        let leaf = program.store.scheme_params[parameter_range.start].ty;
-        let mut left = leaf;
-        let mut right = scheme.return_type;
-        for _ in 0..48 {
-            let left_id = SchemeTypeId::new(program.store.scheme_types.len()).unwrap();
-            program.store.scheme_types.push(schemes::FullSchemeTypeNode {
-                first: left.raw(),
-                second: left.raw(),
-                children: IrRange::new(0, 0),
-                tag: schema::FullSchemeTypeTag::Map,
-                reserved: [0; 3],
-            });
-            left = left_id;
-
-            let right_id = SchemeTypeId::new(program.store.scheme_types.len()).unwrap();
-            program.store.scheme_types.push(schemes::FullSchemeTypeNode {
-                first: right.raw(),
-                second: right.raw(),
-                children: IrRange::new(0, 0),
-                tag: schema::FullSchemeTypeTag::Map,
-                reserved: [0; 3],
-            });
-            right = right_id;
-        }
-        program.store.scheme_params[parameter_range.start].ty = left;
-        program.store.schemes[scheme_id.index()].return_type = right;
         let fact_range = scheme.body_facts.bounds(program.store.scheme_body_facts.len()).unwrap();
+        let mut original_roots = program.store.scheme_params[parameter_range.clone()]
+            .iter()
+            .map(|param| param.ty)
+            .collect::<Vec<_>>();
+        original_roots.push(scheme.return_type);
+        original_roots.extend(
+            program.store.scheme_body_facts[fact_range.clone()]
+                .iter()
+                .map(|fact| fact.ty),
+        );
+        let append_map = |program: &mut FullProgram, first, second| {
+            let id = SchemeTypeId::new(program.store.scheme_types.len()).unwrap();
+            program.store.scheme_types.push(schemes::FullSchemeTypeNode {
+                first: first.raw(),
+                second: second.raw(),
+                children: IrRange::new(0, 0),
+                tag: schema::FullSchemeTypeTag::Map,
+                reserved: [0; 3],
+            });
+            id
+        };
+        let mut root = original_roots[0];
+        for child in original_roots.iter().copied().skip(1) {
+            root = append_map(&mut program, root, child);
+        }
+        for _ in 0..48 {
+            root = append_map(&mut program, root, root);
+        }
+        for param in &mut program.store.scheme_params[parameter_range] {
+            param.ty = root;
+        }
+        program.store.schemes[scheme_id.index()].return_type = root;
         for fact in &mut program.store.scheme_body_facts[fact_range] {
-            fact.ty = left;
+            fact.ty = root;
         }
         let error = FullVerifier::verify(&program).unwrap_err();
         assert_eq!(
@@ -22499,14 +22513,18 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
 
     #[test]
     fn full_verifier_rejects_forged_generic_tail_return_fact() {
-        let program = imported_scheme_fixture_after_frontend_drop();
+        let program = fixture(
+            "generic-tail-return-fact.xsh",
+            "pure identity(value, marker: Int) { value }\n\
+             pure use_bool() -> Bool { identity(false, 1) }\n",
+        );
         FullVerifier::verify(&program).unwrap();
-        let identity = scheme_fixture_function(&program, "identity");
+        let identity = scheme_fixture_root_function(&program, "identity");
         let identity_scheme = match program.store.functions[identity].contract {
             FullCallableContract::Scheme(scheme) => scheme,
             FullCallableContract::Ground(_) => panic!("identity has a generic scheme"),
         };
-        let return_instruction = scheme_fixture_return(&program, "identity");
+        let return_instruction = scheme_fixture_return_for_function(&program, identity);
         let mut body_facts = program.store.schemes[identity_scheme.index()]
             .body_facts
             .bounds(program.store.scheme_body_facts.len())
@@ -22519,17 +22537,11 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             })
             .expect("identity return has its authenticated tail fact");
         let mut forged = program.clone();
-        let int_type = SemanticPoolBuilder::default()
-            .intern_type(&mut forged.store.semantic, &Type::Int)
+        let param_range = program.store.schemes[identity_scheme.index()]
+            .params
+            .bounds(program.store.scheme_params.len())
             .unwrap();
-        let wrong_return_type = SchemeTypeId::new(forged.store.scheme_types.len()).unwrap();
-        forged.store.scheme_types.push(schemes::FullSchemeTypeNode {
-            first: int_type.raw(),
-            second: 0,
-            children: IrRange::new(0, 0),
-            tag: schema::FullSchemeTypeTag::Ground,
-            reserved: [0; 3],
-        });
+        let wrong_return_type = program.store.scheme_params[param_range.start + 1].ty;
         assert_ne!(
             wrong_return_type,
             program.store.schemes[identity_scheme.index()].return_type

@@ -1817,15 +1817,34 @@ fn checked_argument_type(
                         return Ok(Some(CheckedArgumentType::Known(actual)));
                     };
                     if let Some(annotation) = annotation {
-                        let Some(slot_type) = slot_type else {
-                            return Err(IrVerifyError::new(
-                                "annotated local has no checked slot type",
-                            ));
-                        };
                         let annotated = store.semantic.to_type_with_budget(
                             annotation,
                             &mut materialization.semantic_types,
                         )?;
+                        let Some(slot_type) = slot_type else {
+                            if annotated == Type::Any {
+                                let Some(actual) = checked_argument_type(
+                                    store,
+                                    decoder,
+                                    use_instruction,
+                                    initializer,
+                                    materialization,
+                                    depth + 1,
+                                )?
+                                else {
+                                    return Ok(None);
+                                };
+                                return validate_annotated_initializer_type(
+                                    actual,
+                                    &annotated,
+                                    materialization,
+                                )
+                                .map(Some);
+                            }
+                            return Err(IrVerifyError::new(
+                                "annotated local has no checked slot type",
+                            ));
+                        };
                         let checked = store.semantic.to_type_with_budget(
                             slot_type,
                             &mut materialization.semantic_types,
