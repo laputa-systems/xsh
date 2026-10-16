@@ -29003,20 +29003,27 @@ proc local() [env, error] -> Int {
                     .map(|offset| (function_index, offset))
             })
             .expect("default parameter belongs to a function");
-        let signature_with_parameter_flags = |defaulted, rest| {
+        assert_eq!(
+            program
+                .store
+                .string(program.store.functions[function_index].name)
+                .unwrap(),
+            "choose"
+        );
+        let signature_with_parameter_flags = |candidate: &mut FullProgram, defaulted, rest| {
             let FullCallableContract::Ground(signature) =
-                program.store.functions[function_index].contract
+                candidate.store.functions[function_index].contract
             else {
                 panic!("default parameter function has a ground signature")
             };
-            let parameter_count = program
+            let parameter_count = candidate
                 .store
                 .semantic
                 .signature_param_count(signature)
                 .unwrap();
             let mut signature_params = Vec::with_capacity(parameter_count);
             for offset in 0..parameter_count {
-                let (name, ty, flags) = program
+                let (name, ty, flags) = candidate
                     .store
                     .semantic
                     .signature_param(signature, offset)
@@ -29036,14 +29043,14 @@ proc local() [env, error] -> Int {
                     },
                 });
             }
-            let return_type = program
+            let return_type = candidate
                 .store
                 .semantic
                 .signature_return_type(signature)
                 .unwrap();
-            let mut builder = FullBuilder::new(program.store.source_id);
-            builder.store.semantic = program.store.semantic.clone();
-            builder
+            let mut builder = FullBuilder::new(candidate.store.source_id);
+            builder.store.semantic = candidate.store.semantic.clone();
+            let signature = builder
                 .semantic
                 .intern_signature_parts(
                     &mut builder.store.semantic,
@@ -29051,7 +29058,9 @@ proc local() [env, error] -> Int {
                     return_type,
                     None,
                 )
-                .unwrap()
+                .unwrap();
+            candidate.store.semantic = builder.store.semantic;
+            signature
         };
         let mut missing_default = program.clone();
         missing_default.store.params[parameter].flags &= !2;
@@ -29063,8 +29072,10 @@ proc local() [env, error] -> Int {
         );
         let mut missing_default_entry = program.clone();
         missing_default_entry.store.params[parameter].flags &= !2;
+        let signature =
+            signature_with_parameter_flags(&mut missing_default_entry, false, false);
         missing_default_entry.store.functions[function_index].contract =
-            FullCallableContract::Ground(signature_with_parameter_flags(false, false));
+            FullCallableContract::Ground(signature);
         assert!(
             FullVerifier::verify(&missing_default_entry)
                 .unwrap_err()
@@ -29087,10 +29098,11 @@ proc local() [env, error] -> Int {
                 .message
                 .contains("function parameter metadata disagrees with its signature")
         );
-        let mut rest_default_entry = program;
+        let mut rest_default_entry = program.clone();
         rest_default_entry.store.params[parameter].flags |= 1;
+        let signature = signature_with_parameter_flags(&mut rest_default_entry, true, true);
         rest_default_entry.store.functions[function_index].contract =
-            FullCallableContract::Ground(signature_with_parameter_flags(true, true));
+            FullCallableContract::Ground(signature);
         assert!(
             FullVerifier::verify(&rest_default_entry)
                 .unwrap_err()
