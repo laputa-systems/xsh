@@ -1,0 +1,147 @@
+test rank1_exported_identity_instantiates_each_import_root { |ctx|
+  let modules = test.temp_dir(ctx, name: "rank1-identity")?
+  fp"{modules}/identity.xsh".write(r"""export pure identity(value) {
+  value
+}
+""")?
+
+  let integer = test.run_xsh(
+    ctx,
+    "use identity as shared\nlet value: Int = shared.identity(42)\nprint value\n",
+    env: {XSH_MODULE_PATH: modules},
+  )?
+  let text = test.run_xsh(
+    ctx,
+    "use identity as shared\nlet value: Str = shared.identity(\"demo\")\nprint value\n",
+    env: {XSH_MODULE_PATH: modules},
+  )?
+  let boolean = test.run_xsh(
+    ctx,
+    "use identity as shared\nlet value: Bool = shared.identity(false)\nassert !value\nprint value\n",
+    env: {XSH_MODULE_PATH: modules},
+  )?
+
+  assert integer.success, integer.stderr
+  assert integer.stdout == "42\n"
+  assert text.success, text.stderr
+  assert text.stdout == "demo\n"
+  assert boolean.success, boolean.stderr
+  assert boolean.stdout == "false\n"
+}
+
+test rank1_private_and_exported_projections_accept_different_rows { |ctx|
+  let modules = test.temp_dir(ctx, name: "rank1-projections")?
+  fp"{modules}/projection.xsh".write(r"""##! Open record projection.
+## Return a required name field while retaining extra fields.
+export pure name_of(value) {
+  value.name
+}
+""")?
+
+  let imported = test.run_xsh(
+    ctx,
+    r"""use projection
+let package: Str = projection.name_of({name: "package", version: "1.0"})
+let count: Int = projection.name_of({name: 42, enabled: true})
+print package
+print count
+""",
+    env: {XSH_MODULE_PATH: modules},
+  )?
+  let private = test.run_xsh(
+    ctx,
+    r"""pure name_of(value) {
+  value.name
+}
+pure identity(value) {
+  value
+}
+let integer: Int = identity(7)
+let text: Str = identity("private")
+let boolean: Bool = identity(false)
+let package: Str = name_of({name: "private", version: "2.0"})
+let enabled: Bool = name_of({name: false, count: 3})
+assert !boolean
+assert !enabled
+print integer
+print text
+print boolean
+print package
+print enabled
+""",
+  )?
+
+  assert imported.success, imported.stderr
+  assert imported.stdout == "package\n42\n"
+  assert private.success, private.stderr
+  assert private.stdout == "7\nprivate\nfalse\nprivate\nfalse\n"
+}
+
+test rank1_explicit_any_and_monomorphic_prefix_body_keep_their_contracts { |ctx|
+  let accepted = test.run_xsh(
+    ctx,
+    r"""pure explicit(value: Any) -> Any {
+  value
+}
+pure monomorphic(value: Int) {
+  let copy = value
+  copy
+}
+let dynamic: Any = explicit(42)
+let result: Int = monomorphic(41)
+assert result == 41
+""",
+  )?
+  assert accepted.success, accepted.stderr
+
+  test.expect(
+    ctx,
+    r"""pure explicit(value: Any) -> Any {
+  value
+}
+let raw: Any = 42
+let concrete: Int = explicit(raw)
+""",
+    status: 2,
+    stderr: ["[check.dynamic-boundary]"],
+  )?
+}
+
+test rank1_quantified_bodies_reject_prefix_returns_and_optional_fields { |ctx|
+  for source in [
+    r"""pure prefixed(value) {
+  let copy = value
+  value
+}
+""",
+    r"""pure returned(value) {
+  return value
+}
+""",
+    r"""pure optional_name(value) {
+  value?.name
+}
+""",
+  ] {
+    test.expect(
+      ctx,
+      source,
+      status: 2,
+      stderr: ["[check.local-inference]"],
+    )?
+  }
+}
+
+test rank1_nongeneric_unresolved_function_material_still_needs_annotation { |ctx|
+  test.expect(
+    ctx,
+    r"""pure build() {
+  let unresolved = []
+  let copy = unresolved
+  1
+}
+""",
+    status: 2,
+    stderr: ["[check.local-inference]"],
+  )?
+}
