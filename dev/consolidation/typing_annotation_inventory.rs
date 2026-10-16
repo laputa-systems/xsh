@@ -1036,17 +1036,19 @@ fn inventory_schema_declarations(program: &ArenaProgram, unit: &SourceUnit, site
                     }
                     ArenaTypeDefBody::TagUnion(variants) => {
                         for variant in arena.tag_variants(*variants) {
-                            for field in arena.schema_fields(variant.fields) {
-                                let span = arena.type_expr_span(field.ty);
-                                let owner_span = arena.span(field.span);
+                            let owner_span = arena.span(variant.span);
+                            for (payload_index, raw_type_expr) in
+                                arena.extra_range(variant.fields).iter().enumerate()
+                            {
+                                let type_expr = TypeExprId::from_index(*raw_type_expr as usize);
+                                let span = arena.type_expr_span(type_expr);
                                 sites.push(schema_site(
                                     unit.source_id,
                                     span,
                                     owner_span,
                                     format!(
-                                        "{owner} variant {} field {}",
-                                        name_text(variant.name),
-                                        name_text(field.name)
+                                        "{owner} variant {} payload {payload_index}",
+                                        name_text(variant.name)
                                     ),
                                     exported,
                                 ));
@@ -1439,6 +1441,26 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn tag_union_payload_types_are_schema_sites() {
+        let sites = inventory_source("enum Payload { Wrapped(Int), Named(Str), Empty }\n");
+        let schema_sites = sites
+            .iter()
+            .filter(|site| site.kind == SiteKind::SchemaDeclaration)
+            .collect::<Vec<_>>();
+        assert_eq!(schema_sites.len(), 3);
+        assert!(schema_sites.iter().any(|site| site.owner == "type Payload"));
+        assert!(schema_sites
+            .iter()
+            .any(|site| site.owner == "type Payload variant Wrapped payload 0"));
+        assert!(schema_sites
+            .iter()
+            .any(|site| site.owner == "type Payload variant Named payload 0"));
+        assert!(schema_sites
+            .iter()
+            .all(|site| site.class == SiteClass::DomainWireSchema));
     }
 
     #[test]
