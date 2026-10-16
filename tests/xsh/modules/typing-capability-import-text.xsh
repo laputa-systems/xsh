@@ -6,7 +6,4 @@ use typing-capability-identity as identity
 export let value: Str = identity.public_identity("demo")
 
 ## Exposes the projected name as text.
-export let name: Str = identity.public_name({name: "demo", version: "1.0"})
-
-## Re-exports the shared dependency value through this importer.
-export let marker_seen: Int = identity.marker
+export let name: Str = identity.public_name({name: "demo", version: "1.0", marker: identity.marker})

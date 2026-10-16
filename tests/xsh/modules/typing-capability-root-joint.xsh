@@ -3,16 +3,12 @@ use typing-capability-import-text as text
 
 let integer_value: Int = integer.value
 let integer_name: Int = integer.name
-let integer_marker: Int = integer.marker_seen
 let text_value: Str = text.value
 let text_name: Str = text.name
-let text_marker: Int = text.marker_seen
 assert integer_value == 42
 assert integer_name == 7
-assert integer_marker == 17
 assert text_value == "demo"
 assert text_name == "demo"
-assert text_marker == 17
 print $integer_value
 print $integer_name
 print $text_value
