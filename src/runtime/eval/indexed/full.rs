@@ -19476,18 +19476,58 @@ run true
                     .is_some_and(|writers| writers.contains(&writer_index))
             })
             .expect("module binding writer belongs to a step");
-        let module_slot = program.store.driver_slots
-            [program.store.driver_steps[step_index]
-                .slots
-                .bounds(program.store.driver_slots.len())
-                .unwrap()]
+        let root_writer_index = program
+            .store
+            .driver_writers
             .iter()
-            .position(|slot| slot.binding_identity == module_identity)
-            .expect("module binding has a driver slot");
-        let driver_slot_index = program.store.driver_steps[step_index]
-            .slots
-            .start as usize
-            + module_slot;
+            .position(|writer| writer.binding_identity == root_identity)
+            .expect("root binding writer exists");
+        let root_writer_step = program
+            .store
+            .driver_steps
+            .iter()
+            .position(|step| {
+                step.writers
+                    .bounds(program.store.driver_writers.len())
+                    .is_some_and(|writers| writers.contains(&root_writer_index))
+            })
+            .expect("root binding writer belongs to a step");
+        let (root_read_step, driver_slot_index) = program
+            .store
+            .driver_steps
+            .iter()
+            .enumerate()
+            .find_map(|(step_index, step)| {
+                let slots = step
+                    .slots
+                    .bounds(program.store.driver_slots.len())
+                    .unwrap();
+                program.store.driver_slots[slots]
+                    .iter()
+                    .position(|slot| slot.binding_identity == root_identity)
+                    .map(|offset| (step_index, step.slots.start as usize + offset))
+            })
+            .expect("root binding has a named driver read slot");
+        assert!(root_read_step > root_writer_step);
+        assert_eq!(
+            program.store.driver_slots[driver_slot_index].binding_identity,
+            root_identity
+        );
+        assert_ne!(
+            program.store.driver_slots[driver_slot_index].flags & DRIVER_SLOT_READ,
+            0
+        );
+        assert_eq!(
+            program
+                .store
+                .string(program.store.driver_slots[driver_slot_index].name)
+                .unwrap(),
+            "flag"
+        );
+        assert_eq!(
+            program.store.binding_identities[root_identity as usize].owner,
+            IR_NONE
+        );
         let mut erased_driver_slot = program.clone();
         erased_driver_slot.store.driver_slots[driver_slot_index].binding_identity = IR_NONE;
         assert!(FullVerifier::verify(&erased_driver_slot)
