@@ -4253,6 +4253,38 @@ mod tests {
     }
 
     #[test]
+    fn any_bearing_row_binding_fails_and_rolls_back_prior_field_constraints() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut constraints = TypeConstraints::default();
+            let field = crate::symbol::Name::intern("field");
+            let extra = crate::symbol::Name::intern("extra");
+            let field_type = constraints.fresh(span(1));
+            let tail = constraints.fresh_row(span(2), [field]);
+            let open = RowShape {
+                fields: std::collections::BTreeMap::from([(field, field_type.clone())]),
+                tail: RowTail::Variable(tail),
+            };
+            let closed = RowShape {
+                fields: std::collections::BTreeMap::from([
+                    (field, Type::Int),
+                    (extra, Type::Set(Box::new(Type::Any))),
+                ]),
+                tail: RowTail::Closed,
+            };
+            let row_count = constraints.rows.len();
+
+            let conflict = constraints
+                .constrain_rows(&open, &closed, span(3))
+                .unwrap_err();
+
+            assert_eq!(conflict.resolution_error, None);
+            assert_eq!(constraints.rows.len(), row_count);
+            assert_eq!(constraints.resolve(&field_type).unwrap(), field_type);
+            assert_eq!(constraints.resolve_row(&open).unwrap(), open);
+        });
+    }
+
+    #[test]
     fn row_constraint_probes_keep_clones_independent() {
         crate::symbol::SymbolOwner::new().with_current(|| {
             let mut base = TypeConstraints::default();

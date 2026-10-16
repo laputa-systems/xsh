@@ -741,7 +741,8 @@ mod tests {
     use super::{SchemeBuildError, SchemeCallableKind, SchemeType, TypeScheme};
     use crate::sema::constants::{SchemaComponent, SchemaExpectation, SchemaInstance};
     use crate::sema::schemes::{
-        SchemeParameter, SchemeRowParameter, SchemeRowParameterId, SchemeRowTail,
+        CallInstantiation, CallableScheme, RowEvidence, SchemeParameter,
+        SchemeRowParameter, SchemeRowParameterId, SchemeRowTail,
     };
     use crate::sema::types::{ModuleExportType, ModuleType, Type};
     use crate::symbol::Name;
@@ -835,6 +836,63 @@ mod tests {
                 Box::new(SchemeType::Ground(Type::Str)),
             )
         );
+    }
+
+    #[test]
+    fn row_evidence_and_call_instantiations_reject_any() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let field = Name::intern("dynamic");
+            let fields = BTreeMap::from([(field, Type::Set(Box::new(Type::Any)))]);
+            assert_eq!(
+                RowEvidence::new(fields.clone()),
+                Err(SchemeBuildError::DynamicType)
+            );
+
+            let row_id = SchemeRowParameterId(0);
+            let callable = CallableScheme::new(
+                Vec::new(),
+                vec![SchemeRowParameter {
+                    id: row_id,
+                    lacks: BTreeSet::new(),
+                }],
+                vec![SchemeParameter {
+                    name: Name::intern("record"),
+                    ty: SchemeType::Record {
+                        fields: BTreeMap::new(),
+                        tail: SchemeRowTail::Parameter(row_id),
+                    },
+                    schema_expectation: None,
+                    defaulted: false,
+                    rest: false,
+                }],
+                SchemeType::Ground(Type::Int),
+                None,
+                false,
+            )
+            .unwrap();
+            let evidence = RowEvidence { fields };
+
+            assert_eq!(
+                CallInstantiation::new(
+                    &callable,
+                    BTreeMap::new(),
+                    BTreeMap::from([(row_id, evidence)]),
+                ),
+                Err(SchemeBuildError::DynamicType)
+            );
+            assert!(TypeScheme::new(
+                SchemeCallableKind::Pure,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                SchemeType::Ground(Type::Any),
+                None,
+                true,
+                None,
+                false,
+            )
+            .is_ok());
+        });
     }
 
     #[test]
