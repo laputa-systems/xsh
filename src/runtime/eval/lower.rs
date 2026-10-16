@@ -2808,12 +2808,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         for ty in slot_type_facts.iter_mut().flatten() {
             *ty = self.canonicalize_checked_type(ty.clone());
         }
-        let checked_return_type = if let Some(scheme) = scheme.as_ref() {
-            match scheme.return_type() {
-                SchemeType::Ground(ty) => Some(self.canonicalize_checked_type(ty.clone())),
-                _ => None,
-            }
-        } else {
+        let checked_return_type = if scheme.is_none() {
             self.declarations
                 .function_return_types
                 .get(&body_span)
@@ -2827,6 +2822,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     .cloned()
                 })
                 .map(|ty| self.canonicalize_checked_type(ty))
+        } else {
+            None
         };
         let checked_function_signature = scheme.is_none().then(|| {
             self.declarations
