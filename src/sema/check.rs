@@ -363,6 +363,8 @@ mod command;
 mod compact;
 #[path = "check/decl.rs"]
 mod decl;
+#[path = "check/scheme_body.rs"]
+mod scheme_body;
 #[path = "check/expected.rs"]
 mod expected;
 #[path = "check/expr.rs"]

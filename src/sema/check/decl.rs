@@ -153,6 +153,38 @@ impl Checker {
         {
             return None;
         }
+        if !generalized.type_parameters.is_empty() || !generalized.row_parameters.is_empty() {
+            let parameter_bindings = params
+                .iter()
+                .filter_map(|parameter| {
+                    self.resolved_bindings
+                        .declaration_sites
+                        .get(&(program.arena.span(parameter.span), parameter.name))
+                        .copied()
+                })
+                .collect::<super::FxHashSet<_>>();
+            if !super::scheme_body::supports_generalized_body(
+                program,
+                def.body,
+                &self.resolved_bindings,
+                &parameter_bindings,
+            ) {
+                let message =
+                    "generic function body must be a parameter read or required field projection";
+                let reported = self.diagnostics.iter().any(|diagnostic| {
+                    diagnostic.code == Some(DiagnosticCode::CheckLocalInference)
+                        && diagnostic.message == message
+                        && diagnostic
+                            .labels
+                            .iter()
+                            .any(|label| label.span == body_span)
+                });
+                if !reported {
+                    self.error(body_span, message, DiagnosticCode::CheckLocalInference);
+                }
+                return None;
+            }
+        }
         let mut generalized_types = generalized.types;
         let return_type = generalized_types.pop()?;
         if pending.return_authority != TypeAuthority::Inferred
