@@ -18268,63 +18268,15 @@ run true
         .unwrap()
     }
 
-    fn shadowed_driver_alias_read_fixture() -> FullProgram {
-        let entry_source = "use model as selected\n\
-                           let before = selected.identity(false)\n\
-                           use other as selected\n\
-                           let after = selected.identity(false)\n";
-        let module_source = "##! Identity modules for alias visibility tests.\n\
-                             ## Returns its input unchanged.\n\
-                             export pure identity(value) { value }\n";
-        let mut sources = SourceMap::new();
-        let entry_source_id = sources.add_file("entry.xsh", entry_source);
-        let model_source_id = sources.add_file("model.xsh", module_source);
-        let other_source_id = sources.add_file("other.xsh", module_source);
-        let mut builder = crate::syntax::arena::ArenaProgramBuilder::with_token_capacity(128);
-        let entry = Parser::parse_source_into_arena_builder(
-            entry_source_id,
-            entry_source,
-            &mut builder,
-        );
-        let model = Parser::parse_source_into_arena_builder(
-            model_source_id,
-            module_source,
-            &mut builder,
-        );
-        let other = Parser::parse_source_into_arena_builder(
-            other_source_id,
-            module_source,
-            &mut builder,
-        );
-        assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
-        assert!(model.diagnostics.is_empty(), "{:?}", model.diagnostics);
-        assert!(other.diagnostics.is_empty(), "{:?}", other.diagnostics);
-        let (model_name, other_name) = builder.symbol_owner().with_current(|| {
-            (Name::intern("model"), Name::intern("other"))
-        });
-        builder.push_arena_module("model".to_string(), model_name, model.statements);
-        builder.push_arena_module("other".to_string(), other_name, other.statements);
-        for statement in builder.statement_ids(entry.statements) {
-            if let Some((use_id, path, _)) = builder.use_stmt_for_statement(statement) {
-                let resolved = path.first().expect("module path has a name").as_str();
-                builder.set_use_resolved(use_id, resolved.into_arc());
-            }
-        }
-        let arena = builder.finish_with_statements(entry.statements);
-        let declarations = Checker::check_compact_declarations(&arena, &sources, entry_source_id);
-        assert!(
-            declarations.diagnostics.is_empty(),
-            "{:?}",
-            declarations.diagnostics
-        );
-        FullBuilder::build_compact(
-            &arena,
-            &declarations,
-            entry_source,
-            Arc::new(sources),
-            entry_source_id,
+    fn shadowed_driver_binding_read_fixture() -> FullProgram {
+        fixture(
+            "shadowed-driver-binding-read.xsh",
+            "pure identity(value) { value }\n\
+             let selected = false\n\
+             let before = identity(selected)\n\
+             let selected = true\n\
+             let after = identity(selected)\n",
         )
-        .unwrap()
     }
 
     fn imported_scheme_fixture_after_frontend_drop() -> FullProgram {
@@ -18928,7 +18880,7 @@ run true
 
     #[test]
     fn full_verifier_rejects_future_and_stale_visible_driver_slot_identities() {
-        let program = shadowed_driver_alias_read_fixture();
+        let program = shadowed_driver_binding_read_fixture();
         FullVerifier::verify(&program).unwrap();
         let _symbols = program.symbol_owner().enter();
         let mut selected_writers = Vec::new();
@@ -18949,10 +18901,23 @@ run true
         assert_eq!(selected_writers.len(), 2);
 
         let mut selected_reads = Vec::new();
-        for (step_index, step) in program.store.driver_steps.iter().enumerate() {
-            if step.tag != FullDriverTag::Let {
+        for step_index in 0..program.driver_step_count().unwrap() {
+            let view = program.driver_step_view(step_index).unwrap();
+            if view.tag() != FullDriverTag::Let {
                 continue;
             }
+            let execution = view.execution().unwrap();
+            let payload = view.payload().unwrap();
+            let schema::DriverPayloadView::Let { target, .. } =
+                view.decode_payload(&execution, payload).unwrap()
+            else {
+                panic!("let driver step has a let payload");
+            };
+            if !matches!(target.as_str(), "before" | "after") {
+                continue;
+            }
+            let step_index = view.index();
+            let step = program.store.driver_steps[step_index];
             let slots = step.slots.bounds(program.store.driver_slots.len()).unwrap();
             for (offset, slot_index) in slots.enumerate() {
                 let slot = program.store.driver_slots[slot_index];
