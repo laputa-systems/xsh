@@ -1,7 +1,7 @@
 use super::types::{CallableType, ModuleExportType, Type};
 use super::schemes::{
-    SchemeBuildError, SchemeRowParameter, SchemeRowParameterId, SchemeRowTail, SchemeType,
-    SchemeTypeParameterId, TypeScheme,
+    CallableScheme, SchemeBuildError, SchemeRowParameter, SchemeRowParameterId, SchemeRowTail,
+    SchemeType, SchemeTypeParameterId, TypeScheme,
 };
 use crate::source::Span;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -388,19 +388,28 @@ impl TypeConstraints {
         level: u32,
         origin: Span,
     ) -> Result<InstantiatedScheme, SchemeOperationError> {
+        self.instantiate_callable(scheme.callable(), level, origin)
+    }
+
+    pub(crate) fn instantiate_callable(
+        &mut self,
+        callable: &CallableScheme,
+        level: u32,
+        origin: Span,
+    ) -> Result<InstantiatedScheme, SchemeOperationError> {
         self.note_scheme_instantiation();
         let mut type_arguments = BTreeMap::new();
-        for &id in scheme.type_parameters() {
+        for &id in callable.type_parameters() {
             type_arguments.insert(id, self.fresh_at_level(origin, level));
         }
         let mut row_arguments = BTreeMap::new();
-        for parameter in scheme.row_parameters() {
+        for parameter in callable.row_parameters() {
             row_arguments.insert(
                 parameter.id,
                 self.fresh_row_at_level(origin, level, parameter.lacks.iter().copied()),
             );
         }
-        let params = scheme
+        let params = callable
             .params()
             .iter()
             .map(|parameter| {
@@ -415,7 +424,7 @@ impl TypeConstraints {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let return_type = self.instantiate_scheme_type(
-            scheme.return_type(),
+            callable.return_type(),
             &type_arguments,
             &row_arguments,
             level,
@@ -4264,7 +4273,7 @@ mod tests {
             )
             .unwrap();
             let integer = constraints
-                .instantiate_scheme(&scheme, 2, span(2))
+                .instantiate_callable(scheme.callable(), 2, span(2))
                 .unwrap();
             let text = constraints
                 .instantiate_scheme(&scheme, 2, span(3))

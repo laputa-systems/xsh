@@ -149,27 +149,27 @@ impl TypeScheme {
     }
 
     pub(crate) fn type_parameters(&self) -> &[SchemeTypeParameterId] {
-        &self.callable.type_parameters
+        self.callable.type_parameters()
     }
 
     pub(crate) fn row_parameters(&self) -> &[SchemeRowParameter] {
-        &self.callable.row_parameters
+        self.callable.row_parameters()
     }
 
     pub(crate) fn params(&self) -> &[SchemeParameter] {
-        &self.callable.params
+        self.callable.params()
     }
 
     pub(crate) fn return_type(&self) -> &SchemeType {
-        &self.callable.return_type
+        self.callable.return_type()
     }
 
     pub(crate) fn return_schema(&self) -> Option<&SchemaExpectation> {
-        self.callable.return_schema.as_ref()
+        self.callable.return_schema()
     }
 
     pub(crate) fn explicit_return(&self) -> bool {
-        self.callable.explicit_return
+        self.callable.explicit_return()
     }
 
     pub(crate) fn effects(&self) -> Option<&[Effect]> {
@@ -250,6 +250,30 @@ impl CallableScheme {
             return_schema,
             explicit_return,
         })
+    }
+
+    pub(crate) fn type_parameters(&self) -> &[SchemeTypeParameterId] {
+        &self.type_parameters
+    }
+
+    pub(crate) fn row_parameters(&self) -> &[SchemeRowParameter] {
+        &self.row_parameters
+    }
+
+    pub(crate) fn params(&self) -> &[SchemeParameter] {
+        &self.params
+    }
+
+    pub(crate) fn return_type(&self) -> &SchemeType {
+        &self.return_type
+    }
+
+    pub(crate) fn return_schema(&self) -> Option<&SchemaExpectation> {
+        self.return_schema.as_ref()
+    }
+
+    pub(crate) fn explicit_return(&self) -> bool {
+        self.explicit_return
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
