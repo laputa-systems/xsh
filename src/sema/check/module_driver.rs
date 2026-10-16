@@ -806,7 +806,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" + ");
             let source = format!(
-                "pure identity(value) {{ value }}\npure use() -> Int {{ {calls} }}\n"
+                "pure identity(value) {{ value }}\npure exercise_calls() -> Int {{ {calls} }}\n"
             );
             let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
             assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);

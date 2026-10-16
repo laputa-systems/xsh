@@ -107,6 +107,7 @@ test test_typing_exported_scheme_is_independent_of_other_importers { |ctx|
   let integer_root = typing_module_fixture(ctx, "typing-capability-root-int.xsh")?
   let text_root = typing_module_fixture(ctx, "typing-capability-root-text.xsh")?
   let joint_root = typing_module_fixture(ctx, "typing-capability-root-joint.xsh")?
+  let reversed_joint_root = typing_module_fixture(ctx, "typing-capability-root-joint-reversed.xsh")?
   let bool_root = typing_module_fixture(ctx, "typing-capability-root-bool.xsh")?
 
   fp"{module_dir}/typing-capability-identity.xsh".write(identity)?
@@ -137,6 +138,14 @@ test test_typing_exported_scheme_is_independent_of_other_importers { |ctx|
     b"",
     "typing-root-joint.xsh",
   )?
+  let reversed_importers = test.run_script(
+    ctx,
+    reversed_joint_root,
+    [],
+    {XSH_MODULE_PATH: module_dir},
+    b"",
+    "typing-root-joint-reversed.xsh",
+  )?
 
   fp"{module_dir}/typing-capability-import-text.xsh".remove(missing_ok: false)?
   let after_text_removal = test.run_script(
@@ -146,6 +155,15 @@ test test_typing_exported_scheme_is_independent_of_other_importers { |ctx|
     {XSH_MODULE_PATH: module_dir},
     b"",
     "typing-root-int-after-removal.xsh",
+  )?
+  fp"{module_dir}/typing-capability-import-int.xsh".remove(missing_ok: false)?
+  let after_integer_removal = test.run_script(
+    ctx,
+    text_root,
+    [],
+    {XSH_MODULE_PATH: module_dir},
+    b"",
+    "typing-root-text-after-removal.xsh",
   )?
 
   fp"{module_dir}/typing-capability-identity.xsh".write(reordered_identity)?
@@ -158,11 +176,13 @@ test test_typing_exported_scheme_is_independent_of_other_importers { |ctx|
     "typing-root-bool-after-reorder.xsh",
   )?
 
-  let all_succeeded = only_integer.success and only_text.success and both_importers.success and after_text_removal.success and reordered_bool.success
-  assert all_succeeded, f"integer-only: {only_integer.stderr}; text-only: {only_text.stderr}; both: {both_importers.stderr}; after removal: {after_text_removal.stderr}; reordered bool: {reordered_bool.stderr}"
-  assert only_integer.stdout == "42\n"
-  assert only_text.stdout == "demo\n"
-  assert both_importers.stdout == "42\ndemo\n"
+  let all_succeeded = only_integer.success and only_text.success and both_importers.success and reversed_importers.success and after_text_removal.success and after_integer_removal.success and reordered_bool.success
+  assert all_succeeded, f"integer-only: {only_integer.stderr}; text-only: {only_text.stderr}; A-to-B: {both_importers.stderr}; B-to-A: {reversed_importers.stderr}; after text removal: {after_text_removal.stderr}; after integer removal: {after_integer_removal.stderr}; reordered bool: {reordered_bool.stderr}"
+  assert only_integer.stdout == "42\n7\n"
+  assert only_text.stdout == "demo\ndemo\n"
+  assert both_importers.stdout == "42\n7\ndemo\ndemo\n"
+  assert reversed_importers.stdout == "demo\ndemo\n42\n7\n"
   assert after_text_removal.stdout == only_integer.stdout
+  assert after_integer_removal.stdout == only_text.stdout
   assert reordered_bool.stdout == ""
 }

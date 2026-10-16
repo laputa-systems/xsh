@@ -5,5 +5,10 @@ export pure public_identity(value) {
   value
 }
 
+## Projects the required name field.
+export pure public_name(value) {
+  value.name
+}
+
 ## Provides a stable value alongside the generic export.
 export let marker = 17
