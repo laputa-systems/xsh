@@ -17344,6 +17344,65 @@ run true
     }
 
     #[test]
+    fn full_verifier_rejects_forged_capture_type_as_generic_argument_evidence() {
+        let program = fixture(
+            "generic-capture-proof.xsh",
+            "pure identity(value) { value }\n\
+             let flag: Bool = false\n\
+             pure number() -> Int { 1 }\n\
+             pure invoke() -> Any { identity(flag) }\n",
+        );
+        FullVerifier::verify(&program).unwrap();
+
+        let invoke = program
+            .store
+            .functions
+            .iter()
+            .position(|function| program.store.string(function.name).unwrap() == "invoke")
+            .expect("capture caller exists");
+        let capture_range = program.store.functions[invoke]
+            .captures
+            .bounds(program.store.captures.len())
+            .unwrap();
+        let capture = capture_range
+            .clone()
+            .find(|index| {
+                program
+                    .store
+                    .string(program.store.captures[*index].name)
+                    .unwrap()
+                    == "flag"
+            })
+            .expect("Boolean capture exists");
+        let identity_call = scheme_fixture_call(&program, "identity");
+        let identity_instantiation = program
+            .store
+            .call_instantiations
+            .iter()
+            .position(|row| row.instruction == identity_call)
+            .expect("identity call substitution exists");
+        let type_argument = program.store.call_instantiations[identity_instantiation]
+            .type_arguments
+            .start as usize;
+        let int_type = (0..program.store.semantic.type_count())
+            .map(|index| TypeId::from_raw(u32::try_from(index + 1).unwrap()).unwrap())
+            .find(|type_id| program.store.semantic.to_type(*type_id).unwrap() == Type::Int)
+            .expect("Int type exists in the semantic pool");
+
+        let mut forged = program.clone();
+        forged.store.captures[capture].type_id = int_type;
+        forged.store.call_type_arguments[type_argument].ty = int_type;
+        forged
+            .store
+            .checked_expr_types
+            .iter_mut()
+            .find(|fact| fact.instruction == identity_call)
+            .expect("identity result fact exists")
+            .type_id = int_type;
+        assert!(FullVerifier::verify(&forged).is_err());
+    }
+
+    #[test]
     fn full_verifier_checks_generic_rest_call_arguments() {
         let source = "pure select(prefix, label: Str, ...items: List[Int]) { prefix }\n\
                       pure use_rest() -> Int {\n\
