@@ -18545,7 +18545,7 @@ pure use_bool() -> Bool { let value = false; identity(value) }
             .iter()
             .zip(&call_arguments)
             .position(|(instruction, arguments)| {
-                use_rest_instructions.contains(&(**instruction as usize))
+                use_rest_instructions.contains(&(*instruction as usize))
                     && arguments.iter().any(|(slot, value)| {
                         if *slot != 2 {
                             return false;
