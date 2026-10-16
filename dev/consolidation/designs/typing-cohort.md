@@ -58,10 +58,34 @@ The 11 explicit roots produced 48 unique source files: 38 in XSH and 10 in Laput
 | Return type | 1,326 | 382 internal-signature-candidate-review; 329 semantic-boundary-review; 615 exported-interface |
 | Effect list | 474 | 206 internal-signature-candidate-review; 268 exported-interface |
 | Module contract | 41 | 41 exported-interface |
-| Schema site | 4,364 | 4,364 domain-wire-schema |
+| Schema site | 4,364 | 4,364 type-definition sites outside the annotation denominator. Review their domain and wire roles. |
 | Effect bound | 0 | Preserved separately |
 
-The preliminary class totals are 386 local-candidate-review, 1,552 internal-signature-candidate-review, 972 semantic-boundary-review, 1,920 exported-interface, and 4,364 domain-wire-schema. The candidate-review and semantic-boundary-review sites need semantic review before the eligible lists are frozen. Exported interfaces remain separate for comparison; the count does not classify every site as an intentional public restriction. Domain and wire schemas remain outside removal denominators. The inventory records no annotation removals and computes no removal percentage. The output explicitly leaves the consolidation compiler identity unqualified by the program-source pins; Phase E freezes the performance baseline compiler separately after consolidation closes.
+Preliminary totals are 386 local-candidate-review, 1,552 internal-signature-candidate-review, 972 semantic-boundary-review, 1,920 exported-interface, and 4,364 schema-declaration sites. Candidate and boundary sites still need semantic review. Keep exported interfaces separate for comparison. The count does not show that every exported annotation is an intentional restriction. The inventory records no removals and no removal percentage. It does not identify a consolidation compiler. Phase E freezes the performance baseline compiler after consolidation closes.
+
+## Review the preliminary eligibility classes
+
+Use these source facts to classify sites before freezing eligibility.
+
+### Established source contracts
+
+- Preserve `proc main` rest-parameter annotations. `List[Bytes]` selects raw argument bytes. `List[Str]` selects text arguments. The inventory currently classifies all six entry parameters as internal candidates. Rows 249 (`core/cut.xsh`) and 418 (`core/system-report.xsh`) show the byte and text forms.
+- Preserve annotations that supply the target for `.require()` without a type argument. That target controls runtime validation. Row 458 (`dev/main.xsh:333`) types `parsed.require()` as `ReleaseOptions`; row 8592 (`pm/recipe.xsh:109`) types the decoded `arch` field as `Str`. An internal parameter or return can also supply the target. Rows 1984 and 2031 supply `SystemReport` for dynamic report validation. Row 3510 supplies `GrammarReference` for `grammar_reference`'s tail expression. The inventory splits these target providers across semantic-boundary and candidate classes. Keep them unless the source call changes to `.require(T)`, which is outside this annotation-removal cohort.
+- Keep exported signatures and module contracts separate from removal. Compare their parameter names, labels, defaults, types, returns, and effects. The count does not show that every exported annotation was intended as a restriction.
+
+### Candidate proposals
+
+Treat other private schema references as candidates unless a source-level contract requires them. Same-module or qualified imported schema names do not make an annotation a runtime validation boundary. XSH annotations state an expected type for the checker to prove. For example, rows 83 (`core/wc.xsh`, `ByteCount` return) and 317 (`core/date.xsh`, `date_parse.Instant` parameter) are private signatures and merit candidate review.
+
+Review the 28 explicit `Any` locals as local candidates. In the inspected sites, typed values are widened immediately for `json.encode` or `json.set`. Rows 1988 (`core/lib/system_report.xsh`) and 6476 (`dev/system_report_check.xsh`) are examples. Preserve an `Any` annotation only when later dynamic operations rely on that boundary.
+
+Keep all schema declarations outside the annotation denominator. Every schema row represents a type definition. The current `domain-wire-schema` label is broader than the source evidence. The TSV has 2,150 generic type-or-wire rows and 2,214 exported-schema rows. Neither reason establishes that a schema is a wire contract. Row 66 (`core/wc.xsh`) is a local options schema. Row 488 (`pm/plan_json.xsh`) is the `BuildPlanDto` wire schema. Preserve both definitions. Use domain or wire rationale only for schemas with that role. Compare exported schema declarations separately.
+
+### Unresolved entry effects
+
+Private internal effect lists remain candidates only when the checker infers the same effect set after removal. The inventory recorded no separate effect-bound sites. Keep `proc main` effect lists unresolved. This review did not establish whether the successor checker or runner exposes them as an entry contract. Do not assign those sites to the eligible effect denominator until that contract is checked.
+
+These are review rules, not a frozen eligible list. This review changes no inventory counts, removes no annotations, and computes no removal percentage.
 
 No line-search count is an annotation count. The inventory must print per-file counts and category totals before the candidate copy is edited. It must not add a repository configuration file or a committed provenance log.
 
