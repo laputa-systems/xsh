@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_VARIABLE: AtomicU64 = AtomicU64::new(1);
 static NEXT_ROW_VARIABLE: AtomicU64 = AtomicU64::new(1);
 static NEXT_RIGID_ROW: AtomicU64 = AtomicU64::new(1);
-const MAX_TYPE_DEPTH: usize = 256;
+pub(crate) const MAX_TYPE_DEPTH: usize = 256;
 
 /// A transient semantic identity. It never names dynamic data or a recovery
 /// type, and must be substituted before a checked contract is published.

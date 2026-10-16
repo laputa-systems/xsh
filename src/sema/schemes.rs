@@ -1,13 +1,11 @@
 use super::constants::{SchemaComponent, SchemaExpectation, SchemaInstance};
-use super::types::Type;
+use super::types::{ModuleExportType, Type};
 use crate::symbol::Name;
 use crate::syntax::node::Effect;
 use crate::sema::validated::Validation;
 use crate::syntax::arena::{ExprId, StmtId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-
-const MAX_CLOSED_GROUND_TYPE_DEPTH: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct SchemeTypeParameterId(pub(crate) u32);
@@ -567,13 +565,15 @@ fn schema_expectation_retained_bytes(
 impl SchemeType {
     pub(crate) fn closed_ground_type(&self) -> Option<Type> {
         fn project(ty: &SchemeType, depth: usize) -> Option<Type> {
-            if depth > MAX_CLOSED_GROUND_TYPE_DEPTH {
+            if depth > crate::sema::constraints::MAX_TYPE_DEPTH {
                 return None;
             }
             let nested = |ty: &SchemeType| project(ty, depth + 1);
             match ty {
                 SchemeType::Ground(ty)
-                    if !ty.contains_inference() && !ty.contains_recovery() =>
+                    if !ty.contains_inference()
+                        && !ty.contains_recovery()
+                        && !Self::contains_builtin_parameter(ty) =>
                 {
                     Some(ty.clone())
                 }
@@ -611,6 +611,44 @@ impl SchemeType {
         }
 
         project(self, 0)
+    }
+
+    fn contains_builtin_parameter(ty: &Type) -> bool {
+        let mut pending = vec![ty];
+        while let Some(ty) = pending.pop() {
+            match ty {
+                Type::BuiltinParameter(_) => return true,
+                Type::List(inner)
+                | Type::Stream(inner)
+                | Type::Set(inner)
+                | Type::Optional(inner) => pending.push(inner),
+                Type::Map(key, value) | Type::Result(key, value) => {
+                    pending.push(key);
+                    pending.push(value);
+                }
+                Type::Module(module) => {
+                    for export in module.exports.values() {
+                        match export {
+                            ModuleExportType::Value { ty, .. } => pending.push(ty),
+                            ModuleExportType::Proc { sig, .. }
+                            | ModuleExportType::Pure { sig, .. } => {
+                                pending.push(&sig.return_ty);
+                                pending.extend(sig.params.iter().map(|parameter| &parameter.ty));
+                            }
+                        }
+                    }
+                }
+                Type::Record(fields) => pending.extend(fields.values()),
+                Type::Union(members) => pending.extend(members),
+                Type::Validated(validated) => pending.push(validated.base()),
+                Type::Callable(callable) => {
+                    pending.push(&callable.sig.return_ty);
+                    pending.extend(callable.sig.params.iter().map(|parameter| &parameter.ty));
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     pub(crate) fn contains_parameter(&self) -> bool {
@@ -938,6 +976,27 @@ mod tests {
                 fields: BTreeMap::from([(Name::intern("path"), SchemeType::Ground(Type::Path))]),
                 tail: SchemeRowTail::Parameter(super::SchemeRowParameterId(0)),
             }
+            .closed_ground_type(),
+            None,
+        );
+    }
+
+    #[test]
+    fn closed_scheme_type_projection_rejects_builtin_parameters() {
+        let builtin_parameter = Type::BuiltinParameter(
+            crate::sema::types::BuiltinTypeParameter::Element,
+        );
+        assert_eq!(
+            SchemeType::Ground(builtin_parameter.clone()).closed_ground_type(),
+            None,
+        );
+        assert_eq!(
+            SchemeType::List(Box::new(SchemeType::Ground(Type::Record(Arc::new(
+                BTreeMap::from([(
+                    Name::intern("items"),
+                    Type::List(Box::new(builtin_parameter)),
+                )]),
+            )))))
             .closed_ground_type(),
             None,
         );
