@@ -110,8 +110,9 @@ use crate::runtime::eval::indexed::IrVerifyError;
 use crate::runtime::eval::indexed::full::decode::{CompTargetView, InlineList};
 use super::{
     Binding, DynamicFunction, Evaluator, Flow, FsRootHandle, FunctionHeader, LoweredCompTarget,
-    LoweredFunctionKey, LoweredFunctionKind, LoweredModuleExportKind, LoweredReturnKind,
-    LoweredStrPredicate, LoweredTagValue, LoweredType, LoweredValue, Name, ReduceByOp,
+    LoweredFunctionKey, LoweredFunctionKind, LoweredModuleExportKind, LoweredParamKind,
+    LoweredReturnKind, LoweredStrPredicate, LoweredTagValue, LoweredType, LoweredValue,
+    Name, ReduceByOp,
     StmtFlow, assign_lowered_bytes_view, assign_lowered_str_view, bytes_contains,
     check_env_name, compound_assignment_value, exit_status, lowered_inline_stats_field_value,
     lowered_inline_stats_to_record_vec, lowered_record_vec_get, lowered_record_vec_get_mut,
@@ -3908,7 +3909,10 @@ fn checked_lowered_return_value(
     value: LoweredValue,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    let value = lowered_return_value(header.return_kind, value, span)?;
+    let value = match header.return_kind {
+        LoweredReturnKind::Erased => value,
+        kind => lowered_return_value(kind, value, span)?,
+    };
     if let Some(check) = &header.return_check
         && !value_matches_static_type(ValueView::Lowered(&value), &check.ty)
     {
@@ -4001,7 +4005,7 @@ fn validate_parameter_default(
 fn lowered_value_matches_param(
     lowered: &FunctionHeader,
     index: usize,
-    kind: LoweredType,
+    kind: LoweredParamKind,
     value: &LoweredValue,
 ) -> bool {
     if matches!(value, LoweredValue::OmittedArgument) {
@@ -4010,13 +4014,37 @@ fn lowered_value_matches_param(
             .get(index)
             .is_some_and(|default| matches!(default, Some(LoweredValue::OmittedArgument)));
     }
-    lowered_value_matches(kind, value)
+    let physical_type_matches = match kind {
+        LoweredParamKind::Typed(kind) => lowered_value_matches(kind, value),
+        LoweredParamKind::Erased => true,
+    };
+    physical_type_matches
         && lowered_param_check(lowered, index)
             .is_none_or(|check| value_matches_static_type(ValueView::Lowered(value), &check.ty))
 }
 
-fn lowered_param_type_name(lowered: &FunctionHeader, index: usize, kind: LoweredType) -> &str {
-    lowered_param_check(lowered, index).map_or_else(|| lowered_type_name(kind), |check| &check.name)
+fn lowered_param_type_name(
+    lowered: &FunctionHeader,
+    index: usize,
+    kind: LoweredParamKind,
+) -> &str {
+    lowered_param_check(lowered, index).map_or_else(
+        || match kind {
+            LoweredParamKind::Typed(kind) => lowered_type_name(kind),
+            LoweredParamKind::Erased => "generic value",
+        },
+        |check| &check.name,
+    )
+}
+
+fn lowered_param_value_from_runtime(
+    value: &Value,
+    kind: LoweredParamKind,
+) -> Option<LoweredValue> {
+    match kind {
+        LoweredParamKind::Typed(kind) => lowered_value_from_runtime(value, kind),
+        LoweredParamKind::Erased => lowered_value_from_runtime_any(value),
+    }
 }
 
 /// Native parameter slots retain omission independently of a supplied null.
@@ -6908,7 +6936,8 @@ impl Evaluator {
     ) -> Option<Vec<LoweredValue>> {
         let values = if let Some(rest_index) = lowered_rest_index(lowered) {
             if args.len() < lowered_required_arg_count(lowered)
-                || lowered.param_kinds[rest_index] != LoweredType::List
+                || lowered.param_kinds[rest_index]
+                    != LoweredParamKind::Typed(LoweredType::List)
             {
                 return None;
             }
@@ -6922,7 +6951,12 @@ impl Evaluator {
                             .map(lowered_value_from_runtime_any)
                             .collect::<Option<Vec<_>>>()?,
                     );
-                    if !lowered_value_matches_param(lowered, index, LoweredType::List, &value) {
+                    if !lowered_value_matches_param(
+                        lowered,
+                        index,
+                        LoweredParamKind::Typed(LoweredType::List),
+                        &value,
+                    ) {
                         return None;
                     }
                     values.push(value);
@@ -6933,7 +6967,7 @@ impl Evaluator {
                         if !lowered_runtime_arg_matches_param(lowered, index, value) {
                             return None;
                         }
-                        values.push(lowered_value_from_runtime(value, kind)?);
+                        values.push(lowered_param_value_from_runtime(value, kind)?);
                     }
                     None => values.push(lowered.param_defaults.get(index)?.clone()?),
                 }
@@ -6951,7 +6985,7 @@ impl Evaluator {
                         if !lowered_runtime_arg_matches_param(lowered, index, value) {
                             return None;
                         }
-                        values.push(lowered_value_from_runtime(value, kind)?);
+                        values.push(lowered_param_value_from_runtime(value, kind)?);
                     }
                     None => values.push(lowered.param_defaults.get(index)?.clone()?),
                 }
@@ -6976,7 +7010,8 @@ impl Evaluator {
     ) -> Result<Vec<LoweredValue>, RuntimeError> {
         let values = if let Some(rest_index) = lowered_rest_index(lowered) {
             if args.len() < lowered_required_arg_count(lowered)
-                || lowered.param_kinds[rest_index] != LoweredType::List
+                || lowered.param_kinds[rest_index]
+                    != LoweredParamKind::Typed(LoweredType::List)
             {
                 return Err(RuntimeError::new(
                     "arity",
@@ -6988,12 +7023,21 @@ impl Evaluator {
             for (index, kind) in lowered.param_kinds.iter().copied().enumerate() {
                 if index == rest_index {
                     let value = LoweredValue::List(args.get(index..).unwrap_or(&[]).to_vec());
-                    if !lowered_value_matches_param(lowered, index, LoweredType::List, &value) {
+                    if !lowered_value_matches_param(
+                        lowered,
+                        index,
+                        LoweredParamKind::Typed(LoweredType::List),
+                        &value,
+                    ) {
                         return Err(RuntimeError::new(
                             "type-error",
                             format!(
                                 "lowered call expected {}, found List",
-                                lowered_param_type_name(lowered, index, LoweredType::List)
+                                lowered_param_type_name(
+                                    lowered,
+                                    index,
+                                    LoweredParamKind::Typed(LoweredType::List),
+                                )
                             ),
                         )
                         .with_span(span));
