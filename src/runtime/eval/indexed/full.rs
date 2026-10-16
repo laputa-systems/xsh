@@ -19179,7 +19179,22 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let mut wrong_item = program.clone();
         wrong_item.store.tags[item] = FullTag::ExprStr;
         wrong_item.store.data[item] = wrong_item.store.data[string_literal];
-        assert!(FullVerifier::verify(&wrong_item).is_err());
+        let wrong_item = Arc::new(wrong_item);
+        FullVerifier::verify(&wrong_item).unwrap();
+        let mut evaluator =
+            Evaluator::new_with_sources(Vec::new(), (*wrong_item.sources).clone());
+        evaluator.indexed_program = Some(Arc::clone(&wrong_item));
+        let error = evaluator
+            .call_indexed_direct(
+                LoweredFunctionKey::Name(program_name(&wrong_item, "use_list")),
+                LoweredFunctionKind::Pure,
+                &[],
+                Span::new(wrong_item.store.source_id, 0, 0),
+            )
+            .expect("annotated list caller exists")
+            .unwrap_err();
+        assert_eq!(error.kind, "schema");
+        assert!(error.message.contains("expected List[Int]"), "{}", error.message);
     }
 
     #[test]
