@@ -1,9 +1,11 @@
 test rank1_exported_identity_instantiates_each_import_root { |ctx|
   let modules = test.temp_dir(ctx, name: "rank1-identity")?
-  fp"{modules}/identity.xsh".write(r"""export pure identity(value) {
+  fp"{modules}/identity.xsh".write(r"""##! Generic identity module.
+## Returns its input unchanged.
+export pure identity(value) {
   value
 }
-""")?
+""")
 
   let integer = test.run_xsh(
     ctx,
@@ -69,7 +71,7 @@ test rank1_private_and_exported_projections_accept_different_rows { |ctx|
 export pure name_of(value) {
   value.name
 }
-""")?
+""")
 
   let imported = test.run_xsh(
     ctx,
