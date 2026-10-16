@@ -460,6 +460,7 @@ pub(super) fn lowered_arena_type(
 fn lowered_scheme_parameter_kind(ty: &SchemeType) -> Option<LoweredParamKind> {
     match ty {
         SchemeType::Parameter(_) => Some(LoweredParamKind::Erased),
+        SchemeType::Ground(Type::Any) => Some(LoweredParamKind::Typed(LoweredType::Any)),
         ty => lowered_scheme_physical_type(ty).map(LoweredParamKind::Typed),
     }
 }
@@ -508,6 +509,21 @@ fn lowered_scheme_return_kind(ty: &SchemeType) -> Option<LoweredReturnKind> {
         SchemeType::Optional(_)
         | SchemeType::Union(_)
         | SchemeType::Validated(_, _) => None,
+    }
+}
+
+#[cfg(test)]
+mod generic_parameter_kind_tests {
+    use super::{LoweredParamKind, LoweredType, lowered_scheme_parameter_kind};
+    use crate::sema::schemes::SchemeType;
+    use crate::sema::types::Type;
+
+    #[test]
+    fn explicit_any_scheme_parameter_keeps_its_dynamic_kind() {
+        assert_eq!(
+            lowered_scheme_parameter_kind(&SchemeType::Ground(Type::Any)),
+            Some(LoweredParamKind::Typed(LoweredType::Any))
+        );
     }
 }
 

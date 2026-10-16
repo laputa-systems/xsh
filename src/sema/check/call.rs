@@ -3099,3 +3099,74 @@ mod reveal_type_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod generic_alias_call_tests {
+    use crate::diagnostic::DiagnosticCode;
+    use crate::sema::check::{CheckOptions, CheckOutput, Checker};
+    use crate::sema::schemes::CallInstantiation;
+    use crate::sema::types::Type;
+    use crate::source::SourceId;
+    use crate::syntax::parser::Parser;
+
+    fn checked(source: &str) -> CheckOutput {
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        parsed
+            .arena
+            .symbol_owner()
+            .with_current(|| {
+                Checker::check_arena_with_options(
+                    &parsed.arena,
+                    source,
+                    CheckOptions::for_execution(),
+                )
+            })
+    }
+
+    fn type_arguments(instantiations: impl Iterator<Item = CallInstantiation>) -> Vec<Type> {
+        instantiations
+            .flat_map(|instantiation| {
+                instantiation
+                    .type_arguments()
+                    .values()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn immutable_generic_alias_instantiates_direct_calls_and_rejects_callable_conversion() {
+        let accepted = checked(
+            "pure identity(value) { value }\n\
+             let shared = identity\n\
+             let integer: Int = shared(42)\n\
+             let text: Str = shared(\"demo\")\n\
+             let boolean: Bool = shared(false)\n\
+             assert !boolean\n",
+        );
+        assert!(accepted.diagnostics.is_empty(), "{:?}", accepted.diagnostics);
+        assert_eq!(accepted.call_instantiations.len(), 3);
+        let arguments = type_arguments(accepted.call_instantiations.values().cloned());
+        assert_eq!(arguments.len(), 3);
+        for expected in [Type::Int, Type::Str, Type::Bool] {
+            assert_eq!(arguments.iter().filter(|ty| **ty == expected).count(), 1);
+        }
+
+        let rejected = checked(
+            "type IntIdentity = pure(value: Int) -> Int\n\
+             pure identity(value) { value }\n\
+             let shared = identity\n\
+             let converted: IntIdentity = shared\n",
+        );
+        assert!(
+            rejected
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckCallableMismatch)),
+            "{:?}",
+            rejected.diagnostics
+        );
+    }
+}

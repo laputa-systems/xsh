@@ -292,58 +292,40 @@ impl Checker {
             return Some(signature.clone());
         }
         let pending = self.declaration_inference.pending(declaration)?;
-        let (params, return_ty, return_schema, explicit_return) = if let Some(shape) = pending.provisional() {
-            let params = shape
-                .params()
-                .iter()
-                .map(|param| {
-                    Some(FunctionParamSig {
-                        ty: self.type_constraints.resolve(&param.signature.ty).ok()?,
-                        ..param.signature.clone()
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?;
-            (
-                params,
-                self.type_constraints.resolve(shape.return_ty()).ok()?,
-                shape.return_schema.clone(),
-                shape.explicit_return,
-            )
-        } else {
-            let callable = pending.generalized()?;
-            if !callable.type_parameters().is_empty() || !callable.row_parameters().is_empty() {
-                return None;
-            }
-            let params = callable
-                .params()
-                .iter()
-                .map(|parameter| {
-                    let SchemeType::Ground(ty) = &parameter.ty else {
-                        return None;
-                    };
-                    Some(FunctionParamSig {
-                        name: parameter.name,
-                        ty: ty.clone(),
-                        schema_expectation: parameter.schema_expectation.clone(),
-                        defaulted: parameter.defaulted,
-                        rest: parameter.rest,
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?;
-            let SchemeType::Ground(return_ty) = callable.return_type() else {
-                return None;
-            };
-            (
-                params,
-                return_ty.clone(),
-                callable.return_schema().cloned(),
-                callable.explicit_return(),
-            )
-        };
         let effects = self.declaration_effects(pending.effect_declaration());
         let inferred_effects = pending
             .effect_declaration()
             .is_some_and(|id| self.effect_graph.is_inferred(id));
+        if let Some(callable) = pending.generalized() {
+            let scheme = TypeScheme::with_callable(
+                pending.kind(),
+                Arc::clone(callable),
+                effects,
+                inferred_effects,
+            )
+            .ok()?;
+            return Some(super::FunctionSig {
+                effect_declaration: pending.effect_declaration(),
+                is_alias: pending.is_alias,
+                definition: pending.definition(),
+                definition_target: pending.definition_target(),
+                scheme: Arc::new(scheme),
+            });
+        }
+        let shape = pending.provisional()?;
+        let params = shape
+            .params()
+            .iter()
+            .map(|param| {
+                Some(FunctionParamSig {
+                    ty: self.type_constraints.resolve(&param.signature.ty).ok()?,
+                    ..param.signature.clone()
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let return_ty = self.type_constraints.resolve(shape.return_ty()).ok()?;
+        let return_schema = shape.return_schema.clone();
+        let explicit_return = shape.explicit_return;
         super::FunctionSig::ground(
             pending.kind(),
             pending.effect_declaration(),
