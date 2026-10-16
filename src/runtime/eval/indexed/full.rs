@@ -543,7 +543,6 @@ struct FullStore {
     checked_expr_types: Vec<FullCheckedExprType>,
     /// Sparse checker-selected targets for direct user-function calls.
     checked_call_targets: Vec<FullCheckedCallTarget>,
-    checked_call_results: Vec<schemes::FullCheckedCallResult>,
     /// Exact nominal payload fields attached to the checked pattern producers.
     checked_pattern_variants:
         BTreeMap<CheckedPatternVariantKey, FullPatternVariantSchema>,
@@ -623,7 +622,6 @@ impl Default for FullStore {
             slot_type_facts: Vec::new(),
             checked_expr_types: Vec::new(),
             checked_call_targets: Vec::new(),
-            checked_call_results: Vec::new(),
             checked_pattern_variants: BTreeMap::new(),
             declared_pattern_variants: BTreeMap::new(),
             function_instruction_starts: Vec::new(),
@@ -785,7 +783,6 @@ impl FullStore {
             + self.slot_type_facts.capacity() * size_of::<u32>()
             + self.checked_expr_types.capacity() * size_of::<FullCheckedExprType>()
             + self.checked_call_targets.capacity() * size_of::<FullCheckedCallTarget>()
-            + self.checked_call_results.capacity() * size_of::<schemes::FullCheckedCallResult>()
             + self
                 .checked_pattern_variants
                 .values()
@@ -888,7 +885,6 @@ impl FullStore {
         self.slot_type_facts.shrink_to_fit();
         self.checked_expr_types.shrink_to_fit();
         self.checked_call_targets.shrink_to_fit();
-        self.checked_call_results.shrink_to_fit();
         for schema in self.checked_pattern_variants.values_mut() {
             schema.fields.shrink_to_fit();
         }
@@ -1626,9 +1622,15 @@ impl<'a> FullFunctionView<'a> {
             }
             FullCallableContract::Scheme(scheme_id) => {
                 let scheme = self.program.store.scheme(scheme_id)?;
-                let checked_return = TypeId::from_raw(function.checked_return_type)
-                    .map(|type_id| self.program.store.semantic.to_type(type_id))
-                    .transpose()?;
+                let return_node = self.program.store.scheme_type(scheme.return_type)?;
+                let checked_return = if return_node.tag == schema::FullSchemeTypeTag::Ground {
+                    let type_id = TypeId::from_raw(return_node.first).ok_or_else(|| {
+                        IrVerifyError::new("scheme ground return type id is invalid")
+                    })?;
+                    Some(self.program.store.semantic.to_type(type_id)?)
+                } else {
+                    None
+                };
                 let return_check = checked_return
                     .as_ref()
                     .filter(|return_type| return_type.has_unsigned_constraint())
@@ -1768,7 +1770,6 @@ struct FullCheckpoint {
     driver_root: u32,
     checked_expr_types: usize,
     checked_call_targets: usize,
-    checked_call_results: usize,
     scheme_types: usize,
     scheme_fields: usize,
     scheme_children: usize,
@@ -2408,42 +2409,17 @@ impl FullBuilder {
                     slot_and_flags: slot | u32::from(capture.mutable) << 31,
                 });
             }
-            let checked_return_type = match scheme {
-                Some(scheme) => {
-                    let scheme_record = self
-                        .store
-                        .schemes
-                        .get(scheme.index())
-                        .ok_or_else(|| IrBuildError::format("scheme_id", None, 0, 0))?;
-                    let return_node = self
-                        .store
-                        .scheme_type(scheme_record.return_type)
-                        .map_err(|_| IrBuildError::format("scheme_return_type", None, 0, 0))?;
-                    match (return_node.tag, body.checked_return_type.as_ref()) {
-                        (schema::FullSchemeTypeTag::Ground, Some(ty)) => self
-                            .semantic
-                            .intern_type(&mut self.store.semantic, &executable_type(ty))?
-                            .raw(),
-                        (schema::FullSchemeTypeTag::Ground, None) | (_, None) => IR_NONE,
-                        (_, Some(_)) => {
-                            return Err(IrBuildError::format(
-                                "scheme_checked_return_type_shape",
-                                Some(unit.source_span()),
-                                0,
-                                self.store.tags.len(),
-                            ));
-                        }
-                    }
-                }
-                None => body
-                    .checked_return_type
+            let checked_return_type = if scheme.is_some() {
+                IR_NONE
+            } else {
+                body.checked_return_type
                     .as_ref()
                     .map(|ty| {
                         self.semantic
                             .intern_type(&mut self.store.semantic, &executable_type(ty))
                     })
                     .transpose()?
-                    .map_or(IR_NONE, TypeId::raw),
+                    .map_or(IR_NONE, TypeId::raw)
             };
             let contract = if let Some(scheme) = scheme {
                 let scheme_record = self
@@ -3358,7 +3334,6 @@ impl FullBuilder {
             driver_root: self.store.driver_root,
             checked_expr_types: self.store.checked_expr_types.len(),
             checked_call_targets: self.store.checked_call_targets.len(),
-            checked_call_results: self.store.checked_call_results.len(),
             scheme_types: self.store.scheme_types.len(),
             scheme_fields: self.store.scheme_fields.len(),
             scheme_children: self.store.scheme_children.len(),
@@ -3421,9 +3396,6 @@ impl FullBuilder {
         self.store
             .checked_call_targets
             .truncate(checkpoint.checked_call_targets);
-        self.store
-            .checked_call_results
-            .truncate(checkpoint.checked_call_results);
         self.store.scheme_types.truncate(checkpoint.scheme_types);
         self.store.scheme_fields.truncate(checkpoint.scheme_fields);
         self.store
@@ -5609,20 +5581,6 @@ impl<'a> FullDecoder<'a> {
             .binary_search_by_key(&instruction, |fact| fact.instruction)
             .ok()
             .map(|index| self.store.checked_expr_types[index].type_id))
-    }
-
-    fn checked_call_result_type(
-        &self,
-        instruction: usize,
-    ) -> Result<Option<TypeId>, IrVerifyError> {
-        let instruction = u32::try_from(instruction)
-            .map_err(|_| IrVerifyError::new("checked call result instruction is out of bounds"))?;
-        Ok(self
-            .store
-            .checked_call_results
-            .binary_search_by_key(&instruction, |fact| fact.instruction)
-            .ok()
-            .map(|index| self.store.checked_call_results[index].type_id))
     }
 
     fn expression_is_result_unit(&self, instruction: usize) -> Result<bool, IrVerifyError> {
@@ -10933,7 +10891,7 @@ impl<'a> FullDecoder<'a> {
         match function_row.contract {
             FullCallableContract::Ground(_) => self.function_return_type(function),
             FullCallableContract::Scheme(_) => self
-                .checked_call_result_type(instruction)?
+                .checked_expression_type_id(instruction)?
                 .ok_or_else(|| {
                     IrVerifyError::new("generic call result has no checked instantiation fact")
                 }),
@@ -15550,6 +15508,18 @@ macro_rules! impl_build_id_codec {
                 } else {
                     None
                 };
+                if let (Some(expression_type), Some(result_type)) =
+                    (&checked_expr_type, &checked_call_result)
+                {
+                    if expression_type.ty != *result_type {
+                        return Err(IrBuildError::format(
+                            "scheme_call_result_expr_type_conflict",
+                            None,
+                            0,
+                            self.index(),
+                        ));
+                    }
+                }
                 let scheme_body_type = (*self).scheme_expression_type(builder);
                 let scheme_tail_type = (*self).scheme_tail_type(builder);
                 let transfers_resource = if $resource_transfer {

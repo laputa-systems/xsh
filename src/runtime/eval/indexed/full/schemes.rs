@@ -11,7 +11,6 @@ use crate::sema::schemes::{
 };
 use crate::sema::types::Type;
 use crate::sema::validated::Validation;
-use crate::symbol::Name;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -238,13 +237,6 @@ pub(super) struct FullSchemeBodyFact {
     pub(super) reserved: [u8; 3],
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(C)]
-pub(super) struct FullCheckedCallResult {
-    pub(super) instruction: u32,
-    pub(super) type_id: TypeId,
-}
-
 impl FullStore {
     pub(super) fn scheme(&self, id: FullSchemeId) -> Result<&FullScheme, super::IrVerifyError> {
         self.schemes
@@ -316,9 +308,8 @@ impl FullBuilder {
                 .collect::<Vec<_>>();
             lacks.sort_by(|left, right| left.as_str().as_str().cmp(right.as_str().as_str()));
             for name in lacks {
-                self.store
-                    .scheme_row_lacks
-                    .push(self.intern_string(name.as_str().as_str())?.raw());
+                let name = self.intern_string(name.as_str().as_str())?.raw();
+                self.store.scheme_row_lacks.push(name);
             }
             self.store.scheme_row_parameters.push(FullSchemeRowParameter {
                 id: parameter.id.0,
@@ -403,7 +394,7 @@ impl FullBuilder {
         }
         let type_arguments_start = self.store.call_type_arguments.len();
         for (binder, ty) in instantiation.type_arguments() {
-            let ty = self.intern_scheme_ground_type(ty)?;
+            let ty = self.intern_scheme_substitution_type(ty)?;
             self.store.call_type_arguments.push(FullTypeArgument {
                 binder: binder.0,
                 ty,
@@ -490,33 +481,36 @@ impl FullBuilder {
         instruction: usize,
         ty: &Type,
     ) -> Result<(), IrBuildError> {
-        if ty.contains_any() {
-            return Err(IrBuildError::format(
-                "scheme_checked_call_result_dynamic",
-                None,
-                0,
-                instruction,
-            ));
-        }
-        if self
-            .store
-            .checked_call_results
-            .last()
-            .is_some_and(|previous| previous.instruction as usize >= instruction)
-        {
-            return Err(IrBuildError::format(
-                "scheme_checked_call_result_order",
-                None,
-                0,
-                instruction,
-            ));
-        }
         let type_id = self.intern_scheme_ground_type(ty)?;
-        self.store.checked_call_results.push(FullCheckedCallResult {
-            instruction: u32::try_from(instruction).map_err(|_| {
-                IrBuildError::format("scheme_checked_call_instruction", None, 0, instruction)
-            })?,
+        let instruction = u32::try_from(instruction).map_err(|_| {
+            IrBuildError::format("scheme_checked_call_instruction", None, 0, instruction)
+        })?;
+        if let Some(previous) = self.store.checked_expr_types.last() {
+            if previous.instruction == instruction {
+                if previous.type_id != type_id {
+                    return Err(IrBuildError::format(
+                        "scheme_checked_call_result_conflict",
+                        None,
+                        0,
+                        instruction as usize,
+                    ));
+                }
+                return Ok(());
+            }
+            if previous.instruction > instruction {
+                return Err(IrBuildError::format(
+                    "scheme_checked_call_result_order",
+                    None,
+                    0,
+                    instruction as usize,
+                ));
+            }
+        }
+        self.store.checked_expr_types.push(super::FullCheckedExprType {
+            instruction,
             type_id,
+            function_ref: None,
+            with_error_source: false,
         });
         Ok(())
     }
@@ -689,7 +683,7 @@ impl FullBuilder {
     }
 
     fn intern_scheme_ground_type(&mut self, ty: &Type) -> Result<TypeId, IrBuildError> {
-        if ty.contains_inference() || ty.contains_recovery() || ty.contains_any() {
+        if ty.contains_inference() || ty.contains_recovery() {
             return Err(IrBuildError::format(
                 "scheme_ground_type_not_closed",
                 None,
@@ -699,6 +693,18 @@ impl FullBuilder {
         }
         self.semantic
             .intern_type(&mut self.store.semantic, &super::executable_type(ty))
+    }
+
+    fn intern_scheme_substitution_type(&mut self, ty: &Type) -> Result<TypeId, IrBuildError> {
+        if ty.contains_any() {
+            return Err(IrBuildError::format(
+                "scheme_substitution_type_dynamic",
+                None,
+                0,
+                self.store.tags.len(),
+            ));
+        }
+        self.intern_scheme_ground_type(ty)
     }
 
     fn intern_scheme_validation(&mut self, validation: Validation) -> Result<u32, IrBuildError> {
@@ -758,9 +764,8 @@ impl FullBuilder {
         for instance in &expectation.instances {
             let arguments_start = self.store.scheme_schema_arguments.len();
             for ty in &instance.arguments {
-                self.store
-                    .scheme_schema_arguments
-                    .push(self.intern_scheme_ground_type(ty)?);
+                let ty = self.intern_scheme_ground_type(ty)?;
+                self.store.scheme_schema_arguments.push(ty);
             }
             self.store.scheme_schema_instances.push(FullSchemeSchemaInstance {
                 definition: u32::try_from(instance.definition.index()).map_err(|_| {
@@ -856,9 +861,11 @@ impl FullBuilder {
             left.as_str().as_str().cmp(right.as_str().as_str())
         });
         for (name, ty) in fields {
+            let name = self.intern_string(name.as_str().as_str())?.raw();
+            let ty = self.intern_scheme_substitution_type(ty)?;
             self.store.call_row_fields.push(FullRowEvidenceField {
-                name: self.intern_string(name.as_str().as_str())?.raw(),
-                ty: self.intern_scheme_ground_type(ty)?,
+                name,
+                ty,
             });
         }
         super::table_range(start, self.store.call_row_fields.len())
@@ -921,6 +928,59 @@ mod tests {
             assert_eq!(builder.store.semantic.type_count(), 0);
             assert_eq!(encoded.type_parameters.len, 1);
             assert_eq!(SchemeTypeId::new(0).unwrap().index(), 0);
+        });
+    }
+
+    #[test]
+    fn explicit_any_is_kept_in_ground_scheme_contracts_but_not_substitutions() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let scheme = TypeScheme::new(
+                SchemeCallableKind::Pure,
+                Vec::new(),
+                Vec::new(),
+                vec![SchemeParameter {
+                    name: Name::intern("value"),
+                    ty: SchemeType::Ground(Type::Any),
+                    schema_expectation: None,
+                    defaulted: false,
+                    rest: false,
+                }],
+                SchemeType::Ground(Type::Any),
+                None,
+                false,
+                None,
+                false,
+            )
+            .unwrap();
+            let mut builder = super::super::FullBuilder::new(crate::source::SourceId::new(0));
+            let scheme_id = builder.intern_scheme(&scheme).unwrap();
+            let encoded = builder.store.scheme(scheme_id).unwrap();
+            let params = encoded
+                .params
+                .bounds(builder.store.scheme_params.len())
+                .unwrap();
+            let parameter = builder.store.scheme_params[params.start];
+            let parameter_node = builder.store.scheme_type(parameter.ty).unwrap();
+            let return_node = builder.store.scheme_type(encoded.return_type).unwrap();
+            assert_eq!(parameter_node.tag, FullSchemeTypeTag::Ground);
+            assert_eq!(return_node.tag, FullSchemeTypeTag::Ground);
+            assert_eq!(
+                builder
+                    .store
+                    .semantic
+                    .to_type(super::TypeId::from_raw(parameter_node.first).unwrap())
+                    .unwrap(),
+                Type::Any
+            );
+            assert_eq!(
+                builder
+                    .store
+                    .semantic
+                    .to_type(super::TypeId::from_raw(return_node.first).unwrap())
+                    .unwrap(),
+                Type::Any
+            );
+            assert!(builder.intern_scheme_substitution_type(&Type::Any).is_err());
         });
     }
 
@@ -1083,6 +1143,9 @@ mod tests {
             builder
                 .record_checked_call_result(21, &Type::Bool)
                 .unwrap();
+            builder
+                .record_checked_call_result(21, &Type::Bool)
+                .unwrap();
             builder.finish_scheme_body_facts(scheme_id, 0).unwrap();
             let stored = builder.store.scheme(scheme_id).unwrap();
             let facts = stored
@@ -1095,12 +1158,13 @@ mod tests {
                 builder.store.scheme_body_facts[facts.start].kind,
                 FullSchemeBodyFactKind::Tail
             );
-            assert_eq!(builder.store.checked_call_results[0].instruction, 21);
+            assert_eq!(builder.store.checked_expr_types[0].instruction, 21);
+            assert_eq!(builder.store.checked_expr_types.len(), 1);
             assert_eq!(
                 builder
                     .store
                     .semantic
-                    .to_type(builder.store.checked_call_results[0].type_id)
+                    .to_type(builder.store.checked_expr_types[0].type_id)
                     .unwrap(),
                 Type::Bool
             );
