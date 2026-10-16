@@ -18070,6 +18070,7 @@ run true
     fn same_named_binding_capture_fixture() -> FullProgram {
         let entry_source = "let flag: Bool = false\n\
                            use model\n\
+                           let root_seen = flag\n\
                            pure root_capture() -> Bool { model.identity(flag) }\n\
                            pure parameter_shadow(flag: Bool) -> Bool { model.identity(flag) }\n";
         let model_source = "##! Module exports used by binding identity tests.\n\
