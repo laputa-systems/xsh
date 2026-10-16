@@ -17953,6 +17953,44 @@ run true
         panic!("scheme fixture has no driver call using `{name}`");
     }
 
+    fn replace_scheme_fixture_driver_slot_type(
+        program: &mut FullProgram,
+        slot_index: usize,
+        type_id: TypeId,
+    ) {
+        let slot = program.store.driver_slots[slot_index];
+        let step_index = program
+            .store
+            .driver_steps
+            .iter()
+            .position(|step| {
+                step.slots
+                    .bounds(program.store.driver_slots.len())
+                    .unwrap()
+                    .contains(&slot_index)
+            })
+            .expect("driver slot belongs to a step");
+        let region = program
+            .store
+            .driver_regions
+            .iter()
+            .find(|region| {
+                region
+                    .steps
+                    .bounds(program.store.driver_steps.len())
+                    .unwrap()
+                    .contains(&step_index)
+            })
+            .expect("driver step belongs to a region");
+        let sync = region.sync.bounds(program.store.driver_sync.len()).unwrap();
+        let row = program.store.driver_sync[sync]
+            .iter_mut()
+            .find(|row| row.name == slot.name && row.type_id == slot.type_id)
+            .expect("driver region has the slot's sync row");
+        row.type_id = type_id;
+        program.store.driver_slots[slot_index].type_id = type_id;
+    }
+
     fn replace_scheme_fixture_call_type(
         program: &mut FullProgram,
         instruction: u32,
@@ -18908,7 +18946,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
                 &Type::List(Box::new(Type::UInt)),
             )
             .unwrap();
-        forged_empty.store.driver_slots[empty_slot].type_id = uint_list;
+        replace_scheme_fixture_driver_slot_type(&mut forged_empty, empty_slot, uint_list);
         replace_scheme_fixture_call_type(&mut forged_empty, empty_call, uint_list);
         let error = FullVerifier::verify(&forged_empty).unwrap_err();
         assert!(
@@ -18923,7 +18961,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let uint = SemanticPoolBuilder::default()
             .intern_type(&mut forged_number.store.semantic, &Type::UInt)
             .unwrap();
-        forged_number.store.driver_slots[number_slot].type_id = uint;
+        replace_scheme_fixture_driver_slot_type(&mut forged_number, number_slot, uint);
         replace_scheme_fixture_call_type(&mut forged_number, number_call, uint);
         assert!(FullVerifier::verify(&forged_number).is_err());
 
@@ -18931,7 +18969,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let int = SemanticPoolBuilder::default()
             .intern_type(&mut forged_flag.store.semantic, &Type::Int)
             .unwrap();
-        forged_flag.store.driver_slots[flag_slot].type_id = int;
+        replace_scheme_fixture_driver_slot_type(&mut forged_flag, flag_slot, int);
         replace_scheme_fixture_call_type(&mut forged_flag, flag_call, int);
         let flag_data = {
             let decoder = stage_view_decoder(&forged_flag.store);
@@ -19010,7 +19048,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             ),
             ("use_set", Type::Set(Box::new(Type::UInt))),
         ] {
-            let function = scheme_fixture_function(&program, caller);
+            let function = scheme_fixture_root_function(&program, caller);
             let decoder = function_view_decoder(&program.store, function);
             let instructions = program.store.function_instruction_range(function).unwrap();
             let let_instruction = instructions
@@ -19073,7 +19111,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             assert!(FullVerifier::verify(&forged).is_err(), "{caller}");
         }
 
-        let list_function = scheme_fixture_function(&program, "use_list");
+        let list_function = scheme_fixture_root_function(&program, "use_list");
         let list_decoder = function_view_decoder(&program.store, list_function);
         let mut list_instructions = program
             .store
