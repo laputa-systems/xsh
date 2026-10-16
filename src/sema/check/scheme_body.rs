@@ -34,17 +34,19 @@ fn is_parameter_projection(
     program: &ArenaProgram,
     bindings: &ResolvedBindings,
     parameters: &FxHashSet<BindingId>,
-    expression: crate::syntax::arena::ExprId,
+    mut expression: crate::syntax::arena::ExprId,
 ) -> bool {
-    match program.arena.expr(expression).kind {
-        ArenaExprKind::Ident(_) => bindings
-            .expressions
-            .get(&expression)
-            .is_some_and(|identity| parameters.contains(identity)),
-        ArenaExprKind::Field { base, .. } => {
-            is_parameter_projection(program, bindings, parameters, base)
+    loop {
+        match program.arena.expr(expression).kind {
+            ArenaExprKind::Ident(_) => {
+                return bindings
+                    .expressions
+                    .get(&expression)
+                    .is_some_and(|identity| parameters.contains(identity));
+            }
+            ArenaExprKind::Field { base, .. } => expression = base,
+            _ => return false,
         }
-        _ => false,
     }
 }
 
