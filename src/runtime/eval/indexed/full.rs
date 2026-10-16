@@ -18926,7 +18926,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         }
 
         let list_function = scheme_fixture_function(&program, "use_list");
-        let list_instructions = program
+        let mut list_instructions = program
             .store
             .function_instruction_range(list_function)
             .unwrap();
