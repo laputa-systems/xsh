@@ -7539,9 +7539,27 @@ impl<'a> FullDecoder<'a> {
         fact: FullCheckedExprType,
     ) -> Result<(), IrVerifyError> {
         let ty = self.store.semantic.to_type(fact.type_id)?;
+        let view = self.expression_view(instruction)?;
+        let generic_call_result = match &view {
+            schema::ExprView::Call { function, .. }
+            | schema::ExprView::DirectPureCall { function, .. } => self
+                .store
+                .functions
+                .get(function.id.index())
+                .is_some_and(|function| {
+                    matches!(function.contract, FullCallableContract::Scheme(_))
+                }),
+            schema::ExprView::SelfCall { .. } => IrFunctionId::from_raw(self.owner)
+                .and_then(|id| self.store.functions.get(id.index()))
+                .is_some_and(|function| {
+                    matches!(function.contract, FullCallableContract::Scheme(_))
+                }),
+            _ => false,
+        };
         if !ty.contains_typed_callable()
             && !fact.with_error_source
             && !matches!(ty, Type::ErrorVariant { .. })
+            && !generic_call_result
         {
             return Err(IrVerifyError::new(
                 "checked expression fact is neither callable, a structured error, nor a With error source",
@@ -7577,7 +7595,6 @@ impl<'a> FullDecoder<'a> {
                 ))
             }
         };
-        let view = self.expression_view(instruction)?;
         match view {
             schema::ExprView::Int(_) if matches!(ty, Type::Int | Type::UInt) => {}
             schema::ExprView::Float(_) if ty == Type::Float => {}
@@ -8384,14 +8401,6 @@ impl<'a> FullDecoder<'a> {
             {
                 return Err(IrVerifyError::new(
                     "checked With error source fact is not a result value",
-                ));
-            }
-            if !ty.contains_typed_callable()
-                && !fact.with_error_source
-                && !matches!(ty, Type::ErrorVariant { .. })
-            {
-                return Err(IrVerifyError::new(
-                    "checked expression fact is neither callable, a structured error, nor a With error source",
                 ));
             }
             self.verify_checked_expression_producer(instruction, *fact)?;
@@ -13415,12 +13424,30 @@ impl FullVerifier {
             }
             let ty = store.semantic.to_type(fact.type_id)?;
             let structured_error = matches!(ty, Type::ErrorVariant { .. });
-            if structured_error != (store.tags[instruction] == FullTag::ExprError) {
+            let generic_call_result = store
+                .checked_call_targets
+                .binary_search_by_key(&fact.instruction, |row| row.instruction)
+                .ok()
+                .and_then(|index| {
+                    store
+                        .functions
+                        .get(store.checked_call_targets[index].function.index())
+                })
+                .is_some_and(|function| {
+                    matches!(function.contract, FullCallableContract::Scheme(_))
+                });
+            if (structured_error != (store.tags[instruction] == FullTag::ExprError))
+                && !(structured_error && generic_call_result)
+            {
                 return Err(IrVerifyError::new(
                     "checked error-variant type row does not match its structured-error producer",
                 ));
             }
-            if !ty.contains_typed_callable() && !fact.with_error_source && !structured_error {
+            if !ty.contains_typed_callable()
+                && !fact.with_error_source
+                && !structured_error
+                && !generic_call_result
+            {
                 return Err(IrVerifyError::new(
                     "checked expression type row is neither callable, a structured error, nor a With error source",
                 ));
@@ -17020,6 +17047,7 @@ run true
     fn full_verifier_rejects_forged_generic_call_substitutions() {
         let program = imported_scheme_fixture_after_frontend_drop();
         FullVerifier::verify(&program).unwrap();
+        let identity = scheme_fixture_function(&program, "identity");
         let identity_call = scheme_fixture_call(&program, "identity");
         let projection_call = scheme_fixture_call(&program, "name_of");
         let identity_call_index = identity_call as usize;
@@ -17032,9 +17060,9 @@ run true
         let identity_param = program.store.functions[identity].params.start as usize;
         let projection_result = program
             .store
-            .checked_call_results
+            .checked_expr_types
             .iter()
-            .find(|row| row.instruction == projection_call)
+            .find(|fact| fact.instruction == projection_call)
             .expect("projection result fact exists")
             .type_id;
 
@@ -17090,14 +17118,22 @@ run true
         assert!(FullVerifier::verify(&duplicate_binder).is_err());
 
         let mut wrong_result = program.clone();
-        let result = wrong_result
-            .store
-            .checked_call_results
+        let result = wrong_result.store.checked_expr_types
             .iter_mut()
-            .find(|row| row.instruction == identity_call)
+            .find(|fact| fact.instruction == identity_call)
             .expect("identity result fact exists");
         result.type_id = projection_result;
         assert!(FullVerifier::verify(&wrong_result).is_err());
+
+        let mut missing_result = program.clone();
+        let result = missing_result
+            .store
+            .checked_expr_types
+            .iter()
+            .position(|fact| fact.instruction == identity_call)
+            .expect("identity result fact exists");
+        missing_result.store.checked_expr_types.remove(result);
+        assert!(FullVerifier::verify(&missing_result).is_err());
 
         let mut missing_target_marker = program.clone();
         missing_target_marker.store.checked_call_target_required[identity_call_index] = false;
@@ -17235,6 +17271,49 @@ run true
         duplicate_binder_read.store.data[projection_instruction] =
             IrData::from_range(IrRange::new(start, 3));
         assert!(FullVerifier::verify(&duplicate_binder_read).is_err());
+    }
+
+    #[test]
+    fn full_verifier_bounds_forged_shared_scheme_type_dags() {
+        let mut program = imported_scheme_fixture_after_frontend_drop();
+        let identity = scheme_fixture_function(&program, "identity");
+        let scheme_id = match program.store.functions[identity].contract {
+            FullCallableContract::Scheme(scheme_id) => scheme_id,
+            FullCallableContract::Ground(_) => panic!("identity has a generic scheme"),
+        };
+        let scheme = program.store.schemes[scheme_id.index()];
+        let parameter_range = scheme.params.bounds(program.store.scheme_params.len()).unwrap();
+        let leaf = program.store.scheme_params[parameter_range.start].ty;
+        let mut left = leaf;
+        let mut right = leaf;
+        for _ in 0..48 {
+            let left_id = SchemeTypeId::new(program.store.scheme_types.len()).unwrap();
+            program.store.scheme_types.push(schemes::FullSchemeTypeNode {
+                first: left.raw(),
+                second: left.raw(),
+                children: IrRange::new(0, 0),
+                tag: schema::FullSchemeTypeTag::Map,
+                reserved: [0; 3],
+            });
+            left = left_id;
+
+            let right_id = SchemeTypeId::new(program.store.scheme_types.len()).unwrap();
+            program.store.scheme_types.push(schemes::FullSchemeTypeNode {
+                first: right.raw(),
+                second: right.raw(),
+                children: IrRange::new(0, 0),
+                tag: schema::FullSchemeTypeTag::Map,
+                reserved: [0; 3],
+            });
+            right = right_id;
+        }
+        program.store.scheme_params[parameter_range.start].ty = left;
+        program.store.schemes[scheme_id.index()].return_type = right;
+        let fact_range = scheme.body_facts.bounds(program.store.scheme_body_facts.len()).unwrap();
+        for fact in &mut program.store.scheme_body_facts[fact_range] {
+            fact.ty = left;
+        }
+        assert!(FullVerifier::verify(&program).is_err());
     }
 
     fn pipeline_payload_fixture() -> (FullProgram, usize) {

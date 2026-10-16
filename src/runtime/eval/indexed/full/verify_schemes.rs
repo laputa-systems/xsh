@@ -14,6 +14,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+const SCHEME_TYPE_WORK_PER_NODE: usize = 8;
+const SCHEME_TYPE_WORK_BASE: usize = 128;
+
 struct SchemeScope {
     type_parameters: Vec<FullSchemeTypeParameter>,
     row_parameters: Vec<FullSchemeRowParameter>,
@@ -126,39 +129,15 @@ fn verify_function_schemes(store: &FullStore) -> Result<Vec<Option<SchemeScope>>
             return Err(IrVerifyError::new("generic scheme parameters do not match the function"));
         }
         for function_param in function_params {
-            if function_param.reserved != [0; 3]
-                || function_param.flags & !0b111 != 0
-                || function_param.flags & 2 != 0
-            {
+            if function_param.reserved != [0; 3] {
                 return Err(IrVerifyError::new("generic function parameter metadata is invalid"));
             }
         }
         let scope = make_scope(store, type_parameters, row_parameters)?;
         if function.checked_return_type != IR_NONE {
-            if !scheme_type_is_closed(store, scheme.return_type, 0)? {
-                return Err(IrVerifyError::new(
-                    "generic checked return type exists for an open scheme return",
-                ));
-            }
-            let raw = TypeId::from_raw(function.checked_return_type)
-                .ok_or_else(|| IrVerifyError::new("generic checked return type id is invalid"))?;
-            let checked = store.semantic.to_type(raw)?;
-            ensure_closed_type(checked.clone())?;
-            let expected = instantiate_scheme_type(
-                store,
-                &scope,
-                scheme.return_type,
-                &CallSubstitution {
-                    types: Vec::new(),
-                    rows: Vec::new(),
-                },
-                0,
-            )?;
-            if !checked.matches_expected(&expected) {
-                return Err(IrVerifyError::new(
-                    "generic checked return type disagrees with its scheme",
-                ));
-            }
+            return Err(IrVerifyError::new(
+                "generic function duplicates its scheme return type",
+            ));
         }
         scopes[scheme_index] = Some(scope);
     }
@@ -714,6 +693,7 @@ fn verify_scheme_body_facts(
             .body_facts
             .bounds(store.scheme_body_facts.len())
             .ok_or_else(|| IrVerifyError::new("scheme body fact range is invalid"))?;
+        let mut equality_cache = BTreeMap::new();
         let facts = &store.scheme_body_facts[fact_range.clone()];
         let mut fact_by_instruction = BTreeMap::new();
         let mut expression_facts = BTreeMap::new();
@@ -750,7 +730,7 @@ fn verify_scheme_body_facts(
             as usize;
         let bare_tail = match tail_facts.as_slice() {
             [(instruction, ty)] if *instruction == statement_values[0] => {
-                if !scheme_type_equal(store, *ty, scheme.return_type, 0)? {
+                if !scheme_type_equal(store, *ty, scheme.return_type, &mut equality_cache, 0)? {
                     return Err(IrVerifyError::new("generic body tail does not match its scheme return"));
                 }
                 true
@@ -759,7 +739,7 @@ fn verify_scheme_body_facts(
                 let Some(&value_type) = expression_facts.get(&value_instruction) else {
                     return Err(IrVerifyError::new("generic value expression has no body fact"));
                 };
-                if !scheme_type_equal(store, value_type, scheme.return_type, 0)? {
+                if !scheme_type_equal(store, value_type, scheme.return_type, &mut equality_cache, 0)? {
                     return Err(IrVerifyError::new("generic body value does not match its scheme return"));
                 }
                 false
@@ -782,7 +762,7 @@ fn verify_scheme_body_facts(
             let Some(param) = params.get(slot) else {
                 return Err(IrVerifyError::new("generic body reads a parameter outside its function"));
             };
-            if !scheme_type_equal(store, param.ty, scheme.return_type, 0)? {
+            if !scheme_type_equal(store, param.ty, scheme.return_type, &mut equality_cache, 0)? {
                 return Err(IrVerifyError::new("generic bare tail parameter disagrees with its return scheme"));
             }
             let encoded_expressions = instruction_range
@@ -828,7 +808,7 @@ fn verify_scheme_body_facts(
         let Some(param) = scheme_params.get(root_slot) else {
             return Err(IrVerifyError::new("generic body reads a parameter outside its function"));
         };
-        if !scheme_type_equal(store, root_fact_type, param.ty, 0)? {
+        if !scheme_type_equal(store, root_fact_type, param.ty, &mut equality_cache, 0)? {
             return Err(IrVerifyError::new("generic parameter fact disagrees with its scheme"));
         }
 
@@ -847,7 +827,7 @@ fn verify_scheme_body_facts(
             let fact_type = *expression_facts
                 .get(&instruction)
                 .ok_or_else(|| IrVerifyError::new("generic projection has no body fact"))?;
-            if !scheme_type_equal(store, fact_type, projected_type, 0)? {
+            if !scheme_type_equal(store, fact_type, projected_type, &mut equality_cache, 0)? {
                 return Err(IrVerifyError::new("generic projection fact disagrees with its field"));
             }
             if !path_instructions.insert(instruction) {
@@ -907,22 +887,10 @@ fn verify_call_instantiations(
             return Err(IrVerifyError::new("checked call targets are duplicated"));
         }
     }
-    let mut result_by_instruction = BTreeMap::new();
-    let mut previous_result = None;
-    for result in &store.checked_call_results {
-        if previous_result.is_some_and(|previous| previous >= result.instruction) {
-            return Err(IrVerifyError::new("checked call results are not strictly ordered"));
-        }
-        previous_result = Some(result.instruction);
-        if result_by_instruction.insert(result.instruction, result.type_id).is_some() {
-            return Err(IrVerifyError::new("checked call results are duplicated"));
-        }
-    }
     let mut instantiation_coverage = vec![false; store.call_instantiations.len()];
     let mut type_argument_coverage = vec![false; store.call_type_arguments.len()];
     let mut row_argument_coverage = vec![false; store.call_row_arguments.len()];
     let mut row_field_coverage = vec![false; store.call_row_fields.len()];
-    let mut result_coverage = vec![false; store.checked_call_results.len()];
     let mut instantiations = BTreeMap::new();
     let mut previous_instantiation = None;
 
@@ -986,10 +954,9 @@ fn verify_call_instantiations(
             scope,
             &substitution,
         )?;
-        let result = result_by_instruction
-            .get(&instantiation.instruction)
+        let result = checked_expression_type_id(store, instantiation.instruction)
             .ok_or_else(|| IrVerifyError::new("generic call has no checked result type"))?;
-        let checked_result = store.semantic.to_type(*result)?;
+        let checked_result = store.semantic.to_type(result)?;
         ensure_closed_type(checked_result.clone())?;
         let expected_result = instantiate_scheme_type(store, scope, scheme.return_type, &substitution, 0)?;
         if checked_result != expected_result {
@@ -1010,18 +977,8 @@ fn verify_call_instantiations(
                 "ground direct call has generic substitution evidence"
             }));
         }
-        if generic != result_by_instruction.contains_key(&instruction) {
-            return Err(IrVerifyError::new(if generic {
-                "generic direct call has no checked result fact"
-            } else {
-                "ground direct call has a generic checked result fact"
-            }));
-        }
-    }
-    for (index, result) in store.checked_call_results.iter().enumerate() {
-        result_coverage[index] = true;
-        if !instantiations.contains_key(&result.instruction) {
-            return Err(IrVerifyError::new("checked generic call result has no instantiation"));
+        if generic && checked_expression_type_id(store, instruction).is_none() {
+            return Err(IrVerifyError::new("generic direct call has no checked result fact"));
         }
     }
     for instruction in 0..store.tags.len() {
@@ -1048,7 +1005,7 @@ fn verify_call_instantiations(
                 .map_err(|_| IrVerifyError::new("generic call instruction is out of bounds"))?;
             if !target_by_instruction.contains_key(&instruction)
                 || !instantiations.contains_key(&instruction)
-                || !result_by_instruction.contains_key(&instruction)
+                || checked_expression_type_id(store, instruction).is_none()
             {
                 return Err(IrVerifyError::new(
                     "generic direct call has incomplete checked evidence",
@@ -1060,7 +1017,6 @@ fn verify_call_instantiations(
         || type_argument_coverage.iter().any(|covered| !covered)
         || row_argument_coverage.iter().any(|covered| !covered)
         || row_field_coverage.iter().any(|covered| !covered)
-        || result_coverage.iter().any(|covered| !covered)
     {
         return Err(IrVerifyError::new("generic call evidence contains unowned rows"));
     }
@@ -1206,17 +1162,23 @@ fn checked_argument_type(
     decoder: &FullDecoder<'_>,
     instruction: usize,
 ) -> Result<Option<Type>, IrVerifyError> {
-    if let Some(result) = store
-        .checked_call_results
-        .binary_search_by_key(&(instruction as u32), |row| row.instruction)
-        .ok()
-    {
+    let instruction = u32::try_from(instruction)
+        .map_err(|_| IrVerifyError::new("checked argument instruction is out of bounds"))?;
+    if let Some(type_id) = checked_expression_type_id(store, instruction) {
         return store
             .semantic
-            .to_type(store.checked_call_results[result].type_id)
+            .to_type(type_id)
             .map(Some);
     }
-    decoder.derive_checked_expression_type(instruction)
+    decoder.derive_checked_expression_type(instruction as usize)
+}
+
+fn checked_expression_type_id(store: &FullStore, instruction: u32) -> Option<TypeId> {
+    store
+        .checked_expr_types
+        .binary_search_by_key(&instruction, |fact| fact.instruction)
+        .ok()
+        .map(|index| store.checked_expr_types[index].type_id)
 }
 
 fn verify_row_evidence_match(
@@ -1290,6 +1252,137 @@ fn verify_row_evidence_match(
     Ok(())
 }
 
+fn scheme_type_equal(
+    store: &FullStore,
+    left: SchemeTypeId,
+    right: SchemeTypeId,
+    compared: &mut BTreeMap<(SchemeTypeId, SchemeTypeId), bool>,
+    depth: usize,
+) -> Result<bool, IrVerifyError> {
+    if left == right {
+        return Ok(true);
+    }
+    if depth > 128 {
+        return Err(IrVerifyError::new("scheme type comparison is too deep"));
+    }
+    let key = if left.raw() < right.raw() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    if let Some(equal) = compared.get(&key) {
+        return Ok(*equal);
+    }
+    if compared.len() >= scheme_type_work_limit(store) {
+        return Err(IrVerifyError::new("scheme type comparison exceeds its work bound"));
+    }
+    let left_node = *store.scheme_type(left)?;
+    let right_node = *store.scheme_type(right)?;
+    let equal = if left_node.tag != right_node.tag {
+        false
+    } else {
+        match left_node.tag {
+        FullSchemeTypeTag::Ground => left_node.first == right_node.first,
+        FullSchemeTypeTag::Parameter => left_node.first == right_node.first,
+        FullSchemeTypeTag::List
+        | FullSchemeTypeTag::Stream
+        | FullSchemeTypeTag::Set
+        | FullSchemeTypeTag::Optional => scheme_type_equal(
+            store,
+            SchemeTypeId::from_raw(left_node.first)?,
+            SchemeTypeId::from_raw(right_node.first)?,
+            compared,
+            depth + 1,
+        )?,
+        FullSchemeTypeTag::Map | FullSchemeTypeTag::Result => {
+            scheme_type_equal(
+                store,
+                SchemeTypeId::from_raw(left_node.first)?,
+                SchemeTypeId::from_raw(right_node.first)?,
+                compared,
+                depth + 1,
+            )? && scheme_type_equal(
+                store,
+                SchemeTypeId::from_raw(left_node.second)?,
+                SchemeTypeId::from_raw(right_node.second)?,
+                compared,
+                depth + 1,
+            )?
+        }
+        FullSchemeTypeTag::Record => {
+            let left_fields = bounded(left_node.children, &store.scheme_fields, "scheme record field range is invalid")?;
+            let right_fields = bounded(right_node.children, &store.scheme_fields, "scheme record field range is invalid")?;
+            if left_fields.len() != right_fields.len() {
+                false
+            } else if left_node.first != right_node.first {
+                false
+            } else {
+                let mut equal = true;
+                for (left_field, right_field) in left_fields.iter().zip(right_fields) {
+                    if store.string(left_field.name)? != store.string(right_field.name)?
+                        || !scheme_type_equal(
+                            store,
+                            left_field.ty,
+                            right_field.ty,
+                            compared,
+                            depth + 1,
+                        )?
+                    {
+                        equal = false;
+                        break;
+                    }
+                }
+                equal
+            }
+        }
+        FullSchemeTypeTag::Union => {
+            let left_children = bounded(left_node.children, &store.scheme_children, "scheme union range is invalid")?;
+            let right_children = bounded(right_node.children, &store.scheme_children, "scheme union range is invalid")?;
+            if left_children.len() != right_children.len() {
+                false
+            } else {
+                let mut equal = true;
+                for (left_child, right_child) in left_children.iter().zip(right_children) {
+                    if !scheme_type_equal(
+                        store,
+                        *left_child,
+                        *right_child,
+                        compared,
+                        depth + 1,
+                    )? {
+                        equal = false;
+                        break;
+                    }
+                }
+                equal
+            }
+        }
+        FullSchemeTypeTag::Validated => {
+            let left_validation = store.scheme_validations.get(left_node.second as usize);
+            let right_validation = store.scheme_validations.get(right_node.second as usize);
+            left_validation == right_validation
+                && scheme_type_equal(
+                    store,
+                    SchemeTypeId::from_raw(left_node.first)?,
+                    SchemeTypeId::from_raw(right_node.first)?,
+                    compared,
+                    depth + 1,
+                )?
+        }
+        }
+    };
+    compared.insert(key, equal);
+    Ok(equal)
+}
+
+fn scheme_type_work_limit(store: &FullStore) -> usize {
+    store
+        .scheme_types
+        .len()
+        .saturating_mul(SCHEME_TYPE_WORK_PER_NODE)
+        .saturating_add(SCHEME_TYPE_WORK_BASE)
+}
+
 fn instantiate_scheme_type(
     store: &FullStore,
     scope: &SchemeScope,
@@ -1297,9 +1390,24 @@ fn instantiate_scheme_type(
     substitution: &CallSubstitution,
     depth: usize,
 ) -> Result<Type, IrVerifyError> {
+    let mut remaining = scheme_type_work_limit(store);
+    instantiate_scheme_type_inner(store, scope, id, substitution, depth, &mut remaining)
+}
+
+fn instantiate_scheme_type_inner(
+    store: &FullStore,
+    scope: &SchemeScope,
+    id: SchemeTypeId,
+    substitution: &CallSubstitution,
+    depth: usize,
+    remaining: &mut usize,
+) -> Result<Type, IrVerifyError> {
     if depth > 128 {
         return Err(IrVerifyError::new("generic call result type nesting is too deep"));
     }
+    *remaining = (*remaining)
+        .checked_sub(1)
+        .ok_or_else(|| IrVerifyError::new("generic call type materialization exceeds its work bound"))?;
     let node = store.scheme_type(id)?;
     let ty = match node.tag {
         FullSchemeTypeTag::Ground => {
@@ -1314,23 +1422,23 @@ fn instantiate_scheme_type(
             }
             substitution.types[binder].clone()
         }
-        FullSchemeTypeTag::List => Type::List(Box::new(instantiate_scheme_type(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1)?)),
-        FullSchemeTypeTag::Stream => Type::Stream(Box::new(instantiate_scheme_type(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1)?)),
-        FullSchemeTypeTag::Set => Type::Set(Box::new(instantiate_scheme_type(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1)?)),
-        FullSchemeTypeTag::Optional => Type::Optional(Box::new(instantiate_scheme_type(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1)?)),
+        FullSchemeTypeTag::List => Type::List(Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1, remaining)?)),
+        FullSchemeTypeTag::Stream => Type::Stream(Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1, remaining)?)),
+        FullSchemeTypeTag::Set => Type::Set(Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1, remaining)?)),
+        FullSchemeTypeTag::Optional => Type::Optional(Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1, remaining)?)),
         FullSchemeTypeTag::Map => Type::Map(
-            Box::new(instantiate_scheme_type(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1)?),
-            Box::new(instantiate_scheme_type(store, scope, SchemeTypeId::from_raw(node.second)?, substitution, depth + 1)?),
+            Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1, remaining)?),
+            Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.second)?, substitution, depth + 1, remaining)?),
         ),
         FullSchemeTypeTag::Result => Type::Result(
-            Box::new(instantiate_scheme_type(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1)?),
-            Box::new(instantiate_scheme_type(store, scope, SchemeTypeId::from_raw(node.second)?, substitution, depth + 1)?),
+            Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1, remaining)?),
+            Box::new(instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.second)?, substitution, depth + 1, remaining)?),
         ),
         FullSchemeTypeTag::Record => {
             let mut fields = BTreeMap::new();
             for field in bounded(node.children, &store.scheme_fields, "scheme record field range is invalid")? {
                 let name = Name::intern(store.string(field.name)?);
-                let ty = instantiate_scheme_type(store, scope, field.ty, substitution, depth + 1)?;
+                let ty = instantiate_scheme_type_inner(store, scope, field.ty, substitution, depth + 1, remaining)?;
                 if fields.insert(name, ty).is_some() {
                     return Err(IrVerifyError::new("scheme record fields are duplicated"));
                 }
@@ -1351,7 +1459,7 @@ fn instantiate_scheme_type(
         FullSchemeTypeTag::Union => {
             let members = bounded(node.children, &store.scheme_children, "scheme union child range is invalid")?
                 .iter()
-                .map(|child| instantiate_scheme_type(store, scope, *child, substitution, depth + 1))
+                .map(|child| instantiate_scheme_type_inner(store, scope, *child, substitution, depth + 1, remaining))
                 .collect::<Result<Vec<_>, _>>()?;
             if crate::sema::types::union_member_error(&members).is_some() {
                 return Err(IrVerifyError::new("instantiated generic union is invalid"));
@@ -1359,7 +1467,7 @@ fn instantiate_scheme_type(
             Type::Union(members)
         }
         FullSchemeTypeTag::Validated => {
-            let base = instantiate_scheme_type(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1)?;
+            let base = instantiate_scheme_type_inner(store, scope, SchemeTypeId::from_raw(node.first)?, substitution, depth + 1, remaining)?;
             let row = *store
                 .scheme_validations
                 .get(node.second as usize)
@@ -1373,76 +1481,6 @@ fn instantiate_scheme_type(
     };
     ensure_closed_type(ty.clone())?;
     Ok(ty)
-}
-
-fn scheme_type_equal(
-    store: &FullStore,
-    left: SchemeTypeId,
-    right: SchemeTypeId,
-    depth: usize,
-) -> Result<bool, IrVerifyError> {
-    if depth > 128 {
-        return Err(IrVerifyError::new("scheme type comparison is too deep"));
-    }
-    let left = store.scheme_type(left)?;
-    let right = store.scheme_type(right)?;
-    if left.tag != right.tag {
-        return Ok(false);
-    }
-    match left.tag {
-        FullSchemeTypeTag::Ground => Ok(left.first == right.first),
-        FullSchemeTypeTag::Parameter => Ok(left.first == right.first),
-        FullSchemeTypeTag::List
-        | FullSchemeTypeTag::Stream
-        | FullSchemeTypeTag::Set
-        | FullSchemeTypeTag::Optional => scheme_type_equal(
-            store,
-            SchemeTypeId::from_raw(left.first)?,
-            SchemeTypeId::from_raw(right.first)?,
-            depth + 1,
-        ),
-        FullSchemeTypeTag::Map | FullSchemeTypeTag::Result => {
-            Ok(scheme_type_equal(store, SchemeTypeId::from_raw(left.first)?, SchemeTypeId::from_raw(right.first)?, depth + 1)?
-                && scheme_type_equal(store, SchemeTypeId::from_raw(left.second)?, SchemeTypeId::from_raw(right.second)?, depth + 1)?)
-        }
-        FullSchemeTypeTag::Record => {
-            if left.first != right.first {
-                return Ok(false);
-            }
-            let left_fields = bounded(left.children, &store.scheme_fields, "scheme record field range is invalid")?;
-            let right_fields = bounded(right.children, &store.scheme_fields, "scheme record field range is invalid")?;
-            if left_fields.len() != right_fields.len() {
-                return Ok(false);
-            }
-            for (left, right) in left_fields.iter().zip(right_fields) {
-                if store.string(left.name)? != store.string(right.name)?
-                    || !scheme_type_equal(store, left.ty, right.ty, depth + 1)?
-                {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-        FullSchemeTypeTag::Union => {
-            let left_children = bounded(left.children, &store.scheme_children, "scheme union range is invalid")?;
-            let right_children = bounded(right.children, &store.scheme_children, "scheme union range is invalid")?;
-            if left_children.len() != right_children.len() {
-                return Ok(false);
-            }
-            for (left, right) in left_children.iter().zip(right_children) {
-                if !scheme_type_equal(store, *left, *right, depth + 1)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-        FullSchemeTypeTag::Validated => {
-            let left_validation = store.scheme_validations.get(left.second as usize);
-            let right_validation = store.scheme_validations.get(right.second as usize);
-            Ok(left_validation == right_validation
-                && scheme_type_equal(store, SchemeTypeId::from_raw(left.first)?, SchemeTypeId::from_raw(right.first)?, depth + 1)?)
-        }
-    }
 }
 
 fn decoder_for_instruction(
@@ -1521,53 +1559,6 @@ fn ensure_substitution_type(ty: Type) -> Result<(), IrVerifyError> {
         ));
     }
     Ok(())
-}
-
-fn scheme_type_is_closed(
-    store: &FullStore,
-    id: SchemeTypeId,
-    depth: usize,
-) -> Result<bool, IrVerifyError> {
-    if depth > 128 {
-        return Err(IrVerifyError::new("scheme return type nesting is too deep"));
-    }
-    let node = store.scheme_type(id)?;
-    Ok(match node.tag {
-        FullSchemeTypeTag::Ground => true,
-        FullSchemeTypeTag::Parameter => false,
-        FullSchemeTypeTag::List
-        | FullSchemeTypeTag::Stream
-        | FullSchemeTypeTag::Set
-        | FullSchemeTypeTag::Optional => {
-            scheme_type_is_closed(store, SchemeTypeId::from_raw(node.first)?, depth + 1)?
-        }
-        FullSchemeTypeTag::Map | FullSchemeTypeTag::Result => {
-            scheme_type_is_closed(store, SchemeTypeId::from_raw(node.first)?, depth + 1)?
-                && scheme_type_is_closed(store, SchemeTypeId::from_raw(node.second)?, depth + 1)?
-        }
-        FullSchemeTypeTag::Record => {
-            node.first == IR_NONE
-                && bounded(node.children, &store.scheme_fields, "scheme record field range is invalid")?
-                    .iter()
-                    .map(|field| scheme_type_is_closed(store, field.ty, depth + 1))
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_iter()
-                    .all(|closed| closed)
-        }
-        FullSchemeTypeTag::Union => bounded(
-            node.children,
-            &store.scheme_children,
-            "scheme union range is invalid",
-        )?
-        .iter()
-        .map(|child| scheme_type_is_closed(store, *child, depth + 1))
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .all(|closed| closed),
-        FullSchemeTypeTag::Validated => {
-            scheme_type_is_closed(store, SchemeTypeId::from_raw(node.first)?, depth + 1)?
-        }
-    })
 }
 
 fn bounded<'a, T>(range: IrRange, values: &'a [T], message: &'static str) -> Result<&'a [T], IrVerifyError> {
