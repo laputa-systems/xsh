@@ -19333,7 +19333,7 @@ run true
             "{:?}",
             declarations.diagnostics
         );
-        let program = FullBuilder::build_compact(
+        let mut program = FullBuilder::build_compact(
             &parsed.arena,
             &declarations,
             source,
@@ -19341,12 +19341,24 @@ run true
             source_id,
         )
         .unwrap();
-        let writer_step = program
+        let writer_step_index = program
             .store
             .driver_steps
             .iter()
-            .find(|step| step.writers.len != 0)
+            .position(|step| step.writers.len != 0)
             .expect("the let has a driver writer");
+        let original_location_id = IrLocationId::from_raw(
+            program.store.driver_steps[writer_step_index].location,
+        )
+        .expect("driver writer step has a one-based location ID");
+        let original_location_index = original_location_id.index();
+        let duplicate_location = program.store.locations[original_location_index];
+        let duplicate_source = program.store.location_sources[original_location_index];
+        program.store.locations.push(duplicate_location);
+        program.store.location_sources.push(duplicate_source);
+        program.store.driver_steps[writer_step_index].location =
+            u32::try_from(program.store.locations.len()).unwrap();
+        let writer_step = program.store.driver_steps[writer_step_index];
         assert_eq!(writer_step.location as usize, program.store.locations.len());
         assert_eq!(
             IrLocationId::from_raw(writer_step.location)
@@ -19660,7 +19672,53 @@ pure invoke(n: Int) -> Int { f(n) }
             })
             .expect("script argument driver slot exists");
         let mut invalid_args_slot = (*program).clone();
-        invalid_args_slot.store.driver_slots[args_slot].type_id = int_list;
+        let args_name = invalid_args_slot.store.driver_slots[args_slot].name;
+        let args_step_index = invalid_args_slot
+            .store
+            .driver_steps
+            .iter()
+            .position(|step| {
+                step.slots
+                    .bounds(invalid_args_slot.store.driver_slots.len())
+                    .is_some_and(|slots| slots.contains(&args_slot))
+            })
+            .expect("script argument slot belongs to a driver step");
+        let args_region_index = invalid_args_slot
+            .store
+            .driver_regions
+            .iter()
+            .position(|region| {
+                region
+                    .steps
+                    .bounds(invalid_args_slot.store.driver_steps.len())
+                    .is_some_and(|steps| steps.contains(&args_step_index))
+            })
+            .expect("script argument step belongs to a driver region");
+        let args_region = invalid_args_slot.store.driver_regions[args_region_index];
+        let args_region_steps = args_region
+            .steps
+            .bounds(invalid_args_slot.store.driver_steps.len())
+            .expect("script argument region step range is valid");
+        for step_index in args_region_steps {
+            let slots = invalid_args_slot.store.driver_steps[step_index]
+                .slots
+                .bounds(invalid_args_slot.store.driver_slots.len())
+                .expect("driver step slot range is valid");
+            for slot in &mut invalid_args_slot.store.driver_slots[slots] {
+                if slot.name == args_name {
+                    slot.type_id = int_list;
+                }
+            }
+        }
+        let args_sync = args_region
+            .sync
+            .bounds(invalid_args_slot.store.driver_sync.len())
+            .expect("script argument sync range is valid");
+        let args_sync_row = invalid_args_slot.store.driver_sync[args_sync]
+            .iter_mut()
+            .find(|row| row.name == args_name)
+            .expect("script arguments have a driver sync row");
+        args_sync_row.type_id = int_list;
         assert!(FullVerifier::verify(&invalid_args_slot)
             .unwrap_err()
             .message
@@ -23375,7 +23433,7 @@ pure selected() -> Str {
 
     #[test]
     fn driver_verifier_authenticates_signal_hook_slots() {
-        fn slot_block(program: &FullProgram, step_index: usize) -> usize {
+        fn slot_block_and_count_word(program: &FullProgram, step_index: usize) -> (usize, usize) {
             let step = program.store.driver_steps[step_index];
             let view = program.driver_step_view_absolute(step_index).unwrap();
             let execution = view.execution().unwrap();
@@ -23385,7 +23443,8 @@ pure selected() -> Str {
             Name::decode(&decoder, &mut payload).unwrap();
             Option::<String>::decode(&decoder, &mut payload).unwrap();
             Vec::<BuildStmtId>::decode(&decoder, &mut payload).unwrap();
-            IrBlockId::from_raw(payload.raw().unwrap()).unwrap().index()
+            let slot_block = IrBlockId::from_raw(payload.raw().unwrap()).unwrap().index();
+            (slot_block, step.data.start as usize + payload.index)
         }
 
         let mut sources = SourceMap::new();
@@ -23407,7 +23466,7 @@ pure selected() -> Str {
             .iter()
             .position(|step| step.tag == FullDriverTag::SignalHook)
             .expect("boundary fixture includes a signal hook");
-        let block_index = slot_block(&program, step_index);
+        let (block_index, slot_count_word) = slot_block_and_count_word(&program, step_index);
         let row_start = program.store.blocks[block_index].instructions.start as usize;
         let row_count = program.store.extra[row_start] as usize;
         assert!(row_count >= 2);
@@ -23430,8 +23489,10 @@ pure selected() -> Str {
             .contains("signal hook does not carry every lexical driver slot"));
 
         let mut wrong_slot = program.clone();
-        wrong_slot.store.extra[first_slot] =
-            wrong_slot.store.driver_steps[step_index].slot_count + 1;
+        let missing_slot = wrong_slot.store.driver_steps[step_index].slot_count;
+        wrong_slot.store.driver_steps[step_index].slot_count = missing_slot + 1;
+        wrong_slot.store.extra[slot_count_word] = missing_slot + 1;
+        wrong_slot.store.extra[first_slot] = missing_slot;
         assert!(FullVerifier::verify(&wrong_slot)
             .unwrap_err()
             .message
