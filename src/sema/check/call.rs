@@ -13,6 +13,47 @@ use crate::syntax::arena::{
 use crate::syntax::node::Effect;
 use std::sync::Arc;
 
+fn call_instantiation_error_message(
+    error: crate::sema::constraints::SchemeOperationError,
+) -> String {
+    use crate::sema::constraints::{ConstraintResolutionError, SchemeOperationError};
+    use crate::sema::schemes::SchemeBuildError;
+
+    match error {
+        SchemeOperationError::Resolution(error) => {
+            format!("generic call inference resolution failed: {error:?}")
+        }
+        SchemeOperationError::Build(error) => {
+            let reason = match error {
+                SchemeBuildError::RecoveryType => "argument contains a recovery type",
+                SchemeBuildError::UnresolvedType => "type argument remains unresolved",
+                SchemeBuildError::UnresolvedRow => "row argument remains unresolved",
+                SchemeBuildError::RigidVariable => "argument contains an unbound rigid variable",
+                SchemeBuildError::InvalidValidatedBase => "validated argument has an invalid base",
+                SchemeBuildError::UnboundTypeParameter => "type parameter is unbound",
+                SchemeBuildError::UnboundRowParameter => "row parameter is unbound",
+                SchemeBuildError::UnusedTypeParameter => "type parameter is unused",
+                SchemeBuildError::UnusedRowParameter => "row parameter is unused",
+                SchemeBuildError::DuplicateTypeParameter => "type parameter is duplicated",
+                SchemeBuildError::DuplicateRowParameter => "row parameter is duplicated",
+                SchemeBuildError::RowLacksMismatch => "row evidence violates its lacks set",
+                SchemeBuildError::GeneralizationNotPure => "target cannot be generalized",
+                SchemeBuildError::DynamicType => "argument contains a dynamic type",
+                SchemeBuildError::BodyTypeNotBound => "target body has an unbound type",
+            };
+            format!("generic call instantiation failed: {reason}")
+        }
+        SchemeOperationError::Constraint(conflict) => format!(
+            "generic call constraints conflict: expected {:?}, found {:?}{}",
+            conflict.expected,
+            conflict.actual,
+            conflict
+                .resolution_error
+                .map_or_else(String::new, |error| format!(" ({error:?})")),
+        ),
+    }
+}
+
 fn process_command_argv_item_type_is_valid(ty: &Type) -> bool {
     match ty {
         // A list built before the call has one element type; text and paths
@@ -1312,14 +1353,6 @@ impl Checker {
         }
     }
 
-    pub(super) fn record_pending_function_call(
-        &mut self,
-        span: Span,
-        signature: &super::PendingFunctionSig,
-    ) {
-        self.record_function_call_target(span, signature.definition_target());
-    }
-
     pub(super) fn resolve_pending_call_instantiations(&mut self) {
         for (span, (callable, instantiated)) in
             std::mem::take(&mut self.pending_call_instantiations)
@@ -1332,8 +1365,8 @@ impl Checker {
                     let previous = self.call_instantiations.insert(span, instantiation);
                     assert!(previous.is_none(), "a call instantiation is published once");
                 }
-                Err(_) => {
-                    let message = "generic call leaves an unresolved type or row variable";
+                Err(error) => {
+                    let message = call_instantiation_error_message(error);
                     self.error(span, message, DiagnosticCode::CheckLocalInference);
                 }
             }
@@ -1371,7 +1404,7 @@ impl Checker {
             return Some(self.function_call_contract(&signature, span));
         }
         let signature = self.declaration_inference.pending(declaration)?.clone();
-        let (params, return_ty, explicit_return, instantiation) = if let Some(shape) = signature.provisional() {
+        let (params, return_ty, instantiation) = if let Some(shape) = signature.provisional() {
             (
                 shape
                     .params()
@@ -1379,7 +1412,6 @@ impl Checker {
                     .map(|param| param.signature.clone())
                     .collect(),
                 shape.return_ty().clone(),
-                shape.explicit_return,
                 None,
             )
         } else {
@@ -1406,7 +1438,6 @@ impl Checker {
             (
                 params,
                 instantiated.return_type.clone(),
-                callable.explicit_return(),
                 instantiation,
             )
         };
@@ -1416,7 +1447,6 @@ impl Checker {
             effects: self.declaration_effects(signature.effect_declaration()),
             effect_declaration: signature.effect_declaration(),
             definition_target: signature.definition_target(),
-            explicit_return,
             instantiation,
         })
     }
@@ -1456,7 +1486,6 @@ impl Checker {
             effects: scheme.effects().map(<[_]>::to_vec),
             effect_declaration: signature.effect_declaration(),
             definition_target: signature.definition_target(),
-            explicit_return: scheme.explicit_return(),
             instantiation: call_instantiation,
         }
     }
@@ -3167,6 +3196,22 @@ mod generic_alias_call_tests {
                 .any(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckCallableMismatch)),
             "{:?}",
             rejected.diagnostics
+        );
+    }
+
+    #[test]
+    fn unresolved_generic_call_reports_its_inference_failure() {
+        let output = checked("pure identity(value) { value }\nlet result = identity([])\n");
+        let diagnostic = output
+            .diagnostics
+            .iter()
+            .find(|diagnostic| {
+                diagnostic.code == Some(DiagnosticCode::CheckLocalInference)
+            })
+            .expect("unresolved generic call reports a local inference diagnostic");
+        assert_eq!(
+            diagnostic.message,
+            "generic call instantiation failed: argument contains a recovery type"
         );
     }
 }

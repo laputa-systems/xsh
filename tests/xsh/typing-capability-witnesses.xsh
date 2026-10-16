@@ -156,6 +156,7 @@ test test_typing_exported_scheme_is_independent_of_other_importers { |ctx|
     b"",
     "typing-root-int-after-removal.xsh",
   )?
+  fp"{module_dir}/typing-capability-import-text.xsh".write(text_importer)?
   fp"{module_dir}/typing-capability-import-int.xsh".remove(missing_ok: false)?
   let after_integer_removal = test.run_script(
     ctx,

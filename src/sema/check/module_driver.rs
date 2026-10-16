@@ -814,19 +814,33 @@ mod tests {
             program.symbol_owner().with_current(|| {
                 let output = Checker::check_arena(program, &source);
                 assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+                let body_entries = output.function_body_check_entries;
+                let call_facts = output.call_instantiations.len();
+                let declarations = Checker::compact_declarations(program, output);
+                let lowered = crate::runtime::eval::probe_compact_lower_constructed_bodies(
+                    program,
+                    &declarations,
+                    &source,
+                );
                 (
-                    output.function_body_check_entries,
-                    output.call_instantiations.len(),
+                    body_entries,
+                    call_facts,
+                    lowered.functions,
+                    lowered.constructed_functions,
                 )
             })
         };
 
-        let (one_body_checks, one_call_facts) = check(1);
-        let (many_body_checks, many_call_facts) = check(8);
+        let (one_body_checks, one_call_facts, one_functions, one_constructed) = check(1);
+        let (many_body_checks, many_call_facts, many_functions, many_constructed) = check(8);
         assert_eq!(one_call_facts, 1);
         assert_eq!(many_call_facts, 8);
         assert_eq!(one_body_checks, many_body_checks);
-        assert!(one_body_checks > 0);
+        assert_eq!(one_body_checks, 2);
+        assert_eq!(one_functions, 2);
+        assert_eq!(many_functions, one_functions);
+        assert_eq!(one_constructed, 2);
+        assert_eq!(many_constructed, one_constructed);
     }
 
     #[test]

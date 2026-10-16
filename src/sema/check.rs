@@ -541,7 +541,7 @@ pub struct CheckOutput {
     pub resolved_type_expressions: ResolvedTypeExpressions,
     pub resolved_bindings: Arc<ResolvedBindings>,
     assignment_facts: assignment_facts::AssignmentFacts,
-    function_body_check_entries: usize,
+    pub(crate) function_body_check_entries: usize,
     pub static_callable_aliases: BTreeMap<Span, StaticCallableAlias>,
     pub local_binding_types: BTreeMap<Span, Type>,
     pub prepared_constants: super::constants::PreparedConstants,
@@ -1156,7 +1156,7 @@ pub(super) struct PendingCallableShape {
 }
 
 impl PendingCallableShape {
-    pub(super) fn params(&self) -> &[PendingFunctionParamSig] {
+    fn params(&self) -> &[PendingFunctionParamSig] {
         &self.params
     }
 
@@ -1194,7 +1194,6 @@ pub(super) struct FunctionCallContract {
     pub(super) effects: Option<Vec<Effect>>,
     pub(super) effect_declaration: Option<EffectDeclarationId>,
     pub(super) definition_target: Option<CheckedFunctionTarget>,
-    pub(super) explicit_return: bool,
     instantiation: Option<PendingCallInstantiation>,
 }
 
@@ -1252,16 +1251,8 @@ impl FunctionSig {
         })
     }
 
-    pub(super) fn kind(&self) -> super::schemes::SchemeCallableKind {
-        self.scheme.kind()
-    }
-
     pub(super) fn effect_declaration(&self) -> Option<EffectDeclarationId> {
         self.effect_declaration
-    }
-
-    pub(super) fn is_alias(&self) -> bool {
-        self.is_alias
     }
 
     pub(super) fn definition(&self) -> Option<Span> {

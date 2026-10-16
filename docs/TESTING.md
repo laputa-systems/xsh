@@ -518,6 +518,11 @@ settings, and treat single-run latency changes as inconclusive.
 - `xsht runtime-stats --json REPORT SCRIPT` reports construction, controller,
   and `par-map` worker allocation; pair memory claims with a host RSS check.
   It and `xsht frontend-stats` are not listed in `xsht --help`.
+- `xsht frontend-stats` reports `function_body_check_entries` per file. This is
+  the number of function bodies entered by that file's final checker instance;
+  effect probes and historical module-cache checks are separate work. Its
+  semantic retained-byte total sums stage-specific retained estimates, not one
+  simultaneously live object graph.
 
 ### Profile btop
 
