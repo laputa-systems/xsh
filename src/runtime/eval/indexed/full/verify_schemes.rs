@@ -276,7 +276,7 @@ fn verify_scheme_tables(
             if effects.contains(effect) {
                 return Err(IrVerifyError::new("generic scheme effects are duplicated"));
             }
-            effects.push(*effect);
+            effects.push(effect.clone());
         }
         for param in params {
             super::scheme_type_physical_kind(store, param.ty)?;
