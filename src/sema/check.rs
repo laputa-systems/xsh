@@ -1788,6 +1788,7 @@ pub struct Checker {
     deferred_effect_checks: Vec<DeferredEffectCheck>,
     authoritative_effect_graph: bool,
     module_diagnostic_position: usize,
+    function_body_check_entries: usize,
     effect_graph: EffectGraph,
     effect_summaries: BTreeMap<EffectDeclarationId, EffectSummary>,
     /// Set by a probe that read a callee's effects from a module-value type
@@ -2174,6 +2175,7 @@ impl Checker {
             deferred_effect_checks: Vec::new(),
             authoritative_effect_graph: false,
             module_diagnostic_position: 0,
+            function_body_check_entries: 0,
             effect_graph: EffectGraph::default(),
             effect_summaries: BTreeMap::new(),
             provisional_effects_read: std::cell::Cell::new(false),

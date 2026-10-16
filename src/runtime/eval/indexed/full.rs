@@ -19022,6 +19022,10 @@ run true
 
     fn imported_scheme_fixture_after_frontend_drop() -> FullProgram {
         let entry_source = "use model\nproc main() [error] -> Result[Unit] {\n  assert model.identity(false) == false\n  assert model.name_of({name: \"package\", version: \"1.0\"}) == \"package\"\n  return Ok()\n}\n";
+        imported_scheme_fixture_after_frontend_drop_with_entry(entry_source)
+    }
+
+    fn imported_scheme_fixture_after_frontend_drop_with_entry(entry_source: &str) -> FullProgram {
         let model_source = "##! Exports used by the generic callable verifier.\n## Returns its input unchanged.\nexport pure identity(value) { value }\n## Projects the package name.\nexport pure name_of(value) { value.name }\n## Exposes a declared dynamic contract.\nexport pure dynamic(value: Any) -> Any { value }\n";
         let mut sources = SourceMap::new();
         let entry_source_id = sources.add_file("entry.xsh", entry_source);
@@ -22398,7 +22402,9 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
 
     #[test]
     fn full_verifier_rejects_forged_generic_rows_and_body_facts() {
-        let program = imported_scheme_fixture_after_frontend_drop();
+        let program = imported_scheme_fixture_after_frontend_drop_with_entry(
+            "use model\nproc main() [error] -> Result[Unit] {\n  assert model.identity(false) == false\n  assert model.name_of({name: \"package\", version: 1}) == \"package\"\n  return Ok()\n}\n",
+        );
         FullVerifier::verify(&program).unwrap();
         let projection_call = scheme_fixture_call(&program, "name_of");
         let projection_instantiation = program

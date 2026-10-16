@@ -4517,6 +4517,10 @@ impl Checker {
         {
             return;
         }
+        self.function_body_check_entries = self
+            .function_body_check_entries
+            .checked_add(1)
+            .expect("function body check entry count overflowed");
         let saved_capture_scopes = self.scopes.clone();
         self.collect_function_local_constraints(arena, source, def, pure);
         let enclosing_boundary = self.enter_callable_boundary();

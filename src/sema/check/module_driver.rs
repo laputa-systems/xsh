@@ -786,7 +786,66 @@ mod tests {
                 }
                 assert_no_inference_in_scheme_type(scheme.return_type());
             }
+            if let Some(facts) = declaration.scheme_body_facts.as_ref() {
+                for ty in facts
+                    .expression_types()
+                    .values()
+                    .chain(facts.tail_types().values())
+                {
+                    assert_no_inference_in_scheme_type(ty);
+                }
+            }
         }
+    }
+
+    #[test]
+    fn repeated_generic_calls_add_call_facts_without_rechecking_bodies() {
+        let check = |call_count: usize| {
+            let calls = (0..call_count)
+                .map(|value| format!("identity({value})"))
+                .collect::<Vec<_>>()
+                .join(" + ");
+            let source = format!(
+                "pure identity(value) {{ value }}\npure use() -> Int {{ {calls} }}\n"
+            );
+            let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let program = &parsed.arena;
+            program.symbol_owner().with_current(|| {
+                let statements = program
+                    .arena
+                    .stmt_ids(program.statements)
+                    .collect::<Vec<_>>();
+                let mut checker = Checker::new(CheckOptions::default());
+                checker.resolved_bindings = Arc::new(
+                    crate::sema::check::ResolvedBindings::collect(program),
+                );
+                checker.collect_type_imports_arena(program, statements.iter().copied());
+                checker.collect_definitions_arena(
+                    program,
+                    Arc::new(program.clone()),
+                    &source,
+                    statements.iter().copied(),
+                );
+                for &statement in &statements {
+                    checker.check_stmt_arena(program, &source, statement);
+                }
+                assert!(checker.diagnostics.is_empty(), "{:?}", checker.diagnostics);
+                let call_facts = checker
+                    .call_instantiations
+                    .keys()
+                    .chain(checker.pending_call_instantiations.keys())
+                    .collect::<std::collections::BTreeSet<_>>();
+                (checker.function_body_check_entries, call_facts.len())
+            })
+        };
+
+        let (one_body_checks, one_call_facts) = check(1);
+        let (many_body_checks, many_call_facts) = check(8);
+        assert_eq!(one_call_facts, 1);
+        assert_eq!(many_call_facts, 8);
+        assert_eq!(one_body_checks, many_body_checks);
+        assert_eq!(one_body_checks, 2);
     }
 
     #[test]
