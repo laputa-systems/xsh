@@ -3381,9 +3381,16 @@ impl Checker {
         }
         let base_ty = self.check_expr_arena(arena, source, base, None);
         let base_ty = if matches!(base_ty, Type::Inference(_)) {
-            self.type_constraints
-                .resolve(&base_ty)
-                .unwrap_or_else(|_| base_ty.clone())
+            match self.type_constraints.resolve(&base_ty) {
+                Ok(resolved) => resolved,
+                Err(crate::sema::constraints::ConstraintResolutionError::TypeDepth) => {
+                    self.expect_type(&base_ty, &base_ty, span);
+                    return Type::Invalid;
+                }
+                Err(crate::sema::constraints::ConstraintResolutionError::ForeignVariable) => {
+                    panic!("field receiver inference belongs to another checker")
+                }
+            }
         } else {
             base_ty
         };
@@ -4242,6 +4249,23 @@ mod arena_tests {
             assert!(dynamic_checker.diagnostics.iter().any(|diagnostic| {
                 diagnostic.code == Some(crate::diagnostic::DiagnosticCode::CheckDynamicBoundary)
             }));
+        });
+    }
+
+    #[test]
+    fn pure_name_of_projects_different_record_shapes() {
+        let source = r#"
+pure name_of(value) { value.name }
+let package_name: Str = name_of({name: "package", version: "1.0"})
+let enabled: Bool = name_of({name: true, version: 2})
+"#;
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let program = parsed.arena;
+
+        program.symbol_owner().with_current(|| {
+            let checked = Checker::check_arena(&program, source);
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
         });
     }
 
