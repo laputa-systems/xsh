@@ -17705,6 +17705,12 @@ run true
         FullVerifier::verify(&program).unwrap();
         let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
         evaluator.indexed_program = Some(Arc::clone(&program));
+        let use_step = scheme_fixture_use_step(&program, program_name(&program, "model"));
+        let import_flow = evaluator
+            .eval_indexed_driver_step(use_step, Span::new(program.store.source_id, 0, 0))
+            .expect("verified module import has a direct executor")
+            .expect("module import executes");
+        assert!(import_flow.is_some());
         let result = evaluator
             .call_indexed_direct(
                 LoweredFunctionKey::Name(program_name(&program, "answer")),
