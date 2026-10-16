@@ -874,9 +874,8 @@ impl FullBuilder {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        FullSchemeBodyFactKind, FullSchemeTypeTag, SchemeTypeId,
-    };
+    use super::super::FullCodec;
+    use super::{FullSchemeBodyFactKind, FullSchemeTypeTag, SchemeTypeId};
     use crate::sema::schemes::{
         CallInstantiation, RowEvidence, SchemeCallableKind, SchemeParameter, SchemeRowParameter,
         SchemeRowParameterId, SchemeRowTail, SchemeType, SchemeTypeParameterId, TypeScheme,
@@ -885,6 +884,25 @@ mod tests {
     use crate::symbol::Name;
     use crate::syntax::node::Effect;
     use std::collections::{BTreeMap, BTreeSet};
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn factless_pattern_id_encodes_without_an_instruction_tag() {
+        let scratch = Rc::new(RefCell::new(super::super::BuildScratch::default()));
+        let pattern = scratch
+            .borrow_mut()
+            .pattern(super::super::BuildPatternRow::Wildcard);
+        let mut builder = super::super::FullBuilder::new(crate::source::SourceId::new(0));
+        builder.active_scratch = Some(scratch);
+        let mut output = Vec::new();
+
+        pattern.encode(&mut builder, &mut output).unwrap();
+
+        assert_eq!(output, [0]);
+        assert!(builder.store.tags.is_empty());
+        assert_eq!(builder.store.patterns, [super::super::FullPatternTag::Wildcard]);
+        assert_eq!(builder.store.pattern_data.len(), 1);
+    }
 
     #[test]
     fn build_instruction_resolution_skips_empty_rows_and_keeps_forwarded_ids() {
