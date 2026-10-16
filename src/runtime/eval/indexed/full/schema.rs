@@ -1994,6 +1994,27 @@ macro_rules! driver_verify_field {
             ));
         }
     };
+    ($ty:ty, $decoder:ident, $payload:ident, $expected:ident, $child:ident, identity) => {
+        let binding_identity = u32::decode($decoder, $payload)?;
+        let identity = $decoder
+            .store
+            .binding_identities
+            .get(binding_identity as usize)
+            .ok_or_else(|| IrVerifyError::new("driver binding identity is out of bounds"))?;
+        if identity.flags & !1 != 0 || identity.reserved != [0; 3] {
+            return Err(IrVerifyError::new("driver binding identity metadata is invalid"));
+        }
+        let name = $decoder.store.string(identity.name)?;
+        if name.is_empty() {
+            return Err(IrVerifyError::new("driver binding identity name is empty"));
+        }
+        if identity.owner != IR_NONE {
+            $decoder.store.string(identity.owner)?;
+        }
+        if identity.flags & 1 != 0 && (name != "args" || identity.owner != IR_NONE) {
+            return Err(IrVerifyError::new("built-in binding identity is invalid"));
+        }
+    };
 }
 
 macro_rules! driver_schema {
