@@ -18559,10 +18559,11 @@ pure use_bool() -> Bool { let value = false; identity(value) }
                 let Ok(decode::CallArgView::Splice(value)) = argument else {
                     continue;
                 };
-                if matches!(
-                    decoder.expression_view(value.raw() as usize),
-                    Ok(schema::ExprView::List(mut values)) if values.next().is_none()
-                ) {
+                let empty_list = match decoder.expression_view(value.raw() as usize) {
+                    Ok(schema::ExprView::List(mut values)) => values.next().is_none(),
+                    _ => false,
+                };
+                if empty_list {
                     return true;
                 }
             }
