@@ -18,7 +18,7 @@ use crate::sema::schemes::{
 use crate::syntax::arena::{
     ArenaBindingTargetKind, ArenaChild, ArenaModuleContractEntryKind, ArenaProgram, ArenaRange,
     ArenaStmtKind, ArenaTypeDef, ArenaTypeDefBody, ArenaUserModule, BlockId, ErrorDefId, ExprId,
-    FunctionDefId, SugarView, TypeDefId, TypeExprId,
+    FunctionDefId, StmtId, SugarView, TypeDefId, TypeExprId,
 };
 use std::sync::Arc;
 

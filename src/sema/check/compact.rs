@@ -100,7 +100,7 @@ pub struct CompactBodyFacts {
     pub(crate) selected_function_calls:
         FxHashMap<ExprId, super::CheckedFunctionTarget>,
     pub(crate) call_instantiations:
-        FxHashMap<ExprId, super::schemes::CallInstantiation>,
+        FxHashMap<ExprId, crate::sema::schemes::CallInstantiation>,
     pub(crate) selected_function_references:
         BTreeMap<Span, (super::CheckedFunctionTarget, Option<Type>)>,
     pub(crate) statically_resolved_calls: FxHashSet<ExprId>,

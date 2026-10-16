@@ -11,6 +11,7 @@ use crate::syntax::arena::{
     ArenaCallArg, ArenaCallArgKind, ArenaExprKind, ArenaProgram, ArenaRange, ExprId,
 };
 use crate::syntax::node::Effect;
+use std::sync::Arc;
 
 fn process_command_argv_item_type_is_valid(ty: &Type) -> bool {
     match ty {
