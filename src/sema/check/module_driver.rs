@@ -1055,13 +1055,13 @@ mod tests {
             .fields();
         assert_eq!(first_row.len(), 1);
         assert_eq!(
-            first_row.iter().next().map(|(name, ty)| (name.as_str(), ty)),
-            Some(("version", &crate::sema::check::Type::Str))
+            first_row.get(&program.symbol_owner().intern("version")),
+            Some(&crate::sema::check::Type::Str)
         );
         assert_eq!(second_row.len(), 1);
         assert_eq!(
-            second_row.iter().next().map(|(name, ty)| (name.as_str(), ty)),
-            Some(("enabled", &crate::sema::check::Type::Bool))
+            second_row.get(&program.symbol_owner().intern("enabled")),
+            Some(&crate::sema::check::Type::Bool)
         );
     }
 

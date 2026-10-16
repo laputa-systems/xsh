@@ -573,7 +573,7 @@ impl SchemeType {
                 SchemeType::Ground(ty)
                     if !ty.contains_inference()
                         && !ty.contains_recovery()
-                        && !Self::contains_builtin_parameter(ty) =>
+                        && !SchemeType::contains_builtin_parameter(ty) =>
                 {
                     Some(ty.clone())
                 }

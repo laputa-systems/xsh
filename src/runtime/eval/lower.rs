@@ -7566,7 +7566,7 @@ mod checked_constructor_fact_tests {
         let valid_build = checked.build(&checked.declarations);
         assert!(valid_build.is_ok(), "{valid_build:?}");
         let call = checked.expression_containing("head(prefix: 7, @tail)");
-        let ArenaExprKind::Call { args: call_args, .. } = checked.parsed.arena.arena.expr(call).kind else {
+        let crate::syntax::arena::ArenaExprKind::Call { args: call_args, .. } = checked.parsed.arena.arena.expr(call).kind else {
             panic!("the fixture expression is a call")
         };
         let splice_span = checked
