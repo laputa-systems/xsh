@@ -1549,10 +1549,6 @@ fn prepare_dynamic_module(
             span,
         ));
     }
-    // A dynamically loaded module never prepares standard-library source:
-    // the loading program prepared every applicable implementation before
-    // execution started, and this module links its standard calls to those
-    // already verified functions.
     let (module_sources, parsed) = parse_load_entry_source_arena_only_with_linkage(
         display_path,
         entry_source,
@@ -1573,6 +1569,8 @@ fn prepare_dynamic_module(
         let mut parsed = parsed;
         parsed.arena.root_nominal_namespace = Some(Name::intern(key));
         validate_dynamic_module_top_level(&parsed.arena, display_path, span)?;
+        let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
+        let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
         let module_source_id = module_sources
             .files()
             .first()
@@ -1641,8 +1639,6 @@ fn prepare_dynamic_module(
             })?;
         module_program.set_binding_namespace(binding_namespace);
         let module_program = Arc::new(module_program);
-        let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
-        let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
 
         let harvest_text = Evaluator::module_harvest_source(program, &module_text);
         let harvest_entry = crate::loader::entry_source_from_text(display_path, harvest_text);

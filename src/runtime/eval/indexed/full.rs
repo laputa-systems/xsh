@@ -22487,7 +22487,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             FullCallableContract::Ground(_) => panic!("name_of has a generic scheme"),
         };
         let return_instruction = scheme_fixture_return(&program, "identity");
-        let body_facts = program.store.schemes[identity_scheme.index()]
+        let mut body_facts = program.store.schemes[identity_scheme.index()]
             .body_facts
             .bounds(program.store.scheme_body_facts.len())
             .unwrap();
