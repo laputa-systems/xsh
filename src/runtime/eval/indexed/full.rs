@@ -17695,6 +17695,9 @@ pure use_annotated_empty() -> List[Int] {
   let empty: List[Int] = []
   identity(empty)
 }
+pure use_list_build(tail: List[Int]) -> List[Int] {
+  identity([1, @tail])
+}
 "#;
         let program = fixture("generic-list-arguments.xsh", source);
         FullVerifier::verify(&program).unwrap();
@@ -17761,7 +17764,7 @@ pure use_annotated_empty() -> List[Int] {
         );
 
         let calls = scheme_fixture_calls(&program, "identity");
-        assert_eq!(calls.len(), 1);
+        assert_eq!(calls.len(), 2);
         let annotated_empty_call = calls
             .iter()
             .find(|instruction| {
@@ -17795,6 +17798,43 @@ pure use_annotated_empty() -> List[Int] {
             .unwrap()
             .type_id = uint_list;
         assert!(FullVerifier::verify(&wrong_empty_type).is_err());
+
+        let list_build_call = calls
+            .iter()
+            .find(|instruction| {
+                program
+                    .store
+                    .function_instruction_range(scheme_fixture_function(&program, "use_list_build"))
+                    .unwrap()
+                    .contains(&(**instruction as usize))
+            })
+            .copied()
+            .expect("ListBuild call exists");
+        let list_build_argument =
+            scheme_fixture_call_arguments(&program, list_build_call)[0].1 as usize;
+        let schema::ExprView::ListBuild(mut entries) =
+            decoder.expression_view(list_build_argument).unwrap()
+        else {
+            panic!("generic list argument is an ExprListBuild");
+        };
+        let (first_splice, first_item, _) = entries.next().unwrap().unwrap();
+        let (tail_splice, tail_value, _) = entries.next().unwrap().unwrap();
+        assert!(!first_splice);
+        assert!(tail_splice);
+        let first_item = first_item.raw() as usize;
+        let tail_value = tail_value.raw() as usize;
+        assert_eq!(program.store.tags[first_item], FullTag::ExprInt);
+        assert_eq!(program.store.tags[tail_value], FullTag::ExprParam);
+
+        let mut wrong_list_build_item = program.clone();
+        wrong_list_build_item.store.tags[first_item] = FullTag::ExprParam;
+        wrong_list_build_item.store.data[first_item] = wrong_list_build_item.store.data[tail_value];
+        let error = FullVerifier::verify(&wrong_list_build_item).unwrap_err();
+        assert!(
+            error.message.contains("generic list item does not match its checked parameter slot"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]

@@ -1618,6 +1618,65 @@ fn checked_argument_type(
             }
             return Ok(Some(CheckedArgumentType::ListItems(item_types)));
         }
+        schema::ExprView::ListBuild(mut values) => {
+            let mut item_types = Vec::new();
+            for entry in &mut values {
+                let (splice, value, _) = entry?;
+                let Some(actual) = checked_argument_type(
+                    store,
+                    decoder,
+                    value.raw() as usize,
+                    materialization,
+                    depth + 1,
+                )?
+                else {
+                    return Ok(None);
+                };
+                match (splice, actual) {
+                    (true, CheckedArgumentType::EmptyList(None)) => {}
+                    (true, CheckedArgumentType::EmptyList(Some(actual))) => {
+                        let Type::List(item) = actual.unvalidated() else {
+                            return Ok(None);
+                        };
+                        materialization.charge_clone(item)?;
+                        item_types.push(item.as_ref().clone());
+                    }
+                    (true, CheckedArgumentType::Known(actual)) => {
+                        let Type::List(item) = actual.unvalidated() else {
+                            return Ok(None);
+                        };
+                        materialization.charge_clone(item)?;
+                        item_types.push(item.as_ref().clone());
+                    }
+                    (true, CheckedArgumentType::ListItems(items)) => {
+                        let Some(Type::List(item)) =
+                            merge_list_item_types(&items, materialization)?
+                        else {
+                            if items.is_empty() {
+                                continue;
+                            }
+                            return Ok(None);
+                        };
+                        item_types.push(*item);
+                    }
+                    (false, CheckedArgumentType::Known(actual)) => item_types.push(actual),
+                    (false, CheckedArgumentType::ListItems(items)) => {
+                        let Some(actual) = merge_list_item_types(&items, materialization)? else {
+                            return Ok(None);
+                        };
+                        item_types.push(actual);
+                    }
+                    (false, CheckedArgumentType::EmptyList(Some(actual))) => {
+                        item_types.push(actual);
+                    }
+                    (false, CheckedArgumentType::EmptyList(None)) => return Ok(None),
+                }
+            }
+            if item_types.is_empty() {
+                return Ok(Some(CheckedArgumentType::EmptyList(None)));
+            }
+            return Ok(Some(CheckedArgumentType::ListItems(item_types)));
+        }
         schema::ExprView::Param(slot) if super::driver_owner_index(decoder.owner).is_none() => {
             let (has_local_write, initializer) = decoder.local_immutable_let_initializer(slot)?;
             if has_local_write {
