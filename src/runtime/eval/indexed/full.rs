@@ -6034,6 +6034,14 @@ impl<'a> FullDecoder<'a> {
                 let ty: Option<LoweredType> = FullCodec::decode(&decoder, &mut payload)?;
                 let validation: Option<LoweredTypeCheck> =
                     FullCodec::decode(&decoder, &mut payload)?;
+                let annotation: Option<Type> = FullCodec::decode(&decoder, &mut payload)?;
+                if let Some(annotation) = annotation.as_ref() {
+                    if self.store.semantic.to_type(expected_type_id)? != *annotation {
+                        return Err(IrVerifyError::new(
+                            "driver slot type fact disagrees with its declaration annotation",
+                        ));
+                    }
+                }
                 let mutable: bool = FullCodec::decode(&decoder, &mut payload)?;
                 let value_instruction = *payload
                     .words
