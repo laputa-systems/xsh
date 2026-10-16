@@ -5139,11 +5139,11 @@ impl<'a> FullDecoder<'a> {
                         Option::<LoweredType>::borrow(context, &mut payload)?.map(|ty| ty.id);
                     let validation_type = Option::<LoweredTypeCheck>::borrow(context, &mut payload)?
                         .map(|check| check.ty.id);
+                    let annotation = Option::<Type>::borrow(context, &mut payload)?
+                        .map(|ty| ty.id);
                     let mutable = bool::decode(self, &mut payload)?;
                     let initializer = payload.raw()? as usize;
                     Span::decode(self, &mut payload)?;
-                    let annotation = Option::<Type>::borrow(context, &mut payload)?
-                        .map(|ty| ty.id);
                     payload.finish()?;
                     if target.as_str() == target_name {
                         source = (!mutable).then_some(DriverLocalLetSource {
@@ -16621,6 +16621,15 @@ fn stage_view_decoder(store: &FullStore) -> FullDecoder<'_> {
 }
 
 #[cfg(test)]
+fn function_view_decoder(store: &FullStore, function: usize) -> FullDecoder<'_> {
+    let mut decoder = stage_view_decoder(store);
+    decoder.owner = IrFunctionId::new(function).unwrap().raw();
+    decoder.instruction_range = store.function_instruction_range(function).unwrap();
+    decoder.slot_count = store.functions[function].slot_count;
+    decoder
+}
+
+#[cfg(test)]
 fn assert_expression_instruction_matches(
     actual: decode::ExprInstructionId<'_>,
     expected: BuildExprId,
@@ -18661,7 +18670,6 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
 
         let calls = scheme_fixture_calls(&program, "pick_values");
         assert_eq!(calls.len(), 2);
-        let decoder = stage_view_decoder(&program.store);
         let call_arguments = calls
             .iter()
             .map(|instruction| scheme_fixture_call_arguments(&program, *instruction))
@@ -18676,6 +18684,8 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .position(|instruction| use_empty_instructions.contains(&(*instruction as usize)))
             .expect("fixed empty list call exists");
         let heterogeneous_call = 1 - empty_call;
+        let use_heterogeneous = scheme_fixture_root_function(&program, "use_heterogeneous");
+        let decoder = function_view_decoder(&program.store, use_heterogeneous);
         let list_instruction = call_arguments[heterogeneous_call][1].1 as usize;
         let schema::ExprView::List(mut values) = decoder.expression_view(list_instruction).unwrap()
         else {
@@ -18689,12 +18699,6 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let string_value = list_values[1];
         assert_eq!(program.store.tags[string_value], FullTag::ExprStr);
 
-        let use_heterogeneous = program
-            .store
-            .functions
-            .iter()
-            .position(|function| program.store.string(function.name).unwrap() == "use_heterogeneous")
-            .expect("heterogeneous caller exists");
         let bool_value = program
             .store
             .function_instruction_range(use_heterogeneous)
@@ -18725,6 +18729,8 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let calls = scheme_fixture_calls(&program, "identity");
         assert_eq!(calls.len(), 2);
         let annotated_empty_function = scheme_fixture_root_function(&program, "use_annotated_empty");
+        let annotated_decoder =
+            function_view_decoder(&program.store, annotated_empty_function);
         let annotated_empty_slot = program
             .store
             .function_instruction_range(annotated_empty_function)
@@ -18733,7 +18739,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
                 if program.store.tags[instruction] != FullTag::StmtLet {
                     return None;
                 }
-                match decoder.statement_view(instruction).unwrap() {
+                match annotated_decoder.statement_view(instruction).unwrap() {
                     schema::StmtView::Let {
                         slot,
                         annotation: Some(_),
@@ -18805,8 +18811,12 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             .expect("ListBuild call exists");
         let list_build_argument =
             scheme_fixture_call_arguments(&program, list_build_call)[0].1 as usize;
+        let list_build_function = scheme_fixture_root_function(&program, "use_list_build");
+        let list_build_decoder = function_view_decoder(&program.store, list_build_function);
         let schema::ExprView::ListBuild(mut entries) =
-            decoder.expression_view(list_build_argument).unwrap()
+            list_build_decoder
+                .expression_view(list_build_argument)
+                .unwrap()
         else {
             panic!("generic list argument is an ExprListBuild");
         };
@@ -18958,7 +18968,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
     #[test]
     fn full_verifier_rejects_forged_local_initializer_annotations() {
         let source = "pure identity(value) { value }\n\
-                      pure use_scalar() -> Int {\n\
+                      pure use_scalar() -> Bool {\n\
                         let flag: Bool = false\n\
                         identity(flag)\n\
                       }\n\
@@ -18986,7 +18996,6 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let program = fixture("generic-local-annotation-provenance.xsh", source);
         let _symbols = program.symbol_owner().enter();
         FullVerifier::verify(&program).unwrap();
-        let decoder = stage_view_decoder(&program.store);
 
         for (caller, annotation) in [
             ("use_scalar", Type::Int),
@@ -19002,6 +19011,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             ("use_set", Type::Set(Box::new(Type::UInt))),
         ] {
             let function = scheme_fixture_function(&program, caller);
+            let decoder = function_view_decoder(&program.store, function);
             let instructions = program.store.function_instruction_range(function).unwrap();
             let let_instruction = instructions
                 .clone()
@@ -19064,6 +19074,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         }
 
         let list_function = scheme_fixture_function(&program, "use_list");
+        let list_decoder = function_view_decoder(&program.store, list_function);
         let mut list_instructions = program
             .store
             .function_instruction_range(list_function)
@@ -19075,7 +19086,8 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let string_literal = list_instructions
             .find(|instruction| program.store.tags[*instruction] == FullTag::ExprStr)
             .expect("caller has a string literal");
-        let schema::ExprView::List(mut items) = decoder.expression_view(list_literal).unwrap()
+        let schema::ExprView::List(mut items) =
+            list_decoder.expression_view(list_literal).unwrap()
         else {
             panic!("annotated initializer is a list literal");
         };
