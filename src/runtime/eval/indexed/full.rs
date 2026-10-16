@@ -19248,6 +19248,64 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
     }
 
     #[test]
+    fn full_verifier_authenticates_unsigned_runtime_check_evidence() {
+        let source = "pure identity(value) { value }\n\
+                      pure use_list_uint() -> List[UInt] { identity([1KiB]) }\n\
+                      pure use_dynamic(raw: Any) -> UInt { identity(raw.require(UInt)?) }\n";
+        let program = fixture("generic-checked-value-evidence.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+
+        let list_uint = Type::List(Box::new(Type::UInt));
+        let checked_call = scheme_fixture_calls(&program, "identity")
+            .into_iter()
+            .find(|instruction| {
+                program
+                    .store
+                    .checked_expr_types
+                    .iter()
+                    .find(|fact| fact.instruction == *instruction)
+                    .and_then(|fact| program.store.semantic.to_type(fact.type_id).ok())
+                    .as_ref()
+                    == Some(&list_uint)
+            })
+            .expect("the List[UInt] generic call exists");
+        let argument = scheme_fixture_call_arguments(&program, checked_call)[0].1 as usize;
+        assert_eq!(program.store.tags[argument], FullTag::ExprCheckedValue);
+        let decoder = stage_view_decoder(&program.store);
+        let schema::ExprView::CheckedValue { check, .. } =
+            decoder.expression_view(argument).unwrap()
+        else {
+            panic!("UInt list argument has a checked-value wrapper");
+        };
+        assert_eq!(check.ty.materialize().unwrap(), list_uint);
+        assert!(check.schema.is_none());
+
+        fn replace_check_type(program: &mut FullProgram, instruction: usize, ty: &Type) {
+            let type_id = SemanticPoolBuilder::default()
+                .intern_type(&mut program.store.semantic, ty)
+                .unwrap();
+            let payload = program.store.data[instruction]
+                .range()
+                .bounds(program.store.extra.len())
+                .unwrap();
+            program.store.extra[payload.start + 1] = type_id.raw();
+        }
+
+        for checked_type in [
+            Type::Any,
+            Type::UInt,
+            Type::List(Box::new(Type::Stream(Box::new(Type::UInt)))),
+        ] {
+            let mut forged = program.clone();
+            replace_check_type(&mut forged, argument, &checked_type);
+            assert!(
+                FullVerifier::verify(&forged).is_err(),
+                "unsupported checked-value evidence must fail verification"
+            );
+        }
+    }
+
+    #[test]
     fn checker_rejects_rest_items_outside_their_list_type() {
         let check = |name: &str, source: &str| {
             let mut sources = SourceMap::new();

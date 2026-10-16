@@ -1589,6 +1589,38 @@ fn checked_argument_type(
         ));
     }
     materialization.charge(1)?;
+    if let schema::ExprView::CheckedValue { value, check, .. } =
+        decoder.expression_view(instruction)?
+    {
+        if check.schema.is_some() {
+            return Ok(None);
+        }
+        let checked_type = store
+            .semantic
+            .to_type_with_budget(check.ty.id, &mut materialization.semantic_types)?;
+        ensure_closed_type(&checked_type)?;
+        if !checked_type.has_unsigned_constraint()
+            || !runtime_complete_unsigned_check_type(&checked_type, materialization, 0)?
+        {
+            return Ok(None);
+        }
+        if let Some(source_type) = checked_argument_type(
+            store,
+            decoder,
+            use_instruction,
+            value.raw() as usize,
+            materialization,
+            depth + 1,
+        )? && !checked_runtime_postcondition_source_matches(
+            &source_type,
+            &checked_type,
+            materialization,
+        )?
+        {
+            return Ok(None);
+        }
+        return Ok(Some(CheckedArgumentType::Known(checked_type)));
+    }
     if decoder.is_empty_list_literal_expression(instruction)? {
         return Ok(Some(CheckedArgumentType::EmptyList(None)));
     }
@@ -2254,6 +2286,138 @@ fn initializer_types_match_invariant(
         }
         _ => Ok(false),
     }
+}
+
+fn checked_runtime_postcondition_source_matches(
+    source: &CheckedArgumentType,
+    checked_type: &Type,
+    materialization: &mut SchemeInstantiationBudget,
+) -> Result<bool, IrVerifyError> {
+    match source {
+        CheckedArgumentType::Known(source_type) => {
+            materialization.charge_clone(source_type)?;
+            materialization.charge_clone(checked_type)?;
+            Ok(source_type.contains_any()
+                || source_type.contains_recovery()
+                || source_type.matches_expected(checked_type))
+        }
+        CheckedArgumentType::ListItems(items) => {
+            materialization.charge_clone(checked_type)?;
+            if items.is_empty() {
+                return Ok(expected_list_item(checked_type, false).is_some());
+            }
+            let Some(expected_item) = expected_list_item(checked_type, true) else {
+                return Ok(false);
+            };
+            for item in items {
+                materialization.charge_clone(item)?;
+                materialization.charge_clone(expected_item)?;
+                if !item.contains_any()
+                    && !item.contains_recovery()
+                    && !item.matches_expected(expected_item)
+                {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        CheckedArgumentType::EmptyList(_) => {
+            materialization.charge_clone(checked_type)?;
+            Ok(expected_list_item(checked_type, false).is_some())
+        }
+    }
+}
+
+fn runtime_complete_unsigned_check_type(
+    ty: &Type,
+    materialization: &mut SchemeInstantiationBudget,
+    depth: usize,
+) -> Result<bool, IrVerifyError> {
+    if depth > 128 {
+        return Err(IrVerifyError::new(
+            "generic checked-value type nesting is too deep",
+        ));
+    }
+    materialization.charge(1)?;
+    Ok(match ty {
+        Type::Null
+        | Type::Bool
+        | Type::Int
+        | Type::UInt
+        | Type::Float
+        | Type::Duration
+        | Type::Str
+        | Type::Bytes
+        | Type::Digest
+        | Type::Regex
+        | Type::Path
+        | Type::ErasedRecord
+        | Type::Status
+        | Type::EnvPathList
+        | Type::Error
+        | Type::ErrorFamily(_)
+        | Type::ErrorVariant { .. }
+        | Type::ErrorFacet(_)
+        | Type::ProcessError
+        | Type::Pure
+        | Type::Proc
+        | Type::Command
+        | Type::ProcessHandle
+        | Type::NetJob
+        | Type::FsRoot
+        | Type::FsLock
+        | Type::Unit
+        | Type::Tag(_) => true,
+        Type::List(item) | Type::Optional(item) => {
+            runtime_complete_unsigned_check_type(item, materialization, depth + 1)?
+        }
+        Type::Map(key, value) => {
+            key.is_map_key()
+                && runtime_complete_unsigned_check_type(value, materialization, depth + 1)?
+        }
+        Type::Set(item) => item.is_map_key(),
+        Type::Record(fields) => {
+            let mut complete = true;
+            for field_type in fields.values() {
+                complete &=
+                    runtime_complete_unsigned_check_type(field_type, materialization, depth + 1)?;
+            }
+            complete
+        }
+        Type::Result(success, error) => {
+            runtime_complete_unsigned_check_type(success, materialization, depth + 1)?
+                && runtime_complete_unsigned_check_type(error, materialization, depth + 1)?
+        }
+        Type::Union(members) => {
+            if members.is_empty() {
+                false
+            } else {
+                let mut complete = true;
+                for member in members {
+                    complete &=
+                        runtime_complete_unsigned_check_type(member, materialization, depth + 1)?;
+                }
+                complete
+            }
+        }
+        Type::Validated(validated) => match validated.validation() {
+            Validation::Nominal(_) => false,
+            _ => runtime_complete_unsigned_check_type(
+                validated.base(),
+                materialization,
+                depth + 1,
+            )?,
+        },
+        Type::BuiltinParameter(_)
+        | Type::Inference(_)
+        | Type::Any
+        | Type::Unknown
+        | Type::Invalid
+        | Type::Stream(_)
+        | Type::Module(_)
+        | Type::DynamicModule
+        | Type::Callable(_) => false,
+    })
 }
 
 fn merge_list_item_types(
