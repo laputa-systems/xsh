@@ -6995,6 +6995,7 @@ impl<'a> FullDecoder<'a> {
             schema::ExprView::Bool(_) => Ok(Some(Type::Bool)),
             schema::ExprView::Duration(_) => Ok(Some(Type::Duration)),
             schema::ExprView::Unit => Ok(Some(Type::Unit)),
+            schema::ExprView::Int(_) => Ok(Some(Type::Int)),
             // These operators preserve their scalar type only when both exact
             // operands agree; unsupported or unknown shapes stay unproved.
             schema::ExprView::Binary {
@@ -7374,7 +7375,6 @@ impl<'a> FullDecoder<'a> {
                 }
             }
             schema::ExprView::Null
-            | schema::ExprView::Int(_)
             | schema::ExprView::PreparedRegex(_)
             | schema::ExprView::PreparedConstant(_)
             | schema::ExprView::FunctionRef { .. }
@@ -7595,6 +7595,13 @@ impl<'a> FullDecoder<'a> {
             }
         };
         match view {
+            schema::ExprView::Int(value)
+                if *ty.unvalidated() == Type::UInt && value < 0 =>
+            {
+                return Err(IrVerifyError::new(
+                    "checked UInt integer literal is negative",
+                ));
+            }
             schema::ExprView::Int(_) if matches!(ty, Type::Int | Type::UInt) => {}
             schema::ExprView::Float(_) if ty == Type::Float => {}
             schema::ExprView::Duration(_) if ty == Type::Duration => {}
@@ -17406,8 +17413,9 @@ run true
     fn full_verifier_checks_generic_rest_call_arguments() {
         let source = "pure select(prefix, label: Str, ...items: List[Int]) { prefix }\n\
                       pure use_rest() -> Int {\n\
+                        let prefix = 7\n\
                         let tail: List[Int] = [8, 9]\n\
-                        return select(7, \"label\") + select(7, \"label\", 8, 9)\n\
+                        return select(7, \"label\") + select(prefix, \"label\", 8, 9)\n\
                           + select(7, \"label\", @tail)\n\
                       }\n";
         let program = fixture("generic-rest.xsh", source);
@@ -17485,18 +17493,92 @@ run true
             .clone()
             .find(|instruction| wrong_rest_item.store.tags[*instruction] == FullTag::ExprStr)
             .expect("caller contains a string argument");
+        let mut wrong_rest_item_reference = program.clone();
         let mut wrong_arguments = call_arguments[multiple_rest].clone();
         wrong_arguments[2].1 = u32::try_from(string_value).unwrap();
         replace_scheme_fixture_call_arguments(
-            &mut wrong_rest_item,
+            &mut wrong_rest_item_reference,
             calls[multiple_rest],
             &wrong_arguments,
         );
-        assert!(FullVerifier::verify(&wrong_rest_item).is_err());
+        assert!(FullVerifier::verify(&wrong_rest_item_reference).is_err());
+
+        let splice_item = call_arguments[multiple_rest][2].1 as usize;
+        wrong_rest_item.store.tags[splice_item] = FullTag::ExprStr;
+        wrong_rest_item.store.data[splice_item] = wrong_rest_item.store.data[string_value];
+        let wrong_rest_error = FullVerifier::verify(&wrong_rest_item).unwrap_err();
+        assert!(
+            wrong_rest_error
+                .message
+                .contains("generic call argument does not match its checked parameter slot"),
+            "{}",
+            wrong_rest_error.message
+        );
+
+        let mut wrong_scalar = program.clone();
+        let scalar = call_arguments[empty_rest][0].1 as usize;
+        let string_value = program
+            .store
+            .function_instruction_range(use_rest)
+            .unwrap()
+            .find(|instruction| program.store.tags[*instruction] == FullTag::ExprStr)
+            .expect("caller contains a string argument");
+        wrong_scalar.store.tags[scalar] = FullTag::ExprStr;
+        wrong_scalar.store.data[scalar] = wrong_scalar.store.data[string_value];
+        let wrong_scalar_error = FullVerifier::verify(&wrong_scalar).unwrap_err();
+        assert!(
+            wrong_scalar_error
+                .message
+                .contains("generic call argument does not match its checked parameter slot"),
+            "{}",
+            wrong_scalar_error.message
+        );
 
         let mut nonfinal_rest = program;
         nonfinal_rest.store.params[select_params.start].flags |= 1;
         assert!(FullVerifier::verify(&nonfinal_rest).is_err());
+    }
+
+    #[test]
+    fn full_verifier_preserves_unsigned_integer_generic_arguments() {
+        let source = "pure identity(value) { value }\n\
+                      pure use() -> UInt { identity(1KiB) }\n";
+        let program = fixture("generic-unsigned-literal.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+        let use_function = program
+            .store
+            .functions
+            .iter()
+            .position(|function| program.store.string(function.name).unwrap() == "use")
+            .expect("UInt caller exists");
+        let literal = program
+            .store
+            .function_instruction_range(use_function)
+            .unwrap()
+            .find(|instruction| program.store.tags[*instruction] == FullTag::ExprInt)
+            .expect("size literal lowers to an integer row");
+        let literal_fact = program
+            .store
+            .checked_expr_types
+            .iter()
+            .find(|fact| fact.instruction == literal as u32)
+            .expect("UInt size literal retains its checked type");
+        assert_eq!(
+            program.store.semantic.to_type(literal_fact.type_id).unwrap(),
+            Type::UInt
+        );
+
+        let mut negative_uint = program;
+        let literal_data = negative_uint.store.data[literal].range();
+        let literal_start = literal_data.start as usize;
+        negative_uint.store.extra[literal_start] = u32::MAX;
+        negative_uint.store.extra[literal_start + 1] = u32::MAX;
+        let error = FullVerifier::verify(&negative_uint).unwrap_err();
+        assert!(
+            error.message.contains("checked UInt integer literal is negative"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]

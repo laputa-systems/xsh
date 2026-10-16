@@ -5091,11 +5091,20 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let lowered_result = self.lower_expr_untyped(id, slots, current_function, item_slot);
         let lowered = lowered_result?;
         let with_error_source = self.with_error_source_exprs.contains_key(&id);
+        let checked_uint_literal = self.bodies.expr_types.get(&id).is_some_and(|ty| {
+            ty == &Type::UInt
+                && matches!(
+                    self.scratch.borrow().expressions.get(lowered.index()),
+                    Some(BuildExprRow::Int(_))
+                )
+        });
         let Some(ty) = self
             .bodies
             .expr_types
             .get(&id)
-            .filter(|ty| ty.contains_typed_callable() || with_error_source)
+            .filter(|ty| {
+                ty.contains_typed_callable() || with_error_source || checked_uint_literal
+            })
             .cloned()
         else {
             return Some(lowered);
