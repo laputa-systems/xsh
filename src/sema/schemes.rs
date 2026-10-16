@@ -412,7 +412,6 @@ impl SchemeType {
         match self {
             Self::Ground(ty) => map(ty),
             Self::List(inner)
-            | Self::Map(inner, _)
             | Self::Stream(inner)
             | Self::Set(inner)
             | Self::Optional(inner)

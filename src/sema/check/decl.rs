@@ -9,9 +9,12 @@ use crate::diagnostic::{Diagnostic, DiagnosticCode, Label};
 use crate::sema::check::{
     Binding, ContractParam, FunctionDeclarationId, FunctionParamSig, ModuleContractEntry,
     ModuleContractEntryKind, PendingCallable, PendingCallableShape, PendingFunctionParamSig,
-    PendingFunctionSig, SchemaField, TagVariant, TypeAuthority, standard_record_type,
+    PendingFunctionSig, SchemaField, TagVariant, TypeAuthority, FunctionSig,
+    standard_record_type,
 };
-use crate::sema::schemes::{CallableScheme, SchemeParameter, TypeScheme};
+use crate::sema::schemes::{
+    CallableScheme, SchemeCallableKind, SchemeParameter, SchemeType, TypeScheme,
+};
 use crate::syntax::arena::{
     ArenaBindingTargetKind, ArenaChild, ArenaModuleContractEntryKind, ArenaProgram, ArenaRange,
     ArenaStmtKind, ArenaTypeDef, ArenaTypeDefBody, ArenaUserModule, ErrorDefId, FunctionDefId,
@@ -164,7 +167,7 @@ impl Checker {
                 .params()
                 .iter()
                 .map(|parameter| {
-                    let super::schemes::SchemeType::Ground(ty) = &parameter.ty else {
+                    let SchemeType::Ground(ty) = &parameter.ty else {
                         return None;
                     };
                     Some(FunctionParamSig {
@@ -176,7 +179,7 @@ impl Checker {
                     })
                 })
                 .collect::<Option<Vec<_>>>()?;
-            let super::schemes::SchemeType::Ground(return_ty) = callable.return_type() else {
+            let SchemeType::Ground(return_ty) = callable.return_type() else {
                 return None;
             };
             (
@@ -254,9 +257,9 @@ impl Checker {
             .mark_checked(declaration, signature.clone())
             .ok()?;
         self.publish_function_declaration(program, def_id, match pending.kind {
-            super::schemes::SchemeCallableKind::Pure => CheckedFunctionKind::Pure,
-            super::schemes::SchemeCallableKind::Proc => CheckedFunctionKind::Proc,
-            super::schemes::SchemeCallableKind::Stream => CheckedFunctionKind::Stream,
+            SchemeCallableKind::Pure => CheckedFunctionKind::Pure,
+            SchemeCallableKind::Proc => CheckedFunctionKind::Proc,
+            SchemeCallableKind::Stream => CheckedFunctionKind::Stream,
         }, Some(&signature));
         Some(signature)
     }
@@ -269,7 +272,7 @@ impl Checker {
         let declarations = self
             .declaration_inference
             .pending_entries()
-            .filter_map(|(id, pending)| {
+            .filter_map(|(_, pending)| {
                 let target = pending.definition_target()?;
                 Some((target.definition, pending.effect_declaration()))
             })
@@ -1015,9 +1018,9 @@ impl Checker {
         let declaration = FunctionDeclarationId::new(effect_declaration);
         let signature = PendingFunctionSig {
             kind: match kind {
-                CheckedFunctionKind::Pure => super::schemes::SchemeCallableKind::Pure,
-                CheckedFunctionKind::Proc => super::schemes::SchemeCallableKind::Proc,
-                CheckedFunctionKind::Stream => super::schemes::SchemeCallableKind::Stream,
+                CheckedFunctionKind::Pure => SchemeCallableKind::Pure,
+                CheckedFunctionKind::Proc => SchemeCallableKind::Proc,
+                CheckedFunctionKind::Stream => SchemeCallableKind::Stream,
                 CheckedFunctionKind::CliMain => unreachable!(),
             },
             effect_declaration: Some(effect_declaration),

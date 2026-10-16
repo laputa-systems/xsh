@@ -1006,7 +1006,7 @@ pub(super) struct FunctionSig {
     scheme: Arc<super::schemes::TypeScheme>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct FunctionDeclarationId(EffectDeclarationId);
 
 impl FunctionDeclarationId {
