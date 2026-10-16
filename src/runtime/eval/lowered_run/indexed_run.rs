@@ -1831,6 +1831,7 @@ impl Evaluator {
             ExprViewKind::Null |
             ExprViewKind::Unit |
             ExprViewKind::Int |
+            ExprViewKind::UInt |
             ExprViewKind::Float |
             ExprViewKind::Duration |
             ExprViewKind::Bool |
