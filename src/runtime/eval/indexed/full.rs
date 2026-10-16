@@ -18176,7 +18176,7 @@ run true
                            count += 1\n\
                            pure root_count() -> Int { count }\n";
         let model_source = "##! Exposes the module-local count.\n\
-                           var count: Int = 100\n\
+                           let count: Int = 100\n\
                            ## Returns this module's count.\n\
                            export pure module_count() -> Int { count }\n";
         let mut sources = SourceMap::new();
@@ -18225,7 +18225,7 @@ run true
         let entry_source = "var count: Int = 1\n\
                            count += 1\n\
                            use model\n";
-        let model_source = "var count: Int = 100\n";
+        let model_source = "let count: Int = 100\n";
         let mut sources = SourceMap::new();
         let entry_source_id = sources.add_file("entry.xsh", entry_source);
         let model_source_id = sources.add_file("model.xsh", model_source);
