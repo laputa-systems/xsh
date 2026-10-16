@@ -22479,7 +22479,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
                 .iter()
                 .map(|fact| fact.ty),
         );
-        let append_map = |program: &mut FullProgram, first, second| {
+        let append_map = |program: &mut FullProgram, first: SchemeTypeId, second: SchemeTypeId| {
             let id = SchemeTypeId::new(program.store.scheme_types.len()).unwrap();
             program.store.scheme_types.push(schemes::FullSchemeTypeNode {
                 first: first.raw(),
