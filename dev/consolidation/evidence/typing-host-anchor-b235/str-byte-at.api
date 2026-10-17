@@ -1,0 +1,10 @@
+query: method:Str.byte_at
+status: exact
+
+api: method.Str.byte_at
+kind: method
+purpose: Reads one byte as Int or null.
+contract: The index is a nonnegative byte offset, independent of UTF-8 scalar boundaries. Negative and out-of-range indices return null; there is no configurable fallback argument.
+effects: none
+signature: Str.byte_at(index: Int) -> Int?
+tags: str, byte_at, text, utf8, absence

@@ -1,0 +1,12 @@
+err[check.result-fallback]: `??` requires a Result or Optional value
+  /work/dev/consolidation/evidence/typing-host-anchor-b235/reduced-no-caller.xsh:2:3
+    raw.byte_at(0) ?? 0
+    ^^^^^^^^^^^^^^ `??` requires a Result or Optional value
+
+err[check.local-inference]: material type needs an annotation
+  /work/dev/consolidation/evidence/typing-host-anchor-b235/reduced-no-caller.xsh:2:3
+  pure first_byte(raw) -> Int {
+                  --- type inference started here
+    raw.byte_at(0) ?? 0
+    ^^^ no unique concrete type is established for this value
+xsht check: 1 file in 0.00s (thread time by stage: discover 0.00s, load 0.00s, check 0.00s)
