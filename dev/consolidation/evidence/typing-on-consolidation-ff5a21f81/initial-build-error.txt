@@ -1,0 +1,31 @@
+error[E0004]: non-exhaustive patterns: `ExprViewKind::UInt` not covered
+    --> src/runtime/eval/lowered_run/indexed_run.rs:1482:28
+     |
+1482 |         let result = match view_kind {
+     |                            ^^^^^^^^^ pattern `ExprViewKind::UInt` not covered
+     |
+note: `ExprViewKind` defined here
+    --> src/runtime/eval/indexed/full/schema.rs:81:43
+     |
+  81 |           pub(in crate::runtime::eval) enum ExprViewKind {
+     |                                             ^^^^^^^^^^^^
+...
+ 815 | / instruction_schema! {
+ 816 | |     BuildIntRow => IntView [Int] {
+ 817 | |         Int(value: i64) => IntInt = 0 [0; Operands; FrameApply];
+ 818 | |         Slot(slot: usize) => IntSlot = 1 [0; Operands; FrameApply];
+...    |
+ 886 | |         UInt(value: i64) => ExprUInt = 158 [0; Operands; FrameApply; EagerAtom];
+     | |         ---- not covered
+...    |
+1494 | | }
+     | |_- in this macro invocation
+     = note: the matched value is of type `ExprViewKind`
+     = note: this error originates in the macro `instruction_view_kind` which comes from the expansion of the macro `instruction_schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: ensure that all possible cases are being handled by adding a match arm with a wildcard pattern or an explicit pattern as shown
+     |
+1904 ~             ExprViewKind::TypedCall => return Err(unsupported()),
+1905 ~             ExprViewKind::UInt => todo!(),
+     |
+
+

@@ -1,0 +1,4 @@
+The initial native wrapper's `flock -w 1800 -x 9` exits 1 before Docker starts.
+No native selector executes and docs.generate does not start in this attempt.
+This is a queue timeout, not a passing or failing test result.
+The code checkpoint remains ff5a21f81a55f4757e7deb9d17fe5a69625a4c06.

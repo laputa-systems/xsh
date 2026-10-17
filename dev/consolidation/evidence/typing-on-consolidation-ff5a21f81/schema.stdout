@@ -1,0 +1,11 @@
+
+running 6 tests
+test runtime::eval::indexed::full::schema::tests::frame_apply_strategy_covers_typed_integer_and_boolean_instructions ... ok
+test runtime::eval::indexed::full::schema::tests::frame_apply_strategy_covers_the_ordered_value_cohorts ... ok
+test runtime::eval::indexed::full::schema::tests::pattern_schema_preserves_all_tag_ordinals ... ok
+test runtime::eval::indexed::full::schema::tests::instruction_classes_include_only_operations_that_never_run_script ... ok
+test runtime::eval::indexed::full::schema::tests::eager_atom_classification_matches_schema_rows ... ok
+test runtime::eval::indexed::full::schema::tests::route_witness_capabilities_follow_expression_schema_rows ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 881 filtered out; finished in 0.01s
+

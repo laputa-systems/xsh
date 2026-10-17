@@ -1,0 +1,6 @@
+
+running 1 test
+test runtime::eval::indexed::full::verify_schemes::tests::symbolic_substitution_charges_cloned_type_and_row_evidence ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 886 filtered out; finished in 0.00s
+
