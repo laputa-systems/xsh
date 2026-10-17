@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 lane=$(git rev-parse --show-toplevel)
-products=/home/josh/d/laputa-systems/xsh/.work/wt/typing-successor-0deeb9c7/.work/target-qualification/x86_64-unknown-linux-musl/verification
+products=/home/josh/d/laputa-systems/xsh/.work/wt/typing-host-anchor-b235/.work/target-typing-host-anchor-b235/x86_64-unknown-linux-musl/verification
 scratch=$lane/.work/tmp/corpus
 selectors=$lane/dev/consolidation/typing-corpus/witnesses.tsv
 image=sha256:3b8b01330d40d578781f6391fe25f7b86ef5efdae5628e6eec9bf30487d8852c
 check_products() {
-  printf '%s  %s\n' f19e7d500ec480f17312e3d242a40f76e74e11365e7a86e4ff848f21a32f7b78 "$products/xsh" a333f3452d76b92b0c88a8eee2ff3e8411ca20af8dd3aaf30a4b8562cd98a213 "$products/xsht" | sha256sum -c -
+  printf '%s  %s\n' 96fef96bb1443ffec2d621bb14c2d693e930ad1511d92aa6d8fa00a55e0304ef "$products/xsh" 687ef44beda59d9395ccaacc35b63c247bc906629602e796f9fd24351ef44cb6 "$products/xsht" | sha256sum -c -
 }
 digest_views() {
   python3 "$lane/dev/consolidation/typing-corpus/view_digest.py" "$scratch/original" "$scratch/reduced-final"

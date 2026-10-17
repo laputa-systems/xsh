@@ -17,7 +17,7 @@ site	reason
 64	joint check check.result-fallback in pure sequence_width return; restore declaration group
 65	joint check check.result-fallback in pure decode parameter data; restore declaration group
 66	joint check check.result-fallback in pure decode return; restore declaration group
-70	joint check needs declared optional receiver, host-call evidence or typed map; restore declaration group
+70	joint new-product check retains indirect-local-anchor or method-only receiver evidence gap
 71	joint check needs declared optional receiver, host-call evidence or typed map; restore declaration group
 72	joint check check.result-fallback in pure byte_words parameter data; restore declaration group
 73	joint check check.result-fallback in pure byte_words parameter posix; restore declaration group
@@ -236,8 +236,6 @@ site	reason
 755	joint check check.local-inference in pure instant_add return; restore declaration group
 760	joint check check.for-iterator in pure uncomment parameter text; restore declaration group
 761	joint check check.for-iterator in pure uncomment return; restore declaration group
-768	joint check needs declared optional receiver, host-call evidence or typed map; restore declaration group
-769	joint check needs declared optional receiver, host-call evidence or typed map; restore declaration group
 778	joint check check.operator-type in pure cycles_for_year parameter year; restore declaration group
 779	joint check check.operator-type in pure cycles_for_year return; restore declaration group
 787	current grammar requires nondefault proc/stream parameter type
@@ -594,7 +592,7 @@ site	reason
 2235	joint check check.type-mismatch in pure proc_optional_number parameter raw; restore declaration group
 2236	joint check check.type-mismatch in pure proc_optional_number parameter positive; restore declaration group
 2237	joint check check.type-mismatch in pure proc_optional_number return; restore declaration group
-2238	joint check compact.indexed-build in pure parse_proc_stat_with_policy parameter text; restore declaration group
+2238	joint new-product check retains indirect-local-anchor or method-only receiver evidence gap
 2239	joint check compact.indexed-build in pure parse_proc_stat_with_policy parameter allow_wide_start_ticks; restore declaration group
 2240	joint check compact.indexed-build in pure parse_proc_stat_with_policy return; restore declaration group
 2246	joint check check.infer-return in pure report_block_device parameter device; restore declaration group
@@ -1807,10 +1805,10 @@ site	reason
 7921	joint check check.unknown-method in pure reassemble_syscall_trace parameter trace; restore declaration group
 7922	joint check check.unknown-method in pure reassemble_syscall_trace return; restore declaration group
 7923	joint check check.unknown-method in var pending; restore declaration group
-7927	joint check compact.indexed-build in pure traced_syscall parameter line; restore declaration group
+7927	joint new-product check retains indirect-local-anchor or method-only receiver evidence gap
 7928	joint check compact.indexed-build in pure traced_syscall parameter name; restore declaration group
 7929	joint check compact.indexed-build in pure traced_syscall return; restore declaration group
-7930	joint check compact.indexed-build in pure traced_call_arguments parameter line; restore declaration group
+7930	joint new-product check retains indirect-local-anchor or method-only receiver evidence gap
 7931	joint check compact.indexed-build in pure traced_call_arguments parameter name; restore declaration group
 7932	joint check compact.indexed-build in pure traced_call_arguments return; restore declaration group
 7933	joint check check.for-iterator in pure route_netlink_query_only parameter message; restore declaration group

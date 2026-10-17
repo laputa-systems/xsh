@@ -52,10 +52,10 @@ observable comparison for both views. Harness durations are not compared.
 ## Read the result
 
 The passing joint checker candidate removes 236 of 693 eligible locals (34.05%)
-and 377 of 2,190 eligible internal annotations (17.21%). It restores 457 eligible
-locals and 1,813 eligible internal sites. Neither campaign target is met.
+and 379 of 2,190 eligible internal annotations (17.31%). It restores 457 eligible
+locals and 1,811 eligible internal sites. Neither campaign target is met.
 Restoration is conservative by failing declaration group. The result does not
-prove that every restored annotation is individually necessary, or that 613 is
+prove that every restored annotation is individually necessary, or that 615 is
 the maximum possible removal count. All restored sites remain in the frozen
 denominator.
 
@@ -67,10 +67,13 @@ witnesses pass when their existing return context resolves the receiver or field
 The `issue` witness rejects the generic body under the existing direct-composition
 restriction. These are distinct from the `replace` and `split` witnesses, whose
 known Str helper anchors the parameter but whose earlier method calls fail
-verified-indexed lowering. The latter remain concrete compiler coverage gaps.
+verified-indexed lowering. The direct-anchor gaps are fixed by the qualified host-anchor repair. A separate
+`indirect-anchor` witness still lacks nested-call lowering evidence when the
+known Str helper constrains a local intermediate rather than the parameter.
 
-The [raw checker evidence](../evidence/typing-corpus-b235/) records original,
-all-removed and passing joint results. Existing generic and adversarial acceptance
+The [prior raw evidence](../evidence/typing-corpus-b235/) preserves the original
+613-removal checkpoint. The [host-anchor continuation](../evidence/typing-corpus-host-anchor-b235/)
+records the current 615-removal candidate with new qualified products. Existing generic and adversarial acceptance
 continues to rely on the qualified typing-successor checkpoint. This corpus uses
 those same products without changing compiler source or embedded standard
 library. Native behavior qualification remains pending its named slot.
