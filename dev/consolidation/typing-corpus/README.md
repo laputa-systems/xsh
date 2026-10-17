@@ -205,14 +205,13 @@ The 142 individual proofs neither establish that equality nor prove a cycle.
 
 ## Independent mutable Set candidate
 
-The Set tranche starts from accepted 877, independently of the generic-body plan.
-It removes all 109 retained eligible local annotations whose inventory owner is
-exactly `var name: Set[...] = set.empty()`. All 109 are `Set[Str]` annotations.
-The nine affected sources contain no binding, parameter or import alias named
-`set`. The declarations are inside ordinary functions. Source review does not
-establish that every element constraint resolves jointly.
+The Set candidate removes all 109 retained eligible local annotations whose
+inventory owner is exactly `var name: Set[...] = set.empty()`. All are `Set[Str]`
+annotations inside ordinary functions. The nine sources contain no binding,
+parameter or import alias named `set`. This tranche starts from accepted 877,
+independently of the generic-body plan.
 
-| Source | Additional planned removals |
+| Source | Additional removals |
 |---|---:|
 | `core/lib/system_report.xsh` | 4 |
 | `core/lib/system_report_live.xsh` | 9 |
@@ -224,103 +223,47 @@ establish that every element constraint resolves jointly.
 | Laputa `pm/catalog.xsh` | 2 |
 | Laputa `pm/recipe.xsh` | 5 |
 
-The prepared copy has 986 planned removals: 457 of 693 locals and the unchanged
-529 of 2,190 internal sites. All signatures, all 202 private effects, protected
-schemas and entry contracts retain the accepted 877 choices. The accepted
-original and reduced views remain unchanged. The candidate inherits the same
-fixture-only flock correction outside the 48 program sources.
+The 986 candidate removes 457 of 693 locals and the unchanged 529 of 2,190 internal
+sites. All signatures, all 202 private effects, schemas and entry contracts keep
+the accepted 877 choices. The original and reduced 877 views remain unchanged.
+The Set copy inherits the same fixture-only flock correction outside the 48
+program sources. `prepare_mutable_sets.py` selects every additional site from
+frozen AST spans and validates the reconstructed sources. It accepts the original
+view and a fresh plan directory, then prints the 109 site IDs.
 
-Prepare a fresh separate copy without invoking compiler products:
+The [Set proof](../evidence/typing-corpus-host-obligations/mutable-sets/README.md)
+records these distinct outcomes:
 
-```sh
-python3 dev/consolidation/typing-corpus/prepare_mutable_sets.py \
-  "$PWD/.work/tmp/corpus/original" "$PWD/.work/tmp/corpus/mutable-set-plan"
-```
+| Compiler | Candidate | Ordinary check/lower | Paired behavior |
+|---|---:|---|---|
+| 7491228ab | 986 | Original 11 roots pass; reduced rejects all 109 empty Sets | Not run |
+| 020f9c0c7 | 986 | Original and reduced 11 roots pass | 13 original and 13 reduced exact selections pass; no skips |
+| 020f9c0c7 | 1065 plan | Reduced XSH rejects with 93 diagnostics; Laputa passes | Not run |
+| 76caa6920 | 1065 plan | Original 11 roots pass; reduced XSH rejects with 92 diagnostics; Laputa passes | Not run |
 
-The command prints every selected site ID and validates the reconstructed 48
-sources against their frozen AST spans. It rejects an existing plan directory.
-It does not inspect compiler results or change eligibility. The prepared source
-passed that validation with exactly 109 additions. Neither check/lower nor
-behavior qualification has run for this copy.
+The 749 failure exposes the missing pre-initializer seed context. The 020f repair
+supplies the same monomorphic inference cell before checking `set.empty()`.
+No program annotation is restored between those runs. The initial wrapper's
+singular-file summary typo and every failed output remain preserved.
 
-The required compiler is the isolated Set source `7491228ab`, based on the
-accepted host-obligation source without the pending generic-body changes.
-The first qualified Set products reject the reduced corpus as recorded below.
-The old accepted pair is untouched and supplies no Set qualification. New runner bindings must hold this
-source and the actual qualified product hashes, preserve both view digests on
-failure, and retain exact container cleanup and native-lock ownership checks.
-The next approved execution is all eleven annotated and reduced ordinary
-check/lower roots. Native execution requires a separately assigned slot.
+The 020f native attempt selects exactly one passing test per selector, with zero
+failures and skips. All source, product, guard-script, selector and view checks
+hold before and after execution. Both owned containers are absent and the
+original native lock is released. This proof covers the thirteen existing paired
+witnesses. It does not execute every one of the 109 accumulators or prove every
+live collector and duplicate-input branch. The unchanged safety tests remain
+owned by the Set feature qualification. Full accepted removal credit remains 877
+pending that feature's API fixture and documentation gate.
 
-The existing thirteen paired witnesses remain the initial behavior matrix.
-Seven wc, tr, cut and date witnesses protect unchanged roots. The two
-system-report replay witnesses reach serialization and rejection contracts but
-do not exercise all live collector accumulators. The gate, target and lifecycle
-witnesses protect tooling behavior, not every one of the 82 checker accumulators.
-The Laputa plan witness exercises recipe and catalog dependencies but does not
-prove every duplicate-input branch. No per-site coverage claim is made.
+The later source-only collection plan removes another 54 List and 25 conditional
+or mutable-null annotations. Its 1,065 removals are unqualified. The diagnostics
+map to original AST functions and candidate sites in the same function, without
+claiming that every associated site independently causes its diagnostic. The
+76caa trial removes only the Path/RelPath mismatch at site 2963 from the prior 93
+locations and adds none. No annotation is restored to force that plan through.
 
-Existing focused oracles for the additional paths include CPU-list rejection,
-malformed and duplicate meminfo, duplicate swap identity, cgroup CPU and IO
-counters, layered block identity, kernel-module duplicate identity, and Laputa
-`test_recipe_rejects_duplicate_dependency`. Their exact source selectors are
-available in `tests/xsh/system-report.xsh` and Laputa `tests/pm/pm_recipe.xsh`.
-They require explicit selection review before extending the named slot.
-
-The Set feature's existing `tests/xsh/local-inference.xsh` tests contain the
-minimal safety cases: incompatible branch writes, a conflicting alias contract,
-unsupported Float elements, an unsolved local, immutable and top-level empty
-Sets, and a shadowed `set` binding. Their rejection expectations remain in force.
-The positive case fixes the element type through branch and loop writes and
-asserts alias visibility, the empty result, deduplication and insertion order.
-Corpus removals neither replace those tests nor broaden their grammar.
-
-
-The first bounded Set check is red. The annotated original checks all ten XSH
-roots and the Laputa root successfully, including ordinary lowering. Both reduced
-batches exit 2 with 102 XSH and seven Laputa empty-Set inference diagnostics. The
-[raw Set attempt](../evidence/typing-corpus-host-obligations/mutable-sets/)
-retains the exact runner, original and reduced outputs, statuses, source and
-product guards, view digests and container cleanup. No native test ran.
-
-The frozen compiler source is `7491228abdfd77e4be502247675b08682cbf16b8`.
-Its tree and clean status, all three qualified binary hashes and both complete
-view digests match before and after execution. Both owned containers are absent.
-The attempt wrapper also uses `1 files` where the actual summary says `1 file`.
-That matcher error is preserved. It does not change the original exit-0 and
-reduced exit-2 compiler results, and no passing wrapper result is claimed.
-
-Source inspection identifies an initializer admission defect. `check_binding_arena`
-checks `set.empty()` before calling `infer_local_binding`. Without an existing
-binding expectation, the empty Set constructor emits a diagnostic and returns
-`Unknown`. The new Set seed then requires that ordinary result to be `Set`, so it
-returns before creating the inference variable. Empty List admission has a
-container-shaped ordinary result instead. The Set owner has the failure and
-this trace. An initializer seed must carry correct binding, shadowing and element
-domain authority before constructor checking. Restoring the 109 annotations
-would hide this defect. The 986 count remains planned and unqualified.
-
-
-The unchanged 986 candidate passes the fresh retry with the pre-initializer fix
-at source `020f9c0c799a0e17c2b0006ced779e416a3a8052`, tree
-`1f67a4262727c8779e3135bf0fa49132ef9f7c12`. Both annotated and reduced views check
-all ten XSH roots and the Laputa root, with ordinary lowering in all four actual
-summaries and zero diagnostics. All four compiler statuses and the wrapper status
-are zero. The [020f check proof](../evidence/typing-corpus-host-obligations/mutable-sets/020f-check/)
-retains the fresh runner and complete outputs. The prior 749 rejection remains
-unchanged alongside it. The singular summary matcher is corrected in the retry.
-
-All 109 new Set annotations are therefore jointly removable for checking and
-lowering: 457 of 693 locals and the unchanged 529 of 2,190 internal annotations.
-These are checker results. Runtime parity for the new source and candidate is
-pending the assigned native slot. No previous native result is relabeled.
-
-The 020f source stays clean throughout the retry. All three qualified physical
-product hashes and both complete source-view digests match before and after.
-The original digest remains `e3429dcf2abe9524754a28458651443bc56523b50130268a1c1ff44c03e36899`.
-The reduced 986 digest is `43ad0beddeb95ef7f695598664156df29605831df3156433a11ea356d39d8c35`.
-Both owned containers are absent. The prepared native runner in that proof is
-shell-validated but not executed. It requires the exact same source, three
-products and expected view digests, preserves failure guards and exact cleanup,
-and requires thirteen actual one-pass/no-skip selections per view under the
-original nonblocking native-suite lock. It starts only in the assigned slot.
+The user retains the existing `{}` record contract. All 149 remaining mutable
+`Map[...] = {}` annotations stay required and eligible in the original denominator.
+Even removing every other local reaches at most 544 of 693 (78.50%), below the 95%
+target. The additional unqualified collection plan preserves all 149 annotations.
+No implicit Map seed, `Any` fallback, caller training or algorithm edit is used.
