@@ -282,7 +282,8 @@ from accepted 1,037. That site is parameter `source` of `source_error` in
 `core/lib/sys_mem.xsh`. The new plan contains 1,038 removals, 499 eligible locals
 and 539 eligible internal annotations. All 149 Map annotations and 202 effects
 remain retained. The 9,194-site inventory and original denominators remain.
-Accepted removal credit remains 1,037 pending feature and paired runtime review.
+At this checker checkpoint, accepted removal credit remains 1,037 pending
+feature and paired runtime review.
 
 AST span validation passes all 48 loaded sources. Compared with accepted 1,037,
 only `xsh/core/lib/sys_mem.xsh` changes, by removal of that parameter annotation.
@@ -327,7 +328,50 @@ It writes a meminfo source beyond the collector's 1 MiB read limit and calls the
 public collector. It asserts a withheld total and exactly one memory/meminfo
 issue with `Truncated` state. `sys_mem.parse` takes its non-Observed source branch
 and calls `source_error(source)`. This checks an observation read-boundary
-failure rather than malformed parsed text. The witness has not run on the new
-pair. The feature's three pending native controls and this original/reduced pair
+failure rather than malformed parsed text. At the checker checkpoint, the witness has not run on the new
+pair. The feature's three native controls and this original/reduced pair
 remain separate acceptance gates. No 56-run matrix, timing qualification or
 main merge is claimed for this continuation.
+
+## Accepted imported pure-call pair
+
+Root accepts the bounded 1,038-removal checkpoint after reviewing the feature's
+three native controls and this pair. The accepted isolated total is 499 of
+693 eligible locals and 539 of 2,190 eligible internal annotations. The original
+9,194-site inventory, all 149 Map annotations and 202 effects remain unchanged.
+Both the 95% local and 85% internal targets remain unmet.
+
+`imported-pure-2867/native-pair/` contains the actual original and reduced
+truncated-memory-source witness. Each invocation selects one test and reports
+one pass, zero failures and zero skips. The wrapper exits 0. This pair observes
+the real read-boundary path into `source_error`, as mapped above.
+
+The actual runtime compiler proof is `987ec5ce02887f60b18b8fe49934c2232276de76`,
+tree `b0c2f9787c49fe5c041336bf3c24854ba28563c7`. Production compiler inputs remain
+`0fe1469d1808b5f963bd841165af6c10f2c3e93b`. The runner verifies that their exact
+delta consists of the imported-pure evidence README and proof archive. Protected
+product hashes remain the qualified 0fe hashes above. Corpus guard is
+`b30773d7a754166430f04fcd6275ab405acbb54f`, tree
+`cf893708b4e12de9d56764617bc455fc6d152fb6`. Original e342 and reduced 9d958
+whole-view digests remain unchanged, with 14,287 entries each.
+
+All five corpus, compiler, product, view and lock guard pairs match before and
+after. Every exact owned container is absent. The original native lock inode
+62012470 is released and independently admits exclusive nonblocking acquisition.
+The pinned offline container uses four CPU quota on CPUs 28–31, 8 GiB memory,
+no extra swap and the default 120-second timeout. No owned jobs remain.
+
+The actual raw scratch attempt is
+`.work/tmp/corpus/imported-pure-1038/native-imported-pure-20261017T123327Z-23985`.
+The executed runner is `.work/tmp/corpus/run-imported-pure-1038-witnesses.sh`,
+SHA-256 `a3598613c4d46dfcfd4ec750e64e1181fa74e2f4ec78a84e124b7238caa638ec`.
+All 40 new raw, selection and runner copies compare byte-for-byte with separately
+located regular scratch originals. The earlier archive's runner-fidelity limit
+remains unchanged.
+
+The fresh original eleven-root and reduced eleven-root checker record remains
+in proof commit b307. Its actual corpus guard is 30fe and production compiler is
+0fe, as recorded above. The new pair adds two runtime
+invocations. It does not rerun or relabel the earlier 56- or four-invocation
+matrices. This acceptance remains isolated and claims no full native suite,
+timing qualification or inference merge to main.

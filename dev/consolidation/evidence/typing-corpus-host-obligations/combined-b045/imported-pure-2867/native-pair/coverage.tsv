@@ -1,0 +1,2 @@
+project	selector	candidate_sites	existing_assertions
+xsh	tests/xsh/system-report.xsh::test_system_report_memory_does_not_parse_truncated_meminfo_prefix	2867	bounded source read produces Truncated observation; asserts withheld total and exactly one memory/meminfo Truncated issue
