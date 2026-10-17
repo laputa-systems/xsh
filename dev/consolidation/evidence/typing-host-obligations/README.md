@@ -160,7 +160,14 @@ The qualified pair runs the existing [docs generator](render-docs.xsh).
 The all-unifier journal change warrants the targeted complete Rust solver
 module. Discovery in [constraints-module.list](constraints-module.list)
 selects 52 tests and zero benchmarks with `sema::constraints::tests::`.
-That group remains queued for the integrator's named slot.
+The integrator authorized one invocation on the unchanged final compiler.
+[The result](constraints-module.log) is 52 passed, zero failed, and zero ignored.
+The [command](constraints-module.command), source
+[before](constraints-module.source.before) and
+[after](constraints-module.source.after) seals, and harness hashes
+[before](constraints-module.harness.before.sha256) and
+[after](constraints-module.harness.after.sha256) retain that qualification.
+The harness is reused without a Cargo rebuild.
 
 The six new native cases in `tests/xsh/typing-capability-witnesses.xsh` remain
 queued behind the consolidation closure queue. Each exact selector must run
