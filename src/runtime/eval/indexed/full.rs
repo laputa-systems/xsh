@@ -21141,7 +21141,7 @@ run true
         let any_scheme = dynamic_type.store.call_type_arguments[type_argument].ty;
         dynamic_type.store.scheme_types[any_scheme.index()].first = any_type.raw();
         let error = FullVerifier::verify(&dynamic_type).unwrap_err();
-        assert_eq!(error.message, "generic call substitution contains a dynamic type");
+        assert_eq!(error.message, "generic call substitution contains dynamic type Any");
 
         let mut duplicate_binder = two_binder_program.clone();
         let pair_instantiation = duplicate_binder
