@@ -25972,6 +25972,36 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
     }
 
     #[test]
+    fn generic_row_host_body_executes_after_frontend_drop_on_both_routes() {
+        run_with_large_stack(|| {
+            let source = "type Row = {value: Int}\npure item(value: Int) -> Int { value }\npure append(items: List[Int], row) -> List[Int] { items.push(item(row.value)) }\n";
+            let program = Arc::new(fixture("generic-row-host-body.xsh", source));
+            FullVerifier::verify(&program).unwrap();
+            let _symbols = program.symbol_owner().enter();
+            for force_frames in [false, true] {
+                let mut evaluator = Evaluator::new_with_sources(
+                    Vec::new(), (*program.sources).clone(),
+                );
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                evaluator.force_frames = force_frames;
+                let result = evaluator.call_indexed_direct(
+                    LoweredFunctionKey::Name(program_name(&program, "append")),
+                    LoweredFunctionKind::Pure,
+                    &[
+                        Value::List(vec![Value::Int(1)]),
+                        Value::Record(BTreeMap::from([
+                            (Arc::from("value"), Value::Int(2)),
+                            (Arc::from("extra"), Value::Bool(false)),
+                        ]).into()),
+                    ],
+                    Span::new(program.store.source_id, 0, 0),
+                ).expect("generic row append exists");
+                assert_eq!(result.unwrap(), Value::List(vec![Value::Int(1), Value::Int(2)]));
+            }
+        });
+    }
+
+    #[test]
     fn inferred_indirect_host_anchor_executes_after_frontend_drop_on_both_routes() {
         run_with_large_stack(|| {
             for (bindings, input) in [
