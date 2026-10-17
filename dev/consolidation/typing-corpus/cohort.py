@@ -68,6 +68,7 @@ def main():
     parser.add_argument('--freeze', type=pathlib.Path)
     parser.add_argument('--reduced', type=pathlib.Path)
     parser.add_argument('--retain', type=pathlib.Path)
+    parser.add_argument('--refresh', action='store_true')
     args = parser.parse_args()
     repo = pathlib.Path(__file__).resolve().parents[3]
     sites = list(inventory(repo, args.originals))
@@ -85,15 +86,20 @@ def main():
             with args.retain.open() as stream:
                 retained = {int(row[0]) for row in csv.reader(stream, delimiter='\t') if row and row[0].isdigit()}
         assert all(sites[index][4].startswith('eligible-') for index in retained)
-        shutil.copytree(args.originals, args.reduced, dirs_exist_ok=False)
+        if args.refresh:
+            assert args.reduced.is_dir()
+        else:
+            shutil.copytree(args.originals, args.reduced, symlinks=True, dirs_exist_ok=False)
         edits = collections.defaultdict(list)
+        for index, domain, relative, row, category, reason in sites:
+            edits[args.reduced / domain / relative]
         for index, domain, relative, row, category, reason in sites:
             if category.startswith('eligible-') and index not in retained:
                 assert row[7] != '-'
                 start, end = map(int, row[7].split('..'))
                 edits[args.reduced / domain / relative].append((start, end, index))
         for path, spans in edits.items():
-            source = path.read_bytes()
+            source = (args.originals / path.relative_to(args.reduced)).read_bytes()
             boundary = len(source)
             for start, end, index in sorted(spans, reverse=True):
                 assert end <= boundary, (path, index)

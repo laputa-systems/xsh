@@ -21,3 +21,56 @@ The source pins are XSH `ddc17d3d53c819c343f9ecaa738ac67d59e9033a` and Laputa
 `ca658ce1da9d89c55209c25268dfdf687ff4fdc6`. The checking compiler is the qualified
 typing successor, not either program-source pin. Compiler or runtime inference,
 caller-dependent training and algorithm changes are outside this migration.
+
+## Reproduce the candidate
+
+Run from the isolated corpus worktree. Preserve any earlier scratch attempt
+before preparing fresh source views.
+
+```sh
+bash dev/consolidation/typing-corpus/prepare.sh
+bash dev/consolidation/typing-corpus/check.sh \
+  "$PWD/.work/tmp/corpus/original" "$PWD/.work/tmp/corpus/check-original"
+bash dev/consolidation/typing-corpus/check.sh \
+  "$PWD/.work/tmp/corpus/reduced-final" "$PWD/.work/tmp/corpus/check-joint"
+```
+
+Run `run-witnesses.sh` only in the assigned native-suite slot. It fails immediately
+if the shared native lock is busy. Each invocation creates a fresh attempt
+folder. Each exact selector must actually select and pass one test with no
+failures or skips. Container cleanup and source and product checks run on failure
+and interruption too.
+
+The twelve XSH witnesses assert byte and character counts, fixed count order,
+translation, deletion, squeezing, parser errors, file and stdin operand order,
+Unicode delimiters, date precision, offline structured replay and redaction,
+malformed replay rejection, gate selection, target propagation and failed
+container cleanup. The Laputa witness asserts stable build-plan JSON, round-trip
+identity, format rejection and digest rejection. Those assertions provide the
+observable comparison for both views. Harness durations are not compared.
+
+## Read the result
+
+The passing joint checker candidate removes 236 of 693 eligible locals (34.05%)
+and 377 of 2,190 eligible internal annotations (17.21%). It restores 457 eligible
+locals and 1,813 eligible internal sites. Neither campaign target is met.
+Restoration is conservative by failing declaration group. The result does not
+prove that every restored annotation is individually necessary, or that 613 is
+the maximum possible removal count. All restored sites remain in the frozen
+denominator.
+
+Required Proc parameters and explicit non-Unit Proc returns retain current
+language semantics. Ambiguous method receivers need a distinguishing annotation:
+both Str and Bytes provide `byte_at(Int) -> Int?`. The return type cannot select
+between them. A caller must not train that declaration. `slice` and `record`
+witnesses pass when their existing return context resolves the receiver or field.
+The `issue` witness rejects the generic body under the existing direct-composition
+restriction. These are distinct from the `replace` and `split` witnesses, whose
+known Str helper anchors the parameter but whose earlier method calls fail
+verified-indexed lowering. The latter remain concrete compiler coverage gaps.
+
+The [raw checker evidence](../evidence/typing-corpus-b235/) records original,
+all-removed and passing joint results. Existing generic and adversarial acceptance
+continues to rely on the qualified typing-successor checkpoint. This corpus uses
+those same products without changing compiler source or embedded standard
+library. Native behavior qualification remains pending its named slot.
