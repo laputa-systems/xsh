@@ -1,0 +1,11 @@
+replace-annotated check=0 run=0
+replace-reduced check=0 run=0
+split-annotated check=0 run=0
+split-reduced check=0 run=0
+byte-bytes check=0 run=0
+byte-str check=0 run=0
+byte-ambiguous check=2 code=check.result-fallback
+wrong-argument check=2 code=check.type-mismatch
+pure-effect check=2 code=check.pure-effect
+fixed-return check=2 code=check.type-mismatch
+dynamic-any check=2 code=check.dynamic-boundary

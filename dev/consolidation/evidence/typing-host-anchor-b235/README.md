@@ -1,5 +1,8 @@
 # Ambiguous byte receiver annotation removal
 
+The later, independently anchored replacement and split cases have a
+[separate repair and qualification record](late-anchors/README.md).
+
 Removing `raw: Bytes` from the supplied `first_byte` witness leaves two
 valid receiver types. This witness does not establish a host-signature
 inference defect. No compiler, diagnostic, or test changes are needed.
