@@ -549,14 +549,13 @@ proc parent() {
                 let parent = Name::intern("parent");
                 let span = Span::new(source_id, 0, 0);
                 let mut evaluator = Evaluator::new(Vec::new());
-                evaluator.define(
-                    checks,
-                    crate::runtime::eval::Binding {
-                        value: Value::Int(0),
-                        mutable: true,
-                        identity: None,
-                    },
-                );
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                for index in 0..program.driver_step_count().unwrap() {
+                    evaluator
+                        .eval_indexed_driver_step(index, span)
+                        .expect("verified driver step has a direct executor")
+                        .expect("declared capture initializes");
+                }
                 let mut frames = ExplicitFrames::new(&mut evaluator, &program);
                 frames
                     .push_call(

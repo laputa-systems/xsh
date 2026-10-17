@@ -2113,8 +2113,6 @@ mod tests {
         pools.verify().unwrap();
     }
 
-    // Exactness is part of a module type's identity: it survives the pool,
-    // and an exact payload is verified like an open one.
     #[test]
     fn exact_module_types_keep_their_exactness_and_are_verified() {
         use crate::sema::types::ModuleType;
@@ -2138,7 +2136,7 @@ mod tests {
 
         let mut corrupted = pools.clone();
         let payload = corrupted.type_data[exact_id.index()].rhs as usize;
-        corrupted.type_extra[payload] = 3;
+        corrupted.type_extra[payload] = 1 << 3;
         assert!(
             corrupted
                 .verify()
