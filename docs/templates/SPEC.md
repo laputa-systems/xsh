@@ -1173,8 +1173,7 @@ deduplicates, or widens one, so each shape that would need such a rewrite is
 A value fits a union only when it fits a member (5.2). A union gives its value
 no expected type: the value is typed on its own and then must fit a member, so
 a string literal in a `Union[Str, Path]` slot is a `Str`. Inference never
-produces a union; branches of different types stay the error they are without
-an annotation, and an annotated union accepts them.
+produces a union.
 
 Without narrowing, a union value may only:
 
@@ -1358,9 +1357,14 @@ including writes in branches and loops. An unannotated mutable local initialized
 to `set.empty()` follows the same rule for its element type. Resolve these
 types before a concrete operation uses them; otherwise add an annotation. A
 `var` initialized to `null` becomes `T?` once a non-null assignment determines
-`T`; `let x = null` stays `Null`. An unannotated `{}` is an empty record, or
-an empty map where a `Map` is expected. Incompatible contributions are errors;
-inference never widens to `Any` or invents a union.
+`T`; `let x = null` stays `Null`. If all non-null contributions to that `var`
+have one validated type, it keeps that validation in `T?`. If another
+non-null contribution supplies a concrete type that accepts the validated
+type's base, inference uses that contributed type for `T?`. Two distinct
+validated types do not select a common base by themselves. An unannotated `{}`
+is an empty record, or an empty map where a `Map` is expected.
+Incompatible contributions are errors; inference never widens to `Any` or
+invents a union.
 
 ### 5.2 Assignability
 
@@ -1848,11 +1852,16 @@ Group the run form to say which is meant.
 needs an `else`; a value `match` must be exhaustive without relying on guards
 or on text patterns (6.10).
 Branches may contain statements followed by a tail value, and all reachable
-branch values must have one type. A branch that returns, breaks, or fails
-contributes no value. An `if` statement none of whose branches ends in a value
-(each ends in a control transfer, a binding, or nothing) is a statement even
-as the last statement of a block: it needs no `else` and gives the block no
-value, so `if done { return x }` may end a block.
+branch values must fit one selected type. A branch that returns, breaks, or
+fails contributes no value. An `if` statement none of whose branches ends in a
+value (each ends in a control transfer, a binding, or nothing) is a statement
+even as the last statement of a block: it needs no `else` and gives the block
+no value, so `if done { return x }` may end a block.
+
+Without an expected type, an `if` expression may use an `Optional[T]` already
+provided by one reachable branch when every other branch value fits it,
+regardless of branch order. A plain `null` branch and plain `T` branch do not
+infer `T?`. Add an `Optional[T]` context or annotate the result.
 
 ```xsh
 {{.spec.conditional_expressions.source}}
