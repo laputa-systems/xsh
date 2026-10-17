@@ -866,6 +866,74 @@ impl Checker {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum TypeExpectation<'a> {
+    Required(&'a Type),
+    BranchCandidate(&'a Type),
+}
+
+impl<'a> TypeExpectation<'a> {
+    pub(super) fn context(self) -> &'a Type {
+        match self {
+            Self::Required(ty) | Self::BranchCandidate(ty) => ty,
+        }
+    }
+
+    pub(super) fn with_context<'b>(self, context: &'b Type) -> TypeExpectation<'b> {
+        match self {
+            Self::Required(_) => TypeExpectation::Required(context),
+            Self::BranchCandidate(_) => TypeExpectation::BranchCandidate(context),
+        }
+    }
+
+    pub(super) fn accepts_optional_branch(self, actual: &Type) -> bool {
+        matches!(self, Self::BranchCandidate(previous)
+            if matches!(actual, Type::Optional(_)) && previous.matches_expected(actual))
+    }
+}
+
+pub(super) fn next_branch_expectation<'a>(
+    inherited: Option<TypeExpectation<'a>>,
+    previous: Option<&'a Type>,
+) -> Option<TypeExpectation<'a>> {
+    match (inherited, previous) {
+        (Some(TypeExpectation::Required(expected)), _) => {
+            Some(TypeExpectation::Required(expected))
+        }
+        (
+            Some(TypeExpectation::BranchCandidate(candidate)),
+            Some(previous),
+        ) if matches!(previous, Type::Optional(_)) && candidate.matches_expected(previous) => {
+            Some(TypeExpectation::BranchCandidate(previous))
+        }
+        (Some(expectation @ TypeExpectation::BranchCandidate(_)), _) => Some(expectation),
+        (None, Some(previous)) => Some(TypeExpectation::BranchCandidate(previous)),
+        (None, None) => None,
+    }
+}
+
+pub(super) fn merge_branch_candidate(
+    expectation: Option<TypeExpectation<'_>>,
+    previous: &Type,
+    actual: &Type,
+) -> Option<Type> {
+    let TypeExpectation::BranchCandidate(candidate) = expectation? else {
+        return None;
+    };
+    if actual.matches_expected(previous) {
+        Some(previous.clone())
+    } else if matches!(actual, Type::Optional(_)) && previous.matches_expected(actual) {
+        Some(actual.clone())
+    } else if matches!(candidate, Type::Optional(_))
+        && previous.matches_expected(candidate)
+        && actual.matches_expected(candidate)
+    {
+        Some(candidate.clone())
+    } else {
+        None
+    }
+}
+
 pub(super) fn tail_type_matches_expected(expected: &Type, actual: &Type) -> bool {
     actual.matches_expected(expected)
         || (!actual.is_result()

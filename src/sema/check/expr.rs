@@ -476,8 +476,25 @@ impl Checker {
         value: ArenaExprOrRun,
         expected: Option<&Type>,
     ) -> Type {
+        self.check_expr_or_run_with_expectation_arena(
+            arena,
+            source,
+            value,
+            expected.map(super::types::TypeExpectation::Required),
+        )
+    }
+
+    pub(super) fn check_expr_or_run_with_expectation_arena(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        value: ArenaExprOrRun,
+        expectation: Option<super::types::TypeExpectation<'_>>,
+    ) -> Type {
         match value {
-            ArenaExprOrRun::Expr(id) => self.check_expr_arena(arena, source, id, expected),
+            ArenaExprOrRun::Expr(id) => {
+                self.check_expr_with_expectation_arena(arena, source, id, expectation)
+            }
             ArenaExprOrRun::Run(run_id) => {
                 let ty = self.check_run_expr_arena(arena, source, run_id);
                 let span = arena.arena.span(arena.arena.run_form(run_id).span);
@@ -495,8 +512,25 @@ impl Checker {
         expected: Option<&Type>,
         schema: Option<crate::sema::constants::SchemaExpectation>,
     ) -> Type {
+        self.check_expr_with_expectation_and_schema_arena(
+            arena,
+            source,
+            value,
+            expected.map(super::types::TypeExpectation::Required),
+            schema,
+        )
+    }
+
+    pub(super) fn check_expr_with_expectation_and_schema_arena(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        value: ArenaExprOrRun,
+        expectation: Option<super::types::TypeExpectation<'_>>,
+        schema: Option<crate::sema::constants::SchemaExpectation>,
+    ) -> Type {
         let previous = std::mem::replace(&mut self.boundary.expected_schema, schema);
-        let actual = self.check_expr_or_run_arena(arena, source, value, expected);
+        let actual = self.check_expr_or_run_with_expectation_arena(arena, source, value, expectation);
         self.boundary.expected_schema = previous;
         actual
     }
@@ -508,6 +542,22 @@ impl Checker {
         id: ExprId,
         expected: Option<&Type>,
     ) -> Type {
+        self.check_expr_with_expectation_arena(
+            arena,
+            source,
+            id,
+            expected.map(super::types::TypeExpectation::Required),
+        )
+    }
+
+    pub(super) fn check_expr_with_expectation_arena(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        id: ExprId,
+        expectation: Option<super::types::TypeExpectation<'_>>,
+    ) -> Type {
+        let expected = expectation.map(super::types::TypeExpectation::context);
         let previous = self.boundary.expected_schema.clone();
         if expected.is_none() {
             self.boundary.expected_schema = None;
@@ -515,8 +565,12 @@ impl Checker {
         let resolved = expected.and_then(|ty| self.type_constraints.resolve(ty).ok());
         let control = std::mem::take(&mut self.boundary.control_condition);
         let outer_control = std::mem::replace(&mut self.boundary.in_control_position, control);
-        let actual = self.check_expr_arena_inner(arena, source, id, resolved.as_ref().or(expected));
-        let actual = self.name_typed_callable(arena, id, actual, resolved.as_ref().or(expected));
+        let expected = resolved.as_ref().or(expected);
+        let expectation = expectation.map(|expectation| {
+            expectation.with_context(expected.expect("an expectation has a context type"))
+        });
+        let actual = self.check_expr_arena_inner(arena, source, id, expectation);
+        let actual = self.name_typed_callable(arena, id, actual, expected);
         self.boundary.in_control_position = outer_control;
         let actual = self.propagate_condition_arena(arena, id, control, actual);
         self.boundary.expected_schema = previous;
@@ -604,8 +658,9 @@ impl Checker {
         arena: &ArenaProgram,
         source: &str,
         id: ExprId,
-        expected: Option<&Type>,
+        expectation: Option<super::types::TypeExpectation<'_>>,
     ) -> Type {
+        let expected = expectation.map(super::types::TypeExpectation::context);
         if let Some(record) = self.argument_projection_sources.remove(&id) {
             let actual = if let Some((expected, schema)) =
                 self.argument_projection_contexts.remove(&record)
@@ -795,7 +850,12 @@ impl Checker {
                 );
                 self.expect_type(&Type::Str, &ty, arena.arena.expr(*message).span);
                 self.push_scope();
-                let ty = self.check_tail_block_arena(arena, source, *block, expected);
+                let ty = self.check_tail_block_with_expectation_arena(
+                    arena,
+                    source,
+                    *block,
+                    expectation,
+                );
                 self.pop_scope();
                 ty
             }
@@ -1044,14 +1104,19 @@ impl Checker {
                     );
                 }
                 self.push_scope();
-                let ty = self.check_tail_block_arena(arena, source, *block, expected);
+                let ty = self.check_tail_block_with_expectation_arena(
+                    arena,
+                    source,
+                    *block,
+                    expectation,
+                );
                 self.pop_scope();
                 ty
             }
             ArenaExprKind::If {
                 branches,
                 else_value,
-            } => self.check_if_expr_arena(arena, source, *branches, *else_value, expected),
+            } => self.check_if_expr_arena(arena, source, *branches, *else_value, expectation),
             ArenaExprKind::Unary { op, expr: inner } => {
                 let operand = self.check_unary_arena(arena, source, *op, *inner);
                 // `-5` where a bounded integer is wanted is a literal with
@@ -2069,7 +2134,7 @@ impl Checker {
         source: &str,
         branches: ArenaRange,
         else_value: ExprId,
-        expected: Option<&Type>,
+        expectation: Option<super::types::TypeExpectation<'_>>,
     ) -> Type {
         let mut inferred = None;
         let mut previous_failure = Vec::new();
@@ -2085,16 +2150,36 @@ impl Checker {
             self.push_scope();
             self.apply_narrowings(&narrowings.when_true);
             self.bind_pattern_condition_arena(arena, source, branch.condition);
-            let infer_branches = self.inferred_returns.is_some() && expected.is_none();
-            let branch_expected = if infer_branches {
+            let infer_branches = self.inferred_returns.is_some() && expectation.is_none();
+            let branch_expectation = if infer_branches {
                 None
             } else {
-                expected.or(inferred.as_ref())
+                super::types::next_branch_expectation(expectation, inferred.as_ref())
             };
             let diagnostics_before = self.diagnostics.len();
-            let actual = self.check_expr_arena(arena, source, branch.value, branch_expected);
+            let actual = self.check_expr_with_expectation_arena(
+                arena,
+                source,
+                branch.value,
+                branch_expectation,
+            );
             let contextual_error = self.diagnostics.len() != diagnostics_before;
             let value_span = arena.arena.expr(branch.value).span;
+            let merged = if actual != Type::Unknown && !contextual_error && !infer_branches {
+                inferred.as_ref().and_then(|previous| {
+                    super::types::merge_branch_candidate(
+                        branch_expectation,
+                        previous,
+                        &actual,
+                    )
+                })
+            } else {
+                None
+            };
+            let candidate_seed = inferred.is_none()
+                && !contextual_error
+                && branch_expectation
+                    .is_some_and(|expectation| expectation.accepts_optional_branch(&actual));
             if actual != Type::Unknown {
                 inferred = Some(if infer_branches {
                     inferred.map_or(actual.clone(), |previous| {
@@ -2104,21 +2189,18 @@ impl Checker {
                             arena.arena.expr(branch.value).span,
                         )
                     })
-                } else if let Some(previous) = inferred.as_ref()
-                    && expected.is_none()
-                    && !contextual_error
-                    && matches!(actual, Type::Optional(_))
-                    && previous.matches_expected(&actual)
-                {
+                } else if let Some(merged) = merged {
+                    merged
+                } else if candidate_seed {
                     actual
                 } else {
-                    if let Some(branch_expected) = branch_expected {
-                        self.expect_type(branch_expected, &actual, value_span);
+                    if let Some(branch_expectation) = branch_expectation {
+                        self.expect_type(branch_expectation.context(), &actual, value_span);
                     }
                     inferred.unwrap_or(actual)
                 });
-            } else if let Some(branch_expected) = branch_expected {
-                self.expect_type(branch_expected, &actual, value_span);
+            } else if let Some(branch_expectation) = branch_expectation {
+                self.expect_type(branch_expectation.context(), &actual, value_span);
             }
             self.pop_scope();
             previous_failure.extend(narrowings.when_false);
@@ -2126,33 +2208,51 @@ impl Checker {
         }
         self.push_scope();
         self.apply_narrowings(&previous_failure);
-        let infer_branches = self.inferred_returns.is_some() && expected.is_none();
-        let else_expected = if infer_branches {
+        let infer_branches = self.inferred_returns.is_some() && expectation.is_none();
+        let else_expectation = if infer_branches {
             None
         } else {
-            expected.or(inferred.as_ref())
+            super::types::next_branch_expectation(expectation, inferred.as_ref())
         };
         let diagnostics_before = self.diagnostics.len();
-        let else_ty = self.check_expr_arena(arena, source, else_value, else_expected);
+        let else_ty = self.check_expr_with_expectation_arena(
+            arena,
+            source,
+            else_value,
+            else_expectation,
+        );
         let contextual_error = self.diagnostics.len() != diagnostics_before;
         let else_span = arena.arena.expr(else_value).span;
         self.pop_scope();
+        let merged = if else_ty != Type::Unknown && !contextual_error && !infer_branches {
+            inferred.as_ref().and_then(|previous| {
+                super::types::merge_branch_candidate(else_expectation, previous, &else_ty)
+            })
+        } else {
+            None
+        };
+        let candidate_seed = inferred.is_none()
+            && !contextual_error
+            && else_expectation
+                .is_some_and(|expectation| expectation.accepts_optional_branch(&else_ty));
         if infer_branches {
             inferred.map_or(else_ty.clone(), |previous| {
                 self.unify_inferred_returns(previous, else_ty, arena.arena.expr(else_value).span)
             })
-        } else if let Some(previous) = inferred.as_ref()
-            && expected.is_none()
-            && !contextual_error
-            && matches!(else_ty, Type::Optional(_))
-            && previous.matches_expected(&else_ty)
-        {
+        } else if let Some(merged) = merged {
+            merged
+        } else if candidate_seed {
             else_ty
         } else {
-            if let Some(else_expected) = else_expected {
-                self.expect_type(else_expected, &else_ty, else_span);
+            if let Some(else_expectation) = else_expectation {
+                self.expect_type(else_expectation.context(), &else_ty, else_span);
             }
-            expected.cloned().or(inferred).unwrap_or(else_ty)
+            match expectation {
+                Some(super::types::TypeExpectation::Required(expected)) => expected.clone(),
+                Some(super::types::TypeExpectation::BranchCandidate(_)) | None => {
+                    inferred.unwrap_or(else_ty)
+                }
+            }
         }
     }
 

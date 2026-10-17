@@ -442,15 +442,26 @@ impl Checker {
         })
     }
 
-    /// Returned local values retain the binding's monomorphic identities. Resolve
-    /// earlier contributions before comparison, and let a declared return
-    /// anchor remaining holes through the same implicit Ok boundary as expressions.
     pub(super) fn resolve_local_tail_type(
         &mut self,
         ty: Type,
         expected: Option<&Type>,
         span: Span,
     ) -> Type {
+        self.resolve_local_tail_type_with_expectation(
+            ty,
+            expected.map(super::types::TypeExpectation::Required),
+            span,
+        )
+    }
+
+    pub(super) fn resolve_local_tail_type_with_expectation(
+        &mut self,
+        ty: Type,
+        expectation: Option<super::types::TypeExpectation<'_>>,
+        span: Span,
+    ) -> Type {
+        let expected = expectation.map(super::types::TypeExpectation::context);
         let resolved = self.type_constraints.resolve(&ty).unwrap_or(Type::Invalid);
         if resolved.contains_inference()
             && let Some(expected) = expected
@@ -460,7 +471,11 @@ impl Checker {
             } else {
                 expected.result_ok().unwrap_or(expected)
             };
-            self.expect_type(context, &resolved, span);
+            if !expectation
+                .is_some_and(|expectation| expectation.accepts_optional_branch(&resolved))
+            {
+                self.expect_type(context, &resolved, span);
+            }
         }
         self.type_constraints
             .resolve(&resolved)

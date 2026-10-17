@@ -6016,6 +6016,21 @@ impl Checker {
         block_id: BlockId,
         expected: Option<&Type>,
     ) -> Type {
+        self.check_tail_block_with_expectation_arena(
+            arena,
+            source,
+            block_id,
+            expected.map(super::types::TypeExpectation::Required),
+        )
+    }
+
+    pub(super) fn check_tail_block_with_expectation_arena(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        block_id: BlockId,
+        expectation: Option<super::types::TypeExpectation<'_>>,
+    ) -> Type {
         let block = arena.arena.block(block_id);
         if let Some(param) = arena.arena.block_params(block.params).first() {
             let param_span = arena.arena.span(param.span);
@@ -6025,7 +6040,7 @@ impl Checker {
                 DiagnosticCode::CheckBlockParams,
             );
         }
-        self.check_tail_block_contents_arena(arena, source, block_id, expected)
+        self.check_tail_block_contents_with_expectation_arena(arena, source, block_id, expectation)
     }
 
     pub(super) fn check_tail_block_contents_arena(
@@ -6035,8 +6050,23 @@ impl Checker {
         block_id: BlockId,
         expected: Option<&Type>,
     ) -> Type {
+        self.check_tail_block_contents_with_expectation_arena(
+            arena,
+            source,
+            block_id,
+            expected.map(super::types::TypeExpectation::Required),
+        )
+    }
+
+    fn check_tail_block_contents_with_expectation_arena(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        block_id: BlockId,
+        expectation: Option<super::types::TypeExpectation<'_>>,
+    ) -> Type {
         let enclosing_bound = self.enter_block_effect_bound(arena, block_id);
-        let ty = self.check_tail_block_statements_arena(arena, source, block_id, expected);
+        let ty = self.check_tail_block_statements_arena(arena, source, block_id, expectation);
         self.leave_block_effect_bound(enclosing_bound);
         ty
     }
@@ -6046,8 +6076,9 @@ impl Checker {
         arena: &ArenaProgram,
         source: &str,
         block_id: BlockId,
-        expected: Option<&Type>,
+        expectation: Option<super::types::TypeExpectation<'_>>,
     ) -> Type {
+        let expected = expectation.map(super::types::TypeExpectation::context);
         let block = arena.arena.block(block_id);
         self.boundary.block_depth += 1;
         let stmt_ids: Vec<StmtId> = arena
@@ -6083,10 +6114,19 @@ impl Checker {
                 }
             }
             if tail_producing {
-                let ty = self.check_tail_stmt_arena(arena, source, tail, expected);
+                let diagnostics_before = self.diagnostics.len();
+                let ty = self.check_tail_stmt_with_expectation_arena(
+                    arena,
+                    source,
+                    tail,
+                    expectation,
+                );
+                let candidate_accepts = self.diagnostics.len() == diagnostics_before
+                    && expectation
+                        .is_some_and(|expectation| expectation.accepts_optional_branch(&ty));
                 if let Some(expected) = expected {
                     let tail_span = arena.arena.stmt(tail).span;
-                    if !tail_type_matches_expected(expected, &ty) {
+                    if !tail_type_matches_expected(expected, &ty) && !candidate_accepts {
                         self.expect_type(expected, &ty, tail_span);
                     }
                 }
@@ -6328,6 +6368,22 @@ impl Checker {
         id: StmtId,
         expected: Option<&Type>,
     ) -> Type {
+        self.check_tail_stmt_with_expectation_arena(
+            arena,
+            source,
+            id,
+            expected.map(super::types::TypeExpectation::Required),
+        )
+    }
+
+    fn check_tail_stmt_with_expectation_arena(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        id: StmtId,
+        expectation: Option<super::types::TypeExpectation<'_>>,
+    ) -> Type {
+        let expected = expectation.map(super::types::TypeExpectation::context);
         let id = arena.arena.core_stmt_id(id);
         let stmt = arena.arena.stmt(id);
         self.statement_positions
@@ -6448,6 +6504,21 @@ impl Checker {
                     ArenaExprKind::ValueBlock(_) => expected.cloned(),
                     _ => tail_expr_context_arena(arena, expr_id, expected),
                 };
+                let expr_expectation = expectation.and_then(|expectation| {
+                    ctx.as_ref().map(|context| match expectation {
+                        super::types::TypeExpectation::Required(_) => {
+                            super::types::TypeExpectation::Required(context)
+                        }
+                        super::types::TypeExpectation::BranchCandidate(candidate)
+                            if candidate == context =>
+                        {
+                            super::types::TypeExpectation::BranchCandidate(context)
+                        }
+                        super::types::TypeExpectation::BranchCandidate(_) => {
+                            super::types::TypeExpectation::Required(context)
+                        }
+                    })
+                });
                 let previous = std::mem::replace(&mut self.boundary.context_scope_tail_value, true);
                 let schema = self.boundary.expected_schema.as_ref().map(|schema| {
                     if matches!(expected, Some(Type::Result(_, _)))
@@ -6462,15 +6533,19 @@ impl Checker {
                         schema.clone()
                     }
                 });
-                let ty = self.check_expr_with_schema_arena(
+                let ty = self.check_expr_with_expectation_and_schema_arena(
                     arena,
                     source,
                     ArenaExprOrRun::Expr(expr_id),
-                    ctx.as_ref(),
+                    expr_expectation,
                     schema,
                 );
                 self.boundary.context_scope_tail_value = previous;
-                let ty = self.resolve_local_tail_type(ty, expected, stmt.span);
+                let ty = self.resolve_local_tail_type_with_expectation(
+                    ty,
+                    expectation,
+                    stmt.span,
+                );
                 // An inferred return takes this tail's `Result[Unit]` as the
                 // function's result, which makes it the propagating tail of a
                 // `Result[Unit]` body. A constructed `Ok()` or `Err(..)` is
@@ -6491,7 +6566,11 @@ impl Checker {
                     Some(ty) => ty,
                     None => self.check_tail_bare_ident_arena(arena, source, name, id, stmt.span),
                 };
-                let ty = self.resolve_local_tail_type(ty, expected, stmt.span);
+                let ty = self.resolve_local_tail_type_with_expectation(
+                    ty,
+                    expectation,
+                    stmt.span,
+                );
                 let ty = if expected.is_some_and(|ty| *ty == Type::Unit || ty.is_result_unit())
                     && self.reject_bool_statement(source, &ty, stmt.span)
                 {
@@ -6547,10 +6626,8 @@ impl Checker {
                 if !if_stmt_may_produce_value(arena, id) {
                     return self.check_valueless_tail_if_arena(arena, source, id);
                 }
-                let infer_branches = self.inferred_returns.is_some() && expected.is_none();
+                let infer_branches = self.inferred_returns.is_some() && expectation.is_none();
                 let mut inferred = None;
-                // What every earlier condition proved by failing holds in
-                // each later condition and branch, and in the final `else`.
                 let mut previous_failure = Vec::new();
                 for branch in arena.arena.if_branches(branches) {
                     self.push_scope();
@@ -6564,30 +6641,49 @@ impl Checker {
                     self.push_scope();
                     self.apply_narrowings(&narrowings.when_true);
                     self.bind_pattern_condition_arena(arena, source, branch.condition);
-                    let actual = self.check_tail_block_arena(
+                    let branch_expectation = if infer_branches {
+                        None
+                    } else {
+                        super::types::next_branch_expectation(expectation, inferred.as_ref())
+                    };
+                    let diagnostics_before = self.diagnostics.len();
+                    let actual = self.check_tail_block_with_expectation_arena(
                         arena,
                         source,
                         branch.block,
-                        if infer_branches {
-                            None
-                        } else {
-                            expected.or(inferred.as_ref())
-                        },
+                        branch_expectation,
                     );
                     self.pop_scope();
                     if !infer_branches {
                         self.check_unit_branch_completion(
                             arena,
                             branch.block,
-                            expected.or(inferred.as_ref()).cloned(),
+                            branch_expectation
+                                .map(super::types::TypeExpectation::context)
+                                .cloned(),
                             &actual,
                         );
                     }
                     if actual != Type::Unknown {
+                        let merged = if self.diagnostics.len() == diagnostics_before
+                            && !infer_branches
+                        {
+                            inferred.as_ref().and_then(|previous| {
+                                super::types::merge_branch_candidate(
+                                    branch_expectation,
+                                    previous,
+                                    &actual,
+                                )
+                            })
+                        } else {
+                            None
+                        };
                         inferred = Some(if infer_branches {
                             inferred.map_or(actual.clone(), |previous| {
                                 self.unify_inferred_returns(previous, actual, stmt.span)
                             })
+                        } else if let Some(merged) = merged {
+                            merged
                         } else {
                             inferred.unwrap_or(actual)
                         });
@@ -6598,15 +6694,17 @@ impl Checker {
                 if let Some(block) = else_block {
                     self.push_scope();
                     self.apply_narrowings(&previous_failure);
-                    let actual = self.check_tail_block_arena(
+                    let else_expectation = if infer_branches {
+                        None
+                    } else {
+                        super::types::next_branch_expectation(expectation, inferred.as_ref())
+                    };
+                    let diagnostics_before = self.diagnostics.len();
+                    let actual = self.check_tail_block_with_expectation_arena(
                         arena,
                         source,
                         block,
-                        if infer_branches {
-                            None
-                        } else {
-                            expected.or(inferred.as_ref())
-                        },
+                        else_expectation,
                     );
                     self.check_required_block_exit(arena, block);
                     self.pop_scope();
@@ -6614,15 +6712,32 @@ impl Checker {
                         self.check_unit_branch_completion(
                             arena,
                             block,
-                            expected.or(inferred.as_ref()).cloned(),
+                            else_expectation
+                                .map(super::types::TypeExpectation::context)
+                                .cloned(),
                             &actual,
                         );
                     }
                     if actual != Type::Unknown {
+                        let merged = if self.diagnostics.len() == diagnostics_before
+                            && !infer_branches
+                        {
+                            inferred.as_ref().and_then(|previous| {
+                                super::types::merge_branch_candidate(
+                                    else_expectation,
+                                    previous,
+                                    &actual,
+                                )
+                            })
+                        } else {
+                            None
+                        };
                         inferred = Some(if infer_branches {
                             inferred.map_or(actual.clone(), |previous| {
                                 self.unify_inferred_returns(previous, actual, stmt.span)
                             })
+                        } else if let Some(merged) = merged {
+                            merged
                         } else {
                             inferred.unwrap_or(actual)
                         });

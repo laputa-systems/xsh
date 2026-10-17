@@ -216,6 +216,134 @@ fallback
   assert "check.type-mismatch" in strict.stderr, strict.stderr
 }
 
+test if_expression_forwards_optional_candidates_through_value_tails { |ctx|
+  let root = test.temp_dir(ctx, name: "optional-branch-context")?
+  fp"{root}/choices.xsh".write_atomic("##! Choices.\nexport enum Choice { Ready, Stopped }\n")
+  let output = test.expect(
+    ctx,
+    r"""use choices as c
+
+pure value_block(outer: Bool, fallback: Str?, inner: Bool) -> Str? {
+  let selected = if outer { fallback } else {
+    { if inner { null } else { fallback } }
+  }
+  selected
+}
+pure nested_if(value: Str?, fallback: Str?, inner: Bool) -> Str? {
+  let selected = if value != null { value } else {
+    if inner { fallback } else { fallback }
+  }
+  selected
+}
+pure nested_statement_if(outer: Bool, fallback: Str?, inner: Bool) -> Str? {
+  let selected = if outer { fallback } else {
+    { if inner { null } else { "fallback" } }
+  }
+  selected
+}
+pure enum_candidate(flag: Bool) -> c.Choice {
+  let selected = if flag { c.Ready } else { .Stopped }
+  selected
+}
+pure nested_enum_candidate(outer: Bool, inner: Bool, fallback: c.Choice?) -> c.Choice? {
+  let selected = if outer { fallback } else {
+    if inner { null } else { .Stopped }
+  }
+  selected
+}
+pure empty_list_context(outer: Bool, inner: Bool, fallback: List[Int]?) -> List[Int]? {
+  let selected = if outer { fallback } else {
+    if inner { [] } else { fallback }
+  }
+  selected
+}
+print ${value_block(true, "present", false) ?? ""}
+print (value_block(false, null, true) == null)
+print (value_block(false, "fallback", false) == "fallback")
+print ${nested_if("present", "fallback", true) ?? ""}
+print ${nested_if(null, "fallback", false) ?? ""}
+print ${nested_statement_if(true, "present", false) ?? ""}
+print (nested_statement_if(false, null, true) == null)
+print (nested_statement_if(false, null, false) == "fallback")
+print (enum_candidate(true) == c.Ready)
+print (enum_candidate(false) == c.Stopped)
+print (nested_enum_candidate(true, false, c.Ready) == c.Ready)
+print (nested_enum_candidate(false, true, null) == null)
+print (nested_enum_candidate(false, false, null) == c.Stopped)
+print ${empty_list_context(false, true, null)?.len() ?? -1}
+print ${empty_list_context(true, false, null)?.len() ?? -1}
+""",
+    status: 0,
+    env: {XSH_MODULE_PATH: root},
+  )?
+  assert output.stdout == """present
+true
+true
+present
+fallback
+present
+true
+true
+true
+true
+true
+true
+true
+0
+-1
+"""
+
+  for body in [
+    "if flag { \"text\" } else { 1 }",
+    "if flag { 1 } else { \"text\" }",
+  ] {
+    let rejected = test.run_script(
+      ctx,
+      """pure incompatible(flag: Bool) {
+  let selected = """ + body + """
+  selected
+}
+""",
+    )?
+    assert ! rejected.success
+    assert "check.type-mismatch" in rejected.stderr, rejected.stderr
+  }
+
+  for source in [
+    r"""use choices as c
+enum LocalChoice { Ready, Stopped }
+pure malformed_variant(flag: Bool) -> LocalChoice {
+  let selected = if flag { LocalChoice.Ready } else { .Missing }
+  selected
+}
+""",
+    r"""use choices as c
+pure strict_return(value: Str?, fallback: Str?) -> Str {
+  if value != null { value } else { fallback }
+}
+""",
+    r"""pure strict_non_tail(value: Str?, fallback: Str?) -> Str? {
+  let selected = if value != null {
+    let required: Str = fallback
+    value
+  } else {
+    fallback
+  }
+  selected
+}
+""",
+  ] {
+    let rejected = test.run_script(ctx, source, [], {XSH_MODULE_PATH: root})?
+    assert ! rejected.success
+    let expected_code = if source.contains("malformed_variant") {
+      "check.inferred-variant"
+    } else {
+      "check.type-mismatch"
+    }
+    assert expected_code in rejected.stderr, rejected.stderr
+  }
+}
+
 test unconstrained_material_local_requires_annotation { |ctx|
   let output = test.run_script(
     ctx,
