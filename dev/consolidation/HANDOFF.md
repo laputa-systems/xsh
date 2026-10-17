@@ -434,7 +434,7 @@ Both the 95% local and 85% internal targets remain unmet.
 The failed 1,037 candidate and eligible retained site 2867 remain recorded.
 The original eleven-root checker baseline retains its exact reuse authority.
 Production compiler b045 and historical proof guard ca656 bind the actual runs.
-The proof branch now ends at 072e. Direct archive comparison covers 180 output
+The reviewed compiler proof checkpoint is 072e. Direct archive comparison covers 180 output
 and state files plus three fixture and selection files. Two runner scripts lack
 separately located scratch originals. This acceptance remains isolated and
 claims no full native suite, timing qualification or inference merge to main.

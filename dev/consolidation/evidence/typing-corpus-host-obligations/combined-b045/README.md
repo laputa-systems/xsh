@@ -26,7 +26,7 @@ Both campaign targets, 95% local and 85% internal, remain unmet.
 
 The checking products come from compiler source `b045485b8`, with proof checkout
 `ca656e99c82bf4014ee997917022f08bf4ac95e6`, tree
-`e975bd5a6edcedb5a445f247f8c157835e03fcc3`. The proof branch now ends at `072e617a07110664d67939226511cb645ffb9305`.
+`e975bd5a6edcedb5a445f247f8c157835e03fcc3`. The reviewed compiler proof checkpoint is `072e617a07110664d67939226511cb645ffb9305`.
 The recorded runs retain their historical ca656 source guard and production
 compiler `b045485b86eb07870ce23a07e6b8f8454ad3ad8f`. Their protected directory is
 `.work/wt/typing-constant-proofs/.work/tmp/typing-constant-proofs/products-b045485b8`.
