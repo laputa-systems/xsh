@@ -1460,14 +1460,6 @@ fn module_load_failure(
     .with_span(span)
 }
 
-/// Process-wide prepared form of a dynamically loaded module.
-///
-/// Parsing, checking, indexed encoding, and preparing the export harvest depend
-/// only on the module's source files and module roots, so evaluators that load
-/// the same unchanged files share one preparation. Each load still executes the
-/// harvest in a fresh child evaluator, so top-level initializers keep per-load
-/// effects. Names inside the cached programs are interned under the cached
-/// arenas' own symbol owners, which the cache keeps alive.
 struct PreparedDynamicModule {
     module_roots: Arc<[PathBuf]>,
     entry_bytes: Vec<u8>,
@@ -1477,27 +1469,22 @@ struct PreparedDynamicModule {
     module_program: Arc<super::indexed::full::FullProgram>,
     exported_functions: Vec<(Name, bool)>,
     exported_let_names: Vec<Name>,
-    harvest: Option<PreparedModuleHarvest>,
+    harvest: Arc<super::LoweredSharedState>,
 }
 
-/// A loaded module's exports, valid while its prepared program still matches
-/// the files on disk.
 #[derive(Clone)]
 pub(super) struct CachedModule {
     prepared: Arc<PreparedDynamicModule>,
     record: RecordMap,
 }
 
-struct PreparedModuleHarvest {
-    plan: super::CompactIndexedRunPlan,
-    shared: Arc<super::LoweredSharedState>,
-    _arena: ArenaProgram,
-}
-
 struct ModuleTopLevelValues {
     exports: RecordMap,
     visible_bindings: Vec<(Name, super::Binding)>,
-    lexical_bindings: FxHashMap<super::RuntimeBindingIdentity, super::Binding>,
+    lexical_bindings: Arc<FxHashMap<super::RuntimeBindingIdentity, super::Binding>>,
+    dynamic_functions: Arc<FxHashMap<QualifiedName, super::DynamicFunction>>,
+    export_signatures: Arc<FxHashMap<FunctionName, super::ModuleExportSignature>>,
+    module_cache: Arc<FxHashMap<String, CachedModule>>,
 }
 
 type PreparedDynamicModules = std::sync::Mutex<FxHashMap<String, Arc<PreparedDynamicModule>>>;
@@ -1646,47 +1633,11 @@ fn prepare_dynamic_module(
         module_program.set_binding_namespace(binding_namespace);
         let module_program = Arc::new(module_program);
 
-        let harvest_text = Evaluator::module_harvest_source(program, &module_text);
-        let harvest_entry = crate::loader::entry_source_from_text(display_path, harvest_text);
-        let (harvest_sources, mut harvest_parsed) =
-            crate::loader::parse_load_entry_source_arena_only(
-                display_path,
-                harvest_entry,
-                module_roots.to_vec(),
-            );
-        let harvest = if harvest_parsed.diagnostics.is_empty() {
-            let harvest_source_id = harvest_sources
-                .files()
-                .first()
-                .map(crate::source::SourceFile::id)
-                .unwrap_or(module_source_id);
-            harvest_parsed.arena.root_nominal_namespace = Some(
-                harvest_parsed
-                    .arena
-                    .symbol_owner()
-                    .with_current(|| Name::intern(key)),
-            );
-            let mut child = Evaluator::new_with_sources(Vec::new(), harvest_sources);
-            let plan = child
-                .prepare_compact_indexed_only(&harvest_parsed.arena, harvest_source_id)
-                .ok_or_else(|| {
-                    RuntimeError::new(
-                        "module-load",
-                        "loaded module could not encode as indexed IR",
-                    )
-                    .with_span(span)
-                })?;
-            if let Some(program) = child.indexed_program.as_mut() {
-                Arc::make_mut(program).set_binding_namespace(binding_namespace);
-            }
-            Some(PreparedModuleHarvest {
-                plan,
-                shared: child.lowered_shared_state(),
-                _arena: harvest_parsed.arena,
-            })
-        } else {
-            None
-        };
+        let mut child = Evaluator::new_with_sources(Vec::new(), module_sources.clone());
+        child.install_compact_runtime_declarations(&declarations);
+        child.indexed_program = Some(Arc::clone(&module_program));
+        child.module_roots = Arc::clone(module_roots);
+        let harvest = child.lowered_shared_state();
 
         let imported_files = module_sources
             .files()
@@ -7749,40 +7700,39 @@ impl Evaluator {
             }
         }
 
-        // Pass 2: run the module file (with top-level `export` stripped) as its
-        // own compact program in a child evaluator to materialize exported `let`
-        // values. The stripped source keeps byte offsets, so `use` imports and
-        // the module's own functions still resolve, and the `let` initializers
-        // execute as ordinary top-level statements.
-        let child_exports = if let Some(harvest) = harvest {
-            self.active_modules.push(key.clone());
-            let mut child = Evaluator::new_lowered_worker(&harvest.shared);
-            child.cwd = self.cwd.clone();
-            child.env = self.env.clone();
-            let child_output =
-                child.run_prepared_module_top_level(&harvest.plan, &exported_let_names);
-            self.active_modules.retain(|active| active != &key);
-            let values = child_output.map_err(|error| error.with_span(span))?;
-            Arc::make_mut(&mut self.binding_values).extend(values.lexical_bindings);
-            for (name, binding) in values.visible_bindings {
-                if self
-                    .lookup(name)
-                    .is_some_and(|binding| matches!(binding.value, Value::Module(_)))
-                {
-                    self.publish_binding_identity(&binding);
-                    continue;
-                }
-                self.define(name, binding);
+        self.active_modules.push(key.clone());
+        let mut child = Evaluator::new_lowered_worker(harvest);
+        child.cwd = self.cwd.clone();
+        child.env = self.env.clone();
+        child.binding_values = Arc::clone(&self.binding_values);
+        child.binding_namespace_leases = self.binding_namespace_leases.clone();
+        child.indexed_dynamic_functions = Arc::clone(&self.indexed_dynamic_functions);
+        child.module_export_signatures = Arc::clone(&self.module_export_signatures);
+        child.module_value_cache = Arc::clone(&self.module_value_cache);
+        child.active_modules = self.active_modules.clone();
+        child.force_frames = self.force_frames;
+        child.route_witness_sink = self.route_witness_sink.clone();
+        child.route_witness_invocation = self.route_witness_invocation.clone();
+        let child_output = child.run_prepared_module_top_level(&exported_let_names, span);
+        self.active_modules.retain(|active| active != &key);
+        let values = child_output.map_err(|error| error.with_span(span))?;
+        self.indexed_dynamic_functions = values.dynamic_functions;
+        self.module_export_signatures = values.export_signatures;
+        self.module_value_cache = values.module_cache;
+        Arc::make_mut(&mut self.binding_values).extend(values.lexical_bindings.iter()
+            .map(|(identity, binding)| (identity.clone(), binding.clone())));
+        for (name, binding) in values.visible_bindings {
+            if self
+                .lookup(name)
+                .is_some_and(|binding| matches!(binding.value, Value::Module(_)))
+            {
+                self.publish_binding_identity(&binding);
+                continue;
             }
-            values.exports
-        } else {
-            RecordMap::new()
-        };
+            self.define(name, binding);
+        }
+        let child_exports = values.exports;
 
-        // Build the export record: exported `let` values from the child run,
-        // plus handles for exported functions under this dynamic module's
-        // private namespace so same-named exports from other loaded files do
-        // not overwrite them.
         let mut record_fields = Vec::with_capacity(
             exported_let_names
                 .len()
@@ -7910,48 +7860,23 @@ impl Evaluator {
         functions
     }
 
-    /// Build a copy of the module source where each top-level `export ` keyword
-    /// is blanked to whitespace (preserving every byte offset, so the arena and
-    /// spans stay valid). Top-level `export let`/`export proc`/`export pure`
-    /// statements are not lowerable as script top level, so for the export-value
-    /// harvest run we strip the `export` wrapper, leaving plain top-level
-    /// statements the compact runner can execute.
-    fn module_harvest_source(arena: &ArenaProgram, text: &str) -> String {
-        const EXPORT_KEYWORD: &[u8] = b"export";
-        let mut bytes = text.as_bytes().to_vec();
-        for stmt in arena.statement_ids() {
-            let crate::syntax::arena::ArenaStmtKind::Export(_inner) = arena.arena.stmt(stmt).kind
-            else {
-                continue;
-            };
-            // The arena's `Export` node shares the inner statement's span, which
-            // starts at the `export` keyword. Blank that keyword (replacing it
-            // with spaces preserves every byte offset, so the re-parsed arena's
-            // spans stay valid) so the harvest run sees a plain top-level
-            // statement the compact runner can execute.
-            let start = arena.arena.stmt(stmt).span.range().start.min(bytes.len());
-            let end = (start + EXPORT_KEYWORD.len()).min(bytes.len());
-            if &text.as_bytes()[start..end] == EXPORT_KEYWORD {
-                for byte in &mut bytes[start..end] {
-                    *byte = b' ';
-                }
-            }
-        }
-        String::from_utf8(bytes).unwrap_or_else(|_| text.to_string())
-    }
-
     fn run_prepared_module_top_level(
         &mut self,
-        plan: &super::CompactIndexedRunPlan,
         exported_let_names: &[Name],
+        call_span: Span,
     ) -> Result<ModuleTopLevelValues, RuntimeError> {
+        let indexed = Arc::clone(self.indexed_program.as_ref()
+            .expect("indexed module program remains installed"));
+        let step_count = indexed.driver_step_count().map_err(|error| {
+            RuntimeError::new("module-load", error.message).with_span(call_span)
+        })?;
         let mut defers = Vec::new();
-        for (index, statement) in plan.statements.iter().enumerate() {
-            let span = statement.span;
-            let indexed = self
-                .indexed_program
-                .as_ref()
-                .expect("indexed module program remains installed");
+        for index in 0..step_count {
+            let span = indexed.driver_step_view(index)
+                .and_then(|view| view.source_span())
+                .map_err(|error| {
+                    RuntimeError::new("module-load", error.message).with_span(call_span)
+                })?;
             if indexed.driver_step_is_skip(index).unwrap_or(false) {
                 continue;
             }
@@ -7977,8 +7902,6 @@ impl Evaluator {
             }
         }
         for (index, span) in defers.into_iter().rev() {
-            // Every statement succeeded, so the module's top level is not
-            // leaving with an error and its `errdefer` actions do not run.
             let on_error = self
                 .indexed_program
                 .as_ref()
@@ -8009,17 +7932,13 @@ impl Evaluator {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let namespace = self.indexed_program.as_ref()
-            .expect("indexed module program remains installed")
-            .binding_namespace();
-        let lexical_bindings = self.binding_values.iter()
-            .filter(|(identity, _)| identity.namespace == namespace)
-            .map(|(identity, binding)| (identity.clone(), binding.clone()))
-            .collect();
         Ok(ModuleTopLevelValues {
             exports: RecordMap::from_name_values(record_fields),
             visible_bindings,
-            lexical_bindings,
+            lexical_bindings: Arc::clone(&self.binding_values),
+            dynamic_functions: Arc::clone(&self.indexed_dynamic_functions),
+            export_signatures: Arc::clone(&self.module_export_signatures),
+            module_cache: Arc::clone(&self.module_value_cache),
         })
     }
 

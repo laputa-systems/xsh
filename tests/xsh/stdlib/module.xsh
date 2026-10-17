@@ -569,6 +569,37 @@ print ${report.value}
   assert output.stdout == "11\n22\n11\n99\n", output.stdout
 }
 
+test test_module_load_initializers_retain_nested_exports { |ctx|
+  let root = test.temp_dir(ctx, name: "nested-module-initializer")?
+  let leaf_path = fp"{root}/leaf.xsh"
+  leaf_path.write(r"""##! Module loaded by another module initializer.
+## Exposes a captured value.
+export let number = 40
+## Reads its exported lexical binding.
+export pure value() -> Int { number + 2 }
+""")
+  let outer_path = fp"{root}/outer.xsh"
+  outer_path.write(f"""##! Module with a nested runtime module initializer.
+type Reader = module {{ export pure value() -> Int }}
+let nested = module.load(p"{leaf_path}")?.require(Reader)?
+## Calls the module retained by the initializer.
+export pure value() -> Int {{ nested.value() }}
+""")
+  let output = test.run_script(
+    ctx,
+    r"""type Reader = module { export pure value() -> Int }
+let outer_path = Path(args[0])
+let loaded = module.load(outer_path)?.require(Reader)?
+print ${loaded.value()}
+print ${module.load(outer_path)?.require(Reader)?.value()}
+""",
+    [outer_path.display()],
+    {XSH_MODULE_PATH: root},
+  )?
+  assert output.success, output.stderr
+  assert output.stdout == "42\n42\n", output.stdout
+}
+
 test test_module_load_exports_private_fields_and_contract_errors { |ctx|
   let root = test.temp_dir(ctx, name: "dynamic-module-contract")?
   fp"{root}/helper.xsh".write(r"""
