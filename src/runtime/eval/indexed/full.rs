@@ -22103,7 +22103,7 @@ run true
             FullVerifier::verify(&input_claims_definition)
                 .unwrap_err()
                 .message,
-            "driver slot metadata is invalid"
+            "driver slot is invalid"
         );
 
         let mut stray_definition = program.clone();
