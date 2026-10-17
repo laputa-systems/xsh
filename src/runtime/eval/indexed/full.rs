@@ -25978,7 +25978,7 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
                 let source = format!(
                     "pure anchor(value: Str) -> Bool {{ value == \"x\" }}\n\
                      pure count_words(text{annotation}) -> Int {{\n\
-                     let flat = text.replace(\"\\t\", with: \" \")\n\
+                     let flat = text.trim()\n\
                      let anchored = anchor(flat)\n\
                      var count = 0\n\
                      for line in flat.split(\"\\n\") {{\n\
@@ -25997,7 +25997,7 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
                     let result = evaluator.call_indexed_direct(
                         LoweredFunctionKey::Name(program_name(&program, "count_words")),
                         LoweredFunctionKind::Pure,
-                        &[Value::Str("a\tb\nc".into())],
+                        &[Value::Str(" a b\nc ".into())],
                         Span::new(program.store.source_id, 0, 0),
                     ).expect("word counter exists");
                     assert_eq!(result.unwrap(), Value::Int(3));
