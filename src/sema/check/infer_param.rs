@@ -125,10 +125,13 @@ impl Checker {
         if let Some(ty) = self.checked_parameter_type(program, param) {
             return match self.type_constraints.resolve(&ty) {
                 Ok(resolved) => resolved,
-                Err(_) => {
+                Err(crate::sema::constraints::ConstraintResolutionError::ForeignVariable) => {
+                    panic!("parameter inference belongs to another checker")
+                }
+                Err(crate::sema::constraints::ConstraintResolutionError::TypeDepth) => {
                     self.error(
                         span,
-                        "parameter inference cannot resolve its type",
+                        "parameter inference exceeds the type depth limit",
                         DiagnosticCode::CheckLocalInference,
                     );
                     Type::Invalid
