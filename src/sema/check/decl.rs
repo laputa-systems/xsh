@@ -138,14 +138,11 @@ impl Checker {
         );
         let (body_types, tail_types, expression_spans) =
             collect_body_type_facts(program, def.body, &self.expr_types);
-        let calls = self
-            .pending_call_instantiations
-            .iter()
-            .filter(|(span, _)| expression_spans.contains(span))
-            .map(|(&span, (callable, instantiated))| {
+        let calls = expression_spans.iter().filter_map(|&span| {
+            self.pending_call_instantiations.get(&span).map(|(callable, instantiated)| {
                 (span, (Arc::clone(callable), instantiated.clone()))
             })
-            .collect::<BTreeMap<_, _>>();
+        }).collect::<BTreeMap<_, _>>();
         let (generalized, generalized_body_types, generalized_tail_types, generalized_calls) =
             match self.type_constraints.generalize_callable_body_with_calls(
                 &types,
@@ -173,6 +170,30 @@ impl Checker {
         {
             return None;
         }
+        let quantified = !generalized.type_parameters.is_empty() || !generalized.row_parameters.is_empty();
+        let registered_calls = body_types.keys().filter(|_| quantified).filter_map(|&expression| {
+            let span = program.arena.expr(expression).span;
+            let call = self.api_calls.get(&span)?;
+            let crate::syntax::arena::ArenaExprKind::Call { callee, .. } = program.arena.expr(expression).kind else { return None };
+            let name = match program.arena.expr(callee).kind {
+                crate::syntax::arena::ArenaExprKind::Field { name, .. }
+                | crate::syntax::arena::ArenaExprKind::Ident(name) => Arc::from(name.as_str().as_ref()),
+                _ => return None,
+            };
+            let receiver = if call.receiver.is_some() {
+                let crate::syntax::arena::ArenaExprKind::Field { base, .. } = program.arena.expr(callee).kind else { return None };
+                generalized_body_types.get(&base).and_then(crate::sema::schemes::SchemeType::closed_ground_type)
+            } else { None };
+            let argument_checks = call.params.iter().enumerate().map(|(slot, parameter)| crate::sema::builtin_templates::registered_argument_check(receiver.as_ref(), slot, parameter)).collect::<Vec<_>>();
+            let plan = crate::sema::schemes::RegisteredCallPlan {
+                receiver: call.receiver,
+                name,
+                signature: call.sig,
+                argument_slots: call.argument_slots.clone().into(),
+                argument_checks: argument_checks.into(),
+            };
+            crate::sema::builtin_templates::registered_call_is_executable(&plan).then(|| (expression, Arc::new(plan)))
+        }).collect::<BTreeMap<_, _>>();
         if !generalized.type_parameters.is_empty() || !generalized.row_parameters.is_empty() {
             let parameter_bindings = params
                 .iter()
@@ -183,36 +204,44 @@ impl Checker {
                         .copied()
                 })
                 .collect::<super::FxHashSet<_>>();
-            let generic_pure_targets = self
-                .declaration_inference
-                .pending_entries()
-                .filter_map(|(_, signature)| {
-                    let callable = signature.generalized()?;
-                    (signature.kind() == SchemeCallableKind::Pure
-                        && (!callable.type_parameters().is_empty()
-                            || !callable.row_parameters().is_empty()))
-                    .then(|| signature.definition_target())
-                    .flatten()
-                })
-                .collect::<super::FxHashSet<_>>();
-            let generic_pure_calls = self
-                .pending_call_instantiations
-                .keys()
-                .filter_map(|span| {
-                    self.selected_function_calls
-                        .get(span)
-                        .filter(|target| generic_pure_targets.contains(target))
-                        .map(|_| *span)
-                })
-                .collect::<super::FxHashSet<_>>();
+            let pure_calls = generalized_body_types.keys().filter_map(|&expression| {
+                let span = program.arena.expr(expression).span;
+                let target = self.selected_function_calls.get(&span)?;
+                let definition = program.arena.function_def(target.definition);
+                if program.arena.params(definition.params).iter().any(|parameter| parameter.rest || parameter.default.is_some()) { return None; }
+                let id = FunctionDeclarationId::new(super::EffectDeclarationId {
+                    namespace: target.namespace,
+                    body: program.arena.span(program.arena.block(definition.body).span),
+                });
+                let pure = self.checked_declarations.functions.get(&target.definition)
+                    .is_some_and(|declaration| declaration.kind == CheckedFunctionKind::Pure)
+                    || self.declaration_inference.pending(id).is_some_and(|signature| signature.kind() == SchemeCallableKind::Pure)
+                    || self.declaration_inference.checked(id).is_some_and(|signature| signature.scheme.kind() == SchemeCallableKind::Pure);
+                pure.then_some(span)
+            }).collect::<super::FxHashSet<_>>();
+            let captures = generalized_body_types.keys()
+                .filter_map(|expression| self.resolved_bindings.expressions.get(expression))
+                .chain(generalized_tail_types.keys().filter_map(|statement| self.resolved_bindings.tails.get(statement)))
+                .filter_map(|&id| {
+                    let declaration = self.resolved_bindings.declarations.get(&id)?;
+                    if declaration.kind != super::BindingKind::Runtime { return None; }
+                    self.scopes.iter().rev().find_map(|scope| scope.get(&declaration.name).filter(|binding| binding.id == Some(id)))
+                        .filter(|binding| !binding.mutable && !binding.ty.contains_inference() && !binding.ty.may_hold_resource())
+                        .map(|_| id)
+                }).collect::<super::FxHashSet<_>>();
             if !super::scheme_body::supports_generalized_body(
                 program,
                 def.body,
                 &self.resolved_bindings,
                 &parameter_bindings,
-                &generic_pure_calls,
+                &captures,
+                &generalized_tail_types,
+                &self.statement_positions,
+                &pure_calls,
+                &registered_calls,
+                &generalized_body_types,
             ) {
-                let message = "generic pure body must directly compose parameter reads or required field projections through generic pure functions";
+                let message = "generic pure body requires immutable bindings and a terminal value composed from checked reads, required fields, and selected pure calls";
                 let reported = self.diagnostics.iter().any(|diagnostic| {
                     diagnostic.code == Some(DiagnosticCode::CheckLocalInference)
                         && diagnostic.message == message
@@ -289,9 +318,19 @@ impl Checker {
                     .then_some(program.arena.stmt(statement).span)
             }))
             .collect::<std::collections::BTreeSet<_>>();
+        let generalized_bindings = program.arena.stmt_ids(program.arena.block(def.body).statements)
+            .filter_map(|statement| match program.arena.stmt(statement).kind {
+                ArenaStmtKind::Let { initializer: crate::syntax::arena::ArenaExprOrRun::Expr(value), .. }
+                    if generalized_body_types.get(&value).is_some_and(|ty| ty.contains_parameter())
+                        && self.local_inference.checked_bindings.get(&program.arena.stmt(statement).span).is_some_and(Type::contains_inference) => Some(program.arena.stmt(statement).span),
+                _ => None,
+            }).collect::<std::collections::BTreeSet<_>>();
+        self.local_inference.checked_bindings.retain(|span, _| !generalized_bindings.contains(span));
+        self.annotation_facts.retain(|fact| !matches!(fact.kind, super::AnnotationFactKind::Binding { span, .. } if generalized_bindings.contains(&span)));
+        for &expression in registered_calls.keys() { self.api_calls.remove(&program.arena.expr(expression).span); }
         self.declaration_inference
             .pending_mut(declaration)?
-            .generalize(callable, generalized_body_types, generalized_tail_types);
+            .generalize(callable, generalized_body_types, generalized_tail_types, registered_calls);
         for (span, instantiation) in generalized_calls {
             let previous = self.call_instantiations.insert(span, instantiation);
             assert!(previous.is_none(), "a call instantiation is published once");
@@ -436,7 +475,7 @@ impl Checker {
                 pending.generalized_body_types()?.clone(),
                 pending.generalized_tail_types()?.clone(),
             ) {
-                Ok(facts) => Some(facts),
+                Ok(facts) => Some(facts.with_registered_calls(pending.generalized_registered_calls()?.clone())),
                 Err(_) => {
                     let message = "generic function body has a type outside its checked scheme";
                     self.error(

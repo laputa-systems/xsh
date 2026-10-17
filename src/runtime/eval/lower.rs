@@ -2843,7 +2843,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         }
         let (mut body, scheme_body_types, scheme_tail_types) =
             if let Some(facts) = scheme_body_facts.as_ref() {
-                self.lower_scheme_body(def.body, &mut slots, params.len(), def.name, facts)
+                self.lower_scheme_body(def.body, &mut slots, def.name, facts)
                     .ok_or(CompactFunctionBlocker::Body)?
             } else {
                 let body = self
@@ -2991,190 +2991,156 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         &mut self,
         block: crate::syntax::arena::BlockId,
         slots: &mut SlotScope,
-        parameter_count: usize,
         current_function: Name,
         facts: &SchemeBodyFacts,
     ) -> Option<(
-        Vec<BuildStmtId>,
-        BTreeMap<BuildExprId, SchemeType>,
-        BTreeMap<BuildStmtId, SchemeType>,
+        Vec<BuildStmtId>, BTreeMap<BuildExprId, SchemeType>, BTreeMap<BuildStmtId, SchemeType>,
     )> {
         let block_data = self.program.arena.block(block);
+        if !block_data.params.is_empty() { return self.block_scheme_lowering(block); }
         let statements = self.program.arena.stmt_ids(block_data.statements).collect::<Vec<_>>();
-        if !block_data.params.is_empty() || statements.len() != 1 {
-            return self.block_scheme_lowering(block);
+        let (&tail, prefix) = statements.split_last()?;
+        let mut body = Vec::new();
+        let mut lowered_types = BTreeMap::new();
+        let mut visited = FxHashSet::default();
+        for &statement in prefix {
+            let ArenaStmtKind::Let { target, initializer: ArenaExprOrRun::Expr(expression), .. } = self.program.arena.stmt(statement).kind else { return self.block_scheme_lowering(block) };
+            let ArenaBindingTargetKind::Name(name) = self.program.arena.binding_target(target).kind else { return self.block_scheme_lowering(block) };
+            let value = self.lower_scheme_expression(expression, slots, current_function, facts, &mut visited, &mut lowered_types, &mut body)?;
+            let binding = self.declaration_binding(self.program.arena.stmt(statement).span, name)?;
+            let ty = self.declarations.local_binding_types.get(&self.program.arena.stmt(statement).span).cloned();
+            let slot = slots.declare_source(binding, name, ty.clone());
+            body.push(push_build_row!(self, stmt, BuildStmtRow::Let { slot, value, annotation: ty }));
         }
-        let source_tail = statements[0];
-        let (value, expression_types, tail_type) = match self.program.arena.stmt(source_tail).kind {
+        let mut tail_types = BTreeMap::new();
+        let (value, tail_type) = match self.program.arena.stmt(tail).kind {
             ArenaStmtKind::TailBareIdent(_) => {
-                if !facts.expression_types().is_empty() {
-                    return self.block_scheme_lowering(block);
-                }
-                let Some(ty) = facts.tail_types().get(&source_tail).cloned() else {
-                    return self.block_scheme_lowering_stmt(source_tail);
-                };
-                let Some(binding) = self.bodies.resolved_bindings.tails.get(&source_tail) else {
-                    return self.block_scheme_lowering_stmt(source_tail);
-                };
-                let Some(slot) = slots
-                    .resolve_binding(*binding)
-                    .filter(|slot| *slot < parameter_count)
-                else {
-                    return self.block_scheme_lowering_stmt(source_tail);
-                };
-                if &ty != facts.scheme().return_type() {
-                    return self.block_scheme_lowering(block);
-                }
-                (
-                    push_build_row!(self, expr, BuildExprRow::Param(slot)),
-                    BTreeMap::new(),
-                    Some(ty),
-                )
+                let ty = facts.tail_types().get(&tail)?.clone();
+                let binding = self.bodies.resolved_bindings.tails.get(&tail)?;
+                let slot = slots.resolve_binding(*binding)?;
+                let value = push_build_row!(self, expr, BuildExprRow::Param(slot));
+                lowered_types.insert(value, ty.clone());
+                (value, Some(ty))
             }
             ArenaStmtKind::Expr(expression)
-                if self.bodies.statement_positions.get(&source_tail)
-                    == Some(&crate::sema::check::StatementPosition::Value) =>
-            {
-                if !facts.tail_types().is_empty() {
-                    return self.block_scheme_lowering(block);
-                }
-                let mut expression_types = BTreeMap::new();
-                let mut visited = FxHashSet::default();
-                let value = self.lower_scheme_expression(
-                    expression,
-                    slots,
-                    parameter_count,
-                    current_function,
-                    facts,
-                    &mut visited,
-                    &mut expression_types,
-                )?;
-                if visited.len() != facts.expression_types().len()
-                    || expression_types.get(&value) != Some(facts.scheme().return_type())
-                {
-                    return self.block_scheme_lowering(block);
-                }
-                (value, expression_types, None)
-            }
+            | ArenaStmtKind::Return(Some(ArenaExprOrRun::Expr(expression))) => (
+                self.lower_scheme_expression(expression, slots, current_function, facts, &mut visited, &mut lowered_types, &mut body)?, None,
+            ),
             _ => return self.block_scheme_lowering(block),
         };
-        let return_statement = push_build_row!(self, stmt, BuildStmtRow::Return { value });
-        let mut tail_types = BTreeMap::new();
-        if let Some(ty) = tail_type {
-            tail_types.insert(return_statement, ty);
-        }
-        Some((vec![return_statement], expression_types, tail_types))
+        if visited.len() != facts.expression_types().len()
+            || !lowered_types.get(&value).is_some_and(|ty| ty.matches_body_return(facts.scheme().return_type()))
+        { return self.block_scheme_lowering(block); }
+        let returned = push_build_row!(self, stmt, BuildStmtRow::Return { value });
+        if let Some(ty) = tail_type { tail_types.insert(returned, ty); }
+        body.push(returned);
+        Some((body, lowered_types, tail_types))
     }
 
     fn lower_scheme_expression(
         &mut self,
         expression: ExprId,
         slots: &mut SlotScope,
-        parameter_count: usize,
         current_function: Name,
         facts: &SchemeBodyFacts,
         visited: &mut FxHashSet<ExprId>,
         lowered_types: &mut BTreeMap<BuildExprId, SchemeType>,
+        body: &mut Vec<BuildStmtId>,
     ) -> Option<BuildExprId> {
-        if !visited.insert(expression) {
-            return self.block_scheme_lowering_expr(expression);
-        }
-        let Some(ty) = facts.expression_types().get(&expression).cloned() else {
-            return self.block_scheme_lowering_expr(expression);
-        };
-        let row = match self.program.arena.expr(expression).kind {
+        if !visited.insert(expression) { return self.block_scheme_lowering_expr(expression); }
+        let ty = facts.expression_types().get(&expression)?.clone();
+        let span = self.program.arena.expr(expression).span;
+        let mut registered = None;
+        let lowered = match self.program.arena.expr(expression).kind {
             ArenaExprKind::Ident(_) => {
-                let Some(binding) = self.expression_binding(expression) else {
-                    return self.block_scheme_lowering_expr(expression);
-                };
-                let Some(slot) = slots
-                    .resolve_binding(binding)
-                    .filter(|slot| *slot < parameter_count)
-                else {
-                    return self.block_scheme_lowering_expr(expression);
-                };
-                BuildExprRow::Param(slot)
+                let binding = self.expression_binding(expression)?;
+                let slot = slots.resolve_binding(binding)?;
+                push_build_row!(self, expr, BuildExprRow::Param(slot))
             }
+            ArenaExprKind::Null | ArenaExprKind::Bool(_) | ArenaExprKind::Int(_) | ArenaExprKind::Float(_) | ArenaExprKind::Str(_) | ArenaExprKind::Bytes(_) | ArenaExprKind::Duration(_) | ArenaExprKind::Regex(_) | ArenaExprKind::PathStr(_) => self.lower_expr(expression, slots, Some(current_function), None)?,
             ArenaExprKind::Field { base, name } => {
-                let Some(SchemeType::Record { fields, .. }) =
-                    facts.expression_types().get(&base)
-                else {
-                    return self.block_scheme_lowering_expr(expression);
-                };
-                if fields.get(&name) != Some(&ty) {
-                    return self.block_scheme_lowering_expr(expression);
-                }
-                let Some(lowered_base) = self.lower_scheme_expression(
-                    base,
-                    slots,
-                    parameter_count,
-                    current_function,
-                    facts,
-                    visited,
-                    lowered_types,
-                ) else {
-                    return None;
-                };
-                BuildExprRow::Field {
-                    base: lowered_base,
-                    name: name.as_str(),
-                    span: self.program.arena.expr(expression).span,
-                }
+                let Some(SchemeType::Record { fields, .. }) = facts.expression_types().get(&base) else { return self.block_scheme_lowering_expr(expression) };
+                if fields.get(&name) != Some(&ty) { return self.block_scheme_lowering_expr(expression); }
+                let base = self.lower_scheme_expression(base, slots, current_function, facts, visited, lowered_types, body)?;
+                push_build_row!(self, expr, BuildExprRow::Field { base, name: name.as_str(), span })
             }
-            ArenaExprKind::Call { callee: _, args } => {
-                let [argument] = self.program.arena.call_args(args) else {
-                    return self.block_scheme_lowering_expr(expression);
-                };
-                let crate::syntax::arena::ArenaCallArgKind::Positional(argument) = argument.kind
-                else {
-                    return self.block_scheme_lowering_expr(expression);
-                };
-                let Some(lowered_argument) = self.lower_scheme_expression(
-                    argument,
-                    slots,
-                    parameter_count,
-                    current_function,
-                    facts,
-                    visited,
-                    lowered_types,
-                ) else {
-                    return None;
-                };
-                let Some(target) = self.bodies.selected_function_calls.get(&expression).copied()
-                else {
-                    return self.block_scheme_lowering_expr(expression);
-                };
-                let Some(instantiation) = self.bodies.call_instantiations.get(&expression).cloned()
-                else {
-                    return self.block_scheme_lowering_expr(expression);
-                };
-                let Some(function) = self.function_index().checked_target_key(target) else {
-                    return self.block_scheme_lowering_expr(expression);
-                };
-                let span = self.program.arena.expr(expression).span;
-                let Some(lowered) = self.lower_checked_function_call_values(
-                    function,
-                    vec![LoweredCallArg::Single(lowered_argument)],
-                    span,
-                    Some(current_function),
-                ) else {
-                    return None;
-                };
-                if !self
-                    .scratch
-                    .borrow_mut()
-                    .record_call_instantiation(lowered, instantiation)
-                {
-                    return self.block_scheme_lowering_expr(expression);
+            ArenaExprKind::Call { callee, args } => {
+                let plan = facts.registered_calls().get(&expression).cloned();
+                let receiver = if plan.as_ref().is_some_and(|plan| plan.receiver.is_some()) {
+                    let ArenaExprKind::Field { base, .. } = self.program.arena.expr(callee).kind else { return self.block_scheme_lowering_expr(expression) };
+                    Some(self.lower_scheme_expression(base, slots, current_function, facts, visited, lowered_types, body)?)
+                } else { None };
+                if facts.expression_types().contains_key(&callee) { visited.insert(callee); }
+                let arguments = self.program.arena.call_args(args).to_vec();
+                let mut values = Vec::with_capacity(arguments.len());
+                let mut argument_spans = Vec::with_capacity(arguments.len());
+                for argument in arguments {
+                    let value = match argument.kind {
+                        ArenaCallArgKind::Positional(value) | ArenaCallArgKind::Named { value, .. } => value,
+                        _ => return self.block_scheme_lowering_expr(expression),
+                    };
+                    argument_spans.push(self.program.arena.expr(value).span);
+                    values.push(self.lower_scheme_expression(value, slots, current_function, facts, visited, lowered_types, body)?);
                 }
-                lowered_types.insert(lowered, ty);
-                return Some(lowered);
+                if let Some(plan) = plan {
+                    if values.len() != plan.argument_slots.len() { return self.block_scheme_lowering_expr(expression); }
+                    let mut ordered = vec![None; plan.signature.params.len()];
+                    let mut check_spans = vec![span; plan.signature.params.len()];
+                    for ((value, argument_span), &slot) in values.into_iter().zip(argument_spans).zip(plan.argument_slots.iter()) {
+                        if ordered.get_mut(slot)?.replace(value).is_some() { return self.block_scheme_lowering_expr(expression); }
+                        check_spans[slot] = argument_span;
+                    }
+                    for (slot, value) in ordered.iter_mut().enumerate() {
+                        let Some(original) = *value else { continue };
+                        let Some(check) = plan.argument_checks.get(slot).and_then(Option::as_ref) else { continue };
+                        let check_span = check_spans[slot];
+                        let (checked, ty) = match check {
+                            crate::sema::schemes::RegisteredArgumentCheck::Unsigned(ty) => (self.checked_unsigned_value(original, ty, check_span), SchemeType::Ground(ty.clone())),
+                            crate::sema::schemes::RegisteredArgumentCheck::UIntMapKey => {
+                                let checked = self.require_uint_key(original, check_span);
+                                let BuildExprRow::Try { value: required, .. } = self.scratch.borrow().expressions[checked.index()] else { unreachable!("unsigned map key elaboration must propagate its check") };
+                                lowered_types.insert(required, SchemeType::Result(Box::new(SchemeType::Ground(Type::UInt)), Box::new(SchemeType::Ground(Type::Error))));
+                                (checked, SchemeType::Ground(Type::UInt))
+                            }
+                        };
+                        lowered_types.insert(checked, ty);
+                        *value = Some(checked);
+                    }
+                    while ordered.last() == Some(&None) { ordered.pop(); }
+                    let lowered = if let Some(receiver) = receiver {
+                        let args = ordered.into_iter().collect::<Option<Vec<_>>>()?;
+                        push_build_row!(self, expr, BuildExprRow::Method { receiver, name: crate::symbol::NameText::Dynamic(Arc::clone(&plan.name)), args, span })
+                    } else {
+                        push_build_row!(self, expr, BuildExprRow::ModuleCall { call_plan: None, op: plan.signature.op, args: ordered, span })
+                    };
+                    registered = Some(plan);
+                    lowered
+                } else {
+                    let target = *self.bodies.selected_function_calls.get(&expression)?;
+                    let function = self.function_index().checked_target_key(target)?;
+                    let ordering = self.call_argument_slots(expression).map(<[usize]>::to_vec)
+                        .unwrap_or_else(|| (0..values.len()).collect());
+                    if ordering.len() != values.len() { return self.block_scheme_lowering_expr(expression); }
+                    let mut ordered = vec![None; values.len()];
+                    for (value, slot) in values.into_iter().zip(ordering) {
+                        if ordered.get_mut(slot)?.replace(LoweredCallArg::Single(value)).is_some() { return self.block_scheme_lowering_expr(expression); }
+                    }
+                    let lowered = self.lower_checked_function_call_values(function, ordered.into_iter().collect::<Option<Vec<_>>>()?, span, Some(current_function))?;
+                    if let Some(instantiation) = self.bodies.call_instantiations.get(&expression).cloned()
+                        && !self.scratch.borrow_mut().record_call_instantiation(lowered, instantiation)
+                    { return self.block_scheme_lowering_expr(expression); }
+                    lowered
+                }
             }
             _ => return self.block_scheme_lowering_expr(expression),
         };
-        let lowered = push_build_row!(self, expr, row);
-        lowered_types.insert(lowered, ty);
-        Some(lowered)
+        if let Some(plan) = registered { self.scratch.borrow_mut().registered_calls[lowered.index()] = Some(plan); }
+        lowered_types.insert(lowered, ty.clone());
+        let slot = slots.reserve("generic body expression");
+        body.push(push_build_row!(self, stmt, BuildStmtRow::Let { slot, value: lowered, annotation: None }));
+        let read = push_build_row!(self, expr, BuildExprRow::Param(slot));
+        lowered_types.insert(read, ty);
+        Some(read)
     }
 
     fn block_scheme_lowering(
@@ -3198,21 +3164,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         self.last_blocker_detail = Some((
             self.program.arena.expr(expression).span,
             "generic expression is outside the supported parameter projection path".to_string(),
-        ));
-        None
-    }
-
-    fn block_scheme_lowering_stmt(
-        &mut self,
-        statement: StmtId,
-    ) -> Option<(
-        Vec<BuildStmtId>,
-        BTreeMap<BuildExprId, SchemeType>,
-        BTreeMap<BuildStmtId, SchemeType>,
-    )> {
-        self.last_blocker_detail = Some((
-            self.program.arena.stmt(statement).span,
-            "generic tail has no checked parameter identity fact".to_string(),
         ));
         None
     }
@@ -7465,7 +7416,7 @@ mod checked_constructor_fact_tests {
                 declarations.diagnostics.iter().any(|diagnostic| {
                     diagnostic.code == Some(crate::diagnostic::DiagnosticCode::CheckLocalInference)
                         && diagnostic.message
-                            == "generic pure body must directly compose parameter reads or required field projections through generic pure functions"
+                            == "generic pure body requires immutable bindings and a terminal value composed from checked reads, required fields, and selected pure calls"
                 }),
                 "{:?}",
                 declarations.diagnostics

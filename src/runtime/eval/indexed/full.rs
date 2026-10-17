@@ -612,6 +612,7 @@ struct FullStore {
     wire_enums: Vec<Arc<crate::sema::wire_enums::WireEnumMapping>>,
     prepared_schemas: Vec<Arc<super::super::require::PreparedSchema>>,
     prepared_module_call_plans: Vec<Arc<crate::runtime::eval::ModuleCallPlan>>,
+    registered_calls: BTreeMap<u32, Arc<crate::sema::schemes::RegisteredCallPlan>>,
     locations: Vec<IrLocation>,
     location_sources: Vec<SourceId>,
     runtime_ops: Vec<RuntimeOp>,
@@ -688,6 +689,7 @@ impl Default for FullStore {
             wire_enums: Vec::new(),
             prepared_schemas: Vec::new(),
             prepared_module_call_plans: Vec::new(),
+            registered_calls: BTreeMap::new(),
             locations: Vec::new(),
             location_sources: Vec::new(),
             runtime_ops: Vec::new(),
@@ -872,6 +874,8 @@ impl FullStore {
                 * size_of::<Arc<crate::sema::wire_enums::WireEnumMapping>>()
             + self.prepared_module_call_plans.capacity()
                 * size_of::<Arc<crate::runtime::eval::ModuleCallPlan>>()
+            + self.registered_calls.len() * size_of::<(u32, Arc<crate::sema::schemes::RegisteredCallPlan>)>()
+            + self.registered_calls.values().map(|plan| plan.retained_bytes()).sum::<usize>()
             + self.prepared_regexes.capacity() * size_of::<RegexValue>()
             + self
                 .prepared_regexes
@@ -4189,6 +4193,7 @@ impl FullBuilder {
 
     fn rewind(&mut self, checkpoint: FullCheckpoint) {
         self.store.tags.truncate(checkpoint.tags);
+        self.store.registered_calls.retain(|instruction, _| (*instruction as usize) < checkpoint.tags);
         self.store.resource_transfers.truncate(checkpoint.tags);
         self.store
             .checked_call_target_required
@@ -4794,6 +4799,10 @@ pub(in crate::runtime::eval) struct FullExecution<'p> {
 }
 
 impl<'p> FullExecution<'p> {
+    pub(in crate::runtime::eval) fn registered_call_plan(&self, instruction: u32) -> Option<Arc<crate::sema::schemes::RegisteredCallPlan>> {
+        self.store().registered_calls.get(&instruction).cloned()
+    }
+
     fn new(
         program: ProgramOwner<'p>,
         owner: u32,
@@ -5817,14 +5826,12 @@ impl<'a> FullDecoder<'a> {
                 .functions
                 .get(function.index())
                 .ok_or_else(|| IrVerifyError::new("typed call owner is out of bounds"))?;
-            let FullCallableContract::Ground(signature) = function.contract else {
-                return Ok(None);
-            };
             let params = function
                 .params
                 .bounds(self.store.params.len())
                 .ok_or_else(|| IrVerifyError::new("function parameter range is invalid"))?;
             if slot < params.len() {
+                let FullCallableContract::Ground(signature) = function.contract else { return Ok(None) };
                 let parameter = params.start + slot;
                 let validation = self
                     .store
@@ -17613,6 +17620,9 @@ macro_rules! impl_build_id_codec {
                 } else {
                     None
                 };
+                let registered_call = if $checked_expr_type {
+                    scratch.registered_calls.get(self.index()).cloned().flatten()
+                } else { None };
                 let call_instantiation = if $checked_expr_type {
                     scratch.call_instantiations.get(self.index()).cloned().flatten()
                 } else {
@@ -17653,6 +17663,7 @@ macro_rules! impl_build_id_codec {
                     || checked_call_target.is_some()
                     || call_instantiation.is_some()
                     || checked_call_result.is_some()
+                    || registered_call.is_some()
                     || scheme_body_type.is_some()
                     || scheme_tail_type.is_some();
                 let output_start = output.len();
@@ -17663,6 +17674,14 @@ macro_rules! impl_build_id_codec {
                     builder.store.tags.len(),
                     needs_instruction,
                 )?;
+                if let Some(plan) = registered_call {
+                    let instruction = instruction.ok_or_else(|| IrBuildError::format("registered_call_instruction", None, 0, self.index()))?;
+                    if builder.active_scheme.is_none()
+                        || builder.store.registered_calls.insert(instruction as u32, plan).is_some()
+                    {
+                        return Err(IrBuildError::format("registered_call_owner", None, 0, instruction));
+                    }
+                }
                 if let Some(ty) = checked_expr_type {
                     let instruction = instruction.ok_or_else(|| {
                         IrBuildError::format(
@@ -20168,11 +20187,11 @@ run true
         let body = IrBlockId::from_raw(function.body).unwrap();
         let block = &program.store.blocks[body.index()];
         let statements = program.store.payload(block.instructions).unwrap();
-        assert_eq!(statements.first(), Some(&1));
-        assert_eq!(statements.len(), 2);
-        let instruction = statements[1] as usize;
-        assert_eq!(program.store.tags[instruction], FullTag::StmtReturn);
-        instruction
+        assert_eq!(statements.first().copied(), Some((statements.len() - 1) as u32));
+        let (&last, prefix) = statements[1..].split_last().unwrap();
+        assert!(prefix.iter().all(|instruction| program.store.tags[*instruction as usize] == FullTag::StmtLet));
+        assert_eq!(program.store.tags[last as usize], FullTag::StmtReturn);
+        last as usize
     }
 
     fn scheme_fixture_string(program: &FullProgram, text: &str) -> u32 {
@@ -25999,6 +26018,195 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
                 assert_eq!(result.unwrap(), Value::List(vec![Value::Int(1), Value::Int(2)]));
             }
         });
+    }
+
+    #[test]
+    fn generic_pure_sequences_calls_and_captures_execute_after_frontend_drop() {
+        run_with_large_stack(|| {
+            let cases = [
+                ("pure item(value: Int) -> Int { value }\npure append(items: List[Int], row) -> List[Int] { let value = row.value; let mapped = item(value); let output = items.push(mapped); return output }\nlet result = append([1], {value: 2, extra: false})\n", Value::List(vec![Value::Int(1), Value::Int(2)])),
+                ("type Row = {value: Int}\npure item(value: Row) -> Int { value.value }\npure read(row) -> Int { item(row.payload) }\nlet result = read({payload: {value: 4}, extra: false})\n", Value::Int(4)),
+                ("pure boolean(row) -> Bool { row.value }\npure wrapped(row) -> Result[Int] { row.value }\nlet flag = boolean({value: false})\nlet result = wrapped({value: 3})\n", Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Int(3))))),
+                ("pure copy(value) { let first = value; let second = first; second }\nlet integer = copy(7)\nlet text = copy(\"text\")\nlet result = copy(false)\n", Value::Bool(false)),
+                ("pure value_of(row) { row.value }\npure first(value, ignored: Int) { value }\npure compose(row) { let value = value_of(row); first(value, 1) }\nlet result = compose({value: false, extra: 7})\n", Value::Bool(false)),
+                ("let marker = 5\npure plus(value: Int, marker: Int) -> Int { value + marker }\npure read(row) -> Int { let value = row.value; plus(marker: marker, value: value) }\nlet result = read({value: 2, extra: false})\n", Value::Int(7)),
+                ("pure read(row) -> Int { let value = row.value; item(value) }\npure item(value: Int) -> Int { value }\nlet result = read({value: 9, extra: false})\n", Value::Int(9)),
+                ("use hash\npure data(value: Bytes) -> Bytes { value }\npure digest(row) -> Digest { hash.sha256(data(row.value)) }\nlet result = digest({value: b\"a\", extra: false}).hex()\n", Value::Str("ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb".into())),
+            ];
+            for (source, expected) in cases {
+                let program = Arc::new(fixture("generic-pure-sequence.xsh", source));
+                FullVerifier::verify(&program).unwrap();
+                let _symbols = program.symbol_owner().enter();
+                for force_frames in [false, true] {
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = force_frames;
+                    for step in 0..program.driver_step_count().unwrap() {
+                        evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+                    }
+                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, expected, "{source}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn generic_pure_ground_returns_preserve_annotation_selected_values() {
+        run_with_large_stack(|| {
+            for annotation in [": Row", ""] {
+                let source = format!("type Row = {{value: Int, text: Str}}\npure truth(value: Int) -> Bool {{ value == 0 }}\npure unit(value: Int) -> Unit {{ let copy = value }}\npure item(value: Int) -> Int {{ value }}\npure boolean(row{annotation}) -> Bool {{ truth(row.value) }}\npure ignored(row{annotation}) -> Unit {{ unit(row.value) }}\npure wrapped(row{annotation}) -> Result[Int] {{ item(row.value) }}\npure parsed(row{annotation}) -> Result[Int] {{ row.text.parse_int() }}\nlet flag = boolean({{value: 1, text: \"2\"}})\nlet ignored = ignored({{value: 1, text: \"2\"}})\nlet wrapped = wrapped({{value: 1, text: \"2\"}})\nlet result = parsed({{value: 1, text: \"2\"}})\n");
+                let program = Arc::new(fixture("generic-pure-ground-returns.xsh", &source));
+                FullVerifier::verify(&program).unwrap();
+                let _symbols = program.symbol_owner().enter();
+                for force_frames in [false, true] {
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = force_frames;
+                    for step in 0..program.driver_step_count().unwrap() {
+                        evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+                    }
+                    assert_eq!(evaluator.lookup(Name::intern("flag")).unwrap().value, Value::Bool(false));
+                    assert_eq!(evaluator.lookup(Name::intern("ignored")).unwrap().value, Value::Unit);
+                    assert_eq!(evaluator.lookup(Name::intern("wrapped")).unwrap().value, Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Int(1)))));
+                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Int(2)))));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn generic_pure_unsigned_storage_matches_annotated_boundaries() {
+        run_with_large_stack(|| {
+            for force_frames in [false, true] {
+                for input in [0, -1] {
+                    let mut observations = Vec::new();
+                    for annotation in [": Row", ""] {
+                        let source = format!("type Row = {{key: Int}}\npure read(values: Map[UInt, Str], row{annotation}) -> Result[Str] {{ values.get(row.key) }}\npure invoke() -> Result[Str] {{ let values: Map[UInt, Str] = {{[0]: \"zero\"}}; read(values, {{key: {input}}}) }}\n");
+                        let program = Arc::new(fixture("generic-pure-unsigned-storage.xsh", &source));
+                        FullVerifier::verify(&program).unwrap();
+                        let _symbols = program.symbol_owner().enter();
+                        let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                        evaluator.indexed_program = Some(Arc::clone(&program));
+                        evaluator.force_frames = force_frames;
+                        let result = evaluator.call_indexed_direct(LoweredFunctionKey::Name(Name::intern("invoke")), LoweredFunctionKind::Pure, &[], Span::new(program.store.source_id, 0, 0)).unwrap();
+                        let value = result.unwrap();
+                        if input == 0 {
+                            assert_eq!(value, Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Str("zero".into())))));
+                        } else {
+                            let Value::Result(crate::runtime::value::ResultValue::Err(error)) = value else { panic!("negative UInt map key must propagate its schema error") };
+                            let Value::Error(error) = *error else { panic!("unsigned key failure must retain its structured error") };
+                            let span = error.span.unwrap();
+                            assert_eq!(&source[span.range()], "row.key");
+                            observations.push((error.kind, error.message));
+                        }
+                    }
+                    if input < 0 { assert_eq!(observations[0], observations[1]); }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn generic_pure_named_arguments_preserve_failure_order_and_cleanup() {
+        run_with_large_stack(|| {
+            for force_frames in [false, true] {
+                let mut errors = Vec::new();
+                for annotation in [": Row", ""] {
+                    let source = format!("type Row = {{value: Int}}\npure left(value: Int) -> Int {{ 1 / value }}\npure right(value: Int) -> Int {{ 9223372036854775807 + (value + 1) }}\npure pair(left: Int, right: Int) -> Int {{ left + right }}\npure fail(row{annotation}) -> Int {{ pair(right: right(row.value), left: left(row.value)) }}\npure after() -> Int {{ 7 }}\n");
+                    let program = Arc::new(fixture("generic-pure-failure-order.xsh", &source));
+                    FullVerifier::verify(&program).unwrap();
+                    let _symbols = program.symbol_owner().enter();
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = force_frames;
+                    let error = evaluator.call_indexed_direct(
+                        LoweredFunctionKey::Name(Name::intern("fail")), LoweredFunctionKind::Pure,
+                        &[Value::Record(BTreeMap::from([(Arc::from("value"), Value::Int(0))]).into())],
+                        Span::new(program.store.source_id, 0, 0),
+                    ).unwrap().unwrap_err();
+                    errors.push((error.kind, error.message));
+                    let after = evaluator.call_indexed_direct(
+                        LoweredFunctionKey::Name(Name::intern("after")), LoweredFunctionKind::Pure, &[],
+                        Span::new(program.store.source_id, 0, 0),
+                    ).unwrap().unwrap();
+                    assert_eq!(after, Value::Int(7));
+                }
+                assert_eq!(errors[0].0, "integer-overflow");
+                assert_eq!(errors[0], errors[1]);
+            }
+        });
+    }
+
+    #[test]
+    fn generic_pure_verifier_rejects_forged_host_plans_slots_and_types() {
+        run_with_large_stack(|| {
+            let program = fixture("generic-pure-forgery.xsh", "pure item(value: Int) -> Int { value }\npure append(items: List[Int], row) -> List[Int] { let value = row.value; items.push(item(value)) }\n");
+            FullVerifier::verify(&program).unwrap();
+            let (&method, plan) = program.store.registered_calls.iter().next().unwrap();
+            let mut forged_checks = program.clone();
+            let mut checked_plan = (**plan).clone();
+            checked_plan.argument_checks = Arc::from([Some(crate::sema::schemes::RegisteredArgumentCheck::Unsigned(Type::UInt))]);
+            forged_checks.store.registered_calls.insert(method, Arc::new(checked_plan));
+            assert!(FullVerifier::verify(&forged_checks).is_err());
+            let mut missing = program.clone();
+            missing.store.registered_calls.remove(&method);
+            assert!(FullVerifier::verify(&missing).is_err());
+
+            let mut validated = program.clone();
+            let mut wrong = (**plan).clone();
+            wrong.receiver = Some(crate::modules::MethodReceiver::NonEmpty);
+            wrong.signature = &crate::modules::api_spec().method_overloads(crate::modules::MethodReceiver::NonEmpty, "push").unwrap()[0].sig;
+            validated.store.registered_calls.insert(method, Arc::new(wrong));
+            assert!(FullVerifier::verify(&validated).is_err());
+
+            let mut layout = program.clone();
+            let mut wrong = (**plan).clone();
+            wrong.argument_slots = Arc::from([1]);
+            layout.store.registered_calls.insert(method, Arc::new(wrong));
+            assert!(FullVerifier::verify(&layout).is_err());
+
+            let append = scheme_fixture_root_function(&program, "append");
+            let range = program.store.function_instruction_range(append).unwrap();
+            let field = range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::ExprField).unwrap();
+            let read = range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::ExprParam).unwrap();
+            let mut orphan = program.clone();
+            orphan.store.registered_calls.insert(read as u32, Arc::clone(plan));
+            assert!(FullVerifier::verify(&orphan).is_err());
+
+            let first_let = range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::StmtLet).unwrap();
+            let mut writer = program.clone();
+            let payload = writer.store.data[first_let].range();
+            writer.store.extra[payload.start as usize] = 0;
+            assert!(FullVerifier::verify(&writer).is_err());
+
+            let mut uninitialized = program.clone();
+            let payload = uninitialized.store.data[read].range();
+            uninitialized.store.extra[payload.start as usize] = program.store.functions[append].slot_count - 1;
+            assert!(FullVerifier::verify(&uninitialized).is_err());
+
+            let mut forged_type = program.clone();
+            let boolean = SemanticPoolBuilder::default().intern_type(&mut forged_type.store.semantic, &Type::Bool).unwrap();
+            let fact = program.store.scheme_body_facts.iter().find(|fact| fact.instruction as usize == field).unwrap();
+            assert_eq!(program.store.scheme_types[fact.ty.index()].tag, schema::FullSchemeTypeTag::Ground);
+            forged_type.store.scheme_types[fact.ty.index()].first = boolean.raw();
+            assert!(FullVerifier::verify(&forged_type).is_err());
+        });
+    }
+
+    #[test]
+    fn generic_pure_body_limits_keep_mutation_effects_and_ambiguity_rejected() {
+        for (source, expected) in [
+            ("var marker = 5\npure plus(value: Int, marker: Int) -> Int { value + marker }\npure read(row) -> Int { plus(row.value, marker) }\n", crate::diagnostic::DiagnosticCode::CheckLocalInference),
+            ("pure item(value: Int) -> Int { value }\npure read(row) -> Int { var copied = row.value; item(copied) }\n", crate::diagnostic::DiagnosticCode::CheckLocalInference),
+            ("pure item(value: Path) -> Path { value }\npure read(row) -> Result[Str] { item(row.path).read_text() }\n", crate::diagnostic::DiagnosticCode::CheckPureEffect),
+            ("pure read(row) { row.value.byte_at(0) }\nlet caller = read({value: b\"x\"})\n", crate::diagnostic::DiagnosticCode::CheckAmbiguousOverload),
+            ("pure item(value: Int) -> Int { value }\npure read(row) -> Int { item(row.value); item(row.value) }\n", crate::diagnostic::DiagnosticCode::CheckLocalInference),
+        ] {
+            let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only("generic-pure-limit.xsh", crate::loader::entry_source_from_text("generic-pure-limit.xsh", source.to_string()), Vec::new());
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let declarations = Checker::check_compact_declarations(&parsed.arena, &sources, sources.files()[0].id());
+            assert!(declarations.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(expected)), "{source}: {:?}", declarations.diagnostics);
+        }
     }
 
     #[test]

@@ -795,6 +795,7 @@ struct BuildScratch {
     checked_call_targets: Vec<Option<CheckedCallTarget>>,
     call_instantiations: Vec<Option<CallInstantiation>>,
     checked_call_result_types: Vec<Option<Type>>,
+    registered_calls: Vec<Option<Arc<crate::sema::schemes::RegisteredCallPlan>>>,
     /// Binary expressions with a checked operand other than Int (a Duration,
     /// even when the result is an Int interval count, or Str concatenation)
     /// prohibit integer-only specialization.
@@ -847,6 +848,7 @@ impl BuildScratch {
         self.checked_call_targets.push(None);
         self.call_instantiations.push(None);
         self.checked_call_result_types.push(None);
+        self.registered_calls.push(None);
         id
     }
 
