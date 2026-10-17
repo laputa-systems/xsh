@@ -727,7 +727,7 @@ struct FullStore {
     bytes: Vec<IrRange>,
     byte_data: Vec<u8>,
     prepared_regexes: Vec<RegexValue>,
-    prepared_constants: Vec<PreparedConstantValue>,
+    prepared_constants: Vec<PreparedConstantValue<TypeId>>,
     wire_enums: Vec<Arc<crate::sema::wire_enums::WireEnumMapping>>,
     prepared_schemas: Vec<Arc<super::super::require::PreparedSchema>>,
     prepared_module_call_plans: Vec<Arc<crate::runtime::eval::ModuleCallPlan>>,
@@ -911,6 +911,32 @@ impl FullStore {
         .ok_or_else(|| IrVerifyError::new("driver instruction range is invalid"))
     }
 
+    fn prepared_constant_origin_bytes(&self) -> usize {
+        use super::super::PreparedConstantOrigin as O;
+        let mut pending = self.prepared_constants.iter().filter_map(|value| value.1.as_ref()).collect::<Vec<_>>();
+        let mut seen = BTreeSet::new();
+        let mut bytes = 0usize;
+        while let Some(origin) = pending.pop() {
+            if !seen.insert(Arc::as_ptr(origin) as usize) { continue; }
+            bytes += size_of::<O<TypeId>>() + 2 * size_of::<usize>();
+            match origin.as_ref() {
+                O::Record { fields, .. } => {
+                    bytes += fields.len() * size_of::<(Name, Arc<O<TypeId>>)>();
+                    pending.extend(fields.values());
+                }
+                O::List(items) | O::Tag(items) => {
+                    bytes += items.len() * size_of::<(usize, Arc<O<TypeId>>)>();
+                    pending.extend(items.values());
+                }
+                O::Map(items) => {
+                    bytes += items.len() * size_of::<(crate::map_key::MapKey, Arc<O<TypeId>>)>();
+                    pending.extend(items.values());
+                }
+            }
+        }
+        bytes
+    }
+
     fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             + self.tags.capacity() * size_of::<FullTag>()
@@ -986,7 +1012,8 @@ impl FullStore {
             + self.string_bytes.capacity()
             + self.bytes.capacity() * size_of::<IrRange>()
             + self.byte_data.capacity()
-            + self.prepared_constants.capacity() * size_of::<PreparedConstantValue>()
+            + self.prepared_constants.capacity() * size_of::<PreparedConstantValue<TypeId>>()
+            + self.prepared_constant_origin_bytes()
             + self.prepared_schemas.capacity()
                 * size_of::<Arc<super::super::require::PreparedSchema>>()
             + self.wire_enums.capacity()
@@ -1719,6 +1746,7 @@ impl FullProgram {
             proven_callable_writers: RefCell::default(),
             function_signature_index: Some(function_signature_index.clone()),
             return_analysis: RefCell::default(),
+            prepared_constant_work: Cell::new(0),
             verified: false,
         };
         let location_words = [step.location];
@@ -5216,6 +5244,7 @@ impl<'p> FullExecution<'p> {
             proven_callable_writers: RefCell::default(),
             function_signature_index: None,
             return_analysis: RefCell::default(),
+            prepared_constant_work: Cell::new(0),
             verified: self.verified,
         }
     }
@@ -5521,6 +5550,7 @@ pub(in crate::runtime::eval) struct FullDecoder<'a> {
     proven_callable_writers: RefCell<BTreeSet<usize>>,
     function_signature_index: Option<Arc<FunctionSignatureIndex>>,
     return_analysis: RefCell<Option<ReturnAnalysisSource>>,
+    prepared_constant_work: Cell<usize>,
     verified: bool,
 }
 
@@ -6457,6 +6487,7 @@ impl<'a> FullDecoder<'a> {
             proven_callable_writers: RefCell::default(),
             function_signature_index: self.function_signature_index.clone(),
             return_analysis: RefCell::default(),
+            prepared_constant_work: Cell::new(0),
             verified: false,
         };
         let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
@@ -7462,6 +7493,7 @@ impl<'a> FullDecoder<'a> {
             proven_callable_writers: RefCell::default(),
             function_signature_index: self.function_signature_index.clone(),
             return_analysis: RefCell::default(),
+            prepared_constant_work: Cell::new(0),
             verified: false,
         };
         let mut payload = decoder.cursor(self.store.payload(step.data.range())?);
@@ -8874,38 +8906,95 @@ impl<'a> FullDecoder<'a> {
 
 
     fn verify_prepared_value_type(&self, value: &LoweredValue, expected: &Type, charge: &mut impl FnMut(usize) -> Result<(), IrVerifyError>) -> Result<(), IrVerifyError> {
+        self.verify_prepared_value_evidence(value, expected, PreparedValueEvidence::DefaultContract, charge)
+    }
+
+    fn verify_prepared_constant_origins(&self, value: &PreparedConstantValue<TypeId>, data_work: usize) -> Result<usize, IrVerifyError> {
+        use super::super::PreparedConstantOrigin as O;
+        let mut pending = value.1.as_deref().map(|origin| vec![(&value.0, origin)]).unwrap_or_default();
+        let mut remaining = data_work;
+        let mut types = BTreeSet::new();
+        let mut type_budget = super::semantic::TypeMaterializationBudget::default();
+        while let Some((value, origin)) = pending.pop() {
+            remaining = remaining.checked_sub(1).ok_or_else(|| IrVerifyError::new("prepared constructor origins exceed their data work"))?;
+            match (value, origin) {
+                (LoweredValue::Record(values), O::Record { constructor, fields }) => {
+                    if let Some(constructor) = constructor
+                        && types.insert(*constructor)
+                    {
+                        let ty = self.store.semantic.to_type_with_budget(*constructor, &mut type_budget)?;
+                        verify_schemes::ensure_substitution_type(&ty)?;
+                        if ty.nominal_name().is_none() { return Err(IrVerifyError::new("prepared constructor origin is not a nominal declaration")); }
+                    }
+                    for (name, origin) in fields {
+                        let value = values.get(name.as_str().as_str()).ok_or_else(|| IrVerifyError::new("prepared constructor origin names a missing record field"))?;
+                        pending.push((value, origin.as_ref()));
+                    }
+                }
+                (LoweredValue::List(values), O::List(origins)) => {
+                    for (index, origin) in origins {
+                        pending.push((values.get(*index).ok_or_else(|| IrVerifyError::new("prepared constructor origin names a missing list item"))?, origin.as_ref()));
+                    }
+                }
+                (LoweredValue::SharedList(values), O::List(origins)) => {
+                    for (index, origin) in origins {
+                        pending.push((values.get(*index).ok_or_else(|| IrVerifyError::new("prepared constructor origin names a missing list item"))?, origin.as_ref()));
+                    }
+                }
+                (LoweredValue::Map(values), O::Map(origins)) => {
+                    for (key, origin) in origins {
+                        pending.push((values.get(key).ok_or_else(|| IrVerifyError::new("prepared constructor origin names a missing map value"))?, origin.as_ref()));
+                    }
+                }
+                (LoweredValue::Tag(value), O::Tag(origins)) => {
+                    for (index, origin) in origins {
+                        pending.push((value.fields.get(*index).ok_or_else(|| IrVerifyError::new("prepared constructor origin names a missing tag field"))?, origin.as_ref()));
+                    }
+                }
+                _ => return Err(IrVerifyError::new("prepared constructor origin has the wrong data shape")),
+            }
+        }
+        Ok(data_work - remaining)
+    }
+
+    fn verify_prepared_constant_type(&self, value: &PreparedConstantValue<TypeId>, expected: &Type, charge: &mut impl FnMut(usize) -> Result<(), IrVerifyError>) -> Result<(), IrVerifyError> {
+        self.verify_prepared_value_evidence(&value.0, expected, PreparedValueEvidence::Constant(value.1.as_deref()), charge)
+    }
+
+    fn verify_prepared_value_evidence(&self, value: &LoweredValue, expected: &Type, evidence: PreparedValueEvidence<'_>, charge: &mut impl FnMut(usize) -> Result<(), IrVerifyError>) -> Result<(), IrVerifyError> {
         use LoweredValue as V;
         enum Task<'a> {
-            Value(&'a LoweredValue, Arc<Type>),
+            Value(&'a LoweredValue, Arc<Type>, PreparedValueEvidence<'a>),
             CompleteChoice,
         }
         struct Choice<'a> {
             value: &'a LoweredValue,
+            evidence: PreparedValueEvidence<'a>,
             union: Arc<Type>,
             next: usize,
             pending: usize,
         }
-        let mut pending = vec![Task::Value(value, Arc::new(expected.clone()))];
+        let mut pending = vec![Task::Value(value, Arc::new(expected.clone()), evidence)];
         let mut choices = Vec::<Choice<'_>>::new();
         while let Some(task) = pending.pop() {
             charge(1)?;
-            let Task::Value(value, expected) = task else {
+            let Task::Value(value, expected, evidence) = task else {
                 choices.pop().expect("prepared union choice has a matching completion");
                 continue;
             };
             if let Type::Union(members) = expected.as_ref() {
                 let first = members.first().ok_or_else(|| IrVerifyError::new("prepared union producer has no alternatives"))?;
                 let first = Arc::new(first.clone());
-                choices.push(Choice { value, union: expected, next: 1, pending: pending.len() });
+                choices.push(Choice { value, evidence, union: expected, next: 1, pending: pending.len() });
                 pending.push(Task::CompleteChoice);
-                pending.push(Task::Value(value, first));
+                pending.push(Task::Value(value, first, evidence));
                 continue;
             }
             let step = (|| -> Result<(), IrVerifyError> {
                 let expected = expected.as_ref();
                 if *expected == Type::Any { return Ok(()); }
                 if let Type::Optional(inner) = expected {
-                    if !matches!(value, V::Null) { pending.push(Task::Value(value, Arc::new((**inner).clone()))); }
+                    if !matches!(value, V::Null) { pending.push(Task::Value(value, Arc::new((**inner).clone()), evidence)); }
                     return Ok(());
                 }
                 if let Type::Validated(validated) = expected {
@@ -8913,10 +9002,10 @@ impl<'a> FullDecoder<'a> {
                         crate::sema::validated::Validation::NonEmpty => match value { V::List(values) => !values.is_empty(), V::SharedList(values) => !values.is_empty(), _ => false },
                         crate::sema::validated::Validation::RelPath => matches!(value, V::Path(path) if crate::sema::validated::is_rel_path(&path.bytes)),
                         crate::sema::validated::Validation::Range(range) => matches!(value, V::Int(value) if range.contains(*value)),
-                        crate::sema::validated::Validation::Nominal(_) => true,
+                        crate::sema::validated::Validation::Nominal(_) => evidence.proves_nominal(expected, &self.store.semantic)?,
                     };
                     if !holds { return Err(IrVerifyError::new("prepared producer value fails its declared validation")); }
-                    pending.push(Task::Value(value, Arc::new(validated.base().clone())));
+                    pending.push(Task::Value(value, Arc::new(validated.base().clone()), evidence));
                     return Ok(());
                 }
                 match (value, expected) {
@@ -8925,12 +9014,12 @@ impl<'a> FullDecoder<'a> {
                     | (V::StrView(_), Type::Str) | (V::Bytes(_), Type::Bytes) | (V::BytesView(_), Type::Bytes)
                     | (V::Path(_), Type::Path) | (V::Regex(_), Type::Regex) => {}
                     (V::Int(value), Type::UInt) if *value >= 0 => {}
-                    (V::List(values), Type::List(item)) => pending.extend(values.iter().map(|value| Task::Value(value, Arc::new((**item).clone())))),
-                    (V::SharedList(values), Type::List(item)) => pending.extend(values.iter().map(|value| Task::Value(value, Arc::new((**item).clone())))),
+                    (V::List(values), Type::List(item)) => pending.extend(values.iter().enumerate().map(|(index, value)| Task::Value(value, Arc::new((**item).clone()), evidence.item(index)))),
+                    (V::SharedList(values), Type::List(item)) => pending.extend(values.iter().enumerate().map(|(index, value)| Task::Value(value, Arc::new((**item).clone()), evidence.item(index)))),
                     (V::Record(values), Type::Record(fields)) => {
                         for (name, ty) in fields.iter() {
                             let value = values.get(name.as_str().as_str()).ok_or_else(|| IrVerifyError::new("prepared producer record omits a required field"))?;
-                            pending.push(Task::Value(value, Arc::new(ty.clone())));
+                            pending.push(Task::Value(value, Arc::new(ty.clone()), evidence.field(*name)));
                         }
                     }
                     (V::RecordVec(values), Type::Record(fields)) => {
@@ -8941,14 +9030,14 @@ impl<'a> FullDecoder<'a> {
                         }
                         for (name, ty) in fields.iter() {
                             let value = values.iter().find(|(field, _)| field == name).map(|(_, value)| value).ok_or_else(|| IrVerifyError::new("prepared producer record omits a required field"))?;
-                            pending.push(Task::Value(value, Arc::new(ty.clone())));
+                            pending.push(Task::Value(value, Arc::new(ty.clone()), evidence.field(*name)));
                         }
                     }
                     (V::Map(values), Type::Map(key, item)) => {
                         for (actual_key, value) in values.iter() {
                             charge(1)?;
                             Self::verify_prepared_key(actual_key, key)?;
-                            pending.push(Task::Value(value, Arc::new((**item).clone())));
+                            pending.push(Task::Value(value, Arc::new((**item).clone()), evidence.map_value(actual_key)));
                         }
                     }
                     (V::Set(values), Type::Set(item)) => { for key in values.iter() { charge(1)?; Self::verify_prepared_key(key, item)?; } }
@@ -8956,8 +9045,8 @@ impl<'a> FullDecoder<'a> {
                         let key = CheckedPatternVariantKey { kind: CheckedPatternVariantKind::Tag, owner: *name, variant: Name::intern(&value.name) };
                         let schema = self.store.declared_pattern_variants.get(&key).ok_or_else(|| IrVerifyError::new("prepared tag producer has no declared variant layout"))?;
                         if value.fields.len() != schema.fields.len() { return Err(IrVerifyError::new("prepared tag producer disagrees with its declared field count")); }
-                        for (value, field) in value.fields.iter().zip(&schema.fields) {
-                            pending.push(Task::Value(value, Arc::new(self.store.semantic.to_type(field.type_id)?)));
+                        for (index, (value, field)) in value.fields.iter().zip(&schema.fields).enumerate() {
+                            pending.push(Task::Value(value, Arc::new(self.store.semantic.to_type(field.type_id)?), evidence.tag_field(index)));
                         }
                     }
                     _ => return Err(IrVerifyError::new("prepared producer value disagrees with its checked contract")),
@@ -8972,10 +9061,11 @@ impl<'a> FullDecoder<'a> {
                     if let Some(member) = members.get(choice.next) {
                         let member = Arc::new(member.clone());
                         let value = choice.value;
+                        let evidence = choice.evidence;
                         choice.next += 1;
                         choices.push(choice);
                         pending.push(Task::CompleteChoice);
-                        pending.push(Task::Value(value, member));
+                        pending.push(Task::Value(value, member, evidence));
                         break;
                     }
                 }
@@ -9324,7 +9414,7 @@ impl<'a> FullDecoder<'a> {
     ) -> Result<Option<Arc<str>>, IrVerifyError> {
         Ok(match self.expression_view(instruction)? {
             schema::ExprView::Str(value) => Some(Arc::from(value)),
-            schema::ExprView::PreparedConstant(PreparedConstantValue(LoweredValue::Str(value))) => {
+            schema::ExprView::PreparedConstant(PreparedConstantValue(LoweredValue::Str(value), _)) => {
                 Some(value.clone())
             }
             schema::ExprView::Null
@@ -9974,6 +10064,7 @@ impl<'a> FullDecoder<'a> {
         &self,
         instruction: usize,
         fact: FullCheckedExprType,
+        constant_budget: &mut Option<verify_schemes::SchemeInstantiationBudget>,
     ) -> Result<(), IrVerifyError> {
         let ty = self.store.semantic.to_type(fact.type_id)?;
         let view = self.expression_view(instruction)?;
@@ -10000,6 +10091,7 @@ impl<'a> FullDecoder<'a> {
             && !matches!(ty, Type::ErrorVariant { .. })
             && !generic_call_result
             && !checked_unsigned_integer_literal
+            && !matches!(&view, schema::ExprView::PreparedConstant(_))
         {
             return Err(IrVerifyError::new(
                 "checked expression fact is neither callable, a structured error, nor a With error source",
@@ -10036,6 +10128,14 @@ impl<'a> FullDecoder<'a> {
             }
         };
         match view {
+            schema::ExprView::PreparedConstant(value) => {
+                if fact.function_ref().is_some() || fact.with_error_source() {
+                    return Err(IrVerifyError::new("prepared constant fact carries unrelated contract evidence"));
+                }
+                verify_schemes::ensure_substitution_type(&ty)?;
+                let budget = constant_budget.get_or_insert_with(|| verify_schemes::SchemeInstantiationBudget::for_prepared_constants(self.store, self.prepared_constant_work.get()));
+                self.verify_prepared_constant_type(&value, &ty, &mut |amount| budget.charge(amount))?;
+            }
             schema::ExprView::UInt(value) if value < 0 => {
                 return Err(IrVerifyError::new(
                     "checked UInt integer literal is negative",
@@ -10754,7 +10854,6 @@ impl<'a> FullDecoder<'a> {
             | schema::ExprView::Path(_)
             | schema::ExprView::PreparedRegex(_)
             | schema::ExprView::Unit
-            | schema::ExprView::PreparedConstant(_)
             | schema::ExprView::PathFrom { .. }
             | schema::ExprView::ComparisonChain { .. }
             | schema::ExprView::Binary { .. }
@@ -10795,6 +10894,7 @@ impl<'a> FullDecoder<'a> {
             .partition_point(|fact| (fact.instruction as usize) < self.instruction_range.start);
         let last = facts
             .partition_point(|fact| (fact.instruction as usize) < self.instruction_range.end);
+        let mut constant_budget = None;
         for fact in &facts[first..last] {
             if !fact.is_contract() { continue; }
             let instruction = fact.instruction as usize;
@@ -10811,7 +10911,7 @@ impl<'a> FullDecoder<'a> {
                     "checked With error source fact is not a result value",
                 ));
             }
-            self.verify_checked_expression_producer(instruction, *fact)?;
+            self.verify_checked_expression_producer(instruction, *fact, &mut constant_budget)?;
         }
         for instruction in self.instruction_range.clone() {
             if self.store.tags[instruction] == FullTag::ExprError
@@ -13532,6 +13632,42 @@ enum IndexedCardinality {
 const RETURN_ANALYSIS_BREAK: u8 = 1 << 0;
 const RETURN_ANALYSIS_CONTINUE: u8 = 1 << 1;
 
+#[derive(Clone, Copy)]
+enum PreparedValueEvidence<'a> {
+    DefaultContract,
+    Constant(Option<&'a super::super::PreparedConstantOrigin<TypeId>>),
+}
+
+impl<'a> PreparedValueEvidence<'a> {
+    fn child(self, select: impl FnOnce(&'a super::super::PreparedConstantOrigin<TypeId>) -> Option<&'a super::super::PreparedConstantOrigin<TypeId>>) -> Self {
+        match self { Self::DefaultContract => self, Self::Constant(origin) => Self::Constant(origin.and_then(select)) }
+    }
+
+    fn field(self, name: Name) -> Self {
+        self.child(|origin| match origin { super::super::PreparedConstantOrigin::Record { fields, .. } => fields.get(&name).map(Arc::as_ref), _ => None })
+    }
+
+    fn item(self, index: usize) -> Self {
+        self.child(|origin| match origin { super::super::PreparedConstantOrigin::List(items) => items.get(&index).map(Arc::as_ref), _ => None })
+    }
+
+    fn map_value(self, key: &crate::map_key::MapKey) -> Self {
+        self.child(|origin| match origin { super::super::PreparedConstantOrigin::Map(items) => items.get(key).map(Arc::as_ref), _ => None })
+    }
+
+    fn tag_field(self, index: usize) -> Self {
+        self.child(|origin| match origin { super::super::PreparedConstantOrigin::Tag(items) => items.get(&index).map(Arc::as_ref), _ => None })
+    }
+
+    fn proves_nominal(self, expected: &Type, semantic: &SemanticPools) -> Result<bool, IrVerifyError> {
+        Ok(match self {
+            Self::DefaultContract => true,
+            Self::Constant(Some(super::super::PreparedConstantOrigin::Record { constructor: Some(constructor), .. })) => semantic.to_type(*constructor)? == *expected,
+            Self::Constant(_) => false,
+        })
+    }
+}
+
 enum ReturnAnalysisSource {
     Owned(IndexedReturnAnalysis),
     Shared(Rc<IndexedReturnAnalysis>),
@@ -15901,6 +16037,13 @@ impl FullVerifier {
                 });
             let checked_unsigned_integer_literal =
                 store.tags[instruction] == FullTag::ExprUInt && ty == Type::UInt;
+            let checked_prepared_constant = store.tags[instruction] == FullTag::ExprPreparedConstant;
+            if checked_prepared_constant {
+                if fact.function_ref().is_some() || fact.with_error_source() {
+                    return Err(IrVerifyError::new("prepared constant fact carries unrelated contract evidence"));
+                }
+                verify_schemes::ensure_substitution_type(&ty)?;
+            }
             if (structured_error != (store.tags[instruction] == FullTag::ExprError))
                 && !(structured_error && generic_call_result)
             {
@@ -15913,6 +16056,7 @@ impl FullVerifier {
                 && !structured_error
                 && !generic_call_result
                 && !checked_unsigned_integer_literal
+                && !checked_prepared_constant
             {
                 return Err(IrVerifyError::new(
                     "checked expression type row is neither callable, a structured error, nor a With error source",
@@ -16186,6 +16330,7 @@ impl FullVerifier {
                 proven_callable_writers: RefCell::default(),
                 function_signature_index: Some(function_signature_index.clone()),
                 return_analysis: RefCell::default(),
+                prepared_constant_work: Cell::new(0),
                 verified: false,
             };
             let body_id = IrBlockId::from_raw(function.body)
@@ -17167,6 +17312,27 @@ impl_copy_pool_codec!(BinaryOp, binary_ops, "binary operation");
 impl_copy_pool_codec!(RunKind, run_kinds, "run kind");
 impl_copy_pool_codec!(RedirectionKind, redirection_kinds, "redirection kind");
 
+const MAX_PREPARED_CONSTANT_DEPTH: usize = 128;
+
+fn map_prepared_constant_origin<T, U, E>(
+    origin: &Arc<super::super::PreparedConstantOrigin<T>>,
+    depth: usize,
+    convert: &mut impl FnMut(&T) -> Result<U, E>,
+    depth_error: &impl Fn() -> E,
+) -> Result<Arc<super::super::PreparedConstantOrigin<U>>, E> {
+    use super::super::PreparedConstantOrigin as O;
+    if depth > MAX_PREPARED_CONSTANT_DEPTH { return Err(depth_error()); }
+    Ok(Arc::new(match origin.as_ref() {
+        O::Record { constructor, fields } => O::Record {
+            constructor: constructor.as_ref().map(&mut *convert).transpose()?,
+            fields: fields.iter().map(|(name, child)| Ok((*name, map_prepared_constant_origin(child, depth + 1, convert, depth_error)?))).collect::<Result<_, E>>()?,
+        },
+        O::List(items) => O::List(items.iter().map(|(index, child)| Ok((*index, map_prepared_constant_origin(child, depth + 1, convert, depth_error)?))).collect::<Result<_, E>>()?),
+        O::Tag(items) => O::Tag(items.iter().map(|(index, child)| Ok((*index, map_prepared_constant_origin(child, depth + 1, convert, depth_error)?))).collect::<Result<_, E>>()?),
+        O::Map(items) => O::Map(items.iter().map(|(key, child)| Ok((key.clone(), map_prepared_constant_origin(child, depth + 1, convert, depth_error)?))).collect::<Result<_, E>>()?),
+    }))
+}
+
 impl FullCodec for PreparedConstantValue {
     fn encode(&self, builder: &mut FullBuilder, output: &mut Vec<u32>) -> Result<(), IrBuildError> {
         let index = u32::try_from(builder.store.prepared_constants.len())
@@ -17175,7 +17341,11 @@ impl FullCodec for PreparedConstantValue {
             register_wire_mapping(builder, mapping);
             true
         });
-        builder.store.prepared_constants.push(self.clone());
+        let origin = self.1.as_ref().map(|origin| map_prepared_constant_origin(origin, 0, &mut |ty: &Arc<Type>| {
+            verify_schemes::ensure_substitution_type(ty).map_err(|error| IrBuildError::format("prepared_constructor_type", None, 0, 0).with_detail(Some(error.message)))?;
+            builder.semantic.intern_type(&mut builder.store.semantic, ty)
+        }, &|| IrBuildError::format("prepared_constructor_origin_depth", None, 0, 0))).transpose()?;
+        builder.store.prepared_constants.push(PreparedConstantValue(self.0.clone(), origin));
         output.push(index);
         Ok(())
     }
@@ -17183,12 +17353,9 @@ impl FullCodec for PreparedConstantValue {
         decoder: &FullDecoder<'_>,
         input: &mut FullCursor<'_>,
     ) -> Result<Self, IrVerifyError> {
-        decoder
-            .store
-            .prepared_constants
-            .get(input.raw()? as usize)
-            .cloned()
-            .ok_or_else(|| IrVerifyError::new("prepared constant is out of bounds"))
+        let value = decoder.store.prepared_constants.get(input.raw()? as usize).ok_or_else(|| IrVerifyError::new("prepared constant is out of bounds"))?;
+        let origin = value.1.as_ref().map(|origin| map_prepared_constant_origin(origin, 0, &mut |ty| decoder.store.semantic.to_type(*ty).map(Arc::new), &|| IrVerifyError::new("prepared constructor origin nesting is too deep"))).transpose()?;
+        Ok(PreparedConstantValue(value.0.clone(), origin))
     }
     fn verify(decoder: &FullDecoder<'_>, input: &mut FullCursor<'_>) -> Result<(), IrVerifyError> {
         let value = decoder
@@ -17196,11 +17363,9 @@ impl FullCodec for PreparedConstantValue {
             .prepared_constants
             .get(input.raw()? as usize)
             .ok_or_else(|| IrVerifyError::new("prepared constant is out of bounds"))?;
-        if !prepared_constant_is_data(&value.0, 0) {
-            return Err(IrVerifyError::new(
-                "prepared constant contains a runtime value",
-            ));
-        }
+        let work = prepared_constant_data_work(&value.0, 0).ok_or_else(|| IrVerifyError::new("prepared constant contains a runtime value"))?;
+        let origin_work = decoder.verify_prepared_constant_origins(value, work)?;
+        decoder.prepared_constant_work.set(decoder.prepared_constant_work.get().checked_add(work).and_then(|work| work.checked_add(origin_work)).ok_or_else(|| IrVerifyError::new("prepared constant data work overflows"))?);
         if !visit_value_wire_mappings(&value.0, &mut |mapping| {
             wire_mapping_matches_pool(mapping, decoder.store)
         }) {
@@ -17300,10 +17465,13 @@ impl FullCodec for Arc<crate::runtime::eval::ModuleCallPlan> {
     }
 }
 
-fn prepared_constant_is_data(value: &LoweredValue, depth: usize) -> bool {
-    if depth > 128 {
-        return false;
-    }
+fn prepared_constant_data_work(value: &LoweredValue, depth: usize) -> Option<usize> {
+    if depth > MAX_PREPARED_CONSTANT_DEPTH { return None; }
+    let children = |values: &mut dyn Iterator<Item = &LoweredValue>| {
+        let mut work = 1usize;
+        for value in values { work = work.checked_add(prepared_constant_data_work(value, depth + 1)?)?; }
+        Some(work)
+    };
     match value {
         LoweredValue::Null
         | LoweredValue::Bool(_)
@@ -17313,41 +17481,23 @@ fn prepared_constant_is_data(value: &LoweredValue, depth: usize) -> bool {
         | LoweredValue::Str(_)
         | LoweredValue::Bytes(_)
         | LoweredValue::Path(_)
-        | LoweredValue::Regex(_)
-        | LoweredValue::Set(_) => true,
-        LoweredValue::List(values) => values
-            .iter()
-            .all(|value| prepared_constant_is_data(value, depth + 1)),
-        LoweredValue::SharedList(values) => values
-            .iter()
-            .all(|value| prepared_constant_is_data(value, depth + 1)),
-        LoweredValue::Record(values) => values
-            .values()
-            .all(|value| prepared_constant_is_data(value, depth + 1)),
-        LoweredValue::Map(values) => values
-            .values()
-            .all(|value| prepared_constant_is_data(value, depth + 1)),
+        | LoweredValue::Regex(_) => Some(1),
+        LoweredValue::Set(values) => values.len().checked_add(1),
+        LoweredValue::List(values) => children(&mut values.iter()),
+        LoweredValue::SharedList(values) => children(&mut values.iter()),
+        LoweredValue::Record(values) => children(&mut values.values()),
+        LoweredValue::Map(values) => children(&mut values.values())?.checked_add(values.len()),
         LoweredValue::Tag(value) => {
-            value
-                .fields
-                .iter()
-                .all(|value| prepared_constant_is_data(value, depth + 1))
-                && value.wire.as_ref().is_none_or(|mapping| {
-                    value.fields.is_empty()
-                        && mapping.type_name == value.type_name
-                        && mapping
-                            .variants
-                            .contains_key(&Name::intern(value.name.as_ref()))
-                        && !mapping.variants.is_empty()
-                        && mapping
-                            .variants
-                            .values()
-                            .collect::<std::collections::BTreeSet<_>>()
-                            .len()
-                            == mapping.variants.len()
-                })
+            if value.wire.as_ref().is_some_and(|mapping| {
+                !value.fields.is_empty()
+                    || mapping.type_name != value.type_name
+                    || !mapping.variants.contains_key(&Name::intern(value.name.as_ref()))
+                    || mapping.variants.is_empty()
+                    || mapping.variants.values().collect::<BTreeSet<_>>().len() != mapping.variants.len()
+            }) { return None; }
+            children(&mut value.fields.iter())
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -18603,6 +18753,7 @@ fn stage_view_decoder(store: &FullStore) -> FullDecoder<'_> {
         proven_callable_writers: RefCell::default(),
         function_signature_index: None,
         return_analysis: RefCell::default(),
+        prepared_constant_work: Cell::new(0),
         verified: false,
     }
 }
@@ -25343,6 +25494,7 @@ assert results == [4]
                     .expect("fixture signatures are valid")
             }))),
             return_analysis: RefCell::default(),
+            prepared_constant_work: Cell::new(0),
             verified: false,
         };
         if verify {
@@ -28628,6 +28780,138 @@ pure selected() -> Str {
         )
     }
 
+    fn assert_prepared_constant_result(program: &Arc<FullProgram>, name: &str, expected: Value) {
+        for force_frames in [false, true] {
+            let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+            evaluator.indexed_program = Some(Arc::clone(program));
+            evaluator.force_frames = force_frames;
+            let actual = evaluator.call_indexed_direct(LoweredFunctionKey::Name(program_name(program, name)), LoweredFunctionKind::Proc, &[], Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn prepared_constant_nested_origins_do_not_brand_structural_siblings() {
+        run_with_large_stack(|| {
+            let source = "type ConstantFields = {name: Str}\nnominal type ConstantPackage = {name: Str}\ntype ConstantPair = {plain: ConstantFields, branded: ConstantPackage}\nnominal type ConstantEnvelope = {inner: ConstantPackage}\nconst nested = ConstantEnvelope(ConstantPackage(\"nested\"))\nproc nested_value() -> ConstantEnvelope { nested }\nconst plain = {name: \"core\"}\nconst branded = ConstantPackage(\"core\")\nconst pair = {plain: plain, branded: branded}\nconst all = [branded, ConstantPackage(\"other\")]\nconst selected = pair.branded\nconst rebuilt = {...branded}\nproc pair_value() -> ConstantPair { pair }\nproc list_value() -> List[ConstantPackage] { all }\nproc selected_value() -> ConstantPackage { selected }\nproc rebuilt_value() -> ConstantFields { rebuilt }\n";
+            let program = Arc::new(fixture("prepared-constant-nested-origin.xsh", source));
+            let _symbols = program.symbol_owner().enter();
+            let record = |name: &str| Value::Record(BTreeMap::from([(Arc::from("name"), Value::Str(Arc::from(name)))]).into());
+            assert_prepared_constant_result(&program, "nested_value", Value::Record(BTreeMap::from([(Arc::from("inner"), record("nested"))]).into()));
+            assert_prepared_constant_result(&program, "pair_value", Value::Record(BTreeMap::from([(Arc::from("plain"), record("core")), (Arc::from("branded"), record("core"))]).into()));
+            assert_prepared_constant_result(&program, "list_value", Value::List(vec![record("core"), record("other")]));
+            assert_prepared_constant_result(&program, "selected_value", record("core"));
+            assert_prepared_constant_result(&program, "rebuilt_value", record("core"));
+            let pair = scheme_fixture_root_function(&program, "pair_value");
+            let instruction = program.store.function_instruction_range(pair).unwrap().find(|&instruction| program.store.tags[instruction] == FullTag::ExprPreparedConstant).unwrap();
+            let fact = program.store.checked_expr_types.iter().find(|fact| fact.instruction as usize == instruction).unwrap();
+            let Type::Record(mut fields) = program.store.semantic.to_type(fact.type_id).unwrap() else { unreachable!() };
+            let branded = fields[&Name::intern("branded")].clone();
+            Arc::make_mut(&mut fields).insert(Name::intern("plain"), branded.clone());
+            let mut bad = (*program).clone();
+            let forged = SemanticPoolBuilder::default().intern_type(&mut bad.store.semantic, &Type::Record(fields)).unwrap();
+            bad.store.checked_expr_types.iter_mut().find(|fact| fact.instruction as usize == instruction).unwrap().type_id = forged;
+            FullVerifier::verify(&bad).expect_err("a branded sibling must not authorize a structural record occurrence");
+            let rebuilt = scheme_fixture_root_function(&program, "rebuilt_value");
+            let instruction = program.store.function_instruction_range(rebuilt).unwrap().find(|&instruction| program.store.tags[instruction] == FullTag::ExprPreparedConstant).unwrap();
+            let mut bad = (*program).clone();
+            let forged = SemanticPoolBuilder::default().intern_type(&mut bad.store.semantic, &branded).unwrap();
+            bad.store.checked_expr_types.iter_mut().find(|fact| fact.instruction as usize == instruction).unwrap().type_id = forged;
+            FullVerifier::verify(&bad).expect_err("rebuilding a record from projected fields must not preserve its outer brand");
+        });
+    }
+
+    #[test]
+    fn prepared_constant_nominal_types_keep_their_constructor_origin() {
+        run_with_large_stack(|| {
+            let source = "type ConstantFields = {name: Str}\nnominal type ConstantPackage = {name: Str}\nconst plain = {name: \"core\"}\nconst branded = ConstantPackage(\"core\")\nconst same = plain == branded\nproc same_value() -> Bool { same }\nproc plain_value() -> ConstantFields { plain }\nproc branded_value() -> ConstantPackage { branded }\n";
+            let program = Arc::new(fixture("prepared-constant-nominal-origin.xsh", source));
+            let _symbols = program.symbol_owner().enter();
+            for name in ["plain_value", "branded_value"] {
+                assert_prepared_constant_result(&program, name, Value::Record(BTreeMap::from([(Arc::from("name"), Value::Str(Arc::from("core")))]).into()));
+            }
+            assert_prepared_constant_result(&program, "same_value", Value::Bool(true));
+            let mut no_origins = (*program).clone();
+            for value in &mut no_origins.store.prepared_constants { value.1 = None; }
+            let origin_bytes = program.store.retained_bytes() - no_origins.store.retained_bytes();
+            assert!(origin_bytes >= size_of::<super::super::super::PreparedConstantOrigin<TypeId>>());
+            let mut shared = (*program).clone();
+            let before = shared.store.retained_bytes();
+            let capacity = shared.store.prepared_constants.capacity();
+            let value = shared.store.prepared_constants.iter().find(|value| value.1.is_some()).unwrap().clone();
+            shared.store.prepared_constants.push(value);
+            let rows = (shared.store.prepared_constants.capacity() - capacity) * size_of::<PreparedConstantValue<TypeId>>();
+            assert_eq!(shared.store.retained_bytes() - before, rows);
+            eprintln!("prepared constant origin bytes: {origin_bytes}; pool row bytes: {}", size_of::<PreparedConstantValue<TypeId>>());
+
+            let plain = scheme_fixture_root_function(&program, "plain_value");
+            let branded = scheme_fixture_root_function(&program, "branded_value");
+            let constant = |function| program.store.function_instruction_range(function).unwrap().find(|&instruction| program.store.tags[instruction] == FullTag::ExprPreparedConstant).unwrap();
+            let branded_type = program.store.checked_expr_types.iter().find(|fact| fact.instruction as usize == constant(branded)).unwrap().type_id;
+            let mut bad = (*program).clone();
+            bad.store.checked_expr_types.iter_mut().find(|fact| fact.instruction as usize == constant(plain)).unwrap().type_id = branded_type;
+            FullVerifier::verify(&bad).expect_err("a structural constant cannot acquire a nominal constructor origin from a changed type fact");
+        });
+    }
+
+    #[test]
+    fn prepared_constant_helper_data_keeps_its_verified_work_allowance() {
+        run_with_large_stack(|| {
+            let values = (0..4096).map(|value| value.to_string()).collect::<Vec<_>>().join(",");
+            let source = format!("const data: List[Int] = [{values}]\npure helper() -> List[Int] {{ data }}\npure read(row) -> List[Int] {{ let ignored = row.anchor; helper().push(4096) }}\n");
+            let program = Arc::new(fixture("prepared-constant-producer-work.xsh", &source));
+            let _symbols = program.symbol_owner().enter();
+            for force_frames in [false, true] {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                evaluator.force_frames = force_frames;
+                let actual = evaluator.call_indexed_direct(LoweredFunctionKey::Name(program_name(&program, "read")), LoweredFunctionKind::Pure, &[Value::Record(BTreeMap::from([(Arc::from("anchor"), Value::Bool(false))]).into())], Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+                assert_eq!(actual, Value::List((0..4097).map(Value::Int).collect()));
+            }
+        });
+    }
+
+    #[test]
+    fn prepared_constant_data_keeps_its_existing_work_allowance() {
+        run_with_large_stack(|| {
+            let values = (0..512).map(|value| value.to_string()).collect::<Vec<_>>().join(",");
+            let source = format!("const data: List[Int] = [{values}]\nproc constant() -> List[Int] {{ data }}\n");
+            let program = Arc::new(fixture("prepared-constant-work.xsh", &source));
+            assert_prepared_constant_result(&program, "constant", Value::List((0..512).map(Value::Int).collect()));
+        });
+    }
+
+    #[test]
+    fn prepared_constant_record_bindings_authenticate_checked_source_types() {
+        run_with_large_stack(|| {
+            let source = "enum ConstantState { Ready, Failed(Str) }\nconst manifest = {name: \"core\", build: {jobs: 3}, state: Failed(\"reason\")}\nlet {name, build: {jobs}} = manifest\nconst entries = [{name: \"entry\"}]\nfor {name: item_name} in entries { assert item_name == \"entry\" }\n";
+            let program = Arc::new(fixture("prepared-constant-record-binding.xsh", source));
+            FullVerifier::verify(&program).unwrap();
+            let _symbols = program.symbol_owner().enter();
+            for force_frames in [false, true] {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                evaluator.force_frames = force_frames;
+                for step in 0..program.driver_step_count().unwrap() {
+                    evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+                }
+                assert_eq!(evaluator.lookup(Name::intern("name")).unwrap().value, Value::Str(Arc::from("core")));
+                assert_eq!(evaluator.lookup(Name::intern("jobs")).unwrap().value, Value::Int(3));
+            }
+            let mut bad = (*program).clone();
+            let constant = bad.store.prepared_constants.iter_mut().find(|constant| matches!(&constant.0, LoweredValue::Record(fields) if fields.contains_key("build"))).unwrap();
+            let LoweredValue::Record(fields) = &mut constant.0 else { unreachable!() };
+            Arc::make_mut(fields).insert(Arc::from("name"), LoweredValue::Bool(false));
+            FullVerifier::verify(&bad).expect_err("a prepared value must independently satisfy its checked source type");
+            let mut bad_tag = (*program).clone();
+            let constant = bad_tag.store.prepared_constants.iter_mut().find(|constant| matches!(&constant.0, LoweredValue::Record(fields) if fields.contains_key("build"))).unwrap();
+            let LoweredValue::Record(fields) = &mut constant.0 else { unreachable!() };
+            let LoweredValue::Tag(tag) = Arc::make_mut(fields).get_mut("state").unwrap() else { unreachable!() };
+            tag.fields[0] = LoweredValue::Bool(false);
+            FullVerifier::verify(&bad_tag).expect_err("a prepared tag payload must satisfy its canonical declaration");
+        });
+    }
+
     #[test]
     fn prepared_constant_pool_reuses_data_and_rejects_invalid_values() {
         run_with_large_stack(|| {
@@ -28680,6 +28964,7 @@ pure selected() -> Str {
                 proven_callable_writers: RefCell::default(),
                 function_signature_index: None,
                 return_analysis: RefCell::default(),
+                prepared_constant_work: Cell::new(0),
                 verified: false,
             };
             let mut words = vec![0];
@@ -28689,15 +28974,22 @@ pure selected() -> Str {
                 panic!("shared list");
             };
             assert!(Arc::ptr_eq(&shared, &values));
+            let mut stale_type = (*program).clone();
+            let instruction = stale_type.store.tags.iter().position(|tag| *tag == FullTag::ExprPreparedConstant).unwrap();
+            let wrong = SemanticPoolBuilder::default().intern_type(&mut stale_type.store.semantic, &Type::List(Box::new(Type::Bool))).unwrap();
+            let fact = stale_type.store.checked_expr_types.iter_mut().find(|fact| fact.instruction as usize == instruction).unwrap();
+            fact.type_id = wrong;
+            let error = FullVerifier::verify(&stale_type).expect_err("a stale constant type must not authenticate the actual payload");
+            assert!(error.message.contains("prepared producer value disagrees"), "{}", error.message);
             let mut broken = (*program).clone();
             broken.store.prepared_constants.clear();
             assert!(FullVerifier::verify(&broken).is_err());
             let mut broken = (*program).clone();
-            broken.store.prepared_constants[0] = PreparedConstantValue(LoweredValue::Unit);
+            broken.store.prepared_constants[0] = PreparedConstantValue(LoweredValue::Unit, None);
             assert!(FullVerifier::verify(&broken).is_err());
             let mut builder = FullBuilder::new(SourceId::new(0));
             let checkpoint = builder.checkpoint();
-            PreparedConstantValue(LoweredValue::Int(1))
+            PreparedConstantValue(LoweredValue::Int(1), None)
                 .encode(&mut builder, &mut words)
                 .unwrap();
             builder.rewind(checkpoint);
@@ -28735,6 +29027,7 @@ pure selected() -> Str {
                 proven_callable_writers: RefCell::default(),
                 function_signature_index: None,
                 return_analysis: RefCell::default(),
+                prepared_constant_work: Cell::new(0),
                 verified: false,
             };
             let mut cursor = FullCursor::new(&words);

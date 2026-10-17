@@ -323,3 +323,24 @@ test test_nested_record_binding_keeps_selected_field_types { |ctx|
   let discards = test.expect(ctx, "let {a: _, b: {c: _, ..}, ..} = {a: 1, b: {c: 2}}\n", status: 0)?
   assert discards.stderr == "", discards.stderr
 }
+
+const constant_manifest = {name: "core", build: {jobs: 3}}
+let {name: constant_name, build: {jobs: constant_jobs}} = constant_manifest
+const constant_entries = [{name: "first"}, {name: "second"}]
+
+test test_driver_record_binding_uses_checked_constant_types {
+  assert constant_name == "core"
+  assert constant_jobs == 3
+  let names = [name for {name} in constant_entries]
+  assert names == ["first", "second"]
+}
+
+test test_constant_nominal_ascription_requires_constructor { |ctx|
+  let result = test.run_script(
+    ctx,
+    """nominal type Package = {name: Str}
+const value: Package = {name: "core"}
+""",
+  )?
+  assert ! result.success
+}

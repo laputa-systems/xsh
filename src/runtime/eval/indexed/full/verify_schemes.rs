@@ -66,7 +66,7 @@ struct SchemeBinderEvidence {
     rows: BTreeSet<usize>,
 }
 
-struct SchemeInstantiationBudget {
+pub(super) struct SchemeInstantiationBudget {
     remaining: usize,
     semantic_types: TypeMaterializationBudget,
 }
@@ -81,7 +81,13 @@ impl SchemeInstantiationBudget {
         }
     }
 
-    fn charge(&mut self, amount: usize) -> Result<(), IrVerifyError> {
+    pub(super) fn for_prepared_constants(store: &FullStore, verified_work: usize) -> Self {
+        let mut budget = Self::new(store);
+        budget.remaining = budget.remaining.saturating_add(verified_work.saturating_mul(SCHEME_TYPE_WORK_PER_NODE));
+        budget
+    }
+
+    pub(super) fn charge(&mut self, amount: usize) -> Result<(), IrVerifyError> {
         self.remaining = self
             .remaining
             .checked_sub(amount)
@@ -3383,6 +3389,7 @@ fn decoder_for_driver_step(
         proven_callable_writers: RefCell::default(),
         function_signature_index: None,
         return_analysis: RefCell::default(),
+        prepared_constant_work: Cell::new(0),
         verified: false,
     })
 }
@@ -3408,6 +3415,7 @@ fn decoder_for_function(store: &FullStore, function_index: usize) -> Result<Full
         proven_callable_writers: RefCell::default(),
         function_signature_index: None,
         return_analysis: RefCell::default(),
+        prepared_constant_work: Cell::new(0),
         verified: false,
     })
 }

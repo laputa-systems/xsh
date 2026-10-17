@@ -72,6 +72,7 @@ impl<'a> DecodeContext<'a> {
             proven_callable_writers: RefCell::default(),
             function_signature_index: None,
             return_analysis: RefCell::default(),
+        prepared_constant_work: Cell::new(0),
             verified: self.verified,
         }
     }
@@ -265,7 +266,7 @@ macro_rules! pool_field {
     };
 }
 pool_field!(RegexValue, prepared_regexes, RegexValue, "prepared regex is out of bounds");
-pool_field!(PreparedConstantValue, prepared_constants, PreparedConstantValue, "prepared constant is out of bounds");
+pool_field!(PreparedConstantValue, prepared_constants, PreparedConstantValue<super::TypeId>, "prepared constant is out of bounds");
 pool_field!(Arc<crate::runtime::eval::ModuleCallPlan>, prepared_module_call_plans, Arc<crate::runtime::eval::ModuleCallPlan>, "prepared module call plan is out of bounds");
 pool_field!(Arc<crate::sema::wire_enums::WireEnumMapping>, wire_enums, Arc<crate::sema::wire_enums::WireEnumMapping>, "wire enum mapping is out of bounds");
 pool_field!(Arc<super::super::super::require::PreparedSchema>, prepared_schemas, Arc<super::super::super::require::PreparedSchema>, "prepared schema is out of bounds");

@@ -2101,61 +2101,104 @@ pub(super) fn lower_literal_constant(
     value: &crate::sema::constants::LiteralConstant,
     enums: Option<&crate::sema::wire_enums::PreparedWireEnums>,
 ) -> Option<LoweredValue> {
-    use crate::sema::constants::LiteralConstant as C;
-    Some(match value {
+    Some(lower_prepared_literal_with_purpose(value, enums, PreparedLiteralPurpose::Data)?.0)
+}
+
+#[derive(Clone, Copy)]
+enum PreparedLiteralPurpose { Data, ConstructorProof }
+
+pub(super) fn lower_prepared_literal(
+    value: &crate::sema::constants::LiteralConstant,
+    enums: Option<&crate::sema::wire_enums::PreparedWireEnums>,
+) -> Option<super::PreparedConstantValue> {
+    lower_prepared_literal_with_purpose(value, enums, PreparedLiteralPurpose::ConstructorProof)
+}
+
+fn lower_prepared_literal_with_purpose(
+    value: &crate::sema::constants::LiteralConstant,
+    enums: Option<&crate::sema::wire_enums::PreparedWireEnums>,
+    purpose: PreparedLiteralPurpose,
+) -> Option<super::PreparedConstantValue> {
+    use crate::sema::constants::{ConstantRecordOrigin, LiteralConstant as C};
+    use super::{PreparedConstantOrigin as O, PreparedConstantValue as V};
+    let mut origin = None;
+    let value = match value {
         C::Regex(literal) => LoweredValue::Regex(Box::new(RegexValue {
             pattern: literal.pattern.to_string(),
             regex: literal.prepared.get()?.as_ref().ok()?.clone(),
         })),
-        C::Tag {
-            family,
-            variant,
-            fields,
-        } => LoweredValue::Tag(Box::new(super::LoweredTagValue {
-            type_name: *family,
-            wire: enums.and_then(|enums| enums.mappings.get(family)).cloned(),
-            name: Arc::from(variant.as_str().as_str()),
-            fields: fields
-                .iter()
-                .map(|value| lower_literal_constant(value, enums))
-                .collect::<Option<Vec<_>>>()?,
-        })),
+        C::Tag { family, variant, fields } => {
+            let mut values = Vec::with_capacity(fields.len());
+            let mut origins = BTreeMap::new();
+            for (index, value) in fields.iter().enumerate() {
+                let V(value, child) = lower_prepared_literal_with_purpose(value, enums, purpose)?;
+                values.push(value);
+                if let Some(child) = child { origins.insert(index, child); }
+            }
+            if !origins.is_empty() { origin = Some(Arc::new(O::Tag(origins))); }
+            LoweredValue::Tag(Box::new(super::LoweredTagValue {
+                type_name: *family,
+                wire: enums.and_then(|enums| enums.mappings.get(family)).cloned(),
+                name: Arc::from(variant.as_str().as_str()),
+                fields: values,
+            }))
+        }
         C::Null => LoweredValue::Null,
         C::Bool(value) => LoweredValue::Bool(*value),
         C::Int(value) => LoweredValue::Int(*value),
-        C::Float(value) => LoweredValue::Float(crate::runtime::value::FloatValue::new(
-            f64::from_bits(*value),
-        )),
+        C::Float(value) => LoweredValue::Float(crate::runtime::value::FloatValue::new(f64::from_bits(*value))),
         C::Duration(millis) => LoweredValue::Duration(DurationValue { millis: *millis }),
         C::Str(value) => LoweredValue::Str(value.clone()),
         C::Bytes(value) => LoweredValue::Bytes(value.clone()),
         C::Path(value) => LoweredValue::Path(PathValue::from_text(value).ok()?),
         C::EmptyMap => LoweredValue::Map(Arc::new(BTreeMap::new())),
-        C::Map(values) => LoweredValue::Map(Arc::new(
-            values
-                .iter()
-                .map(|(key, value)| Some((key.clone(), lower_literal_constant(value, enums)?)))
-                .collect::<Option<BTreeMap<_, _>>>()?,
-        )),
-        C::List(values) => LoweredValue::SharedList(Arc::new(
-            values
-                .iter()
-                .map(|value| lower_literal_constant(value, enums))
-                .collect::<Option<Vec<_>>>()?,
-        )),
+        C::Map(entries) => {
+            let mut values = BTreeMap::new();
+            let mut origins = BTreeMap::new();
+            for (key, value) in entries.iter() {
+                let V(value, child) = lower_prepared_literal_with_purpose(value, enums, purpose)?;
+                values.insert(key.clone(), value);
+                if let Some(child) = child { origins.insert(key.clone(), child); }
+            }
+            if !origins.is_empty() { origin = Some(Arc::new(O::Map(origins))); }
+            LoweredValue::Map(Arc::new(values))
+        }
+        C::List(entries) => {
+            let mut values = Vec::with_capacity(entries.len());
+            let mut origins = BTreeMap::new();
+            for (index, value) in entries.iter().enumerate() {
+                let V(value, child) = lower_prepared_literal_with_purpose(value, enums, purpose)?;
+                values.push(value);
+                if let Some(child) = child { origins.insert(index, child); }
+            }
+            if !origins.is_empty() { origin = Some(Arc::new(O::List(origins))); }
+            LoweredValue::SharedList(Arc::new(values))
+        }
         C::Set(values) => LoweredValue::Set(values.clone()),
-        C::Record(values) => LoweredValue::Record(Arc::new(
-            values
-                .iter()
-                .map(|(name, value)| {
-                    Some((
-                        Arc::<str>::from(name.as_str().as_str()),
-                        lower_literal_constant(value, enums)?,
-                    ))
-                })
-                .collect::<Option<BTreeMap<_, _>>>()?,
-        )),
-    })
+        C::Record(entries) => {
+            let constructor = match purpose {
+                PreparedLiteralPurpose::Data => None,
+                PreparedLiteralPurpose::ConstructorProof => match entries.constructor_origin() {
+                ConstantRecordOrigin::Structural => None,
+                ConstantRecordOrigin::Pending { .. } => return None,
+                ConstantRecordOrigin::Checked(constructor) => {
+                    if constructor.ty.contains_inference() || constructor.ty.contains_recovery() || constructor.ty.contains_any() { return None; }
+                    constructor.ty.nominal_name().map(|_| Arc::new(constructor.ty.clone()))
+                }
+                },
+            };
+            let mut values = BTreeMap::new();
+            let mut fields = BTreeMap::new();
+            for (name, value) in entries.iter() {
+                let V(value, child) = lower_prepared_literal_with_purpose(value, enums, purpose)?;
+                values.insert(Arc::<str>::from(name.as_str().as_str()), value);
+                if let Some(child) = child { fields.insert(*name, child); }
+            }
+            if constructor.is_some() || !fields.is_empty() { origin = Some(Arc::new(O::Record { constructor, fields })); }
+            LoweredValue::Record(Arc::new(values))
+        }
+    };
+    Some(V(value, origin))
 }
 
 fn compact_body_tail_stmt_kind(program: &ArenaProgram, block: BlockId) -> usize {
@@ -5371,6 +5414,24 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     fn record_prepared_tag_schemas(&self, value: &LoweredValue) -> Option<()> {
         let demand = *self.scratch.borrow_mut().producer_demand.get_or_insert_with(|| super::ProducerDemand::for_declarations(self.declarations));
         if demand == super::ProducerDemand::Absent { return Some(()); }
+        self.record_checked_prepared_tag_schemas(value)
+    }
+
+    fn lower_prepared_constant(&self, value: super::PreparedConstantValue, ty: Option<&Type>) -> Option<BuildExprId> {
+        if ty.is_some() {
+            self.record_checked_prepared_tag_schemas(&value.0)?;
+        } else {
+            self.record_prepared_tag_schemas(&value.0)?;
+        }
+        let lowered = push_build_row!(self, expr, BuildExprRow::PreparedConstant(value));
+        if let Some(ty) = ty {
+            let ty = self.canonicalize_checked_type(ty.clone());
+            if !self.scratch.borrow_mut().record_checked_expr_type(lowered, ty, false) { return None; }
+        }
+        Some(lowered)
+    }
+
+    fn record_checked_prepared_tag_schemas(&self, value: &LoweredValue) -> Option<()> {
         let mut pending = vec![value];
         while let Some(value) = pending.pop() {
             match value {
@@ -5612,19 +5673,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             let value = if let Some(value) = cached {
                 value
             } else {
-                let value = lower_literal_constant(value, Some(&self.declarations.wire_enums))?;
+                let value = lower_prepared_literal(value, Some(&self.declarations.wire_enums))?;
                 self.scratch
                     .borrow_mut()
                     .prepared_constants
                     .insert(origin, value.clone());
                 value
             };
-            self.record_prepared_tag_schemas(&value)?;
-            return Some(push_build_row!(
-                self,
-                expr,
-                BuildExprRow::PreparedConstant(super::PreparedConstantValue(value))
-            ));
+            return self.lower_prepared_constant(value, self.declarations.prepared_constants.types.get(&id));
         }
         if let Some(receiver) = slots.postfix_receivers.get(&id) {
             return Some(*receiver);

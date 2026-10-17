@@ -786,7 +786,7 @@ build_id!(BuildTopStmtId);
 struct BuildScratch {
     producer_demand: Option<ProducerDemand>,
     prepared_schemas: Vec<(Type, Arc<require::PreparedSchema>)>,
-    prepared_constants: FxHashMap<crate::syntax::arena::ExprId, LoweredValue>,
+    prepared_constants: FxHashMap<crate::syntax::arena::ExprId, PreparedConstantValue>,
     expressions: Vec<BuildExprRow>,
     checked_expr_types: Vec<Option<CheckedExprType>>,
     /// Lowered identities of checker-selected declarations, aligned with
@@ -8290,7 +8290,15 @@ fn next_event_id(events: &[TraceEvent]) -> u64 {
 }
 
 #[derive(Clone, Debug)]
-struct PreparedConstantValue(LoweredValue);
+struct PreparedConstantValue<T = Arc<Type>>(LoweredValue, Option<Arc<PreparedConstantOrigin<T>>>);
+
+#[derive(Clone, Debug)]
+enum PreparedConstantOrigin<T> {
+    Record { constructor: Option<T>, fields: BTreeMap<Name, Arc<PreparedConstantOrigin<T>>> },
+    List(BTreeMap<usize, Arc<PreparedConstantOrigin<T>>>),
+    Map(BTreeMap<MapKey, Arc<PreparedConstantOrigin<T>>>),
+    Tag(BTreeMap<usize, Arc<PreparedConstantOrigin<T>>>),
+}
 
 fn map_key_matches_type(key: &MapKey, ty: &Type) -> bool {
     value_matches_static_type(ValueView::Key(key.as_ref()), ty)

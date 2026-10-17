@@ -3,7 +3,7 @@ use super::{
     CallArgument, CallableParamType, CompactLowerConstructProbe, DurationValue, ExprId, FxHashMap,
     LoweredArgumentValues, LoweredCallArg, LoweredFunctionKey, LoweredRecordEntry, Name,
     PathValue, SlotScope, Span, Type, api_spec,
-    compact_checked_type_is_concrete, compact_error_family_info, lower_literal_constant,
+    compact_checked_type_is_concrete, compact_error_family_info,
 };
 
 impl<'p> CompactLowerConstructProbe<'p, '_> {
@@ -568,9 +568,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         use crate::sema::constants::LiteralConstant as C;
         let row = match value {
             C::Regex(_) | C::Tag { .. } => {
-                BuildExprRow::PreparedConstant(super::super::PreparedConstantValue(
-                    lower_literal_constant(value, Some(&self.declarations.wire_enums))?,
-                ))
+                BuildExprRow::PreparedConstant(super::lower_prepared_literal(value, Some(&self.declarations.wire_enums))?)
             }
             C::Null => BuildExprRow::Null,
             C::Bool(value) => BuildExprRow::Bool(*value),
@@ -583,9 +581,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             C::Bytes(value) => BuildExprRow::Bytes(value.clone()),
             C::Path(value) => BuildExprRow::Path(PathValue::from_text(value).ok()?),
             C::EmptyMap => BuildExprRow::EmptyMap,
-            C::Map(_) | C::Set(_) => BuildExprRow::PreparedConstant(super::super::PreparedConstantValue(
-                lower_literal_constant(value, Some(&self.declarations.wire_enums))?,
-            )),
+            C::Map(_) | C::Set(_) => BuildExprRow::PreparedConstant(super::lower_prepared_literal(value, Some(&self.declarations.wire_enums))?),
             C::List(values) => BuildExprRow::List(
                 values
                     .iter()
