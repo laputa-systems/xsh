@@ -25972,6 +25972,41 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
     }
 
     #[test]
+    fn inferred_indirect_host_anchor_executes_after_frontend_drop_on_both_routes() {
+        run_with_large_stack(|| {
+            for annotation in [": Str", ""] {
+                let source = format!(
+                    "pure anchor(value: Str) -> Bool {{ value == \"x\" }}\n\
+                     pure count_words(text{annotation}) -> Int {{\n\
+                     let flat = text.replace(\"\\t\", with: \" \")\n\
+                     let anchored = anchor(flat)\n\
+                     var count = 0\n\
+                     for line in flat.split(\"\\n\") {{\n\
+                     for word in line.split(\" \") {{ count += 1 }}\n}}\n\
+                     count\n}}\n"
+                );
+                let program = Arc::new(fixture("inferred-indirect-host-anchor.xsh", &source));
+                FullVerifier::verify(&program).unwrap();
+                for force_frames in [false, true] {
+                    let mut evaluator = Evaluator::new_with_sources(
+                        Vec::new(),
+                        (*program.sources).clone(),
+                    );
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = force_frames;
+                    let result = evaluator.call_indexed_direct(
+                        LoweredFunctionKey::Name(program_name(&program, "count_words")),
+                        LoweredFunctionKind::Pure,
+                        &[Value::Str("a\tb\nc".into())],
+                        Span::new(program.store.source_id, 0, 0),
+                    ).expect("word counter exists");
+                    assert_eq!(result.unwrap(), Value::Int(3));
+                }
+            }
+        });
+    }
+
+    #[test]
     fn builtin_templates_execute_checked_calls_after_frontend_drop_on_both_routes() {
         run_with_large_stack(|| {
             let source =
