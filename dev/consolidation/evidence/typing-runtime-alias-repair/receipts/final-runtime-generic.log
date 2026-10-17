@@ -1,0 +1,34 @@
+
+running 29 tests
+test runtime::eval::indexed::full::schemes::tests::generic_binders_encode_outside_the_ground_type_pool ... ok
+test runtime::eval::indexed::full::tests::full_verifier_checks_generic_arguments_from_scalar_lets ... ok
+test runtime::eval::indexed::full::tests::full_verifier_authenticates_driver_local_generic_arguments ... ok
+test runtime::eval::indexed::full::tests::full_verifier_checks_generic_list_argument_contents ... ok
+test runtime::eval::indexed::full::tests::full_verifier_checks_generic_rest_call_arguments ... ok
+test runtime::eval::indexed::full::tests::full_verifier_preserves_unsigned_integer_generic_arguments ... ok
+test runtime::eval::indexed::full::tests::full_verifier_rejects_cyclic_generic_argument_aliases ... ok
+test runtime::eval::indexed::full::tests::full_verifier_rejects_forged_capture_type_as_generic_argument_evidence ... ok
+test runtime::eval::indexed::full::tests::full_verifier_rejects_forged_generic_module_exports ... ok
+test runtime::eval::indexed::full::tests::full_verifier_rejects_forged_generic_tail_return_fact ... ok
+test runtime::eval::indexed::full::tests::full_verifier_rejects_forged_generic_call_substitutions ... ok
+test runtime::eval::indexed::full::tests::full_verifier_checks_symbolic_generic_call_scopes_and_facts ... ok
+test runtime::eval::indexed::full::tests::full_verifier_rejects_forged_generic_rows_and_body_facts ... ok
+test runtime::eval::indexed::full::tests::full_verifier_rejects_generic_field_evidence_from_erased_any_locals ... ok
+test runtime::eval::indexed::full::tests::full_verifier_requires_exact_generic_type_argument_evidence ... ok
+test runtime::eval::indexed::full::tests::generic_named_argument_bindings_require_their_unique_initializer ... ok
+test runtime::eval::indexed::semantic::tests::generic_pure_module_exports_reject_payloads ... ok
+test runtime::eval::lower::arguments::named_spread_lowering_tests::generic_rest_splice_validation_uses_checked_named_slots ... ok
+test runtime::eval::lower::checked_constructor_fact_tests::checker_rejects_generic_list_body_before_lowering ... ok
+test runtime::eval::indexed::full::tests::module_graph_schemes_drive_imported_generic_lowering ... ok
+test runtime::eval::indexed::full::tests::generic_named_spread_fields_use_the_checked_record_initializer ... ok
+test runtime::eval::lower::checked_constructor_fact_tests::checker_rejects_generic_result_construction_before_lowering ... ok
+test runtime::eval::lower::checked_constructor_fact_tests::generic_parameter_default_remains_a_lowering_blocker ... ok
+test runtime::eval::lower::checked_constructor_fact_tests::generic_bare_tail_identity_lowers_from_statement_fact ... ok
+test runtime::eval::lower::checked_constructor_fact_tests::generic_required_field_chain_lowers_from_expression_facts ... ok
+test runtime::eval::lower::generic_parameter_kind_tests::explicit_any_scheme_parameter_keeps_its_dynamic_kind ... ok
+test runtime::eval::lower::checked_constructor_fact_tests::generic_rest_splice_with_a_pre_rest_slot_blocks_in_lowering ... ok
+test runtime::eval::lower::checked_constructor_fact_tests::generic_rest_calls_keep_checked_rest_slots ... ok
+test runtime::eval::indexed::full::tests::generic_calls_accept_flat_immutable_alias_chains ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 860 filtered out; finished in 2.36s
+

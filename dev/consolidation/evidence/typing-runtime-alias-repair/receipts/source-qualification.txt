@@ -1,0 +1,24 @@
+Compiled source pin: fa01e77e0b01f3d4acd4f9432016d1fd76464873
+The final successful build preceded the code commit. The same source bytes were committed afterward.
+The build ran after the final source/test edit. No source or test edits occurred after that build.
+This evidence-only descendant does not represent another build or test run.
+
+Source/test byte comparison against the compiled source pin:
+PASS src/runtime/eval/indexed/full.rs: working bytes equal code-pin blob 2d7ebdb1b5a50dd63d452bbc238789eda62ed582
+PASS src/runtime/eval/indexed/full/verify_schemes.rs: working bytes equal code-pin blob a6e62101781a55b8fb488dea53926733b86a0f81
+PASS all tracked Rust sources, Cargo inputs, .cargo, and rust-toolchain.toml unchanged from code pin.
+
+File timestamps observed before evidence creation:
+src/runtime/eval/indexed/full.rs 2026-10-17 00:31:36.720717572 +0000 1456940
+src/runtime/eval/indexed/full/verify_schemes.rs 2026-10-17 00:28:14.795579402 +0000 151933
+.work/target-typing-runtime-repair/x86_64-unknown-linux-musl/debug/build/xsh/692c8c084af82ba2/out/xsh-692c8c084af82ba2 2026-10-17 00:31:49.878087749 +0000 106250080
+.work/tmp/typing-runtime-repair/logs/compile-iteration/cargo.stdout.jsonl 2026-10-17 00:31:49.938089437 +0000 139397
+.work/tmp/typing-runtime-repair/logs/compile-iteration/cargo.stderr.log 2026-10-17 00:31:49.938089437 +0000 94
+
+Build completion receipt:
+build-finished success=true
+
+PASS 15 preserved receipt files compared byte-for-byte with their scratch originals.
+Red regression receipt: production baseline ff5a21f81 with the initial 400-unannotated-alias regression before the production repair.
+Final green receipts: final code/test inputs at fa01e77e0, including the expanded annotated aliases and forged-cycle regression.
+failed-broad-generic.log and failed-checker-diagnostic-exact.log are retained failures, not acceptance passes.
