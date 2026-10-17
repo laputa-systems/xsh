@@ -343,3 +343,52 @@ This candidate has source validation only. No compiler check, lowering, or nativ
 - `dev/tests/test-system-report-check.xsh::test_system_report_usb_interface_reference_selects_active_alternate_from_available_settings`
 
 Root owns review and acceptance. The accepted total remains 1,038 until those checks and paired behavior results pass.
+
+### Wider source-only candidate: 1,044
+
+The 1,042 candidate remains the four local edits above. A separate candidate
+adds internal sites 2851 and 2852, the `state` and `error_kind` parameters of
+`sys_mem.meminfo_issue`. Both values pass directly to fixed parameter slots of
+the already imported pure `src.issue` call. Its return annotation was already
+removed in the accepted 1,038 checkpoint. Keep site 2850 (`field: Str`): it is
+used only inside an interpolated string, which does not establish a parameter
+type. This candidate adds no new generic-body expression form or Proc inference.
+
+Starting from the accepted 1,038 retained-site table, remove sites 6372–6375
+for the separate 1,042 view. Remove sites 2851 and 2852 as well for a fresh
+1,044 view. Source generation and `validate.py` pass for 48 loaded files. The
+only difference between the 1,042 and 1,044 views is those two parameter-type
+deletions in `core/lib/sys_mem.xsh`. The new total is 503 of 693 eligible local
+annotations and 541 of 2,190 eligible internal annotations. The frozen 9,194
+sites, all 149 mutable empty-Map annotations, and all 202 private effect clauses
+remain unchanged. No compiler, lowerer, or runtime check has run on 1,044.
+
+The local source review found 190 sites retained after 1,042: 149 user-required
+mutable empty Maps, 40 other non-Map annotations, and the nonempty `Map[Str]`
+literal at site 3598. That literal needs its expected type to select Map
+construction instead of a record. The Map-comprehension site 8463 was already
+removed in 1,038. The other simple null-branch sites 2332, 2543, 3406, 3407,
+3476, 6436, 6564, 7427, 7822, and 7823 join plain Null with a concrete Int,
+Str, List, or quota record; the current branch inference has no Optional witness
+for those pairs. The four edits in 1,042 instead join Null with a value already
+typed Optional. Record and collection cases also retain concrete schema context:
+site 2285 supplies `MonitorBattery` optional-field types, while mutable USB
+setting site 6338 is coupled to the later endpoints producer. These are specific
+current inference limits, not a claim that every remaining local needs a new
+language rule.
+
+Among the remaining simple Pure bodies, `meminfo_issue` is the additional
+direct imported-pure call whose argument slots provide existing parameter
+constraints. Other concrete barriers include enum returns at sites 973 and 3914,
+where `.InvalidCpuList(...)` and `.Invalid(...)` need nominal return context;
+string replacement receivers at sites 3599 and 3665, which need a Str anchor
+because `replace` also accepts Regex; and membership at sites 9111 and 9112,
+which is outside the checked read, projection, and call body grammar. No Proc
+signature is included.
+
+After the host window opens, run the eleven original and reduced root checks for
+1,044, then pair the existing memory oracle
+`tests/xsh/system-report.xsh::test_system_report_memory_reports_malformed_and_oversized_meminfo_fields`
+in both views. The 1,042 USB selectors above remain specific to that earlier
+candidate. Root owns check and behavior acceptance; the accepted total remains
+1,038.
