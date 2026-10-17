@@ -123,7 +123,17 @@ impl Checker {
             return ty;
         }
         if let Some(ty) = self.checked_parameter_type(program, param) {
-            return ty;
+            return match self.type_constraints.resolve(&ty) {
+                Ok(resolved) => resolved,
+                Err(_) => {
+                    self.error(
+                        span,
+                        "parameter inference cannot resolve its type",
+                        DiagnosticCode::CheckLocalInference,
+                    );
+                    Type::Invalid
+                }
+            };
         }
         if let Some(default) = param.default {
             let actual = self.check_expr_arena(program, source, default, None);
@@ -191,5 +201,94 @@ pub(super) fn parameter_type_is_concrete(ty: &Type) -> bool {
         }
         Type::Validated(validated) => parameter_type_is_concrete(validated.base()),
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod host_anchor_tests {
+    use super::super::{CheckOptions, Checker, MethodReceiver};
+    use crate::diagnostic::DiagnosticCode;
+    use crate::sema::types::Type;
+    use crate::source::{SourceId, Span};
+    use crate::syntax::parser::Parser;
+
+    #[test]
+    fn inferred_host_facts_follow_late_parameter_constraints() {
+        let source = "pure anchor(value: Str) -> Bool { value == \"x\" }\n\
+                      pure inspect(text) -> Int {\n\
+                      let changed = text.replace(\"\\t\", with: \" \")\n\
+                      var count = 0\n\
+                      for line in text.split(\"\\n\") {\n\
+                      for word in line.split(\"\\t\") { count += 1 }\n}\n\
+                      let anchored = anchor(text)\n\
+                      count\n}\n";
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        parsed.arena.symbol_owner().with_current(|| {
+            let mut counts = Vec::new();
+            for _ in 0..2 {
+                let checked = Checker::check_arena_with_options(
+                    &parsed.arena,
+                    source,
+                    CheckOptions::for_execution(),
+                );
+                assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+                assert_eq!(checked.api_calls.len(), 3);
+                for call in checked.api_calls.values() {
+                    assert_eq!(call.receiver, Some(MethodReceiver::Str));
+                    match call.sig.op {
+                        crate::modules::signature::RuntimeOp::TextReplace => {
+                            assert_eq!(call.params, vec![Type::Str, Type::Str]);
+                            assert_eq!(call.argument_slots, vec![0, 1]);
+                        }
+                        crate::modules::signature::RuntimeOp::TextSplit => {
+                            assert_eq!(call.params, vec![Type::Str, Type::Int]);
+                            assert_eq!(call.argument_slots, vec![0]);
+                        }
+                        operation => panic!("unexpected registered operation {operation:?}"),
+                    }
+                }
+                let start = source.find("line.split").expect("nested receiver");
+                assert_eq!(checked.expr_types.get(&Span::new(SourceId::new(0), start, start + 4)), Some(&Type::Str));
+                assert_eq!(checked.function_body_check_entries, 2);
+                counts.push(checked.function_body_check_entries);
+            }
+            assert_eq!(counts[0], counts[1]);
+        });
+    }
+
+    #[test]
+    fn inferred_host_anchors_preserve_ambiguity_arguments_effects_and_annotations() {
+        for (source, code) in [
+            (
+                "pure first_byte(raw) -> Int { raw.byte_at(0) ?? 0 }\nlet byte: Int = first_byte(b\"A\")\n",
+                DiagnosticCode::CheckResultFallback,
+            ),
+            (
+                "pure anchor(value: Str) -> Bool { value == \"x\" }\npure invalid(text) -> Str { let changed = text.replace(1, with: \" \"); let anchored = anchor(text); changed }\n",
+                DiagnosticCode::CheckTypeMismatch,
+            ),
+            (
+                "pure anchor(value: Path) -> Bool { value == p\"x\" }\npure invalid(path) -> Str { let text = path.read_text() ?? \"\"; let anchored = anchor(path); text }\n",
+                DiagnosticCode::CheckPureEffect,
+            ),
+            (
+                "pure anchor(value: Str) -> Bool { value == \"x\" }\npure invalid(text) -> Int { let changed = text.replace(\"\\t\", with: \" \"); let anchored = anchor(text); changed }\n",
+                DiagnosticCode::CheckTypeMismatch,
+            ),
+            (
+                "pure anchor(value: Str) -> Bool { value == \"x\" }\npure invalid(text: Any) -> Str { let changed = text.replace(\"\\t\", with: \" \"); let anchored = anchor(text); changed }\n",
+                DiagnosticCode::CheckDynamicBoundary,
+            ),
+        ] {
+            let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let checked = Checker::check_arena_with_options(
+                &parsed.arena,
+                source,
+                CheckOptions::for_execution(),
+            );
+            assert!(checked.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(code)), "{code:?}: {:?}", checked.diagnostics);
+        }
     }
 }
