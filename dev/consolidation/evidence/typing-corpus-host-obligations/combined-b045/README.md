@@ -66,9 +66,9 @@ claimed as fresh executions in the second attempt.
 
 All source, product and view guards match before and after both attempts.
 Every owned container is absent. The native-suite lock is never acquired.
-The 72 archived raw and preparation files match their scratch originals
+The 72 checker raw and preparation files match their scratch originals
 byte-for-byte. Existing original, 877, 986, 1,023 and failed candidate views
-remain unchanged. No paired runtime result exists for 1,036 on this compiler.
+remain unchanged. At this checker checkpoint, no paired runtime result exists for 1,036 on this compiler.
 Earlier runtime receipts retain their original sources and scope.
 
 ## Reproduction authorities
@@ -115,11 +115,70 @@ assertions cover site 3913 through `SystemReportCheckError.Invalid`.
 
 Sites 2569–2571 belong to `unsupported_issue`. Its private caller
 `mark_unsupported` runs when a requested section remains `SectionNotRequested`.
-The current selectors do not establish that condition. Those three sites have
+The current selectors do not establish that condition. At preparation, those three sites have
 checker evidence but no claimed direct runtime path coverage.
 
 The proposed matrix therefore contains 27 selectors per view, or 54 invocations.
-It has not run. Prior a4df and 048 runtime results use different compiler products.
+That initial proposal has not run. Prior a4df and 048 runtime results use different compiler products.
 The new candidate also differs from the earlier 1,023 view. Both original and
 reduced runtime slots need fresh combined-compiler execution. The new eleven-root
 original checker baseline is reusable only under its exact recorded authority.
+
+## Actual paired runtime result
+
+`native-56/` records the combined-compiler successor. All 28 original and 28
+reduced invocations select one test and pass with zero failures and zero skips.
+The wrapper exits 0 and reports 56 passes. The standalone nonempty
+unexpected-name fixture still passes in both views.
+
+The additional public network fixture resolves the three-site coverage gap
+above. The frozen collector leaves its network section `SectionNotRequested`.
+When `selected` is `network` and `include_local_mount_usage` is false, the public
+`collect_from_root` path calls `mark_unsupported` and then `unsupported_issue`.
+The fixture uses an owned empty `FsRoot`, labels both boolean arguments and
+asserts `SectionUnsupported`, empty network collections and the complete issue
+payload. The issue contains network, section, Unsupported,
+`collector_not_implemented`, null errno and an empty Unsupported text detail.
+No production test seam or changed program view supplies this path.
+
+The exact fixture is `native-56/test-network-unsupported.xsh`, SHA-256
+`48b420ab173be0be1228e3943919bd51224de582da9c67342141f9b6221de263`.
+The prior 24 selectors plus three existing generic-path selectors and this
+fixture give exactly 28 distinct selectors. `selectors.tsv` has SHA-256
+`db810ed897aad9a1ae531c51d583e84b0e59629e59a7a6dbe678f8563ce53aa6`.
+`coverage.tsv` maps all 37 collection additions and 13 supported generic-plan
+additions to actual assertions. That map has SHA-256
+`07aca0d2e074c8ba00245f7b4162170b301a04558152d84e30ab9596fb6f43b7`.
+The map establishes selected path coverage. It does not claim separate runtime
+coverage of every Set accumulator or every source branch.
+
+The actual runner is `native-56/run-witnesses.sh`, SHA-256
+`a631bef9971c30f4ba9b789e1e2d6be85da3a76bdf64aacd3d038b32c08178eb`.
+It guards corpus source `09f036927a7b2962e10c0148d8749b231f9fa053`, tree
+`308289eb11f3488fc7f24afc1c7bb035569058d1`. Compiler ca656, protected b045
+products and both e342 and de282 view digests retain the exact authorities above.
+All five corpus, compiler, product, view and native-lock guard pairs match before
+and after. Both exact owned containers are absent. The original native lock
+inode 62012470 is released and independently admits an exclusive nonblocking lock.
+
+Each test keeps the 120-second timeout. The pinned container uses four CPU quota
+on CPUs 28–31, 8 GiB memory, no extra swap, no network and UID 1000. Views,
+products and harness files mount read-only. No build or full native suite runs.
+The actual scratch attempt is
+`combined-b045-supported/native-combined-20261017T102406Z-27270`.
+
+`network-fixture-check/` preserves the preceding ordinary `xsht check` of the
+new fixture in each exact harness context. Both select one file, exit 0 and
+report ordinary lowering. Its four corpus, compiler, product and view guard
+pairs match. The preflight never opens the native lock. Its runner has SHA-256
+`413661da01a9e672563375e82a8d7b987bb29c32b0748512c4af0c7b2f286319`.
+The scratch attempt is
+`combined-b045-supported/network-fixture-check-20261017T101707Z-17143`.
+
+All 185 new raw and authority copies match their actual scratch originals
+byte-for-byte. The earlier failed 1,037 result and earlier feature-specific
+runtime receipts remain unchanged. These bounded results qualify ordinary
+checking, lowering and the 28 paired behavioral witnesses for the 1,036 candidate.
+Accepted removal credit remains 877 until the campaign owner accepts the
+combined feature and corpus result. Broader acceptance and performance remain
+separate.

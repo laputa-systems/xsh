@@ -305,5 +305,14 @@ A separate 1,036-site candidate retains that eligible annotation and passes all
 eleven reduced roots with ordinary lowering. Fresh original checks also pass.
 The candidate removes 498 local and 538 internal annotations. All 149 Map
 annotations, 202 private effect clauses and original denominators remain.
-The 1,036 candidate has no paired runtime result on this combined compiler.
+At that checker checkpoint, the 1,036 candidate has no paired runtime result on this combined compiler.
 Accepted removal credit remains 877.
+
+The [actual combined paired result](../evidence/typing-corpus-host-obligations/combined-b045/README.md#actual-paired-runtime-result)
+passes 28 original and 28 reduced behavioral witnesses on the protected b045
+products. A public network-fallback fixture covers the three `unsupported_issue`
+sites through the real exported collector and full issue payload. The new
+fixture also passes ordinary checking and lowering in both contexts. All guards
+match and container cleanup succeeds. The 1,036 candidate now has bounded joint
+checker and paired behavioral evidence. Accepted removal credit remains 877
+pending campaign-owner review.
