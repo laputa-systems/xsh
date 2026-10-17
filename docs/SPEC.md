@@ -3800,6 +3800,9 @@ Pure functions can omit their return annotation when the checker infers one
 closed type or rank-1 scheme from explicit returns and reachable tails. This
 rule also allows exported pure functions to omit return annotations. Recursive
 pure functions still need an explicit return annotation.
+The checker infers mutually recursive pure parameters together before checking
+callers. Those parameters remain monomorphic. A parameter that the recursive
+bodies leave undetermined needs an annotation.
 
 - A private `proc` with value tails infers `Result[T]`. A `Result` tail keeps
   its shape, and a plain `T` is wrapped in `Ok`. If every completion is

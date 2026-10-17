@@ -1255,6 +1255,18 @@ impl Checker {
         let def = program.arena.function_def(def_id);
         let effect_declaration = self.effect_declaration_id(program, def.body);
         let declaration = FunctionDeclarationId::new(effect_declaration);
+        if kind == CheckedFunctionKind::Pure {
+            for parameter in program.arena.params(def.params) {
+                let span = program.arena.span(parameter.span);
+                if parameter.annotation.is_none()
+                    && parameter.default.is_none()
+                    && !self.parameter_types.contains_key(&span)
+                {
+                    let ty = self.type_constraints.fresh_at_level(span, 1);
+                    self.parameter_types.insert(span, ty);
+                }
+            }
+        }
         let signature = PendingFunctionSig {
             kind: match kind {
                 CheckedFunctionKind::Pure => SchemeCallableKind::Pure,
