@@ -9180,21 +9180,43 @@ impl<'a> FullDecoder<'a> {
                 Ok(result)
             }
             schema::ExprView::Param(slot) => {
-                let (has_local_write, initializer) = if driver_owner_index(self.owner).is_none() {
-                    self.local_immutable_let_initializer(slot)?
-                } else {
-                    (false, None)
-                };
-                if has_local_write {
-                    return match initializer {
-                        Some(initializer) => self.derive_checked_expression_type(initializer),
-                        None => Ok(None),
-                    };
+                if driver_owner_index(self.owner).is_none() {
+                    let (has_local_write, initializer) =
+                        self.local_immutable_let_initializer(slot)?;
+                    if has_local_write {
+                        return match initializer {
+                            Some(initializer) => self.derive_checked_expression_type(initializer),
+                            None => Ok(None),
+                        };
+                    }
                 }
-                let Some(type_id) = self.checked_slot_type(slot)? else {
-                    return Ok(None);
-                };
-                self.store.semantic.to_type(type_id).map(Some)
+                if let Some(type_id) = self.checked_slot_type(slot)? {
+                    return self.store.semantic.to_type(type_id).map(Some);
+                }
+                if let Some(owner) = driver_owner_index(self.owner) {
+                    let step = self.store.driver_steps.get(owner).ok_or_else(|| {
+                        IrVerifyError::new("driver local owner is out of bounds")
+                    })?;
+                    let slots = step
+                        .slots
+                        .bounds(self.store.driver_slots.len())
+                        .ok_or_else(|| IrVerifyError::new("driver local slot range is invalid"))?;
+                    if self.store.driver_slots[slots]
+                        .iter()
+                        .any(|binding| binding.slot as usize == slot)
+                    {
+                        return Ok(None);
+                    }
+                    let (has_local_write, initializer) =
+                        self.local_immutable_let_initializer(slot)?;
+                    if has_local_write {
+                        return match initializer {
+                            Some(initializer) => self.derive_checked_expression_type(initializer),
+                            None => self.local_immutable_let_scalar_type(slot),
+                        };
+                    }
+                }
+                Ok(None)
             }
             schema::ExprView::Path(_)
             | schema::ExprView::PathFrom { .. }
