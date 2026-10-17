@@ -17,8 +17,8 @@ It removes only AST inventory edit spans. Sites restored after a failed joint
 check stay in their frozen eligible denominator. `--retain` accepts a TSV whose
 first column identifies those restored sites.
 
-The latest accepted checkpoint and next source-only candidate are recorded at
-the end of this file.
+The current accepted checkpoint and related source-only candidates are recorded
+at the end of this file.
 
 The source pins are XSH `ddc17d3d53c819c343f9ecaa738ac67d59e9033a` and Laputa
 `ca658ce1da9d89c55209c25268dfdf687ff4fdc6`. The checking compiler is the qualified
@@ -32,6 +32,8 @@ before preparing fresh source views.
 
 ```sh
 bash dev/consolidation/typing-corpus/prepare.sh
+python3 dev/consolidation/typing-corpus/view_digest.py \
+  .work/tmp/corpus/original .work/tmp/corpus/reduced-final
 bash dev/consolidation/typing-corpus/check.sh \
   "$PWD/.work/tmp/corpus/original" "$PWD/.work/tmp/corpus/check-original"
 bash dev/consolidation/typing-corpus/check.sh \
@@ -41,7 +43,10 @@ bash dev/consolidation/typing-corpus/check.sh \
 Preparation adds the accepted `fff7fed23` flock helper and its one lifecycle
 witness call to both copied test trees. This fixture correction is outside the
 48 program sources and changes no assertion. The pinned program-source views
-and annotation counts remain unchanged.
+and annotation counts remain unchanged. The tracked `retained.tsv` is the
+accepted 1,040-site input. Preparation regenerates the original e342 view and
+the accepted b67 view, then validates all 48 loaded sources. `check.sh` guards
+and uses the protected 0fe products; it does not build compiler tools.
 
 Run `run-witnesses.sh` only in the assigned native-suite slot. It fails immediately
 if the shared native lock is busy. Each invocation creates a fresh attempt
@@ -57,9 +62,9 @@ container cleanup. The Laputa witness asserts stable build-plan JSON, round-trip
 identity, format rejection and digest rejection. Those assertions provide the
 observable comparison for both views. Harness durations are not compared.
 
-## Read the result
+## Initial joint-checkpoint result
 
-The current joint checker candidate removes 348 of 693 eligible locals (50.22%)
+The original joint checker checkpoint removes 348 of 693 eligible locals (50.22%)
 and 529 of 2,190 eligible internal annotations (24.16%). It restores 345 eligible
 locals and 1,661 eligible internal sites. The internal removals are 165 parameter
 and 364 return annotations. All 202 private effect clauses are retained.
@@ -91,7 +96,7 @@ The [prior raw evidence](../evidence/typing-corpus-b235/) preserves the original
 613-removal checkpoint. The [host-anchor continuation](../evidence/typing-corpus-host-anchor-b235/)
 preserves the 615-removal candidate. The
 [finite host-obligation continuation](../evidence/typing-corpus-host-obligations/)
-records the current 877-removal candidate and its qualified product identities.
+records the earlier 877-removal candidate and its qualified product identities.
 Existing generic and adversarial acceptance relies on the retained typing and
 host-obligation qualification. This migration changes no compiler source or
 embedded standard library. The thirteen existing behavior witnesses pass in each view through the
@@ -99,9 +104,9 @@ embedded standard library. The thirteen existing behavior witnesses pass in each
 The initial fixture failure remains recorded. Neither annotation target nor
 general inference completion is claimed.
 
-## Next source-only candidate
+## Earlier source-only candidate
 
-The next prepared candidate removes 891 sites: 352 locals and 539 internal
+The earlier prepared candidate removes 891 sites: 352 locals and 539 internal
 annotations (174 parameters and 365 returns). These are planned edits, not
 checker or behavior results. The accepted 877 views and retained-site table stay
 unchanged. All 202 effect clauses remain in the planned retained table.
@@ -320,11 +325,27 @@ match and container cleanup succeeds. The 1,036 candidate now has bounded joint
 checker and paired behavioral evidence. Accepted removal credit remains 877
 pending campaign-owner review.
 
-## Latest accepted checkpoint and next candidate
+## Latest accepted checkpoint and related candidates
 
-Root accepts the [imported pure-call checkpoint](../evidence/typing-corpus-host-obligations/combined-b045/README.md#accepted-imported-pure-call-pair) with 1,038 removals. It removes 499 of 693 eligible local annotations and 539 of 2,190 eligible internal annotations. The 9,194-site inventory remains frozen. All 149 mutable `Map[...] = {}` annotations and 202 private effect clauses remain explicit. The 95% local and 85% internal targets remain unmet. The 877, 1,036, and 1,037 counts above record earlier checkpoints.
+The [imported pure-call proof](../evidence/typing-corpus-host-obligations/combined-b045/README.md#accepted-imported-pure-call-pair) established the earlier 1,038 checkpoint: 499 of 693 eligible locals and 539 of 2,190 eligible internal annotations.
 
-The next source-only candidate removes four additional local annotations from `dev/system_report_check.xsh`:
+Root accepts the isolated 1,040 internal-only checkpoint. The tracked
+`retained.tsv` now removes only sites 2851 and 2852 from that 1,038 retained
+table, leaving `field: Str` at site 2850. `prepare.sh` reconstructs the original
+view with the accepted lifecycle fixture overlay, generates the 1,040 candidate,
+and validates all 48 loaded sources. The regenerated original and candidate
+digests are
+`e3429dcf2abe9524754a28458651443bc56523b50130268a1c1ff44c03e36899` and
+`b67b498467a1dfe613573690288a8c514b9c03d0f895a4a3b20e4fd3b55968f9`.
+
+The accepted candidate removes 499 of 693 eligible local annotations and 541
+of 2,190 eligible internal annotations. The frozen 9,194-site inventory, all
+149 mutable `Map[...] = {}` annotations, and all 202 private effect clauses
+remain unchanged. The 95% local and 85% internal targets remain unmet. The 877,
+1,036, 1,037, and 1,038 counts above are earlier checkpoints.
+
+The separate local-only 1,042 candidate removes four annotations from the
+earlier 1,038 view in `dev/system_report_check.xsh`:
 
 | Site | Line | Binding |
 |---:|---:|---|
@@ -335,33 +356,32 @@ The next source-only candidate removes four additional local annotations from `d
 
 Each initializer returns `null` when `active_setting` is null. The other branch calls `require(CandidateUsbInterfaceSetting)` and reads an integer field through optional access. The endpoint binding reads `endpoints.len()` through the same optional receiver. The current `if` branch join infers `Int?` from `null` and `Int?`. No grammar or public contract changes.
 
-`cohort.py` prepares the 1,042-site view from the accepted 1,038 retained-site table. `validate.py` passes for all 48 loaded sources and protects every retained site, schema, and exported interface span. Only `dev/system_report_check.xsh` differs from the 1,038 view. The new count is 503 of 693 eligible locals and 539 of 2,190 eligible internal annotations. The 9,194-site denominator, all 149 Map annotations, and all 202 effects remain unchanged.
+The preserved 1,042-site view was generated from the earlier 1,038 retained-site table. `validate.py` passes for all 48 loaded sources and protects every retained site, schema, and exported interface span. Only `dev/system_report_check.xsh` differs from the 1,038 view. The count is 503 of 693 eligible locals and 539 of 2,190 eligible internal annotations. The 9,194-site denominator, all 149 Map annotations, and all 202 effects remain unchanged.
 
-This candidate has source validation only. No compiler check, lowering, or native test has run on it. The next focused qualification is `xsht check dev/tests/test-system-report-check.xsh` in the original and reduced views, followed by these exact selectors in each view:
+Only source validation has run for this alternative. The recorded narrow
+qualification is `xsht check dev/tests/test-system-report-check.xsh` in the
+original and reduced views, followed by these exact selectors in each view:
 
 - `dev/tests/test-system-report-check.xsh::test_system_report_usb_interface_reference_scores_active_and_available_settings`
 - `dev/tests/test-system-report-check.xsh::test_system_report_usb_interface_reference_selects_active_alternate_from_available_settings`
 
-Root owns review and acceptance. The accepted total remains 1,038 until those checks and paired behavior results pass.
+This local-only candidate has no compiler or paired behavior result and adds no accepted credit. The accepted total is 1,040.
 
 ### Wider source-only candidate: 1,044
 
-The 1,042 candidate remains the four local edits above. A separate candidate
-adds internal sites 2851 and 2852, the `state` and `error_kind` parameters of
+The 1,044 qualification combined the four local edits above with internal sites
+2851 and 2852, the `state` and `error_kind` parameters of
 `sys_mem.meminfo_issue`. Both values pass directly to fixed parameter slots of
 the already imported pure `src.issue` call. Its return annotation was already
-removed in the accepted 1,038 checkpoint. Keep site 2850 (`field: Str`): it is
+removed in the earlier 1,038 checkpoint. Keep site 2850 (`field: Str`): it is
 used only inside an interpolated string, which does not establish a parameter
 type. This candidate adds no new generic-body expression form or Proc inference.
 
-Starting from the accepted 1,038 retained-site table, remove sites 6372–6375
-for the separate 1,042 view. Remove sites 2851 and 2852 as well for a fresh
-1,044 view. Source generation and `validate.py` pass for 48 loaded files. The
-only difference between the 1,042 and 1,044 views is those two parameter-type
-deletions in `core/lib/sys_mem.xsh`. The new total is 503 of 693 eligible local
-annotations and 541 of 2,190 eligible internal annotations. The frozen 9,194
-sites, all 149 mutable empty-Map annotations, and all 202 private effect clauses
-remain unchanged.
+The preserved 1,044 qualification started from the 1,038 table and removed
+sites 6372–6375, 2851, and 2852. This is the same source view as the accepted
+1,040 table with the four local edits added. Source generation and `validate.py`
+pass for all 48 loaded files. The frozen 9,194 sites, all 149 mutable empty-Map
+annotations, and all 202 private effect clauses remain unchanged.
 
 The local source review found 190 sites retained after 1,042: 149 user-required
 mutable empty Maps, 40 other non-Map annotations, and the nonempty `Map[Str]`
@@ -379,8 +399,7 @@ setting site 6338 is coupled to the later endpoints producer. These are specific
 current inference limits, not a claim that every remaining local needs a new
 language rule.
 
-Among the remaining simple Pure bodies, `meminfo_issue` is the additional
-direct imported-pure call whose argument slots provide existing parameter
+The accepted `meminfo_issue` removals use existing imported-pure argument
 constraints. Other concrete barriers include enum returns at sites 973 and 3914,
 where `.InvalidCpuList(...)` and `.Invalid(...)` need nominal return context;
 string replacement receivers at sites 3599 and 3665, which need a Str anchor
@@ -393,38 +412,46 @@ signature is included.
 The generated views first omitted the accepted flock fixture correction in
 `dev/tests/test-lifecycle.xsh`. `apply_witness_fixture.py` restored the same
 helper and call to the original and candidate views. The original view then
-matched the accepted 1,038 proof.
+matched the exact e342 view retained by the accepted 1,038 and 1,040 proofs.
 
 The 1,044 candidate passes source validation, but its ordinary check fails in
 `dev/main.xsh`. The checker reports `expected Null, found Int` for all four USB
 locals at sites 6372–6375 in `dev/system_report_check.xsh`. Ten other roots pass
 checking and lowering. Keep those four local annotations. The 1,042 USB view
-remains a separate, unchecked candidate.
+remains a separate, unchecked candidate. The checked original and candidate
+digests were
+`e3429dcf2abe9524754a28458651443bc56523b50130268a1c1ff44c03e36899` and
+`a661bd8bb5c09546cb9fd940a8685d3594c27ba3e1e700dda46bc928e9f268b4`. The
+actual source-check outputs remain under
+`.work/tmp/typing-next-existing-inference/check-1044-accepted-20261017T143500Z/`.
 
-#### The 1,040 internal-only candidate
+#### The accepted 1,040 internal-only checkpoint
 
-Start from the accepted 1,038 retained-site table and remove only sites 2851
-and 2852. This keeps the USB annotations and removes the `state` and
+Starting from the accepted 1,038 retained-site table and removing only sites
+2851 and 2852 keeps the USB annotations and removes the `state` and
 `error_kind` annotations from `sys_mem.meminfo_issue`. The 1,040 view removes
 499 of 693 eligible locals and 541 of 2,190 eligible internal annotations.
 The frozen inventory, 149 required mutable empty-Map annotations, and 202
-private effect clauses remain unchanged. Source validation protects all 48
-loaded files.
+private effect clauses remain unchanged. The tracked `retained.tsv` is this
+accepted table, and `prepare.sh` reproduces the exact e342 original and b67
+candidate whole-view digests with the established lifecycle overlay. Source
+validation protects all 48 loaded files.
 
 All eleven 1,040 candidate roots pass ordinary checking and lowering with the
 protected 0fe products. The original-root result is inherited from the
 accepted 1,038 proof because its original-view digest and product hashes match
-that proof. This source check does not add accepted removal credit.
-
-The paired exact memory oracle
+that proof. The paired exact memory oracle
 `tests/xsh/system-report.xsh::test_system_report_memory_reports_malformed_and_oversized_meminfo_fields`
-passed in both original and 1,040 views: one selected, one passed, zero failed,
-and zero skipped in each. It reaches `meminfo_issue` through malformed and
-oversized fields and checks the returned issue state and error kind. The accepted
+passed in both views: one selected, one passed, zero failed, and zero skipped in
+each. It reaches `meminfo_issue` through malformed and oversized fields and
+checks the returned issue state and error kind. Root accepts this isolated
+checkpoint; it does not merge inference changes into main. The accepted
 truncated-source witness calls the distinct `source_error` helper and does not
 cover these parameter sites. The runner, outputs, source/product/view/lock
 guards, container resource settings, and cleanup receipts are archived in
-`dev/consolidation/evidence/typing-corpus-host-obligations/combined-b045/internal-1040-provisional/native-pair/`.
-The raw attempt remains under `.work/tmp/typing-next-existing-inference/` for
-review. This pair is provisional; root review is pending and the accepted total
-remains 1,038.
+`dev/consolidation/evidence/typing-corpus-host-obligations/combined-b045/internal-1040/native-pair/`.
+
+The earlier 877 table briefly produced a 879-removal scratch view when used as
+the base for removing sites 2851 and 2852. It was superseded before qualification
+by the complete 1,038 retained table and adds no credit. Its raw generated view
+is preserved under `.work/tmp/corpus-879-old-retained/`.

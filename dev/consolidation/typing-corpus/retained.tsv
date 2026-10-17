@@ -219,9 +219,7 @@ site	reason
 812	current grammar requires nondefault proc/stream parameter type
 813	current grammar requires nondefault proc/stream parameter type
 814	omitted proc return defaults to Unit; preserve explicit value-return contract
-972	joint check check.infer-return in pure cpu_list_error parameter message; restore declaration group
 973	joint check check.infer-return in pure cpu_list_error return; restore declaration group
-979	joint check check.local-inference in var seen; restore declaration group
 1366	joint check check.local-inference in pure report_section_name parameter section; restore declaration group
 1371	joint check check.infer-return in pure not_requested_text return; restore declaration group
 1372	joint check check.infer-return in pure not_requested_cpu parameter section; restore declaration group
@@ -370,9 +368,6 @@ site	reason
 1912	joint check check.infer-return in pure report_xsh return; restore declaration group
 1913	joint check check.infer-return in pure require_report_v1 parameter report; restore declaration group
 1914	joint check check.infer-return in pure require_report_v1 return; restore declaration group
-1915	joint check check.local-inference in var class_keys; restore declaration group
-1916	joint check check.local-inference in var sensor_keys; restore declaration group
-1917	joint check check.local-inference in var idle_keys; restore declaration group
 1919	joint check check.type-mismatch in pure encode_typed_report_json parameter sensitive; restore declaration group
 1920	joint check check.type-mismatch in pure encode_typed_report_json parameter pretty; restore declaration group
 1929	joint check check.type-mismatch in let replacement; restore declaration group
@@ -494,13 +489,11 @@ site	reason
 2273	current grammar requires nondefault proc/stream parameter type
 2274	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 2275	omitted proc return defaults to Unit; preserve explicit value-return contract
-2279	joint check check.local-inference in var seen_trip_indices; restore declaration group
 2280	joint check check.type-mismatch in let trips; restore declaration group
 2281	current grammar requires nondefault proc/stream parameter type
 2282	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 2283	omitted proc return defaults to Unit; preserve explicit value-return contract
 2285	joint check check.type-mismatch in var monitor_batteries; restore declaration group
-2288	joint check check.type-mismatch in let capacity_value; restore declaration group
 2298	joint check check.result-fallback in pure checked_page_bytes parameter pages; restore declaration group
 2299	joint check check.result-fallback in pure checked_page_bytes parameter page_size_bytes; restore declaration group
 2301	joint check check.local-inference in pure process_cgroup_resource_index parameter cgroup_path; restore declaration group
@@ -520,7 +513,6 @@ site	reason
 2326	current grammar requires nondefault proc/stream parameter type
 2327	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 2328	omitted proc return defaults to Unit; preserve explicit value-return contract
-2331	joint check check.local-inference in var seen_modules; restore declaration group
 2332	joint check check.type-mismatch in let users; restore declaration group
 2335	joint check check.infer-return in pure usb_device_index_from_target parameter indices; restore declaration group
 2336	joint check check.infer-return in pure usb_device_index_from_target parameter target; restore declaration group
@@ -541,7 +533,6 @@ site	reason
 2359	joint check check.try-context in pure smbios_fields parameter offset; restore declaration group
 2360	joint check check.try-context in pure smbios_fields parameter length; restore declaration group
 2361	joint check check.try-context in pure smbios_fields return; restore declaration group
-2362	joint check check.try-context in let fields; restore declaration group
 2366	joint check check.type-mismatch in let strings; restore declaration group
 2367	joint check check.listcomp-iterator in pure usb_device_indices parameter devices; restore declaration group
 2393	joint check check.local-inference in pure report_usb_device parameter device; restore declaration group
@@ -568,12 +559,9 @@ site	reason
 2421	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 2422	omitted proc return defaults to Unit; preserve explicit value-return contract
 2423	joint check check.dynamic-boundary in var cpus; restore declaration group
-2424	joint check check.dynamic-boundary in var caches; restore declaration group
 2425	joint check check.unknown-method in var cache_by_key; restore declaration group
 2426	joint check check.unknown-method in var cache_ids_by_cpu; restore declaration group
-2427	joint check check.dynamic-boundary in let linked_cpus; restore declaration group
 2429	joint check check.type-mismatch in var idle_states; restore declaration group
-2430	joint check check.type-mismatch in let cpu_section; restore declaration group
 2434	current grammar requires nondefault proc/stream parameter type
 2435	current grammar requires nondefault proc/stream parameter type
 2436	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
@@ -584,14 +572,11 @@ site	reason
 2443	current grammar requires nondefault proc/stream parameter type
 2444	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 2445	omitted proc return defaults to Unit; preserve explicit value-return contract
-2446	joint check check.type-mismatch in let error_kind; restore declaration group
 2448	current grammar requires nondefault proc/stream parameter type
 2449	current grammar requires nondefault proc/stream parameter type
 2450	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 2451	omitted proc return defaults to Unit; preserve explicit value-return contract
-2453	joint check check.local-inference in var seen_swaps; restore declaration group
 2455	joint check check.type-mismatch in var pressure; restore declaration group
-2457	joint check check.type-mismatch in let memory; restore declaration group
 2460	joint check check.infer-return in pure cgroup_observation_state parameter maximum; restore declaration group
 2461	joint check check.infer-return in pure cgroup_observation_state parameter current; restore declaration group
 2463	joint check check.infer-return in pure cgroup_numeric_state parameter maximum; restore declaration group
@@ -620,12 +605,6 @@ site	reason
 2491	current grammar requires nondefault proc/stream parameter type
 2492	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 2493	omitted proc return defaults to Unit; preserve explicit value-return contract
-2498	joint check check.local-inference in var seen_cpu_stat; restore declaration group
-2499	joint check check.local-inference in var duplicate_cpu_stat; restore declaration group
-2500	joint check check.local-inference in var seen_io_devices; restore declaration group
-2501	joint check check.local-inference in var duplicate_io_devices; restore declaration group
-2502	joint check check.local-inference in var seen_io_fields; restore declaration group
-2503	joint check check.local-inference in var duplicate_io_fields; restore declaration group
 2504	joint check check.infer-return in pure network_text parameter value; restore declaration group
 2505	joint check check.infer-return in pure network_text return; restore declaration group
 2506	joint check check.local-inference in pure network_link_name parameter value; restore declaration group
@@ -639,11 +618,8 @@ site	reason
 2532	joint check check.local-inference in pure link_index_by_name parameter links; restore declaration group
 2533	joint check check.local-inference in pure link_index_by_name parameter name; restore declaration group
 2537	joint check check.unknown-method in var addresses_by_link; restore declaration group
-2538	joint check check.type-mismatch in let address_value; restore declaration group
-2539	joint check check.unknown-method in let address; restore declaration group
 2542	joint check check.type-mismatch in var routes; restore declaration group
 2543	joint check check.type-mismatch in let default_destination; restore declaration group
-2544	joint check check.type-mismatch in let destination; restore declaration group
 2545	joint check check.type-mismatch in var link_indices_by_name; restore declaration group
 2546	joint check check.type-mismatch in var rules; restore declaration group
 2547	joint check check.local-inference in pure source_error_kind parameter failure; restore declaration group
@@ -657,9 +633,6 @@ site	reason
 2563	current grammar requires nondefault proc/stream parameter type
 2564	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 2565	omitted proc return defaults to Unit; preserve explicit value-return contract
-2569	joint check check.infer-return in pure unsupported_issue parameter section; restore declaration group
-2570	joint check check.infer-return in pure unsupported_issue parameter field; restore declaration group
-2571	joint check check.infer-return in pure unsupported_issue return; restore declaration group
 2581	joint check check.local-inference in pure mark_unsupported parameter value; restore declaration group
 2582	joint check check.local-inference in pure mark_unsupported parameter name; restore declaration group
 2583	joint check check.infer-return in pure mark_unsupported return; restore declaration group
@@ -667,11 +640,7 @@ site	reason
 2638	joint check check.local-inference in pure block_name_index parameter name; restore declaration group
 2642	joint check check.type-mismatch in var indices; restore declaration group
 2651	joint check check.index-type in var candidates; restore declaration group
-2652	joint check check.local-inference in var listed_names; restore declaration group
 2656	joint check check.type-mismatch in var block_indices_by_name; restore declaration group
-2657	joint check check.local-inference in var linked_devices; restore declaration group
-2658	joint check check.type-mismatch in let holders; restore declaration group
-2659	joint check check.type-mismatch in let slaves; restore declaration group
 2679	joint check check.local-inference in pure parse_hex_component parameter value; restore declaration group
 2687	current grammar requires nondefault proc/stream parameter type
 2688	current grammar requires nondefault proc/stream parameter type
@@ -686,7 +655,6 @@ site	reason
 2702	omitted proc return defaults to Unit; preserve explicit value-return contract
 2707	joint check check.type-mismatch in var functions; restore declaration group
 2708	joint check check.unknown-method in var function_index_by_address; restore declaration group
-2709	joint check check.type-mismatch in let linked_functions; restore declaration group
 2714	joint check check.type-mismatch in var indices; restore declaration group
 2841	joint check check.infer-return in pure empty_field parameter state; restore declaration group
 2842	joint check check.infer-return in pure empty_field parameter error_kind; restore declaration group
@@ -697,11 +665,6 @@ site	reason
 2847	joint check check.infer-return in pure meminfo_field parameter unit; restore declaration group
 2848	joint check check.infer-return in pure meminfo_field parameter error_kind; restore declaration group
 2850	joint check check.local-inference in pure meminfo_issue parameter field; restore declaration group
-2851	joint check check.local-inference in pure meminfo_issue parameter state; restore declaration group
-2852	joint check check.local-inference in pure meminfo_issue parameter error_kind; restore declaration group
-2854	joint check check.infer-return in pure error_field parameter name; restore declaration group
-2855	joint check check.infer-return in pure error_field parameter error_kind; restore declaration group
-2856	joint check check.infer-return in pure error_field parameter state; restore declaration group
 2858	joint check check.infer-return in pure parse_value parameter name; restore declaration group
 2859	joint check check.infer-return in pure parse_value parameter values; restore declaration group
 2861	joint check check.infer-return in pure missing_field parameter name; restore declaration group
@@ -710,38 +673,26 @@ site	reason
 2864	joint check check.infer-return in pure project_fields parameter state; restore declaration group
 2865	joint check check.infer-return in pure project_fields parameter fields; restore declaration group
 2866	joint check check.infer-return in pure project_fields return; restore declaration group
-2867	joint check check.local-inference in pure source_error parameter source; restore declaration group
 2869	joint check check.infer-return in pure make_source parameter source; restore declaration group
 2870	joint check check.infer-return in pure make_source parameter fields; restore declaration group
 2871	joint check check.infer-return in pure make_source parameter issues; restore declaration group
 2872	joint check check.infer-return in pure make_source return; restore declaration group
-2875	joint check check.local-inference in var seen_names; restore declaration group
-2876	joint check check.local-inference in var duplicate_names; restore declaration group
-2879	joint check check.local-inference in var recorded_duplicates; restore declaration group
 2933	joint check check.unknown-method in pure mount_usage_index parameter mountinfo; restore declaration group
-2935	joint check check.unknown-method in var rows; restore declaration group
 2936	joint check check.unknown-method in var by_id; restore declaration group
 2937	joint check check.unknown-method in var target_counts; restore declaration group
 2938	joint check check.local-inference in pure mount_usage_safe parameter index; restore declaration group
 2939	joint check check.local-inference in pure mount_usage_safe parameter mount_id; restore declaration group
-2941	joint check check.local-inference in var seen; restore declaration group
 2942	joint check check.local-inference in pure mount_identity_key parameter mount_id; restore declaration group
 2943	joint check check.local-inference in pure mount_identity_key parameter major; restore declaration group
 2944	joint check check.local-inference in pure mount_identity_key parameter minor; restore declaration group
 2945	joint check check.local-inference in pure mount_identity_key parameter target; restore declaration group
-2953	joint check check.local-inference in var captured_keys; restore declaration group
 2954	joint check check.unknown-method in var captured_by_key; restore declaration group
-2963	joint check check.type-mismatch in var usage_path; restore declaration group
 3020	joint check check.field-access in var active; restore declaration group
-3021	joint check check.field-access in let alternates; restore declaration group
-3022	joint check check.field-access in let endpoint; restore declaration group
 3030	joint check check.type-mismatch in var indices; restore declaration group
 3035	joint check check.index-type in pure link_parents parameter devices; restore declaration group
 3041	joint check check.type-mismatch in pure hex_optional parameter value; restore declaration group
 3042	joint check check.type-mismatch in pure hex_optional parameter width; restore declaration group
-3052	joint check check.type-mismatch in let version_value; restore declaration group
 3054	joint check check.type-mismatch in var interfaces; restore declaration group
-3083	joint check check.local-inference in var seen; restore declaration group
 3209	current grammar requires nondefault proc/stream parameter type
 3210	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 3211	omitted proc return defaults to Unit; preserve explicit value-return contract
@@ -826,7 +777,6 @@ site	reason
 3518	joint check check.local-inference in pure product_name parameter product; restore declaration group
 3598	joint check requires original typed fence_labels map; erased map becomes unchecked dynamic Record
 3599	joint check check.infer-return in pure esc parameter text; restore declaration group
-3601	joint check check.infer-return in pure attr parameter text; restore declaration group
 3603	joint check check.infer-return in pure span parameter kind; restore declaration group
 3604	joint check check.infer-return in pure span parameter text; restore declaration group
 3612	joint check check.required-return in pure inline parameter text; restore declaration group
@@ -894,7 +844,6 @@ site	reason
 3814	joint check check.type-mismatch in let environment; restore declaration group
 3852	current grammar requires nondefault proc/stream parameter type
 3853	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
-3913	joint check check.infer-return in pure check_failure parameter message; restore declaration group
 3914	joint check check.infer-return in pure check_failure return; restore declaration group
 3915	current grammar requires nondefault proc/stream parameter type
 3916	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
@@ -903,14 +852,9 @@ site	reason
 6190	current grammar requires nondefault proc/stream parameter type
 6191	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 6192	omitted proc return defaults to Unit; preserve explicit value-return contract
-6199	joint check check.local-inference in var seen; restore declaration group
-6204	joint check check.local-inference in var present_set; restore declaration group
-6205	joint check check.local-inference in var seen; restore declaration group
 6207	joint check check.local-inference in pure topology_group_signatures parameter groups; restore declaration group
 6210	joint check check.for-iterator in pure topology_group_difference parameter reference; restore declaration group
 6211	joint check check.for-iterator in pure topology_group_difference parameter candidate; restore declaration group
-6213	joint check check.local-inference in var reference_set; restore declaration group
-6214	joint check check.local-inference in var candidate_set; restore declaration group
 6220	joint check check.unknown-method in var reference_by_id; restore declaration group
 6221	joint check check.dynamic-boundary in var candidate_by_id; restore declaration group
 6222	joint check check.type-mismatch in var reference_packages; restore declaration group
@@ -921,15 +865,12 @@ site	reason
 6229	joint check check.infer-return in pure cache_reference_sources parameter rows; restore declaration group
 6230	joint check check.infer-return in pure cache_reference_sources return; restore declaration group
 6231	joint check check.type-mismatch in var sources; restore declaration group
-6232	joint check check.local-inference in var seen; restore declaration group
 6237	joint check check.unknown-method in var instances; restore declaration group
 6238	joint check check.for-iterator in var reference_by_key; restore declaration group
 6239	joint check check.unknown-method in var candidate_by_key; restore declaration group
 6240	joint check check.operator-type in var candidate_key_by_id; restore declaration group
 6241	joint check check.dynamic-boundary in var expected_by_cpu; restore declaration group
 6243	joint check check.dynamic-boundary in var actual_by_cpu; restore declaration group
-6244	joint check check.local-inference in var seen_cpu; restore declaration group
-6245	joint check check.local-inference in var seen_id; restore declaration group
 6248	current grammar requires nondefault proc/stream parameter type
 6249	current grammar requires nondefault proc/stream parameter type
 6250	current grammar requires nondefault proc/stream parameter type
@@ -939,7 +880,6 @@ site	reason
 6254	current grammar requires nondefault proc/stream parameter type
 6255	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 6256	omitted proc return defaults to Unit; preserve explicit value-return contract
-6266	joint check check.local-inference in var seen; restore declaration group
 6271	joint check check.dynamic-boundary in var before_by_name; restore declaration group
 6272	joint check check.dynamic-boundary in var after_by_name; restore declaration group
 6273	joint check check.dynamic-boundary in var candidate_by_name; restore declaration group
@@ -948,7 +888,6 @@ site	reason
 6283	joint check check.unknown-method in var before_by_name; restore declaration group
 6284	joint check check.dynamic-boundary in var after_by_name; restore declaration group
 6285	joint check check.dynamic-boundary in var candidate_by_name; restore declaration group
-6286	joint check check.type-mismatch in let actual_parent; restore declaration group
 6288	current grammar requires nondefault proc/stream parameter type
 6289	current grammar requires nondefault proc/stream parameter type
 6290	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
@@ -975,7 +914,6 @@ site	reason
 6330	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 6331	omitted proc return defaults to Unit; preserve explicit value-return contract
 6338	joint check check.field-access in var current; restore declaration group
-6339	joint check check.field-access in let settings; restore declaration group
 6344	joint check check.try-context in pure parse_usb_interface_name parameter name; restore declaration group
 6345	joint check check.infer-return in pure parse_usb_interface_name return; restore declaration group
 6346	current grammar requires nondefault proc/stream parameter type
@@ -987,12 +925,9 @@ site	reason
 6358	joint check check.for-iterator in pure usb_interface_settings_match parameter reference; restore declaration group
 6359	joint check check.for-iterator in pure usb_interface_settings_match parameter candidate; restore declaration group
 6360	joint check check.for-iterator in pure usb_interface_settings_match parameter interface_number; restore declaration group
-6362	joint check check.local-inference in var matched; restore declaration group
 6367	joint check check.unknown-method in var before_by_name; restore declaration group
 6368	joint check check.dynamic-boundary in var after_by_name; restore declaration group
 6369	joint check check.dynamic-boundary in var candidate_by_name; restore declaration group
-6370	joint check check.dynamic-boundary in var candidate_interfaces; restore declaration group
-6371	joint check check.type-mismatch in var active_setting; restore declaration group
 6372	joint check check.type-mismatch in let actual_class; restore declaration group
 6373	joint check check.type-mismatch in let actual_subclass; restore declaration group
 6374	joint check check.type-mismatch in let actual_protocol; restore declaration group
@@ -1013,7 +948,6 @@ site	reason
 6397	current grammar requires nondefault proc/stream parameter type
 6398	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 6399	omitted proc return defaults to Unit; preserve explicit value-return contract
-6414	joint check check.local-inference in var changed_seen; restore declaration group
 6418	joint check check.for-iterator in pure power_supply_has_issue parameter issues; restore declaration group
 6419	joint check check.for-iterator in pure power_supply_has_issue parameter field; restore declaration group
 6425	joint check check.unknown-method in var before_by_name; restore declaration group
@@ -1071,7 +1005,6 @@ site	reason
 6531	current grammar requires nondefault proc/stream parameter type
 6532	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 6533	omitted proc return defaults to Unit; preserve explicit value-return contract
-6547	joint check check.local-inference in var changing_seen; restore declaration group
 6551	joint check check.for-iterator in pure hwmon_has_issue parameter issues; restore declaration group
 6552	joint check check.for-iterator in pure hwmon_has_issue parameter field; restore declaration group
 6554	joint check check.for-iterator in pure hwmon_enumeration_issue parameter issues; restore declaration group
@@ -1097,7 +1030,6 @@ site	reason
 6591	joint check check.infer-return in pure reference_cpuidle_words parameter value; restore declaration group
 6597	joint check check.try-context in pure reference_cpufreq_members parameter output; restore declaration group
 6598	joint check check.infer-return in pure reference_cpufreq_members return; restore declaration group
-6599	joint check check.local-inference in var seen; restore declaration group
 6600	joint check check.infer-return in pure reference_cpufreq_words parameter value; restore declaration group
 6605	current grammar requires nondefault proc/stream parameter type
 6606	current grammar requires nondefault proc/stream parameter type
@@ -1122,7 +1054,6 @@ site	reason
 6649	current grammar requires nondefault proc/stream parameter type
 6650	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 6651	omitted proc return defaults to Unit; preserve explicit value-return contract
-6666	joint check check.local-inference in var gauge_paths; restore declaration group
 6670	current grammar requires nondefault proc/stream parameter type
 6671	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 6672	omitted proc return defaults to Unit; preserve explicit value-return contract
@@ -1137,7 +1068,6 @@ site	reason
 6683	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 6684	omitted proc return defaults to Unit; preserve explicit value-return contract
 6692	joint check check.dynamic-boundary in var by_id; restore declaration group
-6693	joint check check.local-inference in var seen; restore declaration group
 6710	current grammar requires nondefault proc/stream parameter type
 6711	current grammar requires nondefault proc/stream parameter type
 6712	current grammar requires nondefault proc/stream parameter type
@@ -1148,16 +1078,12 @@ site	reason
 6717	omitted proc return defaults to Unit; preserve explicit value-return contract
 6734	joint check check.infer-return in pure compare_cpu_id_sets parameter reference; restore declaration group
 6735	joint check check.infer-return in pure compare_cpu_id_sets return; restore declaration group
-6736	joint check check.local-inference in var reference_seen; restore declaration group
-6737	joint check check.local-inference in var candidate_seen; restore declaration group
 6749	joint check check.infer-return in pure meminfo_reference_number parameter raw; restore declaration group
 6750	joint check check.infer-return in pure meminfo_reference_number parameter max_value; restore declaration group
 6751	joint check check.infer-return in pure meminfo_reference_number return; restore declaration group
-6756	joint check check.local-inference in var seen; restore declaration group
 6764	joint check check.unknown-method in var before_by_name; restore declaration group
 6765	joint check check.dynamic-boundary in var after_by_name; restore declaration group
 6766	joint check check.dynamic-boundary in var candidate_by_name; restore declaration group
-6770	joint check check.local-inference in var names; restore declaration group
 6775	joint check check.unknown-method in var before_by_name; restore declaration group
 6776	joint check check.dynamic-boundary in var after_by_name; restore declaration group
 6777	joint check check.unknown-method in var candidate_by_name; restore declaration group
@@ -1171,9 +1097,6 @@ site	reason
 6815	joint check check.dynamic-boundary in var candidate_by_key; restore declaration group
 6820	joint check check.try-context in pure psi_reference_total parameter value; restore declaration group
 6821	joint check check.infer-return in pure psi_reference_total return; restore declaration group
-6825	joint check check.local-inference in var kinds; restore declaration group
-6826	joint check check.local-inference in let rows; restore declaration group
-6827	joint check check.local-inference in var fields; restore declaration group
 6828	joint check check.local-inference in pure psi_reference_key parameter resource; restore declaration group
 6829	joint check check.local-inference in pure psi_reference_key parameter kind; restore declaration group
 6831	joint check check.local-inference in pure valid_psi_reference_row parameter row; restore declaration group
@@ -1186,22 +1109,16 @@ site	reason
 6859	joint check check.try-context in pure reference_swap_number parameter value; restore declaration group
 6860	joint check check.try-context in pure reference_swap_number parameter signed; restore declaration group
 6861	joint check check.infer-return in pure reference_swap_number return; restore declaration group
-6864	joint check check.local-inference in var seen; restore declaration group
 6866	joint check check.infer-return in pure proc_swap_words parameter line; restore declaration group
 6868	joint check check.local-inference in pure proc_swap_name parameter value; restore declaration group
-6872	joint check check.local-inference in var seen; restore declaration group
-6890	joint check check.local-inference in var reference_seen; restore declaration group
-6891	joint check check.local-inference in var candidate_seen; restore declaration group
 6904	joint check check.try-context in pure pci_reference_bdf parameter value; restore declaration group
 6905	joint check check.infer-return in pure pci_reference_bdf return; restore declaration group
 6906	joint check check.local-inference in pure pci_reference_optional_hex parameter fields; restore declaration group
 6907	joint check check.local-inference in pure pci_reference_optional_hex parameter key; restore declaration group
 6908	joint check check.local-inference in pure pci_reference_optional_hex parameter width; restore declaration group
 6909	joint check check.infer-return in pure pci_reference_optional_hex return; restore declaration group
-6914	joint check check.local-inference in var seen; restore declaration group
 6915	joint check check.type-mismatch in var fields; restore declaration group
 6922	joint check check.unknown-method in var candidates; restore declaration group
-6923	joint check check.local-inference in var references; restore declaration group
 6928	joint check check.unknown-method in var before_by_address; restore declaration group
 6929	joint check check.dynamic-boundary in var after_by_address; restore declaration group
 6930	joint check check.dynamic-boundary in var candidate_by_address; restore declaration group
@@ -1224,8 +1141,6 @@ site	reason
 6957	omitted proc return defaults to Unit; preserve explicit value-return contract
 6958	joint check check.try-context in pure reference_thermal_index parameter value; restore declaration group
 6959	joint check check.infer-return in pure reference_thermal_index return; restore declaration group
-6964	joint check check.local-inference in var seen_zones; restore declaration group
-6965	joint check check.local-inference in var seen_trips; restore declaration group
 6969	current grammar requires nondefault proc/stream parameter type
 6970	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 6971	omitted proc return defaults to Unit; preserve explicit value-return contract
@@ -1238,7 +1153,6 @@ site	reason
 6995	current grammar requires nondefault proc/stream parameter type
 6996	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 6997	omitted proc return defaults to Unit; preserve explicit value-return contract
-7001	joint check check.local-inference in var seen; restore declaration group
 7003	current grammar requires nondefault proc/stream parameter type
 7004	current grammar requires nondefault proc/stream parameter type
 7005	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
@@ -1247,7 +1161,6 @@ site	reason
 7008	current grammar requires nondefault proc/stream parameter type
 7009	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 7010	omitted proc return defaults to Unit; preserve explicit value-return contract
-7014	joint check check.local-inference in var seen; restore declaration group
 7016	current grammar requires nondefault proc/stream parameter type
 7017	current grammar requires nondefault proc/stream parameter type
 7018	current grammar requires nondefault proc/stream parameter type
@@ -1268,12 +1181,7 @@ site	reason
 7057	current grammar requires nondefault proc/stream parameter type
 7058	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 7059	omitted proc return defaults to Unit; preserve explicit value-return contract
-7082	joint check check.local-inference in var ids; restore declaration group
-7083	joint check check.local-inference in var names; restore declaration group
-7084	joint check check.local-inference in let links; restore declaration group
-7085	joint check check.local-inference in var flag_seen; restore declaration group
 7095	joint check check.dynamic-boundary in var candidate_by_id; restore declaration group
-7096	joint check check.local-inference in var reference_ids; restore declaration group
 7097	joint check check.dynamic-boundary in var reference_by_name; restore declaration group
 7098	joint check check.display-conversion in pure network_link_raw_flags parameter bits; restore declaration group
 7100	joint check check.for-iterator in pure network_link_candidate_bits parameter flags; restore declaration group
@@ -1284,8 +1192,6 @@ site	reason
 7107	current grammar requires nondefault proc/stream parameter type
 7108	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 7109	omitted proc return defaults to Unit; preserve explicit value-return contract
-7113	joint check check.local-inference in var seen_indices; restore declaration group
-7114	joint check check.local-inference in var seen_names; restore declaration group
 7120	joint check check.unknown-method in var before_by_index; restore declaration group
 7121	joint check check.dynamic-boundary in var after_by_index; restore declaration group
 7122	joint check check.dynamic-boundary in var candidate_by_index; restore declaration group
@@ -1295,15 +1201,9 @@ site	reason
 7127	joint check check.local-inference in pure ip_address_key parameter family; restore declaration group
 7128	joint check check.local-inference in pure ip_address_key parameter address; restore declaration group
 7129	joint check check.local-inference in pure ip_address_key parameter prefix_length; restore declaration group
-7134	joint check check.local-inference in var interfaces; restore declaration group
-7135	joint check check.local-inference in var identities; restore declaration group
 7144	joint check check.unknown-method in var candidate_by_key; restore declaration group
-7145	joint check check.local-inference in var candidate_links_seen; restore declaration group
-7146	joint check check.local-inference in var reference_keys; restore declaration group
 7151	joint check check.unknown-method in var observed_by_key; restore declaration group
-7152	joint check check.local-inference in var seen_links; restore declaration group
 7153	joint check check.unknown-method in var after_by_key; restore declaration group
-7154	joint check check.local-inference in var seen_before; restore declaration group
 7155	joint check check.try-context in pure ip_rule_table parameter value; restore declaration group
 7156	joint check check.infer-return in pure ip_rule_table return; restore declaration group
 7157	joint check check.infer-return in pure ip_rule_prefix parameter value; restore declaration group
@@ -1312,11 +1212,7 @@ site	reason
 7160	joint check check.infer-return in pure ip_rule_prefix return; restore declaration group
 7162	joint check check.infer-return in pure ip_rule_hex return; restore declaration group
 7165	joint check check.result-fallback in pure ip_rule_key parameter rule; restore declaration group
-7174	joint check check.local-inference in var keys; restore declaration group
 7182	joint check check.type-mismatch in var names_by_index; restore declaration group
-7183	joint check check.local-inference in var candidate_keys; restore declaration group
-7184	joint check check.type-mismatch in let candidate_key_list; restore declaration group
-7185	joint check check.local-inference in var reference_keys; restore declaration group
 7187	joint check check.try-context in pure ip_route_destination parameter value; restore declaration group
 7188	joint check check.try-context in pure ip_route_destination parameter family; restore declaration group
 7189	joint check check.infer-return in pure ip_route_destination return; restore declaration group
@@ -1333,35 +1229,22 @@ site	reason
 7204	joint check check.infer-return in pure route_multipath_representable return; restore declaration group
 7205	joint check check.local-inference in pure ip_route_nexthop_key parameter hop; restore declaration group
 7207	joint check check.display-conversion in pure ip_route_key parameter route; restore declaration group
-7213	joint check check.local-inference in var keys; restore declaration group
 7221	joint check check.dynamic-boundary in var names_by_index; restore declaration group
-7222	joint check check.local-inference in var candidate_keys; restore declaration group
-7224	joint check check.local-inference in var reference_keys; restore declaration group
 7227	joint check check.try-context in pure parse_major_minor_reference parameter adapter; restore declaration group
 7228	joint check check.infer-return in pure parse_major_minor_reference return; restore declaration group
 7230	joint check check.local-inference in pure block_edge_key parameter edge; restore declaration group
 7234	joint check check.type-mismatch in var pending; restore declaration group
-7235	joint check check.unknown-method in var devices; restore declaration group
 7237	joint check check.unknown-method in var by_name; restore declaration group
 7238	joint check check.unknown-method in var by_major_minor; restore declaration group
-7239	joint check check.local-inference in var edge_seen; restore declaration group
 7243	joint check check.dynamic-boundary in var reference_by_name; restore declaration group
 7244	joint check check.unknown-method in var candidate_by_name; restore declaration group
-7245	joint check check.local-inference in var reference_edges; restore declaration group
-7246	joint check check.local-inference in var candidate_edges; restore declaration group
-7247	joint check check.local-inference in let candidate_edge_keys; restore declaration group
-7248	joint check check.local-inference in var slave_seen; restore declaration group
-7249	joint check check.local-inference in var holder_seen; restore declaration group
-7255	joint check check.local-inference in var seen; restore declaration group
 7260	joint check check.dynamic-boundary in var reference_by_name; restore declaration group
-7261	joint check check.local-inference in var candidate_seen; restore declaration group
 7265	joint check check.infer-return in pure parse_block_queue_stat parameter output; restore declaration group
 7266	joint check check.infer-return in pure parse_block_queue_stat return; restore declaration group
 7268	current grammar requires nondefault proc/stream parameter type
 7269	current grammar requires nondefault proc/stream parameter type
 7270	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 7271	omitted proc return defaults to Unit; preserve explicit value-return contract
-7276	joint check check.local-inference in var seen; restore declaration group
 7278	joint check check.infer-return in pure block_bundle_storage_path parameter name; restore declaration group
 7279	joint check check.infer-return in pure block_bundle_storage_path parameter target; restore declaration group
 7280	joint check check.infer-return in pure block_bundle_storage_path return; restore declaration group
@@ -1383,17 +1266,10 @@ site	reason
 7300	joint check check.infer-return in pure block_raw_optional_bool return; restore declaration group
 7301	joint check check.infer-return in pure block_raw_scheduler parameter raw; restore declaration group
 7302	joint check check.infer-return in pure block_raw_scheduler return; restore declaration group
-7306	joint check check.local-inference in var listed; restore declaration group
-7309	joint check check.local-inference in var edge_seen; restore declaration group
 7315	joint check check.dynamic-boundary in var reference_by_name; restore declaration group
 7316	joint check check.unknown-method in var candidate_by_name; restore declaration group
-7320	joint check check.local-inference in var candidate_edges; restore declaration group
-7322	joint check check.local-inference in var reference_edges; restore declaration group
-7336	joint check check.local-inference in var changed_seen; restore declaration group
 7344	joint check check.dynamic-boundary in var before_by_name; restore declaration group
 7345	joint check check.dynamic-boundary in var after_by_name; restore declaration group
-7346	joint check check.local-inference in var candidate_seen; restore declaration group
-7347	joint check check.dynamic-boundary in let unexpected_names; restore declaration group
 7348	joint check check.dynamic-boundary in var candidate_by_counter; restore declaration group
 7353	joint check check.listcomp-iterator in pure reference_mount_sanitized_options parameter options; restore declaration group
 7355	joint check check.for-iterator in pure reference_mount_sanitized_optional_fields parameter fields; restore declaration group
@@ -1402,36 +1278,23 @@ site	reason
 7362	joint check check.infer-return in pure decode_mountinfo_reference_field parameter value; restore declaration group
 7363	joint check check.infer-return in pure decode_mountinfo_reference_field return; restore declaration group
 7366	joint check check.type-mismatch in var mounts; restore declaration group
-7367	joint check check.local-inference in var seen; restore declaration group
-7384	joint check check.local-inference in var seen; restore declaration group
 7385	joint check check.type-mismatch in let mounts; restore declaration group
 7389	joint check check.dynamic-boundary in var reference_by_id; restore declaration group
-7390	joint check check.local-inference in var candidate_seen; restore declaration group
 7398	joint check check.dynamic-boundary in var by_id; restore declaration group
 7399	joint check check.unknown-method in var target_counts; restore declaration group
-7400	joint check check.dynamic-boundary in let eligible; restore declaration group
-7401	joint check check.local-inference in var seen; restore declaration group
 7405	joint check check.result-fallback in pure mount_usage_between parameter value; restore declaration group
 7406	joint check check.result-fallback in pure mount_usage_between parameter first; restore declaration group
 7407	joint check check.result-fallback in pure mount_usage_between parameter last; restore declaration group
 7414	joint check check.dynamic-boundary in var before_by_id; restore declaration group
 7415	joint check check.dynamic-boundary in var after_by_id; restore declaration group
-7416	joint check check.local-inference in var expected_ids; restore declaration group
-7417	joint check check.local-inference in var seen; restore declaration group
-7418	joint check check.dynamic-boundary in let mismatched_ids; restore declaration group
 7419	joint check check.try-context in pure reference_module_number parameter value; restore declaration group
 7420	joint check check.infer-return in pure reference_module_number return; restore declaration group
 7421	joint check check.infer-return in pure module_reference_words parameter line; restore declaration group
-7425	joint check check.local-inference in var seen; restore declaration group
-7426	joint check check.type-mismatch in let modules; restore declaration group
 7427	joint check check.type-mismatch in let users; restore declaration group
 7431	joint check check.unknown-method in var formatted_by_name; restore declaration group
-7432	joint check check.local-inference in var raw_seen; restore declaration group
 7433	joint check check.type-mismatch in let modules; restore declaration group
 7437	joint check check.dynamic-boundary in var reference_by_name; restore declaration group
-7438	joint check check.local-inference in var candidate_seen; restore declaration group
 7474	joint check check.dynamic-boundary in var reference_by_key; restore declaration group
-7476	joint check check.local-inference in var seen; restore declaration group
 7478	current grammar requires nondefault proc/stream parameter type
 7479	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 7480	omitted proc return defaults to Unit; preserve explicit value-return contract
@@ -1459,10 +1322,6 @@ site	reason
 7747	joint check check.try-context in pure cgroup2_reference_number parameter value; restore declaration group
 7748	joint check check.infer-return in pure cgroup2_reference_number return; restore declaration group
 7749	joint check check.infer-return in pure cgroup2_reference_words parameter value; restore declaration group
-7755	joint check check.local-inference in var seen; restore declaration group
-7759	joint check check.local-inference in var devices; restore declaration group
-7760	joint check check.local-inference in let counters; restore declaration group
-7761	joint check check.local-inference in var seen_fields; restore declaration group
 7762	joint check check.local-inference in pure cgroup2_reference_resource parameter visible_path; restore declaration group
 7763	joint check check.local-inference in pure cgroup2_reference_resource parameter level; restore declaration group
 7764	joint check check.local-inference in pure cgroup2_reference_resource parameter controller; restore declaration group
@@ -1488,15 +1347,11 @@ site	reason
 7789	current grammar requires nondefault proc/stream parameter type
 7790	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 7791	omitted proc return defaults to Unit; preserve explicit value-return contract
-7806	joint check check.local-inference in var changed_seen; restore declaration group
 7814	joint check check.unknown-method in var before_by_key; restore declaration group
 7815	joint check check.unknown-method in var after_by_key; restore declaration group
-7816	joint check check.local-inference in var seen; restore declaration group
-7821	joint check check.type-mismatch in let ancestors; restore declaration group
 7822	joint check check.type-mismatch in let cpus; restore declaration group
 7823	joint check check.type-mismatch in let quota; restore declaration group
 7828	joint check check.unknown-method in var by_level; restore declaration group
-7829	joint check check.local-inference in var seen; restore declaration group
 7830	current grammar requires nondefault proc/stream parameter type
 7831	current grammar requires nondefault proc/stream parameter type
 7832	current grammar requires nondefault proc/stream parameter type
@@ -1506,10 +1361,7 @@ site	reason
 7845	joint check check.infer-return in pure process_bundle_skip parameter source; restore declaration group
 7846	joint check check.infer-return in pure process_bundle_skip parameter state; restore declaration group
 7847	joint check check.infer-return in pure process_bundle_skip return; restore declaration group
-7863	joint check check.local-inference in var selected_names; restore declaration group
-7864	joint check check.local-inference in var skipped_names; restore declaration group
 7865	joint check check.unknown-method in var source_by_path; restore declaration group
-7866	joint check check.local-inference in var seen_pids; restore declaration group
 7874	joint check check.unknown-method in var before_by_pid; restore declaration group
 7875	joint check check.dynamic-boundary in var after_by_pid; restore declaration group
 7876	joint check check.dynamic-boundary in var candidate_by_pid; restore declaration group
@@ -1529,7 +1381,6 @@ site	reason
 7942	joint check check.local-inference in pure unresolved_source_directory parameter name; restore declaration group
 7957	joint check check.index-type in pure replay_live_source_path parameter components; restore declaration group
 7967	joint check check.unknown-method in var allowed; restore declaration group
-7968	joint check check.unknown-method in let violations; restore declaration group
 7969	current grammar requires nondefault proc/stream parameter type
 7970	current grammar requires nondefault proc/stream parameter type
 7971	current grammar requires nondefault proc/stream parameter type
@@ -1810,7 +1661,6 @@ site	reason
 8316	joint check check.local-inference in pure node_is_before parameter right; restore declaration group
 8318	joint check check.infer-return in pure plan_sorted_unique_names parameter names; restore declaration group
 8320	joint check check.assign-target in var seen; restore declaration group
-8321	joint check check.assign-target in let result; restore declaration group
 8322	current grammar requires nondefault proc/stream parameter type
 8323	current grammar requires nondefault proc/stream parameter type
 8324	current grammar requires nondefault proc/stream parameter type
@@ -1868,10 +1718,8 @@ site	reason
 8397	current grammar requires nondefault proc/stream parameter type
 8398	current grammar requires nondefault proc/stream parameter type
 8399	omitted proc return defaults to Unit; preserve explicit value-return contract
-8407	joint check check.type-mismatch in var nodes; restore declaration group
 8408	joint check check.type-mismatch in var keys; restore declaration group
 8409	joint check check.assign-target in var actions; restore declaration group
-8410	joint check check.assign-target in var action; restore declaration group
 8412	current grammar requires nondefault proc/stream parameter type
 8413	current grammar requires nondefault proc/stream parameter type
 8414	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
@@ -1895,15 +1743,12 @@ site	reason
 8445	joint check check.infer-return in pure color parameter colors; restore declaration group
 8451	joint check check.infer-return in pure sorted_unique_names parameter names; restore declaration group
 8453	joint check check.assign-target in var seen; restore declaration group
-8454	joint check check.assign-target in let unique; restore declaration group
 8455	joint check check.infer-return in pure package_dependencies parameter pkg; restore declaration group
 8457	current grammar requires nondefault proc/stream parameter type
 8458	current grammar requires nondefault proc/stream parameter type
 8459	current grammar requires nondefault proc/stream parameter type
 8460	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
 8461	omitted proc return defaults to Unit; preserve explicit value-return contract
-8462	joint check check.local-inference in var local_names; restore declaration group
-8481	joint check check.local-inference in var excluded; restore declaration group
 8506	current grammar requires nondefault proc/stream parameter type
 8507	current grammar requires nondefault proc/stream parameter type
 8508	retain explicit private effect set; individual lint proof does not establish joint equivalence through declared-call cycles
@@ -1912,11 +1757,9 @@ site	reason
 8511	current grammar requires nondefault proc/stream parameter type
 8512	current grammar requires nondefault proc/stream parameter type
 8513	current grammar requires nondefault proc/stream parameter type
-8514	joint check check.local-inference in var seen; restore declaration group
 8515	current grammar requires nondefault proc/stream parameter type
 8516	current grammar requires nondefault proc/stream parameter type
 8517	current grammar requires nondefault proc/stream parameter type
-8518	joint check check.local-inference in var seen; restore declaration group
 8519	current grammar requires nondefault proc/stream parameter type
 8520	current grammar requires nondefault proc/stream parameter type
 8521	current grammar requires nondefault proc/stream parameter type
@@ -1927,8 +1770,6 @@ site	reason
 8528	current grammar requires nondefault proc/stream parameter type
 8529	current grammar requires nondefault proc/stream parameter type
 8530	omitted proc return defaults to Unit; preserve explicit value-return contract
-8535	joint check check.local-inference in var architecture_seen; restore declaration group
-8536	joint check check.local-inference in var checksum_seen; restore declaration group
 8538	current grammar requires nondefault proc/stream parameter type
 8539	current grammar requires nondefault proc/stream parameter type
 8540	omitted proc return defaults to Unit; preserve explicit value-return contract
@@ -1938,7 +1779,6 @@ site	reason
 8547	current grammar requires nondefault proc/stream parameter type
 8548	current grammar requires nondefault proc/stream parameter type
 8549	omitted proc return defaults to Unit; preserve explicit value-return contract
-8550	joint check check.local-inference in var seen; restore declaration group
 8570	current grammar requires nondefault proc/stream parameter type
 8571	omitted proc return defaults to Unit; preserve explicit value-return contract
 8572	current grammar requires nondefault proc/stream parameter type
@@ -1972,7 +1812,6 @@ site	reason
 9093	omitted proc return defaults to Unit; preserve explicit value-return contract
 9107	joint check check.infer-return in pure graph_sorted_unique_names parameter names; restore declaration group
 9109	joint check check.assign-target in var seen; restore declaration group
-9110	joint check check.assign-target in let unique; restore declaration group
 9111	joint check check.local-inference in pure kind_is_selected parameter kind; restore declaration group
 9112	joint check check.local-inference in pure kind_is_selected parameter kinds; restore declaration group
 9116	joint check check.local-inference in pure edge_key parameter from; restore declaration group
@@ -2001,7 +1840,5 @@ site	reason
 9146	omitted proc return defaults to Unit; preserve explicit value-return contract
 9147	joint check check.dynamic-boundary in var included; restore declaration group
 9152	joint check check.dynamic-boundary in var declared_pairs; restore declaration group
-9153	joint check check.dynamic-boundary in let result; restore declaration group
 9163	joint check check.dynamic-boundary in var unresolved; restore declaration group
 9164	joint check check.assign-target in var emitted; restore declaration group
-9165	joint check check.dynamic-boundary in let levels; restore declaration group

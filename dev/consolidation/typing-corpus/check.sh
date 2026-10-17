@@ -3,12 +3,12 @@ set -Eeuo pipefail
 lane=$(git rev-parse --show-toplevel)
 view=$1
 logs=$2
-products=/home/josh/d/laputa-systems/xsh/.work/wt/typing-host-obligations/.work/target-typing-host-obligations/x86_64-unknown-linux-musl/verification
+products=/home/josh/d/laputa-systems/xsh/.work/wt/typing-imported-pure-admission/.work/tmp/typing-imported-pure/products-0fe1469d1
 image=sha256:3b8b01330d40d578781f6391fe25f7b86ef5efdae5628e6eec9bf30487d8852c
 case "$view:$logs" in "$lane/.work/"*:"$lane/.work/"*) ;; *) exit 2 ;; esac
 mkdir -p "$logs/tmp"
 check_products() {
-  printf '%s  %s\n' ee306b82df028f4b2d0bc83699bf41de27c5c7ac56862de10135461e6bbca154 "$products/xsh" c7c12a7af5e26edee94ae12bba7196a9a3bffd6bbe90129d29a5a923b73e831c "$products/xsht" | sha256sum -c -
+  printf '%s  %s\n' 38b848c828591d6aa46a902d0404dfe42298e36cc2a6c6512eb2af9c1f460736 "$products/xsh" 23ca0dd9ccb8b9723f41d199ab41d4a242c90c96277ce83e13b002e67b23a2b2 "$products/xsht" | sha256sum -c -
 }
 cleanup() {
   result=$?
