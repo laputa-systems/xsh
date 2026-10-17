@@ -274,3 +274,60 @@ The four new native invocations qualify the site 8410 delta. The prior 56-run
 combined result retains its original 1,036 view and scope. This checkpoint does
 not relabel that older matrix as a fresh 1,037 run. The continuation remains
 isolated and claims no full native suite, timing qualification or main merge.
+
+## Imported pure-call checker continuation
+
+The separate `imported-pure-2867/` candidate removes only internal site 2867
+from accepted 1,037. That site is parameter `source` of `source_error` in
+`core/lib/sys_mem.xsh`. The new plan contains 1,038 removals, 499 eligible locals
+and 539 eligible internal annotations. All 149 Map annotations and 202 effects
+remain retained. The 9,194-site inventory and original denominators remain.
+Accepted removal credit remains 1,037 pending feature and paired runtime review.
+
+AST span validation passes all 48 loaded sources. Compared with accepted 1,037,
+only `xsh/core/lib/sys_mem.xsh` changes, by removal of that parameter annotation.
+Preparation starts from the accepted 1,037 retained table and removes row 2867.
+The existing `cohort.py` and `validate.py` reconstruct and validate the fresh view.
+The original e342 digest remains unchanged. Both views have 14,287 entries.
+The fresh candidate digest is
+`9d958942a1001fd53024dc091c2930a0a7326b839d696a41d0f3938909339dbf`.
+
+The compiler source is `0fe1469d1808b5f963bd841165af6c10f2c3e93b`, tree
+`79fdb956ee01e3bf4cced9b85ff109bcb8b7d662`. Its protected products are under
+`.work/wt/typing-imported-pure-admission/.work/tmp/typing-imported-pure/products-0fe1469d1`.
+Their physical hashes are:
+
+- xsh: `38b848c828591d6aa46a902d0404dfe42298e36cc2a6c6512eb2af9c1f460736`
+- xsht: `23ca0dd9ccb8b9723f41d199ab41d4a242c90c96277ce83e13b002e67b23a2b2`
+- helper: `5687f4a562fe6c35e76d4921032d8293303f896bdfc94cd0ae542fe73f0a653d`
+
+All eleven original roots and eleven reduced roots pass ordinary checking and
+lowering. Each view runs one ten-root XSH invocation and one Laputa invocation.
+All four statuses are zero and all summaries report lowering. These original
+checks are fresh on the new compiler. No b045 original result is reused.
+
+The runner guards corpus `30fe1da054635673e5cbfb4460171f6081ab9b36`, tree
+`2123931af1016ee7862c507a45e24416fed8ffb2`. Source, product and view guards
+match before and after. All owned containers are absent and the wrapper exits 0.
+The pinned offline container uses four CPU quota on CPUs 28–31, 8 GiB memory
+and no extra swap. No native lock, native harness or compiler build is used.
+The owner releases its compiler source freeze and the CPU window after terminal
+guards.
+
+The raw scratch attempt is
+`.work/tmp/corpus/imported-pure-1038-check-20261017T110615Z-8998` in the corpus
+worktree. The runner is `.work/tmp/corpus/run-imported-pure-1038-check.sh`,
+SHA-256 `a0fefa663507a2fcf5476b0361003faa1643d3852ffb6fa801532993a443c9a6`.
+The archived output, state, preparation and runner copies match those separately
+located scratch originals byte-for-byte.
+
+The proposed paired witness is
+`tests/xsh/system-report.xsh::test_system_report_memory_does_not_parse_truncated_meminfo_prefix`.
+It writes a meminfo source beyond the collector's 1 MiB read limit and calls the
+public collector. It asserts a withheld total and exactly one memory/meminfo
+issue with `Truncated` state. `sys_mem.parse` takes its non-Observed source branch
+and calls `source_error(source)`. This checks an observation read-boundary
+failure rather than malformed parsed text. The witness has not run on the new
+pair. The feature's three pending native controls and this original/reduced pair
+remain separate acceptance gates. No 56-run matrix, timing qualification or
+main merge is claimed for this continuation.
