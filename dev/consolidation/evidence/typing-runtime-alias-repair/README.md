@@ -2,6 +2,8 @@
 
 The review baseline is `ff5a21f81a55f4757e7deb9d17fe5a69625a4c06`, compared with
 consolidation baseline `0dc9cff7c2b16e4c201adb3abca11d7ebda8e1f4`.
+The repaired and compiled source pin is `fa01e77e0b01f3d4acd4f9432016d1fd76464873`.
+The evidence-only descendant adds receipts without changing those compiled inputs.
 The repair changes only indexed argument verification and its regression tests.
 It changes no language type, API, module format, runtime lease, or execution route.
 
@@ -95,3 +97,32 @@ stream does not establish a new retention defect. No lease changes are justified
 This review and the focused checks do not replace successor canonical, native,
 corpus, resource, binary-size, platform, or performance acceptance.
 Those gates remain with the integrator. No performance gate runs in this repair.
+
+## Preserved receipts
+
+The [source qualification](receipts/source-qualification.txt) records direct byte
+comparisons with the repaired code pin, source timestamps, and the build completion result.
+The preserved build command uses the original isolated worktree and scratch paths.
+No build or test runs occur while preserving these receipts.
+
+The raw receipts are retained without edits:
+
+- [Initial failing alias regression](receipts/regression-red.log).
+- [Successful build command](receipts/build-command.sh),
+  [Cargo stdout](receipts/build.stdout.jsonl), and [Cargo stderr](receipts/build.stderr.log).
+- [Final verifier group](receipts/final-full_verifier_.log),
+  [runtime generic group](receipts/final-runtime-generic.log), and
+  [long-chain execution regression](receipts/final-generic_calls_accept_flat_immutable_alias_chains.log).
+- [User schemes after frontend disposal](receipts/final-user_schemes_execute_after_frontend_drop_on_both_routes.log)
+  and [builtin templates after frontend disposal](receipts/final-builtin_templates_execute_checked_calls_after_frontend_drop_on_both_routes.log).
+- [Symbolic clone budget](receipts/final-symbolic_substitution_charges_cloned_type_and_row_evidence.log)
+  and [aggregate materialization budget](receipts/final-substitutions_share_one_type_materialization_budget.log).
+- [Capture identity](receipts/final-runtime_captures_keep.log) and
+  [hot-row layout](receipts/final-full_indexed_layouts_keep_hot_rows_compact.log).
+- [Failed broad generic selection](receipts/failed-broad-generic.log) and
+  [independently failing checker diagnostic](receipts/failed-checker-diagnostic-exact.log).
+
+The initial red receipt uses the first unannotated-alias regression.
+The final source pin contains the expanded regression and the cycle test.
+The failed broad selection retains both its environment failure and checker failure.
+The later runtime generic receipt records the successful writable-scratch run.

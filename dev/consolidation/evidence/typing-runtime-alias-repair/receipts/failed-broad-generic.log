@@ -1,0 +1,58 @@
+
+running 38 tests
+test runtime::eval::indexed::full::schemes::tests::generic_binders_encode_outside_the_ground_type_pool ... ok
+test runtime::eval::indexed::full::tests::full_verifier_checks_generic_arguments_from_scalar_lets ... ok
+test runtime::eval::indexed::full::tests::full_verifier_authenticates_driver_local_generic_arguments ... ok
+test runtime::eval::indexed::full::tests::full_verifier_checks_generic_list_argument_contents ... ok
+test runtime::eval::indexed::full::tests::full_verifier_checks_generic_rest_call_arguments ... ok
+test runtime::eval::indexed::full::tests::full_verifier_preserves_unsigned_integer_generic_arguments ... ok
+test runtime::eval::indexed::full::tests::full_verifier_rejects_cyclic_generic_argument_aliases ... ok
+test runtime::eval::indexed::full::tests::full_verifier_rejects_forged_capture_type_as_generic_argument_evidence ... ok
+test runtime::eval::indexed::full::tests::full_verifier_rejects_forged_generic_module_exports ... ok
+test runtime::eval::indexed::full::tests::full_verifier_rejects_forged_generic_tail_return_fact ... ok
+test runtime::eval::indexed::full::tests::full_verifier_rejects_forged_generic_rows_and_body_facts ... ok
+test runtime::eval::indexed::full::tests::full_verifier_rejects_forged_generic_call_substitutions ... ok
+test runtime::eval::indexed::full::tests::full_verifier_checks_symbolic_generic_call_scopes_and_facts ... ok
+test runtime::eval::indexed::full::tests::full_verifier_rejects_generic_field_evidence_from_erased_any_locals ... ok
+test runtime::eval::indexed::full::tests::full_verifier_requires_exact_generic_type_argument_evidence ... ok
+
+thread 'runtime::eval::indexed::full::tests::module_graph_schemes_drive_imported_generic_lowering' (61) panicked at src/runtime/eval/indexed/full.rs:19101:55:
+create temporary module root: Custom { kind: ReadOnlyFilesystem, error: PathError { path: "/work/.work/tmp/.tmposIS96", err: Os { code: 30, kind: ReadOnlyFilesystem, message: "Read-only file system" } } }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test runtime::eval::indexed::full::tests::module_graph_schemes_drive_imported_generic_lowering ... FAILED
+test runtime::eval::indexed::semantic::tests::generic_pure_module_exports_reject_payloads ... ok
+test runtime::eval::lower::arguments::named_spread_lowering_tests::generic_rest_splice_validation_uses_checked_named_slots ... ok
+test runtime::eval::indexed::full::tests::generic_named_argument_bindings_require_their_unique_initializer ... ok
+test runtime::eval::lower::checked_constructor_fact_tests::checker_rejects_generic_list_body_before_lowering ... ok
+test runtime::eval::lower::checked_constructor_fact_tests::checker_rejects_generic_result_construction_before_lowering ... ok
+test runtime::eval::indexed::full::tests::generic_named_spread_fields_use_the_checked_record_initializer ... ok
+test runtime::eval::lower::checked_constructor_fact_tests::generic_bare_tail_identity_lowers_from_statement_fact ... ok
+test runtime::eval::lower::checked_constructor_fact_tests::generic_parameter_default_remains_a_lowering_blocker ... ok
+test runtime::eval::lower::checked_constructor_fact_tests::generic_required_field_chain_lowers_from_expression_facts ... ok
+test runtime::eval::lower::generic_parameter_kind_tests::explicit_any_scheme_parameter_keeps_its_dynamic_kind ... ok
+test runtime::eval::lower::checked_constructor_fact_tests::generic_rest_splice_with_a_pre_rest_slot_blocks_in_lowering ... ok
+
+thread 'sema::check::call::generic_alias_call_tests::unresolved_generic_call_reports_its_inference_failure' (73) panicked at src/sema/check/call.rs:3230:9:
+assertion `left == right` failed
+  left: "material type needs an annotation"
+ right: "generic call instantiation failed: argument contains a recovery type"
+test sema::check::call::generic_alias_call_tests::unresolved_generic_call_reports_its_inference_failure ... FAILED
+test runtime::eval::lower::checked_constructor_fact_tests::generic_rest_calls_keep_checked_rest_slots ... ok
+test sema::check::call::generic_alias_call_tests::immutable_generic_alias_instantiates_direct_calls_and_rejects_callable_conversion ... ok
+test sema::check::checked_declarations::tests::generic_type_expression_facts_keep_both_constructions_and_the_template ... ok
+test sema::check::module_driver::tests::unresolved_nongeneric_material_still_requires_an_annotation ... ok
+test sema::check::module_driver::tests::exported_generic_scheme_is_published_from_module_declaration_identity ... ok
+test sema::check::scheme_body::tests::accepts_direct_generic_pure_composition_with_static_call_evidence ... ok
+test sema::check::resource::tests::generic_body_resource_transfer_uses_its_scheme_fact ... ok
+test sema::constraints::tests::generic_call_resolution_counts_fresh_evidence_separately_from_scheme_instantiation ... ok
+test sema::check::module_driver::tests::repeated_generic_calls_add_call_facts_without_increasing_final_checker_body_entries ... ok
+test runtime::eval::indexed::full::tests::generic_calls_accept_flat_immutable_alias_chains ... ok
+
+failures:
+
+failures:
+    runtime::eval::indexed::full::tests::module_graph_schemes_drive_imported_generic_lowering
+    sema::check::call::generic_alias_call_tests::unresolved_generic_call_reports_its_inference_failure
+
+test result: FAILED. 36 passed; 2 failed; 0 ignored; 0 measured; 851 filtered out; finished in 2.43s
+

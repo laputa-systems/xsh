@@ -1,0 +1,17 @@
+
+running 1 test
+
+thread 'sema::check::call::generic_alias_call_tests::unresolved_generic_call_reports_its_inference_failure' (8) panicked at src/sema/check/call.rs:3230:9:
+assertion `left == right` failed
+  left: "material type needs an annotation"
+ right: "generic call instantiation failed: argument contains a recovery type"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test sema::check::call::generic_alias_call_tests::unresolved_generic_call_reports_its_inference_failure ... FAILED
+
+failures:
+
+failures:
+    sema::check::call::generic_alias_call_tests::unresolved_generic_call_reports_its_inference_failure
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 888 filtered out; finished in 0.02s
+
