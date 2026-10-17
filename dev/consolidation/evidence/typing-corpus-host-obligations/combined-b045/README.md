@@ -18,14 +18,17 @@ algorithm, annotation category or language rule. The 149 mutable Map annotations
 and all 202 private effect clauses remain explicit. The original 9,194-site
 inventory and 693-local and 2,190-internal denominators remain unchanged.
 The passing joint candidate reaches 71.86% of eligible locals and 24.57% of
-eligible internal sites. These are checker candidate percentages. Accepted
-removal credit remains 877 and both campaign targets remain unmet.
+eligible internal sites. Root accepts this bounded 1,036-removal checkpoint after independent review
+of all 56 strict runtime summaries, guards and the additional 46 host controls.
+Both campaign targets, 95% local and 85% internal, remain unmet.
 
 ## Actual checks
 
 The checking products come from compiler source `b045485b8`, with proof checkout
 `ca656e99c82bf4014ee997917022f08bf4ac95e6`, tree
-`e975bd5a6edcedb5a445f247f8c157835e03fcc3`. Their protected directory is
+`e975bd5a6edcedb5a445f247f8c157835e03fcc3`. The proof branch now ends at `072e617a07110664d67939226511cb645ffb9305`.
+The recorded runs retain their historical ca656 source guard and production
+compiler `b045485b86eb07870ce23a07e6b8f8454ad3ad8f`. Their protected directory is
 `.work/wt/typing-constant-proofs/.work/tmp/typing-constant-proofs/products-b045485b8`.
 The physical hashes are:
 
@@ -175,10 +178,21 @@ pairs match. The preflight never opens the native lock. Its runner has SHA-256
 The scratch attempt is
 `combined-b045-supported/network-fixture-check-20261017T101707Z-17143`.
 
-All 185 new raw and authority copies match their actual scratch originals
-byte-for-byte. The earlier failed 1,037 result and earlier feature-specific
-runtime receipts remain unchanged. These bounded results qualify ordinary
-checking, lowering and the 28 paired behavioral witnesses for the 1,036 candidate.
-Accepted removal credit remains 877 until the campaign owner accepts the
-combined feature and corpus result. Broader acceptance and performance remain
-separate.
+The archive contains 185 files. Direct byte comparison covers 180 output and
+state files plus the fixture, selectors and coverage files. The two archived
+runner scripts have no separately located scratch originals. Their recorded
+hashes and contents remain available, but separate script-fidelity comparison
+is not established. This narrows the earlier claim that all 185 copies were
+independently compared with scratch originals.
+
+The earlier failed 1,037 result and earlier feature-specific runtime receipts
+remain unchanged. Site 2867 remains eligible and retained. The reused original
+eleven-root checker authority remains unchanged. Root accepts 1,036 removals,
+498 of 693 eligible locals and 538 of 2,190 eligible internal annotations,
+with the original 9,194-site inventory, 149 Map annotations and 202 effects retained.
+The 95% local and 85% internal targets remain unmet.
+
+This checkpoint remains isolated. It includes ordinary checking, lowering and
+28 paired behavioral witnesses on production compiler b045. It does not claim
+a full native suite, timing qualification or an inference merge to main.
+Broader successor acceptance remains separate.

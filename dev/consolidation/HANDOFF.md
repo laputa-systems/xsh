@@ -422,6 +422,23 @@ main waits for consolidation closure. The next compositional witness follows
 the closed first slice; broader rank-1, row, recursion, effect, corpus, and
 performance goals remain in force. Optional Arc work is separate.
 
+## Accepted isolated joint annotation checkpoint
+
+Root accepts the [bounded 1,036-removal corpus checkpoint](evidence/typing-corpus-host-obligations/combined-b045/README.md)
+after independent review of the 56 paired runtime outcomes, guards and 46 host
+controls. It removes 498 of 693 eligible local annotations and 538 of 2,190
+eligible internal annotations. The original inventory remains 9,194 sites.
+All 149 mutable Map annotations and 202 private effect clauses remain retained.
+Both the 95% local and 85% internal targets remain unmet.
+
+The failed 1,037 candidate and eligible retained site 2867 remain recorded.
+The original eleven-root checker baseline retains its exact reuse authority.
+Production compiler b045 and historical proof guard ca656 bind the actual runs.
+The proof branch now ends at 072e. Direct archive comparison covers 180 output
+and state files plus three fixture and selection files. Two runner scripts lack
+separately located scratch originals. This acceptance remains isolated and
+claims no full native suite, timing qualification or inference merge to main.
+
 ## Bounded closure queue
 
 1. Seal the reviewed consolidation checkout and pass the W9 input-0 smoke.
