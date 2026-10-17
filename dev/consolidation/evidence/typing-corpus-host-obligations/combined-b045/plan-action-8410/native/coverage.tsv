@@ -1,0 +1,3 @@
+project	selector	candidate_sites	existing_assertions
+laputa	tests/pm/pm_plan.xsh::test_build_plan_is_deterministic_and_has_dependency_first_order	8410	initial build action and new-package reason plus dependency order
+laputa	tests/pm/pm_plan.xsh::test_build_plan_reuses_exact_remote_and_carries_retrieval	8410	build initialization followed by reuse-remote replacement with reason retrieval and artifact-key assertions

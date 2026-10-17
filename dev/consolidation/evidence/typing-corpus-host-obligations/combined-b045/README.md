@@ -196,3 +196,81 @@ This checkpoint remains isolated. It includes ordinary checking, lowering and
 28 paired behavioral witnesses on production compiler b045. It does not claim
 a full native suite, timing qualification or an inference merge to main.
 Broader successor acceptance remains separate.
+
+## PlanAction local continuation
+
+The separate `plan-action-8410/` candidate removes only local site 8410 from
+the accepted 1,036 candidate. That site is `var action` in frozen Laputa
+`pm/plan.xsh:387`. Its initializer calls the declared exported
+`types.plan_action_build`. Subsequent assignments call the same helper or
+`types.plan_action_reuse_remote`. Both return the declared `PlanAction` enum.
+The old declaration-group failure also removed the protected Map annotation
+on `actions`. This continuation retains that Map annotation.
+
+The new candidate contains 1,037 removals, 499 eligible locals and 538 eligible
+internal sites. It retains internal site 2867, all 149 Map annotations and
+all 202 effects. The original 9,194-site inventory and denominators remain.
+This candidate is distinct from the failed 1,037 union that removed site 2867.
+Root accepts this bounded delta after reviewing the targeted lowering result,
+all four native outcomes and the guard pairs. The accepted total is 1,037,
+499 of 693 eligible locals and 538 of 2,190 eligible internal annotations.
+Both the 95% local and 85% internal targets remain unmet.
+
+Reproduction uses the accepted 1,036 retained table, removes only row 8410,
+and invokes the existing `cohort.py` and `validate.py` against the frozen
+original archives. AST validation passes all 48 loaded sources. Compared with
+the accepted 1,036 view, only `laputa/pm/plan.xsh` changes. Both whole views
+retain 14,287 entries. The original digest remains e342 above. The new digest is
+`9c55de3620d7e1faf2404dd2f48f350e02c3d75869fe72f093237c8f7c2d5dd5`.
+
+The targeted reduced `pm/plan_json.xsh` check exits 0 and reports one file with
+ordinary lowering. The original eleven-root baseline is reused under the same
+twelve-file identity `31ae1fa079365e6eb48e50224378696e32e3117c12b9fcc9c5e67abb00972adc`.
+The actual runner verifies that identity before and after. Unchanged XSH source
+bytes retain the earlier combined-compiler checker evidence. No original
+checks or full eleven-root reduced rerun are claimed as fresh executions here.
+
+Both native selectors pass once in each view:
+
+- `test_build_plan_is_deterministic_and_has_dependency_first_order` asserts the
+  initialized build action, new-package reason and dependency-first ordering.
+- `test_build_plan_reuses_exact_remote_and_carries_retrieval` first resolves a
+  build, then replaces the action with reuse-remote. It checks the action reason,
+  non-null retrieval and unchanged artifact key.
+
+Both selectors belong to `tests/pm/pm_plan.xsh`. All four actual invocations
+select one test and report one pass, zero failures and zero skips. No test seam
+or program algorithm changes. The wrapper exits 0. Source, product, view,
+corpus and lock guards match. Every owned container is absent. The original
+native lock inode 62012470 is released and independently admits EXNB acquisition.
+The CPU window is released to the imported-pure owner after terminal guards.
+
+Production products remain the protected b045 pair above. The guarded proof
+checkout is `0040390cfce6f8c9b599bb77c75038e5bda2c85f`, tree
+`0fe59562c291e8fcbfe7682d721338dba4388b01`. The runners check unchanged compiler
+build inputs relative to historical ca656. Corpus source is
+`9ec2e82f12d2c282eedd55a7ce0731a36d34e122`, tree
+`702714b32ee923d026cd50232728476a3250d43e`. The same pinned offline container
+uses four CPU quota on CPUs 28–31, 8 GiB memory and no extra swap. Native tests
+keep the default 120-second timeout. No builds or full native suite run.
+
+The actual scratch authorities under the corpus worktree are:
+
+- `.work/tmp/corpus/plan-action-1037-check-20261017T104617Z-2189`
+- `.work/tmp/corpus/plan-action-1037/native-plan-action-20261017T104640Z-4645`
+- `.work/tmp/corpus/run-plan-action-check.sh`, SHA-256
+  `96568a3b9feba2f80ce6cbdf78143f08bd720aebb6f1d62891c88704ccf282cb`
+- `.work/tmp/corpus/run-plan-action-witnesses.sh`, SHA-256
+  `f2e4bedbbd9406efd058b2d7ce532d4ac305bcc0c20e5f8bf2da1acb6b0edcf1`
+
+The 71 archived files comprise 66 output and state files, one preparation
+output, two selection files and two runners. Each compares byte-for-byte
+with its separately located scratch original at the exact paths above. The imported-pure implementation for site 2867
+is a separate qualification seam. A future 1,038 candidate would additionally
+remove that site and needs its own qualified compiler and joint evidence.
+This continuation changes no compiler source or accepted earlier view.
+
+The four new native invocations qualify the site 8410 delta. The prior 56-run
+combined result retains its original 1,036 view and scope. This checkpoint does
+not relabel that older matrix as a fresh 1,037 run. The continuation remains
+isolated and claims no full native suite, timing qualification or main merge.

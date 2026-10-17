@@ -1,0 +1,67 @@
+eligible-internal	2190
+eligible-local	693
+entry-effect	4
+interface	1920
+required	23
+schema	4364
+removed	1037
+checked48loaded sources; all retained sites, schemas and exported interface spans protected
+laputa	pm/catalog.xsh	eligible-internal	2
+laputa	pm/catalog.xsh	eligible-local	5
+laputa	pm/fingerprint.xsh	eligible-internal	9
+laputa	pm/fingerprint.xsh	eligible-local	2
+laputa	pm/graph.xsh	eligible-internal	8
+laputa	pm/graph.xsh	eligible-local	6
+laputa	pm/plan.xsh	eligible-internal	13
+laputa	pm/plan.xsh	eligible-local	10
+laputa	pm/plan_json.xsh	eligible-internal	1
+laputa	pm/plan_json.xsh	eligible-local	6
+laputa	pm/recipe.xsh	eligible-local	12
+laputa	pm/util.xsh	eligible-internal	7
+xsh	core/cut.xsh	eligible-internal	3
+xsh	core/cut.xsh	eligible-local	3
+xsh	core/date.xsh	eligible-internal	26
+xsh	core/date.xsh	eligible-local	6
+xsh	core/lib/date_parse.xsh	eligible-internal	38
+xsh	core/lib/gnu.xsh	eligible-internal	10
+xsh	core/lib/gnu.xsh	eligible-local	1
+xsh	core/lib/sys_block.xsh	eligible-internal	1
+xsh	core/lib/sys_block.xsh	eligible-local	8
+xsh	core/lib/sys_mem.xsh	eligible-internal	8
+xsh	core/lib/sys_mem.xsh	eligible-local	5
+xsh	core/lib/sys_mount.xsh	eligible-internal	5
+xsh	core/lib/sys_mount.xsh	eligible-local	9
+xsh	core/lib/sys_pci.xsh	eligible-internal	6
+xsh	core/lib/sys_pci.xsh	eligible-local	2
+xsh	core/lib/sys_usb.xsh	eligible-internal	7
+xsh	core/lib/sys_usb.xsh	eligible-local	8
+xsh	core/lib/system_report.xsh	eligible-internal	84
+xsh	core/lib/system_report.xsh	eligible-local	14
+xsh	core/lib/system_report_collect.xsh	eligible-local	4
+xsh	core/lib/system_report_live.xsh	eligible-internal	73
+xsh	core/lib/system_report_live.xsh	eligible-local	68
+xsh	core/lib/text_a2.xsh	eligible-internal	2
+xsh	core/lib/textio_a1.xsh	eligible-local	1
+xsh	core/system-report.xsh	eligible-local	1
+xsh	core/tr.xsh	eligible-internal	11
+xsh	core/tr.xsh	eligible-local	5
+xsh	core/wc.xsh	eligible-internal	22
+xsh	core/wc.xsh	eligible-local	7
+xsh	dev/build.xsh	eligible-local	1
+xsh	dev/cargo_steps.xsh	eligible-internal	3
+xsh	dev/docs.xsh	eligible-internal	19
+xsh	dev/docs.xsh	eligible-local	5
+xsh	dev/gates.xsh	eligible-internal	2
+xsh	dev/gates.xsh	eligible-local	1
+xsh	dev/main.xsh	eligible-internal	9
+xsh	dev/main.xsh	eligible-local	2
+xsh	dev/release.xsh	eligible-local	5
+xsh	dev/system_report_check.xsh	eligible-internal	140
+xsh	dev/system_report_check.xsh	eligible-local	298
+xsh	dev/test_workflows.xsh	eligible-internal	3
+xsh	dev/tour_html.xsh	eligible-internal	26
+xsh	dev/tour_html.xsh	eligible-local	4
+total	eligible-internal	538
+total	eligible-local	499
+original	14287	e3429dcf2abe9524754a28458651443bc56523b50130268a1c1ff44c03e36899
+candidate	14287	9c55de3620d7e1faf2404dd2f48f350e02c3d75869fe72f093237c8f7c2d5dd5

@@ -424,20 +424,27 @@ performance goals remain in force. Optional Arc work is separate.
 
 ## Accepted isolated joint annotation checkpoint
 
-Root accepts the [bounded 1,036-removal corpus checkpoint](evidence/typing-corpus-host-obligations/combined-b045/README.md)
-after independent review of the 56 paired runtime outcomes, guards and 46 host
-controls. It removes 498 of 693 eligible local annotations and 538 of 2,190
-eligible internal annotations. The original inventory remains 9,194 sites.
-All 149 mutable Map annotations and 202 private effect clauses remain retained.
+Root accepts the [bounded 1,037-removal corpus checkpoint](evidence/typing-corpus-host-obligations/combined-b045/README.md#planaction-local-continuation).
+It removes 499 of 693 eligible local annotations and 538 of 2,190 eligible
+internal annotations. The original inventory remains 9,194 sites. All 149
+mutable Map annotations and 202 private effect clauses remain retained.
 Both the 95% local and 85% internal targets remain unmet.
 
-The failed 1,037 candidate and eligible retained site 2867 remain recorded.
-The original eleven-root checker baseline retains its exact reuse authority.
-Production compiler b045 and historical proof guard ca656 bind the actual runs.
-The reviewed compiler proof checkpoint is 072e. Direct archive comparison covers 180 output
-and state files plus three fixture and selection files. Two runner scripts lack
-separately located scratch originals. This acceptance remains isolated and
-claims no full native suite, timing qualification or inference merge to main.
+The accepted 1,036 checkpoint has 56 paired runtime outcomes and 46 host controls.
+Its site 8410 continuation adds one fresh Laputa root check with ordinary
+lowering and four paired native invocations. The original eleven-root checker
+baseline retains its exact reuse authority. No fresh eleven-root check or
+56-run matrix is claimed for the continuation. The passing 1,037 view 9c55
+retains eligible internal site 2867. The distinct failed 1,037 view 3ca197
+removed that site and remains preserved.
+
+Production compiler b045 binds both results. Historical proof guards ca656 and
+0040390c remain bound to their actual runs. Direct comparison for the earlier
+185-file archive covers 180 output and state files plus three fixture and
+selection files. Two earlier runner scripts lack separately located scratch
+originals. All 71 continuation files compare with their separately located
+scratch originals. This acceptance remains isolated and claims no full native
+suite, timing qualification or inference merge to main.
 
 ## Bounded closure queue
 

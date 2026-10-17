@@ -1,0 +1,2 @@
+laputa	tests/pm/pm_plan.xsh::test_build_plan_is_deterministic_and_has_dependency_first_order
+laputa	tests/pm/pm_plan.xsh::test_build_plan_reuses_exact_remote_and_carries_retrieval
