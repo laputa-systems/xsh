@@ -425,7 +425,15 @@ pub(crate) fn verify_registered_call(
     signature.params.iter().enumerate().all(|(slot, parameter)| {
         let Some(expected) = symbolic_template_type(&parameter.ty, &parameters, 0) else { return false };
         let check = expected.closed_ground_type().and_then(|expected| registered_argument_check(receiver.as_ref(), slot, &expected));
-        plan.argument_checks.get(slot) == Some(&check)
+        if plan.argument_checks.get(slot) != Some(&check) { return false; }
+        if let (Some(check), Some(actual)) = (check, arguments.get(slot).copied().flatten()) {
+            let expected = match check {
+                super::schemes::RegisteredArgumentCheck::Unsigned(expected) => expected,
+                super::schemes::RegisteredArgumentCheck::UIntMapKey => Type::UInt,
+            };
+            if actual.closed_ground_type() != Some(expected) { return false; }
+        }
+        true
     })
 }
 
@@ -513,6 +521,27 @@ mod tests {
         let mut layout = plan.clone();
         layout.argument_slots = std::sync::Arc::from([1]);
         assert!(!registered_call_is_executable(&layout));
+    }
+
+    #[test]
+    fn symbolic_registered_unsigned_checks_require_converted_argument_evidence() {
+        use crate::sema::schemes::{RegisteredArgumentCheck, RegisteredCallPlan, SchemeType};
+        let method = &api_spec().method_overloads(MethodReceiver::Map, "get").unwrap()[0];
+        let plan = RegisteredCallPlan {
+            receiver: Some(MethodReceiver::Map), name: "get".into(),
+            signature: &method.sig, argument_slots: std::sync::Arc::from([0]),
+            argument_checks: std::sync::Arc::from([Some(RegisteredArgumentCheck::UIntMapKey)]),
+        };
+        let receiver = SchemeType::Map(Box::new(SchemeType::Ground(Type::UInt)), Box::new(SchemeType::Ground(Type::Str)));
+        let result = SchemeType::Result(Box::new(SchemeType::Ground(Type::Str)), Box::new(SchemeType::Ground(Type::Error)));
+        assert!(verify_registered_call(&plan, Some(&receiver), &[Some(&SchemeType::Ground(Type::UInt))], &result));
+        assert!(!verify_registered_call(&plan, Some(&receiver), &[Some(&SchemeType::Ground(Type::Int))], &result));
+        let mut missing = plan.clone();
+        missing.argument_checks = std::sync::Arc::from([None]);
+        assert!(!verify_registered_call(&missing, Some(&receiver), &[Some(&SchemeType::Ground(Type::UInt))], &result));
+        let mut wrong = plan;
+        wrong.argument_checks = std::sync::Arc::from([Some(RegisteredArgumentCheck::Unsigned(Type::Int))]);
+        assert!(!verify_registered_call(&wrong, Some(&receiver), &[Some(&SchemeType::Ground(Type::UInt))], &result));
     }
 
     #[test]
