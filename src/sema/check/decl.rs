@@ -32,14 +32,18 @@ fn collect_body_type_facts(
     body: BlockId,
     checked: &BTreeMap<Span, Type>,
     bindings: &super::ResolvedBindings,
+    selected_calls: &BTreeMap<Span, super::CheckedFunctionTarget>,
 ) -> (
     BTreeMap<ExprId, Type>,
     BTreeMap<StmtId, Type>,
     std::collections::BTreeSet<Span>,
     std::collections::BTreeSet<super::BindingId>,
 ) {
+    #[derive(Clone, Copy, Eq, Hash, PartialEq)]
+    enum BodyFactUse { Executable, SelectedCallee }
+
     let arena = &program.arena;
-    let mut pending = vec![ArenaChild::Block(body)];
+    let mut pending = vec![(ArenaChild::Block(body), BodyFactUse::Executable)];
     let mut expressions = FxHashSet::default();
     let mut statements = FxHashSet::default();
     let mut blocks = FxHashSet::default();
@@ -50,16 +54,25 @@ fn collect_body_type_facts(
     let mut expression_spans = std::collections::BTreeSet::new();
     let mut types = BTreeMap::new();
     let mut tail_types = BTreeMap::new();
-    while let Some(child) = pending.pop() {
+    while let Some((child, usage)) = pending.pop() {
         match child {
-            ArenaChild::Expr(id) if expressions.insert(id) => {
+            ArenaChild::Expr(id) if expressions.insert((id, usage)) => {
                 expression_spans.insert(arena.expr(id).span);
                 if let Some(ty) = checked.get(&arena.expr(id).span) {
                     types.insert(id, ty.clone());
                 }
-                arena.for_each_expr_child(id, |child| pending.push(child));
+                if let crate::syntax::arena::ArenaExprKind::Call { callee, args } = arena.expr(id).kind
+                    && selected_calls.contains_key(&arena.expr(id).span)
+                {
+                    pending.push((ArenaChild::Expr(callee), BodyFactUse::SelectedCallee));
+                    for argument in arena.call_args(args) {
+                        pending.push((ArenaChild::Expr(super::call_arg_expr_id_arena(&argument.kind)), usage));
+                    }
+                } else {
+                    arena.for_each_expr_child(id, |child| pending.push((child, usage)));
+                }
             }
-            ArenaChild::Stmt(id) if statements.insert(id) => {
+            ArenaChild::Stmt(id) if statements.insert((id, usage)) => {
                 let statement = arena.stmt(id);
                 if matches!(statement.kind, ArenaStmtKind::TailBareIdent(_))
                     && let Some(ty) = checked.get(&statement.span)
@@ -74,23 +87,23 @@ fn collect_body_type_facts(
                         | ArenaStmtKind::CliMain(_)
                         | ArenaStmtKind::SignalHook(_)
                 ) {
-                    arena.for_each_stmt_child(id, SugarView::Core, |child| pending.push(child));
+                    arena.for_each_stmt_child(id, SugarView::Core, |child| pending.push((child, usage)));
                 }
             }
-            ArenaChild::Block(id) if blocks.insert(id) => {
-                arena.for_each_block_child(id, |child| pending.push(child));
+            ArenaChild::Block(id) if blocks.insert((id, usage)) => {
+                arena.for_each_block_child(id, |child| pending.push((child, usage)));
             }
-            ArenaChild::Pattern(id) if patterns.insert(id) => {
-                arena.for_each_pattern_child(id, |child| pending.push(child));
+            ArenaChild::Pattern(id) if patterns.insert((id, usage)) => {
+                arena.for_each_pattern_child(id, |child| pending.push((child, usage)));
             }
-            ArenaChild::BindingTarget(id) if binding_targets.insert(id) => {
-                arena.for_each_binding_target_child(id, |child| pending.push(child));
+            ArenaChild::BindingTarget(id) if binding_targets.insert((id, usage)) => {
+                arena.for_each_binding_target_child(id, |child| pending.push((child, usage)));
             }
-            ArenaChild::AssignTarget(id) if assign_targets.insert(id) => {
-                arena.for_each_assign_target_child(id, |child| pending.push(child));
+            ArenaChild::AssignTarget(id) if assign_targets.insert((id, usage)) => {
+                arena.for_each_assign_target_child(id, |child| pending.push((child, usage)));
             }
-            ArenaChild::BuilderBlock(id) if builder_blocks.insert(id) => {
-                arena.for_each_builder_child(id, |child| pending.push(child));
+            ArenaChild::BuilderBlock(id) if builder_blocks.insert((id, usage)) => {
+                arena.for_each_builder_child(id, |child| pending.push((child, usage)));
             }
             ArenaChild::Expr(_)
             | ArenaChild::Stmt(_)
@@ -102,7 +115,7 @@ fn collect_body_type_facts(
             | ArenaChild::BuilderBlock(_) => {}
         }
     }
-    let reads = expressions.iter().filter_map(|expression| bindings.expressions.get(expression)).chain(statements.iter().filter_map(|statement| bindings.tails.get(statement))).copied().collect();
+    let reads = expressions.iter().filter(|(_, usage)| *usage == BodyFactUse::Executable).filter_map(|(expression, _)| bindings.expressions.get(expression)).chain(statements.iter().filter(|(_, usage)| *usage == BodyFactUse::Executable).filter_map(|(statement, _)| bindings.tails.get(statement))).copied().collect();
     (types, tail_types, expression_spans, reads)
 }
 
@@ -140,7 +153,7 @@ impl Checker {
                 .unwrap_or_else(|| shape.return_ty().clone()),
         );
         let (body_types, tail_types, expression_spans, read_bindings) =
-            collect_body_type_facts(program, def.body, &self.expr_types, &self.resolved_bindings);
+            collect_body_type_facts(program, def.body, &self.expr_types, &self.resolved_bindings, &self.selected_function_calls);
         let calls = expression_spans.iter().filter_map(|&span| {
             self.pending_call_instantiations.get(&span).map(|(callable, instantiated)| {
                 (span, (Arc::clone(callable), instantiated.clone()))
@@ -219,7 +232,10 @@ impl Checker {
                 let pure = self.checked_declarations.functions.get(&target.definition)
                     .is_some_and(|declaration| declaration.kind == CheckedFunctionKind::Pure)
                     || self.declaration_inference.pending(id).is_some_and(|signature| signature.kind() == SchemeCallableKind::Pure)
-                    || self.declaration_inference.checked(id).is_some_and(|signature| signature.scheme.kind() == SchemeCallableKind::Pure);
+                    || self.declaration_inference.checked(id).is_some_and(|signature| signature.scheme.kind() == SchemeCallableKind::Pure)
+                    || self.qualified_pures.values()
+                        .any(|signature| signature.definition_target() == Some(*target)
+                            && signature.scheme().kind() == SchemeCallableKind::Pure);
                 pure.then_some(span)
             }).collect::<super::FxHashSet<_>>();
             let captures = generalized_body_types.keys()
@@ -2205,4 +2221,85 @@ impl Checker {
 pub(super) fn is_builtin_or_standard_record_type_name(name: impl AsRef<str>) -> bool {
     let name = name.as_ref();
     Type::from_name(name) != Type::Unknown || standard_record_type(name).is_some()
+}
+
+#[cfg(test)]
+mod imported_pure_tests {
+    use super::*;
+    use crate::sema::check::module_driver::CheckSession;
+    use crate::source::SourceMap;
+    use crate::syntax::arena::ArenaProgramBuilder;
+    use crate::syntax::parser::Parser;
+
+    fn checked_imported_call(globals: &str, prefix: &str, argument: &str) -> (Arc<ArenaProgram>, super::super::CheckOutput, BlockId, super::super::BindingId) {
+        let entry_text = format!("use api\n{globals}\npure invoke(row) {{ {prefix}api.required({argument}) }}\n");
+        let module_text = "##! Required operation.\n## Returns the supplied integer.\nexport pure required(value: Int) -> Int { value }\n## An ordinary module value.\nexport let marker = 7\n";
+        let mut sources = SourceMap::new();
+        let entry_source = sources.add_file("entry.xsh", &entry_text);
+        let module_source = sources.add_file("api.xsh", module_text);
+        let mut builder = ArenaProgramBuilder::with_token_capacity(128);
+        let entry = Parser::parse_source_into_arena_builder(entry_source, &entry_text, &mut builder);
+        let module = Parser::parse_source_into_arena_builder(module_source, module_text, &mut builder);
+        assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
+        assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+        let namespace = builder.symbol_owner().intern("api");
+        builder.push_arena_module("api".to_string(), namespace, module.statements);
+        for statement in builder.statement_ids(entry.statements) {
+            if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
+                builder.set_use_resolved(use_id, Arc::from("api"));
+            }
+        }
+        let program = Arc::new(builder.finish_with_statements(entry.statements));
+        let _symbols = program.symbol_owner().enter();
+        let session = CheckSession::new(Arc::clone(&program), Arc::new(sources));
+        let output = session.check(entry.statements, entry_source, super::super::CheckOptions::default());
+        let body = program.arena.stmt_ids(entry.statements).find_map(|statement| match program.arena.stmt(statement).kind {
+            ArenaStmtKind::PureDef(definition) => Some(program.arena.function_def(definition).body),
+            _ => None,
+        }).unwrap();
+        let bindings = super::super::ResolvedBindings::collect(&program);
+        let binding = *bindings.declarations.iter().find(|(_, declaration)| declaration.name == namespace && declaration.namespace.is_none()).unwrap().0;
+        (program, output, body, binding)
+    }
+
+    #[test]
+    fn selected_imported_callee_facts_keep_types_without_a_runtime_namespace_read() {
+        let (program, output, body, namespace) = checked_imported_call("", "", "row.value");
+        let _symbols = program.symbol_owner().enter();
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let facts = output.checked_declarations.functions.values().find(|declaration| declaration.name == "invoke").unwrap().scheme_body_facts.as_ref().unwrap();
+        assert!(!facts.read_bindings().contains(&namespace));
+        let bindings = super::super::ResolvedBindings::collect(&program);
+        let (types, _, spans, _) = collect_body_type_facts(&program, body, &output.expr_types, &bindings, &output.selected_function_calls);
+        let callee = *bindings.expressions.iter().find(|(_, binding)| **binding == namespace).unwrap().0;
+        assert!(spans.contains(&program.arena.expr(callee).span));
+        assert!(types.keys().any(|expression| output.selected_function_calls.contains_key(&program.arena.expr(*expression).span)));
+        let (unselected_types, _, _, unselected_reads) = collect_body_type_facts(&program, body, &output.expr_types, &bindings, &BTreeMap::new());
+        assert_eq!(types, unselected_types);
+        assert!(unselected_reads.contains(&namespace));
+        let parameter = *bindings.declarations.iter().find(|(_, declaration)| declaration.name == "row").unwrap().0;
+        assert!(facts.read_bindings().contains(&parameter));
+    }
+
+    #[test]
+    fn selected_imported_calls_retain_real_namespace_mutable_and_resource_reads() {
+        for (globals, prefix, argument) in [
+            ("", "let saved = api; ", "row.value"),
+            ("", "", "api.marker"),
+            ("var captured = 1", "let saved = captured; ", "row.value"),
+            ("let captured = fs.root(/)?", "let saved = captured; ", "row.value"),
+        ] {
+            let (program, output, body, namespace) = checked_imported_call(globals, prefix, argument);
+            let _symbols = program.symbol_owner().enter();
+            assert!(output.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckLocalInference)), "{globals} {prefix} {argument}: {:?}", output.diagnostics);
+            let bindings = super::super::ResolvedBindings::collect(&program);
+            let (_, _, _, reads) = collect_body_type_facts(&program, body, &output.expr_types, &bindings, &output.selected_function_calls);
+            if globals.is_empty() {
+                assert!(reads.contains(&namespace));
+            } else {
+                let captured = *bindings.declarations.iter().find(|(_, declaration)| declaration.name == "captured").unwrap().0;
+                assert!(reads.contains(&captured));
+            }
+        }
+    }
 }
