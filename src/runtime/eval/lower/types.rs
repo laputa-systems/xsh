@@ -458,12 +458,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         item_slot: Option<usize>,
     ) -> Option<BuildExprId> {
         let lowered = self.lower_expr(value, slots, current_function, item_slot)?;
-        let Some(ty) = ty else {
-            return Some(match checked_ty {
-                Some(ty) => self.checked_unsigned_value(lowered, ty, span),
-                None => lowered,
-            });
-        };
         let kind = self
             .bodies
             .expr_types
@@ -471,6 +465,24 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .map(|ty| ty.optional_inner().unwrap_or(ty))
             .and_then(lowered_checked_type)
             .unwrap_or(LoweredType::Any);
+        self.lower_binding_storage_value(ty, checked_ty, Some(kind), lowered, span)
+    }
+
+    pub(super) fn lower_binding_storage_value(
+        &mut self,
+        ty: Option<TypeExprId>,
+        checked_ty: Option<&Type>,
+        kind: Option<LoweredType>,
+        lowered: BuildExprId,
+        span: Span,
+    ) -> Option<BuildExprId> {
+        let Some(ty) = ty else {
+            return Some(match checked_ty {
+                Some(ty) => self.checked_unsigned_value(lowered, ty, span),
+                None => lowered,
+            });
+        };
+        let kind = kind?;
         let annotation = match checked_ty {
             Some(annotation) => annotation,
             None => checked_type_annotation(

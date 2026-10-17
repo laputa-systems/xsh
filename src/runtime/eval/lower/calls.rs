@@ -1797,7 +1797,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
                 let receiver = self.lower_expr(base, slots, current_function, item_slot)?;
                 let mut bindings = Vec::new();
-                let uint_key = matches!(self.checked_expr_type(base), Some(Type::Map(key, _)) if *key == Type::UInt);
+                let uint_key = crate::sema::builtin_templates::registered_uint_map_key(self.checked_expr_type(base).as_ref());
                 let checked = method_args.iter().enumerate().any(|(position, (_, ty))| {
                     ty.has_unsigned_constraint() && !(uint_key && position == 0)
                 });
@@ -2246,7 +2246,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
                 let receiver =
                     self.lower_postfix_receiver(base, slots, current_function, item_slot)?;
-                let uint_key = matches!(self.checked_expr_type(base), Some(Type::Map(key, _)) if *key == Type::UInt);
+                let uint_key = crate::sema::builtin_templates::registered_uint_map_key(self.checked_expr_type(base).as_ref());
                 let args: Vec<_> = method_args
                     .iter()
                     .enumerate()

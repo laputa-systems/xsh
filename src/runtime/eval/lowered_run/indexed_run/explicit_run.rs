@@ -4797,7 +4797,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         } else {
             let receiver =
                 take_consumed_receiver(&mut self.calls[index].slots, consume, receiver);
-            self.push_method_result(index, receiver, name, values, span, next)?;
+            if let Some(plan) = self.calls[index].execution.registered_call_plan(instruction) {
+                let result = self.evaluator.eval_indexed_registered_method_dispatch(&plan, receiver, values, span)?;
+                let value = match result {
+                    ControlFlow::Continue(value) => FrameValue::Value(value),
+                    ControlFlow::Break(value) => FrameValue::Break(value),
+                };
+                self.push_value(index, value, next);
+            } else {
+                self.push_method_result(index, receiver, name, values, span, next)?;
+            }
         }
         Ok(())
     }

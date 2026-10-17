@@ -934,12 +934,6 @@ pub(super) fn merge_branch_candidate(
     }
 }
 
-pub(super) fn tail_type_matches_expected(expected: &Type, actual: &Type) -> bool {
-    actual.matches_expected(expected)
-        || (!actual.is_result()
-            && matches!(expected, Type::Result(ok, _) if actual.matches_expected(ok)))
-}
-
 pub(super) fn result_types(ty: &Type) -> Option<(Type, Type)> {
     match ty {
         Type::Result(ok, err) => Some((ok.as_ref().clone(), err.as_ref().clone())),

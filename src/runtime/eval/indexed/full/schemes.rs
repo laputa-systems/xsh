@@ -334,8 +334,9 @@ impl FullBuilder {
                 .push(FullSchemeParam { ty, schema });
         }
         let params = super::table_range(params_start, self.store.scheme_params.len())?;
+        let closed_return = scheme.return_type().closed_ground_type().map(SchemeType::Ground);
         let return_type = self.intern_scheme_type(
-            scheme.return_type(),
+            closed_return.as_ref().unwrap_or_else(|| scheme.return_type()),
             &type_parameters,
             &row_parameters,
         )?;
@@ -528,8 +529,7 @@ impl FullBuilder {
         self.store.checked_expr_types.push(super::FullCheckedExprType {
             instruction,
             type_id,
-            function_ref: None,
-            with_error_source: false,
+            purpose: super::FullCheckedExprPurpose::CheckedContract { function_ref: None, with_error_source: false },
         });
         Ok(())
     }

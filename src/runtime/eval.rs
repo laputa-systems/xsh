@@ -784,17 +784,17 @@ build_id!(BuildTopStmtId);
 
 #[derive(Clone, Debug, Default)]
 struct BuildScratch {
+    producer_demand: Option<ProducerDemand>,
     prepared_schemas: Vec<(Type, Arc<require::PreparedSchema>)>,
     prepared_constants: FxHashMap<crate::syntax::arena::ExprId, LoweredValue>,
     expressions: Vec<BuildExprRow>,
-    /// Exact checker types for callable expressions, structured error constructors,
-    /// and error sources; aligned with `expressions` until instruction encoding.
     checked_expr_types: Vec<Option<CheckedExprType>>,
     /// Lowered identities of checker-selected declarations, aligned with
     /// expressions until instruction encoding.
     checked_call_targets: Vec<Option<CheckedCallTarget>>,
     call_instantiations: Vec<Option<CallInstantiation>>,
     checked_call_result_types: Vec<Option<Type>>,
+    registered_calls: Vec<Option<Arc<crate::sema::schemes::RegisteredCallPlan>>>,
     /// Binary expressions with a checked operand other than Int (a Duration,
     /// even when the result is an Int interval count, or Str concatenation)
     /// prohibit integer-only specialization.
@@ -816,8 +816,33 @@ struct CheckedCallTarget {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct CheckedExprType {
     ty: Type,
-    function_ref: Option<(FunctionName, bool)>,
-    with_error_source: bool,
+    purpose: CheckedExprPurpose,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CheckedExprPurpose {
+    CheckedContract {
+        function_ref: Option<(FunctionName, bool)>,
+        with_error_source: bool,
+    },
+    ProducerContext,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum ProducerDemand {
+    #[default]
+    Absent,
+    Needed,
+}
+
+impl ProducerDemand {
+    fn for_declarations(declarations: &crate::sema::check::CompactDeclOutput) -> Self {
+        if declarations.scheme_bodies.values().any(|facts| !facts.registered_calls().is_empty()) {
+            Self::Needed
+        } else {
+            Self::Absent
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -847,6 +872,7 @@ impl BuildScratch {
         self.checked_call_targets.push(None);
         self.call_instantiations.push(None);
         self.checked_call_result_types.push(None);
+        self.registered_calls.push(None);
         id
     }
 
@@ -913,13 +939,27 @@ impl BuildScratch {
         };
         let checked = CheckedExprType {
             ty,
-            function_ref,
-            with_error_source,
+            purpose: CheckedExprPurpose::CheckedContract { function_ref, with_error_source },
         };
         match fact {
+            Some(existing) if existing.ty == checked.ty && existing.purpose == CheckedExprPurpose::ProducerContext => {
+                *existing = checked;
+                true
+            }
             Some(existing) => *existing == checked,
             None => {
                 *fact = Some(checked);
+                true
+            }
+        }
+    }
+
+    fn record_producer_context(&mut self, id: BuildExprId, ty: Type) -> bool {
+        let Some(fact) = self.checked_expr_types.get_mut(id.index()) else { return false };
+        match fact {
+            Some(existing) => existing.ty == ty,
+            None => {
+                *fact = Some(CheckedExprType { ty, purpose: CheckedExprPurpose::ProducerContext });
                 true
             }
         }

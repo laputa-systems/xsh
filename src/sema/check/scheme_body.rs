@@ -7,80 +7,79 @@ pub(super) fn supports_generalized_body(
     body: BlockId,
     bindings: &ResolvedBindings,
     parameters: &FxHashSet<BindingId>,
-    generic_pure_calls: &FxHashSet<Span>,
+    captures: &FxHashSet<BindingId>,
+    tails: &std::collections::BTreeMap<crate::syntax::arena::StmtId, crate::sema::schemes::SchemeType>,
+    positions: &std::collections::BTreeMap<Span, super::StatementPosition>,
+    pure_calls: &FxHashSet<Span>,
+    registered_calls: &std::collections::BTreeMap<crate::syntax::arena::ExprId, std::sync::Arc<crate::sema::schemes::RegisteredCallPlan>>,
+    types: &std::collections::BTreeMap<crate::syntax::arena::ExprId, crate::sema::schemes::SchemeType>,
 ) -> bool {
+    use crate::syntax::arena::{ArenaBindingTargetKind, ArenaExprOrRun};
     let block = program.arena.block(body);
-    if !program.arena.block_params(block.params).is_empty() {
-        return false;
+    if !program.arena.block_params(block.params).is_empty() { return false; }
+    let statements = program.arena.stmt_ids(block.statements).collect::<Vec<_>>();
+    let Some((&tail, prefix)) = statements.split_last() else { return false };
+    let mut available = parameters.clone();
+    for &statement in prefix {
+        let ArenaStmtKind::Let { target, initializer: ArenaExprOrRun::Expr(value), .. } = program.arena.stmt(statement).kind else { return false };
+        let ArenaBindingTargetKind::Name(name) = program.arena.binding_target(target).kind else { return false };
+        if !is_body_expression(program, bindings, &available, captures, pure_calls, registered_calls, types, value) { return false; }
+        let Some(binding) = bindings.declaration_sites.get(&(program.arena.stmt(statement).span, name)) else { return false };
+        available.insert(*binding);
     }
-    let mut statements = program.arena.stmt_ids(block.statements);
-    let Some(statement) = statements.next() else {
-        return false;
-    };
-    if statements.next().is_some() {
-        return false;
-    }
-    match program.arena.stmt(statement).kind {
-        ArenaStmtKind::TailBareIdent(_) => bindings
-            .tails
-            .get(&statement)
-            .is_some_and(|identity| parameters.contains(identity)),
-        ArenaStmtKind::Expr(expression) => {
-            is_parameter_composition(
-                program,
-                bindings,
-                parameters,
-                generic_pure_calls,
-                expression,
-            )
+    let tail_statement = program.arena.stmt(tail);
+    if positions.get(&tail_statement.span) == Some(&super::StatementPosition::Statement) {
+        match tail_statement.kind {
+            ArenaStmtKind::Expr(expression) if types.get(&expression).is_some_and(|ty| ty.closed_ground_type() == Some(crate::sema::types::Type::Unit)) => {}
+            ArenaStmtKind::Expr(_) | ArenaStmtKind::TailBareIdent(_) => return false,
+            _ => {}
         }
+    }
+    match tail_statement.kind {
+        ArenaStmtKind::TailBareIdent(_) => bindings.tails.get(&tail).is_some_and(|identity| available.contains(identity) || captures.contains(identity) && tails.get(&tail).is_some_and(|ty| ty.closed_ground_type().is_some_and(|ty| !ty.may_hold_resource()))),
+        ArenaStmtKind::Expr(expression)
+        | ArenaStmtKind::Return(Some(ArenaExprOrRun::Expr(expression))) => is_body_expression(program, bindings, &available, captures, pure_calls, registered_calls, types, expression),
         _ => false,
     }
 }
 
-fn is_parameter_composition(
+fn is_body_expression(
     program: &ArenaProgram,
     bindings: &ResolvedBindings,
-    parameters: &FxHashSet<BindingId>,
-    generic_pure_calls: &FxHashSet<Span>,
-    mut expression: crate::syntax::arena::ExprId,
+    available: &FxHashSet<BindingId>,
+    captures: &FxHashSet<BindingId>,
+    pure_calls: &FxHashSet<Span>,
+    registered_calls: &std::collections::BTreeMap<crate::syntax::arena::ExprId, std::sync::Arc<crate::sema::schemes::RegisteredCallPlan>>,
+    types: &std::collections::BTreeMap<crate::syntax::arena::ExprId, crate::sema::schemes::SchemeType>,
+    expression: crate::syntax::arena::ExprId,
 ) -> bool {
-    loop {
+    let mut pending = vec![expression];
+    while let Some(expression) = pending.pop() {
         match program.arena.expr(expression).kind {
             ArenaExprKind::Ident(_) => {
-                return bindings
-                    .expressions
-                    .get(&expression)
-                    .is_some_and(|identity| parameters.contains(identity));
+                if !bindings.expressions.get(&expression).is_some_and(|binding| available.contains(binding)
+                    || captures.contains(binding) && types.get(&expression).is_some_and(|ty| ty.closed_ground_type().is_some_and(|ty| !ty.may_hold_resource()))) { return false; }
             }
-            ArenaExprKind::Field { base, .. } => expression = base,
+            ArenaExprKind::Null | ArenaExprKind::Bool(_) | ArenaExprKind::Int(_) | ArenaExprKind::Float(_) | ArenaExprKind::Str(_) | ArenaExprKind::Bytes(_) | ArenaExprKind::Duration(_) | ArenaExprKind::Regex(_) | ArenaExprKind::PathStr(_) => {}
+            ArenaExprKind::Field { base, .. } => pending.push(base),
             ArenaExprKind::Call { callee, args } => {
-                let call = program.arena.expr(expression);
-                let ArenaExprKind::Ident(_) = program.arena.expr(callee).kind else {
-                    return false;
-                };
-                if bindings.expressions.contains_key(&callee)
-                    || !generic_pure_calls.contains(&call.span)
-                {
-                    return false;
+                if let Some(plan) = registered_calls.get(&expression) {
+                    if plan.receiver.is_some() {
+                        let ArenaExprKind::Field { base, .. } = program.arena.expr(callee).kind else { return false };
+                        pending.push(base);
+                    }
+                } else if !pure_calls.contains(&program.arena.expr(expression).span) { return false; }
+                for argument in program.arena.call_args(args) {
+                    match argument.kind {
+                        ArenaCallArgKind::Positional(value) | ArenaCallArgKind::Named { value, .. } => pending.push(value),
+                        _ => return false,
+                    }
                 }
-                let [argument] = program.arena.call_args(args) else {
-                    return false;
-                };
-                let ArenaCallArgKind::Positional(argument) = &argument.kind else {
-                    return false;
-                };
-                return is_parameter_composition(
-                    program,
-                    bindings,
-                    parameters,
-                    generic_pure_calls,
-                    *argument,
-                );
             }
             _ => return false,
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -134,7 +133,12 @@ mod tests {
                 definition.body,
                 &bindings,
                 &parameters,
+                &FxHashSet::default(),
+                &std::collections::BTreeMap::new(),
+                &std::collections::BTreeMap::new(),
                 generic_pure_calls,
+                &std::collections::BTreeMap::new(),
+                &std::collections::BTreeMap::new(),
             )
         })
     }
@@ -223,16 +227,16 @@ mod tests {
     }
 
     #[test]
-    fn rejects_captures_prefix_statements_and_explicit_returns() {
+    fn accepts_immutable_prefix_and_explicit_return_but_rejects_unproved_capture() {
         assert!(!accepts(
             "var captured = 1\npure read(value: Int) { captured }\n",
             "read"
         ));
-        assert!(!accepts(
+        assert!(accepts(
             "pure prefixed(value: Int) { let copy = value\nvalue }\n",
             "prefixed"
         ));
-        assert!(!accepts(
+        assert!(accepts(
             "pure returned(value: Int) { return value }\n",
             "returned"
         ));

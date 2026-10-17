@@ -1731,6 +1731,9 @@ missing receiver type.
   Elements evaluate once in order, and a failure stops construction.
 - **Records.** Fields may be labeled, quoted (a quoted key containing a dot is
   one key), punned (`{name}`), or spread from a statically known record.
+  Later spreads replace earlier fields, and explicit fields after a spread
+  replace earlier fields. Every entry evaluates once in source order. An
+  explicit field repeated before any spread is an error.
 - **Maps.** A computed key `[expr]: value` makes a brace literal a map, as does
   a non-empty literal in a context expecting `Map`. Computed keys share one key
   domain; constant labels are `Str` keys. Later entries and spreads replace
@@ -3052,15 +3055,41 @@ quantified parameters. Required parameters in `proc` and `stream` declarations,
 callable types, and module contracts still need annotations.
 
 When a checked pure signature retains quantified type or row variables, its
-executable body must consist of one value tail rooted at a parameter. The tail
-may be a bare parameter name, a chain of ordinary required `.field`
-projections, or a chain that also calls statically selected quantified pure
-functions. Each call must supply the target's one required parameter as one
-positional argument. The body cannot contain other statements, an explicit
-`return`, operators, optional field access, indexing, calls to monomorphic or
-dynamically selected functions, or constructed values. The checker reports
-`check.local-inference` when a quantified body falls outside this shape. A
-fully concrete inferred signature has no such body restriction.
+executable body may contain immutable `let` bindings followed by one value
+tail or explicit `return`. Values may be scalar literals, parameter or local
+reads, ground immutable runtime captures, required `.field` projections, or statically
+selected pure calls. User function calls must supply every fixed required
+parameter, by position or name. Registered calls must have a selected pure
+signature with no host effects; their receiver domain and argument layout are
+fixed while checking the declaration. A caller never supplies type evidence
+for choosing that declaration's operations. Unsigned argument and map-key
+contracts keep the ordinary checked conversions and failure propagation.
+
+This body subset excludes mutation, destructuring, operators, branches, loops,
+optional field access, indexing, constructed collections and records,
+interpolated text, dynamically selected calls, expression statements before
+the terminal value, and captured mutable or resource state. Compile-time constant bindings remain outside this
+quantified body subset. Registered calls
+with specialized argument rules, script implementations, or resource receiver
+domains are outside this subset. A registered method may omit only trailing
+defaulted parameters. Calls to user functions with defaulted or rest
+parameters remain outside this body subset. The checker reports
+`check.local-inference` for unsupported quantified body shapes. A fully
+concrete inferred signature has no such body restriction.
+
+Ordinary ground pure helpers called from a quantified body keep their usual
+syntax, including branches, loops, mutation, patterns, defaults, rest arguments,
+and collection callbacks. The compiler verifies their actual producers against
+the selected operation contracts. These helpers do not acquire quantified body
+restrictions.
+
+A checked value return keeps an explicit `Bool` value, including `false`.
+Closed ground `Result` returns preserve an existing result envelope or wrap a
+plain success value under the ordinary return rules. A `Result` whose success
+kind is itself a bare quantified parameter still blocks lowering. Statement
+assertion or discard elaboration is outside this quantified body subset;
+annotated `Unit` returns are supported when their terminal checked value is
+already `Unit`.
 
 At a direct call to an inferred quantified pure declaration, supply all fixed
 required parameters first. Zero or more trailing rest items or list splices may

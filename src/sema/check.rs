@@ -445,7 +445,8 @@ pub use self::compact::{
     CompactBodyFacts, CompactDeclOutput, CompactFunctionSig, CompactTypeDefInfo,
 };
 use self::expr::expr_ty_auto_propagates;
-use self::types::{collection_item_ty, result_types, tail_type_matches_expected};
+use self::types::{collection_item_ty, result_types};
+use super::types::tail_type_matches_expected;
 
 /// The checked purpose of a statement remains fixed when its value is unused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1116,11 +1117,27 @@ impl PendingFunctionSig {
         }
     }
 
+    pub(super) fn generalized_registered_calls(&self) -> Option<&BTreeMap<ExprId, Arc<super::schemes::RegisteredCallPlan>>> {
+        match &self.callable {
+            PendingCallable::Provisional(_) => None,
+            PendingCallable::Generalized(callable) => Some(&callable.registered_calls),
+        }
+    }
+
+    pub(super) fn generalized_read_bindings(&self) -> Option<&std::collections::BTreeSet<BindingId>> {
+        match &self.callable {
+            PendingCallable::Provisional(_) => None,
+            PendingCallable::Generalized(callable) => Some(&callable.read_bindings),
+        }
+    }
+
     pub(super) fn generalize(
         &mut self,
         callable: Arc<super::schemes::CallableScheme>,
         body_types: BTreeMap<ExprId, super::schemes::SchemeType>,
         tail_types: BTreeMap<StmtId, super::schemes::SchemeType>,
+        registered_calls: BTreeMap<ExprId, Arc<super::schemes::RegisteredCallPlan>>,
+        read_bindings: std::collections::BTreeSet<BindingId>,
     ) {
         assert!(
             matches!(self.callable, PendingCallable::Provisional(_)),
@@ -1130,6 +1147,8 @@ impl PendingFunctionSig {
             callable,
             body_types,
             tail_types,
+            registered_calls,
+            read_bindings,
         });
     }
 }
@@ -1139,6 +1158,8 @@ struct GeneralizedCallable {
     callable: Arc<super::schemes::CallableScheme>,
     body_types: BTreeMap<ExprId, super::schemes::SchemeType>,
     tail_types: BTreeMap<StmtId, super::schemes::SchemeType>,
+    registered_calls: BTreeMap<ExprId, Arc<super::schemes::RegisteredCallPlan>>,
+    read_bindings: std::collections::BTreeSet<BindingId>,
 }
 
 #[derive(Clone, Debug)]

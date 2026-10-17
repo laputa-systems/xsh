@@ -234,6 +234,10 @@ impl SemanticPools {
             .ok_or_else(|| IrVerifyError::new("signature return type id is invalid"))
     }
 
+    pub(super) fn signature_effects_empty(&self, id: SignatureId) -> Result<bool, IrVerifyError> {
+        Ok(signature_effect_count(self.signature_payload(id)?)? == 0)
+    }
+
     pub(super) fn signature_has_error_effect(
         &self,
         id: SignatureId,

@@ -90,10 +90,51 @@ pub(crate) struct RowEvidence {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum RegisteredArgumentCheck {
+    Unsigned(Type),
+    UIntMapKey,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RegisteredCallPlan {
+    pub(crate) receiver: Option<crate::modules::MethodReceiver>,
+    pub(crate) name: Arc<str>,
+    pub(crate) signature: &'static crate::modules::ModuleFnSig,
+    pub(crate) argument_slots: Arc<[usize]>,
+    pub(crate) argument_checks: Arc<[Option<RegisteredArgumentCheck>]>,
+}
+
+impl PartialEq for RegisteredCallPlan {
+    fn eq(&self, other: &Self) -> bool {
+        self.receiver == other.receiver
+            && self.name == other.name
+            && std::ptr::eq(self.signature, other.signature)
+            && self.argument_slots == other.argument_slots
+            && self.argument_checks == other.argument_checks
+    }
+}
+
+impl Eq for RegisteredCallPlan {}
+
+impl RegisteredCallPlan {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + self.name.len()
+            + std::mem::size_of_val(self.argument_slots.as_ref())
+            + std::mem::size_of_val(self.argument_checks.as_ref())
+            + self.argument_checks.iter().flatten().map(|check| match check {
+                RegisteredArgumentCheck::Unsigned(ty) => ty.retained_bytes().saturating_sub(std::mem::size_of::<Type>()),
+                RegisteredArgumentCheck::UIntMapKey => 0,
+            }).sum::<usize>()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SchemeBodyFacts {
     scheme: Arc<TypeScheme>,
     expression_types: BTreeMap<ExprId, SchemeType>,
     tail_types: BTreeMap<StmtId, SchemeType>,
+    registered_calls: BTreeMap<ExprId, Arc<RegisteredCallPlan>>,
+    read_bindings: BTreeSet<super::check::BindingId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -556,7 +597,27 @@ impl SchemeBodyFacts {
             scheme,
             expression_types,
             tail_types,
+            registered_calls: BTreeMap::new(),
+            read_bindings: BTreeSet::new(),
         })
+    }
+
+    pub(crate) fn with_registered_calls(mut self, calls: BTreeMap<ExprId, Arc<RegisteredCallPlan>>) -> Self {
+        self.registered_calls = calls;
+        self
+    }
+
+    pub(crate) fn with_read_bindings(mut self, bindings: BTreeSet<super::check::BindingId>) -> Self {
+        self.read_bindings = bindings;
+        self
+    }
+
+    pub(crate) fn read_bindings(&self) -> &BTreeSet<super::check::BindingId> {
+        &self.read_bindings
+    }
+
+    pub(crate) fn registered_calls(&self) -> &BTreeMap<ExprId, Arc<RegisteredCallPlan>> {
+        &self.registered_calls
     }
 
     pub(crate) fn scheme(&self) -> &Arc<TypeScheme> {
@@ -582,6 +643,9 @@ impl SchemeBodyFacts {
                     .map(SchemeType::retained_bytes)
                     .sum::<usize>(),
             )
+            .saturating_add(self.read_bindings.len() * size_of::<super::check::BindingId>())
+            .saturating_add(self.registered_calls.len() * size_of::<(ExprId, Arc<RegisteredCallPlan>)>())
+            .saturating_add(self.registered_calls.values().map(|plan| plan.retained_bytes()).sum::<usize>())
             .saturating_add(self.tail_types.len() * size_of::<(StmtId, SchemeType)>())
             .saturating_add(
                 self.tail_types
@@ -734,6 +798,14 @@ impl SchemeType {
             }
             Self::Union(members) => members.iter().any(Self::contains_parameter),
             Self::Ground(_) => false,
+        }
+    }
+
+    pub(crate) fn matches_body_return(&self, expected: &Self) -> bool {
+        if self == expected { return true; }
+        match (self.closed_ground_type(), expected.closed_ground_type()) {
+            (Some(actual), Some(expected)) => super::types::tail_type_matches_expected(&expected, &actual),
+            _ => false,
         }
     }
 

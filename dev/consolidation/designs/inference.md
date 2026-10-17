@@ -80,14 +80,63 @@ contract and must not become a unification variable.
 
 ## Current checker and executor boundary
 
-The accepted rank-1 design above is broader than the current executable slice.
-When a pure signature retains quantified type or row variables, the checker
-accepts a body only when it has one value tail rooted at a parameter. The tail
-may read the parameter, project required fields, or compose those values
-through statically selected quantified pure functions. Each call supplies one
-positional argument to a target with one required parameter. It reports `check.local-inference`
-for other quantified body shapes. A fully concrete inferred signature does not
-use this body gate.
+The executable quantified pure body subset supports immutable `let` sequencing
+and one terminal value or explicit return. Expressions may read parameters,
+initialized locals, or ground immutable runtime captures; project required fields;
+use scalar literals; and call statically selected pure functions or registered
+operations. User calls supply all fixed required arguments. Registered calls
+retain the checker's canonical signature, receiver domain, and source argument
+layout. They require native implementations, standard argument and semantic
+rules, and no host effects. Methods may omit trailing defaults. Checked unsigned argument contracts reuse ordinary value checks and unsigned
+map-key propagation, preserving physical integer storage and source argument
+spans. Source argument checks finish before the next argument is evaluated;
+only initialized operand reads are reordered to checked parameter slots. Runtime
+receiver dispatch uses the verified domain to call the existing host helper.
+
+Mutation, destructuring, operators, branches, loops, optional access, indexing,
+constructed aggregates, interpolation, dynamic calls, nonterminal expression
+statements, mutable or resource captures, compile-time constant bindings, and calls to defaulted or rest user
+functions remain outside this subset. Specialized registered semantic rules,
+script implementations, and resource receiver domains also remain outside it.
+The checker reports `check.local-inference` for unsupported body shapes. A
+fully concrete inferred signature does not use this gate.
+
+Ordinary ground pure helpers retain the ordinary language grammar. The Full IR
+verifier closes their actual return producers, incoming arguments, and lexical
+writers before accepting values supplied to selected registered operations.
+Inline collection callback returns satisfy the enclosing function header.
+Callback tail values determine the collection stage output.
+
+`CheckedExprPurpose` separates authenticated expression contracts from producer
+input contexts. A context supplies an expected closed type and executable owner.
+It never proves its own producer. Lowering collects input candidates only when
+the selected emitted scope contains registered scheme plans. The normal verifier
+uses authenticated contracts and structural derivation first, independently
+closes needed candidates, and publishes only contexts it consumed. Sealed
+verification rejects missing, duplicate, unused, wrongly owned, or changed rows.
+The verifier runs once before publication.
+
+The producer index exists only during verification. Bindings distinguish header
+parameters, capture identities, and scoped declarations. A use resolves the
+nearest visible declaration before checking every writer in that lifetime.
+Disjoint declarations may reuse physical slots. A declaration cannot overwrite
+an active parameter, capture, or outer binding. The index and pending candidates
+drop before the prepared program reports retained bytes. Existing work budgets
+charge producer traversal, pattern projection, and prepared default values.
+Demanded loop values come from the normal verified return-flow summary, keyed
+by their executable owner and actual loop. The producer index shares that
+ephemeral summary; it does not rebuild a flow graph. Reachable inline callback
+returns retain their enclosing header obligation, while callback tails are
+derived only when the callback can complete.
+
+Ground `Result` conversion uses the same tail-compatibility rule as the
+ordinary checker and the existing fixed return kind. It preserves an envelope
+or wraps a plain success. Fully closed return types publish through the existing
+ground scheme representation, including structural types with unsigned fields,
+so the fixed return header retains ordinary unsigned checks. Bare-parameter `Result[T]` physical returns and
+statement assertion/discard elaboration remain limits. A checked `Bool`
+value return preserves `false`; an annotated `Unit` return requires a terminal
+checked `Unit` value in this subset.
 
 When a physical parameter or return kind is itself a bare quantified type
 parameter (`SchemeType::Parameter`), the indexed lowerer represents that kind
@@ -293,17 +342,26 @@ Store ground substitutions and caller-scoped symbolic substitutions with row
 evidence in `CompactBodyFacts.call_instantiations`, keyed by call `ExprId`. Keep call
 targets and argument slots in the existing `selected_function_calls` and
 `argument_bindings` facts. Do not copy those decisions into
-`CallInstantiation`. Generic bodies contain parameter reads, required-label
-projections, and statically selected unary quantified pure calls in one chain.
+`CallInstantiation`. Generalized body facts also retain each registered call's
+selected canonical signature, receiver domain, and argument layout. Their
+expression types use the callable's existing generalization mapping. A
+symbolic immutable local transfers its type authority from ground binding
+facts to its initializer's scheme fact; inference identities never enter the
+published ground maps.
 
 The lowerer consumes each `SchemeBodyFacts` once and emits the generic body
 once. Encode its binder-scoped types with the function in `FullProgram`.
-`FullVerifier` checks binder scope, body expression types, field projections,
-and the declared return scheme once under that binder environment. At each call
-it checks the existing target and argument slots, then validates the concrete
-type and row substitution. Reject an out-of-scope binder, missing required
-field, inconsistent parameter or return type, or escaped inference ID. The
-executor reads only the verified program and performs no inference.
+The lowerer emits existing immutable slots and call instructions in source
+order. Operands run before their stored reads are arranged into parameter
+slots. `FullVerifier` checks binder scope, initialized reads, unique slot
+writers, capture ownership, expression types, required fields, pure call
+contracts, and the terminal return under that binder environment. It validates
+one already selected registry signature by deterministic template substitution;
+it does not search candidates. Direct generic calls retain their existing
+symbolic type and row substitution proof. Missing or orphan call plans,
+out-of-scope binders, unproved fields, inconsistent storage or return types,
+and escaped inference IDs are rejected. The executor reads only the verified
+program and performs no inference.
 
 Unification operates on representatives and shared structural nodes. It checks
 the occurs condition before binding a type or row variable. Binding lowers the

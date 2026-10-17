@@ -396,8 +396,49 @@ struct FullValidation {
 struct FullCheckedExprType {
     instruction: u32,
     type_id: TypeId,
-    function_ref: Option<(FunctionName, bool)>,
-    with_error_source: bool,
+    purpose: FullCheckedExprPurpose,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FullCheckedExprPurpose {
+    CheckedContract {
+        function_ref: Option<(FunctionName, bool)>,
+        with_error_source: bool,
+    },
+    ProducerContext(ExecutableOwner),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExecutableOwner {
+    Function(IrFunctionId),
+    Driver(usize),
+}
+
+impl ExecutableOwner {
+    fn from_raw(owner: u32) -> Result<Self, IrVerifyError> {
+        match driver_owner_index(owner) {
+            Some(step) => Ok(Self::Driver(step)),
+            None => IrFunctionId::from_raw(owner).map(Self::Function)
+                .ok_or_else(|| IrVerifyError::new("producer context owner is invalid")),
+        }
+    }
+}
+
+impl FullCheckedExprType {
+    fn function_ref(self) -> Option<(FunctionName, bool)> {
+        match self.purpose {
+            FullCheckedExprPurpose::CheckedContract { function_ref, .. } => function_ref,
+            FullCheckedExprPurpose::ProducerContext(_) => None,
+        }
+    }
+
+    fn with_error_source(self) -> bool {
+        matches!(self.purpose, FullCheckedExprPurpose::CheckedContract { with_error_source: true, .. })
+    }
+
+    fn is_contract(self) -> bool {
+        matches!(self.purpose, FullCheckedExprPurpose::CheckedContract { .. })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -406,15 +447,10 @@ struct FullCheckedCallTarget {
     function: IrFunctionId,
 }
 
-/// What a pipeline stage's parameter slot receives.
-enum PipelineStageSlotRole {
-    /// The item the stage processes.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::runtime::eval) enum PipelineStageSlotRole {
     Item,
-    /// A fold accumulator, which has no producer type independent of the
-    /// fold's own block.
     Accumulator,
-    /// The item a fused map-reduce stage reduces: its map value, flattened
-    /// when the fused flat-map stage was an identity.
     ReducedItem { value: usize, flatten: bool },
 }
 
@@ -435,11 +471,17 @@ enum CallableAssignmentPathStep {
     Index,
 }
 
+#[derive(Clone, Copy)]
+struct FunctionSignatureTarget {
+    signature: SignatureId,
+    function: IrFunctionId,
+}
+
 #[derive(Clone, Copy, Default)]
 enum FunctionSignatureLookup {
     #[default]
     Missing,
-    Unique(SignatureId),
+    Unique(FunctionSignatureTarget),
     Ambiguous,
 }
 
@@ -449,9 +491,85 @@ struct FunctionIdentitySignatures {
     proc: FunctionSignatureLookup,
 }
 
+macro_rules! pipeline_stage_input_slots {
+    ($stage:expr, $row:ident, $index:expr) => {{
+        use PipelineStageSlotRole::{Accumulator, Item, ReducedItem};
+        match $stage {
+            $row::Where { slot, .. }
+            | $row::WhereBlock { slot, .. }
+            | $row::Map { slot, .. }
+            | $row::MapBlock { slot, .. }
+            | $row::FlatMap { slot, .. }
+            | $row::FlatMapBlock { slot, .. }
+            | $row::ParMap { slot, .. }
+            | $row::ParMapBlock { slot, .. }
+            | $row::Tee { slot, .. }
+            | $row::Each { slot, .. }
+            | $row::SortBy { slot, .. }
+            | $row::GroupBy { slot, .. }
+            | $row::CountBy { slot, .. }
+            | $row::Any { slot, .. }
+            | $row::AnyBlock { slot, .. }
+            | $row::All { slot, .. }
+            | $row::AllBlock { slot, .. }
+            | $row::UniqueBy { slot, .. } => vec![(*slot, Item)],
+            $row::ReduceBy { item_slot, .. }
+            | $row::ReduceByConfigured { item_slot, .. } => vec![(*item_slot, Item)],
+            $row::Fold {
+                acc_slot, item_slot, ..
+            } => vec![(*item_slot, Item), (*acc_slot, Accumulator)],
+            $row::ParMapFlatMapReduceBy {
+                slot,
+                value,
+                flatten,
+                reduce_item_slot,
+                ..
+            } => vec![
+                (*slot, Item),
+                (
+                    *reduce_item_slot,
+                    ReducedItem {
+                        value: ($index)(*value),
+                        flatten: *flatten,
+                    },
+                ),
+            ],
+            $row::TextLines
+            | $row::JsonLines
+            | $row::BytesChunks { .. }
+            | $row::BatchCount { .. }
+            | $row::BatchMaxArgv { .. }
+            | $row::BatchMaxBytes { .. }
+            | $row::BatchLimits { .. }
+            | $row::Shuffle { .. }
+            | $row::TablePrint { .. }
+            | $row::TablePrintConfigured { .. }
+            | $row::Enumerate
+            | $row::Zip { .. }
+            | $row::Sort { .. }
+            | $row::Count
+            | $row::Sum
+            | $row::Collect
+            | $row::First
+            | $row::Last
+            | $row::Min
+            | $row::Max
+            | $row::Take(_)
+            | $row::Drop(_)
+            | $row::Repeat { .. }
+            | $row::Range { .. } => Vec::new(),
+        }
+    }};
+}
+
 enum CheckedRecordEntry {
     Field(Name, usize),
     Spread(usize),
+}
+
+enum CheckedRecordFieldWriter {
+    Value(usize),
+    Spread { instruction: usize, fields: Arc<Type> },
 }
 
 /// Shares bounded target lookup between checked references and module exports.
@@ -489,7 +607,7 @@ impl FunctionSignatureIndex {
             };
             *lookup = match (function.contract, *lookup) {
                 (FullCallableContract::Ground(signature), FunctionSignatureLookup::Missing) => {
-                    FunctionSignatureLookup::Unique(signature)
+                    FunctionSignatureLookup::Unique(FunctionSignatureTarget { signature, function: IrFunctionId::new(index).map_err(|_| IrVerifyError::new("function signature target id is invalid"))? })
                 }
                 (_, FunctionSignatureLookup::Missing)
                 | (_, FunctionSignatureLookup::Unique(_))
@@ -510,7 +628,7 @@ impl FunctionSignatureIndex {
             .get(&(Some(owner), name))
             .map(|signatures| if pure { &signatures.pure } else { &signatures.proc });
         match lookup {
-            Some(FunctionSignatureLookup::Unique(signature)) => Ok(*signature),
+            Some(FunctionSignatureLookup::Unique(target)) => Ok(target.signature),
             Some(FunctionSignatureLookup::Ambiguous) => Err(IrVerifyError::new(
                 "registered module function target is ambiguous",
             )),
@@ -613,6 +731,7 @@ struct FullStore {
     wire_enums: Vec<Arc<crate::sema::wire_enums::WireEnumMapping>>,
     prepared_schemas: Vec<Arc<super::super::require::PreparedSchema>>,
     prepared_module_call_plans: Vec<Arc<crate::runtime::eval::ModuleCallPlan>>,
+    registered_calls: BTreeMap<u32, Arc<crate::sema::schemes::RegisteredCallPlan>>,
     locations: Vec<IrLocation>,
     location_sources: Vec<SourceId>,
     runtime_ops: Vec<RuntimeOp>,
@@ -689,6 +808,7 @@ impl Default for FullStore {
             wire_enums: Vec::new(),
             prepared_schemas: Vec::new(),
             prepared_module_call_plans: Vec::new(),
+            registered_calls: BTreeMap::new(),
             locations: Vec::new(),
             location_sources: Vec::new(),
             runtime_ops: Vec::new(),
@@ -873,6 +993,8 @@ impl FullStore {
                 * size_of::<Arc<crate::sema::wire_enums::WireEnumMapping>>()
             + self.prepared_module_call_plans.capacity()
                 * size_of::<Arc<crate::runtime::eval::ModuleCallPlan>>()
+            + self.registered_calls.len() * size_of::<(u32, Arc<crate::sema::schemes::RegisteredCallPlan>)>()
+            + self.registered_calls.values().map(|plan| plan.retained_bytes()).sum::<usize>()
             + self.prepared_regexes.capacity() * size_of::<RegexValue>()
             + self
                 .prepared_regexes
@@ -1329,6 +1451,7 @@ impl FullProgram {
         owned_blocks: &FxHashMap<u32, usize>,
         in_place_marks: &mut [bool],
         function_signature_index: Arc<FunctionSignatureIndex>,
+        producer_index: &mut verify_schemes::GroundProducerIndex,
     ) -> Result<(), IrVerifyError> {
         if self.store.driver_root == IR_NONE {
             if !self.store.driver_writers.is_empty() || !self.store.binding_identities.is_empty() {
@@ -1406,7 +1529,9 @@ impl FullProgram {
             owned_blocks,
             in_place_marks,
             &function_signature_index,
+            producer_index,
         )?;
+        producer_index.set_binding_writers(&identity_writers)?;
         if program_states.iter().any(|state| *state != 2)
             || step_states.iter().any(|state| *state != 2)
             || writer_states.iter().any(|state| *state != 2)
@@ -1465,6 +1590,7 @@ impl FullProgram {
         owned_blocks: &FxHashMap<u32, usize>,
         in_place_marks: &mut [bool],
         function_signature_index: &Arc<FunctionSignatureIndex>,
+        producer_index: &mut verify_schemes::GroundProducerIndex,
     ) -> Result<(), IrVerifyError> {
         let index = raw
             .checked_sub(1)
@@ -1515,6 +1641,7 @@ impl FullProgram {
                 program_owner,
                 &visible_bindings,
                 &registered_module_types,
+                producer_index,
             )?;
             if let Some((namespace, module_type)) = registered_import {
                 use std::collections::hash_map::Entry;
@@ -1565,6 +1692,7 @@ impl FullProgram {
         program_owner: u32,
         visible_bindings: &FxHashMap<u32, u32>,
         registered_module_types: &FxHashMap<Name, RegisteredModuleType>,
+        producer_index: &mut verify_schemes::GroundProducerIndex,
     ) -> Result<Option<(Name, Option<TypeId>)>, IrVerifyError> {
         let step = self.store.driver_steps[step_index];
         if step.tag != FullDriverTag::Use && step.registered_module_type != IR_NONE {
@@ -1705,6 +1833,7 @@ impl FullProgram {
                 owned_blocks,
                 in_place_marks,
                 function_signature_index,
+                producer_index,
             )?;
         }
         let mut registered_import = None;
@@ -1743,6 +1872,7 @@ impl FullProgram {
                     identity_writers,
                 )?;
             }
+            if !self.store.registered_calls.is_empty() { producer_index.record_module_exports(&self.store, decoder.owner, &exports)?; }
             registered_import = Some((namespace, module_type));
         }
         decoder.finish_function()?;
@@ -1752,6 +1882,7 @@ impl FullProgram {
         decoder.verify_callable_slot_initializers()?;
         decoder.verify_temporary_driver_slot_types()?;
         decoder.copy_in_place_marks_into(in_place_marks)?;
+        producer_index.record(&decoder)?;
         Ok(registered_import)
     }
 
@@ -2598,6 +2729,7 @@ struct FullCheckpoint {
     binding_identities: usize,
     driver_root: u32,
     checked_expr_types: usize,
+    producer_contexts: usize,
     checked_call_targets: usize,
     scheme_types: usize,
     scheme_fields: usize,
@@ -2643,6 +2775,8 @@ pub(in crate::runtime::eval) struct FullBuilder {
     current_owner: Option<u32>,
     current_slot_count: u32,
     active_scratch: Option<Rc<RefCell<BuildScratch>>>,
+    producer_demand: crate::runtime::eval::ProducerDemand,
+    producer_contexts: Vec<(u32, ExecutableOwner, Arc<Type>)>,
     active_scheme: Option<FullSchemeId>,
     active_scheme_body_types: BTreeMap<BuildExprId, SchemeType>,
     active_scheme_tail_types: BTreeMap<BuildStmtId, SchemeType>,
@@ -2678,7 +2812,7 @@ impl FullBuilder {
         Ok(())
     }
 
-    fn declared_pattern_fields(
+    pub(in crate::runtime::eval) fn declared_pattern_fields(
         declarations: &CompactDeclOutput,
         key: CheckedPatternVariantKey,
     ) -> Option<Vec<CheckedPatternField>> {
@@ -2859,7 +2993,7 @@ impl FullBuilder {
         let headers = (0..self.store.functions.len())
             .map(|_| std::sync::OnceLock::new())
             .collect();
-        let program = FullProgram {
+        let mut program = FullProgram {
             store: self.store,
             sources,
             symbols,
@@ -2868,10 +3002,18 @@ impl FullBuilder {
             headers,
             identities: std::sync::OnceLock::new(),
         };
-        FullVerifier::verify(&program).map_err(|error| {
-            IrBuildError::format("full_ir_verification", None, 0, 0)
-                .with_detail(Some(error.message))
+        let contexts = FullVerifier::verify_with_contexts(&program, verify_schemes::ProducerContexts::Pending(&self.producer_contexts)).map_err(|error| {
+            IrBuildError::format("full_ir_verification", None, 0, 0).with_detail(Some(error.message))
         })?;
+        for (instruction, owner, ty) in contexts {
+            let type_id = self.semantic.intern_type(&mut program.store.semantic, &ty)?;
+            let position = program.store.checked_expr_types.partition_point(|fact| fact.instruction < instruction);
+            if program.store.checked_expr_types.get(position).is_some_and(|fact| fact.instruction == instruction) {
+                return Err(IrBuildError::format("producer_context_duplicate", None, 0, instruction as usize));
+            }
+            program.store.checked_expr_types.insert(position, FullCheckedExprType { instruction, type_id, purpose: FullCheckedExprPurpose::ProducerContext(owner) });
+        }
+        program.store.checked_expr_types.shrink_to_fit();
         Ok(program)
     }
 
@@ -3012,7 +3154,9 @@ impl FullBuilder {
         symbols: crate::symbol::SymbolOwner,
     ) -> Result<FullProgram, IrBuildError> {
         let mut builder = Self::new(source_id);
-        builder.reserve_function_keys(super::super::lower::compact_function_keys(program, scope))?;
+        let selection = super::super::lower::compact_function_selection(program, declarations, scope);
+        builder.producer_demand = selection.producer_demand;
+        builder.reserve_function_keys(selection.keys)?;
         let mut pures = rustc_hash::FxHashSet::default();
         let mut procs = rustc_hash::FxHashSet::default();
         let mut qualified_pures = rustc_hash::FxHashSet::default();
@@ -3025,6 +3169,7 @@ impl FullBuilder {
             &sources,
             scope,
             stdlib_linkage,
+            selection.producer_demand,
             |mut unit| {
                 builder.predeclare(&[&unit])?;
                 let body = unit.take_lowered_body().ok_or_else(|| {
@@ -3086,6 +3231,7 @@ impl FullBuilder {
             &sources,
             &functions,
             scope,
+            selection.producer_demand,
         );
         builder.register_checked_pattern_variants(&driver.scratch.borrow(), declarations)?;
         let source_statements = program
@@ -4345,6 +4491,7 @@ impl FullBuilder {
             binding_identities: self.store.binding_identities.len(),
             driver_root: self.store.driver_root,
             checked_expr_types: self.store.checked_expr_types.len(),
+            producer_contexts: self.producer_contexts.len(),
             checked_call_targets: self.store.checked_call_targets.len(),
             scheme_types: self.store.scheme_types.len(),
             scheme_fields: self.store.scheme_fields.len(),
@@ -4379,6 +4526,7 @@ impl FullBuilder {
 
     fn rewind(&mut self, checkpoint: FullCheckpoint) {
         self.store.tags.truncate(checkpoint.tags);
+        self.store.registered_calls.retain(|instruction, _| (*instruction as usize) < checkpoint.tags);
         self.store.resource_transfers.truncate(checkpoint.tags);
         self.store
             .checked_call_target_required
@@ -4408,6 +4556,7 @@ impl FullBuilder {
             .binding_identities
             .truncate(checkpoint.binding_identities);
         self.store.driver_root = checkpoint.driver_root;
+        self.producer_contexts.truncate(checkpoint.producer_contexts);
         self.store
             .checked_expr_types
             .truncate(checkpoint.checked_expr_types);
@@ -4984,6 +5133,10 @@ pub(in crate::runtime::eval) struct FullExecution<'p> {
 }
 
 impl<'p> FullExecution<'p> {
+    pub(in crate::runtime::eval) fn registered_call_plan(&self, instruction: u32) -> Option<Arc<crate::sema::schemes::RegisteredCallPlan>> {
+        self.store().registered_calls.get(&instruction).cloned()
+    }
+
     fn new(
         program: ProgramOwner<'p>,
         owner: u32,
@@ -5336,6 +5489,15 @@ impl<'a> FullCursor<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum CheckedValueProjection {
+    Field(Name),
+    Element,
+    IterationItem,
+    ResultPayload(bool),
+    TagField { type_name: Name, name: Name, field: usize },
+}
+
 pub(in crate::runtime::eval) struct FullDecoder<'a> {
     store: &'a FullStore,
     owner: u32,
@@ -5354,7 +5516,7 @@ pub(in crate::runtime::eval) struct FullDecoder<'a> {
     /// captures, fail-closed scalar statements) never enter it.
     proven_callable_writers: RefCell<BTreeSet<usize>>,
     function_signature_index: Option<Arc<FunctionSignatureIndex>>,
-    return_analysis: RefCell<Option<IndexedReturnAnalysis>>,
+    return_analysis: RefCell<Option<ReturnAnalysisSource>>,
     verified: bool,
 }
 
@@ -6007,14 +6169,12 @@ impl<'a> FullDecoder<'a> {
                 .functions
                 .get(function.index())
                 .ok_or_else(|| IrVerifyError::new("typed call owner is out of bounds"))?;
-            let FullCallableContract::Ground(signature) = function.contract else {
-                return Ok(None);
-            };
             let params = function
                 .params
                 .bounds(self.store.params.len())
                 .ok_or_else(|| IrVerifyError::new("function parameter range is invalid"))?;
             if slot < params.len() {
+                let FullCallableContract::Ground(signature) = function.contract else { return Ok(None) };
                 let parameter = params.start + slot;
                 let validation = self
                     .store
@@ -7019,11 +7179,14 @@ impl<'a> FullDecoder<'a> {
             | schema::StmtView::LetRecord { target, .. } => {
                 self.comp_target_written_slots(target, &mut written_slots)?;
             }
-            schema::StmtView::ScanLines {
-                text_slot,
-                line_slot,
-                ..
-            } => written_slots.extend([text_slot, line_slot]),
+            schema::StmtView::ScanLines { line_slot, mut checks, .. } => {
+                written_slots.push(line_slot);
+                for check in &mut checks { written_slots.push(check?.counter_slot); }
+            }
+            schema::StmtView::ScanBytes { config } => written_slots.extend([
+                config.block_depth_slot, config.code_seen_slot, config.comment_seen_slot,
+                config.in_string_slot, config.string_delim_slot, config.escaped_slot,
+            ]),
             _ => {}
         }
         written_slots.sort_unstable();
@@ -7677,7 +7840,7 @@ impl<'a> FullDecoder<'a> {
             .checked_expr_types
             .binary_search_by_key(&instruction, |fact| fact.instruction)
             .ok()
-            .map(|index| self.store.checked_expr_types[index].type_id))
+            .and_then(|index| { let fact = self.store.checked_expr_types[index]; fact.is_contract().then_some(fact.type_id) }))
     }
 
     fn expression_is_result_unit(&self, instruction: usize) -> Result<bool, IrVerifyError> {
@@ -7764,12 +7927,26 @@ impl<'a> FullDecoder<'a> {
     fn return_analysis(&self) -> Result<std::cell::Ref<'_, IndexedReturnAnalysis>, IrVerifyError> {
         if self.return_analysis.borrow().is_none() {
             let analysis = IndexedReturnAnalysis::build(self)?;
-            *self.return_analysis.borrow_mut() = Some(analysis);
+            *self.return_analysis.borrow_mut() = Some(ReturnAnalysisSource::Owned(analysis));
         }
         Ok(std::cell::Ref::map(
             self.return_analysis.borrow(),
-            |analysis| analysis.as_ref().expect("return analysis was initialized"),
+            |analysis| match analysis.as_ref().expect("return analysis was initialized") {
+                ReturnAnalysisSource::Owned(analysis) => analysis,
+                ReturnAnalysisSource::Shared(analysis) => analysis,
+            },
         ))
+    }
+
+    fn share_return_analysis(&self) -> Result<Rc<IndexedReturnAnalysis>, IrVerifyError> {
+        drop(self.return_analysis()?);
+        let mut source = self.return_analysis.borrow_mut();
+        let analysis = match source.take().expect("return analysis was initialized") {
+            ReturnAnalysisSource::Owned(analysis) => Rc::new(analysis),
+            ReturnAnalysisSource::Shared(analysis) => analysis,
+        };
+        *source = Some(ReturnAnalysisSource::Shared(Rc::clone(&analysis)));
+        Ok(analysis)
     }
 
     fn loop_has_reachable_break(&self, loop_instruction: usize) -> Result<bool, IrVerifyError> {
@@ -7832,10 +8009,10 @@ impl<'a> FullDecoder<'a> {
         Ok(sources)
     }
 
-    fn function_reference_signature(
+    fn function_reference_target(
         &self,
         function: decode::FunctionNameView,
-    ) -> Result<(SignatureId, bool), IrVerifyError> {
+    ) -> Result<(IrFunctionId, SignatureId, bool), IrVerifyError> {
         let (name, namespace) = match function {
             decode::FunctionNameView::Name(name) => (name, None),
             decode::FunctionNameView::Qualified(name) => (name.member, Some(name.namespace)),
@@ -7847,11 +8024,11 @@ impl<'a> FullDecoder<'a> {
         let lookup = index.functions.get(&(namespace, name));
         let result = match lookup {
             Some(signatures) => match (&signatures.pure, &signatures.proc) {
-                (FunctionSignatureLookup::Unique(signature), FunctionSignatureLookup::Missing) => {
-                    Some((*signature, true))
+                (FunctionSignatureLookup::Unique(target), FunctionSignatureLookup::Missing) => {
+                    Some((target.function, target.signature, true))
                 }
-                (FunctionSignatureLookup::Missing, FunctionSignatureLookup::Unique(signature)) => {
-                    Some((*signature, false))
+                (FunctionSignatureLookup::Missing, FunctionSignatureLookup::Unique(target)) => {
+                    Some((target.function, target.signature, false))
                 }
                 (FunctionSignatureLookup::Missing, FunctionSignatureLookup::Missing) => None,
                 _ => {
@@ -7871,6 +8048,13 @@ impl<'a> FullDecoder<'a> {
                 "function reference `{target}` has no checked signature"
             ))
         })
+    }
+
+    fn function_reference_signature(
+        &self,
+        function: decode::FunctionNameView,
+    ) -> Result<(SignatureId, bool), IrVerifyError> {
+        self.function_reference_target(function).map(|(_, signature, pure)| (signature, pure))
     }
 
     fn require_checked_child_type(
@@ -7945,6 +8129,29 @@ impl<'a> FullDecoder<'a> {
             }
         }
         Ok(())
+    }
+
+    fn checked_record_field_writers(
+        &self,
+        entries: &mut ListView<'a, LoweredRecordEntry>,
+        mut spread_type: impl FnMut(usize) -> Result<Arc<Type>, IrVerifyError>,
+    ) -> Result<BTreeMap<Name, CheckedRecordFieldWriter>, IrVerifyError> {
+        let mut writers = BTreeMap::new();
+        for entry in self.checked_record_entries(entries)?.into_iter().rev() {
+            match entry {
+                CheckedRecordEntry::Field(name, value) => {
+                    writers.entry(name).or_insert(CheckedRecordFieldWriter::Value(value));
+                }
+                CheckedRecordEntry::Spread(instruction) => {
+                    let fields = spread_type(instruction)?;
+                    let Type::Record(source_fields) = fields.unvalidated() else { return Err(IrVerifyError::new("checked record spread has no record field contract")) };
+                    for name in source_fields.keys() {
+                        writers.entry(*name).or_insert_with(|| CheckedRecordFieldWriter::Spread { instruction, fields: Arc::clone(&fields) });
+                    }
+                }
+            }
+        }
+        Ok(writers)
     }
 
     fn checked_record_update_matches_type(
@@ -8515,24 +8722,10 @@ impl<'a> FullDecoder<'a> {
             }
             schema::ExprView::MatchExpr { value, arms, .. } => self
                 .checked_match_result_matches_type(value.raw(), arms, expected),
-            schema::ExprView::Loop { mut body, .. } => {
-                let mut found_value = false;
-                for statement in &mut body {
-                    let statement = statement?.raw() as usize;
-                    if let schema::StmtView::BreakValue { value } =
-                        self.statement_view(statement)?
-                    {
-                        found_value = true;
-                        self.checked_expression_matches_type(value.raw() as usize, expected)?;
-                    }
-                }
-                if found_value {
+            schema::ExprView::Loop { body, .. } => {
+                if self.visit_checked_loop_values(instruction, body, |value| self.checked_expression_matches_type(value, expected))? {
                     Ok(())
-                } else {
-                    Err(IrVerifyError::new(
-                        "checked callable loop has no value-producing break",
-                    ))
-                }
+                } else { Err(IrVerifyError::new("checked callable loop has no value-producing break")) }
             }
             schema::ExprView::Unit
             | schema::ExprView::Int(_)
@@ -8675,6 +8868,138 @@ impl<'a> FullDecoder<'a> {
         self.function_reference_matches_callable(initializer, expected)
     }
 
+
+    fn verify_prepared_value_type(&self, value: &LoweredValue, expected: &Type, charge: &mut impl FnMut(usize) -> Result<(), IrVerifyError>) -> Result<(), IrVerifyError> {
+        use LoweredValue as V;
+        enum Task<'a> {
+            Value(&'a LoweredValue, Arc<Type>),
+            CompleteChoice,
+        }
+        struct Choice<'a> {
+            value: &'a LoweredValue,
+            union: Arc<Type>,
+            next: usize,
+            pending: usize,
+        }
+        let mut pending = vec![Task::Value(value, Arc::new(expected.clone()))];
+        let mut choices = Vec::<Choice<'_>>::new();
+        while let Some(task) = pending.pop() {
+            charge(1)?;
+            let Task::Value(value, expected) = task else {
+                choices.pop().expect("prepared union choice has a matching completion");
+                continue;
+            };
+            if let Type::Union(members) = expected.as_ref() {
+                let first = members.first().ok_or_else(|| IrVerifyError::new("prepared union producer has no alternatives"))?;
+                let first = Arc::new(first.clone());
+                choices.push(Choice { value, union: expected, next: 1, pending: pending.len() });
+                pending.push(Task::CompleteChoice);
+                pending.push(Task::Value(value, first));
+                continue;
+            }
+            let step = (|| -> Result<(), IrVerifyError> {
+                let expected = expected.as_ref();
+                if *expected == Type::Any { return Ok(()); }
+                if let Type::Optional(inner) = expected {
+                    if !matches!(value, V::Null) { pending.push(Task::Value(value, Arc::new((**inner).clone()))); }
+                    return Ok(());
+                }
+                if let Type::Validated(validated) = expected {
+                    let holds = match validated.validation() {
+                        crate::sema::validated::Validation::NonEmpty => match value { V::List(values) => !values.is_empty(), V::SharedList(values) => !values.is_empty(), _ => false },
+                        crate::sema::validated::Validation::RelPath => matches!(value, V::Path(path) if crate::sema::validated::is_rel_path(&path.bytes)),
+                        crate::sema::validated::Validation::Range(range) => matches!(value, V::Int(value) if range.contains(*value)),
+                        crate::sema::validated::Validation::Nominal(_) => true,
+                    };
+                    if !holds { return Err(IrVerifyError::new("prepared producer value fails its declared validation")); }
+                    pending.push(Task::Value(value, Arc::new(validated.base().clone())));
+                    return Ok(());
+                }
+                match (value, expected) {
+                    (V::Null, Type::Null) | (V::Unit, Type::Unit) | (V::Bool(_), Type::Bool) | (V::Int(_), Type::Int)
+                    | (V::Float(_), Type::Float) | (V::Duration(_), Type::Duration) | (V::Str(_), Type::Str)
+                    | (V::StrView(_), Type::Str) | (V::Bytes(_), Type::Bytes) | (V::BytesView(_), Type::Bytes)
+                    | (V::Path(_), Type::Path) | (V::Regex(_), Type::Regex) => {}
+                    (V::Int(value), Type::UInt) if *value >= 0 => {}
+                    (V::List(values), Type::List(item)) => pending.extend(values.iter().map(|value| Task::Value(value, Arc::new((**item).clone())))),
+                    (V::SharedList(values), Type::List(item)) => pending.extend(values.iter().map(|value| Task::Value(value, Arc::new((**item).clone())))),
+                    (V::Record(values), Type::Record(fields)) => {
+                        for (name, ty) in fields.iter() {
+                            let value = values.get(name.as_str().as_str()).ok_or_else(|| IrVerifyError::new("prepared producer record omits a required field"))?;
+                            pending.push(Task::Value(value, Arc::new(ty.clone())));
+                        }
+                    }
+                    (V::RecordVec(values), Type::Record(fields)) => {
+                        let mut unique = BTreeSet::new();
+                        for (field, _) in values.iter() {
+                            charge(1)?;
+                            if !unique.insert(*field) { return Err(IrVerifyError::new("prepared producer record repeats a field")); }
+                        }
+                        for (name, ty) in fields.iter() {
+                            let value = values.iter().find(|(field, _)| field == name).map(|(_, value)| value).ok_or_else(|| IrVerifyError::new("prepared producer record omits a required field"))?;
+                            pending.push(Task::Value(value, Arc::new(ty.clone())));
+                        }
+                    }
+                    (V::Map(values), Type::Map(key, item)) => {
+                        for (actual_key, value) in values.iter() {
+                            charge(1)?;
+                            Self::verify_prepared_key(actual_key, key)?;
+                            pending.push(Task::Value(value, Arc::new((**item).clone())));
+                        }
+                    }
+                    (V::Set(values), Type::Set(item)) => { for key in values.iter() { charge(1)?; Self::verify_prepared_key(key, item)?; } }
+                    (V::Tag(value), Type::Tag(name)) if value.type_name == *name => {
+                        let key = CheckedPatternVariantKey { kind: CheckedPatternVariantKind::Tag, owner: *name, variant: Name::intern(&value.name) };
+                        let schema = self.store.declared_pattern_variants.get(&key).ok_or_else(|| IrVerifyError::new("prepared tag producer has no declared variant layout"))?;
+                        if value.fields.len() != schema.fields.len() { return Err(IrVerifyError::new("prepared tag producer disagrees with its declared field count")); }
+                        for (value, field) in value.fields.iter().zip(&schema.fields) {
+                            pending.push(Task::Value(value, Arc::new(self.store.semantic.to_type(field.type_id)?)));
+                        }
+                    }
+                    _ => return Err(IrVerifyError::new("prepared producer value disagrees with its checked contract")),
+                }
+                Ok(())
+            })();
+            if let Err(error) = step {
+                loop {
+                    let Some(mut choice) = choices.pop() else { return Err(error) };
+                    pending.truncate(choice.pending);
+                    let Type::Union(members) = choice.union.as_ref() else { unreachable!("prepared choice has a union contract") };
+                    if let Some(member) = members.get(choice.next) {
+                        let member = Arc::new(member.clone());
+                        let value = choice.value;
+                        choice.next += 1;
+                        choices.push(choice);
+                        pending.push(Task::CompleteChoice);
+                        pending.push(Task::Value(value, member));
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_prepared_key(key: &crate::map_key::MapKey, expected: &Type) -> Result<(), IrVerifyError> {
+        use crate::map_key::MapKey as K;
+        if matches!((key, expected), (K::Int(_), Type::Int) | (K::Str(_), Type::Str) | (K::Bool(_), Type::Bool) | (K::Bytes(_), Type::Bytes) | (K::Path(_), Type::Path) | (K::Duration(_), Type::Duration))
+            || matches!((key, expected), (K::Int(value), Type::UInt) if *value >= 0)
+        { Ok(()) } else { Err(IrVerifyError::new("prepared producer map key disagrees with its declared domain")) }
+    }
+    fn checked_slice_type(base_type: Type) -> Result<Type, IrVerifyError> {
+        let mut current = base_type;
+        let mut optional = false;
+        let sliced = loop {
+            match current {
+                Type::Optional(inner) => { optional = true; current = *inner; }
+                Type::Validated(validated) => current = validated.base().clone(),
+                Type::List(_) | Type::Str | Type::Bytes => break current,
+                _ => return Err(IrVerifyError::new("slice producer has no sliceable input contract")),
+            }
+        };
+        Ok(if optional { Type::Optional(Box::new(sliced)) } else { sliced })
+    }
+
     fn checked_index_result_type(&self, base: usize) -> Result<Type, IrVerifyError> {
         let Some(base_type) = self.expression_checked_type_id(base)? else {
             return Err(IrVerifyError::new(
@@ -8682,6 +9007,10 @@ impl<'a> FullDecoder<'a> {
             ));
         };
         let base_type = self.store.semantic.to_type(base_type)?;
+        Self::checked_index_type(base_type)
+    }
+
+    fn checked_index_type(base_type: Type) -> Result<Type, IrVerifyError> {
         let mut current = base_type;
         let mut optional = false;
         let item = loop {
@@ -9139,6 +9468,7 @@ impl<'a> FullDecoder<'a> {
             schema::ExprView::Float(_) => Ok(Some(Type::Float)),
             schema::ExprView::Bool(_) => Ok(Some(Type::Bool)),
             schema::ExprView::Duration(_) => Ok(Some(Type::Duration)),
+            schema::ExprView::Tag { type_name, .. } => Ok(Some(Type::Tag(type_name))),
             schema::ExprView::Unit => Ok(Some(Type::Unit)),
             schema::ExprView::UInt(_) => Ok(Some(Type::UInt)),
             schema::ExprView::Binary {
@@ -9159,24 +9489,7 @@ impl<'a> FullDecoder<'a> {
                 };
                 let left_type = left_type.unvalidated();
                 let right_type = right_type.unvalidated();
-                let result = match (op, left_type, right_type) {
-                    (
-                        BinaryOp::Add
-                        | BinaryOp::Sub
-                        | BinaryOp::Mul
-                        | BinaryOp::Div
-                        | BinaryOp::Rem,
-                        Type::Int,
-                        Type::Int,
-                    ) => Some(Type::Int),
-                    (
-                        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div,
-                        Type::Float,
-                        Type::Float,
-                    ) => Some(Type::Float),
-                    (BinaryOp::Add, Type::Str, Type::Str) => Some(Type::Str),
-                    _ => None,
-                };
+                let result = Self::checked_binary_result_type(op, left_type, right_type);
                 Ok(result)
             }
             schema::ExprView::Param(slot) => {
@@ -9410,127 +9723,40 @@ impl<'a> FullDecoder<'a> {
                     .map(|branch| branch.map(|(_, value, _)| value.raw() as usize))
                     .chain(std::iter::once(Ok(else_value.raw() as usize))),
             ),
-            schema::ExprView::MatchExpr {
-                value: subject,
-                mut arms,
-                ..
-            } => {
-                let subject_type =
-                    self.derive_checked_expression_type(subject.raw() as usize)?;
-                let mut checked_arms = Vec::with_capacity(arms.len());
+            schema::ExprView::MatchExpr { value, mut arms, .. } => {
+                let mut subject = self.derive_checked_expression_type(value.raw() as usize)?;
+                let mut result = None;
                 for arm in &mut arms {
                     let (pattern, guard, value) = arm?;
-                    checked_arms.push((pattern.raw(), guard.is_some(), value.raw() as usize));
-                }
-                if checked_arms.is_empty() {
-                    return Ok(None);
-                }
-                let optional_payload_slot = if checked_arms.len() == 2
-                    && let Some(Type::Optional(payload)) = subject_type.as_ref()
-                {
-                    let mut null_arm = false;
-                    let mut bind_slot = None;
-                    for (pattern, has_guard, _) in &checked_arms {
-                        if *has_guard {
-                            null_arm = false;
-                            bind_slot = None;
-                            break;
-                        }
-                        match self.checked_pattern_view(*pattern)? {
-                            schema::PatternView::Literal(value)
-                                if value.materialize()? == LoweredValue::Null =>
-                            {
-                                null_arm = true;
-                            }
-                            schema::PatternView::Bind { slot } => bind_slot = Some(slot),
-                            _ => {
-                                null_arm = false;
-                                bind_slot = None;
-                                break;
-                            }
-                        }
-                    }
-                    null_arm.then(|| bind_slot.map(|slot| (slot, payload.as_ref().clone())))
-                        .flatten()
-                } else {
-                    None
-                };
-                for (pattern, _, arm_value) in &checked_arms {
-                    if self.checked_path_value(*arm_value)? {
-                        continue;
-                    }
-                    let schema::ExprView::Param(slot) = self.expression_view(*arm_value)? else {
-                        return Ok(None);
+                    let projected = match self.expression_view(value.raw() as usize)? {
+                        schema::ExprView::Param(slot) => self.checked_pattern_bound_type(pattern.raw(), slot, subject.as_ref())?,
+                        _ => None,
                     };
-                    let captured_type = optional_payload_slot
-                        .as_ref()
-                        .filter(|(bound, _)| *bound == slot)
-                        .map(|(_, ty)| ty.clone())
-                        .map_or_else(
-                            || {
-                                self.checked_pattern_bound_type(
-                                    *pattern,
-                                    slot,
-                                    subject_type.as_ref(),
-                                )
-                            },
-                            |ty| Ok(Some(ty)),
-                        )?;
-                    if captured_type
-                        .is_none_or(|ty| ty.into_unvalidated() != Type::Path)
-                    {
-                        return Ok(None);
+                    let ty = match projected { Some(ty) => Some(ty), None => self.derive_checked_expression_type(value.raw() as usize)? };
+                    let Some(ty) = ty else { return Ok(None) };
+                    match &result {
+                        Some(previous) if !ty.matches_expected(previous) => {
+                            if !previous.matches_expected(&ty) { return Ok(None); }
+                            result = Some(ty);
+                        }
+                        None => result = Some(ty),
+                        _ => {}
                     }
+                    subject = self.subject_after_arm(pattern.raw(), guard.is_some(), subject)?;
                 }
-                Ok(Some(Type::Path))
+                Ok(result)
             }
-            schema::ExprView::StrMatchExpr {
-                mut arms,
-                fallback,
-                ..
-            }
-            | schema::ExprView::TagMatchExpr {
-                mut arms,
-                fallback,
-                ..
-            } => {
-                let mut saw_arm = false;
-                for arm in &mut arms {
-                    let (_, value) = arm?;
-                    saw_arm = true;
-                    if !self.checked_path_value(value.raw() as usize)? {
-                        return Ok(None);
-                    }
-                }
-                if let Some(fallback) = fallback {
-                    saw_arm = true;
-                    if !self.checked_path_value(fallback.raw() as usize)? {
-                        return Ok(None);
-                    }
-                }
-                if saw_arm {
-                    Ok(Some(Type::Path))
-                } else {
-                    Ok(None)
-                }
+            schema::ExprView::StrMatchExpr { arms, fallback, .. }
+            | schema::ExprView::TagMatchExpr { arms, fallback, .. } => {
+                self.checked_branch_result_type(arms.map(|arm| arm.map(|(_, value)| value.raw() as usize)).chain(fallback.map(|value| Ok(value.raw() as usize))))
             }
             schema::ExprView::ResultFallback { left, right } => {
-                let Some(left_type) =
-                    self.derive_checked_expression_type(left.raw() as usize)?
-                else {
-                    return Ok(None);
-                };
-                let fallback_type = match left_type.into_unvalidated() {
-                    Type::Optional(value) | Type::Result(value, _) => *value,
-                    _ => return Ok(None),
-                };
-                if fallback_type.into_unvalidated() == Type::Path
-                    && self.checked_path_value(right.raw() as usize)?
-                {
-                    Ok(Some(Type::Path))
-                } else {
-                    Ok(None)
-                }
+                let Some(left) = self.derive_checked_expression_type(left.raw() as usize)? else { return Ok(None) };
+                let payload = match left.into_unvalidated() { Type::Optional(value) | Type::Result(value, _) => *value, _ => return Ok(None) };
+                let Some(right) = self.derive_checked_expression_type(right.raw() as usize)? else { return Ok(None) };
+                if right.matches_expected(&payload) { Ok(Some(payload)) }
+                else if payload.matches_expected(&right) { Ok(Some(right)) }
+                else { Ok(None) }
             }
             schema::ExprView::Null
             | schema::ExprView::PreparedRegex(_)
@@ -9544,7 +9770,6 @@ impl<'a> FullDecoder<'a> {
             | schema::ExprView::ListBuild(_)
             | schema::ExprView::EmptyMap
             | schema::ExprView::Range { .. }
-            | schema::ExprView::Tag { .. }
             | schema::ExprView::ListComp { .. }
             | schema::ExprView::MapComp { .. }
             | schema::ExprView::ListPipeline { .. }
@@ -9583,6 +9808,62 @@ impl<'a> FullDecoder<'a> {
         }
     }
 
+    fn visit_checked_loop_values(
+        &self,
+        instruction: usize,
+        mut body: decode::ListView<'_, BuildStmtId>,
+        mut visit: impl FnMut(usize) -> Result<(), IrVerifyError>,
+    ) -> Result<bool, IrVerifyError> {
+        if !self.store.registered_calls.is_empty() {
+            let analysis = self.return_analysis()?;
+            let values = analysis.loop_values.as_ref().and_then(|values| values.get(&instruction));
+            for &value in values.into_iter().flatten() { visit(value)?; }
+            return Ok(values.is_some_and(|values| !values.is_empty()));
+        }
+        let mut found = false;
+        for statement in &mut body {
+            if let schema::StmtView::BreakValue { value } = self.statement_view(statement?.raw() as usize)? {
+                found = true;
+                visit(value.raw() as usize)?;
+            }
+        }
+        Ok(found)
+    }
+
+    fn checked_branch_result_type(
+        &self,
+        instructions: impl Iterator<Item = Result<usize, IrVerifyError>>,
+    ) -> Result<Option<Type>, IrVerifyError> {
+        let mut result = None;
+        for instruction in instructions {
+            let Some(ty) = self.derive_checked_expression_type(instruction?)? else { return Ok(None) };
+            match &result {
+                Some(previous) if !ty.matches_expected(previous) => {
+                    if !previous.matches_expected(&ty) { return Ok(None); }
+                    result = Some(ty);
+                }
+                None => result = Some(ty),
+                _ => {}
+            }
+        }
+        Ok(result)
+    }
+
+    fn checked_binary_result_type(op: BinaryOp, left_type: &Type, right_type: &Type) -> Option<Type> {
+        match (op, left_type, right_type) {
+            (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem, Type::Int | Type::UInt, Type::Int | Type::UInt) => Some(Type::Int),
+            (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div, Type::Float, Type::Float) => Some(Type::Float),
+            (BinaryOp::Add, Type::Str, Type::Str) => Some(Type::Str),
+            (BinaryOp::Add | BinaryOp::Sub, Type::Duration, Type::Duration)
+            | (BinaryOp::Mul, Type::Duration, Type::Int)
+            | (BinaryOp::Mul, Type::Int, Type::Duration)
+            | (BinaryOp::Div, Type::Duration, Type::Int) => Some(Type::Duration),
+            (BinaryOp::Div, Type::Duration, Type::Duration) => Some(Type::Int),
+            (BinaryOp::Add, Type::List(left), Type::List(right)) if right.matches_expected(left) => Some(left_type.clone()),
+            _ => None,
+        }
+    }
+
     fn is_empty_list_literal_expression(
         &self,
         instruction: usize,
@@ -9593,85 +9874,47 @@ impl<'a> FullDecoder<'a> {
         }
     }
 
-    fn checked_path_value(&self, instruction: usize) -> Result<bool, IrVerifyError> {
-        let ty = self.derive_checked_expression_type(instruction)?;
-        Ok(ty.is_some_and(|ty| ty.into_unvalidated() == Type::Path))
-    }
-
     fn checked_pattern_bound_type(
         &self,
         root: u32,
         slot: usize,
         subject_type: Option<&Type>,
     ) -> Result<Option<Type>, IrVerifyError> {
-        let Some(subject_type) = subject_type else {
-            return Ok(None);
-        };
-        let mut pending = vec![(root, subject_type.clone())];
-        while let Some((pattern, subject_type)) = pending.pop() {
-            match self.checked_pattern_view(pattern)? {
-                schema::PatternView::Bind { slot: bound } if bound == slot => {
-                    return Ok(Some(subject_type));
-                }
-                schema::PatternView::Alias {
-                    pattern: inner,
-                    slot: bound,
-                } => {
-                    if bound == slot {
-                        return Ok(Some(subject_type.clone()));
-                    }
-                    pending.push((inner.raw(), subject_type));
-                }
-                schema::PatternView::ResultTest { ok, inner } => {
-                    if let Some(payload) =
-                        Self::checked_result_payload_type(Some(&subject_type), ok)
-                    {
-                        pending.push((inner.raw(), payload));
-                    }
-                }
-                schema::PatternView::ResultOk {
-                    slot: Some(bound),
-                    ..
-                } if bound == slot => {
-                    return Ok(Self::checked_result_payload_type(Some(&subject_type), true));
-                }
-                schema::PatternView::ResultErr {
-                    slot: Some(bound),
-                    ..
-                } if bound == slot => {
-                    return Ok(Self::checked_result_payload_type(Some(&subject_type), false));
-                }
-                schema::PatternView::Type {
-                    ty,
-                    slot: Some(bound),
-                } if bound == slot => return ty.materialize().map(Some),
-                _ => {}
-            }
-        }
-        Ok(None)
+        self.checked_pattern_bound_type_with_budget(root, slot, subject_type, |_| Ok(()))
     }
 
-    fn checked_branch_result_type(
+    fn checked_pattern_bound_type_with_budget(
         &self,
-        instructions: impl Iterator<Item = Result<usize, IrVerifyError>>,
+        root: u32,
+        slot: usize,
+        subject_type: Option<&Type>,
+        charge: impl FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<Option<Type>, IrVerifyError> {
-        let mut result = None;
-        for instruction in instructions {
-            let Some(ty) = self.derive_checked_expression_type(instruction?)? else {
-                return Ok(None);
-            };
-            match &result {
-                Some(previous) if !ty.matches_expected(previous) => {
-                    if !previous.matches_expected(&ty) {
-                        return Ok(None);
-                    }
-                    result = Some(ty);
-                }
-                None => result = Some(ty),
-                _ => {}
+        let mut bound_type = None;
+        self.visit_pattern_writer_types(root, subject_type, (), |_, _| (), |bound, ty, _| {
+            if bound == slot && bound_type.is_none() {
+                bound_type = ty.cloned();
             }
-        }
-        Ok(result)
+            Ok(())
+        }, charge)?;
+        Ok(bound_type)
+    }
+
+    fn checked_pattern_binding_paths(
+        &self,
+        root: u32,
+        slot: usize,
+        subject_type: Option<&Type>,
+        charge: impl FnMut(usize) -> Result<(), IrVerifyError>,
+    ) -> Result<Vec<Vec<CheckedValueProjection>>, IrVerifyError> {
+        let mut paths = Vec::new();
+        self.visit_pattern_writer_types(root, subject_type, Vec::new(), |path, step| {
+            path.iter().copied().chain([step]).collect()
+        }, |bound, _, path| {
+            if bound == slot { paths.push(path.clone()); }
+            Ok(())
+        }, charge)?;
+        Ok(paths)
     }
 
     fn derive_checked_record_type(
@@ -9749,7 +9992,7 @@ impl<'a> FullDecoder<'a> {
         let checked_unsigned_integer_literal =
             matches!(&view, schema::ExprView::UInt(_)) && ty == Type::UInt;
         if !ty.contains_typed_callable()
-            && !fact.with_error_source
+            && !fact.with_error_source()
             && !matches!(ty, Type::ErrorVariant { .. })
             && !generic_call_result
             && !checked_unsigned_integer_literal
@@ -9778,7 +10021,7 @@ impl<'a> FullDecoder<'a> {
             }
         };
         let reject_producer = || {
-            if fact.function_ref.is_some() {
+            if fact.function_ref().is_some() {
                 Err(IrVerifyError::new(
                     "checked function reference producer tag was changed",
                 ))
@@ -9805,7 +10048,7 @@ impl<'a> FullDecoder<'a> {
             schema::ExprView::PreparedRegex(_) if ty == Type::Regex => {}
             schema::ExprView::Unit if ty == Type::Unit => {}
             schema::ExprView::FunctionRef { function, pure } => {
-                let function_matches = fact.function_ref.is_some_and(|(expected, expected_pure)| {
+                let function_matches = fact.function_ref().is_some_and(|(expected, expected_pure)| {
                     if expected_pure != pure {
                         return false;
                     }
@@ -10178,6 +10421,10 @@ impl<'a> FullDecoder<'a> {
                     "checked archive creation disagrees with its registry signature",
                 )?;
             }
+            schema::ExprView::Slice { base, .. } => {
+                let source = self.derive_checked_expression_type(base.raw() as usize)?.ok_or_else(|| IrVerifyError::new("checked slice producer has no source contract"))?;
+                if Self::checked_slice_type(source)? != ty { return Err(IrVerifyError::new("checked slice fact disagrees with its input producer")); }
+            }
             schema::ExprView::Index { base, .. }
             | schema::ExprView::IndexFromEnd { base, .. } => {
                 let actual = self.checked_index_result_type(base.raw() as usize)?;
@@ -10313,58 +10560,19 @@ impl<'a> FullDecoder<'a> {
                         "checked record fact has a non-record result type",
                     ));
                 };
-                let entries = self.checked_record_entries(&mut entries)?;
-                let mut supplied = BTreeSet::new();
-                let mut later_fields = BTreeSet::new();
-                for entry in entries.into_iter().rev() {
-                    match entry {
-                        CheckedRecordEntry::Field(name, value) => {
-                            if !later_fields.contains(&name)
-                                && let Some(field_type) = fields.get(&name)
-                                && field_type.contains_typed_callable()
-                            {
-                                require_child(value, field_type)?;
-                                supplied.insert(name);
-                            }
-                            later_fields.insert(name);
+                let writers = self.checked_record_field_writers(&mut entries, |value| {
+                    let source = self.expression_checked_type_id(value)?.ok_or_else(|| IrVerifyError::new("checked record spread is missing its type"))?;
+                    self.store.semantic.to_type(source).map(Arc::new)
+                })?;
+                for (name, expected) in fields.iter().filter(|(_, ty)| ty.contains_typed_callable()) {
+                    match writers.get(name) {
+                        Some(CheckedRecordFieldWriter::Value(value)) => require_child(*value, expected)?,
+                        Some(CheckedRecordFieldWriter::Spread { fields, .. }) => {
+                            let Type::Record(fields) = fields.unvalidated() else { unreachable!("record spread writer has a non-record field contract") };
+                            if !self.checked_type_fits(&fields[name], expected) { return Err(IrVerifyError::new("checked record spread field disagrees with its result")); }
                         }
-                        CheckedRecordEntry::Spread(value) => {
-                            let Some(source_type) = self.expression_checked_type_id(value)? else {
-                                return Err(IrVerifyError::new(
-                                    "checked record spread is missing its type",
-                                ));
-                            };
-                            let Type::Record(source_fields) =
-                                self.store.semantic.to_type(source_type)?
-                            else {
-                                return Err(IrVerifyError::new(
-                                    "checked callable record spread has no field facts",
-                                ));
-                            };
-                            for (name, field_type) in source_fields.iter() {
-                                let name = *name;
-                                if !later_fields.contains(&name)
-                                    && field_type.contains_typed_callable()
-                                    && let Some(expected_field) = fields.get(&name)
-                                {
-                                    if !self.checked_type_fits(field_type, expected_field) {
-                                        return Err(IrVerifyError::new(
-                                            "checked record spread field disagrees with its result",
-                                        ));
-                                    }
-                                    supplied.insert(name);
-                                }
-                                later_fields.insert(name);
-                            }
-                        }
+                        None => return Err(IrVerifyError::new("checked record fact has an unproven callable field")),
                     }
-                }
-                if fields.iter().any(|(name, field_type)| {
-                    field_type.contains_typed_callable() && !supplied.contains(name)
-                }) {
-                    return Err(IrVerifyError::new(
-                        "checked record fact has an unproven callable field",
-                    ));
                 }
             }
             schema::ExprView::MapLiteral(entries) => {
@@ -10418,21 +10626,9 @@ impl<'a> FullDecoder<'a> {
                     }
                 }
             }
-            schema::ExprView::Loop { mut body, .. } => {
-                let mut found_value = false;
-                for statement in &mut body {
-                    let statement = statement?.raw() as usize;
-                    if let schema::StmtView::BreakValue { value } =
-                        self.statement_view(statement)?
-                    {
-                        found_value = true;
-                        require_child(value.raw() as usize, &ty)?;
-                    }
-                }
-                if !found_value {
-                    return Err(IrVerifyError::new(
-                        "checked loop fact has no value-producing break",
-                    ));
+            schema::ExprView::Loop { body, .. } => {
+                if !self.visit_checked_loop_values(instruction, body, |value| require_child(value, &ty))? {
+                    return Err(IrVerifyError::new("checked loop fact has no value-producing break"));
                 }
             }
             schema::ExprView::List(mut values) => {
@@ -10527,6 +10723,16 @@ impl<'a> FullDecoder<'a> {
                 };
                 require_child(value.raw() as usize, item)?;
             }
+            schema::ExprView::ListPipeline { input, mut stages, .. } => {
+                let mut item = self.checked_expression_type(input.raw() as usize)?.and_then(|ty| ty.iteration_item_type());
+                let mut output = None;
+                for stage in &mut stages {
+                    output = self.derive_pipeline_stage_output_type(&stage?, item)?;
+                    item = output.as_ref().and_then(Type::iteration_item_type);
+                }
+                let output = output.map(|ty| match ty { Type::Stream(item) => Type::List(item), other => other });
+                if output.as_ref() != Some(&ty) { return Err(IrVerifyError::new(format!("checked pipeline result disagrees with its stage producers: expected {ty}, found {output:?}"))); }
+            }
             schema::ExprView::MapComp { key, value, .. } => {
                 let Type::Map(key_type, value_type) = &ty else {
                     return Err(IrVerifyError::new("checked map-comprehension fact is not a map"));
@@ -10554,8 +10760,6 @@ impl<'a> FullDecoder<'a> {
             | schema::ExprView::LastStatus { .. }
             | schema::ExprView::Range { .. }
             | schema::ExprView::Tag { .. }
-            | schema::ExprView::ListPipeline { .. }
-            | schema::ExprView::Slice { .. }
             | schema::ExprView::StrByteLen { .. }
             | schema::ExprView::StrByteAt { .. }
             | schema::ExprView::StrPredicate { .. }
@@ -10583,20 +10787,20 @@ impl<'a> FullDecoder<'a> {
     fn verify_checked_expression_facts(&self) -> Result<(), IrVerifyError> {
         let facts = &self.store.checked_expr_types;
         let with_error_sources = self.checked_with_error_source_instructions()?;
-        // Instruction order makes each owner's sparse facts one searchable range.
         let first = facts
             .partition_point(|fact| (fact.instruction as usize) < self.instruction_range.start);
         let last = facts
             .partition_point(|fact| (fact.instruction as usize) < self.instruction_range.end);
         for fact in &facts[first..last] {
+            if !fact.is_contract() { continue; }
             let instruction = fact.instruction as usize;
             let ty = self.store.semantic.to_type(fact.type_id)?;
-            if fact.with_error_source && !with_error_sources.contains(&instruction) {
+            if fact.with_error_source() && !with_error_sources.contains(&instruction) {
                 return Err(IrVerifyError::new(
                     "checked With error source fact has no initializer producer",
                 ));
             }
-            if fact.with_error_source
+            if fact.with_error_source()
                 && !matches!(ty, Type::Result(_, _) | Type::Any | Type::Unknown)
             {
                 return Err(IrVerifyError::new(
@@ -12261,16 +12465,31 @@ impl<'a> FullDecoder<'a> {
         root: u32,
         subject_type: Option<&Type>,
     ) -> Result<(), IrVerifyError> {
-        let mut pending = vec![(root, subject_type.cloned())];
-        while let Some((pattern, subject_type)) = pending.pop() {
+        self.visit_pattern_writer_types(root, subject_type, (), |_, _| (), |slot, ty, _| {
+            self.verify_callable_slot_writer_type(slot, ty)
+        }, |_| Ok(()))
+    }
+
+    fn visit_pattern_writer_types<P: Clone>(
+        &self,
+        root: u32,
+        subject_type: Option<&Type>,
+        initial_projection: P,
+        mut project: impl FnMut(&P, CheckedValueProjection) -> P,
+        mut visit: impl FnMut(usize, Option<&Type>, &P) -> Result<(), IrVerifyError>,
+        mut charge: impl FnMut(usize) -> Result<(), IrVerifyError>,
+    ) -> Result<(), IrVerifyError> {
+        let mut pending = vec![(root, subject_type.cloned(), initial_projection)];
+        while let Some((pattern, subject_type, projection)) = pending.pop() {
+            charge(1)?;
             match self.checked_pattern_view(pattern)? {
                 schema::PatternView::Alias { pattern, slot } => {
-                    self.verify_callable_slot_writer_type(slot, subject_type.as_ref())?;
-                    pending.push((pattern.raw(), subject_type));
+                    visit(slot, subject_type.as_ref(), &projection)?;
+                    pending.push((pattern.raw(), subject_type, projection));
                 }
                 schema::PatternView::Alternation { mut patterns } => {
                     for pattern in &mut patterns {
-                        pending.push((pattern?.raw(), subject_type.clone()));
+                        pending.push((pattern?.raw(), subject_type.clone(), projection.clone()));
                     }
                 }
                 schema::PatternView::List {
@@ -12279,11 +12498,11 @@ impl<'a> FullDecoder<'a> {
                 } => {
                     let item_type = subject_type.as_ref().and_then(Type::iteration_item_type);
                     for pattern in &mut elements {
-                        pending.push((pattern?.raw(), item_type.clone()));
+                        pending.push((pattern?.raw(), item_type.clone(), project(&projection, CheckedValueProjection::Element)));
                     }
                     if let Some(rest) = rest {
                         let rest_type = item_type.map(|item| Type::List(Box::new(item)));
-                        pending.push((rest.raw(), rest_type));
+                        pending.push((rest.raw(), rest_type, projection.clone()));
                     }
                 }
                 schema::PatternView::RecordTest { mut fields } => {
@@ -12294,7 +12513,7 @@ impl<'a> FullDecoder<'a> {
                     for field in &mut fields {
                         let (name, pattern) = field?;
                         let field_type = writer_fields.and_then(|fields| fields.get(&name)).cloned();
-                        pending.push((pattern.raw(), field_type));
+                        pending.push((pattern.raw(), field_type, project(&projection, CheckedValueProjection::Field(name))));
                     }
                 }
                 schema::PatternView::ResultTest { ok, inner } => {
@@ -12302,7 +12521,7 @@ impl<'a> FullDecoder<'a> {
                         subject_type.as_ref(),
                         ok,
                     );
-                    pending.push((inner.raw(), payload_type));
+                    pending.push((inner.raw(), payload_type, project(&projection, CheckedValueProjection::ResultPayload(ok))));
                 }
                 schema::PatternView::TagTest {
                     type_name,
@@ -12324,7 +12543,7 @@ impl<'a> FullDecoder<'a> {
                     for pattern in &mut fields {
                         let pattern = pattern?;
                         let field_type = self.pattern_variant_field_type(key, field_index)?;
-                        pending.push((pattern.raw(), field_type));
+                        pending.push((pattern.raw(), field_type, project(&projection, CheckedValueProjection::TagField { type_name, name, field: field_index })));
                         field_index += 1;
                     }
                     if declared_count.is_some_and(|count| count != field_index) {
@@ -12351,7 +12570,7 @@ impl<'a> FullDecoder<'a> {
                     for field in &mut fields {
                         let (name, pattern) = field?;
                         let Some(schema) = self.store.checked_pattern_variants.get(&key) else {
-                            pending.push((pattern.raw(), None));
+                            pending.push((pattern.raw(), None, project(&projection, CheckedValueProjection::Field(name))));
                             continue;
                         };
                         let field_index = schema
@@ -12364,11 +12583,11 @@ impl<'a> FullDecoder<'a> {
                                 )
                             })?;
                         let field_type = self.pattern_variant_field_type(key, field_index)?;
-                        pending.push((pattern.raw(), field_type));
+                        pending.push((pattern.raw(), field_type, project(&projection, CheckedValueProjection::Field(name))));
                     }
                 }
                 schema::PatternView::Bind { slot } => {
-                    self.verify_callable_slot_writer_type(slot, subject_type.as_ref())?;
+                    visit(slot, subject_type.as_ref(), &projection)?;
                 }
                 schema::PatternView::Type { ty, slot } => {
                     let ty = ty.materialize()?;
@@ -12378,21 +12597,21 @@ impl<'a> FullDecoder<'a> {
                         ));
                     }
                     if let Some(slot) = slot {
-                        self.verify_callable_slot_writer_type(slot, Some(&ty))?;
+                        visit(slot, Some(&ty), &projection)?;
                     }
                 }
                 schema::PatternView::ResultOk { slot, .. } => {
                     if let Some(slot) = slot {
                         let payload_type =
                             Self::checked_result_payload_type(subject_type.as_ref(), true);
-                        self.verify_callable_slot_writer_type(slot, payload_type.as_ref())?;
+                        visit(slot, payload_type.as_ref(), &project(&projection, CheckedValueProjection::ResultPayload(true)))?;
                     }
                 }
                 schema::PatternView::ResultErr { slot, .. } => {
                     if let Some(slot) = slot {
                         let payload_type =
                             Self::checked_result_payload_type(subject_type.as_ref(), false);
-                        self.verify_callable_slot_writer_type(slot, payload_type.as_ref())?;
+                        visit(slot, payload_type.as_ref(), &project(&projection, CheckedValueProjection::ResultPayload(false)))?;
                     }
                 }
                 schema::PatternView::Tag {
@@ -12415,7 +12634,7 @@ impl<'a> FullDecoder<'a> {
                     for slot in slots {
                         if let Some(slot) = slot? {
                             let field_type = self.pattern_variant_field_type(key, field_index)?;
-                            self.verify_callable_slot_writer_type(slot, field_type.as_ref())?;
+                            visit(slot, field_type.as_ref(), &project(&projection, CheckedValueProjection::TagField { type_name, name, field: field_index }))?;
                         }
                         field_index += 1;
                     }
@@ -12425,9 +12644,16 @@ impl<'a> FullDecoder<'a> {
                         ));
                     }
                 }
-                schema::PatternView::Text { mut holes, .. } => {
+                schema::PatternView::Text { mut holes, mut kinds, .. } => {
                     for hole in &mut holes {
-                        pending.push((hole?.raw(), None));
+                        let kind = kinds.next().ok_or_else(|| IrVerifyError::new("text pattern hole has no conversion"))??;
+                        use crate::sema::check::TextHoleKind;
+                        let ty = match kind {
+                            TextHoleKind::Text => Type::Str,
+                            TextHoleKind::Float => Type::Float,
+                            TextHoleKind::Decimal | TextHoleKind::Hex | TextHoleKind::Octal | TextHoleKind::Binary => Type::Int,
+                        };
+                        pending.push((hole?.raw(), Some(ty), projection.clone()));
                     }
                 }
                 schema::PatternView::Wildcard
@@ -12592,28 +12818,61 @@ impl<'a> FullDecoder<'a> {
         Ok(())
     }
 
-    /// Prove the callable-typed parameter slots of a top-level pipeline's
-    /// stages against the items flowing through them.
-    ///
-    /// The item entering the first stage is the iteration item of the source.
-    /// A stage that filters or reorders keeps the item type and a map-like
-    /// stage yields its value's checked type, so the next stage's slot is
-    /// compared with that. Any other stage (enumerate, zip, grouping,
-    /// batching) leaves later stages without a derivable item type, and a
-    /// callable-typed slot there is rejected rather than assumed. A fold's
-    /// accumulator has no checked producer type that is independent of its
-    /// own block, so a callable-typed accumulator is always rejected.
-    ///
-    /// Only driver steps are checked: a function body keeps the writers it
-    /// had before, and its stage slots are not temporary driver slots.
+    fn checked_pipeline_stage_output_type(
+        stage: &StageView<'_>,
+        item: Option<Type>,
+        expression_type: &mut impl FnMut(usize) -> Result<Option<Type>, IrVerifyError>,
+    ) -> Result<Option<Type>, IrVerifyError> {
+        use StageView as S;
+        let stream = |item: Option<Type>| item.map(|item| Type::Stream(Box::new(item)));
+        let record = |fields: Vec<(Name, Type)>| Type::Record(Arc::new(fields.into_iter().collect()));
+        Ok(match stage {
+            S::Where { .. } | S::WhereBlock { .. } | S::SortBy { .. } | S::UniqueBy { .. }
+            | S::Tee { .. } | S::Take(_) | S::Drop(_) | S::Repeat { .. } | S::Sort { .. } | S::Shuffle { .. } => stream(item),
+            S::Map { value, .. } | S::MapBlock { value, .. } | S::ParMap { value, .. } | S::ParMapBlock { value, .. } => stream(expression_type(value.raw() as usize)?),
+            S::FlatMap { value, .. } | S::FlatMapBlock { value, .. } => stream(expression_type(value.raw() as usize)?.and_then(|ty| ty.iteration_item_type())),
+            S::TextLines => stream(Some(Type::Str)),
+            S::BytesChunks { .. } => stream(Some(Type::Bytes)),
+            S::JsonLines => stream(Some(Type::Any)),
+            S::Range { .. } => stream(Some(Type::Int)),
+            S::Enumerate => stream(item.map(|item| record(vec![(Name::intern("index"), Type::Int), (Name::intern("value"), item)]))),
+            S::Zip { other } => {
+                let other = expression_type(other.raw() as usize)?.and_then(|ty| ty.iteration_item_type());
+                stream(item.zip(other).map(|(left, right)| record(vec![(Name::intern("left"), left), (Name::intern("right"), right)])))
+            }
+            S::BatchCount { .. } | S::BatchMaxArgv { .. } | S::BatchMaxBytes { .. } | S::BatchLimits { .. } => stream(item.map(|item| Type::List(Box::new(item)))),
+            S::GroupBy { key, .. } => {
+                let key = expression_type(key.raw() as usize)?;
+                stream(item.zip(key).map(|(item, key)| record(vec![(Name::intern("key"), key), (Name::intern("items"), Type::List(Box::new(item)))])))
+            }
+            S::Fold { initial, .. } => expression_type(initial.raw() as usize)?,
+            S::ReduceBy { value, .. } | S::ReduceByConfigured { value, .. } | S::ParMapFlatMapReduceBy { reduce_value: value, .. } => {
+                match expression_type(value.raw() as usize)? {
+                    Some(Type::Record(fields)) => fields.get(&Name::intern("value")).map(|item| Type::Map(Box::new(Type::Str), Box::new(item.clone()))),
+                    _ => None,
+                }
+            }
+            S::CountBy { .. } => Some(Type::Map(Box::new(Type::Str), Box::new(Type::Int))),
+            S::Any { .. } | S::AnyBlock { .. } | S::All { .. } | S::AllBlock { .. } => Some(Type::Bool),
+            S::Each { .. } | S::TablePrint { .. } | S::TablePrintConfigured { .. } => Some(Type::Unit),
+            S::Count | S::Sum => Some(Type::Int),
+            S::Collect => item.map(|item| Type::List(Box::new(item))),
+            S::First | S::Last | S::Min | S::Max => item.map(|item| Type::Result(Box::new(item), Box::new(Type::Error))),
+        })
+    }
+
+    fn derive_pipeline_stage_output_type(&self, stage: &StageView<'_>, item: Option<Type>) -> Result<Option<Type>, IrVerifyError> {
+        if !indexed_stage_callback_can_complete(self, stage)? {
+            return Ok(None);
+        }
+        Self::checked_pipeline_stage_output_type(stage, item, &mut |value| self.derive_checked_expression_type(value))
+    }
+
     fn verify_pipeline_stage_slots(
         &self,
         input: usize,
         mut stages: ListView<'a, LoweredPipelineStage>,
     ) -> Result<(), IrVerifyError> {
-        if driver_owner_index(self.owner).is_none() {
-            return Ok(());
-        }
         let mut item = self
             .checked_expression_type(input)?
             .and_then(|input| input.iteration_item_type());
@@ -12622,9 +12881,12 @@ impl<'a> FullDecoder<'a> {
             for (slot, role) in Self::pipeline_stage_slots(&stage) {
                 let writer = match role {
                     PipelineStageSlotRole::Item => item.clone(),
-                    PipelineStageSlotRole::Accumulator => None,
+                    PipelineStageSlotRole::Accumulator => match &stage {
+                        StageView::Fold { initial, .. } => self.derive_checked_expression_type(initial.raw() as usize)?,
+                        _ => return Err(IrVerifyError::new("pipeline accumulator slot has no fold initializer")),
+                    },
                     PipelineStageSlotRole::ReducedItem { value, flatten } => {
-                        let reduced = self.checked_expression_type(value)?;
+                        let reduced = self.derive_checked_expression_type(value)?;
                         if flatten {
                             reduced.and_then(|reduced| reduced.iteration_item_type())
                         } else {
@@ -12634,99 +12896,13 @@ impl<'a> FullDecoder<'a> {
                 };
                 self.verify_callable_slot_writer_type(slot, writer.as_ref())?;
             }
-            item = match &stage {
-                StageView::Where { .. }
-                | StageView::WhereBlock { .. }
-                | StageView::SortBy { .. }
-                | StageView::UniqueBy { .. }
-                | StageView::Tee { .. }
-                | StageView::Take(_)
-                | StageView::Drop(_)
-                | StageView::Sort { .. }
-                | StageView::Shuffle { .. } => item,
-                StageView::Map { value, .. }
-                | StageView::MapBlock { value, .. }
-                | StageView::ParMap { value, .. }
-                | StageView::ParMapBlock { value, .. } => {
-                    self.checked_expression_type(value.raw() as usize)?
-                }
-                StageView::FlatMap { value, .. } | StageView::FlatMapBlock { value, .. } => self
-                    .checked_expression_type(value.raw() as usize)?
-                    .and_then(|mapped| mapped.iteration_item_type()),
-                _ => None,
-            };
+            item = self.derive_pipeline_stage_output_type(&stage, item)?.and_then(|ty| ty.iteration_item_type());
         }
         Ok(())
     }
 
-    /// Every slot a pipeline stage writes for each item it processes.
     fn pipeline_stage_slots(stage: &StageView<'_>) -> Vec<(usize, PipelineStageSlotRole)> {
-        use PipelineStageSlotRole::{Accumulator, Item, ReducedItem};
-        match stage {
-            StageView::Where { slot, .. }
-            | StageView::WhereBlock { slot, .. }
-            | StageView::Map { slot, .. }
-            | StageView::MapBlock { slot, .. }
-            | StageView::FlatMap { slot, .. }
-            | StageView::FlatMapBlock { slot, .. }
-            | StageView::ParMap { slot, .. }
-            | StageView::ParMapBlock { slot, .. }
-            | StageView::Tee { slot, .. }
-            | StageView::Each { slot, .. }
-            | StageView::SortBy { slot, .. }
-            | StageView::GroupBy { slot, .. }
-            | StageView::CountBy { slot, .. }
-            | StageView::Any { slot, .. }
-            | StageView::AnyBlock { slot, .. }
-            | StageView::All { slot, .. }
-            | StageView::AllBlock { slot, .. }
-            | StageView::UniqueBy { slot, .. } => vec![(*slot, Item)],
-            StageView::ReduceBy { item_slot, .. }
-            | StageView::ReduceByConfigured { item_slot, .. } => vec![(*item_slot, Item)],
-            StageView::Fold {
-                acc_slot, item_slot, ..
-            } => vec![(*item_slot, Item), (*acc_slot, Accumulator)],
-            StageView::ParMapFlatMapReduceBy {
-                slot,
-                value,
-                flatten,
-                reduce_item_slot,
-                ..
-            } => vec![
-                (*slot, Item),
-                (
-                    *reduce_item_slot,
-                    ReducedItem {
-                        value: value.raw() as usize,
-                        flatten: *flatten,
-                    },
-                ),
-            ],
-            StageView::TextLines
-            | StageView::JsonLines
-            | StageView::BytesChunks { .. }
-            | StageView::BatchCount { .. }
-            | StageView::BatchMaxArgv { .. }
-            | StageView::BatchMaxBytes { .. }
-            | StageView::BatchLimits { .. }
-            | StageView::Shuffle { .. }
-            | StageView::TablePrint { .. }
-            | StageView::TablePrintConfigured { .. }
-            | StageView::Enumerate
-            | StageView::Zip { .. }
-            | StageView::Sort { .. }
-            | StageView::Count
-            | StageView::Sum
-            | StageView::Collect
-            | StageView::First
-            | StageView::Last
-            | StageView::Min
-            | StageView::Max
-            | StageView::Take(_)
-            | StageView::Drop(_)
-            | StageView::Repeat { .. }
-            | StageView::Range { .. } => Vec::new(),
-        }
+        pipeline_stage_input_slots!(stage, StageView, |value: decode::ExprInstructionId<'_>| value.raw() as usize)
     }
 
     fn verify_callable_slot_initializers(&self) -> Result<(), IrVerifyError> {
@@ -13352,9 +13528,15 @@ enum IndexedCardinality {
 const RETURN_ANALYSIS_BREAK: u8 = 1 << 0;
 const RETURN_ANALYSIS_CONTINUE: u8 = 1 << 1;
 
+enum ReturnAnalysisSource {
+    Owned(IndexedReturnAnalysis),
+    Shared(Rc<IndexedReturnAnalysis>),
+}
+
 struct IndexedReturnAnalysis {
     uncaught_try_roots: rustc_hash::FxHashSet<usize>,
     loop_transfers: FxHashMap<usize, u8>,
+    loop_values: Option<FxHashMap<usize, Vec<usize>>>,
     #[cfg(test)]
     node_visits: usize,
     #[cfg(test)]
@@ -13492,6 +13674,7 @@ impl IndexedReturnAnalysis {
         }
 
         let mut loop_transfers = FxHashMap::default();
+        let mut loop_values = (!decoder.store.registered_calls.is_empty()).then(FxHashMap::<usize, Vec<usize>>::default);
         let mut reached = vec![false; node_count];
         let mut flow_stack = roots
             .into_iter()
@@ -13515,6 +13698,12 @@ impl IndexedReturnAnalysis {
                 if reachable {
                     *loop_transfers.entry(loop_instruction).or_insert(0) |=
                         RETURN_ANALYSIS_BREAK;
+                    if let Some(values) = &mut loop_values
+                        && decoder.store.tags[loop_instruction] == FullTag::ExprLoop
+                        && let schema::StmtView::BreakValue { value } = decoder.statement_view(instruction)?
+                    {
+                        values.entry(loop_instruction).or_default().push(value.raw() as usize);
+                    }
                 }
             } else if tag == FullTag::StmtContinue {
                 let Some(loop_instruction) = enclosing_loop else {
@@ -13559,6 +13748,7 @@ impl IndexedReturnAnalysis {
         Ok(Self {
             uncaught_try_roots,
             loop_transfers,
+            loop_values,
             #[cfg(test)]
             node_visits,
             #[cfg(test)]
@@ -14811,7 +15001,7 @@ fn indexed_stmt_can_return_with_decoder(
     }
     Ok(match tag {
         FullTag::StmtReturn => true,
-        FullTag::StmtBreak | FullTag::StmtContinue => true,
+        FullTag::StmtBreak | FullTag::StmtBreakValue | FullTag::StmtContinue => true,
         FullTag::StmtCd => indexed_block_can_return_with_decoder(
             store,
             block(
@@ -14954,9 +15144,9 @@ fn indexed_stmt_can_return_with_decoder(
                     body.block_identity(),
                     Some(decoder),
                 )?;
-                !else_reachable
-                    || (body_returns
-                        && indexed_block_can_return_with_decoder(
+                body_returns
+                    && (!else_reachable
+                        || indexed_block_can_return_with_decoder(
                             store,
                             else_body.block_identity(),
                             Some(decoder),
@@ -15240,22 +15430,11 @@ fn indexed_loop_child_is_before_body(
 
 /// Pipeline callbacks have their own loop boundary. A malformed raw break in
 /// a callback must not borrow a target from the expression's surrounding loop.
-fn indexed_pipeline_callback_roots(
+fn indexed_stage_callback_roots(
     decoder: &FullDecoder<'_>,
-    instruction: usize,
+    stage: &StageView<'_>,
     roots: &mut rustc_hash::FxHashSet<usize>,
 ) -> Result<(), IrVerifyError> {
-    let schema::ExprView::ListPipeline {
-        mut stages, ..
-    } = decoder.expression_view(instruction)?
-    else {
-        return Err(IrVerifyError::new(
-            "pipeline instruction tag and generated view disagree",
-        ));
-    };
-    while let Some(stage) = stages.next_with_id() {
-        let stage = stage?;
-        let stage = stage.view;
         let expression = |value: u32, roots: &mut rustc_hash::FxHashSet<usize>| {
             roots.insert(value as usize);
         };
@@ -15327,11 +15506,21 @@ fn indexed_pipeline_callback_roots(
             }
             _ => {}
         }
-    }
     Ok(())
 }
 
-/// Summarizes branch reachability once per parent so branch chains stay linear.
+fn indexed_pipeline_callback_roots(
+    decoder: &FullDecoder<'_>,
+    instruction: usize,
+    roots: &mut rustc_hash::FxHashSet<usize>,
+) -> Result<(), IrVerifyError> {
+    let schema::ExprView::ListPipeline { mut stages, .. } = decoder.expression_view(instruction)? else {
+        return Err(IrVerifyError::new("pipeline instruction tag and generated view disagree"));
+    };
+    while let Some(stage) = stages.next_with_id() { indexed_stage_callback_roots(decoder, &stage?.view, roots)?; }
+    Ok(())
+}
+
 fn indexed_add_block_statements_to_reachable(
     decoder: &FullDecoder<'_>,
     block_id: IrBlockId,
@@ -15353,7 +15542,12 @@ fn indexed_add_block_statements_to_reachable(
         ));
     }
     *visits += statements.len();
-    reachable.extend(statements.iter().map(|statement| *statement as usize));
+    for statement in statements {
+        reachable.insert(*statement as usize);
+        if indexed_stmt_can_return_with_decoder(decoder.store, *statement as usize, None)? {
+            break;
+        }
+    }
     Ok(())
 }
 
@@ -15369,7 +15563,12 @@ fn indexed_children_reachable_from_parent(
         .ok_or_else(|| IrVerifyError::new("return-analysis parent is out of bounds"))?;
     let mut reachable = rustc_hash::FxHashSet::default();
     let mut visits = 0usize;
-    if tag == FullTag::ExprIf {
+    if tag == FullTag::ExprLoop {
+        let schema::ExprView::Loop { body, .. } = decoder.expression_view(parent)? else {
+            return Err(IrVerifyError::new("return-analysis loop view is invalid"));
+        };
+        indexed_add_block_statements_to_reachable(decoder, body.block_identity(), &mut reachable, &mut visits)?;
+    } else if tag == FullTag::ExprIf {
         let schema::ExprView::IfExpr {
             mut branches,
             else_value,
@@ -15576,8 +15775,13 @@ impl FullVerifier {
     }
 
     fn verify(program: &FullProgram) -> Result<(), IrVerifyError> {
+        Self::verify_with_contexts(program, verify_schemes::ProducerContexts::Published).map(|_| ())
+    }
+
+    fn verify_with_contexts(program: &FullProgram, contexts: verify_schemes::ProducerContexts<'_>) -> Result<Vec<(u32, ExecutableOwner, Arc<Type>)>, IrVerifyError> {
         let _symbols = program.symbol_owner().enter();
         let store = &program.store;
+        let mut producer_index = verify_schemes::GroundProducerIndex::default();
         Self::verify_resource_transfer_sites(store)?;
         Self::verify_checked_call_target_coverage(store)?;
         for plan in &store.prepared_module_call_plans {
@@ -15673,6 +15877,11 @@ impl FullVerifier {
                 ));
             }
             let ty = store.semantic.to_type(fact.type_id)?;
+            if matches!(fact.purpose, FullCheckedExprPurpose::ProducerContext(_)) {
+                verify_schemes::ensure_substitution_type(&ty)?;
+                previous_checked_expression = Some(instruction);
+                continue;
+            }
             let structured_error = matches!(ty, Type::ErrorVariant { .. });
             let generic_call_result = store
                 .checked_call_targets
@@ -15696,7 +15905,7 @@ impl FullVerifier {
                 ));
             }
             if !ty.contains_typed_callable()
-                && !fact.with_error_source
+                && !fact.with_error_source()
                 && !structured_error
                 && !generic_call_result
                 && !checked_unsigned_integer_literal
@@ -16012,6 +16221,7 @@ impl FullVerifier {
             decoder.verify_checked_expression_facts()?;
             decoder.verify_callable_slot_initializers()?;
             decoder.copy_in_place_marks_into(&mut in_place_marks)?;
+            producer_index.record(&decoder)?;
             let body_payload = store.payload(body_block.instructions)?;
             let mut default_slots = BTreeSet::new();
             let mut entry_open = true;
@@ -16338,6 +16548,7 @@ impl FullVerifier {
                 &owned_blocks,
                 &mut in_place_marks,
                 Arc::clone(&function_signature_index),
+                &mut producer_index,
             )?;
         }
         if previous_end != store.tags.len() {
@@ -16345,14 +16556,14 @@ impl FullVerifier {
                 "full IR contains instructions outside executable owner ranges",
             ));
         }
-        verify_schemes::verify(store)?;
+        let used_contexts = verify_schemes::verify(store, &producer_index, contexts)?;
         let marks = store.in_place.get_or_init(|| in_place_marks.clone());
         if marks != &in_place_marks {
             return Err(IrVerifyError::new(
                 "full IR in-place mark cache does not match verifier proof",
             ));
         }
-        Ok(())
+        Ok(used_contexts)
     }
 }
 
@@ -17900,6 +18111,9 @@ macro_rules! impl_build_id_codec {
                 } else {
                     None
                 };
+                let registered_call = if $checked_expr_type {
+                    scratch.registered_calls.get(self.index()).cloned().flatten()
+                } else { None };
                 let call_instantiation = if $checked_expr_type {
                     scratch.call_instantiations.get(self.index()).cloned().flatten()
                 } else {
@@ -17940,6 +18154,7 @@ macro_rules! impl_build_id_codec {
                     || checked_call_target.is_some()
                     || call_instantiation.is_some()
                     || checked_call_result.is_some()
+                    || registered_call.is_some()
                     || scheme_body_type.is_some()
                     || scheme_tail_type.is_some();
                 let output_start = output.len();
@@ -17950,6 +18165,14 @@ macro_rules! impl_build_id_codec {
                     builder.store.tags.len(),
                     needs_instruction,
                 )?;
+                if let Some(plan) = registered_call {
+                    let instruction = instruction.ok_or_else(|| IrBuildError::format("registered_call_instruction", None, 0, self.index()))?;
+                    if builder.active_scheme.is_none()
+                        || builder.store.registered_calls.insert(instruction as u32, plan).is_some()
+                    {
+                        return Err(IrBuildError::format("registered_call_owner", None, 0, instruction));
+                    }
+                }
                 if let Some(ty) = checked_expr_type {
                     let instruction = instruction.ok_or_else(|| {
                         IrBuildError::format(
@@ -17970,9 +18193,17 @@ macro_rules! impl_build_id_codec {
                             instruction,
                         ));
                     }
-                    let type_id = builder
-                        .semantic
-                        .intern_type(&mut builder.store.semantic, &executable_type(&ty.ty))?;
+                    let purpose = match ty.purpose {
+                        crate::runtime::eval::CheckedExprPurpose::CheckedContract { function_ref, with_error_source } => Some(FullCheckedExprPurpose::CheckedContract { function_ref, with_error_source }),
+                        crate::runtime::eval::CheckedExprPurpose::ProducerContext => {
+                            let owner = builder.current_owner.ok_or_else(|| IrBuildError::format("producer_context_owner", None, 0, instruction))?;
+                            let owner = ExecutableOwner::from_raw(owner).map_err(|error| IrBuildError::format("producer_context_owner", None, 0, instruction).with_detail(Some(error.message)))?;
+                            if builder.producer_demand == crate::runtime::eval::ProducerDemand::Needed { builder.producer_contexts.push((instruction as u32, owner, Arc::new(ty.ty.clone()))); }
+                            None
+                        }
+                    };
+                    if let Some(purpose) = purpose {
+                    let type_id = builder.semantic.intern_type(&mut builder.store.semantic, &executable_type(&ty.ty))?;
                     builder.store.checked_expr_types.push(FullCheckedExprType {
                         instruction: u32::try_from(instruction).map_err(|_| {
                             IrBuildError::format(
@@ -17983,9 +18214,9 @@ macro_rules! impl_build_id_codec {
                             )
                         })?,
                         type_id,
-                        function_ref: ty.function_ref,
-                        with_error_source: ty.with_error_source,
+                        purpose,
                     });
+                    }
                 }
                 if transfers_resource {
                     let instruction = instruction.ok_or_else(|| {
@@ -18960,6 +19191,12 @@ macro_rules! pipeline_stage_schema {
             $($schema)*
         );
     };
+}
+
+impl LoweredPipelineStage {
+    pub(in crate::runtime::eval) fn producer_input_slots(&self) -> Vec<(usize, PipelineStageSlotRole)> {
+        pipeline_stage_input_slots!(self, Self, BuildExprId::index)
+    }
 }
 
 pipeline_stage_schema! {
@@ -20455,11 +20692,11 @@ run true
         let body = IrBlockId::from_raw(function.body).unwrap();
         let block = &program.store.blocks[body.index()];
         let statements = program.store.payload(block.instructions).unwrap();
-        assert_eq!(statements.first(), Some(&1));
-        assert_eq!(statements.len(), 2);
-        let instruction = statements[1] as usize;
-        assert_eq!(program.store.tags[instruction], FullTag::StmtReturn);
-        instruction
+        assert_eq!(statements.first().copied(), Some((statements.len() - 1) as u32));
+        let (&last, prefix) = statements[1..].split_last().unwrap();
+        assert!(prefix.iter().all(|instruction| program.store.tags[*instruction as usize] == FullTag::StmtLet));
+        assert_eq!(program.store.tags[last as usize], FullTag::StmtReturn);
+        last as usize
     }
 
     fn scheme_fixture_string(program: &FullProgram, text: &str) -> u32 {
@@ -22309,7 +22546,7 @@ pure invoke(n: Int) -> Int { f(n) }
             .iter()
             .copied()
             .find(|fact| {
-                fact.function_ref.is_some_and(|(function, pure)| {
+                fact.function_ref().is_some_and(|(function, pure)| {
                     pure && function.as_name() == Some(Name::intern("bad"))
                 })
             })
@@ -22351,7 +22588,7 @@ pure invoke(n: Int) -> Int { f(n) }
             .expect("initializer has an authenticated checked fact");
         assert_eq!(
             program.store.checked_expr_types[original_fact_index]
-                .function_ref
+                .function_ref()
                 .and_then(|(function, _)| function.as_name()),
             Some(Name::intern("good"))
         );
@@ -22368,8 +22605,8 @@ pure invoke(n: Int) -> Int { f(n) }
         assert_eq!(forged.store.extra[function_ref_payload + 2], 1);
         forged.store.extra[function_ref_payload + 1] = Name::intern("bad").symbol().raw();
         forged.store.checked_expr_types[original_fact_index].type_id = bad_fact.type_id;
-        forged.store.checked_expr_types[original_fact_index].function_ref =
-            Some((FunctionName::name(Name::intern("bad")), true));
+        forged.store.checked_expr_types[original_fact_index].purpose =
+            FullCheckedExprPurpose::CheckedContract { function_ref: Some((FunctionName::name(Name::intern("bad")), true)), with_error_source: false };
         assert!(FullVerifier::verify(&forged).is_err());
     }
 
@@ -23462,8 +23699,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let forged_literal_fact = FullCheckedExprType {
             instruction: scalar_literal as u32,
             type_id: uint_type,
-            function_ref: None,
-            with_error_source: false,
+            purpose: FullCheckedExprPurpose::CheckedContract { function_ref: None, with_error_source: false },
         };
         assert!(forged_scalar
             .store
@@ -23514,8 +23750,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let forged_literal_fact = FullCheckedExprType {
             instruction: list_literal as u32,
             type_id: uint_type,
-            function_ref: None,
-            with_error_source: false,
+            purpose: FullCheckedExprPurpose::CheckedContract { function_ref: None, with_error_source: false },
         };
         assert!(forged_list
             .store
@@ -26434,6 +26669,1446 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
                 }
             }
         });
+    }
+
+    #[test]
+    fn generic_row_host_body_executes_after_frontend_drop_on_both_routes() {
+        run_with_large_stack(|| {
+            let source = "type Row = {value: Int}\npure item(value: Int) -> Int { value }\npure append(items: List[Int], row) -> List[Int] { items.push(item(row.value)) }\n";
+            let program = Arc::new(fixture("generic-row-host-body.xsh", source));
+            FullVerifier::verify(&program).unwrap();
+            let _symbols = program.symbol_owner().enter();
+            for force_frames in [false, true] {
+                let mut evaluator = Evaluator::new_with_sources(
+                    Vec::new(), (*program.sources).clone(),
+                );
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                evaluator.force_frames = force_frames;
+                let result = evaluator.call_indexed_direct(
+                    LoweredFunctionKey::Name(program_name(&program, "append")),
+                    LoweredFunctionKind::Pure,
+                    &[
+                        Value::List(vec![Value::Int(1)]),
+                        Value::Record(BTreeMap::from([
+                            (Arc::from("value"), Value::Int(2)),
+                            (Arc::from("extra"), Value::Bool(false)),
+                        ]).into()),
+                    ],
+                    Span::new(program.store.source_id, 0, 0),
+                ).expect("generic row append exists");
+                assert_eq!(result.unwrap(), Value::List(vec![Value::Int(1), Value::Int(2)]));
+            }
+        });
+    }
+
+    #[test]
+    fn generic_pure_sequences_calls_and_captures_execute_after_frontend_drop() {
+        run_with_large_stack(|| {
+            let cases = [
+                ("pure item(value: Int) -> Int { value }\npure append(items: List[Int], row) -> List[Int] { let value = row.value; let mapped = item(value); let output = items.push(mapped); return output }\nlet result = append([1], {value: 2, extra: false})\n", Value::List(vec![Value::Int(1), Value::Int(2)])),
+                ("type Row = {value: Int}\npure item(value: Row) -> Int { value.value }\npure read(row) -> Int { item(row.payload) }\nlet result = read({payload: {value: 4}, extra: false})\n", Value::Int(4)),
+                ("pure boolean(row) -> Bool { row.value }\npure wrapped(row) -> Result[Int] { row.value }\nlet flag = boolean({value: false})\nlet result = wrapped({value: 3})\n", Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Int(3))))),
+                ("pure copy(value) { let first = value; let second = first; second }\nlet integer = copy(7)\nlet text = copy(\"text\")\nlet result = copy(false)\n", Value::Bool(false)),
+                ("pure value_of(row) { row.value }\npure first(value, ignored: Int) { value }\npure compose(row) { let value = value_of(row); first(value, 1) }\nlet result = compose({value: false, extra: 7})\n", Value::Bool(false)),
+                ("let marker = 5\npure plus(value: Int, marker: Int) -> Int { value + marker }\npure read(row) -> Int { let value = row.value; plus(marker: marker, value: value) }\nlet result = read({value: 2, extra: false})\n", Value::Int(7)),
+                ("pure read(row) -> Int { let value = row.value; item(value) }\npure item(value: Int) -> Int { value }\nlet result = read({value: 9, extra: false})\n", Value::Int(9)),
+                ("use hash\npure data(value: Bytes) -> Bytes { value }\npure digest(row) -> Digest { hash.sha256(data(row.value)) }\nlet result = digest({value: b\"a\", extra: false}).hex()\n", Value::Str("ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb".into())),
+            ];
+            for (source, expected) in cases {
+                let program = Arc::new(fixture("generic-pure-sequence.xsh", source));
+                FullVerifier::verify(&program).unwrap();
+                let _symbols = program.symbol_owner().enter();
+                for force_frames in [false, true] {
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = force_frames;
+                    for step in 0..program.driver_step_count().unwrap() {
+                        evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+                    }
+                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, expected, "{source}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn generic_pure_ground_returns_preserve_annotation_selected_values() {
+        run_with_large_stack(|| {
+            for annotation in [": Row", ""] {
+                let source = format!("type Row = {{value: Int, text: Str}}\npure truth(value: Int) -> Bool {{ value == 0 }}\npure unit(value: Int) -> Unit {{ let copy = value }}\npure item(value: Int) -> Int {{ value }}\npure boolean(row{annotation}) -> Bool {{ truth(row.value) }}\npure ignored(row{annotation}) -> Unit {{ unit(row.value) }}\npure wrapped(row{annotation}) -> Result[Int] {{ item(row.value) }}\npure parsed(row{annotation}) -> Result[Int] {{ row.text.parse_int() }}\nlet flag = boolean({{value: 1, text: \"2\"}})\nlet ignored = ignored({{value: 1, text: \"2\"}})\nlet wrapped = wrapped({{value: 1, text: \"2\"}})\nlet result = parsed({{value: 1, text: \"2\"}})\n");
+                let program = Arc::new(fixture("generic-pure-ground-returns.xsh", &source));
+                FullVerifier::verify(&program).unwrap();
+                let _symbols = program.symbol_owner().enter();
+                for force_frames in [false, true] {
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = force_frames;
+                    for step in 0..program.driver_step_count().unwrap() {
+                        evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+                    }
+                    assert_eq!(evaluator.lookup(Name::intern("flag")).unwrap().value, Value::Bool(false));
+                    assert_eq!(evaluator.lookup(Name::intern("ignored")).unwrap().value, Value::Unit);
+                    assert_eq!(evaluator.lookup(Name::intern("wrapped")).unwrap().value, Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Int(1)))));
+                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Int(2)))));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn generic_pure_unsigned_storage_matches_annotated_boundaries() {
+        run_with_large_stack(|| {
+            for force_frames in [false, true] {
+                for input in [0, -1] {
+                    let mut observations = Vec::new();
+                    for annotation in [": Row", ""] {
+                        let source = format!("type Row = {{key: Int}}\npure read(values: Map[UInt, Str], row{annotation}) -> Result[Str] {{ values.get(row.key) }}\npure invoke() -> Result[Str] {{ let values: Map[UInt, Str] = {{[0]: \"zero\"}}; read(values, {{key: {input}}}) }}\n");
+                        let program = Arc::new(fixture("generic-pure-unsigned-storage.xsh", &source));
+                        FullVerifier::verify(&program).unwrap();
+                        let _symbols = program.symbol_owner().enter();
+                        let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                        evaluator.indexed_program = Some(Arc::clone(&program));
+                        evaluator.force_frames = force_frames;
+                        let result = evaluator.call_indexed_direct(LoweredFunctionKey::Name(Name::intern("invoke")), LoweredFunctionKind::Pure, &[], Span::new(program.store.source_id, 0, 0)).unwrap();
+                        let value = result.unwrap();
+                        if input == 0 {
+                            assert_eq!(value, Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Str("zero".into())))));
+                        } else {
+                            let Value::Result(crate::runtime::value::ResultValue::Err(error)) = value else { panic!("negative UInt map key must propagate its schema error") };
+                            let Value::Error(error) = *error else { panic!("unsigned key failure must retain its structured error") };
+                            let span = error.span.unwrap();
+                            assert_eq!(&source[span.range()], "row.key");
+                            observations.push((error.kind, error.message));
+                        }
+                    }
+                    if input < 0 { assert_eq!(observations[0], observations[1]); }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn generic_pure_named_arguments_preserve_failure_order_and_cleanup() {
+        run_with_large_stack(|| {
+            for force_frames in [false, true] {
+                let mut errors = Vec::new();
+                for annotation in [": Row", ""] {
+                    let source = format!("type Row = {{value: Int}}\npure left(value: Int) -> Int {{ 1 / value }}\npure right(value: Int) -> Int {{ 9223372036854775807 + (value + 1) }}\npure pair(left: Int, right: Int) -> Int {{ left + right }}\npure fail(row{annotation}) -> Int {{ pair(right: right(row.value), left: left(row.value)) }}\npure after() -> Int {{ 7 }}\n");
+                    let program = Arc::new(fixture("generic-pure-failure-order.xsh", &source));
+                    FullVerifier::verify(&program).unwrap();
+                    let _symbols = program.symbol_owner().enter();
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = force_frames;
+                    let error = evaluator.call_indexed_direct(
+                        LoweredFunctionKey::Name(Name::intern("fail")), LoweredFunctionKind::Pure,
+                        &[Value::Record(BTreeMap::from([(Arc::from("value"), Value::Int(0))]).into())],
+                        Span::new(program.store.source_id, 0, 0),
+                    ).unwrap().unwrap_err();
+                    errors.push((error.kind, error.message));
+                    let after = evaluator.call_indexed_direct(
+                        LoweredFunctionKey::Name(Name::intern("after")), LoweredFunctionKind::Pure, &[],
+                        Span::new(program.store.source_id, 0, 0),
+                    ).unwrap().unwrap();
+                    assert_eq!(after, Value::Int(7));
+                }
+                assert_eq!(errors[0].0, "integer-overflow");
+                assert_eq!(errors[0], errors[1]);
+            }
+        });
+    }
+
+    #[test]
+    fn generic_pure_verifier_rejects_forged_host_plans_slots_and_types() {
+        run_with_large_stack(|| {
+            let program = fixture("generic-pure-forgery.xsh", "pure item(value: Int) -> Int { value }\npure append(items: List[Int], row) -> List[Int] { let value = row.value; items.push(item(value)) }\n");
+            FullVerifier::verify(&program).unwrap();
+            let (&method, plan) = program.store.registered_calls.iter().next().unwrap();
+            let mut forged_checks = program.clone();
+            let mut checked_plan = (**plan).clone();
+            checked_plan.argument_checks = Arc::from([Some(crate::sema::schemes::RegisteredArgumentCheck::Unsigned(Type::UInt))]);
+            forged_checks.store.registered_calls.insert(method, Arc::new(checked_plan));
+            assert!(FullVerifier::verify(&forged_checks).is_err());
+            let mut missing = program.clone();
+            missing.store.registered_calls.remove(&method);
+            assert!(FullVerifier::verify(&missing).is_err());
+
+            let mut validated = program.clone();
+            let mut wrong = (**plan).clone();
+            wrong.receiver = Some(crate::modules::MethodReceiver::NonEmpty);
+            wrong.signature = &crate::modules::api_spec().method_overloads(crate::modules::MethodReceiver::NonEmpty, "push").unwrap()[0].sig;
+            validated.store.registered_calls.insert(method, Arc::new(wrong));
+            assert!(FullVerifier::verify(&validated).is_err());
+
+            let mut layout = program.clone();
+            let mut wrong = (**plan).clone();
+            wrong.argument_slots = Arc::from([1]);
+            layout.store.registered_calls.insert(method, Arc::new(wrong));
+            assert!(FullVerifier::verify(&layout).is_err());
+
+            let append = scheme_fixture_root_function(&program, "append");
+            let range = program.store.function_instruction_range(append).unwrap();
+            let field = range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::ExprField).unwrap();
+            let read = range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::ExprParam).unwrap();
+            let mut orphan = program.clone();
+            orphan.store.registered_calls.insert(read as u32, Arc::clone(plan));
+            assert!(FullVerifier::verify(&orphan).is_err());
+
+            let first_let = range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::StmtLet).unwrap();
+            let mut writer = program.clone();
+            let payload = writer.store.data[first_let].range();
+            writer.store.extra[payload.start as usize] = 0;
+            assert!(FullVerifier::verify(&writer).is_err());
+
+            let mut uninitialized = program.clone();
+            let payload = uninitialized.store.data[read].range();
+            uninitialized.store.extra[payload.start as usize] = program.store.functions[append].slot_count - 1;
+            assert!(FullVerifier::verify(&uninitialized).is_err());
+
+            let mut forged_type = program.clone();
+            let boolean = SemanticPoolBuilder::default().intern_type(&mut forged_type.store.semantic, &Type::Bool).unwrap();
+            let fact = program.store.scheme_body_facts.iter().find(|fact| fact.instruction as usize == field).unwrap();
+            assert_eq!(program.store.scheme_types[fact.ty.index()].tag, schema::FullSchemeTypeTag::Ground);
+            forged_type.store.scheme_types[fact.ty.index()].first = boolean.raw();
+            assert!(FullVerifier::verify(&forged_type).is_err());
+        });
+    }
+
+    #[test]
+    fn generic_pure_unsigned_boundaries_preserve_failure_transport_and_spans() {
+        run_with_large_stack(|| {
+            for (return_type, body, helper, failure, local) in [
+                ("Int", "let key: UInt = minus(row.key); key", "", "schema", true),
+                ("Result[UInt]", "minus(row.key)", "", "type-error", false),
+                ("Output", "make(row.key)", "type SourceOutput = {key: Int}\ntype Output = {key: UInt}\npure make(value: Int) -> SourceOutput { {key: value - 1} }\n", "type-error", false),
+            ] {
+                for force_frames in [false, true] {
+                    for input in [2, 0] {
+                        let mut failures = Vec::new();
+                        for annotation in [": Row", ""] {
+                            let source = format!("type Row = {{key: Int}}\npure minus(value: Int) -> Int {{ value - 1 }}\n{helper}pure read(row{annotation}) -> {return_type} {{ {body} }}\n");
+                            let program = Arc::new(fixture("generic-pure-unsigned-boundaries.xsh", &source));
+                            FullVerifier::verify(&program).unwrap();
+                            let _symbols = program.symbol_owner().enter();
+                            let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                            evaluator.indexed_program = Some(Arc::clone(&program));
+                            evaluator.force_frames = force_frames;
+                            let value = evaluator.call_indexed_direct(LoweredFunctionKey::Name(Name::intern("read")), LoweredFunctionKind::Pure, &[Value::Record(BTreeMap::from([(Arc::from("key"), Value::Int(input))]).into())], Span::new(program.store.source_id, 0, 0)).unwrap();
+                            if input > 0 {
+                                let expected = match return_type {
+                                    "Int" => Value::Int(1),
+                                    "Result[UInt]" => Value::Result(crate::runtime::value::ResultValue::Ok(Box::new(Value::Int(1)))),
+                                    "List[UInt]" => Value::List(vec![Value::Int(1)]),
+                                    "Output" => Value::Record(BTreeMap::from([(Arc::from("key"), Value::Int(1))]).into()),
+                                    _ => unreachable!(),
+                                };
+                                assert_eq!(value.unwrap(), expected);
+                            } else {
+                                let error = value.expect_err("negative value must fail the ordinary unsigned boundary");
+                                assert_eq!(error.kind, failure);
+                                let failed_source = &source[error.span.unwrap().range()];
+                                if local { assert_eq!(failed_source, "let key: UInt = minus(row.key);"); }
+                                failures.push((error.kind, error.message, failed_source.to_string()));
+                            }
+                        }
+                        if input == 0 { assert_eq!(failures[0], failures[1], "{return_type}"); }
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn generic_pure_unsigned_key_check_precedes_later_argument_failure() {
+        run_with_large_stack(|| {
+            for force_frames in [false, true] {
+                let mut failures = Vec::new();
+                for annotation in [": Row", ""] {
+                    let source = format!("type Row = {{key: Int, value: Int}}\npure key(value: Int) -> Int {{ value }}\npure explode(value: Int) -> Int {{ 1 / value }}\npure write(values: Map[UInt, Int], row{annotation}) -> Map[UInt, Int] {{ values.set(key(row.key), explode(row.value)) }}\npure invoke() -> Map[UInt, Int] {{ let values: Map[UInt, Int] = {{}}; write(values, {{key: -1, value: 0}}) }}\n");
+                    let program = Arc::new(fixture("generic-pure-unsigned-key-order.xsh", &source));
+                    FullVerifier::verify(&program).unwrap();
+                    let _symbols = program.symbol_owner().enter();
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = force_frames;
+                    let error = evaluator.call_indexed_direct(LoweredFunctionKey::Name(Name::intern("invoke")), LoweredFunctionKind::Pure, &[], Span::new(program.store.source_id, 0, 0)).unwrap().unwrap_err();
+                    assert_eq!(error.kind, "schema");
+                    assert_eq!(&source[error.span.unwrap().range()], "key(row.key)");
+                    failures.push((error.kind, error.message));
+                }
+                assert_eq!(failures[0], failures[1]);
+            }
+        });
+    }
+
+    #[test]
+    fn generic_pure_imported_capture_alias_uses_its_authenticated_writer() {
+        run_with_large_stack(|| {
+            let source = "use model\nlet marker = model.marker\npure read(row) -> Int { let ignored = row.anchor; marker.bit_or(0) }\nlet result = read({anchor: false})\n";
+            let program = Arc::new(imported_scheme_fixture_after_frontend_drop_with_entry(source));
+            FullVerifier::verify(&program).unwrap();
+            let _symbols = program.symbol_owner().enter();
+            for force_frames in [false, true] {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                evaluator.force_frames = force_frames;
+                for step in 0..program.driver_step_count().unwrap() {
+                    evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+                }
+                assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, Value::Int(17));
+            }
+        });
+    }
+
+    fn assert_ordinary_ground_helper(source: &str) {
+        assert_ordinary_ground_program(Arc::new(fixture("ordinary-ground-helper.xsh", source)));
+    }
+
+    fn assert_ordinary_ground_program(program: Arc<FullProgram>) {
+        FullVerifier::verify(&program).unwrap();
+        let _symbols = program.symbol_owner().enter();
+        for force_frames in [false, true] {
+            let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+            evaluator.indexed_program = Some(Arc::clone(&program));
+            evaluator.force_frames = force_frames;
+            for step in 0..program.driver_step_count().unwrap() {
+                evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+            }
+            let result = evaluator.call_indexed_direct(LoweredFunctionKey::Name(Name::intern("read")), LoweredFunctionKind::Pure, &[Value::Record(BTreeMap::from([(Arc::from("anchor"), Value::Bool(false))]).into())], Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+            assert_eq!(result, Value::Int(7));
+        }
+    }
+
+    #[test]
+    fn generic_ground_helper_comprehension_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let values = [value for value in [7]]; values[0] }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_default_rest_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure defaulted(value: Int = 5) -> Int { value }
+pure rest(value: Int, ...items: List[Int]) -> Int { value + items.len() }
+pure helper() -> Int { rest(defaulted(), @[1, 2]) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_fallback_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { "7".parse_int() ?? 7 }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_list_build_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let first = [1,2]; [@first,3,4,5,6,7].len() }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_map_index_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let values: Map[Int] = {["value"]: 7}; values["value"] }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_match_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let value: Result[Int] = Ok(7); match value { Ok(found) => found, Err(_) => 0 } }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pattern_if_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let value: Int? = 7; if let found = value { found } else { 0 } }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_slice_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let values = [1,2,3,4,5,6,7,8]; values[1..].len() }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_typed_alias_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let action: Action = target; action(7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_typed_capture_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+let chosen: Action = target
+pure helper() -> Int { chosen(7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_typed_field_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+type Holder = {action: Action}
+pure helper() -> Int { let holder: Holder = {action: target}; holder.action(7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_typed_parameter_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure apply(action: Action) -> Int { action(7) }
+pure helper() -> Int { apply(target) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_default_map_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let values = [1] |> map { |item| item + 6 }; values[0] }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_default_fold_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { [1,2,4] |> fold(init: 0) { |total, item| total + item } }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_default_enumerate_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let values = [7] |> enumerate() |> map { |item| item.value }; values[0] }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_default_zip_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let values = [1] |> zip(other: [7]) |> map { |item| item.right }; values[0] }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_default_group_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let values = [7] |> group-by { |item| "key" } |> map { |bucket| bucket.items[0] }; values[0] }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_default_flat_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let values = [7] |> flat-map { |item| [item] }; values[0] }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_default_callback_return_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let values = [1] |> map { |item| return item + 6 }; values[0] }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_default_union_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure make(values: List[Union[Int, Str]] = [1]) -> List[Union[Int, Str]] { values }
+pure helper() -> Int { make().len() + 6 }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_default_tag_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"enum Level { Info, Fault(Str) }
+pure make(values: List[Level] = [Info]) -> List[Level] { values }
+pure helper() -> Int { make().len() + 6 }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_pattern_while_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { var result = 0; let value: Result[Int] = Ok(7); while let Ok(found) = value { result = found; break }; result }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_with_success_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { with value = Ok(7) { return value } else { |_| return 0 } }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_with_error_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { with value = Err(error.failure("bad")) { return 0 } else { |failure| return failure.message.byte_len() + 4 } }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_guard_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let value: Int? = 7; guard let found = value else { return 0 }; found }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_scan_lines_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let text = "a\nb\nc\nd\ne\nf\ng\n"; var count = 0; for line in text.lines() { if line != "" { count += 1 } }; count }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_pure_default_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure make(action: Action = target) -> Int { action(7) }
+pure helper() -> Int { make() }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_result_default_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure make(value: Result[Int] = Ok(7)) -> Int { value ?? 0 }
+pure helper() -> Int { make() }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_tail_fused_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let values = [7] |> par-map(jobs: 1) { |item| [item] } |> flat-map { |items| items } |> reduce-by(sum: true) { |item| {key: "all", value: item} }; values["all"] }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_tail_unfused_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let values = [7] |> par-map(jobs: 1) { |item| item } |> reduce-by(sum: true) { |item| {key: "all", value: item} }; values["all"] }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_tail_configured_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let options = {sum: true, jobs: 1}; let values = [7] |> reduce-by(...options) { |item| {key: "all", value: item} }; values["all"] }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_tail_batch_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let values = [7] |> batch(count: 1) |> map { |items| items[0] }; values[0] }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_tail_where_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let values = [7] |> where { |item| item == 7 } |> map { |item| item }; values[0] }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_tail_fold_return_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { [7] |> fold(init: 0) { |total, item| return total + item } }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_tail_callable_pipeline_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let source: List[Action] = [target]; let actions: List[Action] = source |> map { |action| action }; actions[0](7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_pipeline_tail_callable_index_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let actions: List[Action] = [target]; actions[0](7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_callback_returns_keep_their_own_contract() {
+        run_with_large_stack(|| {
+            for stage in ["map", "par-map(jobs: 1)"] {
+                let source = format!("pure helper() -> Int {{ let marker = \"value\"; let values = [1] |> {stage} {{ |item| return 7 }}; values.len() + 9 }}\npure read(row) -> Int {{ let ignored = row.anchor; helper().bit_or(0) }}\n");
+                let program = fixture("producer-callback-return-boundary.xsh", &source);
+                assert_ordinary_ground_program(Arc::new(program.clone()));
+                let helper = scheme_fixture_root_function(&program, "helper");
+                let decoder = function_view_decoder(&program.store, helper);
+                let text = decoder.instruction_range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::ExprStr).unwrap();
+                let returned = decoder.instruction_range.clone().find_map(|instruction| {
+                    if program.store.tags[instruction] != FullTag::StmtReturn { return None; }
+                    let schema::StmtView::Return { value } = decoder.statement_view(instruction).unwrap() else { unreachable!() };
+                    (program.store.tags[value.raw() as usize] == FullTag::ExprInt).then_some(value.raw() as usize)
+                }).unwrap();
+                let mut bad = program.clone();
+                bad.store.tags[returned] = FullTag::ExprStr;
+                bad.store.data[returned] = program.store.data[text];
+                FullVerifier::verify(&bad).expect_err("inline callback returns must satisfy the enclosing function header");
+                let source = format!("pure helper() -> Int {{ let values = [1] |> {stage} {{ |item| \"value\" }}; values.len() + 6 }}\npure read(row) -> Int {{ let ignored = row.anchor; helper().bit_or(0) }}\n");
+                assert_ordinary_ground_helper(&source);
+            }
+        });
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_record_pattern_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper("pure helper() -> Int { let value = {amount: 7}; match value { {amount: found} => found, _ => 0 } }\npure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }\n"));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_list_pattern_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper("pure helper() -> Int { let values = [7]; match values { [found] => found, _ => 0 } }\npure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }\n"));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_tag_pattern_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper("enum Entry { Amount(Int) }\npure helper() -> Int { let value = Amount(7); match value { Amount(found) => found } }\npure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }\n"));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_scan_bytes_retains_ordinary_behavior() {
+        run_with_large_stack(|| {
+            let scanner = include_str!("../../../../tests/xsh/lowered-scanners.xsh").split("\ntest ").next().unwrap();
+            let source = format!("{scanner}\npure helper() -> Int {{ if scan_slash_text(b\"/* note */ \\\"//\\\" // note\") {{ 7 }} else {{ 0 }} }}\npure read(row) -> Int {{ let ignored = row.anchor; helper().bit_or(0) }}\n");
+            let program = fixture("producer-scan-bytes.xsh", &source);
+            assert!(program.store.tags.contains(&FullTag::StmtScanBytes));
+            assert_ordinary_ground_program(Arc::new(program));
+        });
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_map_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let actions: Map[Action] = {["value"]: target}; actions["value"](7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_comprehension_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let actions: List[Action] = [target]; let selected: List[Action] = [action for action in actions]; selected[0](7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_record_pattern_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+type Holder = {action: Action}
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let holder: Holder = {action: target}; match holder { {action: selected} => selected(7), _ => 0 } }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_list_pattern_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let actions: List[Action] = [target]; match actions { [selected] => selected(7), _ => 0 } }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_text_pattern_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { match "port 7" { f"port {value:d}" => value, _ => 0 } }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_map_comprehension_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let actions: Map[Action] = {["value"]: target}; let selected: Map[Action] = {[key]: action for {key, value: action} in actions}; selected["value"](7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_tag_pattern_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+enum Holder { Selected(Action) }
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let holder = Selected(target); match holder { Selected(action) => action(7) } }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_result_pattern_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let holder: Result[Action] = Ok(target); match holder { Ok(action) => action(7), Err(_) => 0 } }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_rest_parameter_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure apply(...actions: List[Action]) -> Int { actions[0](7) }
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { apply(target) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_duration_binary_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let value = if true { 7ms } else { 8ms }; value / 1ms }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_list_binary_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"pure helper() -> Int { let values = [1,2,3] + [4,5,6,7]; values.len() }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_callable_projections_close_actual_target_returns() {
+        run_with_large_stack(|| {
+            for (declaration, body) in [
+                ("", "let actions: Map[Action] = {[\"value\"]: target}; actions[\"value\"](1)"),
+                ("", "let actions: List[Action] = [target]; let selected: List[Action] = [action for action in actions]; selected[0](1)"),
+                ("enum Holder { Selected(Action) }", "let holder = Selected(target); match holder { Selected(action) => action(1) }"),
+                ("", "let holder: Result[Action] = Ok(target); match holder { Ok(action) => action(1), Err(_) => 0 }"),
+                ("pure apply(...actions: List[Action]) -> Int { actions[0](1) }", "apply(target)"),
+                ("pure apply(...actions: List[Action]) -> Int { actions[0](1) }", "let actions: List[Action] = [target]; apply(@actions)"),
+            ] {
+                let source = format!("type Action = pure(value: Int) -> Int\n{declaration}\npure target(value: Int) -> Int {{ 7 }}\npure helper() -> Int {{ let marker = \"invalid\"; {body} }}\npure read(row) -> Int {{ let ignored = row.anchor; helper().bit_or(0) }}\n");
+                let program = fixture("producer-callable-return-origin.xsh", &source);
+                assert_ordinary_ground_program(Arc::new(program.clone()));
+                let target = scheme_fixture_root_function(&program, "target");
+                let integer = program.store.function_instruction_range(target).unwrap().find(|&instruction| program.store.tags[instruction] == FullTag::ExprInt).unwrap();
+                let text = program.store.tags.iter().position(|tag| *tag == FullTag::ExprStr).unwrap();
+                let mut bad = program.clone();
+                bad.store.tags[integer] = FullTag::ExprStr;
+                bad.store.data[integer] = program.store.data[text];
+                FullVerifier::verify(&bad).expect_err("callable projections must close the actual selected function return");
+            }
+        });
+    }
+
+    #[test]
+    fn generic_ground_callback_binders_reject_active_parameter_slot_clobber() {
+        run_with_large_stack(|| {
+            let source = "pure helper(value: Int) -> Int { let values = [7] |> map { |item| item }; values[0] }\npure read(row) -> Int { let ignored = row.anchor; helper(9).bit_or(0) }\n";
+            let program = fixture("producer-callback-active-slot.xsh", source);
+            assert_ordinary_ground_program(Arc::new(program.clone()));
+            let helper = scheme_fixture_root_function(&program, "helper");
+            let decoder = function_view_decoder(&program.store, helper);
+            let pipeline = decoder.instruction_range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::ExprPipeline).unwrap();
+            let schema::ExprView::ListPipeline { mut stages, .. } = decoder.expression_view(pipeline).unwrap() else { unreachable!() };
+            let stage = stages.next_with_id().unwrap().unwrap();
+            let slot = match stage.view { StageView::Map { slot, .. } | StageView::MapBlock { slot, .. } => slot, _ => panic!("callback is an ordinary map") };
+            assert_ne!(slot, 0);
+            let mut bad = program.clone();
+            let payload = bad.store.stage_data[stage.id.raw() as usize].range().start as usize;
+            assert_eq!(bad.store.extra[payload], slot as u32);
+            bad.store.extra[payload] = 0;
+            for instruction in decoder.instruction_range.clone() {
+                if program.store.tags[instruction] == FullTag::ExprParam && matches!(decoder.expression_view(instruction).unwrap(), schema::ExprView::Param(actual) if actual == slot) {
+                    let payload = bad.store.data[instruction].range().start as usize;
+                    bad.store.extra[payload] = 0;
+                }
+            }
+            FullVerifier::verify(&bad).expect_err("a callback binder cannot overwrite an active header parameter");
+        });
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_fallback_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+type Holder = {action: Action}
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let holder: Action? = target; let action: Action = holder ?? target; action(7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_record_update_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+type Holder = {action: Action}
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let holder: Holder = {action: target}; let updated: Holder = {...holder, action: target}; updated.action(7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_loop_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+type Holder = {action: Action}
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let actions: List[Action] = [target]; for action in actions { return action(7) }; 0 }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_destructuring_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+type Holder = {action: Action}
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let holder: Holder = {action: target}; let {action} = holder; action(7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_fold_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+type Holder = {action: Action}
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let actions: List[Action] = [target]; let first: Action = target; let selected: Action = actions |> fold(init: first) { |current, item| item }; selected(7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_tag_alternative_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+enum Choice { Selected(Action), Empty(Int) }
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let holder = if true { Selected(target) } else { Empty(0) }; match holder { Selected(action) => action(7), Empty(_) => 0 } }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_unsigned_binary_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+type Holder = {action: Action}
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let value: UInt = 7; value + 0 }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_unsigned_method_return_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper("pure helper() -> UInt { 7.bit_or(0) }\npure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }\n"));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_guard_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let holder: Action? = target; guard let action = holder else { return 0 }; action(7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_with_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let first: Action = target; with action = Ok(first) { return action(7) } else { |_| return 0 } }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_slice_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let actions: List[Action] = [target, target]; let selected: List[Action] = actions[1..]; selected[0](7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_map_get_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let actions: Map[Action] = {["value"]: target}; let first: Action = target; let action: Action = actions.get("value") ?? first; action(7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_loop_value_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+type Holder = {action: Action}
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let value = loop { break 7 }; value }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_loop_value_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+type Holder = {action: Action}
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let action: Action = loop { break target }; action(7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_group_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+type Holder = {action: Action}
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { let actions: List[Action] = [target]; let selected: List[Action] = actions |> group-by { |item| "key" } |> map { |bucket| bucket.items[0] }; selected[0](7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_helper_transfer_typed_mutable_field_retains_ordinary_behavior() {
+        run_with_large_stack(|| assert_ordinary_ground_helper(r###"type Action = pure(value: Int) -> Int
+type Holder = {action: Action}
+pure target(value: Int) -> Int { value }
+pure helper() -> Int { var holder: Holder = {action: target}; holder.action = target; holder.action(7) }
+pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
+"###));
+    }
+
+    #[test]
+    fn generic_ground_callable_header_writes_close_the_actual_target() {
+        run_with_large_stack(|| {
+            let source = "type Action = pure(value: Int) -> Int\npure initial(value: Int) -> Int { 7 }\npure replacement(value: Int) -> Int { 7 }\npure invoke(action: Action) -> Int { let marker = \"invalid\"; var selected: Action = action; selected = replacement; selected(1) }\npure helper() -> Int { invoke(initial) }\npure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }\n";
+            let program = fixture("producer-callable-header-write.xsh", source);
+            assert_ordinary_ground_program(Arc::new(program.clone()));
+            let helper = scheme_fixture_root_function(&program, "invoke");
+            let decoder = function_view_decoder(&program.store, helper);
+            let assignment = decoder.instruction_range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::StmtAssign).unwrap();
+            let schema::StmtView::Assign { slot, .. } = decoder.statement_view(assignment).unwrap() else { unreachable!() };
+            assert_ne!(slot, 0);
+            let mut header = program.clone();
+            header.store.extra[header.store.data[assignment].range().start as usize] = 0;
+            for instruction in decoder.instruction_range.clone() {
+                if program.store.tags[instruction] == FullTag::ExprParam && matches!(decoder.expression_view(instruction).unwrap(), schema::ExprView::Param(actual) if actual == slot) {
+                    header.store.extra[header.store.data[instruction].range().start as usize] = 0;
+                }
+            }
+            FullVerifier::verify(&header).expect("an otherwise type-compatible header assignment retains a valid normal IR baseline");
+            assert_ordinary_ground_program(Arc::new(header.clone()));
+            let replacement = scheme_fixture_root_function(&program, "replacement");
+            let integer = program.store.function_instruction_range(replacement).unwrap().find(|&instruction| program.store.tags[instruction] == FullTag::ExprInt).unwrap();
+            let text = program.store.tags.iter().position(|tag| *tag == FullTag::ExprStr).unwrap();
+            header.store.tags[integer] = FullTag::ExprStr;
+            header.store.data[integer] = program.store.data[text];
+            FullVerifier::verify(&header).expect_err("a header assignment must close its actual replacement target return");
+        });
+    }
+
+    #[test]
+    fn generic_ground_loop_values_preserve_owner_reachability() {
+        run_with_large_stack(|| {
+            let source = "pure helper() -> Int { let marker = \"invalid\"; let value = loop { let ignored = loop { break \"inner\" }; break 7; break 8 }; value }\npure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }\n";
+            let program = fixture("producer-loop-value-ownership.xsh", source);
+            assert_ordinary_ground_program(Arc::new(program.clone()));
+            let helper = scheme_fixture_root_function(&program, "helper");
+            let range = program.store.function_instruction_range(helper).unwrap();
+            let integer = |number| range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::ExprInt && program.store.payload(program.store.data[instruction].range()).unwrap() == [number, 0]).unwrap();
+            let text = range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::ExprStr).unwrap();
+            let mut unreachable = program.clone();
+            unreachable.store.tags[integer(8)] = FullTag::ExprStr;
+            unreachable.store.data[integer(8)] = program.store.data[text];
+            FullVerifier::verify(&unreachable).expect("an unreachable break cannot supply an enclosing loop value");
+            assert_ordinary_ground_program(Arc::new(unreachable));
+            let mut reached = program.clone();
+            reached.store.tags[integer(7)] = FullTag::ExprStr;
+            reached.store.data[integer(7)] = program.store.data[text];
+            FullVerifier::verify(&reached).expect_err("the actual outer-loop break must retain its Int contract");
+        });
+    }
+
+    #[test]
+    fn generic_ground_with_fallthrough_preserves_later_return_obligations() {
+        run_with_large_stack(|| {
+            let source = "pure helper() -> Int { with held = 1 { let marker = \"value\"; let ignored = held } else {}; 7 }\npure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }\n";
+            let program = fixture("producer-with-fallthrough.xsh", source);
+            assert_ordinary_ground_program(Arc::new(program.clone()));
+            let helper = scheme_fixture_root_function(&program, "helper");
+            let decoder = function_view_decoder(&program.store, helper);
+            let returned = decoder.instruction_range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::ExprInt && program.store.payload(program.store.data[instruction].range()).unwrap() == [7, 0]).unwrap();
+            let text = decoder.instruction_range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::ExprStr).unwrap();
+            let mut bad = program.clone();
+            bad.store.tags[returned] = FullTag::ExprStr;
+            bad.store.data[returned] = program.store.data[text];
+            FullVerifier::verify(&bad).expect_err("a falling-through with body cannot erase a later return obligation");
+        });
+    }
+
+    #[test]
+    fn generic_ground_default_literals_close_union_and_tag_payloads() {
+        run_with_large_stack(|| {
+            for (declaration, tag) in [
+                ("pure make(values: List[Union[Int, Str]] = [1]) -> List[Union[Int, Str]] { values }", false),
+                ("enum Level { Info, Fault(Str) }\npure make(values: List[Level] = [Fault(\"good\")]) -> List[Level] { values }", true),
+            ] {
+                let source = format!("{declaration}\npure helper() -> Int {{ make().len() + 6 }}\npure read(row) -> Int {{ let ignored = row.anchor; helper().bit_or(0) }}\n");
+                let program = fixture("producer-default-payload.xsh", &source);
+                let _symbols = program.symbol_owner().enter();
+                let make = scheme_fixture_root_function(&program, "make");
+                let parameter = program.store.functions[make].params.start;
+                let cold = program.store.param_cold.binary_search_by_key(&parameter, |row| row.param).unwrap();
+                assert_ordinary_ground_program(Arc::new(program.clone()));
+                let mut bad = program.clone();
+                let default = program.store.param_cold[cold].default;
+                if default != IR_NONE {
+                    eprintln!("source-emitted cold default: {declaration}");
+                    let decoder = function_view_decoder(&program.store, make);
+                    let words = [default];
+                    let value = LoweredValue::decode(&decoder, &mut FullCursor::new(&words)).unwrap();
+                    let LoweredValue::List(mut values) = value else { panic!("default has a list envelope") };
+                    if let LoweredValue::Tag(tag) = &mut values[0] { tag.fields[0] = LoweredValue::Bool(false); }
+                    else { values[0] = LoweredValue::Bool(false); }
+                    let mut builder = FullBuilder::new(bad.store.source_id);
+                    builder.store = bad.store;
+                    let default = builder.encode_value_id(&LoweredValue::List(values)).unwrap();
+                    builder.store.param_cold[cold].default = default;
+                    bad.store = builder.store;
+                } else {
+                    eprintln!("source-emitted expression default: {declaration}");
+                    let decoder = function_view_decoder(&program.store, make);
+                    let leaf = decoder.instruction_range.clone().find(|&instruction| program.store.tags[instruction] == if tag { FullTag::ExprStr } else { FullTag::ExprInt }).expect("the expression default retains its actual literal payload");
+                    let start = bad.store.extra.len() as u32;
+                    bad.store.extra.push(0);
+                    bad.store.tags[leaf] = FullTag::ExprBool;
+                    bad.store.data[leaf] = IrData { lhs: start, rhs: 1 };
+                }
+                let error = FullVerifier::verify(&bad).expect_err("a Bool cannot authenticate either actual default payload");
+                assert!(error.message.contains("producer"), "{error:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn generic_ground_record_default_rejects_a_later_duplicate_writer() {
+        run_with_large_stack(|| {
+            let source = "type Item = {value: Int}\npure make(row: Item = {value: 7}) -> Int { row.value }\npure helper() -> Int { make() }\npure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }\n";
+            let program = fixture("producer-record-default-writers.xsh", source);
+            assert_ordinary_ground_program(Arc::new(program.clone()));
+            let _symbols = program.symbol_owner().enter();
+            let make = scheme_fixture_root_function(&program, "make");
+            let parameter = program.store.functions[make].params.start;
+            let cold = program.store.param_cold.binary_search_by_key(&parameter, |row| row.param).unwrap();
+            assert_ne!(program.store.param_cold[cold].default, IR_NONE);
+            let mut builder = FullBuilder::new(program.store.source_id);
+            builder.store = program.store.clone();
+            let default = builder.encode_value_id(&LoweredValue::RecordVec(Arc::new(vec![(Name::intern("value"), LoweredValue::Int(7))]))).unwrap();
+            builder.store.param_cold[cold].default = default;
+            let mut valid = program.clone();
+            valid.store = builder.store;
+            FullVerifier::verify(&valid).unwrap();
+            assert_ordinary_ground_program(Arc::new(valid.clone()));
+            let mut builder = FullBuilder::new(valid.store.source_id);
+            builder.store = valid.store;
+            let default = builder.encode_value_id(&LoweredValue::RecordVec(Arc::new(vec![(Name::intern("value"), LoweredValue::Int(7)), (Name::intern("value"), LoweredValue::Bool(false))]))).unwrap();
+            builder.store.param_cold[cold].default = default;
+            let mut duplicate = program;
+            duplicate.store = builder.store;
+            let error = FullVerifier::verify(&duplicate).unwrap_err();
+            assert!(error.message.contains("prepared producer record repeats a field"), "{error:?}");
+        });
+    }
+
+    #[test]
+    fn generic_ground_callbacks_authenticate_their_inputs_and_same_binding_writers() {
+        run_with_large_stack(|| {
+            for body in [
+                "let values = [7] |> map { |item| item }; values[0]",
+                "let values = [1] |> map { |item| var current = {value: item}; current = {value: 7}; current.value }; values[0]",
+                "[1] |> fold(init: 7) { |total, item| total }",
+            ] {
+                let source = format!("pure helper() -> Int {{ {body} }}\npure read(row) -> Int {{ let ignored = row.anchor; helper().bit_or(0) }}\nlet alternate = false\n");
+                let program = fixture("producer-callback-writers.xsh", &source);
+                assert_ordinary_ground_program(Arc::new(program.clone()));
+                let helper = scheme_fixture_root_function(&program, "helper");
+                let integer = program.store.function_instruction_range(helper).unwrap().find(|&instruction| program.store.tags[instruction] == FullTag::ExprInt && program.store.payload(program.store.data[instruction].range()).unwrap() == [7, 0]).unwrap();
+                let boolean = program.store.tags.iter().position(|tag| *tag == FullTag::ExprBool).unwrap();
+                let mut bad = program.clone();
+                bad.store.tags[integer] = FullTag::ExprBool;
+                bad.store.data[integer] = program.store.data[boolean];
+                FullVerifier::verify(&bad).expect_err("actual callback input and repeated local writes must close independently of context rows");
+            }
+        });
+    }
+
+    #[test]
+    fn generic_producer_binding_work_uses_ordered_declaration_queries() {
+        run_with_large_stack(|| {
+            let mut counts = Vec::new();
+            for locals in [64, 128] {
+                let declarations = (0..locals).map(|index| format!("let local_{index} = {index}; ")).collect::<String>();
+                let source = format!("pure helper() -> Int {{ {declarations} local_{} }}\npure read(row) -> Int {{ let ignored = row.anchor; helper().bit_or(0) }}\n", locals - 1);
+                let program = fixture("producer-binding-work.xsh", &source);
+                let decoder = return_analysis_decoder(&program, "helper");
+                let mut index = verify_schemes::GroundProducerIndex::default();
+                index.record(&decoder).unwrap();
+                let work = index.binding_work();
+                assert!(work.0 >= locals);
+                assert!(work.1 <= work.0 * 4);
+                assert!(work.2 <= work.0 * 2);
+                counts.push((locals, work, index.temporary_payload_bytes()));
+            }
+            assert!(counts[1].2 > counts[0].2);
+            assert!(counts[1].2 < counts[0].2 * 3);
+            eprintln!("producer lifetime work and payload bytes: {counts:?}");
+        });
+    }
+
+    #[test]
+    fn generic_producer_demand_excludes_checked_plans_outside_the_encoded_scope() {
+        run_with_large_stack(|| {
+            let source = "pure ignored(row) -> Int { let unused = row.anchor; 7.bit_or(0) }\npure helper(flag: Bool) -> List[Int] { let values = if flag { [7] } else { [3] }; values.push(9) }\n";
+            let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only("producer-demand-scope.xsh", crate::loader::entry_source_from_text("producer-demand-scope.xsh", source.to_string()), Vec::new());
+            assert!(parsed.diagnostics.is_empty());
+            let source_id = sources.files().first().unwrap().id();
+            let checked = Checker::check_arena_with_sources_and_options(&parsed.arena, &sources, source_id, CheckOptions { embedded_bodies: true, ..CheckOptions::default() });
+            let declarations = Checker::compact_declarations(&parsed.arena, checked);
+            assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+            assert_eq!(crate::runtime::eval::ProducerDemand::for_declarations(&declarations), crate::runtime::eval::ProducerDemand::Needed);
+            let root = parsed.arena.statements;
+            let selected = crate::syntax::arena::ArenaRange { start: root.start + 1, len: 1 };
+            let view = CheckBundleView::for_root(&parsed.arena, selected, Some(&sources), Some(source_id));
+            let scope = crate::runtime::eval::lower::CompactRootScope::from_view(&view);
+            let probe = crate::runtime::eval::lower::probe_compact_lower_constructed_bodies_in_scope(&parsed.arena, &declarations, source, &scope);
+            let mut without_plans = declarations.clone();
+            without_plans.scheme_bodies.clear();
+            let plain_probe = crate::runtime::eval::lower::probe_compact_lower_constructed_bodies_in_scope(&parsed.arena, &without_plans, source, &scope);
+            assert_eq!((probe.functions, probe.constructed_functions, probe.expressions, probe.constructed_expressions, probe.statements, probe.constructed_statements, probe.patterns, probe.constructed_patterns, probe.blocker_events), (plain_probe.functions, plain_probe.constructed_functions, plain_probe.expressions, plain_probe.constructed_expressions, plain_probe.statements, plain_probe.constructed_statements, plain_probe.patterns, plain_probe.constructed_patterns, plain_probe.blocker_events));
+            let selection = crate::runtime::eval::lower::compact_function_selection(&parsed.arena, &declarations, &scope);
+            assert_eq!(selection.producer_demand, crate::runtime::eval::ProducerDemand::Absent);
+            crate::runtime::eval::lower::lower_compact_function_units_into(&parsed.arena, &declarations, &declarations.function_schemes, source, &sources, &scope, crate::runtime::eval::lower::StdlibLowerLinkage::Local, selection.producer_demand, |unit| {
+                let body = unit.lowered_body().unwrap();
+                assert!(body.scratch.borrow().checked_expr_types.iter().flatten().all(|fact| matches!(fact.purpose, crate::runtime::eval::CheckedExprPurpose::CheckedContract { .. })));
+                Ok(())
+            }).unwrap();
+            let program = FullBuilder::build_compact_with_scope(&parsed.arena, &declarations, source, Arc::new(sources.clone()), source_id, false, crate::runtime::eval::lower::StdlibLowerLinkage::Local, &scope).unwrap();
+            assert!(program.store.registered_calls.is_empty());
+            assert!(program.store.checked_expr_types.iter().all(|fact| fact.is_contract()));
+        });
+    }
+
+    #[test]
+    fn generic_producer_absence_needs_no_instruction_parent_index() {
+        run_with_large_stack(|| {
+            let program = fixture("generic-no-producer-demand.xsh", "pure identity(value) { value }\npure helper() -> Int { 7 }\n");
+            assert!(program.store.registered_calls.is_empty());
+            assert!(program.store.checked_expr_types.iter().all(|fact| fact.is_contract()));
+            let helper = scheme_fixture_root_function(&program, "helper");
+            let decoder = function_view_decoder(&program.store, helper);
+            assert!(decoder.instruction_proof.is_none());
+            let mut index = verify_schemes::GroundProducerIndex::default();
+            index.record(&decoder).expect("absent producer demand must not inspect the instruction graph");
+        });
+    }
+
+    #[test]
+    fn generic_ground_producer_contexts_close_conditional_collection_inputs() {
+        run_with_large_stack(|| {
+            let source = "pure helper(flag: Bool) -> List[Int] { let values = if flag { [7] } else { [] }; values.push(9) }\npure read(row) -> Int { let ignored = row.anchor; helper(true).len() }\n";
+            let program = Arc::new(fixture("generic-ground-context-input.xsh", source));
+            FullVerifier::verify(&program).unwrap();
+            assert!(program.store.checked_expr_types.iter().any(|fact| matches!(fact.purpose, FullCheckedExprPurpose::ProducerContext(_))), "an underivable collection receiver needs an independently closed context");
+            let _symbols = program.symbol_owner().enter();
+            for force_frames in [false, true] {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                evaluator.force_frames = force_frames;
+                let result = evaluator.call_indexed_direct(LoweredFunctionKey::Name(Name::intern("read")), LoweredFunctionKind::Pure, &[Value::Record(BTreeMap::from([(Arc::from("anchor"), Value::Bool(false))]).into())], Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+                assert_eq!(result, Value::Int(2));
+            }
+            let context = program.store.checked_expr_types.iter().position(|fact| !fact.is_contract()).unwrap();
+            let mut missing = (*program).clone();
+            missing.store.checked_expr_types.remove(context);
+            assert!(FullVerifier::verify(&missing).is_err());
+            let mut wrong_owner = (*program).clone();
+            wrong_owner.store.checked_expr_types[context].purpose = FullCheckedExprPurpose::ProducerContext(ExecutableOwner::Driver(usize::MAX));
+            assert!(FullVerifier::verify(&wrong_owner).is_err());
+            let mut duplicate = (*program).clone();
+            duplicate.store.checked_expr_types.insert(context, duplicate.store.checked_expr_types[context]);
+            assert!(FullVerifier::verify(&duplicate).is_err());
+            let mut wrong_purpose = (*program).clone();
+            wrong_purpose.store.checked_expr_types[context].purpose = FullCheckedExprPurpose::CheckedContract { function_ref: None, with_error_source: false };
+            assert!(FullVerifier::verify(&wrong_purpose).is_err());
+            let mut changed_type = (*program).clone();
+            let boolean = SemanticPoolBuilder::default().intern_type(&mut changed_type.store.semantic, &Type::Bool).unwrap();
+            changed_type.store.checked_expr_types[context].type_id = boolean;
+            assert!(FullVerifier::verify(&changed_type).is_err());
+            let mut capacity = (*program).clone();
+            let before = capacity.store.retained_bytes();
+            let old_capacity = capacity.store.checked_expr_types.capacity();
+            capacity.store.checked_expr_types.reserve_exact(old_capacity + 17);
+            let row_bytes = (capacity.store.checked_expr_types.capacity() - old_capacity) * size_of::<FullCheckedExprType>();
+            assert!(row_bytes > 0);
+            assert_eq!(capacity.store.retained_bytes() - before, row_bytes);
+            eprintln!("producer context row bytes: {}; reserved capacity delta: {row_bytes}", size_of::<FullCheckedExprType>());
+            let mut unused = (*program).clone();
+            let original = unused.store.checked_expr_types[context];
+            let literal = unused.store.tags.iter().position(|tag| *tag == FullTag::ExprInt).unwrap();
+            unused.store.checked_expr_types.push(FullCheckedExprType { instruction: literal as u32, ..original });
+            unused.store.checked_expr_types.sort_by_key(|fact| fact.instruction);
+            assert!(FullVerifier::verify(&unused).is_err());
+        });
+    }
+
+    #[test]
+    fn generic_ground_producers_reject_active_parameter_slot_clobber() {
+        run_with_large_stack(|| {
+            let source = "pure helper(value: Int) -> Int { if true { let inner = false }; value }\npure read(row) -> Int { helper(row.anchor).bit_or(0) }\n";
+            let program = fixture("generic-ground-active-slot.xsh", source);
+            FullVerifier::verify(&program).unwrap();
+            let helper = scheme_fixture_root_function(&program, "helper");
+            let decoder = function_view_decoder(&program.store, helper);
+            let inner = program.store.function_instruction_range(helper).unwrap().find(|&instruction| {
+                if program.store.tags[instruction].kind() != schema::InstructionKind::Stmt { return false; }
+                matches!(decoder.statement_view(instruction).unwrap(), schema::StmtView::LetBool { .. })
+            }).expect("inner Bool has a scalar declaration");
+            let mut forged = program.clone();
+            let payload = forged.store.data[inner].range().start as usize;
+            assert_ne!(forged.store.extra[payload], 0);
+            forged.store.extra[payload] = 0;
+            assert!(FullVerifier::verify(&forged).is_err(), "a scoped producer must not overwrite an active header parameter");
+        });
+    }
+
+    #[test]
+    fn generic_ground_producers_keep_disjoint_reused_slots_independent() {
+        run_with_large_stack(|| {
+            let source = "pure helper(flag: Bool) -> Int { if flag { let scoped = \"text\"; let length = scoped.byte_len() }; let scoped = 7; scoped }\npure read(row) -> Int { let ignored = row.anchor; helper(true).bit_or(0) }\n";
+            let mut program = fixture("generic-ground-slot-lifetimes.xsh", source);
+            FullVerifier::verify(&program).unwrap();
+            let helper = scheme_fixture_root_function(&program, "helper");
+            let range = program.store.function_instruction_range(helper).unwrap();
+            let mut decoder = function_view_decoder(&program.store, helper);
+            decoder.owner = IrFunctionId::new(helper).unwrap().raw();
+            decoder.instruction_range = range.clone();
+            decoder.slot_count = program.store.functions[helper].slot_count;
+            let mut text_slot = None;
+            let mut number_slot = None;
+            for instruction in range {
+                if program.store.tags[instruction].kind() != schema::InstructionKind::Stmt { continue; }
+                match decoder.statement_view(instruction).unwrap() {
+                    schema::StmtView::Let { slot, value, .. } if program.store.tags[value.raw() as usize] == FullTag::ExprStr => text_slot = Some(slot),
+                    schema::StmtView::LetInt { slot, .. } => number_slot = Some(slot),
+                    schema::StmtView::Let { slot, value, .. } if program.store.tags[value.raw() as usize] == FullTag::ExprInt => number_slot = Some(slot),
+                    _ => {}
+                }
+            }
+            let text_slot = text_slot.expect("text local exists");
+            let number_slot = number_slot.expect("number local exists");
+            assert_ne!(text_slot, number_slot);
+            drop(decoder);
+            for instruction in program.store.function_instruction_range(helper).unwrap() {
+                if matches!(program.store.tags[instruction], FullTag::StmtLetInt | FullTag::StmtLet | FullTag::ExprParam | FullTag::IntSlot) {
+                    let word = program.store.data[instruction].range().start as usize;
+                    if program.store.extra[word] == number_slot as u32 { program.store.extra[word] = text_slot as u32; }
+                }
+            }
+            FullVerifier::verify(&program).expect("disjoint lexical lifetimes may share one physical slot");
+            let program = Arc::new(program);
+            let _symbols = program.symbol_owner().enter();
+            for force_frames in [false, true] {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                evaluator.force_frames = force_frames;
+                let result = evaluator.call_indexed_direct(LoweredFunctionKey::Name(Name::intern("read")), LoweredFunctionKind::Pure, &[Value::Record(BTreeMap::from([(Arc::from("anchor"), Value::Bool(false))]).into())], Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+                assert_eq!(result, Value::Int(7));
+            }
+        });
+    }
+
+    #[test]
+    fn generic_pure_host_call_requires_its_ground_callee_return_field_type() {
+        run_with_large_stack(|| {
+            let source = "type Item = {value: Int}\npure make() -> Item { {value: 1} }\npure read(row) -> Int { let ignored = row.anchor; make().value.bit_or(0) }\nlet alternate = false\n";
+            let program = fixture("generic-pure-ground-callee-field-proof.xsh", source);
+            FullVerifier::verify(&program).unwrap();
+            let make = scheme_fixture_named_function(&program, "make");
+            let integer = program.store.function_instruction_range(make).unwrap().find(|instruction| program.store.tags[*instruction] == FullTag::ExprInt).unwrap();
+            let boolean = program.store.tags.iter().position(|tag| *tag == FullTag::ExprBool).unwrap();
+            let mut forged = program.clone();
+            forged.store.tags[integer] = FullTag::ExprBool;
+            forged.store.data[integer] = forged.store.data[boolean];
+            assert!(FullVerifier::verify(&forged).is_err(), "fixed host dispatch must not trust forged structural fields from a ground callee signature");
+        });
+    }
+
+    #[test]
+    fn generic_pure_host_dispatch_authenticates_ground_producer_dependencies() {
+        run_with_large_stack(|| {
+            for (body, producer) in [
+                ("pure make() -> Int { 1 }\npure read(row) -> Int { let ignored = row.anchor; make().bit_or(0) }", "make"),
+                ("pure make() -> Item { let item = {value: 1}; item }\npure read(row) -> Int { let ignored = row.anchor; make().value.bit_or(0) }", "make"),
+                ("pure make(value: Int) -> Item { {value: value} }\npure caller() -> Item { make(1) }\npure read(row) -> Int { let ignored = row.anchor; caller().value.bit_or(0) }", "caller"),
+                ("pure make() -> Item { var item = {value: 1}; item = {value: 2}; item }\npure read(row) -> Int { let ignored = row.anchor; make().value.bit_or(0) }", "make"),
+            ] {
+                let source = format!("type Item = {{value: Int}}\n{body}\nlet alternate = false\n");
+                let program = fixture("generic-pure-ground-producer-dependencies.xsh", &source);
+                FullVerifier::verify(&program).unwrap();
+                let owner = scheme_fixture_named_function(&program, producer);
+                let integer = program.store.function_instruction_range(owner).unwrap().find(|instruction| program.store.tags[*instruction] == FullTag::ExprInt).unwrap();
+                let boolean = program.store.tags.iter().position(|tag| *tag == FullTag::ExprBool).unwrap();
+                let mut forged = program.clone();
+                forged.store.tags[integer] = FullTag::ExprBool;
+                forged.store.data[integer] = forged.store.data[boolean];
+                assert!(FullVerifier::verify(&forged).is_err(), "{body}");
+            }
+        });
+    }
+
+    #[test]
+    fn generic_pure_record_spreads_authenticate_the_effective_last_writer() {
+        run_with_large_stack(|| {
+            for body in [
+                "let output = {value: false, ...{value: 7, callback: callback}}; output",
+                "{...{value: false, callback: callback}, value: 7}",
+                "let earlier = {value: false, callback: callback}; let final = {value: 7, callback: callback}; {...earlier, ...final}",
+            ] {
+                let source = format!("type Scale = pure(value: Int) -> Int\ntype Item = {{value: Int, callback: Scale}}\npure identity(value: Int) -> Int {{ value }}\nlet callback: Scale = identity\npure make() -> Item {{ {body} }}\npure read(row) -> Int {{ let ignored = row.anchor; make().value.bit_or(0) }}\nlet result = read({{anchor: false}})\n");
+                let program = Arc::new(fixture("generic-pure-ground-spread-overwrite.xsh", &source));
+                FullVerifier::verify(&program).unwrap();
+                let _symbols = program.symbol_owner().enter();
+                for force_frames in [false, true] {
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = force_frames;
+                    for step in 0..program.driver_step_count().unwrap() {
+                        evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+                    }
+                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, Value::Int(7));
+                }
+            }
+            let source = "type Scale = pure(value: Int) -> Int\ntype Item = {value: Int, callback: Scale}\npure identity(value: Int) -> Int { value }\nlet callback: Scale = identity\npure make() -> Item { {value: 1, ...{value: 2, callback: callback}} }\npure read(row) -> Int { let ignored = row.anchor; make().value.bit_or(0) }\nlet alternate = {value: false, callback: callback}\n";
+            let program = fixture("generic-pure-ground-spread-last-writer.xsh", source);
+            FullVerifier::verify(&program).unwrap();
+            let _symbols = program.symbol_owner().enter();
+            let make = scheme_fixture_named_function(&program, "make");
+            let range = program.store.function_instruction_range(make).unwrap();
+            let execution = FullFunctionView { program: &program, index: make }.execution().unwrap();
+            let spread = range.clone().filter(|instruction| program.store.tags[*instruction] == FullTag::ExprRecord).find_map(|instruction| {
+                let (tag, payload) = execution.instruction_id(instruction as u32).unwrap();
+                let schema::ExprView::Record(mut entries) = schema::ExprView::decode(&execution, tag, payload).unwrap() else { unreachable!() };
+                entries.find_map(|entry| match entry.unwrap() { decode::RecordEntryView::Spread(value) => Some(value.raw() as usize), _ => None })
+            }).expect("the helper result has an explicit spread writer");
+            let (tag, payload) = execution.instruction_id(spread as u32).unwrap();
+            let schema::ExprView::Record(mut entries) = schema::ExprView::decode(&execution, tag, payload).unwrap() else { unreachable!() };
+            let integer = entries.find_map(|entry| match entry.unwrap() { decode::RecordEntryView::Field(name, value) if name == Name::intern("value") => Some(value.raw() as usize), _ => None }).unwrap();
+            assert_eq!(program.store.tags[integer], FullTag::ExprInt);
+            let boolean = program.store.tags.iter().position(|tag| *tag == FullTag::ExprBool).unwrap();
+            let spread_fact = program.store.checked_expr_types.iter().position(|fact| fact.instruction as usize == spread).unwrap();
+            let alternate = program.store.checked_expr_types.iter().find(|fact| !range.contains(&(fact.instruction as usize)) && matches!(program.store.semantic.to_type(fact.type_id).unwrap(), Type::Record(fields) if fields.get(&Name::intern("value")) == Some(&Type::Bool))).unwrap();
+            let mut forged = program.clone();
+            forged.store.tags[integer] = FullTag::ExprBool;
+            forged.store.data[integer] = forged.store.data[boolean];
+            forged.store.checked_expr_types[spread_fact].type_id = alternate.type_id;
+            assert!(FullVerifier::verify(&forged).is_err(), "the final spread value must satisfy the enclosing selected receiver field contract");
+        });
+    }
+
+    #[test]
+    fn generic_pure_host_capture_requires_its_lexical_writer_field_type() {
+        run_with_large_stack(|| {
+            let source = "let marker = {value: 1}\nlet alternate = false\npure read(row) -> Int { let ignored = row.anchor; marker.value.bit_or(0) }\n";
+            let program = Arc::new(fixture("generic-pure-capture-field-proof.xsh", source));
+            FullVerifier::verify(&program).unwrap();
+            let _symbols = program.symbol_owner().enter();
+            for force_frames in [false, true] {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                evaluator.force_frames = force_frames;
+                for step in 0..program.driver_step_count().unwrap() {
+                    evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+                }
+                let value = evaluator.call_indexed_direct(LoweredFunctionKey::Name(Name::intern("read")), LoweredFunctionKind::Pure, &[Value::Record(BTreeMap::from([(Arc::from("anchor"), Value::Bool(false))]).into())], Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+                assert_eq!(value, Value::Int(1));
+            }
+            let integer = program.store.tags.iter().position(|tag| *tag == FullTag::ExprInt).unwrap();
+            let boolean = program.store.tags.iter().position(|tag| *tag == FullTag::ExprBool).unwrap();
+            let mut forged = (*program).clone();
+            forged.store.tags[integer] = FullTag::ExprBool;
+            forged.store.data[integer] = forged.store.data[boolean];
+            assert!(FullVerifier::verify(&forged).is_err());
+        });
+    }
+
+    #[test]
+    fn generic_pure_ground_storage_and_closed_return_composition_keep_their_contracts() {
+        run_with_large_stack(|| {
+            for source in [
+                "type Item = {value: Int}\npure read(items: List[Int], row) -> Int { let copy: List[Int] = items; let item: Item = row.payload; item.value }\nlet result = read([1], {payload: {value: 7}})\n",
+                "pure make(value: Int) -> List[Int] { [value] }\npure inner(row) -> List[Int] { make(row.value) }\npure outer(row) -> List[Int] { inner(row) }\nlet output = outer({value: 7})\nlet result = output[0]\n",
+                "var unrelated = 0\npure identity(value) { value }\nlet output = identity(false)\nlet result = 7\n",
+                "type Item = {value: Int}\npure make(flag: Bool) -> Item { if flag { {value: 7} } else { {value: 3} } }\npure inner(row) -> Int { make(row.flag).value.bit_or(0) }\nlet result = inner({flag: true})\n",
+            ] {
+                let program = Arc::new(fixture("generic-pure-ground-storage.xsh", source));
+                FullVerifier::verify(&program).unwrap();
+                let _symbols = program.symbol_owner().enter();
+                for force_frames in [false, true] {
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = force_frames;
+                    for step in 0..program.driver_step_count().unwrap() {
+                        evaluator.eval_indexed_driver_step(step, Span::new(program.store.source_id, 0, 0)).unwrap().unwrap();
+                    }
+                    assert_eq!(evaluator.lookup(Name::intern("result")).unwrap().value, Value::Int(7));
+                    if source.contains("var unrelated") { assert_eq!(evaluator.lookup(Name::intern("output")).unwrap().value, Value::Bool(false)); }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn generic_pure_body_limits_keep_mutation_effects_and_ambiguity_rejected() {
+        for (source, expected) in [
+            ("pure make(value: Int) -> List[Int] { [value] }\npure read(row) -> List[UInt] { make(row.value) }\n", crate::diagnostic::DiagnosticCode::CheckTypeMismatch),
+            ("var marker = 5\npure plus(value: Int, marker: Int) -> Int { value + marker }\npure read(row) -> Int { plus(row.value, marker) }\n", crate::diagnostic::DiagnosticCode::CheckLocalInference),
+            ("pure item(value: Int) -> Int { value }\npure read(row) -> Int { var copied = row.value; item(copied) }\n", crate::diagnostic::DiagnosticCode::CheckLocalInference),
+            ("pure item(value: Path) -> Path { value }\npure read(row) -> Result[Str] { item(row.path).read_text() }\n", crate::diagnostic::DiagnosticCode::CheckPureEffect),
+            ("pure read(row) { row.value.byte_at(0) }\nlet caller = read({value: b\"x\"})\n", crate::diagnostic::DiagnosticCode::CheckAmbiguousOverload),
+            ("pure item(value: Int) -> Int { value }\npure read(row) -> Int { item(row.value); item(row.value) }\n", crate::diagnostic::DiagnosticCode::CheckLocalInference),
+        ] {
+            let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only("generic-pure-limit.xsh", crate::loader::entry_source_from_text("generic-pure-limit.xsh", source.to_string()), Vec::new());
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let declarations = Checker::check_compact_declarations(&parsed.arena, &sources, sources.files()[0].id());
+            assert!(declarations.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(expected)), "{source}: {:?}", declarations.diagnostics);
+        }
     }
 
     #[test]
@@ -31868,8 +33543,7 @@ test test_typed_callable_literal_containers {
             let fact = FullCheckedExprType {
                 instruction: instruction as u32,
                 type_id,
-                function_ref: None,
-                with_error_source: false,
+                purpose: FullCheckedExprPurpose::CheckedContract { function_ref: None, with_error_source: false },
             };
             let insert = forged
                 .store
@@ -31902,8 +33576,7 @@ test test_typed_callable_literal_containers {
         let fact = FullCheckedExprType {
             instruction: noncallable_map[0] as u32,
             type_id,
-            function_ref: None,
-            with_error_source: false,
+            purpose: FullCheckedExprPurpose::CheckedContract { function_ref: None, with_error_source: false },
         };
         let insert = forged
             .store
@@ -31974,8 +33647,7 @@ test test_typed_callable_literal_containers {
         let fact = FullCheckedExprType {
             instruction: empty_map[0] as u32,
             type_id,
-            function_ref: None,
-            with_error_source: false,
+            purpose: FullCheckedExprPurpose::CheckedContract { function_ref: None, with_error_source: false },
         };
         let insert = forged
             .store
@@ -32616,7 +34288,7 @@ pure apply() -> Int {
                 .iter()
                 .enumerate()
                 .find(|(_, fact)| {
-                    fact.function_ref.is_some_and(|(function, _)| {
+                    fact.function_ref().is_some_and(|(function, _)| {
                         function.as_name() == Some(Name::intern(name))
                     })
                 })
@@ -32716,7 +34388,7 @@ test test_scoped_callable_alias {
             .checked_expr_types
             .iter()
             .find(|fact| {
-                fact.function_ref.is_some_and(|(function, _)| {
+                fact.function_ref().is_some_and(|(function, _)| {
                     function.as_name() == Some(Name::intern("label_length"))
                 })
             })
@@ -33660,7 +35332,7 @@ pure apply_update() -> Result[Int] {
                 .iter()
                 .find(|fact| {
                     range.contains(&(fact.instruction as usize))
-                        && fact.function_ref.is_some_and(|(function, _)| {
+                        && fact.function_ref().is_some_and(|(function, _)| {
                             function.as_name() == Some(Name::intern("text_copy"))
                         })
                 })
@@ -33740,7 +35412,7 @@ pure apply_update() -> Result[Int] {
             .iter()
             .find(|fact| {
                 range.contains(&(fact.instruction as usize))
-                    && fact.function_ref.is_some_and(|(function, _)| {
+                    && fact.function_ref().is_some_and(|(function, _)| {
                         function.as_name() == Some(Name::intern("text_copy"))
                     })
             })

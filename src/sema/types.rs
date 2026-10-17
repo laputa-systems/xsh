@@ -284,6 +284,12 @@ impl TypedCallable {
     }
 }
 
+pub(crate) fn tail_type_matches_expected(expected: &Type, actual: &Type) -> bool {
+    actual.matches_expected(expected)
+        || (!actual.is_result()
+            && matches!(expected, Type::Result(ok, _) if actual.matches_expected(ok)))
+}
+
 /// Whether a callable returning `actual` may stand where one returning
 /// `expected` is called. A caller reads the result as `expected` with no
 /// conversion, so the value must already be stored as one: the same type, or
