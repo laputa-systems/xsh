@@ -186,6 +186,28 @@ closed
 """
 }
 
+test test_top_level_record_destructuring_publishes_fresh_and_shadowed_slots { |ctx|
+  let output = test.run_script(
+    ctx,
+    r"""var {value} = {value: 7}
+value += 1
+var {outer: {value: nested}} = {outer: {value: 10}}
+nested += 2
+if true {
+  var {value} = {value: value + 92}
+  value += 1
+  print $value
+}
+print $value $nested
+""",
+  )?
+  let {success: succeeded, stderr: failure_details, ..} = output
+  assert succeeded, failure_details
+  assert output.stdout == """101
+8 12
+"""
+}
+
 test test_nested_record_dynamic_stream_target_requires_validation { |ctx|
   let output = test.run_script(
     ctx,
