@@ -175,6 +175,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn method_dispatch_preserves_receiver_resolution_error_categories() {
+        let parsed = crate::syntax::parser::Parser::parse_source_arena_only(crate::source::SourceId::new(0), "\"x\"\n");
+        parsed.arena.symbol_owner().with_current(|| {
+            let span = Span::at(crate::source::SourceId::new(0), 0);
+            let base = crate::syntax::arena::ExprId::from_index(0);
+            let mut checker = Checker::new(crate::sema::check::CheckOptions::default());
+            let mut deep = checker.type_constraints.fresh(span);
+            for _ in 0..300 {
+                deep = Type::List(Box::new(deep));
+            }
+            checker.check_method_dispatch_arena(&parsed.arena, "\"x\"\n", base, deep, "trim", &[], span, None);
+            assert!(checker.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckLocalInference)));
+            let mut foreign = TypeConstraints::default();
+            let receiver = foreign.fresh(span);
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                checker.check_method_dispatch_arena(&parsed.arena, "\"x\"\n", base, receiver, "trim", &[], span, None);
+            })).is_err());
+        });
+    }
+
+    #[test]
     fn host_result_context_does_not_choose_overloads_within_one_receiver_domain() {
         crate::symbol::SymbolOwner::new().with_current(|| {
             let span = Span::at(crate::source::SourceId::new(0), 0);

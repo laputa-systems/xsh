@@ -261,6 +261,30 @@ mod host_anchor_tests {
     }
 
     #[test]
+    fn host_receiver_domains_preserve_record_map_and_signed_unsigned_alternatives() {
+        for source in [
+            "type Row = {value: Int}\npure keys(value: Row) -> List[Str] { value.keys() }\n",
+            "pure keys(value: Map[Str, Int]) -> List[Str] { value.keys() }\n",
+            "pure signed(value: Int) -> Float { value.float() }\npure unsigned(value: UInt) -> Float { value.float() }\n",
+        ] {
+            let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let checked = Checker::check_arena_with_options(&parsed.arena, source, CheckOptions::for_execution());
+            assert!(checked.diagnostics.is_empty(), "{source}: {:?}", checked.diagnostics);
+        }
+        for (source, code) in [
+            ("pure keys(value) -> List[Str] { value.keys() }\nlet output = keys({value: 1})\n", DiagnosticCode::CheckAmbiguousOverload),
+            ("pure number(value) -> Float { value.float() }\nlet output = number(1)\n", DiagnosticCode::CheckLocalInference),
+        ] {
+            let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let checked = Checker::check_arena_with_options(&parsed.arena, source, CheckOptions::for_execution());
+            assert!(checked.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(code)), "{source}: {:?}", checked.diagnostics);
+            assert!(checked.diagnostics.iter().all(|diagnostic| diagnostic.code != Some(DiagnosticCode::CheckUnknownMethod)), "{:?}", checked.diagnostics);
+        }
+    }
+
+    #[test]
     fn inferred_host_obligations_publish_indirect_chain_and_reordered_facts() {
         for (bindings, operations) in [
             ("let flat = text.trim()", vec![crate::modules::signature::RuntimeOp::TextTrim]),
