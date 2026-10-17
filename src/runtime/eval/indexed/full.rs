@@ -25972,6 +25972,51 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
     }
 
     #[test]
+    fn inferred_indirect_host_anchor_executes_after_frontend_drop_on_both_routes() {
+        run_with_large_stack(|| {
+            for (bindings, input) in [
+                ("let flat = text.trim()", " a b\nc "),
+                ("let first = text.trim(); let flat = first.trim()", " a b\nc "),
+                ("let flat = text.replace(\"\\t\", with: \" \"); let clean = text.trim(); let proof = anchor(clean)", "a\tb\nc"),
+                ("let clean = text.trim(); let proof = anchor(clean); let flat = text.replace(\"\\t\", with: \" \")", "a\tb\nc"),
+            ] {
+                for anchor_first in [false, true] {
+                    for annotation in [": Str", ""] {
+                        let anchor = "pure anchor(value: Str) -> Bool { value == \"x\" }";
+                        let body = format!(
+                            "pure count_words(text{annotation}) -> Int {{\n\
+                             {bindings}\n\
+                             let anchored = anchor(flat)\n\
+                             var count = 0\n\
+                             for line in flat.split(\"\\n\") {{\n\
+                             for word in line.split(\" \") {{ count += 1 }}\n}}\n\
+                             count\n}}\n"
+                        );
+                        let source = if anchor_first { format!("{anchor}\n{body}") } else { format!("{body}\n{anchor}\n") };
+                        let program = Arc::new(fixture("inferred-indirect-host-anchor.xsh", &source));
+                        FullVerifier::verify(&program).unwrap();
+                        for force_frames in [false, true] {
+                            let mut evaluator = Evaluator::new_with_sources(
+                                Vec::new(),
+                                (*program.sources).clone(),
+                            );
+                            evaluator.indexed_program = Some(Arc::clone(&program));
+                            evaluator.force_frames = force_frames;
+                            let result = evaluator.call_indexed_direct(
+                                LoweredFunctionKey::Name(program_name(&program, "count_words")),
+                                LoweredFunctionKind::Pure,
+                                &[Value::Str(input.into())],
+                                Span::new(program.store.source_id, 0, 0),
+                            ).expect("word counter exists");
+                            assert_eq!(result.unwrap(), Value::Int(3));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
     fn builtin_templates_execute_checked_calls_after_frontend_drop_on_both_routes() {
         run_with_large_stack(|| {
             let source =

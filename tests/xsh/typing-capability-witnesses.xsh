@@ -269,3 +269,126 @@ test test_typing_exported_scheme_is_independent_of_other_importers { |ctx|
   assert after_integer_removal.stdout == only_text.stdout
   assert reordered_bool.stdout == ""
 }
+
+test test_typing_host_result_anchor_and_nested_loops { |ctx|
+  let annotated = r"""pure anchor(value: Str) -> Bool { value == "x" }
+pure count_words(text: Str) -> Int {
+  let flat = text.trim()
+  let anchored = anchor(flat)
+  var count = 0
+  for line in flat.split("\n") {
+    for word in line.split(" ") { count += 1 }
+  }
+  count
+}
+assert count_words(" a b\nc ") == 3
+"""
+  for source in [annotated, annotated.replace("text: Str", with: "text")] {
+    let output = test.run_script(ctx, source, [], {}, b"", "typing-host-result-anchor.xsh")?
+    assert output.success, output.stderr
+    assert output.stdout == ""
+  }
+}
+
+test test_typing_host_constraints_follow_chains_and_body_order { |ctx|
+  for body in [
+    r"""let flat = text.replace("\t", with: " ")
+  let first = text.trim()
+  let clean = first.trim()
+  let anchored = anchor(clean)
+  flat""",
+    r"""let first = text.trim()
+  let clean = first.trim()
+  let anchored = anchor(clean)
+  let flat = text.replace("\t", with: " ")
+  flat""",
+  ] {
+    let source = "pure replace(text) -> Str {\n" + body + r"""
+}
+pure anchor(value: Str) -> Bool { value == "x" }
+assert replace("a\tb") == "a b"
+"""
+    let output = test.run_script(ctx, source, [], {}, b"", "typing-host-constraints.xsh")?
+    assert output.success, output.stderr
+    assert output.stdout == ""
+  }
+}
+
+test test_typing_host_replacement_result_keeps_receiver_ambiguity { |ctx|
+  for caller in ["\"a\\tb\"", "rx\"a\""] {
+    let source = r"""pure anchor(value: Str) -> Bool { value == "x" }
+pure ambiguous(text) -> Str {
+  let flat = text.replace("\t", with: " ")
+  let anchored = anchor(flat)
+  flat
+}
+let output = ambiguous(""" + caller + ")\n"
+    test.expect(ctx, source, status: 2, stderr: ["[check.ambiguous-overload]"])?
+  }
+}
+
+test test_typing_host_byte_receiver_keeps_ambiguity_after_bytes_caller { |ctx|
+  test.expect(
+    ctx,
+    r"""pure byte(raw) -> Int { raw.byte_at(0) ?? 0 }
+let output = byte(b"A")
+""",
+    status: 2,
+    stderr: ["[check.ambiguous-overload]"],
+  )?
+}
+
+test test_typing_host_inference_preserves_argument_and_effect_errors { |ctx|
+  test.expect(
+    ctx,
+    r"""pure invalid(text) -> Str { text.replace(1, with: " ") }
+""",
+    status: 2,
+    stderr: ["[check.type-mismatch]"],
+  )?
+  test.expect(
+    ctx,
+    r"""pure invalid(file) -> Str { file.read_text() ?? "" }
+""",
+    status: 2,
+    stderr: ["[check.pure-effect]"],
+  )?
+}
+
+test test_typing_host_untemplated_receiver_domains_remain_candidates { |ctx|
+  test.expect(
+    ctx,
+    r"""pure keys(value) -> List[Str] { value.keys() }
+let output = keys({value: 1})
+""",
+    status: 2,
+    stderr: ["[check.ambiguous-overload]"],
+  )?
+  test.expect(
+    ctx,
+    r"""pure number(value) -> Float { value.float() }
+let output = number(1)
+""",
+    status: 2,
+    stderr: ["[check.local-inference]"],
+  )?
+  let output = test.run_script(
+    ctx,
+    r"""type Row = {value: Int}
+pure record_keys(value: Row) -> List[Str] { value.keys() }
+pure map_keys(value: Map[Str, Int]) -> List[Str] { value.keys() }
+pure signed(value: Int) -> Float { value.float() }
+pure unsigned(value: UInt) -> Float { value.float() }
+assert record_keys({value: 1}) == ["value"]
+assert map_keys(map.empty()).len() == 0
+assert signed(2) == 2.0
+assert unsigned(2) == 2.0
+""",
+    [],
+    {},
+    b"",
+    "typing-host-domain-controls.xsh",
+  )?
+  assert output.success, output.stderr
+  assert output.stdout == ""
+}
