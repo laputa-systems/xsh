@@ -4911,7 +4911,7 @@ impl Checker {
                 .ok()
         });
         let local_expected = if ty.is_none() {
-            self.local_binding_expectation(span)
+            self.local_binding_expectation(arena, target, initializer, mutable, span)
         } else {
             None
         };

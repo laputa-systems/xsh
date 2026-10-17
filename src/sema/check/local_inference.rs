@@ -389,11 +389,41 @@ impl Checker {
         probe
     }
 
-    pub(super) fn local_binding_expectation(&self, span: Span) -> Option<Type> {
-        self.local_inference
-            .bindings
-            .get(&span)
-            .and_then(|ty| self.type_constraints.resolve(ty).ok())
+    pub(super) fn local_binding_expectation(
+        &mut self,
+        program: &ArenaProgram,
+        target: BindingTargetId,
+        initializer: ArenaExprOrRun,
+        mutable: bool,
+        span: Span,
+    ) -> Option<Type> {
+        if let Some(ty) = self.local_inference.bindings.get(&span) {
+            return self.type_constraints.resolve(ty).ok();
+        }
+        if self.boundary.current_return.is_none()
+            || !self.local_inference.seeds.contains(&span)
+            || !matches!(local_seed_kind(program, target, initializer, mutable), Some(LocalSeed::Set))
+            || !self.has_unshadowed_empty_set(program, initializer)
+        {
+            return None;
+        }
+        let origin = super::expr::expr_or_run_span_arena(program, initializer);
+        let ty = Type::Set(Box::new(self.type_constraints.fresh(origin)));
+        self.local_inference.bindings.insert(span, ty.clone());
+        self.type_constraints.resolve(&ty).ok()
+    }
+
+    fn has_unshadowed_empty_set(
+        &self,
+        program: &ArenaProgram,
+        initializer: ArenaExprOrRun,
+    ) -> bool {
+        empty_set_call_receiver(program, initializer).is_some_and(|base| {
+            matches!(
+                self.lookup_value_binding_for_expr(program, base),
+                super::ValueBindingLookup::NoSite
+            )
+        })
     }
 
     /// Returned local values retain the binding's monomorphic identities. Resolve
@@ -467,14 +497,9 @@ impl Checker {
             }
         }
         if matches!(seed, LocalSeed::Set) {
-            let has_unshadowed_empty_set = empty_set_call_receiver(program, initializer)
-                .is_some_and(|base| {
-                    matches!(
-                        self.lookup_value_binding_for_expr(program, base),
-                        super::ValueBindingLookup::NoSite
-                    )
-                });
-            if !has_unshadowed_empty_set || !matches!(ordinary, Type::Set(_)) {
+            if !self.has_unshadowed_empty_set(program, initializer)
+                || !matches!(ordinary, Type::Set(_))
+            {
                 return ordinary;
             }
         }
