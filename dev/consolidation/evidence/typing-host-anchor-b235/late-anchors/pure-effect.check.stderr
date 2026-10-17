@@ -1,0 +1,5 @@
+err[check.pure-effect]: effectful method is not allowed in pure functions
+  /scratch/cli-inputs/pure-effect.xsh:3:15
+  let changed = text.read_text() ?? ""
+                ^^^^^^^^^^^^^^^^ effectful method is not allowed in pure functions
+xsht check: 1 file in 0.00s (thread time by stage: discover 0.00s, load 0.00s, check 0.00s)

@@ -1,0 +1,18 @@
+
+running 1 test
+test runtime::eval::indexed::full::tests::inferred_host_replace_executes_after_frontend_drop_on_both_routes ... FAILED
+
+failures:
+
+---- runtime::eval::indexed::full::tests::inferred_host_replace_executes_after_frontend_drop_on_both_routes stdout ----
+
+thread '<unnamed>' (10) panicked at src/runtime/eval/indexed/full.rs:19039:10:
+called `Result::unwrap()` on an `Err` value: IrBuildError { construct: "full_ir_function_blocker", span: Some(Span { source_id: SourceId(0), start: 105, len: 12 }), attempted_instructions: 0, committed_instructions: 4, detail: Some("call `text.replace`") }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    runtime::eval::indexed::full::tests::inferred_host_replace_executes_after_frontend_drop_on_both_routes
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 893 filtered out; finished in 0.01s
+

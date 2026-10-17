@@ -1,0 +1,5 @@
+err[check.type-mismatch]: type mismatch
+  /scratch/cli-inputs/fixed-return.xsh:5:1
+  changed
+  ^^^^^^^ expected Int, found Str
+xsht check: 1 file in 0.00s (thread time by stage: discover 0.00s, load 0.00s, check 0.00s)
