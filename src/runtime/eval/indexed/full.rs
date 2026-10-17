@@ -25906,6 +25906,72 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, _ => 12 } }
     }
 
     #[test]
+    fn inferred_host_replace_executes_after_frontend_drop_on_both_routes() {
+        run_with_large_stack(|| {
+            for annotation in [": Str", ""] {
+                let source = format!(
+                    "pure anchor(value: Str) -> Bool {{ value == \"x\" }}\n\
+                     pure replace_before_anchor(text{annotation}) -> Str {{\n\
+                     let changed = text.replace(\"\\t\", with: \" \")\n\
+                     let anchored = anchor(text)\n\
+                     changed\n}}\n"
+                );
+                let program = Arc::new(fixture("inferred-host-replace.xsh", &source));
+                FullVerifier::verify(&program).unwrap();
+                for force_frames in [false, true] {
+                    let mut evaluator = Evaluator::new_with_sources(
+                        Vec::new(),
+                        (*program.sources).clone(),
+                    );
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = force_frames;
+                    let result = evaluator.call_indexed_direct(
+                        LoweredFunctionKey::Name(program_name(&program, "replace_before_anchor")),
+                        LoweredFunctionKind::Pure,
+                        &[Value::Str("a\tb".into())],
+                        Span::new(program.store.source_id, 0, 0),
+                    ).expect("replacement function exists");
+                    assert_eq!(result.unwrap(), Value::Str("a b".into()));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn inferred_host_nested_split_executes_after_frontend_drop_on_both_routes() {
+        run_with_large_stack(|| {
+            for annotation in [": Str", ""] {
+                let source = format!(
+                    "pure anchor(value: Str) -> Bool {{ value == \"x\" }}\n\
+                     pure split_before_anchor(text{annotation}) -> Int {{\n\
+                     var count = 0\n\
+                     for line in text.split(\"\\n\") {{\n\
+                     for word in line.split(\"\\t\") {{ count += 1 }}\n}}\n\
+                     let anchored = anchor(text)\n\
+                     count\n}}\n"
+                );
+                let program = Arc::new(fixture("inferred-host-split.xsh", &source));
+                FullVerifier::verify(&program).unwrap();
+                for force_frames in [false, true] {
+                    let mut evaluator = Evaluator::new_with_sources(
+                        Vec::new(),
+                        (*program.sources).clone(),
+                    );
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    evaluator.force_frames = force_frames;
+                    let result = evaluator.call_indexed_direct(
+                        LoweredFunctionKey::Name(program_name(&program, "split_before_anchor")),
+                        LoweredFunctionKind::Pure,
+                        &[Value::Str("a\tb\nc".into())],
+                        Span::new(program.store.source_id, 0, 0),
+                    ).expect("split function exists");
+                    assert_eq!(result.unwrap(), Value::Int(3));
+                }
+            }
+        });
+    }
+
+    #[test]
     fn builtin_templates_execute_checked_calls_after_frontend_drop_on_both_routes() {
         run_with_large_stack(|| {
             let source =
