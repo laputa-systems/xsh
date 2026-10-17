@@ -361,7 +361,7 @@ only difference between the 1,042 and 1,044 views is those two parameter-type
 deletions in `core/lib/sys_mem.xsh`. The new total is 503 of 693 eligible local
 annotations and 541 of 2,190 eligible internal annotations. The frozen 9,194
 sites, all 149 mutable empty-Map annotations, and all 202 private effect clauses
-remain unchanged. No compiler, lowerer, or runtime check has run on 1,044.
+remain unchanged.
 
 The local source review found 190 sites retained after 1,042: 149 user-required
 mutable empty Maps, 40 other non-Map annotations, and the nonempty `Map[Str]`
@@ -370,8 +370,10 @@ construction instead of a record. The Map-comprehension site 8463 was already
 removed in 1,038. The other simple null-branch sites 2332, 2543, 3406, 3407,
 3476, 6436, 6564, 7427, 7822, and 7823 join plain Null with a concrete Int,
 Str, List, or quota record; the current branch inference has no Optional witness
-for those pairs. The four edits in 1,042 instead join Null with a value already
-typed Optional. Record and collection cases also retain concrete schema context:
+for those pairs. The four edits in 1,042 use optional access in the non-null
+branch, but the 1,044 check still rejects them with `expected Null, found Int`.
+Optional access does not make this join inferable in that caller. Record and
+collection cases also retain concrete schema context:
 site 2285 supplies `MonitorBattery` optional-field types, while mutable USB
 setting site 6338 is coupled to the later endpoints producer. These are specific
 current inference limits, not a claim that every remaining local needs a new
@@ -386,9 +388,38 @@ because `replace` also accepts Regex; and membership at sites 9111 and 9112,
 which is outside the checked read, projection, and call body grammar. No Proc
 signature is included.
 
-After the host window opens, run the eleven original and reduced root checks for
-1,044, then pair the existing memory oracle
+#### The 1,044 check result
+
+The generated views first omitted the accepted flock fixture correction in
+`dev/tests/test-lifecycle.xsh`. `apply_witness_fixture.py` restored the same
+helper and call to the original and candidate views. The original view then
+matched the accepted 1,038 proof.
+
+The 1,044 candidate passes source validation, but its ordinary check fails in
+`dev/main.xsh`. The checker reports `expected Null, found Int` for all four USB
+locals at sites 6372–6375 in `dev/system_report_check.xsh`. Ten other roots pass
+checking and lowering. Keep those four local annotations. The 1,042 USB view
+remains a separate, unchecked candidate.
+
+#### The 1,040 internal-only candidate
+
+Start from the accepted 1,038 retained-site table and remove only sites 2851
+and 2852. This keeps the USB annotations and removes the `state` and
+`error_kind` annotations from `sys_mem.meminfo_issue`. The 1,040 view removes
+499 of 693 eligible locals and 541 of 2,190 eligible internal annotations.
+The frozen inventory, 149 required mutable empty-Map annotations, and 202
+private effect clauses remain unchanged. Source validation protects all 48
+loaded files.
+
+All eleven 1,040 candidate roots pass ordinary checking and lowering with the
+protected 0fe products. The original-root result is inherited from the
+accepted 1,038 proof because its original-view digest and product hashes match
+that proof. This source check does not add accepted removal credit.
+
+Pair the existing memory oracle
 `tests/xsh/system-report.xsh::test_system_report_memory_reports_malformed_and_oversized_meminfo_fields`
-in both views. The 1,042 USB selectors above remain specific to that earlier
-candidate. Root owns check and behavior acceptance; the accepted total remains
-1,038.
+in the original and 1,040 views. It reaches `meminfo_issue` through malformed
+and oversized fields and checks the returned issue state and error kind. The
+accepted truncated-source witness calls the distinct `source_error` helper and
+does not cover these parameter sites. No paired runtime check has run for
+1,040. Root owns behavior acceptance; the accepted total remains 1,038.
