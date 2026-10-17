@@ -1,0 +1,16 @@
+head=7491228abdfd77e4be502247675b08682cbf16b8
+tree=e2332da7ce354110347efc6f3ba1ec052e1d9bec
+image=sha256:3b8b01330d40d578781f6391fe25f7b86ef5efdae5628e6eec9bf30487d8852c
+platform=linux/amd64
+cpuset=12-15
+cpus=4
+memory=8g
+memory_swap=8g (no extra swap)
+network=none
+CARGO_BUILD_JOBS=4
+CARGO_NET_OFFLINE=true
+RUSTC_WRAPPER=kache
+linker=mold via dev/musl-linker.sh
+rustflags include -D warnings
+cargo build --locked --offline --profile verification --target x86_64-unknown-linux-musl -p xsh --bins -p xsht --bin xsht
+no shared Cargo lock acquired

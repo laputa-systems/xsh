@@ -1,0 +1,5 @@
+image=sha256:3b8b01330d40d578781f6391fe25f7b86ef5efdae5628e6eec9bf30487d8852c
+selector=tests/xsh/local-inference.xsh::mutable_empty_set_infers_one_element_type_from_branches_and_loops
+native-lock=acquired
+exit=1
+products_unchanged=yes

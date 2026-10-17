@@ -1,0 +1,19 @@
+running 1 tests
+tests/xsh/local-inference.xsh::mutable_empty_set_infers_one_element_type_from_branches_and_loops ... FAILED 1ms
+
+failures:
+
+---- tests/xsh/local-inference.xsh::mutable_empty_set_infers_one_element_type_from_branches_and_loops ----
+AssertionError.Failed: test.expect: the script did not behave as expected
+  expected status 0
+status: 2
+stdout:
+
+stderr:
+err[parse.unsupported-boolean-operator]: unsupported operator '&&': XSH boolean operators are the word forms 'and'
+  /scratch/tmp/xsh-test-6-1792217172336302795-0-mutable_empty_set_infers_one_element_type_from_branches_and_loops/script.xsh-1:4:21
+    if include_branch && alias.is_empty() { seen = seen.add("branch") }
+                      ^^ use 'and' instead of '&&'
+help: replace with `and` -> and
+
+test result: FAILED. 0 passed; 1 failed; 0 skipped

@@ -1,0 +1,18 @@
+running 1 tests
+tests/xsh/local-inference.xsh::mutable_empty_set_infers_one_element_type_from_branches_and_loops ... FAILED 3ms
+
+failures:
+
+---- tests/xsh/local-inference.xsh::mutable_empty_set_infers_one_element_type_from_branches_and_loops ----
+AssertionError.Failed: test.expect: the script did not behave as expected
+  expected status 0
+status: 2
+stdout:
+
+stderr:
+err[check.local-inference]: the empty set needs an element type
+  /scratch/tmp/xsh-test-7-1792217186889366364-0-mutable_empty_set_infers_one_element_type_from_branches_and_loops/script.xsh-1:2:14
+    var seen = set.empty()
+               ^^^^^^^^^^^ annotate the binding as `Set[T]`, or write this where a `Set[T]` is expected
+
+test result: FAILED. 0 passed; 1 failed; 0 skipped

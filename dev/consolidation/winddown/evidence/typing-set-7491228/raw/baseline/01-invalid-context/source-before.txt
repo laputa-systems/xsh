@@ -1,0 +1,4 @@
+head=21f55d84827bf7be8733d10d95580af315ddd193
+tree=2259f215c0b07769520e890802668c5de753fa5a
+worktree_status= M crates/xsh-registry/src/reference.rs; M docs/snippets/api/local-inference.xsh; M docs/snippets/spec/69-sets.xsh; M docs/templates/SPEC.md; M src/sema/check/local_inference.rs; M tests/xsh/api-tool.xsh; M tests/xsh/local-inference.xsh;
+test_hash=805a29d43884273eceacd80798b100bca1b774bc72a24e1e3830f30b732b2ccf  /home/josh/d/laputa-systems/xsh/.work/wt/typing-mutable-inference/tests/xsh/local-inference.xsh
