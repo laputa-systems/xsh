@@ -122,6 +122,83 @@ print ${entries.get(p"first")?}
 """
 }
 
+test mutable_empty_set_infers_one_element_type_from_branches_and_loops { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""pure gather(words: List[Str], include_branch: Bool) -> Set[Str] {
+  var seen = set.empty()
+  let alias = seen
+  if include_branch and alias.is_empty() { seen = seen.add("branch") }
+  for word in words { seen = seen.add(word) }
+  seen
+}
+let empty = gather([], false)
+let populated = gather(["one", "two", "one"], true)
+assert empty.is_empty()
+print ${empty.len()} ${populated.to_list().join(",")}
+""",
+    status: 0,
+  )?
+  assert output.stdout == """0 branch,one,two
+"""
+}
+
+test mutable_empty_set_rejects_incompatible_and_unsupported_elements { |ctx|
+  let incompatible = test.run_script(
+    ctx,
+    r"""proc inspect(flag: Bool) -> Unit {
+  var seen = set.empty()
+  if flag { seen = seen.add("text") } else { seen = seen.add(1) }
+}
+""",
+  )?
+  assert ! incompatible.success
+  assert "check.type-mismatch" in incompatible.stderr, incompatible.stderr
+
+  let incompatible_alias = test.run_script(
+    ctx,
+    r"""proc inspect() -> Unit {
+  var seen = set.empty()
+  let alias = seen
+  seen = seen.add("text")
+  let integers: Set[Int] = alias
+}
+""",
+  )?
+  assert ! incompatible_alias.success
+  assert "check.type-mismatch" in incompatible_alias.stderr, incompatible_alias.stderr
+
+  let unsupported = test.run_script(
+    ctx,
+    r"""proc inspect() -> Unit {
+  var seen = set.empty()
+  seen = seen.add(1.5)
+}
+""",
+  )?
+  assert ! unsupported.success
+  assert "check.set-element-type" in unsupported.stderr, unsupported.stderr
+}
+
+test empty_set_without_mutable_local_seed_still_needs_context { |ctx|
+  for source in [
+    "proc immutable() -> Unit { let seen = set.empty() }\n",
+    "var seen = set.empty()\n",
+    "proc unresolved() -> Unit { var seen = set.empty(); let copy = seen }\n",
+  ] {
+    let output = test.run_script(ctx, source)?
+    assert ! output.success
+    assert "check.local-inference" in output.stderr, output.stderr
+  }
+
+  let shadowed = test.run_script(
+    ctx,
+    "proc shadowed() -> Unit { let set = 1; var seen = set.empty() }\n",
+  )?
+  assert ! shadowed.success
+  assert "check.standard-module-shadow" in shadowed.stderr, shadowed.stderr
+}
+
 test authored_immutable_collection_contract_is_shared_by_aliases { |ctx|
   let output = test.run_script(
     ctx,

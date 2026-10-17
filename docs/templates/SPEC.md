@@ -799,11 +799,14 @@ is read only through `in`, `not in`, `len()`, `is_empty()`, and `keys()` to a
 `Set[K]` (`lint.prefer-set`), and on request notes every other
 `Map[K, Bool]`, where a stored `false` may mean something.
 
-The `set` module has the two constructors. `set.empty()` takes its element
-type from where it is written, so it needs an expected `Set[T]`: an annotated
-binding, a parameter, a field, or a return type (`check.local-inference`
-anywhere else). `set.from(items)` holds the elements of a list once each; its
-element type is the expected set's, or the list's when none is expected. The
+The `set` module has two constructors. `set.empty()` takes its element type
+from an expected `Set[T]`, such as an annotated binding, parameter, field, or
+return type. It can also infer the element type from writes and other concrete
+constraints when it initializes a mutable local inside a function. Immutable
+locals, top-level bindings, and mutable locals with no concrete contributions
+still need an expected type (`check.local-inference`).
+`set.from(items)` holds the elements of a list once each; its element type is
+the expected set's, or the list's when none is expected. The
 functions `set.add(set, item)` and `set.remove(set, item)`, which updated a
 `Map[Str, Bool]` before there were sets, are gone: a call of either is
 `check.removed-set-function`, and where the first argument is a set the
@@ -1351,12 +1354,13 @@ never changes the declaration or another call's instance.
 
 An unannotated empty list (`[]`) or `map.empty()` has an unresolved element
 type that later writes, arguments, and returns in the same function resolve,
-including writes in branches and loops. It must be resolved before a concrete
-operation uses it; otherwise annotate it. A `var` initialized to `null`
-becomes `T?` once a non-null assignment determines `T`; `let x = null` stays
-`Null`. An unannotated `{}` is an empty record, or an empty map where a `Map`
-is expected. Incompatible contributions are errors; inference never widens to
-`Any` or invents a union.
+including writes in branches and loops. An unannotated mutable local initialized
+to `set.empty()` follows the same rule for its element type. Resolve these
+types before a concrete operation uses them; otherwise add an annotation. A
+`var` initialized to `null` becomes `T?` once a non-null assignment determines
+`T`; `let x = null` stays `Null`. An unannotated `{}` is an empty record, or
+an empty map where a `Map` is expected. Incompatible contributions are errors;
+inference never widens to `Any` or invents a union.
 
 ### 5.2 Assignability
 

@@ -17,7 +17,7 @@ proc report(words: List[Str]) [error] {
   assert pair == named
 
   # A set has no empty or one-element form of its own without a comma.
-  var seen: Set[Str] = set.empty()
+  var seen = set.empty()
   let only = {"one",}
   for word in words {
     if word not in stop {

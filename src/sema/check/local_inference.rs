@@ -466,6 +466,18 @@ impl Checker {
                 return ordinary;
             }
         }
+        if matches!(seed, LocalSeed::Set) {
+            let has_unshadowed_empty_set = empty_set_call_receiver(program, initializer)
+                .is_some_and(|base| {
+                    matches!(
+                        self.lookup_value_binding_for_expr(program, base),
+                        super::ValueBindingLookup::NoSite
+                    )
+                });
+            if !has_unshadowed_empty_set || !matches!(ordinary, Type::Set(_)) {
+                return ordinary;
+            }
+        }
         let raw = if let Some(ty) = self.local_inference.bindings.get(&span) {
             ty.clone()
         } else {
@@ -478,6 +490,7 @@ impl Checker {
                     Box::new(variable),
                     Box::new(self.type_constraints.fresh(origin)),
                 ),
+                LocalSeed::Set => Type::Set(Box::new(variable)),
             };
             self.local_inference.bindings.insert(span, ty.clone());
             ty
@@ -504,6 +517,18 @@ impl Checker {
                     resolved.clone(),
                 );
             }
+            if matches!(seed, LocalSeed::Set)
+                && let Type::Set(element) = &resolved
+            {
+                self.require_set_element_type(
+                    element,
+                    super::expr::expr_or_run_span_arena(program, initializer),
+                );
+                self.record_expr_type(
+                    super::expr::expr_or_run_span_arena(program, initializer),
+                    resolved.clone(),
+                );
+            }
             self.local_inference.checked_bindings.insert(span, resolved);
         }
         raw
@@ -514,6 +539,7 @@ enum LocalSeed {
     List,
     Nullable,
     Map,
+    Set,
 }
 
 pub(super) fn finalize_type(
@@ -581,6 +607,9 @@ fn local_seed_kind(
         ArenaExprKind::List(elements) if elements.is_empty() => Some(LocalSeed::List),
         ArenaExprKind::Null if mutable => Some(LocalSeed::Nullable),
         _ if empty_map_call(program, initializer) => Some(LocalSeed::Map),
+        _ if mutable && empty_set_call_receiver(program, initializer).is_some() => {
+            Some(LocalSeed::Set)
+        }
         _ => None,
     }
 }
@@ -592,6 +621,21 @@ pub(super) fn empty_map_call(program: &ArenaProgram, initializer: ArenaExprOrRun
 fn empty_map_call_receiver(
     program: &ArenaProgram,
     initializer: ArenaExprOrRun,
+) -> Option<crate::syntax::arena::ExprId> {
+    empty_module_empty_call_receiver(program, initializer, "map")
+}
+
+fn empty_set_call_receiver(
+    program: &ArenaProgram,
+    initializer: ArenaExprOrRun,
+) -> Option<crate::syntax::arena::ExprId> {
+    empty_module_empty_call_receiver(program, initializer, "set")
+}
+
+fn empty_module_empty_call_receiver(
+    program: &ArenaProgram,
+    initializer: ArenaExprOrRun,
+    module: &str,
 ) -> Option<crate::syntax::arena::ExprId> {
     let ArenaExprOrRun::Expr(expression) = initializer else {
         return None;
@@ -606,7 +650,7 @@ fn empty_map_call_receiver(
         return None;
     };
     (name == "empty"
-        && matches!(program.arena.expr(base).kind, ArenaExprKind::Ident(module) if module == "map"))
+        && matches!(program.arena.expr(base).kind, ArenaExprKind::Ident(name) if name == module))
         .then_some(base)
 }
 
