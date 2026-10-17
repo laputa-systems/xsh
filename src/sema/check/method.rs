@@ -9,6 +9,9 @@ use crate::diagnostic::DiagnosticCode;
 use crate::sema::check::{ApiArgCheck, MethodSig, ModuleFnSig};
 use crate::syntax::arena::{ArenaCallArg, ArenaProgram};
 
+mod host_obligations;
+pub(super) use host_obligations::HostObligations;
+
 /// Registered method calls instantiate receiver relationships before checking
 /// arguments. Effects and overload selection remain owned by the same registry.
 impl Checker {
@@ -23,6 +26,10 @@ impl Checker {
         span: Span,
         expected: Option<&Type>,
     ) -> Type {
+        let base_ty = self.type_constraints.resolve(&base_ty).unwrap_or(Type::Invalid);
+        if matches!(base_ty, Type::Inference(_)) {
+            return self.check_inferred_host_method(arena, source, base, base_ty, name, args, span, expected);
+        }
         if (name == "contains" && matches!(base_ty, Type::Str | Type::Bytes | Type::List(_)))
             || (name == "has"
                 && match &base_ty {

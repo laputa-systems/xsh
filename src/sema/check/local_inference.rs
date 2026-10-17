@@ -9,6 +9,7 @@ use std::sync::Arc;
 #[derive(Clone, Default)]
 pub(super) struct LocalInference {
     collecting: bool,
+    pub(super) host_obligations: super::method::HostObligations,
     seeds: BTreeSet<Span>,
     bindings: BTreeMap<Span, Type>,
     solved_functions: BTreeSet<Span>,
@@ -299,9 +300,22 @@ impl Checker {
         } else {
             probe.check_function_arena(program, source, definition, pure);
         }
+        match probe.solve_host_obligations() {
+            Ok(()) => {}
+            Err(crate::sema::constraints::ConstraintResolutionError::ForeignVariable) => {
+                panic!("host obligations belong to another checker")
+            }
+            Err(crate::sema::constraints::ConstraintResolutionError::TypeDepth) => {
+                self.error(body, "host inference exceeds the type depth limit", DiagnosticCode::CheckLocalInference);
+            }
+        }
         self.type_constraints = probe.type_constraints;
         self.local_inference.bindings = probe.local_inference.bindings;
         self.local_inference.solved_functions.insert(body);
+    }
+
+    pub(super) fn collecting_local_constraints(&self) -> bool {
+        self.local_inference.collecting
     }
 
     /// Speculative checks retain declaration and lexical contracts but rebuild

@@ -1703,6 +1703,13 @@ parameter's default). Unknown names and parameters supplied twice are errors.
 The receiver evaluates first, then each argument once in written order. Return
 types never select an overload.
 
+An omitted pure parameter's receiver type can be constrained by relationships
+inside its body. A `Str` requirement on the result of `value.trim()`
+distinguishes a `Str` receiver from `Bytes`. These relationships do not choose
+among overloads on one receiver type. If multiple receiver types still satisfy
+the body, checking reports `check.ambiguous-overload`. Callers never supply the
+missing receiver type.
+
 ### 6.4 List, record, map, and set literals
 
 ```xsh
