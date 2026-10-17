@@ -1,0 +1,20 @@
+err[check.type-mismatch]: type mismatch
+  /views/xsh/core/lib/system_report_live.xsh:1289:109
+            present: if present_number.value == 1 { true } else if present_number.value == 0 { false } else { null },
+                                                                                                              ^^^^ expected Bool, found Null
+
+err[check.type-mismatch]: type mismatch
+  /views/xsh/core/lib/system_report_live.xsh:1291:106
+            online: if online_number.value == 1 { true } else if online_number.value == 0 { false } else { null },
+                                                                                                           ^^^^ expected Bool, found Null
+
+err[check.type-mismatch]: type mismatch
+  /views/xsh/core/lib/system_report_live.xsh:1444:24
+      monitor_batteries: monitor_batteries |> sort-by .name,
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected List[Record], found List[Record]
+
+err[check.type-mismatch]: type mismatch
+  /views/xsh/core/lib/system_report_live.xsh:1436:3
+    {
+    ^ expected {cap_zones: List[Record], issues: List[Record], monitor_batteries: List[Record], status: Record, supplies: List[Record]}, found {cap_zones: List[Record], issues: List[Record], monitor_batteries: List[Record], status: Record, supplies: List[Record]}
+xsht check: 10 files in 2.12s (thread time by stage: discover 0.00s, load 0.16s, check 1.63s, lower 0.83s)

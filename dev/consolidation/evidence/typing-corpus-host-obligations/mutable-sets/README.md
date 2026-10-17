@@ -102,3 +102,105 @@ elision authority, so all 202 effects remain explicit.
 
 All archived raw files and runners were compared byte-for-byte with their scratch
 originals during archival. Previous failed attempts remain unchanged.
+
+## Filtered collection checks and runtime failure
+
+The following attempts keep corpus HEAD
+`215f2eac74fe5372d53884e41f284a139668bea5`, tree
+`35dc674570038ab7d472575b4bc2213239735482`, clean through their guards.
+The annotation inventory and eligibility table remain unchanged. The 986 and
+1,065 views and their earlier raw evidence remain unchanged too.
+
+`collection-plan/site-classification.tsv` covers all 79 proposed collection sites
+by original inventory ID, path, line, binding and source-specific reason. The
+final split retains 40 ascriptions and two producer-dependent sites, and removes
+37 candidates. The 40 comprise 25 List element-shape contexts and 15 plain
+Null/value joins without an existing Optional witness. All retained sites stay
+in the eligible denominator. The 37 comprise 29 List contributions, six IF joins
+with an existing Optional witness, the supported Path/RelPath contribution at
+2963, and the typed selected-setting contribution at 6371. The latter sites
+receive joint checker evidence, without a separate per-site repair claim.
+
+| Archive | Candidate | Actual ordinary result | Native result |
+|---|---:|---|---|
+| `048-1024-red/` | 1,024 | Fresh original 11 roots pass. Reduced XSH exits 2 with four diagnostics; Laputa passes. | Not run |
+| `048-1023-check/` | 1,023 | Reduced ten XSH roots and one Laputa root exit 0 with lower-stage summaries and no diagnostics. Original baseline is explicitly reused. | Separate attempt below |
+| `048-native-original-24-red/` | 1,023 | Prior checker result retained | Original: 15 pass, 9 fail, 0 skip. Reduced: **not run**. |
+
+The 1,024 view has digest
+`27ba0cad59b994b374fa39eff77d1bb5c96467a98c3986b713646a705134491e`.
+Site 2285, `monitor_batteries`, contains nested plain Bool/Null IF expressions
+for `present` and `online`. The first two diagnostics reject those joins without
+the original MonitorBattery optional-field context. The other two report the
+resulting List field and enclosing record mismatch. Root explicitly retains
+2285 as the fortieth ascription in the separate 1,023 view. The failed 1,024 view
+and its exact four-cause mapping remain preserved.
+
+The 1,023 candidate removes 494 locals and 529 internal annotations. Its
+14,287-entry digest is
+`ea2d5b45565deaad981b00e32b5b9b1c1b860d752c438d7280bf04bfd6c45d2f`.
+All 149 mutable Map annotations, the 40 ascriptions, the two deferred sites and
+eight other retained locals remain, totaling 199 eligible local retentions.
+The candidate receives check/lowering evidence only. No accepted removal or
+runtime credit follows from this archive.
+
+The reused original baseline is the fresh 048 run archived in
+`collection-plan/048-1024-red/original/`. The actual receipt names scratch attempt
+`collection-048-check-20261017T083146Z-7366`. The 1,023 runner hashes its six
+original output/status files and six source/product/view guard files before and
+after the reduced run. Their identity digest is
+`03e5cb8b48f0049780a3f8abb6618f343eb78a941c2a542e94c5ef0b887a4d3a`.
+The receipt says `REUSED original 11-root baseline`; it does not claim a new
+original execution during the 1,023 attempt.
+
+Both checks use compiler-built source
+`0481479e7604ae84910d20432288fc84ccceff63`, tree
+`f57a3b654749e6fbc1558671e977b800a342ae8e`. The physical verification products are:
+
+| Product | SHA-256 |
+|---|---|
+| xsh | `c0db1965e71060448de92bc5c2f2cae370f2a593c5423ff6dfbeea960b82df6f` |
+| xsht | `75911429de6c09a3f25bb5d2faaa70c2b89eae64affa8a924bacb650f4b194f8` |
+| helper | `5687f4a562fe6c35e76d4921032d8293303f896bdfc94cd0ae542fe73f0a653d` |
+
+The native run pins clean source
+`bc96e556f9d21306767416e59f6b657bd4667268`, tree
+`fd4ecd7e53081d6c4165844ed4255fdc0a792dc4`, and those same physical 048 products.
+Its source guard proves that the only tracked difference from 048 is
+`tests/xsh/local-inference.xsh`. Rust and every other build input are byte-identical.
+The changed test text is separate from the frozen program views.
+
+The native runner intends 24 original and 24 reduced exact selections. All
+24 original selectors run. Fifteen pass. Nine collector witnesses fail with
+`unknown captured name report`, at exported `SystemReportLiveCollector` calls
+loaded through `module.load`. Each failed invocation selects one test and reports
+one failure, with no skip. The original-view container exits nonzero, so the
+runner stops before creating or executing a reduced-view group. No reduced
+runtime status or output is fabricated. This failure occurs in the annotated
+original view and prevents paired qualification.
+
+`048-native-original-24-red/witness-coverage.tsv` maps the proposed witnesses to
+all 37 additional sites and names their assertions. The final companion fixture
+lives outside both frozen views in the archived `harness/` directory. Its guarded
+config discovers `/harness` and resolves imports through `/views/xsh` and
+`/views/laputa`; no main checkout is mounted. It calls the actual view export
+`compare_block_queue_sources` with a nonempty unexpected candidate and empty
+before/after lists. It asserts `unexpected_names == ["new-device"]`, candidate
+count one, matched count zero and an inexact comparison. That original-view
+companion passes. The reduced-view companion does not run.
+
+The actual native runner SHA-256 is
+`2eab7b0da445fb57e5bc05fae170bacc2b4a5803e6e595e71ee7218f8e39b068`.
+All literal selector, fixture, config, coverage and digest-helper pins remain in
+that runner and its before/after guard outputs. Both check runners and the
+native runner retain bounded deadlines, source/product/view guards and exact
+owned-container cleanup. The native run uses four CPU quota, affinity 12–13,
+8 GiB memory, no extra swap, no network and UID 1000 in pinned image 3b8b013.
+The original native lock inode 62012470 is released. All five native guard pairs
+match, the owned original container is absent, and the wrapper exits 1. No new
+native execution or retry is included in this archive.
+
+Every newly copied raw file and actual runner was compared byte-for-byte with
+its scratch original. The module owner owns the captured-name repair. No
+annotation restoration, algorithm edit, runtime inference or denominator change
+is used to bypass this failure.

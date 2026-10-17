@@ -1,0 +1,15 @@
+running 1 tests
+tests/xsh/system-report.xsh::test_system_report_assembles_network_links_addresses_routes_and_rules ... FAILED 624ms
+
+failures:
+
+---- tests/xsh/system-report.xsh::test_system_report_assembles_network_links_addresses_routes_and_rules ----
+err[runtime.error]: unknown captured name `report`
+  /views/xsh/tests/xsh/system-report.xsh:2527:16
+    let result = collector.assemble_network_dump(dump)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+err: unknown-name: unknown captured name `report`
+executable: /tools/xsht
+at /views/xsh/tests/xsh/system-report.xsh:2527:16-2527:53
+
+test result: FAILED. 0 passed; 1 failed; 0 skipped

@@ -1,0 +1,80 @@
+site	cohort	proposal	source	original_line	binding	reason
+1396	List	retain-ascription	xsh/core/lib/system_report.xsh	972	var processes	redacted cgroup_resource_index Null needs ProcessRecord Int? field
+1929	branch-null	retain-ascription	xsh/core/lib/system_report.xsh	2400	let replacement	explicit Any admits plain Null and narrowed Int; no Optional witness
+1983	List	retain-ascription	xsh/core/lib/system_report.xsh	3341	var functions	redacted PCI address and numeric fields Null need PciFunction optionals
+1987	List	retain-ascription	xsh/core/lib/system_report.xsh	3359	var interfaces	redacted name Null needs UsbInterface Str? field
+2007	List	retain-ascription	xsh/core/lib/system_report.xsh	3507	var devices	redacted name/major/minor Null need BlockDevice optionals
+2008	List	retain-ascription	xsh/core/lib/system_report.xsh	3518	var mounts	redacted major/minor Null need Mount optionals
+2280	List	retain-ascription	xsh/core/lib/system_report_live.xsh	1116	let trips	ThermalTrip index Int contributes narrower than schema Int?
+2285	List	retain-ascription	xsh/core/lib/system_report_live.xsh	1183	var monitor_batteries	1024 exact run exposes present/online plain Bool/Null nested IFs; explicit MonitorBattery optional-field context required; root-approved40thascription
+2288	branch-null	retry-optional-witness	xsh/core/lib/system_report_live.xsh	1260	let capacity_value	capacity_number.value already Int?
+2332	branch-null	retain-ascription	xsh/core/lib/system_report_live.xsh	1818	let users	plain Null and concrete users_number Int have no Optional witness
+2362	List	retry-list-contribution	xsh/core/lib/system_report_live.xsh	2159	let fields	all yields call smbios helpers with fixed MemoryCounter return
+2366	List	retain-ascription	xsh/core/lib/system_report_live.xsh	2324	let strings	collect yields distinct Null/Str value and raw_bytes_base64 columns
+2418	List	retain-ascription	xsh/core/lib/system_report_live.xsh	2754	var compatible	TextObservation value Str/raw_bytes_base64 Null narrower than optional fields
+2423	List	retain-ascription	xsh/core/lib/system_report_live.xsh	2850	var cpus	Cpu construction initially supplies null policy before later linking
+2424	List	retry-list-contribution	xsh/core/lib/system_report_live.xsh	2851	var caches	CpuCache writes use existing optional counter values and concrete required fields; CPU function diagnostics also arise from retained-ascription candidates
+2427	List	retry-list-contribution	xsh/core/lib/system_report_live.xsh	3069	let linked_cpus	after retaining source Cpu annotation, spread preserves its fields; policy_name is an existing mutable-null contribution
+2429	List	retain-ascription	xsh/core/lib/system_report_live.xsh	3156	var idle_states	cpu_id/state_index Int narrower than CpuIdleState Int? fields
+2446	branch-null	retry-optional-witness	xsh/core/lib/system_report_live.xsh	3568	let error_kind	total_number.error_kind already Str?
+2455	List	retain-ascription	xsh/core/lib/system_report_live.xsh	3772	var pressure	PressureLine total_us concrete Int narrower than schema Int?
+2538	branch-null	retry-optional-witness	xsh/core/lib/system_report_live.xsh	4815	let address_value	raw_address.address already Str?
+2542	List	retain-ascription	xsh/core/lib/system_report_live.xsh	4868	var routes	route scope/protocol Str narrower than NetworkRoute Str? fields
+2543	branch-null	retain-ascription	xsh/core/lib/system_report_live.xsh	4871	let default_destination	plain Str/Str/Null branches have no Optional witness
+2544	branch-null	retry-optional-witness	xsh/core/lib/system_report_live.xsh	4872	let destination	retained default_destination annotation supplies Str?
+2546	List	retain-ascription	xsh/core/lib/system_report_live.xsh	4915	var rules	registry LinuxNetworkRule table Int narrower than report NetworkRule Int?
+2651	List	retain-ascription	xsh/core/lib/sys_block.xsh	123	var candidates	BlockDevice contribution includes plain Int/Null branch before later linking
+2657	List	retry-list-contribution	xsh/core/lib/sys_block.xsh	535	var linked_devices	after retaining candidate BlockDevice annotation, linked spread consumes exact schema; producer/record-spread dependency still needs confirmation
+2658	List	retry-list-contribution	xsh/core/lib/sys_block.xsh	537	let holders	guarded collect yields Int indices after null narrowing; owner isolated exact equivalent check green
+2659	List	retry-list-contribution	xsh/core/lib/sys_block.xsh	544	let slaves	guarded collect yields Int indices after null narrowing; owner isolated exact equivalent check green
+2707	List	retain-ascription	xsh/core/lib/sys_pci.xsh	261	var functions	PCI initial parent_function_index null precedes later parent linking
+2709	List	retry-list-contribution	xsh/core/lib/sys_pci.xsh	465	let linked_functions	after retaining source PciFunction annotation, spread consumes exact schema and parent_index mutable-null contribution
+2935	List	retry-list-contribution	xsh/core/lib/sys_mount.xsh	87	var rows	MountUsageRow fields are concrete Int/Str and existing Map annotations retain lookup constraints
+2963	branch-null	current-source-supported	xsh/core/lib/sys_mount.xsh	326	var usage_path	Path/RelPath nullable contribution already fixed in 76caa; 93-to-92 delta removes this exact diagnostic; subset qualification pending
+3020	branch-null	defer-producer-repair	xsh/core/lib/sys_usb.xsh	141	var active	optional DescriptorAlternate record writes plus endpoints list; producer/insertion-order repair pending
+3021	List	retry-list-contribution	xsh/core/lib/sys_usb.xsh	142	let alternates	yield guarded non-null active DescriptorAlternate; source mutable annotation can remain while separate producer repair is pending
+3052	branch-null	retry-optional-witness	xsh/core/lib/sys_usb.xsh	453	let version_value	src.observed_text returns Str?
+3054	List	retain-ascription	xsh/core/lib/sys_usb.xsh	608	var interfaces	interface name Str narrower than UsbInterface Str? field
+3406	branch-null	retain-ascription	xsh/dev/docs.xsh	304	let output	plain Null and run_snippet result Str have no Optional witness
+3407	branch-null	retain-ascription	xsh/dev/docs.xsh	314	let desugared	plain Null and desugared_source result Str have no Optional witness
+3476	branch-null	retain-ascription	xsh/dev/cargo_steps.xsh	47	let configured	plain env value Str and Null have no Optional witness
+6286	branch-null	retry-optional-witness	xsh/dev/system_report_check.xsh	3558	let actual_parent	schema sysfs_name already Str?
+6338	branch-null	defer-producer-repair	xsh/dev/system_report_check.xsh	4072	var current	optional USB setting record writes plus endpoints list; producer/insertion-order repair pending
+6339	List	retry-list-contribution	xsh/dev/system_report_check.xsh	4076	let settings	yield guarded non-null current USB setting; source mutable annotation can remain while separate producer repair is pending
+6370	List	retry-list-contribution	xsh/dev/system_report_check.xsh	4376	var candidate_interfaces	writes already-typed CandidateUsbInterface values, not new record shapes
+6371	branch-null	retry-nullable-local	xsh/dev/system_report_check.xsh	4447	var active_setting	mutable null receives typed CandidateUsbInterfaceSetting from actual.alternate_settings; distinct candidate, not covered by Path/RelPath delta
+6372	branch-null	retain-ascription	xsh/dev/system_report_check.xsh	4455	let actual_class	plain Null and concrete class Int have no Optional witness
+6373	branch-null	retain-ascription	xsh/dev/system_report_check.xsh	4460	let actual_subclass	plain Null and concrete subclass Int have no Optional witness
+6374	branch-null	retain-ascription	xsh/dev/system_report_check.xsh	4465	let actual_protocol	plain Null and concrete protocol Int have no Optional witness
+6375	branch-null	retain-ascription	xsh/dev/system_report_check.xsh	4470	let actual_endpoints	plain Null and endpoint count Int have no Optional witness
+6436	branch-null	retain-ascription	xsh/dev/system_report_check.xsh	5160	let parent_value	plain parent Str and Null have no Optional witness
+6564	branch-null	retain-ascription	xsh/dev/system_report_check.xsh	6745	let alarm	plain Null and integer literals have no Optional witness
+6826	List	retry-list-contribution	xsh/dev/system_report_check.xsh	9331	let rows	all PsiReferenceRow yields use concrete parsed fields; no independent diagnostic in current cohort
+7024	List	retain-ascription	xsh/dev/system_report_check.xsh	11265	let rows	PCI prog_if/revision and subsystem numeric Int values need optional schema fields
+7084	List	retry-list-contribution	xsh/dev/system_report_check.xsh	11928	let links	explicit require validations anchor all IpLinkReference fields; no independent diagnostic in current cohort
+7184	List	retry-list-contribution	xsh/dev/system_report_check.xsh	12997	let candidate_key_list	collect yields existing Str rule keys; no independent diagnostic in current cohort
+7234	List	retain-ascription	xsh/dev/system_report_check.xsh	13769	var pending	pending parent_name first Null then later Str; no optional record-field witness
+7235	List	retry-list-contribution	xsh/dev/system_report_check.xsh	13770	var devices	BlockReferenceDevice contributions remain downstream of restored typed pending-node queue
+7247	List	retry-list-contribution	xsh/dev/system_report_check.xsh	13981	let candidate_edge_keys	collect yields existing Str edge keys; no independent diagnostic in current cohort
+7347	List	retry-list-contribution	xsh/dev/system_report_check.xsh	15283	let unexpected_names	collect yields existing narrowed Str device names; no independent diagnostic in current cohort
+7366	List	retain-ascription	xsh/dev/system_report_check.xsh	15541	var mounts	optional_fields List[Str] narrower than MountReference List[Str]?
+7385	List	retain-ascription	xsh/dev/system_report_check.xsh	15729	let mounts	optional_fields Null needs MountReference List[Str]? ascription
+7400	List	retry-list-contribution	xsh/dev/system_report_check.xsh	15953	let eligible	collect yields existing Int mount IDs; no independent diagnostic in current cohort
+7418	List	retry-list-contribution	xsh/dev/system_report_check.xsh	16077	let mismatched_ids	collect yields existing Int mismatch IDs; no independent diagnostic in current cohort
+7426	List	retry-list-contribution	xsh/dev/system_report_check.xsh	16161	let modules	retaining users Int? annotation makes each KernelModuleReference field exact; old return diagnostic is downstream
+7427	branch-null	retain-ascription	xsh/dev/system_report_check.xsh	16170	let users	plain Null and parsed Int have no Optional witness
+7433	List	retain-ascription	xsh/dev/system_report_check.xsh	16201	let modules	users concrete Int narrower than KernelModuleReference Int? field
+7481	List	retain-ascription	xsh/dev/system_report_check.xsh	16667	let reference	collect changes value/raw_bytes_base64 Null/Str columns across records
+7550	List	retain-ascription	xsh/dev/system_report_check.xsh	17466	let raw_values	collect yields Null and concrete Bytes without Optional element witness
+7760	List	retry-list-contribution	xsh/dev/system_report_check.xsh	18522	let counters	parsed Cgroup2CounterReference fields have concrete types; no independent diagnostic in current cohort
+7821	List	retry-list-contribution	xsh/dev/system_report_check.xsh	19199	let ancestors	retaining cpus/quota optional annotations supplies exact CpuScopeAncestorReference fields; old return diagnostic is downstream
+7822	branch-null	retain-ascription	xsh/dev/system_report_check.xsh	19203	let cpus	plain Null and parsed List[Int] have no Optional witness
+7823	branch-null	retain-ascription	xsh/dev/system_report_check.xsh	19204	let quota	plain Null and parsed quota Record have no Optional witness
+7968	List	retry-list-contribution	xsh/dev/system_report_check.xsh	21381	let violations	collect yields Str violation literals; no independent diagnostic in current cohort
+8236	List	retain-ascription	xsh/dev/system_report_check.xsh	24785	let values	collect changes value/raw_bytes_base64 Null/Str columns across records
+8321	List	retry-list-contribution	laputa/pm/plan.xsh	33	let result	Laputa collect yields input Str names; full Laputa root checks on both compiler trials
+8407	List	retry-list-contribution	laputa/pm/plan.xsh	363	var nodes	Laputa list receives fixed PlanNode constructor values; full Laputa root checks on both trials
+8454	List	retry-list-contribution	laputa/pm/catalog.xsh	9	let unique	Laputa collect yields input Str names; full Laputa root checks on both trials
+9110	List	retry-list-contribution	laputa/pm/graph.xsh	8	let unique	Laputa collect yields input Str names; full Laputa root checks on both trials
+9153	List	retry-list-contribution	laputa/pm/graph.xsh	184	let result	Laputa yields existing DependencyEdge values and same closed field types; full root checks on both trials
+9165	List	retry-list-contribution	laputa/pm/graph.xsh	245	let levels	Laputa collect yields ready List[Str]; full root checks on both trials

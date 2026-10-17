@@ -1,0 +1,3 @@
+bc96e556f9d21306767416e59f6b657bd4667268
+fd4ecd7e53081d6c4165844ed4255fdc0a792dc4
+built compiler source 0481479e7604ae84910d20432288fc84ccceff63; only local-inference XSH fixture differs; all Rust and other build inputs byte-identical

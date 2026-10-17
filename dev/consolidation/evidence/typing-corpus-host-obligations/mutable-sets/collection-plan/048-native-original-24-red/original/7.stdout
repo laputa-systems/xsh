@@ -1,0 +1,15 @@
+running 1 tests
+tests/xsh/system-report.xsh::test_system_report_pci_collection_links_a_child_to_its_bridge ... FAILED 302ms
+
+failures:
+
+---- tests/xsh/system-report.xsh::test_system_report_pci_collection_links_a_child_to_its_bridge ----
+err[runtime.error]: unknown captured name `report`
+  /views/xsh/tests/xsh/system-report.xsh:423:65
+    let parent_issues = failed.issues |> where .field == "links.2.parent"
+                                                                  ^^^^^^^
+err: unknown-name: unknown captured name `report`
+executable: /tools/xsht
+at /views/xsh/tests/xsh/system-report.xsh:423:65-424:14
+
+test result: FAILED. 0 passed; 1 failed; 0 skipped

@@ -1,0 +1,15 @@
+running 1 tests
+tests/xsh/system-report.xsh::test_system_report_storage_usage_skips_shadowed_and_automount_descendants ... FAILED 650ms
+
+failures:
+
+---- tests/xsh/system-report.xsh::test_system_report_storage_usage_skips_shadowed_and_automount_descendants ----
+err[runtime.error]: unknown captured name `report`
+  /views/xsh/tests/xsh/system-report.xsh:4601:15
+    let value = collector.collect_from_root(root, "fixture-arch", 4096, 100, "storage", true, true)?
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+err: unknown-name: unknown captured name `report`
+executable: /tools/xsht
+at /views/xsh/tests/xsh/system-report.xsh:4601:15-4601:98
+
+test result: FAILED. 0 passed; 1 failed; 0 skipped

@@ -267,3 +267,25 @@ The user retains the existing `{}` record contract. All 149 remaining mutable
 Even removing every other local reaches at most 544 of 693 (78.50%), below the 95%
 target. The additional unqualified collection plan preserves all 149 annotations.
 No implicit Map seed, `Any` fallback, caller training or algorithm edit is used.
+
+## Filtered collection candidate
+
+The separate 1,023 candidate removes another 37 locals atop 986. Forty ascription
+sites and two producer-dependent sites from the 79-site plan remain explicit and
+eligible. The user-required 149 Map annotations remain. The candidate contains
+494 local and 529 internal removals; no denominator changes.
+
+The [filtered collection proof](../evidence/typing-corpus-host-obligations/mutable-sets/README.md#filtered-collection-checks-and-runtime-failure)
+retains the complete classification, failed 1,024 view and successful 1,023
+check/lowering. Site 2285 needs its original MonitorBattery annotation to supply
+optional field context to nested plain Bool/Null branches. Its explicit retention
+is the only change between those separate candidates. The 1,023 check reuses the
+same-source annotated original baseline with guarded raw-file identity.
+
+The subsequent runtime attempt runs 24 original-view witnesses: 15 pass and nine
+fail with `unknown captured name report` at dynamically loaded collector calls.
+The reduced view is **not run**. The standalone nonempty unexpected-name witness
+passes in the original view. All source/product/view and harness guards hold,
+cleanup completes, and the native lock is released. This archive grants no new
+accepted removal or runtime credit. The capture repair and a qualified successor
+pair remain prerequisites for another paired runtime attempt.

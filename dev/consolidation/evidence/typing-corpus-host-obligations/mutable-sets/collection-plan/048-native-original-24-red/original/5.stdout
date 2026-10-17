@@ -1,0 +1,15 @@
+running 1 tests
+tests/xsh/system-report.xsh::test_system_report_cpu_collection_keeps_sparse_models_policies_and_cpuset ... FAILED 676ms
+
+failures:
+
+---- tests/xsh/system-report.xsh::test_system_report_cpu_collection_keeps_sparse_models_policies_and_cpuset ----
+err[runtime.error]: unknown captured name `report`
+  /views/xsh/tests/xsh/system-report.xsh:3797:15
+    let value = collector.collect_from_root(root, "fixture-arch", 4096, 100, "cpu", true)?
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+err: unknown-name: unknown captured name `report`
+executable: /tools/xsht
+at /views/xsh/tests/xsh/system-report.xsh:3797:15-3797:88
+
+test result: FAILED. 0 passed; 1 failed; 0 skipped

@@ -1,0 +1,15 @@
+running 1 tests
+tests/xsh/system-report.xsh::test_system_report_usb_descriptors_keep_configuration_and_endpoint_ownership ... FAILED 633ms
+
+failures:
+
+---- tests/xsh/system-report.xsh::test_system_report_usb_descriptors_keep_configuration_and_endpoint_ownership ----
+err[runtime.error]: unknown captured name `report`
+  /views/xsh/tests/xsh/system-report.xsh:432:20
+    let alternates = collector.parse_usb_alternates(descriptors)?
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+err: unknown-name: unknown captured name `report`
+executable: /tools/xsht
+at /views/xsh/tests/xsh/system-report.xsh:432:20-432:63
+
+test result: FAILED. 0 passed; 1 failed; 0 skipped

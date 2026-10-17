@@ -1,0 +1,15 @@
+running 1 tests
+tests/xsh/system-report.xsh::test_system_report_huge_page_pools_reject_unsafe_sizes_and_partial_counts ... FAILED 620ms
+
+failures:
+
+---- tests/xsh/system-report.xsh::test_system_report_huge_page_pools_reject_unsafe_sizes_and_partial_counts ----
+err[runtime.error]: unknown captured name `report`
+  /views/xsh/tests/xsh/system-report.xsh:6040:15
+    let value = collector.collect_from_root(root, "fixture-arch", 4096, 100, "memory", true)?
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+err: unknown-name: unknown captured name `report`
+executable: /tools/xsht
+at /views/xsh/tests/xsh/system-report.xsh:6040:15-6040:91
+
+test result: FAILED. 0 passed; 1 failed; 0 skipped

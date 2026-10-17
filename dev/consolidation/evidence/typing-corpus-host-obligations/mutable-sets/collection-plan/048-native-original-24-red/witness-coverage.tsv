@@ -1,0 +1,25 @@
+project	selector	candidate_sites	existing_assertions
+xsh	tests/xsh/system-report.xsh::test_system_report_sensor_and_power_sources_keep_raw_units_and_partial_attributes	2288	asserts capacity68 and unavailable energy fields from rooted power fixtures
+xsh	tests/xsh/system-report.xsh::test_system_report_huge_page_pools_reject_unsafe_sizes_and_partial_counts	2446	asserts absent malformed range and partial huge-page counts
+xsh	tests/xsh/system-report.xsh::test_system_report_assembles_network_links_addresses_routes_and_rules	2538,2544	asserts decoded address fallback route identity and link/rule relationships
+xsh	tests/xsh/system-report.xsh::test_system_report_smbios_parser_preserves_records_and_reports_bad_string_indexes	2362	asserts typed SMBIOS record identity strings and malformed-index issues
+xsh	tests/xsh/system-report.xsh::test_system_report_cpu_collection_keeps_sparse_models_policies_and_cpuset	2424,2427	asserts shared cache ids CPU policy links and sparse cpuset values
+xsh	tests/xsh/system-report.xsh::test_system_report_storage_links_layered_block_devices_by_identity	2657,2658,2659	asserts holder/slave indices joined to exact device identity and empty opposite edges
+xsh	tests/xsh/system-report.xsh::test_system_report_pci_collection_links_a_child_to_its_bridge	2709	asserts parent function index joins to bridge identity
+xsh	tests/xsh/system-report.xsh::test_system_report_storage_usage_skips_shadowed_and_automount_descendants	2935,2963	asserts mount graph usage admission and skipped shadowed/autofs descendants
+xsh	tests/xsh/system-report.xsh::test_system_report_usb_descriptors_keep_configuration_and_endpoint_ownership	3021	asserts parsed alternates configuration and endpoint owner relationships
+xsh	core/tests/test-sys-usb.xsh::test_sys_usb_collect_links_hub_children_controller_and_interfaces	3052	asserts collected device_version0100 along with interface and controller links
+xsh	dev/tests/test-system-report-check.xsh::test_system_report_usb_interface_reference_selects_active_alternate_from_available_settings	6339,6370,6371	parses endpoint settings and asserts active alternate selection plus wrong-class mismatch
+xsh	dev/tests/test-system-report-check.xsh::test_system_report_usb_topology_reference_scores_parent_links_and_stable_numbers	6286	asserts parent topology and stable bus/device numbers
+xsh	dev/tests/test-system-report-check.xsh::test_system_report_psi_reference_parses_complete_rows_and_brackets_counters	6826	asserts parsed PSI rows and bracketed monotone counters
+xsh	dev/tests/test-system-report-check.xsh::test_system_report_ip_link_reference_scores_stable_identity_and_state	7084	asserts parsed link identity and state comparisons
+xsh	dev/tests/test-system-report-check.xsh::test_system_report_ip_rule_reference_keeps_family_and_static_selectors	7184	asserts static rule key identity selectors and family
+xsh	dev/tests/test-system-report-check.xsh::test_system_report_lsblk_json_preserves_sparse_partition_identity_and_parent_edges	7235,7247	asserts parsed device list exact relationship comparison and wrong-parent rejection
+xsh	dev/tests/test-system-report-check.xsh::test_system_report_findmnt_usage_scores_safe_mounts_and_explicit_skips	7400,7418	asserts eligible mount IDs exact bracketed usage and unsafe/wrong usage rejection
+xsh	dev/tests/test-system-report-check.xsh::test_system_report_proc_modules_raw_reference_requires_complete_unique_rows	7426	asserts complete module rows unavailable counts and duplicate/unsafe rejection
+xsh	dev/tests/test-system-report-check.xsh::test_system_report_cgroup_v2_reference_parses_limits_and_named_counters	7760	asserts named io.stat counters and malformed duplicate/overflow rejection
+xsh	dev/tests/test-system-report-check.xsh::test_system_report_cpu_scope_rooted_reference_reads_current_and_visible_ancestors	7821	asserts two ancestor records with effective CPU list and quota fields
+xsh	dev/tests/test-system-report-check.xsh::test_system_report_replay_trace_subtracts_exact_startup_reads	7968	asserts exact repeated and new forbidden read violations after startup subtraction
+laputa	tests/pm/pm_plan.xsh::test_build_plan_json_round_trip_and_detects_corruption	8321,8407,8454,9110,9153,9165	resolves actual plan; asserts canonical golden JSON repeat output roundtrip and corrupt digest/format rejection
+xsh	dev/tests/test-system-report-check.xsh::test_system_report_block_queue_raw_sources_bracket_counters_and_firmware	7347	asserts queue counter bracket and firmware/gauge mismatch paths; collect empty path only; companion covers nonempty unexpected-name yield
+xsh	/harness/test-collection-reduction.xsh::test_collection_reduction_keeps_nonempty_unexpected_names	7347	standalone companion imports mounted-view export; asserts nonempty unexpected_names plus candidate/matched counts and inexact result

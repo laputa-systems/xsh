@@ -1,0 +1,5 @@
+site	source	line	role	reason
+2285	xsh/core/lib/system_report_live.xsh	1289	primary	present Bool/Null IF has no Optional witness without MonitorBattery schema
+2285	xsh/core/lib/system_report_live.xsh	1291	primary	online Bool/Null IF has no Optional witness without MonitorBattery schema
+2285	xsh/core/lib/system_report_live.xsh	1444	downstream	List element shape differs from MonitorBattery schema
+2285	xsh/core/lib/system_report_live.xsh	1436	downstream	PowerCollection result contains the mismatching List field
