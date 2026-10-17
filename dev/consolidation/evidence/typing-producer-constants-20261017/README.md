@@ -57,6 +57,11 @@ those built from b045.
   original b045 harness, and one after correcting its stale diagnostic assertion
   and rebuilding the harness with actual warnings denied. The original four-pass,
   one-fail receipt is retained. Canonical rejection behavior did not change.
+- The [46-selector first-slice host follow-up](typing-first-slice-46-072e-proof.tar.gz)
+  passes every exact selector once: 22 full-verifier tests, nine scheme tests,
+  eight frontend-stat tests, six module-driver tests, and one module-graph test.
+  Each invocation selected one test and passed with no skips. The archive holds
+  the selector inventory, each raw log and status, and the run guards.
 - Documentation generation succeeds. Explicit `xsht check` of
   `docs/snippets/spec/18-destructuring.xsh` exits zero after generation. Only
   generated `docs/SPEC.md` changes. The wrapper's original final status one
@@ -64,6 +69,35 @@ those built from b045.
   reconciliation uses the existing correct before-input receipt and confirms
   identical build inputs/products, unchanged source HEAD/tree, expected docs
   delta, container exit zero/no OOM, and exact container absence.
+
+### First-slice host selector evidence
+
+The 46-selector run used source `072e617a07110664d67939226511cb645ffb9305`,
+tree `24d0550664b98f2444a30e2a817fcaf752dffb5d`. Its `src` tree matches the
+test-only successor `cc205933f38547c92bc4787e3bd4e106ecf23ede`. Relative to
+b045, the only source change is the stale exact diagnostic assertion. The run
+invoked the existing `d6c462…` lib harness directly and did not build. The
+[`b045` archive](constant-b045-proof.tar.gz) records its successful
+`--lib --no-run` build with actual `-D warnings` in
+`build-first-slice-assertion-fix.sh` and its raw Cargo status and stderr. The
+follow-up archive records the harness hash and before/after hashes for the
+protected products. The source and target mounts were read-only.
+
+The run used image
+`sha256:3b8b01330d40d578781f6391fe25f7b86ef5efdae5628e6eec9bf30487d8852c`,
+CPUs 28–31, 8 GiB memory, equal memory and memory-swap limits, and no network.
+The container exited zero without OOM. Cleanup returned zero and confirmed that
+the container no longer existed.
+
+The historical [`typing-e20914bb9` selector manifest](../../winddown/evidence/typing-e20914bb9/rust/selectors.txt)
+has 286 entries and 285 distinct names because one selector repeats. Its
+[archived run](../../winddown/evidence/typing-e20914bb9/README.md) reports 286
+passes, but the bounded list is not full Rust-suite coverage. The repeated
+selector is `user_schemes_execute_after_frontend_drop_on_both_routes`. The retired
+`runtime::eval::indexed::full::tests::verifier_rejects_the_retired_function_defer_flag`
+selector appears in that manifest but is absent from current source. The
+46-selector follow-up excludes it and establishes results only for its named
+host tests. It does not establish full-suite or inference acceptance.
 
 The archives retain real failing payload-budget and nominal-forgery controls,
 failed setup attempts, old-product source admission receipts, and the distinct
