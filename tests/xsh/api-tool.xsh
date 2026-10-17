@@ -767,7 +767,7 @@ test test_api_local_inference_describes_one_fixed_type_and_static_contributions 
     _,
     [
       "status: exact",
-      "Aliases share the same type identity",
+      "Aliases share one type identity",
       "var selected = null",
       "mutable local `set.empty()`",
     ],
