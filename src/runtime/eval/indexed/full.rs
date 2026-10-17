@@ -22350,7 +22350,7 @@ run true
                 | DRIVER_SLOT_DEFINITION;
         assert_eq!(
             FullVerifier::verify(&stray_definition).unwrap_err().message,
-            "driver definition slots do not match the record payload"
+            "driver definition slot is read before initialization"
         );
 
         let mut writer_range = step
