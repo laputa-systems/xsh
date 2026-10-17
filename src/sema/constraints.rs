@@ -156,6 +156,13 @@ enum ConstraintChange {
     Row(RowVariableId, Option<RowVariable>),
 }
 
+#[derive(Clone, Copy)]
+enum ConstraintAuthority {
+    Inference,
+    CheckedContext,
+    NullableSeedCollection(TypeVariableId),
+}
+
 enum ResolutionAccess<'a> {
     #[cfg(test)]
     ReadOnly,
@@ -1068,7 +1075,68 @@ impl TypeConstraints {
         actual: &Type,
         contribution: Span,
     ) -> Result<(), ConstraintConflict> {
-        self.constrain_with_authority(expected, actual, contribution, false)
+        self.constrain_with_authority(
+            expected,
+            actual,
+            contribution,
+            ConstraintAuthority::Inference,
+        )
+    }
+
+    pub(super) fn constrain_nullable_seed(
+        &mut self,
+        seed: TypeVariableId,
+        actual: &Type,
+        contribution: Span,
+    ) -> Result<(), ConstraintConflict> {
+        let expected = Type::Optional(Box::new(Type::Inference(seed)));
+        self.constrain_with_authority(
+            &expected,
+            actual,
+            contribution,
+            ConstraintAuthority::NullableSeedCollection(seed),
+        )
+    }
+
+    pub(super) fn check_nullable_seed(
+        &self,
+        seed: TypeVariableId,
+        actual: &Type,
+        contribution: Span,
+    ) -> Result<(), ConstraintConflict> {
+        let expected = Type::Optional(Box::new(Type::Inference(seed)));
+        let provenance = self
+            .provenance(&expected)
+            .or_else(|| self.provenance(actual));
+        let conflict = |expected, actual, resolution_error| ConstraintConflict {
+            expected,
+            actual,
+            initializer: provenance.map(|value| value.0),
+            established: provenance.and_then(|value| value.1),
+            contribution,
+            resolution_error,
+        };
+        let resolved_expected = self
+            .resolve(&expected)
+            .map_err(|error| conflict(expected.clone(), actual.clone(), Some(error)))?;
+        let resolved_actual = self
+            .resolve(actual)
+            .map_err(|error| conflict(expected.clone(), actual.clone(), Some(error)))?;
+        if resolved_expected.contains_inference()
+            && (resolved_actual.contains_inference()
+                || !has_anchor(&resolved_actual, false)
+                    .map_err(|error| conflict(expected.clone(), actual.clone(), Some(error)))?)
+        {
+            return Ok(());
+        }
+        if !resolved_expected.contains_inference()
+            && !resolved_actual.contains_inference()
+            && resolved_actual.matches_expected(&resolved_expected)
+        {
+            Ok(())
+        } else {
+            Err(conflict(resolved_expected, resolved_actual, None))
+        }
     }
 
     pub(crate) fn missing_required_open_record_field(
@@ -1124,7 +1192,12 @@ impl TypeConstraints {
                 resolution_error: None,
             });
         }
-        self.constrain_with_authority(expected, annotation, contribution, true)
+        self.constrain_with_authority(
+            expected,
+            annotation,
+            contribution,
+            ConstraintAuthority::CheckedContext,
+        )
     }
 
     /// A grounded expected context can anchor holes, including an explicitly
@@ -1135,7 +1208,12 @@ impl TypeConstraints {
         actual: &Type,
         contribution: Span,
     ) -> Result<(), ConstraintConflict> {
-        self.constrain_with_authority(expected, actual, contribution, true)
+        self.constrain_with_authority(
+            expected,
+            actual,
+            contribution,
+            ConstraintAuthority::CheckedContext,
+        )
     }
 
     pub(crate) fn constrain_rows(
@@ -2305,7 +2383,7 @@ impl TypeConstraints {
         expected: &Type,
         actual: &Type,
         contribution: Span,
-        annotation: bool,
+        authority: ConstraintAuthority,
     ) -> Result<(), ConstraintConflict> {
         self.counters
             .generated_constraints
@@ -2313,9 +2391,22 @@ impl TypeConstraints {
         let provenance = self
             .provenance(expected)
             .or_else(|| self.provenance(actual));
-        let result = self.apply_journaled(|constraints, changes| constraints
-            .constrain_inner(expected, actual, contribution, annotation, 0, changes)
-            .and_then(|()| {
+        let result = self.apply_journaled(|constraints, changes| {
+            let constrained = match authority {
+                ConstraintAuthority::NullableSeedCollection(seed) => constraints
+                    .constrain_nullable_seed_inner(seed, actual, contribution, changes),
+                ConstraintAuthority::Inference | ConstraintAuthority::CheckedContext => {
+                    constraints.constrain_inner(
+                        expected,
+                        actual,
+                        contribution,
+                        matches!(authority, ConstraintAuthority::CheckedContext),
+                        0,
+                        changes,
+                    )
+                }
+            };
+            constrained.and_then(|()| {
                 let resolved_expected = constraints
                     .resolve_with_changes(expected, 0, changes)
                     .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
@@ -2335,7 +2426,8 @@ impl TypeConstraints {
                     return Err((resolved_expected, resolved_actual, None));
                 }
                 Ok(())
-            }));
+            })
+        });
         if let Err((expected, actual, resolution_error)) = result {
             return Err(ConstraintConflict {
                 expected,
@@ -2346,6 +2438,75 @@ impl TypeConstraints {
                 resolution_error,
             });
         }
+        Ok(())
+    }
+
+    fn constrain_nullable_seed_inner(
+        &mut self,
+        id: TypeVariableId,
+        actual: &Type,
+        contribution: Span,
+        changes: &mut Vec<ConstraintChange>,
+    ) -> Result<(), (Type, Type, Option<ConstraintResolutionError>)> {
+        let expected = Type::Optional(Box::new(Type::Inference(id)));
+        let inner = Type::Inference(id);
+        let actual = self
+            .resolve_with_changes(actual, 0, changes)
+            .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
+        let current = self
+            .resolve_with_changes(&inner, 0, changes)
+            .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
+        if actual.matches_expected(&Type::Optional(Box::new(current.clone()))) {
+            return Ok(());
+        }
+        let Type::Validated(validated) = &current else {
+            return self.constrain_inner(&expected, &actual, contribution, false, 0, changes);
+        };
+        if current.contains_inference() {
+            return self.constrain_inner(&expected, &actual, contribution, false, 0, changes);
+        }
+        let current_base = validated.base();
+        let candidate = match &actual {
+            Type::Null => None,
+            Type::Optional(inner) => Some(inner.as_ref()),
+            other => Some(other),
+        };
+        let Some(candidate) = candidate else {
+            return self.constrain_inner(&expected, &actual, contribution, false, 0, changes);
+        };
+        if !has_anchor(candidate, false)
+            .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?
+        {
+            return self.constrain_inner(&expected, &actual, contribution, false, 0, changes);
+        }
+        let widened = if current_base.matches_expected(candidate) {
+            candidate
+        } else {
+            return self.constrain_inner(&expected, &actual, contribution, false, 0, changes);
+        };
+        let root = self
+            .representative(id, Some(changes))
+            .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
+        let can_widen = matches!(
+            self.variables.get(&root),
+            Some(Variable::Representative(variable))
+                if !variable.annotation
+                    && matches!(
+                        &variable.binding,
+                        Some(Binding::Type { ty, .. }) if ty == &current
+                    )
+        );
+        if !can_widen {
+            return self.constrain_inner(&expected, &actual, contribution, false, 0, changes);
+        }
+        self.record(root, changes);
+        let Some(Variable::Representative(variable)) = self.variables.get_mut(&root) else {
+            unreachable!("representative lookup returns a root");
+        };
+        variable.binding = Some(Binding::Type {
+            ty: widened.clone(),
+            contribution,
+        });
         Ok(())
     }
 
@@ -4693,6 +4854,265 @@ mod tests {
             );
             assert_eq!(constraints.resolve(&alias).unwrap(), Type::Path);
         }
+    }
+
+    #[test]
+    fn nullable_seed_accepts_path_and_relpath_contributions_in_either_order() {
+        for reversed in [false, true] {
+            let mut constraints = TypeConstraints::default();
+            let seed = constraints.fresh(span(1));
+            let seed_id = variable_id(&seed);
+            let alias = constraints.fresh(span(2));
+            constraints.constrain(&alias, &seed, span(3)).unwrap();
+            let nullable = Type::Optional(Box::new(seed.clone()));
+            let contributions = if reversed {
+                [Type::rel_path(), Type::Path]
+            } else {
+                [Type::Path, Type::rel_path()]
+            };
+            for (index, contribution) in contributions.iter().enumerate() {
+                constraints
+                    .constrain_nullable_seed(seed_id, contribution, span(4 + index))
+                    .unwrap();
+            }
+            assert_eq!(
+                constraints.resolve(&nullable).unwrap(),
+                Type::Optional(Box::new(Type::Path))
+            );
+            assert_eq!(constraints.resolve(&alias).unwrap(), Type::Path);
+        }
+
+        let mut ordinary = TypeConstraints::default();
+        let inner = ordinary.fresh(span(10));
+        let nullable = Type::Optional(Box::new(inner));
+        ordinary.constrain(&nullable, &Type::rel_path(), span(11)).unwrap();
+        assert!(ordinary.constrain(&nullable, &Type::Path, span(12)).is_err());
+    }
+
+    #[test]
+    fn nullable_seed_resolves_existing_alias_contributions() {
+        let mut constraints = TypeConstraints::default();
+        let seed = constraints.fresh(span(1));
+        let seed_id = variable_id(&seed);
+        let alias = constraints.fresh(span(2));
+        let nullable = Type::Optional(Box::new(seed));
+
+        constraints
+            .constrain_nullable_seed(seed_id, &Type::rel_path(), span(3))
+            .unwrap();
+        constraints.constrain(&alias, &Type::Path, span(4)).unwrap();
+        constraints
+            .constrain_nullable_seed(seed_id, &alias, span(5))
+            .unwrap();
+
+        assert_eq!(
+            constraints.resolve(&nullable).unwrap(),
+            Type::Optional(Box::new(Type::Path))
+        );
+        assert_eq!(constraints.resolve(&alias).unwrap(), Type::Path);
+    }
+
+    #[test]
+    fn nullable_seed_keeps_a_sole_relpath_contribution_refined() {
+        let mut constraints = TypeConstraints::default();
+        let inner = constraints.fresh(span(1));
+        let seed_id = variable_id(&inner);
+        let nullable = Type::Optional(Box::new(inner));
+        constraints
+            .constrain_nullable_seed(seed_id, &Type::rel_path(), span(2))
+            .unwrap();
+        assert_eq!(
+            constraints.resolve(&nullable).unwrap(),
+            Type::Optional(Box::new(Type::rel_path()))
+        );
+    }
+
+    #[test]
+    fn nullable_seed_uses_the_existing_base_of_other_validated_types() {
+        let expected = Type::Optional(Box::new(Type::List(Box::new(Type::Str))));
+        for reversed in [false, true] {
+            let mut constraints = TypeConstraints::default();
+            let inner = constraints.fresh(span(1));
+            let seed_id = variable_id(&inner);
+            let nullable = Type::Optional(Box::new(inner));
+            let contributions = if reversed {
+                [Type::List(Box::new(Type::Str)), Type::non_empty(Type::Str)]
+            } else {
+                [Type::non_empty(Type::Str), Type::List(Box::new(Type::Str))]
+            };
+            for (index, contribution) in contributions.iter().enumerate() {
+                constraints
+                    .constrain_nullable_seed(seed_id, contribution, span(2 + index))
+                    .unwrap();
+            }
+            assert_eq!(constraints.resolve(&nullable).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn nullable_seed_does_not_merge_distinct_validations_through_their_base() {
+        let ranges = [
+            Type::bounded(
+                crate::sema::validated::IntRange::new(1, 3).unwrap(),
+                Type::Int,
+            )
+            .unwrap(),
+            Type::bounded(
+                crate::sema::validated::IntRange::new(8, 10).unwrap(),
+                Type::Int,
+            )
+            .unwrap(),
+        ];
+        for reversed in [false, true] {
+            let mut constraints = TypeConstraints::default();
+            let inner = constraints.fresh(span(1));
+            let seed_id = variable_id(&inner);
+            let nullable = Type::Optional(Box::new(inner));
+            let contributions = if reversed {
+                [ranges[1].clone(), ranges[0].clone()]
+            } else {
+                [ranges[0].clone(), ranges[1].clone()]
+            };
+            constraints
+                .constrain_nullable_seed(seed_id, &contributions[0], span(2))
+                .unwrap();
+            assert!(constraints
+                .constrain_nullable_seed(seed_id, &contributions[1], span(3))
+                .is_err());
+            assert_eq!(
+                constraints.resolve(&nullable).unwrap(),
+                Type::Optional(Box::new(contributions[0].clone()))
+            );
+        }
+    }
+
+    #[test]
+    fn nullable_seed_retains_repeated_validation() {
+        let range = Type::bounded(
+            crate::sema::validated::IntRange::new(1, 3).unwrap(),
+            Type::Int,
+        )
+        .unwrap();
+        let mut constraints = TypeConstraints::default();
+        let inner = constraints.fresh(span(1));
+        let seed_id = variable_id(&inner);
+        let nullable = Type::Optional(Box::new(inner));
+        constraints
+            .constrain_nullable_seed(seed_id, &range, span(2))
+            .unwrap();
+        constraints
+            .constrain_nullable_seed(seed_id, &range, span(3))
+            .unwrap();
+        assert_eq!(
+            constraints.resolve(&nullable).unwrap(),
+            Type::Optional(Box::new(range))
+        );
+    }
+
+    #[test]
+    fn checked_nullable_seed_uses_its_fixed_base_without_rebinding() {
+        let mut constraints = TypeConstraints::default();
+        let inner = constraints.fresh(span(1));
+        let seed_id = variable_id(&inner);
+        let nullable = Type::Optional(Box::new(inner.clone()));
+        constraints.constrain(&nullable, &Type::Path, span(2)).unwrap();
+
+        constraints
+            .check_nullable_seed(seed_id, &Type::rel_path(), span(3))
+            .unwrap();
+        constraints
+            .check_nullable_seed(seed_id, &Type::Path, span(4))
+            .unwrap();
+        assert!(constraints
+            .check_nullable_seed(seed_id, &Type::Str, span(5))
+            .is_err());
+        assert_eq!(constraints.resolve(&inner).unwrap(), Type::Path);
+    }
+
+    #[test]
+    fn nullable_seed_widening_does_not_override_annotation_authority() {
+        let mut constraints = TypeConstraints::default();
+        let inner = constraints.fresh(span(1));
+        let seed_id = variable_id(&inner);
+        let nullable = Type::Optional(Box::new(inner));
+        constraints
+            .constrain_annotation(&nullable, &Type::rel_path(), span(2))
+            .unwrap();
+
+        assert!(constraints
+            .constrain_nullable_seed(seed_id, &Type::Path, span(3))
+            .is_err());
+        assert_eq!(
+            constraints.resolve(&nullable).unwrap(),
+            Type::Optional(Box::new(Type::rel_path()))
+        );
+    }
+
+    #[test]
+    fn nullable_seed_rejects_incompatible_and_invariant_contributions() {
+        for contributions in [
+            [Type::Path, Type::Str],
+            [Type::Str, Type::Path],
+            [Type::rel_path(), Type::Str],
+            [Type::Str, Type::rel_path()],
+        ] {
+            let mut constraints = TypeConstraints::default();
+            let inner = constraints.fresh(span(1));
+            let seed_id = variable_id(&inner);
+            constraints
+                .constrain_nullable_seed(seed_id, &contributions[0], span(2))
+                .unwrap();
+            assert!(constraints
+                .constrain_nullable_seed(seed_id, &contributions[1], span(3))
+                .is_err());
+        }
+
+        for (first, second) in [
+            (
+                Type::List(Box::new(Type::Str)),
+                Type::List(Box::new(Type::Path)),
+            ),
+            (
+                Type::Map(Box::new(Type::Str), Box::new(Type::Str)),
+                Type::Map(Box::new(Type::Str), Box::new(Type::Path)),
+            ),
+        ] {
+            let mut constraints = TypeConstraints::default();
+            let inner = constraints.fresh(span(4));
+            let seed_id = variable_id(&inner);
+            constraints
+                .constrain_nullable_seed(seed_id, &first, span(5))
+                .unwrap();
+            assert!(constraints
+                .constrain_nullable_seed(seed_id, &second, span(6))
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn nullable_seed_rebinding_rolls_back_without_breaking_aliases() {
+        let mut constraints = TypeConstraints::default();
+        let seed = constraints.fresh(span(1));
+        let seed_id = variable_id(&seed);
+        let alias = constraints.fresh(span(2));
+        constraints.constrain(&alias, &seed, span(3)).unwrap();
+        let nullable = Type::Optional(Box::new(seed));
+        constraints
+            .constrain_nullable_seed(seed_id, &Type::rel_path(), span(4))
+            .unwrap();
+
+        let result = constraints.trial(|constraints| {
+            constraints.constrain_nullable_seed(seed_id, &Type::Path, span(5))?;
+            constraints.constrain(&Type::Int, &Type::Str, span(6))?;
+            Ok(())
+        });
+
+        assert_eq!(result, Ok(false));
+        assert_eq!(
+            constraints.resolve(&nullable).unwrap(),
+            Type::Optional(Box::new(Type::rel_path()))
+        );
+        assert_eq!(constraints.resolve(&alias).unwrap(), Type::rel_path());
     }
 
     #[test]

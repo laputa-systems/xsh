@@ -1952,15 +1952,13 @@ impl Checker {
                 ArenaRecordFieldKind::Spread { expr, span } => {
                     has_spread = true;
                     last_span = arena.arena.span(*span);
-                    // A spread copies fields, so a validated record spreads
-                    // as the record it is and the result is structural.
                     let ty = self
                         .check_expr_arena(arena, source, *expr, None)
                         .into_unvalidated();
                     match ty {
                         Type::Record(spread_fields) => {
                             for (k, v) in spread_fields.iter() {
-                                record.entry(*k).or_insert_with(|| v.clone());
+                                record.insert(*k, v.clone());
                             }
                         }
                         Type::Any => self.reject_dynamic_use("a record spread", None, arena.arena.expr(*expr).span),
@@ -2074,8 +2072,6 @@ impl Checker {
         expected: Option<&Type>,
     ) -> Type {
         let mut inferred = None;
-        // What every earlier condition proved by failing holds in each later
-        // condition and branch, and in the final `else`.
         let mut previous_failure = Vec::new();
         for branch in arena.arena.if_expr_branches(branches) {
             self.push_scope();
@@ -2095,11 +2091,10 @@ impl Checker {
             } else {
                 expected.or(inferred.as_ref())
             };
+            let diagnostics_before = self.diagnostics.len();
             let actual = self.check_expr_arena(arena, source, branch.value, branch_expected);
-            if let Some(branch_expected) = branch_expected {
-                let value_span = arena.arena.expr(branch.value).span;
-                self.expect_type(branch_expected, &actual, value_span);
-            }
+            let contextual_error = self.diagnostics.len() != diagnostics_before;
+            let value_span = arena.arena.expr(branch.value).span;
             if actual != Type::Unknown {
                 inferred = Some(if infer_branches {
                     inferred.map_or(actual.clone(), |previous| {
@@ -2109,9 +2104,21 @@ impl Checker {
                             arena.arena.expr(branch.value).span,
                         )
                     })
+                } else if let Some(previous) = inferred.as_ref()
+                    && expected.is_none()
+                    && !contextual_error
+                    && matches!(actual, Type::Optional(_))
+                    && previous.matches_expected(&actual)
+                {
+                    actual
                 } else {
+                    if let Some(branch_expected) = branch_expected {
+                        self.expect_type(branch_expected, &actual, value_span);
+                    }
                     inferred.unwrap_or(actual)
                 });
+            } else if let Some(branch_expected) = branch_expected {
+                self.expect_type(branch_expected, &actual, value_span);
             }
             self.pop_scope();
             previous_failure.extend(narrowings.when_false);
@@ -2125,17 +2132,26 @@ impl Checker {
         } else {
             expected.or(inferred.as_ref())
         };
+        let diagnostics_before = self.diagnostics.len();
         let else_ty = self.check_expr_arena(arena, source, else_value, else_expected);
-        if let Some(else_expected) = else_expected {
-            let else_span = arena.arena.expr(else_value).span;
-            self.expect_type(else_expected, &else_ty, else_span);
-        }
+        let contextual_error = self.diagnostics.len() != diagnostics_before;
+        let else_span = arena.arena.expr(else_value).span;
         self.pop_scope();
         if infer_branches {
             inferred.map_or(else_ty.clone(), |previous| {
                 self.unify_inferred_returns(previous, else_ty, arena.arena.expr(else_value).span)
             })
+        } else if let Some(previous) = inferred.as_ref()
+            && expected.is_none()
+            && !contextual_error
+            && matches!(else_ty, Type::Optional(_))
+            && previous.matches_expected(&else_ty)
+        {
+            else_ty
         } else {
+            if let Some(else_expected) = else_expected {
+                self.expect_type(else_expected, &else_ty, else_span);
+            }
             expected.cloned().or(inferred).unwrap_or(else_ty)
         }
     }

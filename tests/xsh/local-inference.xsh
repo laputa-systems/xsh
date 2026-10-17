@@ -74,6 +74,148 @@ test nullable_local_rejects_incompatible_branch_contributions { |ctx|
   assert "type established here" in output.stderr, output.stderr
 }
 
+test nullable_local_uses_existing_path_base_for_relpath_contributions { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""pure path_first(flag: Bool, plain: Path, relative: RelPath) {
+  var selected = null
+  if flag {
+    selected = plain
+  } else {
+    selected = relative
+  }
+  selected
+}
+pure relpath_first(flag: Bool, plain: Path, relative: RelPath) {
+  var selected = null
+  if flag {
+    selected = relative
+  } else {
+    selected = plain
+  }
+  selected
+}
+pure only_relative(relative: RelPath) {
+  var selected = null
+  selected = relative
+  selected
+}
+print ${path_first(true, p"plain", "relative")?.display() ?? ""}
+print ${path_first(false, p"plain", "relative")?.display() ?? ""}
+print ${relpath_first(true, p"plain", "relative")?.display() ?? ""}
+print ${relpath_first(false, p"plain", "relative")?.display() ?? ""}
+print ${only_relative("relative")?.display() ?? ""}
+""",
+    status: 0,
+  )?
+  assert output.stdout == """plain
+relative
+relative
+plain
+relative
+"""
+
+  for body in [
+    "selected = plain\n  selected = text",
+    "selected = text\n  selected = plain",
+  ] {
+    let rejected = test.run_script(
+      ctx,
+      """pure incompatible(plain: Path, text: Str) {
+  var selected = null
+  """ + body + """
+  selected
+}
+""",
+    )?
+    assert ! rejected.success
+    assert "check.type-mismatch" in rejected.stderr, rejected.stderr
+  }
+
+  for source in [
+    r"""pure incompatible(first: List[Str], second: List[Path]) {
+  var selected = null
+  selected = first
+  selected = second
+  selected
+}
+""",
+    r"""pure incompatible(first: Map[Str, Str], second: Map[Str, Path]) {
+  var selected = null
+  selected = first
+  selected = second
+  selected
+}
+""",
+  ] {
+    let rejected = test.run_script(ctx, source)?
+    assert ! rejected.success
+    assert "check.type-mismatch" in rejected.stderr, rejected.stderr
+  }
+}
+
+test if_expression_uses_existing_optional_branch_in_either_order { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""pure narrowed_first(value: Str?, fallback: Str?) -> Str? {
+  let selected = if value != null { value } else { fallback }
+  selected
+}
+pure optional_first(value: Str?, fallback: Str?) -> Str? {
+  let selected = if value == null { fallback } else { value }
+  selected
+}
+pure narrowed_first_else_if(flag: Bool, value: Str?, fallback: Str?) -> Str? {
+  let selected = if value != null { value } else if flag { fallback } else { fallback }
+  selected
+}
+print ${narrowed_first("present", "fallback") ?? ""}
+print ${narrowed_first(null, "fallback") ?? ""}
+print ${optional_first(null, "fallback") ?? ""}
+print ${optional_first("present", "fallback") ?? ""}
+print ${narrowed_first_else_if(true, "present", "fallback") ?? ""}
+print ${narrowed_first_else_if(true, null, "fallback") ?? ""}
+print ${narrowed_first_else_if(false, null, "fallback") ?? ""}
+""",
+    status: 0,
+  )?
+  assert output.stdout == """present
+fallback
+fallback
+present
+present
+fallback
+fallback
+"""
+
+  for body in [
+    "if flag { null } else { 1 }",
+    "if flag { 1 } else { null }",
+  ] {
+    let rejected = test.run_script(
+      ctx,
+      """pure incompatible(flag: Bool) -> Int? {
+  let selected = """ + body + """
+  selected
+}
+""",
+    )?
+    assert ! rejected.success
+    assert "check.type-mismatch" in rejected.stderr, rejected.stderr
+  }
+
+  let strict = test.run_script(
+    ctx,
+    r"""pure strict(value: Str?, fallback: Str?) -> Str {
+  let selected: Str = if value != null { value } else { fallback }
+  selected
+}
+""",
+  )?
+  assert ! strict.success
+  assert "check.type-mismatch" in strict.stderr, strict.stderr
+}
+
 test unconstrained_material_local_requires_annotation { |ctx|
   let output = test.run_script(
     ctx,

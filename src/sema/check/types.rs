@@ -270,7 +270,15 @@ impl Checker {
         actual: &Type,
         span: Span,
     ) -> Result<(), crate::sema::constraints::ConstraintConflict> {
-        if expected.contains_inference() {
+        if let Some(seed) = self.prepared_nullable_seed(expected) {
+            if self.collecting_local_constraints() {
+                self.type_constraints
+                    .constrain_nullable_seed(seed, actual, span)
+            } else {
+                self.type_constraints
+                    .check_nullable_seed(seed, actual, span)
+            }
+        } else if expected.contains_inference() {
             self.type_constraints.constrain(expected, actual, span)
         } else {
             self.type_constraints

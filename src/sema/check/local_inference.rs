@@ -1,5 +1,6 @@
 use super::{BTreeMap, BTreeSet, CheckBundleView, Checker, Diagnostic, Label, Span, Type};
 use crate::diagnostic::DiagnosticCode;
+use crate::sema::constraints::TypeVariableId;
 use crate::syntax::arena::{
     ArenaBindingTargetKind, ArenaExprKind, ArenaExprOrRun, ArenaFunctionDef, ArenaProgram,
     ArenaStmtKind, BindingTargetId,
@@ -12,6 +13,7 @@ pub(super) struct LocalInference {
     pub(super) host_obligations: super::method::HostObligations,
     seeds: BTreeSet<Span>,
     bindings: BTreeMap<Span, Type>,
+    nullable_seed_cells: BTreeSet<TypeVariableId>,
     solved_functions: BTreeSet<Span>,
     nonmaterial_expressions: BTreeSet<Span>,
     pub(super) checked_bindings: BTreeMap<Span, Type>,
@@ -25,6 +27,7 @@ impl LocalInference {
         assert!(
             !other.collecting
                 && other.bindings.is_empty()
+                && other.nullable_seed_cells.is_empty()
                 && other.solved_functions.is_empty()
                 && other.nonmaterial_expressions.is_empty()
                 && other.checked_bindings.is_empty()
@@ -312,6 +315,19 @@ impl Checker {
         self.local_inference.collecting
     }
 
+    pub(super) fn prepared_nullable_seed(&self, ty: &Type) -> Option<TypeVariableId> {
+        let Type::Optional(inner) = ty else {
+            return None;
+        };
+        let Type::Inference(id) = inner.as_ref() else {
+            return None;
+        };
+        self.local_inference
+            .nullable_seed_cells
+            .contains(id)
+            .then_some(*id)
+    }
+
     /// Speculative checks retain declaration and lexical contracts but rebuild
     /// expression facts and branch joins before consuming them. Prior published
     /// facts carry no additional constraints, and copying them makes each probe
@@ -520,6 +536,13 @@ impl Checker {
             self.local_inference.bindings.insert(span, ty.clone());
             ty
         };
+        if matches!(&seed, LocalSeed::Nullable)
+            && self.local_inference.seeds.contains(&span)
+            && let Type::Optional(inner) = &raw
+            && let Type::Inference(id) = inner.as_ref()
+        {
+            self.local_inference.nullable_seed_cells.insert(*id);
+        }
         if !self.local_inference.collecting {
             let resolved = self.type_constraints.resolve(&raw).unwrap_or(Type::Invalid);
             if resolved.contains_inference() {
