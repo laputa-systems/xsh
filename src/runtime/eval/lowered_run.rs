@@ -1494,6 +1494,12 @@ struct PreparedModuleHarvest {
     _arena: ArenaProgram,
 }
 
+struct ModuleTopLevelValues {
+    exports: RecordMap,
+    visible_bindings: Vec<(Name, super::Binding)>,
+    lexical_bindings: FxHashMap<super::RuntimeBindingIdentity, super::Binding>,
+}
+
 type PreparedDynamicModules = std::sync::Mutex<FxHashMap<String, Arc<PreparedDynamicModule>>>;
 
 fn prepared_dynamic_modules() -> &'static PreparedDynamicModules {
@@ -7756,11 +7762,9 @@ impl Evaluator {
             let child_output =
                 child.run_prepared_module_top_level(&harvest.plan, &exported_let_names);
             self.active_modules.retain(|active| active != &key);
-            let (record, bindings) = child_output.map_err(|error| error.with_span(span))?;
-            // Make the module's top-level bindings resolvable so its functions
-            // (installed under the module namespace) can read the module-scope
-            // values they capture when invoked.
-            for (name, binding) in bindings {
+            let values = child_output.map_err(|error| error.with_span(span))?;
+            Arc::make_mut(&mut self.binding_values).extend(values.lexical_bindings);
+            for (name, binding) in values.visible_bindings {
                 if self
                     .lookup(name)
                     .is_some_and(|binding| matches!(binding.value, Value::Module(_)))
@@ -7770,7 +7774,7 @@ impl Evaluator {
                 }
                 self.define(name, binding);
             }
-            record
+            values.exports
         } else {
             RecordMap::new()
         };
@@ -7936,14 +7940,11 @@ impl Evaluator {
         String::from_utf8(bytes).unwrap_or_else(|_| text.to_string())
     }
 
-    /// Run a module file as a compact top-level program (installing + executing
-    /// its top-level statements) and return the record of its exported `let`
-    /// values. Used by `module.load`.
     fn run_prepared_module_top_level(
         &mut self,
         plan: &super::CompactIndexedRunPlan,
         exported_let_names: &[Name],
-    ) -> Result<(RecordMap, Vec<(Name, super::Binding)>), RuntimeError> {
+    ) -> Result<ModuleTopLevelValues, RuntimeError> {
         let mut defers = Vec::new();
         for (index, statement) in plan.statements.iter().enumerate() {
             let span = statement.span;
@@ -7992,16 +7993,13 @@ impl Evaluator {
                     .with_span(span)
             })??;
         }
-        // Collect exported `let` values for the export record, and the child
-        // top-level bindings so the caller can make the module's functions
-        // resolve captured module-scope values and imported namespaces.
         let mut record_fields = Vec::with_capacity(exported_let_names.len());
         for name in exported_let_names {
             if let Some(binding) = self.lookup(*name) {
                 record_fields.push((*name, binding.value.clone()));
             }
         }
-        let bindings = self
+        let visible_bindings = self
             .scopes
             .last()
             .map(|scope| {
@@ -8011,7 +8009,18 @@ impl Evaluator {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        Ok((RecordMap::from_name_values(record_fields), bindings))
+        let namespace = self.indexed_program.as_ref()
+            .expect("indexed module program remains installed")
+            .binding_namespace();
+        let lexical_bindings = self.binding_values.iter()
+            .filter(|(identity, _)| identity.namespace == namespace)
+            .map(|(identity, binding)| (identity.clone(), binding.clone()))
+            .collect();
+        Ok(ModuleTopLevelValues {
+            exports: RecordMap::from_name_values(record_fields),
+            visible_bindings,
+            lexical_bindings,
+        })
     }
 
     /// Runs a byte pipeline whose head is `run.text`, `run.bytes`, or

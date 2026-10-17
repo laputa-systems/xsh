@@ -486,60 +486,87 @@ export let version = """
 
 test test_module_reload_keeps_inflight_old_capture_values { |ctx|
   let root = test.temp_dir(ctx, name: "inflight-module-reload")?
-  fp"{root}/state.xsh".write(r"""
-##! Mutable state used by a dynamic module.
-var count = 0
+  let plugin_path = fp"{root}/plugin.xsh"
+  plugin_path.write(r"""##! Plugin that reloads itself while a call is active.
+let count = 1
 
-## Increments the retained state.
-export proc increment() -> Int {
-  count += 1
-  count
+## Reloads the module and then reads its captured value.
+export proc reload_then_increment(plugin_path: Path, replacement: Str) [fs, error] -> Result[Int, Error] {
+  plugin_path.write(replacement)?
+  let _ = module.load(plugin_path)?
+  Ok(count + 1)
 }
 """)
-  let path = fp"{root}/plugin.xsh"
-  path.write(r"""
-use state
+  let replacement = r"""##! Updated plugin that replaces its prepared code.
+let count = 99
 
-##! Plugin that reloads itself while a call is active.
-
-## Reloads the module and then increments its captured state.
-export proc reload_then_increment(path: Path, replacement: Str) [fs, error] -> Result[Int, Error] {
-  let _ = state.increment()
-  path.write(replacement)?
-  let _ = module.load(path)?
-  Ok(state.increment())
-}
-""")
-  let replacement = r"""
-use state
-
-##! Updated plugin that replaces its prepared code.
-
-## Reloads the module and then increments its captured state.
-export proc reload_then_increment(path: Path, replacement: Str) [fs, error] -> Result[Int, Error] {
-  let _ = state.increment()
-  path.write(replacement)?
-  let _ = module.load(path)?
-  Ok(state.increment())
+## Reloads the module and then reads its captured value.
+export proc reload_then_increment(plugin_path: Path, replacement: Str) [fs, error] -> Result[Int, Error] {
+  plugin_path.write(replacement)?
+  let _ = module.load(plugin_path)?
+  Ok(count + 1)
 }
 """
   let output = test.run_script(
     ctx,
-    r"""use state
-
-type ReloadingModule = module {
-  export proc reload_then_increment(path: Path, replacement: Str) [fs, error] -> Result[Int, Error]
+    r"""type ReloadingModule = module {
+  export proc reload_then_increment(plugin_path: Path, replacement: Str) [fs, error] -> Result[Int, Error]
 }
 
-let path = Path(args[0])
-let loaded = module.load(path)?.require(ReloadingModule)?
-print ${loaded.reload_then_increment(path, args[1])?}
+let plugin_path = Path(args[0])
+let loaded = module.load(plugin_path)?.require(ReloadingModule)?
+print ${loaded.reload_then_increment(plugin_path, args[1])?}
 """,
-    [path.display(), replacement],
+    [plugin_path.display(), replacement],
     {XSH_MODULE_PATH: root},
   )?
   assert output.success, output.stderr
   assert output.stdout == "2\n", output.stdout
+}
+
+test test_module_load_preserves_shadowed_import_capture_identities { |ctx|
+  let root = test.temp_dir(ctx, name: "module-import-captures")?
+  for {name, value} in [{name: "first", value: 11}, {name: "second", value: 22}, {name: "caller", value: 99}] {
+    fp"{root}/{name}.xsh".write(f"""##! Data captured by an import.
+## Exposes the module value.
+export const value = {value}
+""")
+  }
+  fp"{root}/inner.xsh".write(r"""##! Nested import with the same alias.
+use second as report
+## Reads the nested lexical import.
+export pure value() -> Int { report.value }
+""")
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(r"""##! Outer import with distinct lexical captures.
+use first as report
+use inner
+## Reads the outer lexical import.
+export pure outer() -> Int { report.value }
+## Reads the nested lexical import.
+export pure nested() -> Int { inner.value() }
+""")
+  let output = test.run_script(
+    ctx,
+    r"""use caller as report
+
+type Captures = module {
+  export pure outer() -> Int
+  export pure nested() -> Int
+}
+
+let plugin_path = Path(args[0])
+let loaded = module.load(plugin_path)?.require(Captures)?
+print ${loaded.outer()}
+print ${loaded.nested()}
+print ${module.load(plugin_path)?.require(Captures)?.outer()}
+print ${report.value}
+""",
+    [plugin.display()],
+    {XSH_MODULE_PATH: root},
+  )?
+  assert output.success, output.stderr
+  assert output.stdout == "11\n22\n11\n99\n", output.stdout
 }
 
 test test_module_load_exports_private_fields_and_contract_errors { |ctx|
