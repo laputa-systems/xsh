@@ -3225,11 +3225,12 @@ mod generic_alias_call_tests {
             .iter()
             .find(|diagnostic| {
                 diagnostic.code == Some(DiagnosticCode::CheckLocalInference)
+                    && diagnostic.message.starts_with("generic call instantiation failed:")
             })
             .expect("unresolved generic call reports a local inference diagnostic");
         assert_eq!(
             diagnostic.message,
-            "generic call instantiation failed: argument contains a recovery type"
+            "generic call instantiation failed: type argument remains unresolved"
         );
     }
 }

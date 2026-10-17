@@ -134,6 +134,52 @@ test test_typing_generic_module_pure_is_not_a_value { |ctx|
   assert "[check.module-member]" in indexed.stderr, indexed.stderr
 }
 
+test test_typing_concrete_module_index_beside_generic_export { |ctx|
+  let module_dir = test.temp_dir(ctx, name: "typing-concrete-module-index")?
+  fp"{module_dir}/model.xsh".write("##! Mixed module exports.\n## Returns its input.\nexport pure identity(value) { value }\n## The concrete answer.\nexport const answer = 42\n")?
+  let result = test.run_xsh(
+    ctx,
+    "use model\nassert model[\"answer\"] == 42\nassert model.get(\"answer\")? == 42\n",
+    env: {XSH_MODULE_PATH: module_dir},
+  )?
+  assert result.status == 0, result.stderr
+
+  let dynamic = test.run_xsh(
+    ctx,
+    "use model\npure lookup(key: Str) -> Any { model[key] }\n",
+    env: {XSH_MODULE_PATH: module_dir},
+  )?
+  assert dynamic.status == 2, dynamic.stderr
+  assert "[check.module-member]" in dynamic.stderr, dynamic.stderr
+}
+
+test test_typing_recursive_parameter_conflicts_in_both_orders { |ctx|
+  for source in [
+    "pure first(value) -> Int { second(\"wrong\") + value }\npure second(value) -> Int { first(value) }\nlet answer = first(1)\n",
+    "pure second(value) -> Int { first(value) }\npure first(value) -> Int { second(\"wrong\") + value }\nlet answer = first(1)\n",
+  ] {
+    test.expect(ctx, source, status: 2, stderr: ["[check.type-mismatch]"])?
+  }
+}
+
+test test_typing_recursive_parameters_need_declaration_evidence { |ctx|
+  for source in [
+    "pure first(value) -> Int { second(value) }\npure second(value) -> Int { first(value) }\nlet answer = first(1)\n",
+    "let answer = first(1)\npure first(value) -> Int { second(value) }\npure second(value) -> Int { first(value) }\n",
+  ] {
+    test.expect(ctx, source, status: 2, stderr: ["[check.local-inference]"])?
+  }
+}
+
+test test_typing_recursive_parameters_infer_one_concrete_monotype { |ctx|
+  for source in [
+    "pure first(value) -> Int { if value == 0 { 0 } else { second(value - 1) + 1 } }\npure second(value) -> Int { first(value) }\nassert first(2) == 2\n",
+    "pure second(value) -> Int { first(value) }\npure first(value) -> Int { if value == 0 { 0 } else { second(value - 1) + 1 } }\nassert first(2) == 2\n",
+  ] {
+    test.expect(ctx, source, status: 0)?
+  }
+}
+
 test test_typing_exported_scheme_is_independent_of_other_importers { |ctx|
   let module_dir = test.temp_dir(ctx, name: "typing-importers")?
   let identity = typing_module_fixture(ctx, "typing-capability-identity.xsh")?

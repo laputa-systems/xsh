@@ -1,0 +1,138 @@
+
+running 114 tests
+test sema::check::args::required_label_tests::label_fix_inserts_before_grouping_and_preserves_operand_text ... ok
+test sema::check::assignment_facts::tests::assignment_fact_merge_requires_equal_complete_owner_summaries ... ok
+test sema::check::cache_trace::tests::trace_file_creation_rejects_existing_files_and_symlinks ... FAILED
+test sema::check::cache_trace::tests::trace_rows_include_a_distinct_cache_owner_and_complete_key ... ok
+test sema::check::call::error_constructor_tests::checker_publishes_the_field_each_error_argument_fills ... ok
+test sema::check::call::error_constructor_tests::malformed_error_constructors_publish_no_binding ... ok
+test sema::check::call::generic_alias_call_tests::immutable_generic_alias_instantiates_direct_calls_and_rejects_callable_conversion ... ok
+test sema::check::call::generic_alias_call_tests::unresolved_generic_call_reports_its_inference_failure ... FAILED
+test sema::check::call::reveal_type_tests::reveal_type_argument_diagnostics_are_independent_of_publication ... ok
+test sema::check::call::reveal_type_tests::reveal_type_option_only_publishes_revealed_types ... ok
+test sema::check::checked_declarations::tests::annotated_stream_return_matches_published_signature ... ok
+test sema::check::checked_declarations::tests::checked_cli_entry_survives_compact_projection ... ok
+test sema::check::checked_declarations::tests::compact_declarations_preserve_one_checker_duplicate_diagnostic ... ok
+test sema::check::checked_declarations::tests::compact_schema_fields_keep_the_checker_resolved_alias_type ... ok
+test sema::check::checked_declarations::tests::compound_alias_parameters_and_returns_publish_a_ground_signature ... ok
+test sema::check::checked_declarations::tests::exported_identity_publishes_one_shared_type_binder ... ok
+test sema::check::checked_declarations::tests::generic_type_expression_facts_keep_both_constructions_and_the_template ... ok
+test sema::check::checked_declarations::tests::inferred_ground_return_matches_published_signature ... ok
+test sema::check::checked_declarations::tests::qualified_scheme_index_copies_only_module_exports ... ok
+test sema::check::command::binding_identity_tests::command_binding_capture_keeps_the_first_selected_identity ... ok
+test sema::check::expr::arena_tests::builder_and_structured_pipeline_are_native ... ok
+test sema::check::expr::arena_tests::call_constructors_and_unresolved_names ... ok
+test sema::check::expr::arena_tests::call_error_variant_constructor ... ok
+test sema::check::expr::arena_tests::call_method_dispatch_and_path_constructor_method ... ok
+test sema::check::expr::arena_tests::call_module_apis_and_static_introspection ... ok
+test sema::check::expr::arena_tests::comprehensions ... ok
+test sema::check::expr::arena_tests::field_index_slice_env ... ok
+test sema::check::expr::arena_tests::fmt_string_and_display ... ok
+test sema::check::expr::arena_tests::if_expr_and_try_and_require ... ok
+test sema::check::expr::arena_tests::inferred_receiver_field_projection_uses_an_open_row ... ok
+test sema::check::expr::arena_tests::list_and_record ... ok
+test sema::check::expr::arena_tests::literals_and_arithmetic ... ok
+test sema::check::expr::arena_tests::match_expr_and_patterns ... ok
+test sema::check::expr::arena_tests::missing_implicit_item_identity_reports_unresolved_item ... ok
+test sema::check::expr::arena_tests::pure_name_of_projects_different_record_shapes ... ok
+test sema::check::expr::arena_tests::run_spawn_wait_are_native ... ok
+test sema::check::expr::arena_tests::stmt_bare_loop_statement ... ok
+test sema::check::expr::arena_tests::stmt_commands_and_tail_bare_ident ... ok
+test sema::check::expr::arena_tests::stmt_control_flow ... ok
+test sema::check::expr::arena_tests::stmt_declarations ... ok
+test sema::check::expr::arena_tests::stmt_function_and_signal_hook_declarations ... ok
+test sema::check::expr::arena_tests::stmt_let_var_assign ... ok
+test sema::check::expr::arena_tests::stmt_loop_and_retry_bodies_use_native_block_checking ... ok
+test sema::check::expr::arena_tests::stmt_return_yield_defer_break_continue_expr ... ok
+test sema::check::expr::arena_tests::unresolved_name_reports_identically ... ok
+test sema::check::inferred_variant::pattern_tests::checker_publishes_what_a_variant_pattern_stands_for ... ok
+test sema::check::inferred_variant::pattern_tests::unresolved_variant_patterns_publish_nothing ... ok
+test sema::check::local_inference::tests::local_constraint_probe_does_not_copy_checked_expression_history ... ok
+test sema::check::local_inference::tests::local_constraint_probe_does_not_copy_completed_body_binding_history ... ok
+test sema::check::module_driver::tests::argument_domain_probe_resolves_entry_and_imported_nominal_signatures ... ok
+test sema::check::module_driver::tests::b2sum_publishes_cli_plans_from_its_imported_module ... ok
+test sema::check::module_driver::tests::byte_entry_resolves_imported_argument_alias_before_checking_module_bodies ... ok
+test sema::check::module_driver::tests::cached_embedded_resource_check_visits_its_owner_once ... ok
+test sema::check::module_driver::tests::cached_module_facts_match_fresh_checks_for_every_option_order ... ok
+test sema::check::module_driver::tests::captured_mutable_bindings_are_not_generalized ... ok
+test sema::check::module_driver::tests::check_body_publishes_supplied_record_constructor_fields ... ok
+test sema::check::module_driver::tests::check_cli_preserves_constant_and_body_constructor_instances ... ok
+test sema::check::module_driver::tests::checked_identity_scheme_is_rank1_and_reuses_one_binder ... ok
+test sema::check::module_driver::tests::checking_two_entries_reuses_shared_module_preparation_per_session ... ok
+test sema::check::module_driver::tests::deferred_effect_errors_do_not_publish_static_call_spans ... ok
+test sema::check::module_driver::tests::diamond_imported_cli_schemas_publish_owner_local_plan_keys ... ok
+test sema::check::module_driver::tests::embedded_test_interpolation_publishes_nested_expression_types ... ok
+test sema::check::module_driver::tests::exported_generic_scheme_is_published_from_module_declaration_identity ... ok
+test sema::check::module_driver::tests::imported_effects_flow_into_entry_inference ... ok
+test sema::check::module_driver::tests::imported_identity_and_projection_schemes_are_order_independent_across_roots ... ok
+test sema::check::module_driver::tests::imported_module_cli_plans_are_published_with_entry_facts ... ok
+test sema::check::module_driver::tests::imported_open_row_scheme_instantiates_independently_across_roots ... ok
+test sema::check::module_driver::tests::imported_same_name_effects_do_not_replace_root_callable_projection ... ok
+test sema::check::module_driver::tests::module_index_distinguishes_concrete_generic_and_dynamic_keys ... ok
+test sema::check::module_driver::tests::recursive_component_remains_monomorphic ... ok
+test sema::check::module_driver::tests::recursive_inferred_parameters_share_provisional_types_in_both_orders ... ok
+test sema::check::module_driver::tests::recursive_parameters_are_solved_without_caller_evidence ... ok
+test sema::check::module_driver::tests::repeated_generic_calls_add_call_facts_without_increasing_final_checker_body_entries ... ok
+test sema::check::module_driver::tests::scheme_instantiation_is_fresh_and_does_not_escape ... ok
+test sema::check::module_driver::tests::unresolved_nongeneric_material_still_requires_an_annotation ... ok
+test sema::check::module_driver::tests::wire_enum_lookup_facts_do_not_leak_into_empty_constant_publication ... ok
+test sema::check::module_record::tests::prepared_record_instances_follow_root_then_module_owner_order ... ok
+test sema::check::module_record::tests::probe_rounds_reuse_one_record_per_reachable_module_and_argument_domain ... ok
+test sema::check::module_record::tests::trace_counts_prepare_reuse_and_check_once_per_cache_owner ... ok
+test sema::check::removed_fs::tests::a_call_in_any_position_becomes_the_method_call ... ok
+test sema::check::removed_fs::tests::a_path_with_no_receiver_spelling_is_reported_without_a_rewrite ... ok
+test sema::check::removed_fs::tests::executable_still_takes_a_mode ... ok
+test sema::check::removed_fs::tests::the_remaining_arguments_are_checked_as_the_method_arguments ... ok
+test sema::check::resource::tests::generic_body_resource_transfer_uses_its_scheme_fact ... ok
+test sema::check::resource::tests::match_tail_transfer_fact_uses_its_checked_arm_values ... ok
+test sema::check::resource::tests::run_assignment_to_an_outer_binding_publishes_and_compacts_its_transfer_fact ... ok
+test sema::check::resource::tests::transfer_facts_distinguish_outer_and_same_block_assignments ... ok
+test sema::check::resource::tests::transfer_facts_retain_resource_and_scalar_results_through_compaction ... ok
+test sema::check::resource::tests::w9_resource_scope_attribution ... ignored, manual source-specific resource traversal attribution
+test sema::check::scheme_body::tests::accepts_direct_generic_pure_composition_with_static_call_evidence ... ok
+test sema::check::scheme_body::tests::accepts_parameter_reads_and_required_projection_chains ... ok
+test sema::check::scheme_body::tests::rejects_captures_prefix_statements_and_explicit_returns ... ok
+test sema::check::scheme_body::tests::rejects_constructed_branching_and_called_values ... ok
+test sema::check::scopecheck::tests::assignment_facts_follow_statement_regions_and_raw_sugar_operands ... ok
+test sema::check::scopecheck::tests::assignment_facts_keep_exact_source_and_statement_range_owners ... ok
+test sema::check::scopecheck::tests::checked_output_keeps_assignment_facts_when_semantic_checking_fails ... ok
+test sema::check::scopecheck::tests::empty_imported_module_without_source_identity_has_no_assignment_owner ... ok
+test sema::check::scopecheck::tests::invalid_compound_module_statements_contribute_their_source_owner_facts ... ok
+test sema::check::scopecheck::tests::sequential_with_initializers_publish_runtime_identity ... ok
+test sema::check::scopecheck::tests::sibling_blocks_keep_distinct_declaration_identities ... ok
+test sema::check::scopecheck::tests::unrelated_arena_roots_do_not_enter_lexical_facts ... ok
+test sema::check::stmt::assignment_binding_identity_tests::assignment_context_and_latent_updates_follow_site_identity ... ok
+test sema::check::stmt::assignment_binding_identity_tests::assignment_keeps_nearest_matching_binding_as_scope_owner ... ok
+test sema::check::stmt::assignment_binding_identity_tests::assignment_uses_site_identity_for_projection_mutation ... ok
+test sema::check::stmt::pipeline_flow_complexity_tests::nested_zip_flow_visits_grow_linearly ... ok
+test sema::check::stmt::reader_binding_identity_tests::callable_selection_reads_the_expression_binding_identity ... ok
+test sema::check::stmt::reader_binding_identity_tests::missing_call_identity_does_not_fall_through_to_function ... ok
+test sema::check::stmt::reader_binding_identity_tests::missing_expression_identity_does_not_fall_through_to_function ... ok
+test sema::check::stmt::reader_binding_identity_tests::missing_tail_identity_does_not_fall_through_to_function_command ... ok
+test sema::check::stmt::reader_binding_identity_tests::proof_subject_reads_the_expression_binding_identity ... ok
+test sema::check::stream::static_namespace_identity_tests::root_static_namespace_ignores_different_id_shadow ... ok
+test sema::check::stream::static_namespace_identity_tests::selected_inner_static_namespace_remains_nonstatic ... ok
+test sema::check::text_pattern::tests::a_typed_hole_converts_exactly_the_text_its_letter_names ... ok
+test sema::check::text_pattern::tests::each_hole_takes_the_shortest_text_and_the_last_takes_the_rest ... ok
+
+failures:
+
+---- sema::check::cache_trace::tests::trace_file_creation_rejects_existing_files_and_symlinks stdout ----
+
+thread 'sema::check::cache_trace::tests::trace_file_creation_rejects_existing_files_and_symlinks' (11) panicked at src/sema/check/cache_trace.rs:244:55:
+write existing trace: Os { code: 30, kind: ReadOnlyFilesystem, message: "Read-only file system" }
+
+---- sema::check::call::generic_alias_call_tests::unresolved_generic_call_reports_its_inference_failure stdout ----
+
+thread 'sema::check::call::generic_alias_call_tests::unresolved_generic_call_reports_its_inference_failure' (16) panicked at src/sema/check/call.rs:3230:9:
+assertion `left == right` failed
+  left: "material type needs an annotation"
+ right: "generic call instantiation failed: argument contains a recovery type"
+
+
+failures:
+    sema::check::cache_trace::tests::trace_file_creation_rejects_existing_files_and_symlinks
+    sema::check::call::generic_alias_call_tests::unresolved_generic_call_reports_its_inference_failure
+
+test result: FAILED. 111 passed; 2 failed; 1 ignored; 0 measured; 776 filtered out; finished in 0.95s
+

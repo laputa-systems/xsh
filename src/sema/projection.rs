@@ -58,7 +58,9 @@ pub fn generic_pure_export_for_key(
     receiver: &Type,
     key: ExprId,
 ) -> Option<Name> {
-    let field = constant_string_key(arena, constants, key)?;
+    let Some(field) = constant_string_key(arena, constants, key) else {
+        return generic_pure_export_for_dynamic_key(receiver);
+    };
     match receiver {
         Type::Module(exports)
             if matches!(exports.get(&field), Some(ModuleExportType::GenericPure { .. })) =>

@@ -1,0 +1,18 @@
+
+running 1 test
+test sema::check::module_driver::tests::recursive_inferred_parameters_share_provisional_types_in_both_orders ... FAILED
+
+failures:
+
+---- sema::check::module_driver::tests::recursive_inferred_parameters_share_provisional_types_in_both_orders stdout ----
+
+thread 'sema::check::module_driver::tests::recursive_inferred_parameters_share_provisional_types_in_both_orders' (11) panicked at src/sema/check/module_driver.rs:1579:21:
+reverse false: []
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sema::check::module_driver::tests::recursive_inferred_parameters_share_provisional_types_in_both_orders
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 888 filtered out; finished in 0.02s
+

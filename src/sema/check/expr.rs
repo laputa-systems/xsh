@@ -3808,10 +3808,7 @@ impl Checker {
                     &self.prepared_constants,
                     &receiver,
                     index,
-                )
-                .or_else(|| {
-                    crate::sema::projection::generic_pure_export_for_dynamic_key(&receiver)
-                });
+                );
                 if generic_export.is_some() {
                     self.error(
                         span,
