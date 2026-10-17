@@ -1704,10 +1704,11 @@ The receiver evaluates first, then each argument once in written order. Return
 types never select an overload.
 
 An omitted pure parameter's receiver type can be constrained by relationships
-inside its body. A `Str` requirement on the result of `value.trim()`
-distinguishes a `Str` receiver from `Bytes`. These relationships do not choose
-among overloads on one receiver type. If multiple receiver types still satisfy
-the body, checking reports `check.ambiguous-overload`. Callers never supply the
+inside its body. Requiring `Str` from `value.trim()` distinguishes the
+registered `Str` and `Bytes` receiver domains. Within a receiver domain, return
+types never choose an overload. If several registered domains fit, checking
+reports `check.ambiguous-overload`. A domain without a unique inferable type
+still needs an annotation (`check.local-inference`). Callers never supply the
 missing receiver type.
 
 ### 6.4 List, record, map, and set literals
