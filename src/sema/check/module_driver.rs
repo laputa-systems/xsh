@@ -1527,6 +1527,95 @@ mod tests {
     }
 
     #[test]
+    fn module_index_distinguishes_concrete_generic_and_dynamic_keys() {
+        let texts = [
+            "use shared\nlet concrete = shared[\"false_value\"]\n",
+            "use shared\nlet generic = shared[\"identity\"]\n",
+            "use shared\npure lookup(key: Str) -> Any { shared[key] }\n",
+            "use shared\nlet concrete = shared.get(\"false_value\")?\n",
+        ];
+        let workspace = typing_workspace(&texts);
+        let _symbols = workspace.program.symbol_owner().enter();
+        let session = CheckSession::new(workspace.program.clone(), workspace.sources.clone());
+        for (index, &(statements, source)) in workspace.roots.iter().enumerate() {
+            let checked = session.check(statements, source, CheckOptions::default());
+            if index == 1 || index == 2 {
+                assert!(checked.diagnostics.iter().any(|diagnostic| {
+                    diagnostic.code == Some(crate::diagnostic::DiagnosticCode::CheckModuleMember)
+                }), "root {index}: {:?}", checked.diagnostics);
+            } else {
+                assert!(checked.diagnostics.is_empty(), "root {index}: {:?}", checked.diagnostics);
+            }
+        }
+    }
+
+    #[test]
+    fn recursive_inferred_parameters_share_provisional_types_in_both_orders() {
+        for reverse in [false, true] {
+            for argument in ["\"wrong\"", "value"] {
+                let first = format!("pure first(value) -> Int {{ second({argument}) + value }}\n");
+                let second = "pure second(value) -> Int { first(value) }\n";
+                let source = if reverse {
+                    format!("{second}{first}let answer: Int = first(1)\n")
+                } else {
+                    format!("{first}{second}let answer: Int = first(1)\n")
+                };
+                let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+                assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+                let checked = Checker::check_arena_with_options(
+                    &parsed.arena,
+                    &source,
+                    CheckOptions::default(),
+                );
+                if argument == "value" {
+                    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+                    for declaration in checked.checked_declarations.functions.values() {
+                        let scheme = declaration.scheme.as_ref().expect("checked recursive scheme");
+                        assert!(scheme.type_parameters().is_empty());
+                        assert!(scheme.row_parameters().is_empty());
+                        assert_eq!(scheme.params()[0].ty, SchemeType::Ground(Type::Int));
+                    }
+                } else {
+                    assert!(checked.diagnostics.iter().any(|diagnostic| {
+                        diagnostic.code == Some(crate::diagnostic::DiagnosticCode::CheckTypeMismatch)
+                    }), "reverse {reverse}: {:?}", checked.diagnostics);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recursive_parameters_are_solved_without_caller_evidence() {
+        for reverse in [false, true] {
+            for caller_first in [false, true] {
+                let first = "pure first(value) -> Int { second(value) }\n";
+                let second = "pure second(value) -> Int { first(value) }\n";
+                let definitions = if reverse {
+                    format!("{second}{first}")
+                } else {
+                    format!("{first}{second}")
+                };
+                let call = "let answer: Int = first(1)\n";
+                let source = if caller_first {
+                    format!("{call}{definitions}")
+                } else {
+                    format!("{definitions}{call}")
+                };
+                let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+                assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+                let checked = Checker::check_arena_with_options(
+                    &parsed.arena,
+                    &source,
+                    CheckOptions::default(),
+                );
+                assert!(checked.diagnostics.iter().any(|diagnostic| {
+                    diagnostic.code == Some(crate::diagnostic::DiagnosticCode::CheckLocalInference)
+                }), "reverse {reverse}, caller_first {caller_first}: {:?}", checked.diagnostics);
+            }
+        }
+    }
+
+    #[test]
     fn captured_mutable_bindings_are_not_generalized() {
         let source = "var captured = [1]\npure read_captured() { captured }\n";
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
