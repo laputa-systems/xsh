@@ -36,8 +36,9 @@ those built from b045.
 
 ## Focused results
 
-- b367: 107 distinct exact selectors across focused groups; four successor
-  no-plan/publication/context/callee selectors also pass. Raw selection maps
+- 001a: 107 distinct exact selectors across focused groups. b367 reuses that
+  unchanged-scope evidence and adds four affected no-plan/publication/context/
+  callee passes. Raw selection maps
   preserve each original log path; this was not one combined 107-test process.
 - b045 preparation: the affected 47-selector run passed 43 and had four
   read-only fixture-directory setup failures. All four pass with the corrected
@@ -96,6 +97,16 @@ logs, four successor logs, and production build/product receipts.
 `constant-b045-proof.tar.gz` contains focused host logs, actual REDs and setup
 failures, qualified build/product receipts, native logs, and docs reconciliation.
 
-Full `docs.check` and two module integration tests on both routes remain scheduled
-after the resource observer releases the original native-suite lease. The explicit
-destructuring snippet check does not count as the full documentation gate.
+Full `docs.check` subsequently passes at clean docs/proof source pin
+`ca656e99c82bf4014ee997917022f08bf4ac95e6`, tree
+`e975bd5a6edcedb5a445f247f8c157835e03fcc3`, using protected b045 products.
+It checks fresh rendering, all snippet diagnostics, and the tour project's three
+native tests (3 passed, zero failures/skips). The two module integration selectors
+`test_same_basename_modules_keep_separate_top_level_bindings` and
+`test_module_load_initializers_retain_nested_exports` each pass on default and
+forced-frame routes: four exact runs, zero failures/skips. Both wrappers and
+Docker exit zero, with no OOM, exact container absence, identical products and
+build inputs, clean source afterward, and original native-lock identity
+`66307:62012470`. The only compiler-source difference between b045 and ca656
+is cc205's one exact diagnostic assertion inside the host-test module; no
+production rebuild is needed for this explicit reuse boundary.
