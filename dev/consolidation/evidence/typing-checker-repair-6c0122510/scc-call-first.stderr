@@ -1,0 +1,7 @@
+err[check.local-inference]: material type needs an annotation
+  scc-call-first.xsh:2:35
+  pure first(value) -> Int { second(value) }
+             ----- type inference started here
+  pure first(value) -> Int { second(value) }
+                                    ^^^^^ no unique concrete type is established for this value
+xsht check: 1 file in 0.00s (thread time by stage: discover 0.00s, load 0.00s, check 0.00s)

@@ -1,0 +1,12 @@
+err[check.local-inference]: material type needs an annotation
+  empty-list.xsh:2:14
+  let result = identity([])
+               ^^^^^^^^^^^^ no unique concrete type is established for this value
+  let result = identity([])
+               ------------ type inference started here
+
+err[check.local-inference]: generic call instantiation failed: type argument remains unresolved
+  empty-list.xsh:2:14
+  let result = identity([])
+               ^^^^^^^^^^^^ generic call instantiation failed: type argument remains unresolved
+xsht check: 1 file in 0.01s (thread time by stage: discover 0.00s, load 0.01s, check 0.00s)

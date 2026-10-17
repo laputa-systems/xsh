@@ -1,0 +1,18 @@
+
+running 1 test
+test sema::check::module_driver::tests::recursive_parameters_are_solved_without_caller_evidence ... FAILED
+
+failures:
+
+---- sema::check::module_driver::tests::recursive_parameters_are_solved_without_caller_evidence stdout ----
+
+thread 'sema::check::module_driver::tests::recursive_parameters_are_solved_without_caller_evidence' (10) panicked at src/sema/check/module_driver.rs:1611:17:
+reverse false, caller_first false: []
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sema::check::module_driver::tests::recursive_parameters_are_solved_without_caller_evidence
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 889 filtered out; finished in 0.02s
+

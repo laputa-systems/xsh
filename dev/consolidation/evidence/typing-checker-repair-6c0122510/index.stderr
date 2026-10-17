@@ -1,0 +1,5 @@
+err[check.module-member]: generic pure module exports must be called directly
+  index.xsh:2:19
+  let number: Int = shared["answer"]
+                    ^^^^^^^^^^^^^^^^ generic pure module exports must be called directly
+xsht check: 1 file in 0.05s (thread time by stage: discover 0.00s, load 0.03s, check 0.02s)

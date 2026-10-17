@@ -1,0 +1,18 @@
+
+running 1 test
+test sema::check::module_driver::tests::module_index_distinguishes_concrete_generic_and_dynamic_keys ... FAILED
+
+failures:
+
+---- sema::check::module_driver::tests::module_index_distinguishes_concrete_generic_and_dynamic_keys stdout ----
+
+thread 'sema::check::module_driver::tests::module_index_distinguishes_concrete_generic_and_dynamic_keys' (9) panicked at src/sema/check/module_driver.rs:1547:17:
+root 0: [Diagnostic { severity: Error, code: Some(CheckModuleMember), message: "generic pure module exports must be called directly", span: None, labels: [Label { style: Primary, span: Span { source_id: SourceId(0), start: 26, len: 21 }, message: Some("generic pure module exports must be called directly") }], notes: [], fix_hints: [] }]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sema::check::module_driver::tests::module_index_distinguishes_concrete_generic_and_dynamic_keys
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 888 filtered out; finished in 0.02s
+
