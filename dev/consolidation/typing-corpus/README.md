@@ -17,6 +17,9 @@ It removes only AST inventory edit spans. Sites restored after a failed joint
 check stay in their frozen eligible denominator. `--retain` accepts a TSV whose
 first column identifies those restored sites.
 
+The latest accepted checkpoint and next source-only candidate are recorded at
+the end of this file.
+
 The source pins are XSH `ddc17d3d53c819c343f9ecaa738ac67d59e9033a` and Laputa
 `ca658ce1da9d89c55209c25268dfdf687ff4fdc6`. The checking compiler is the qualified
 typing successor, not either program-source pin. Compiler or runtime inference,
@@ -316,3 +319,27 @@ fixture also passes ordinary checking and lowering in both contexts. All guards
 match and container cleanup succeeds. The 1,036 candidate now has bounded joint
 checker and paired behavioral evidence. Accepted removal credit remains 877
 pending campaign-owner review.
+
+## Latest accepted checkpoint and next candidate
+
+Root accepts the [imported pure-call checkpoint](../evidence/typing-corpus-host-obligations/combined-b045/README.md#accepted-imported-pure-call-pair) with 1,038 removals. It removes 499 of 693 eligible local annotations and 539 of 2,190 eligible internal annotations. The 9,194-site inventory remains frozen. All 149 mutable `Map[...] = {}` annotations and 202 private effect clauses remain explicit. The 95% local and 85% internal targets remain unmet. The 877, 1,036, and 1,037 counts above record earlier checkpoints.
+
+The next source-only candidate removes four additional local annotations from `dev/system_report_check.xsh`:
+
+| Site | Line | Binding |
+|---:|---:|---|
+| 6372 | 4455 | `actual_class` |
+| 6373 | 4460 | `actual_subclass` |
+| 6374 | 4465 | `actual_protocol` |
+| 6375 | 4470 | `actual_endpoints` |
+
+Each initializer returns `null` when `active_setting` is null. The other branch calls `require(CandidateUsbInterfaceSetting)` and reads an integer field through optional access. The endpoint binding reads `endpoints.len()` through the same optional receiver. The current `if` branch join infers `Int?` from `null` and `Int?`. No grammar or public contract changes.
+
+`cohort.py` prepares the 1,042-site view from the accepted 1,038 retained-site table. `validate.py` passes for all 48 loaded sources and protects every retained site, schema, and exported interface span. Only `dev/system_report_check.xsh` differs from the 1,038 view. The new count is 503 of 693 eligible locals and 539 of 2,190 eligible internal annotations. The 9,194-site denominator, all 149 Map annotations, and all 202 effects remain unchanged.
+
+This candidate has source validation only. No compiler check, lowering, or native test has run on it. The next focused qualification is `xsht check dev/tests/test-system-report-check.xsh` in the original and reduced views, followed by these exact selectors in each view:
+
+- `dev/tests/test-system-report-check.xsh::test_system_report_usb_interface_reference_scores_active_and_available_settings`
+- `dev/tests/test-system-report-check.xsh::test_system_report_usb_interface_reference_selects_active_alternate_from_available_settings`
+
+Root owns review and acceptance. The accepted total remains 1,038 until those checks and paired behavior results pass.
