@@ -51,13 +51,19 @@ observable comparison for both views. Harness durations are not compared.
 
 ## Read the result
 
-The passing joint checker candidate removes 236 of 693 eligible locals (34.05%)
-and 379 of 2,190 eligible internal annotations (17.31%). It restores 457 eligible
-locals and 1,811 eligible internal sites. Neither campaign target is met.
-Restoration is conservative by failing declaration group. The result does not
-prove that every restored annotation is individually necessary, or that 615 is
-the maximum possible removal count. All restored sites remain in the frozen
-denominator.
+The current joint checker candidate removes 348 of 693 eligible locals (50.22%)
+and 529 of 2,190 eligible internal annotations (24.16%). It restores 345 eligible
+locals and 1,661 eligible internal sites. The internal removals are 165 parameter
+and 364 return annotations. All 202 private effect clauses are retained.
+Neither campaign target is met. No restored site leaves the frozen denominator.
+
+Restoration uses parameters first, then required return contexts and directly
+implicated local declarations. Some failing declaration groups remain
+conservative. The result does not prove that every restored annotation is
+individually necessary or that 877 is the maximum possible removal count.
+Individual effect-clause lint proofs do not establish joint equivalence through
+calls to other declared clauses. No unmeasured joint effect change contributes
+to the score.
 
 Required Proc parameters and explicit non-Unit Proc returns retain current
 language semantics. Ambiguous method receivers need a distinguishing annotation:
@@ -75,7 +81,10 @@ input receiver. Its rejection is preserved; a caller must not select Str for it.
 
 The [prior raw evidence](../evidence/typing-corpus-b235/) preserves the original
 613-removal checkpoint. The [host-anchor continuation](../evidence/typing-corpus-host-anchor-b235/)
-records the current 615-removal candidate with new qualified products. Existing generic and adversarial acceptance
-continues to rely on the qualified typing-successor checkpoint. This corpus uses
-those same products without changing compiler source or embedded standard
-library. Native behavior qualification remains pending its named slot.
+preserves the 615-removal candidate. The
+[finite host-obligation continuation](../evidence/typing-corpus-host-obligations/)
+records the current 877-removal candidate and its qualified product identities.
+Existing generic and adversarial acceptance relies on the retained typing and
+host-obligation qualification. This migration changes no compiler source or
+embedded standard library. Native behavior qualification remains pending its
+named slot.
