@@ -306,7 +306,7 @@ true
 """,
     )?
     assert ! rejected.success
-    assert "check.type-mismatch" in rejected.stderr, rejected.stderr
+    assert "check.infer-return" in rejected.stderr, rejected.stderr
   }
 
   for source in [
