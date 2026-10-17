@@ -218,7 +218,7 @@ fallback
 
 test if_expression_forwards_optional_candidates_through_value_tails { |ctx|
   let root = test.temp_dir(ctx, name: "optional-branch-context")?
-  fp"{root}/choices.xsh".write_atomic("##! Choices.\nexport enum Choice { Ready, Stopped }\n")
+  fp"{root}/choices.xsh".write_atomic("## Choices.\nexport enum Choice { Ready, Stopped }\n")
   let output = test.expect(
     ctx,
     r"""use choices as c
