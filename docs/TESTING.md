@@ -393,10 +393,13 @@ isolated nodev context is its sole final-gate owner.
 
 `core/tests/test-traceroute.xsh` checks the exact `EPERM` result for IPv4
 source-route `IP_OPTIONS` as UID 1000 in a network-isolated container, and
-still runs gateway argument validation. The privileged root full-native run in
-`cargo dev gate --batch` covers the positive loopback source-route path; it
-does not need a second root-only native run because every probe stays on
-loopback. Setting source-routing IP options requires `CAP_NET_RAW`.
+still runs gateway argument validation. Run the positive loopback selectors
+`core/tests/test-traceroute.xsh::test_traceroute_icmp_echo_reaches_loopback` and
+`core/tests/test-traceroute.xsh::test_traceroute_gateway_adds_a_source_route`
+in a separate root context with `CAP_NET_RAW` and loopback-only networking.
+The `tests.native` phase in `cargo dev gate --batch` drops root to `HOST_UID`
+and `HOST_GID`, so it cannot qualify those cases. Setting source-routing IP
+options requires `CAP_NET_RAW`.
 
 Successful `date --set` tests require a disposable QEMU guest: Linux time
 namespaces isolate monotonic and boot clocks, but not the realtime clock. Run
