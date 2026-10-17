@@ -78,6 +78,7 @@ const DRIVER_SLOT_READ: u8 = 1;
 const DRIVER_SLOT_WRITE: u8 = 1 << 1;
 const DRIVER_SLOT_MUTABLE: u8 = 1 << 2;
 const DRIVER_SLOT_TEMPORARY: u8 = 1 << 3;
+const DRIVER_SLOT_DEFINITION: u8 = 1 << 4;
 
 const EFFECT_IMPORT: u32 = 1 << 0;
 const EFFECT_CWD: u32 = 1 << 1;
@@ -1600,20 +1601,30 @@ impl FullProgram {
             .slots
             .bounds(self.store.driver_slots.len())
             .ok_or_else(|| IrVerifyError::new("driver slot range is invalid"))?;
-        for slot in &self.store.driver_slots[slots] {
+        let driver_slots = &self.store.driver_slots[slots];
+        for slot in driver_slots {
             let temporary = slot.flags & DRIVER_SLOT_TEMPORARY != 0;
+            let definition = slot.flags & DRIVER_SLOT_DEFINITION != 0;
             if slot.flags
                 & !(DRIVER_SLOT_READ
                     | DRIVER_SLOT_WRITE
                     | DRIVER_SLOT_MUTABLE
-                    | DRIVER_SLOT_TEMPORARY)
+                    | DRIVER_SLOT_TEMPORARY
+                    | DRIVER_SLOT_DEFINITION)
                 != 0
-                || slot.flags & DRIVER_SLOT_READ == 0
                 || slot.slot >= step.slot_count
                 || (temporary
                     && (slot.name != IR_NONE
-                        || slot.flags & (DRIVER_SLOT_WRITE | DRIVER_SLOT_MUTABLE) != 0))
-                || (!temporary && slot.name == IR_NONE)
+                        || slot.flags
+                            & (DRIVER_SLOT_WRITE | DRIVER_SLOT_MUTABLE | DRIVER_SLOT_DEFINITION)
+                            != 0
+                        || slot.flags & DRIVER_SLOT_READ == 0))
+                || (definition
+                    && (step.tag != FullDriverTag::LetRecord
+                        || slot.flags & (DRIVER_SLOT_READ | DRIVER_SLOT_WRITE) != 0))
+                || (!temporary
+                    && (slot.name == IR_NONE
+                        || (!definition && slot.flags & DRIVER_SLOT_READ == 0)))
             {
                 return Err(IrVerifyError::new("driver slot metadata is invalid"));
             }
@@ -1642,6 +1653,7 @@ impl FullProgram {
                     ));
                 }
                 if identity.flags & 1 == 0
+                    && slot.flags & DRIVER_SLOT_READ != 0
                     && visible_bindings.get(&identity.name) != Some(&slot.binding_identity)
                 {
                     return Err(IrVerifyError::new(
@@ -1674,12 +1686,14 @@ impl FullProgram {
         )?;
         payload.finish()?;
         self.verify_driver_hook_slots(step_index)?;
+        self.verify_driver_definition_reads(step_index, driver_slots)?;
         self.verify_driver_writers(
             step_index,
             program_index,
             program_owner,
             writer_states,
             identity_writers,
+            &decoder,
         )?;
         if let Some(child_program) = verified_child_program {
             self.verify_driver_program(
@@ -1788,7 +1802,9 @@ impl FullProgram {
         }
         let named_driver_slots = driver_slots
             .iter()
-            .filter(|slot| slot.flags & DRIVER_SLOT_TEMPORARY == 0)
+            .filter(|slot| {
+                slot.flags & (DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_DEFINITION) == 0
+            })
             .count();
         if count != named_driver_slots {
             return Err(IrVerifyError::new(
@@ -1805,10 +1821,14 @@ impl FullProgram {
         program_owner: u32,
         writer_states: &mut [u8],
         identity_writers: &mut [Option<(usize, usize, u32)>],
+        decoder: &FullDecoder<'_>,
     ) -> Result<(), IrVerifyError> {
         let step = self.store.driver_steps[step_index];
         let view = self.driver_step_view_absolute(step_index)?;
         let execution = view.execution()?;
+        let mut record_mutable = None;
+        let mut record_source = None;
+        let mut record_target = None;
         let (expected, assignment) =
             match view.decode_payload(&execution, view.payload()?)? {
             schema::DriverPayloadView::Use {
@@ -1835,14 +1855,25 @@ impl FullProgram {
                 }
                 (vec![(target, None)], None)
             }
-            schema::DriverPayloadView::LetRecord { fields, .. } => (
-                fields
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_iter()
-                    .map(|(name, slot)| (name, Some(slot)))
-                    .collect(),
-                None,
-            ),
+            schema::DriverPayloadView::LetRecord {
+                source,
+                fields,
+                target,
+                mutable,
+                ..
+            } => {
+                record_mutable = Some(mutable);
+                record_source = Some(source.raw() as usize);
+                record_target = Some(target);
+                (
+                    fields
+                        .collect::<Result<Vec<_>, _>>()?
+                        .into_iter()
+                        .map(|(name, slot)| (name, Some(slot)))
+                        .collect(),
+                    None,
+                )
+            }
             schema::DriverPayloadView::Assign {
                 target,
                 binding_identity,
@@ -1918,6 +1949,84 @@ impl FullProgram {
             .writers
             .bounds(self.store.driver_writers.len())
             .ok_or_else(|| IrVerifyError::new("driver writer range is invalid"))?;
+        let mut expected_by_slot = BTreeMap::new();
+        for (name, slot) in &expected {
+            if let Some(slot) = slot
+                && expected_by_slot.insert(*slot, *name).is_some()
+            {
+                return Err(IrVerifyError::new(
+                    "driver record payload has duplicate output slots",
+                ));
+            }
+        }
+        let mut writer_counts = BTreeMap::new();
+        for writer in &self.store.driver_writers[writer_range.clone()] {
+            *writer_counts
+                .entry((writer.binding_identity, writer.slot))
+                .or_insert(0usize) += 1;
+        }
+        let record_output_types = match (record_source, record_target.as_ref()) {
+            (Some(source), Some(target)) => {
+                let source_type = decoder
+                    .derive_checked_expression_type(source)?
+                    .ok_or_else(|| {
+                        IrVerifyError::new("driver record source has no checked type")
+                    })?;
+                let output_types = FullDecoder::checked_target_field_types(target, &source_type)?;
+                if output_types.len()
+                    != expected.iter().filter(|(_, slot)| slot.is_some()).count()
+                {
+                    return Err(IrVerifyError::new(
+                        "driver record target does not match its payload fields",
+                    ));
+                }
+                Some(output_types)
+            }
+            (None, None) => None,
+            _ => {
+                return Err(IrVerifyError::new(
+                    "driver record source or target is missing",
+                ));
+            }
+        };
+        let definition_slots = driver_slots
+            .iter()
+            .filter(|slot| slot.flags & DRIVER_SLOT_DEFINITION != 0)
+            .collect::<Vec<_>>();
+        let mut definition_type_ids = BTreeMap::new();
+        if record_mutable.is_some() && definition_slots.len() != expected.len()
+            || record_mutable.is_none() && !definition_slots.is_empty()
+        {
+            return Err(IrVerifyError::new(
+                "driver definition slots do not match the record payload",
+            ));
+        }
+        for slot in &definition_slots {
+            let identity = self
+                .store
+                .binding_identities
+                .get(slot.binding_identity as usize)
+                .ok_or_else(|| IrVerifyError::new("driver definition identity is invalid"))?;
+            let name = self.store.string(identity.name)?;
+            let matches_payload = expected_by_slot
+                .get(&(slot.slot as usize))
+                .is_some_and(|expected_name| expected_name.as_str() == name);
+            if !matches_payload
+                || writer_counts.get(&(slot.binding_identity, slot.slot)) != Some(&1)
+                || definition_type_ids
+                    .insert((slot.binding_identity, slot.slot), slot.type_id)
+                    .is_some()
+            {
+                return Err(IrVerifyError::new(
+                    "driver definition slot does not match one current writer",
+                ));
+            }
+            if Some(slot.flags & DRIVER_SLOT_MUTABLE != 0) != record_mutable {
+                return Err(IrVerifyError::new(
+                    "driver definition mutability differs from its record payload",
+                ));
+            }
+        }
         let mut matched = BTreeSet::new();
         for writer_index in writer_range {
             let state = writer_states
@@ -1958,6 +2067,27 @@ impl FullProgram {
                     "driver payload binding has duplicate writer identities",
                 ));
             }
+            if record_mutable.is_some() {
+                let expected_type = definition_type_ids
+                    .get(&(writer.binding_identity, writer.slot))
+                    .copied()
+                    .ok_or_else(|| {
+                        IrVerifyError::new(
+                            "driver record writer has no typed definition slot",
+                        )
+                    })?;
+                let field_type = record_output_types
+                    .as_ref()
+                    .and_then(|types| types.get(&(writer.slot as usize)))
+                    .ok_or_else(|| {
+                        IrVerifyError::new("driver record writer has no checked field type")
+                    })?;
+                if !field_type.matches_expected(&self.store.semantic.to_type(expected_type)?) {
+                    return Err(IrVerifyError::new(
+                        "driver definition type differs from its source field",
+                    ));
+                }
+            }
             let location_index = IrLocationId::from_raw(identity.location)
                 .ok_or_else(|| IrVerifyError::new("binding identity location is invalid"))?
                 .index();
@@ -1987,6 +2117,8 @@ impl FullProgram {
                 && !driver_slots.iter().any(|slot| {
                     slot.slot == writer.slot
                         && slot.binding_identity == writer.binding_identity
+                        && (step.tag != FullDriverTag::LetRecord
+                            || slot.flags & DRIVER_SLOT_DEFINITION != 0)
                         && self
                             .store
                             .string(slot.name)
@@ -2013,6 +2145,48 @@ impl FullProgram {
             return Err(IrVerifyError::new(
                 "driver payload is missing a defining writer",
             ));
+        }
+        if record_mutable.is_some()
+            && definition_slots.iter().any(|slot| {
+                slot.flags & (DRIVER_SLOT_READ | DRIVER_SLOT_WRITE | DRIVER_SLOT_TEMPORARY) != 0
+            })
+        {
+            return Err(IrVerifyError::new(
+                "driver definition slot carries read, write, or temporary authority",
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify_driver_definition_reads(
+        &self,
+        step_index: usize,
+        slots: &[FullDriverSlot],
+    ) -> Result<(), IrVerifyError> {
+        let definitions: BTreeSet<usize> = slots
+            .iter()
+            .filter(|slot| slot.flags & DRIVER_SLOT_DEFINITION != 0)
+            .map(|slot| slot.slot as usize)
+            .collect();
+        if definitions.is_empty() {
+            return Ok(());
+        }
+        let instruction_range = self.store.driver_instruction_range(step_index)?;
+        for instruction in instruction_range {
+            if self.store.tags.get(instruction) != Some(&FullTag::ExprParam) {
+                continue;
+            }
+            let payload = self.store.payload(self.store.data[instruction].range())?;
+            let [slot] = payload else {
+                return Err(IrVerifyError::new(
+                    "driver parameter slot payload is invalid",
+                ));
+            };
+            if definitions.contains(&(*slot as usize)) {
+                return Err(IrVerifyError::new(
+                    "driver definition slot is read before initialization",
+                ));
+            }
         }
         Ok(())
     }
@@ -2381,7 +2555,7 @@ impl<'a> FullDriverStepView<'a> {
             .ok_or_else(|| IrVerifyError::new("driver slot range is invalid"))?;
         let mut slots = SmallVec::new();
         for slot in &self.program.store.driver_slots[range] {
-            if slot.flags & DRIVER_SLOT_TEMPORARY != 0 {
+            if slot.flags & (DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_DEFINITION) != 0 {
                 continue;
             }
             let type_fact = self.program.store.semantic.to_type(slot.type_id)?;
@@ -3642,6 +3816,15 @@ impl FullBuilder {
                     .transpose()?
                     .map_or_else(|| self.intern_lowered_type(slot.kind), Ok)?;
                 let name = self.intern_string(&slot.name.as_str())?.raw();
+                let definition = matches!(
+                    &statement.kind,
+                    BuildTopKind::LetRecord {
+                        binding_identities,
+                        ..
+                    } if binding_identities.iter().any(|(identity, output_slot)| {
+                        *output_slot == slot.slot && Some(*identity) == slot.binding_identity
+                    })
+                );
                 let binding_identity = slot
                     .binding_identity
                     .map(|identity| self.intern_binding_identity(identity))
@@ -3652,12 +3835,16 @@ impl FullBuilder {
                     type_id,
                     slot: slot_index,
                     binding_identity,
-                    flags: DRIVER_SLOT_READ
-                        | if write_slots && slot.mutable {
-                            DRIVER_SLOT_WRITE
-                        } else {
-                            0
-                        }
+                    flags: if definition {
+                        DRIVER_SLOT_DEFINITION
+                    } else {
+                        DRIVER_SLOT_READ
+                            | if write_slots && slot.mutable {
+                                DRIVER_SLOT_WRITE
+                            } else {
+                                0
+                            }
+                    }
                         | if slot.mutable { DRIVER_SLOT_MUTABLE } else { 0 },
                     reserved: [0; 3],
                 });
@@ -3767,7 +3954,10 @@ impl FullBuilder {
         let data = data?;
         let location = self.intern_location(span)?.raw();
         let mut effects = driver_tag_effects(tag);
-        if slots.len != 0 {
+        if self.store.driver_slots[slots.bounds(self.store.driver_slots.len()).unwrap()]
+            .iter()
+            .any(|slot| slot.flags & DRIVER_SLOT_READ != 0)
+        {
             effects |= EFFECT_BINDING_READ;
         }
         if self.store.driver_slots[slots.bounds(self.store.driver_slots.len()).unwrap()]
@@ -3804,7 +3994,7 @@ impl FullBuilder {
                 .bounds(self.store.driver_slots.len())
                 .ok_or_else(|| IrBuildError::format("driver_slot_range", None, 0, 0))?;
             for slot in &self.store.driver_slots[slots] {
-                if slot.flags & DRIVER_SLOT_TEMPORARY != 0 {
+                if slot.flags & (DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_DEFINITION) != 0 {
                     continue;
                 }
                 let flags = slot.flags & (DRIVER_SLOT_READ | DRIVER_SLOT_WRITE);
@@ -5941,6 +6131,9 @@ impl<'a> FullDecoder<'a> {
         else {
             return Ok(None);
         };
+        if binding.flags & DRIVER_SLOT_DEFINITION != 0 {
+            return Ok(None);
+        }
         if binding.flags & DRIVER_SLOT_TEMPORARY != 0 {
             self.store.semantic.to_type(binding.type_id)?;
             return Ok(Some(binding.type_id));
@@ -6072,9 +6265,10 @@ impl<'a> FullDecoder<'a> {
                     .find(|driver_slot| {
                         driver_slot.slot == writer_slot
                             && driver_slot.binding_identity == binding_identity
+                            && driver_slot.flags & DRIVER_SLOT_DEFINITION != 0
                     })
                     .is_none_or(|driver_slot| {
-                        driver_slot.flags & DRIVER_SLOT_MUTABLE != 0
+                        driver_slot.flags & (DRIVER_SLOT_READ | DRIVER_SLOT_WRITE) != 0
                     })
             {
                 return Ok(None);
@@ -6237,6 +6431,50 @@ impl<'a> FullDecoder<'a> {
         matched
     }
 
+    fn checked_target_field_types(
+        target: &LoweredCompTarget,
+        source_type: &Type,
+    ) -> Result<BTreeMap<usize, Type>, IrVerifyError> {
+        if !matches!(target, LoweredCompTarget::Record { .. }) {
+            return Err(IrVerifyError::new(
+                "driver record target is not a record destructuring",
+            ));
+        }
+        let mut pending = vec![(target, source_type)];
+        let mut output_types = BTreeMap::new();
+        while let Some((target, source_type)) = pending.pop() {
+            match target {
+                LoweredCompTarget::Discard => {}
+                LoweredCompTarget::Slot(slot) => {
+                    if output_types
+                        .insert(*slot, source_type.clone())
+                        .is_some()
+                    {
+                        return Err(IrVerifyError::new(
+                            "driver record target has duplicate output slots",
+                        ));
+                    }
+                }
+                LoweredCompTarget::Record { fields } => {
+                    let Type::Record(source_fields) = source_type.unvalidated() else {
+                        return Err(IrVerifyError::new(
+                            "driver record source field path is not a record",
+                        ));
+                    };
+                    for (name, target, _) in fields {
+                        let Some(field_type) = source_fields.get(name) else {
+                            return Err(IrVerifyError::new(
+                                "driver record source field is missing",
+                            ));
+                        };
+                        pending.push((target.as_ref(), field_type));
+                    }
+                }
+            }
+        }
+        Ok(output_types)
+    }
+
     fn driver_local_let_source(
         &self,
         slot: usize,
@@ -6261,7 +6499,9 @@ impl<'a> FullDecoder<'a> {
         };
         if matching_slots.next().is_some()
             || binding.name == IR_NONE
-            || binding.flags & (DRIVER_SLOT_MUTABLE | DRIVER_SLOT_TEMPORARY) != 0
+            || binding.flags
+                & (DRIVER_SLOT_MUTABLE | DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_DEFINITION)
+                != 0
         {
             return Ok(None);
         }
@@ -6807,7 +7047,7 @@ impl<'a> FullDecoder<'a> {
             .bounds(self.store.driver_slots.len())
             .ok_or_else(|| IrVerifyError::new("driver module slot range is invalid"))?;
         for binding in &self.store.driver_slots[slots] {
-            if binding.flags & DRIVER_SLOT_TEMPORARY != 0 {
+            if binding.flags & (DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_DEFINITION) != 0 {
                 continue;
             }
             let checked_type = self.store.semantic.to_type(binding.type_id)?;
@@ -9130,39 +9370,23 @@ impl<'a> FullDecoder<'a> {
                 }
             }
             schema::ExprView::IfExpr {
-                mut branches,
+                branches,
                 else_value,
                 ..
-            } => {
-                for branch in &mut branches {
-                    let (_, value) = branch?;
-                    if !self.checked_path_value(value.raw() as usize)? {
-                        return Ok(None);
-                    }
-                }
-                if self.checked_path_value(else_value.raw() as usize)? {
-                    Ok(Some(Type::Path))
-                } else {
-                    Ok(None)
-                }
-            }
+            } => self.checked_branch_result_type(
+                branches
+                    .map(|branch| branch.map(|(_, value)| value.raw() as usize))
+                    .chain(std::iter::once(Ok(else_value.raw() as usize))),
+            ),
             schema::ExprView::PatternIf {
-                mut branches,
+                branches,
                 else_value,
                 ..
-            } => {
-                for branch in &mut branches {
-                    let (_, value, _) = branch?;
-                    if !self.checked_path_value(value.raw() as usize)? {
-                        return Ok(None);
-                    }
-                }
-                if self.checked_path_value(else_value.raw() as usize)? {
-                    Ok(Some(Type::Path))
-                } else {
-                    Ok(None)
-                }
-            }
+            } => self.checked_branch_result_type(
+                branches
+                    .map(|branch| branch.map(|(_, value, _)| value.raw() as usize))
+                    .chain(std::iter::once(Ok(else_value.raw() as usize))),
+            ),
             schema::ExprView::MatchExpr {
                 value: subject,
                 mut arms,
@@ -9402,6 +9626,29 @@ impl<'a> FullDecoder<'a> {
             }
         }
         Ok(None)
+    }
+
+    fn checked_branch_result_type(
+        &self,
+        instructions: impl Iterator<Item = Result<usize, IrVerifyError>>,
+    ) -> Result<Option<Type>, IrVerifyError> {
+        let mut result = None;
+        for instruction in instructions {
+            let Some(ty) = self.derive_checked_expression_type(instruction?)? else {
+                return Ok(None);
+            };
+            match &result {
+                Some(previous) if !ty.matches_expected(previous) => {
+                    if !previous.matches_expected(&ty) {
+                        return Ok(None);
+                    }
+                    result = Some(ty);
+                }
+                None => result = Some(ty),
+                _ => {}
+            }
+        }
+        Ok(result)
     }
 
     fn derive_checked_record_type(
@@ -15878,7 +16125,10 @@ impl FullVerifier {
                     driver_tag_effects(step.tag) | instruction_effects(&store.tags[instructions]);
                 let mut names = BTreeSet::new();
                 let mut indices = BTreeSet::new();
-                if !slots.is_empty() {
+                if store.driver_slots[slots.clone()]
+                    .iter()
+                    .any(|slot| slot.flags & DRIVER_SLOT_READ != 0)
+                {
                     expected_effects |= EFFECT_BINDING_READ;
                 }
                 for slot_index in slots.clone() {
@@ -15888,6 +16138,7 @@ impl FullVerifier {
                     covered_slots[slot_index] = true;
                     let slot = store.driver_slots[slot_index];
                     let temporary = slot.flags & DRIVER_SLOT_TEMPORARY != 0;
+                    let definition = slot.flags & DRIVER_SLOT_DEFINITION != 0;
                     if !temporary {
                         store.string(slot.name)?;
                     }
@@ -15897,14 +16148,24 @@ impl FullVerifier {
                             & !(DRIVER_SLOT_READ
                                 | DRIVER_SLOT_WRITE
                                 | DRIVER_SLOT_MUTABLE
-                                | DRIVER_SLOT_TEMPORARY)
+                                | DRIVER_SLOT_TEMPORARY
+                                | DRIVER_SLOT_DEFINITION)
                             != 0
-                        || slot.flags & DRIVER_SLOT_READ == 0
                         || slot.slot >= step.slot_count
                         || (temporary
                             && (slot.name != IR_NONE
-                                || slot.flags & (DRIVER_SLOT_WRITE | DRIVER_SLOT_MUTABLE) != 0))
-                        || (!temporary && slot.name == IR_NONE)
+                                || slot.flags
+                                    & (DRIVER_SLOT_WRITE
+                                        | DRIVER_SLOT_MUTABLE
+                                        | DRIVER_SLOT_DEFINITION)
+                                    != 0
+                                || slot.flags & DRIVER_SLOT_READ == 0))
+                        || (definition
+                            && (step.tag != FullDriverTag::LetRecord
+                                || slot.flags & (DRIVER_SLOT_READ | DRIVER_SLOT_WRITE) != 0))
+                        || (!temporary
+                            && (slot.name == IR_NONE
+                                || (!definition && slot.flags & DRIVER_SLOT_READ == 0)))
                     {
                         return Err(IrVerifyError::new("driver slot is invalid"));
                     }
@@ -16000,7 +16261,10 @@ impl FullVerifier {
                             .bounds(store.driver_slots.len())
                             .ok_or_else(|| IrVerifyError::new("driver slot range is invalid"))?;
                         for slot in &store.driver_slots[slots] {
-                            if slot.flags & DRIVER_SLOT_TEMPORARY != 0 {
+                            if slot.flags
+                                & (DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_DEFINITION)
+                                != 0
+                            {
                                 continue;
                             }
                             let flags = slot.flags & (DRIVER_SLOT_READ | DRIVER_SLOT_WRITE);
@@ -21037,7 +21301,10 @@ run true
                     .bounds(program.store.driver_slots.len())
                     .expect("driver region slot range is valid");
                 for slot in &program.store.driver_slots[slots] {
-                    if slot.flags & DRIVER_SLOT_TEMPORARY != 0 {
+                    if slot.flags
+                        & (DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_DEFINITION)
+                        != 0
+                    {
                         continue;
                     }
                     let flags = slot.flags & (DRIVER_SLOT_READ | DRIVER_SLOT_WRITE);
@@ -21686,6 +21953,164 @@ run true
             Some("let flag = false\n")
         );
         FullVerifier::verify(&program).unwrap();
+    }
+
+    #[test]
+    fn full_verifier_authenticates_driver_record_definition_slots() {
+        let source = "type OptionalContext = {maybe: Int?}\n\
+                      let prior = 4\n\
+                      let {value} = {value: prior}\n\
+                      let {outer: {nested}} = {outer: {nested: 10}}\n\
+                      let {maybe}: OptionalContext = {maybe: 12}\n\
+                      let {branch_value} = if true { {branch_value: 14} } else { {branch_value: 15} }\n\
+                      let {driver_value_block} = {\n\
+                        let local = 7\n\
+                        {driver_value_block: local}\n\
+                      }\n\
+                      var {mutable_value} = {mutable_value: 5}\n\
+                      let flag = true\n\
+                      assert flag\n";
+        let program = fixture("record-definition-slots.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+
+        let record_step = program
+            .store
+            .driver_steps
+            .iter()
+            .enumerate()
+            .find_map(|(step_index, step)| {
+                if step.tag != FullDriverTag::LetRecord {
+                    return None;
+                }
+                let writers = step
+                    .writers
+                    .bounds(program.store.driver_writers.len())
+                    .unwrap();
+                let writes_value = writers.into_iter().any(|writer| {
+                    let identity = program.store.driver_writers[writer].binding_identity;
+                    program
+                        .store
+                        .binding_identities
+                        .get(identity as usize)
+                        .is_some_and(|identity| {
+                            program.store.string(identity.name).ok() == Some("value")
+                        })
+                });
+                writes_value.then_some(step_index)
+            })
+            .expect("record binding has a driver step");
+        let step = program.store.driver_steps[record_step];
+        let slot_range = step
+            .slots
+            .bounds(program.store.driver_slots.len())
+            .unwrap();
+        let definition_slot_index = slot_range
+            .clone()
+            .find(|index| {
+                let slot = program.store.driver_slots[*index];
+                slot.flags & DRIVER_SLOT_DEFINITION != 0
+                    && program.store.string(slot.name).ok() == Some("value")
+            })
+            .expect("record output has a definition slot");
+        let definition_slot = program.store.driver_slots[definition_slot_index];
+        assert_eq!(
+            program.store.semantic.to_type(definition_slot.type_id).unwrap(),
+            Type::Int
+        );
+        assert_eq!(
+            definition_slot.flags
+                & (DRIVER_SLOT_READ | DRIVER_SLOT_WRITE | DRIVER_SLOT_TEMPORARY),
+            0
+        );
+        let input_slot_index = slot_range
+            .clone()
+            .find(|index| {
+                let slot = program.store.driver_slots[*index];
+                slot.flags & DRIVER_SLOT_READ != 0
+                    && program.store.string(slot.name).ok() == Some("prior")
+            })
+            .expect("record initializer retains its prior binding input");
+
+        let bool_type_id = program
+            .store
+            .driver_slots
+            .iter()
+            .find(|slot| {
+                program
+                    .store
+                    .semantic
+                    .to_type(slot.type_id)
+                    .is_ok_and(|ty| ty == Type::Bool)
+            })
+            .expect("the fixture retains a Bool type row")
+            .type_id;
+        let mut wrong_output_type = program.clone();
+        wrong_output_type.store.driver_slots[definition_slot_index].type_id = bool_type_id;
+        assert_eq!(
+            FullVerifier::verify(&wrong_output_type)
+                .unwrap_err()
+                .message,
+            "driver definition type differs from its source field"
+        );
+
+        let mut initializer_reads_definition = program.clone();
+        let instructions = initializer_reads_definition
+            .store
+            .driver_instruction_range(record_step)
+            .unwrap();
+        let parameter = instructions
+            .find(|instruction| {
+                initializer_reads_definition.store.tags[*instruction] == FullTag::ExprParam
+            })
+            .expect("record initializer reads its prior binding");
+        let payload = initializer_reads_definition.store.data[parameter].range();
+        assert_eq!(payload.len, 1);
+        initializer_reads_definition.store.extra[payload.start as usize] = definition_slot.slot;
+        assert_eq!(
+            FullVerifier::verify(&initializer_reads_definition)
+                .unwrap_err()
+                .message,
+            "driver definition slot is read before initialization"
+        );
+
+        let mut input_claims_definition = program.clone();
+        input_claims_definition.store.driver_slots[input_slot_index].flags |=
+            DRIVER_SLOT_DEFINITION;
+        assert_eq!(
+            FullVerifier::verify(&input_claims_definition)
+                .unwrap_err()
+                .message,
+            "driver slot metadata is invalid"
+        );
+
+        let mut stray_definition = program.clone();
+        stray_definition.store.driver_slots[input_slot_index].flags =
+            (stray_definition.store.driver_slots[input_slot_index].flags
+                & !DRIVER_SLOT_READ)
+                | DRIVER_SLOT_DEFINITION;
+        assert_eq!(
+            FullVerifier::verify(&stray_definition).unwrap_err().message,
+            "driver definition slots do not match the record payload"
+        );
+
+        let writer_range = step
+            .writers
+            .bounds(program.store.driver_writers.len())
+            .unwrap();
+        let writer_index = writer_range
+            .find(|writer| {
+                let writer = program.store.driver_writers[*writer];
+                writer.binding_identity == definition_slot.binding_identity
+                    && writer.slot == definition_slot.slot
+            })
+            .expect("record output has one current writer");
+        let mut wrong_writer = program.clone();
+        wrong_writer.store.driver_writers[writer_index].slot =
+            program.store.driver_slots[input_slot_index].slot;
+        assert_eq!(
+            FullVerifier::verify(&wrong_writer).unwrap_err().message,
+            "driver definition slot does not match one current writer"
+        );
     }
 
     #[test]
@@ -23955,6 +24380,23 @@ with selected = value {
                 Some((step, program.store.driver_slots[row].slot))
             })
             .expect("the program has a statement-local callable slot")
+    }
+
+    #[test]
+    fn full_verifier_requires_read_authority_for_temporary_driver_slots() {
+        let program = fixture("typed-callable-driver-temp-read.xsh", TOP_LEVEL_WITH_RECORD);
+        FullVerifier::verify(&program).unwrap();
+        let (step, slot) = first_temporary_step(&program);
+        let row = temporary_rows(&program, step)
+            .into_iter()
+            .find(|row| program.store.driver_slots[*row].slot == slot)
+            .unwrap();
+        let mut forged = program.clone();
+        forged.store.driver_slots[row].flags &= !DRIVER_SLOT_READ;
+        assert_eq!(
+            FullVerifier::verify(&forged).unwrap_err().message,
+            "driver slot is invalid"
+        );
     }
 
     /// The first instruction of `tag` in a driver step.

@@ -8,6 +8,24 @@ type NestedBindingItem = {id: Int, info: NestedBindingItemInfo}
 
 type NestedBindingGroup = {name: Str, items: List[NestedBindingItem]}
 
+type DriverOptionalRecord = {maybe: Int?}
+
+let {driver_value_block} = {
+  let local = 7
+  {driver_value_block: local}
+}
+
+test test_driver_record_binding_keeps_initializer_local_values {
+  assert driver_value_block == 7
+}
+
+test test_record_binding_keeps_optional_ascription_and_branch_types {
+  let {maybe}: DriverOptionalRecord = {maybe: 12}
+  let {branch_value} = if true { {branch_value: 14} } else { {branch_value: 15} }
+  assert maybe == 12
+  assert branch_value == 14
+}
+
 test test_nested_renamed_record_binding_preserves_field_types {
   let config = RecordConfig("src", {jobs: 3, target: "native"})
   let {root, build: {jobs, target: target_name, ..}, ..} = config
