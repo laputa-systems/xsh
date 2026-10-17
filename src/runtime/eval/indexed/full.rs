@@ -5179,6 +5179,7 @@ enum LocalImmutableLetWriter {
 #[derive(Clone, Copy)]
 struct DriverLocalLetSource {
     step: usize,
+    checked_type: TypeId,
     initializer: usize,
     annotation: Option<TypeId>,
     runtime_type: Option<TypeId>,
@@ -6285,9 +6286,8 @@ impl<'a> FullDecoder<'a> {
                 "driver local owner belongs to no program",
             ));
         };
-        let mut source = None;
-        charge(owner_step.saturating_sub(program_steps.start))?;
-        for step_index in program_steps.start..owner_step {
+        for step_index in (program_steps.start..owner_step).rev() {
+            charge(1)?;
             let step = self
                 .store
                 .driver_steps
@@ -6309,20 +6309,21 @@ impl<'a> FullDecoder<'a> {
                     Span::decode(self, &mut payload)?;
                     payload.finish()?;
                     if target.as_str() == target_name {
-                        source = (!mutable).then_some(DriverLocalLetSource {
+                        return Ok((!mutable).then_some(DriverLocalLetSource {
                             step: step_index,
+                            checked_type: binding.type_id,
                             initializer,
                             annotation,
                             runtime_type,
                             validation_type,
-                        });
+                        }));
                     }
                 }
                 FullDriverTag::Assign => {
                     let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
                     let target = Name::decode(self, &mut payload)?;
                     if target.as_str() == target_name {
-                        source = None;
+                        return Ok(None);
                     }
                 }
                 FullDriverTag::Use => {
@@ -6333,7 +6334,7 @@ impl<'a> FullDecoder<'a> {
                     payload.raw()?;
                     let namespace = Name::decode(self, &mut payload)?;
                     if alias.unwrap_or(namespace).as_str() == target_name {
-                        source = None;
+                        return Ok(None);
                     }
                 }
                 FullDriverTag::LetRecord => {
@@ -6345,7 +6346,7 @@ impl<'a> FullDecoder<'a> {
                         charge(1)?;
                         let (name, _) = field?;
                         if name.as_str() == target_name {
-                            source = None;
+                            return Ok(None);
                         }
                     }
                     LoweredCompTarget::borrow(context, &mut payload)?;
@@ -6355,15 +6356,11 @@ impl<'a> FullDecoder<'a> {
                 }
                 FullDriverTag::Stmt
                 | FullDriverTag::Defer
-                | FullDriverTag::SignalHook
-                    if source.is_some() =>
-                {
-                    source = None;
-                }
+                | FullDriverTag::SignalHook => return Ok(None),
                 _ => {}
             }
         }
-        Ok(source)
+        Ok(None)
     }
 
     fn local_immutable_let_initializer(
@@ -19489,6 +19486,72 @@ run true
                 );
             }
         });
+    }
+
+    #[test]
+    fn generic_calls_accept_flat_immutable_alias_chains() {
+        run_with_large_stack(|| {
+            for annotation in ["", ": Bool"] {
+                let mut source = String::from("pure identity(value) { value }\nlet a0 = false\n");
+                for index in 1..=400 {
+                    source.push_str(&format!("let a{index}{annotation} = a{}\n", index - 1));
+                }
+                source.push_str("let result: Bool = identity(a400)\n");
+                let driver = fixture("generic-driver-alias-chain.xsh", &source);
+
+                let mut source = String::from("pure identity(value) { value }\npure invoke() -> Bool {\nlet a0 = false\n");
+                for index in 1..=400 {
+                    source.push_str(&format!("let a{index}{annotation} = a{}\n", index - 1));
+                }
+                source.push_str("identity(a400)\n}\nlet result: Bool = invoke()\n");
+                let local = fixture("generic-local-alias-chain.xsh", &source);
+
+                for program in [driver, local] {
+                    FullVerifier::verify(&program).unwrap();
+                    let program = Arc::new(program);
+                    let _symbols = program.symbol_owner().enter();
+                    let span = Span::new(program.store.source_id, 0, 0);
+                    for force_frames in [false, true] {
+                        let mut evaluator = Evaluator::new_with_sources(
+                            Vec::new(), (*program.sources).clone(),
+                        );
+                        evaluator.force_frames = force_frames;
+                        evaluator.indexed_program = Some(Arc::clone(&program));
+                        for step in 0..program.driver_step_count().unwrap() {
+                            evaluator.eval_indexed_driver_step(step, span).unwrap().unwrap();
+                        }
+                        assert_eq!(
+                            evaluator.lookup(Name::intern("result")).unwrap().value,
+                            Value::Bool(false),
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn full_verifier_rejects_cyclic_generic_argument_aliases() {
+        let program = fixture(
+            "generic-local-alias-cycle.xsh",
+            "pure identity(value) { value }\npure invoke(value: List[Bool]) -> List[Bool] {\nlet first = value\nlet second = first\nidentity(second)\n}\n",
+        );
+        let _symbols = program.symbol_owner().enter();
+        let function = scheme_fixture_root_function(&program, "invoke");
+        let mut instructions = program.store.function_instruction_range(function).unwrap();
+        let initializer = instructions
+            .find(|instruction| program.store.tags[*instruction] == FullTag::StmtLet)
+            .expect("the first list binding has an expression initializer");
+        let call = scheme_fixture_call(&program, "identity");
+        let second = scheme_fixture_call_arguments(&program, call)[0].1;
+        let first = program.store.payload(program.store.data[initializer].range()).unwrap()[1] as usize;
+        assert_eq!(program.store.tags[first], FullTag::ExprParam);
+        let second_slot = program.store.payload(program.store.data[second as usize].range()).unwrap()[0];
+        let mut forged = program.clone();
+        let payload = forged.store.data[first].range();
+        forged.store.extra[payload.start as usize] = second_slot;
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert_eq!(error.message, "generic argument alias chain contains a cycle");
     }
 
     fn scheme_fixture_use_step(program: &FullProgram, namespace: Name) -> usize {

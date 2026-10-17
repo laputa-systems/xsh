@@ -2256,7 +2256,139 @@ fn verify_scheme_list_shape(store: &FullStore, id: SchemeTypeId) -> Result<(), I
     Err(IrVerifyError::new("generic rest parameter type is too deep"))
 }
 
+enum ArgumentAliasCheck {
+    Annotation(TypeId),
+    Declared(TypeId),
+}
+
 fn checked_argument_type(
+    store: &FullStore,
+    decoder: &FullDecoder<'_>,
+    mut use_instruction: usize,
+    mut instruction: usize,
+    materialization: &mut SchemeInstantiationBudget,
+    depth: usize,
+) -> Result<Option<CheckedArgumentType>, IrVerifyError> {
+    let mut owned_decoder = None;
+    let mut aliases = BTreeSet::new();
+    let mut checks = Vec::new();
+    let actual = loop {
+        let current = owned_decoder.as_ref().unwrap_or(decoder);
+        materialization.charge(1)?;
+        if !aliases.insert((current.owner, instruction)) {
+            return Err(IrVerifyError::new("generic argument alias chain contains a cycle"));
+        }
+        let schema::ExprView::Param(slot) = current.expression_view(instruction)? else {
+            break checked_argument_type_inner(
+                store, current, use_instruction, instruction, materialization, depth,
+            )?;
+        };
+        if super::driver_owner_index(current.owner).is_some() {
+            let source = current.driver_local_let_source(
+                slot,
+                |amount| materialization.charge(amount),
+            )?;
+            let Some(source) = source else {
+                break checked_argument_type_inner(
+                    store, current, use_instruction, instruction, materialization, depth,
+                )?;
+            };
+            let next = decoder_for_driver_step(store, source.step)?;
+            if !next.instruction_range.contains(&source.initializer) {
+                return Err(IrVerifyError::new(
+                    "driver local initializer belongs to another step",
+                ));
+            }
+            if let Some(annotation) = source.annotation {
+                let annotated = store.semantic.to_type_with_budget(
+                    annotation, &mut materialization.semantic_types,
+                )?;
+                let checked = store.semantic.to_type_with_budget(
+                    source.checked_type, &mut materialization.semantic_types,
+                )?;
+                if checked != annotated {
+                    return Err(IrVerifyError::new(
+                        "driver slot type fact disagrees with its declaration annotation",
+                    ));
+                }
+                verify_driver_annotation_runtime_type(
+                    store, source.runtime_type, source.validation_type, &annotated, materialization,
+                )?;
+                checks.push(ArgumentAliasCheck::Annotation(annotation));
+            } else {
+                checks.push(ArgumentAliasCheck::Declared(source.checked_type));
+            }
+            instruction = source.initializer;
+            use_instruction = source.initializer;
+            owned_decoder = Some(next);
+        } else {
+            let (has_local_write, initializer) = current.local_immutable_let_initializer(slot)?;
+            let Some(initializer) = initializer.filter(|_| has_local_write) else {
+                break checked_argument_type_inner(
+                    store, current, use_instruction, instruction, materialization, depth,
+                )?;
+            };
+            let annotation = current.local_immutable_let_annotation(slot)?;
+            let slot_type = current.checked_slot_type(slot)?;
+            if let Some(annotation) = annotation {
+                let annotated = store.semantic.to_type_with_budget(
+                    annotation, &mut materialization.semantic_types,
+                )?;
+                if let Some(slot_type) = slot_type {
+                    let checked = store.semantic.to_type_with_budget(
+                        slot_type, &mut materialization.semantic_types,
+                    )?;
+                    if checked != annotated {
+                        return Err(IrVerifyError::new(
+                            "local slot type fact disagrees with its declaration annotation",
+                        ));
+                    }
+                } else if annotated != Type::Any {
+                    return Err(IrVerifyError::new("annotated local has no checked slot type"));
+                }
+                checks.push(ArgumentAliasCheck::Annotation(annotation));
+            } else if let Some(slot_type) = slot_type {
+                checks.push(ArgumentAliasCheck::Declared(slot_type));
+            }
+            instruction = initializer;
+        }
+    };
+    let Some(mut actual) = actual else {
+        return Ok(None);
+    };
+    for check in checks.into_iter().rev() {
+        let type_id = match check {
+            ArgumentAliasCheck::Annotation(type_id) | ArgumentAliasCheck::Declared(type_id) => type_id,
+        };
+        let declared = store.semantic.to_type_with_budget(
+            type_id, &mut materialization.semantic_types,
+        )?;
+        actual = match check {
+            ArgumentAliasCheck::Annotation(_) => {
+                validate_annotated_initializer_type(actual, &declared, materialization)?
+            }
+            ArgumentAliasCheck::Declared(_) => match actual {
+                CheckedArgumentType::Known(actual) if actual.matches_expected(&declared) => {
+                    CheckedArgumentType::Known(actual)
+                }
+                CheckedArgumentType::ListItems(items) => {
+                    let Some(expected_item) = expected_list_item(&declared, !items.is_empty()) else {
+                        return Ok(None);
+                    };
+                    if !items.iter().all(|item| item.matches_expected(expected_item)) {
+                        return Ok(None);
+                    }
+                    CheckedArgumentType::ListItems(items)
+                }
+                CheckedArgumentType::EmptyList(_) => CheckedArgumentType::EmptyList(None),
+                _ => return Ok(None),
+            },
+        };
+    }
+    Ok(Some(actual))
+}
+
+fn checked_argument_type_inner(
     store: &FullStore,
     decoder: &FullDecoder<'_>,
     use_instruction: usize,
@@ -2379,217 +2511,27 @@ fn checked_argument_type(
             return Ok(Some(CheckedArgumentType::ListItems(item_types)));
         }
         schema::ExprView::Param(slot) => {
-            if super::driver_owner_index(decoder.owner).is_some() {
-                if let Some(source) = decoder
-                    .driver_local_let_source(slot, |amount| materialization.charge(amount))?
-                {
-                    let slot_type = decoder.checked_slot_type(slot)?;
-                    let initializer_decoder = decoder_for_driver_step(store, source.step)?;
-                    if !initializer_decoder
-                        .instruction_range
-                        .contains(&source.initializer)
-                    {
-                        return Err(IrVerifyError::new(
-                            "driver local initializer belongs to another step",
-                        ));
-                    }
-                    let actual = checked_argument_type(
-                        store,
-                        &initializer_decoder,
-                        source.initializer,
-                        source.initializer,
-                        materialization,
-                        depth + 1,
-                    )?;
-                    if let Some(annotation) = source.annotation {
-                        let annotation = store.semantic.to_type_with_budget(
-                            annotation,
-                            &mut materialization.semantic_types,
-                        )?;
-                        let actual = actual
-                            .map(|actual| {
-                                validate_annotated_initializer_type(
-                                    actual,
-                                    &annotation,
-                                    materialization,
-                                )
-                            })
-                            .transpose()?;
-                        let Some(slot_type) = slot_type else {
-                            return Err(IrVerifyError::new(
-                                "annotated driver local has no checked slot type",
-                            ));
-                        };
-                        let checked = store.semantic.to_type_with_budget(
-                            slot_type,
-                            &mut materialization.semantic_types,
-                        )?;
-                        if checked != annotation {
-                            return Err(IrVerifyError::new(
-                                "driver slot type fact disagrees with its declaration annotation",
-                            ));
-                        }
-                        verify_driver_annotation_runtime_type(
-                            store,
-                            source.runtime_type,
-                            source.validation_type,
-                            &annotation,
-                            materialization,
-                        )?;
-                        return Ok(actual);
-                    }
-                    let Some(actual) = actual else {
-                        return Ok(None);
-                    };
-                    let Some(slot_type) = slot_type else {
-                        return Ok(Some(actual));
-                    };
-                    let declared = store
-                        .semantic
-                        .to_type_with_budget(slot_type, &mut materialization.semantic_types)?;
-                    return match actual {
-                        CheckedArgumentType::Known(actual)
-                            if actual.matches_expected(&declared) =>
-                        {
-                            Ok(Some(CheckedArgumentType::Known(actual)))
-                        }
-                        CheckedArgumentType::ListItems(items) => {
-                            let Some(expected_item) =
-                                expected_list_item(&declared, !items.is_empty())
-                            else {
-                                return Ok(None);
-                            };
-                            if items
-                                .iter()
-                                .all(|item| item.matches_expected(expected_item))
-                            {
-                                Ok(Some(CheckedArgumentType::ListItems(items)))
-                            } else {
-                                Ok(None)
-                            }
-                        }
-                        CheckedArgumentType::EmptyList(_) => {
-                            Ok(Some(CheckedArgumentType::EmptyList(None)))
-                        }
-                        _ => Ok(None),
-                    };
-                }
-            } else {
+            if super::driver_owner_index(decoder.owner).is_none() {
                 let (has_local_write, initializer) = decoder.local_immutable_let_initializer(slot)?;
                 if has_local_write {
-                    let annotation = decoder.local_immutable_let_annotation(slot)?;
-                    let slot_type = decoder.checked_slot_type(slot)?;
-                    let Some(initializer) = initializer else {
-                        let Some(actual) = decoder.local_immutable_let_scalar_type(slot)? else {
-                            return Ok(None);
-                        };
-                        materialization.charge_clone(&actual)?;
-                        if let Some(slot_type) = slot_type
-                            && store.semantic.to_type_with_budget(
-                                slot_type,
-                                &mut materialization.semantic_types,
-                            )? != actual
-                        {
-                            return Err(IrVerifyError::new(
-                                "local scalar writer disagrees with its checked slot type",
-                            ));
-                        }
-                        return Ok(Some(CheckedArgumentType::Known(actual)));
-                    };
-                    if let Some(annotation) = annotation {
-                        let annotated = store.semantic.to_type_with_budget(
-                            annotation,
-                            &mut materialization.semantic_types,
-                        )?;
-                        let Some(slot_type) = slot_type else {
-                            if annotated == Type::Any {
-                                let Some(actual) = checked_argument_type(
-                                    store,
-                                    decoder,
-                                    use_instruction,
-                                    initializer,
-                                    materialization,
-                                    depth + 1,
-                                )?
-                                else {
-                                    return Ok(None);
-                                };
-                                return validate_annotated_initializer_type(
-                                    actual,
-                                    &annotated,
-                                    materialization,
-                                )
-                                .map(Some);
-                            }
-                            return Err(IrVerifyError::new(
-                                "annotated local has no checked slot type",
-                            ));
-                        };
-                        let checked = store.semantic.to_type_with_budget(
-                            slot_type,
-                            &mut materialization.semantic_types,
-                        )?;
-                        if checked != annotated {
-                            return Err(IrVerifyError::new(
-                                "local slot type fact disagrees with its declaration annotation",
-                            ));
-                        }
+                    if initializer.is_some() {
+                        return Err(IrVerifyError::new("generic argument alias was not resolved"));
                     }
-                    let Some(actual) = checked_argument_type(
-                        store,
-                        decoder,
-                        use_instruction,
-                        initializer,
-                        materialization,
-                        depth + 1,
-                    )?
-                    else {
+                    let Some(actual) = decoder.local_immutable_let_scalar_type(slot)? else {
                         return Ok(None);
                     };
-                    if let Some(annotation) = annotation {
-                        let annotation = store.semantic.to_type_with_budget(
-                            annotation,
+                    materialization.charge_clone(&actual)?;
+                    if let Some(slot_type) = decoder.checked_slot_type(slot)?
+                        && store.semantic.to_type_with_budget(
+                            slot_type,
                             &mut materialization.semantic_types,
-                        )?;
-                        return validate_annotated_initializer_type(
-                            actual,
-                            &annotation,
-                            materialization,
-                        )
-                        .map(Some);
+                        )? != actual
+                    {
+                        return Err(IrVerifyError::new(
+                            "local scalar writer disagrees with its checked slot type",
+                        ));
                     }
-                    let Some(type_id) = slot_type else {
-                        return Ok(Some(actual));
-                    };
-                    let declared = store
-                        .semantic
-                        .to_type_with_budget(type_id, &mut materialization.semantic_types)?;
-                    return match actual {
-                        CheckedArgumentType::Known(actual)
-                            if actual.matches_expected(&declared) =>
-                        {
-                            Ok(Some(CheckedArgumentType::Known(actual)))
-                        }
-                        CheckedArgumentType::ListItems(items) => {
-                            let Some(expected_item) =
-                                expected_list_item(&declared, !items.is_empty())
-                            else {
-                                return Ok(None);
-                            };
-                            if items
-                                .iter()
-                                .all(|item| item.matches_expected(expected_item))
-                            {
-                                Ok(Some(CheckedArgumentType::ListItems(items)))
-                            } else {
-                                Ok(None)
-                            }
-                        }
-                        CheckedArgumentType::EmptyList(_) => {
-                            Ok(Some(CheckedArgumentType::EmptyList(None)))
-                        }
-                        _ => Ok(None),
-                    };
+                    return Ok(Some(CheckedArgumentType::Known(actual)));
                 }
             }
             let initializer = {
