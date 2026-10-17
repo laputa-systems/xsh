@@ -67,9 +67,11 @@ witnesses pass when their existing return context resolves the receiver or field
 The `issue` witness rejects the generic body under the existing direct-composition
 restriction. These are distinct from the `replace` and `split` witnesses, whose
 known Str helper anchors the parameter but whose earlier method calls fail
-verified-indexed lowering. The direct-anchor gaps are fixed by the qualified host-anchor repair. A separate
-`indirect-anchor` witness still lacks nested-call lowering evidence when the
-known Str helper constrains a local intermediate rather than the parameter.
+verified-indexed lowering. The direct-anchor gaps are fixed by the qualified host-anchor repair. The separate
+`indirect-anchor` witness has a genuinely ambiguous receiver: Str and Regex
+`replace` both accept the positional Str and labeled `with: Str` arguments and
+return Str. Constraining its local intermediate to Str does not determine the
+input receiver. Its rejection is preserved; a caller must not select Str for it.
 
 The [prior raw evidence](../evidence/typing-corpus-b235/) preserves the original
 613-removal checkpoint. The [host-anchor continuation](../evidence/typing-corpus-host-anchor-b235/)

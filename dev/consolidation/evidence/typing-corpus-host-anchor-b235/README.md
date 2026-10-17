@@ -52,18 +52,37 @@ conservative by failed declaration group. This result does not claim that each
 restored annotation is individually necessary or that the subset is maximal.
 All restored sites stay eligible.
 
-## Remaining indirect-anchor witness
+## Ambiguous indirect receiver witness
 
 The original direct-anchor split witness now passes, including removal of its
-return annotation. The adjacent raw stderr files retain those checks.
+return annotation. The adjacent raw stderr files retain those checks. That
+repair remains valid because `anchor(text)` directly establishes Str for the
+input parameter.
 
-The new `indirect-anchor` pair changes only the parameter annotation. Its
-annotated view passes. Its reduced view declares `flat` through `text.replace`,
-then passes `flat` to a known Str helper before nested splits. It rejects at
-`line.split` with `compact.indexed-build`. This is distinct from an ambiguous
-`byte_at` receiver and from the direct generic-body restriction. The witness is
-retained for parent compiler-authority review. This lane does not broaden
-receiver overload search or repair that gap.
+The `indirect-anchor` pair changes only the parameter annotation. Its annotated
+view passes. Its reduced view declares `flat` through `text.replace`, then
+passes `flat` to a known Str helper before nested splits. The registry defines
+two applicable effect-free operations for that call:
+
+| Receiver | Positional argument | Labeled argument | Return | Registry line |
+|---|---|---|---|---:|
+| Str | `from: Str` | `with: Str` | Str | 717 |
+| Regex | `text: Str` | `with: Str` | Str | 1292 |
+
+Both signatures are in `crates/xsh-registry/src/signature/methods.rs`.
+`anchor(flat)` establishes Str for the result. It cannot distinguish the Str
+and Regex receivers. The caller must not train the declaration's input type.
+This witness therefore establishes a genuine ambiguity, not a confirmed missing
+anchor or a requirement that the reduced program pass.
+
+The actual reduced diagnostic remains `compact.indexed-build` at `line.split`.
+That diagnostic does not identify the two receiver alternatives. The raw output,
+current rejection and eligible restoration denominator remain unchanged. The
+named generic-body restriction remains a separate coverage boundary.
+
+Further shared host-obligation investigation uses genuinely discriminating
+contexts. It must preserve this ambiguous witness as a negative control. This
+classification correction runs no checks and changes no compiler or fixture.
 
 ## Pending behavior gate
 
