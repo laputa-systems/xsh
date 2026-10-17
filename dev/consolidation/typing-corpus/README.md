@@ -416,10 +416,15 @@ protected 0fe products. The original-root result is inherited from the
 accepted 1,038 proof because its original-view digest and product hashes match
 that proof. This source check does not add accepted removal credit.
 
-Pair the existing memory oracle
+The paired exact memory oracle
 `tests/xsh/system-report.xsh::test_system_report_memory_reports_malformed_and_oversized_meminfo_fields`
-in the original and 1,040 views. It reaches `meminfo_issue` through malformed
-and oversized fields and checks the returned issue state and error kind. The
-accepted truncated-source witness calls the distinct `source_error` helper and
-does not cover these parameter sites. No paired runtime check has run for
-1,040. Root owns behavior acceptance; the accepted total remains 1,038.
+passed in both original and 1,040 views: one selected, one passed, zero failed,
+and zero skipped in each. It reaches `meminfo_issue` through malformed and
+oversized fields and checks the returned issue state and error kind. The accepted
+truncated-source witness calls the distinct `source_error` helper and does not
+cover these parameter sites. The runner, outputs, source/product/view/lock
+guards, container resource settings, and cleanup receipts are archived in
+`dev/consolidation/evidence/typing-corpus-host-obligations/combined-b045/internal-1040-provisional/native-pair/`.
+The raw attempt remains under `.work/tmp/typing-next-existing-inference/` for
+review. This pair is provisional; root review is pending and the accepted total
+remains 1,038.
