@@ -236,9 +236,6 @@ impl Checker {
         self.local_inference.nonmaterial_expressions.contains(&span)
     }
 
-    /// Gather constraints before checking concrete operations. The cloned
-    /// checker owns speculative diagnostics and facts; only its substitutions
-    /// and seed identities are retained for ordinary checking.
     pub(super) fn collect_function_local_constraints(
         &mut self,
         program: &ArenaProgram,
@@ -277,13 +274,22 @@ impl Checker {
         }
         let start = Span::new(body.source_id, body.start(), body.start());
         let end = Span::new(body.source_id, body.end(), body.end());
-        if self
+        let has_local_seeds = self
             .local_inference
             .seeds
             .range(start..end)
             .next()
-            .is_none()
-        {
+            .is_some();
+        let has_unresolved_parameters = pure
+            && program.arena.params(definition.params).iter().any(|parameter| {
+                parameter.annotation.is_none()
+                    && parameter.default.is_none()
+                    && self.checked_parameter_type(program, parameter).is_some_and(|ty| {
+                        self.type_constraints.resolve(&ty)
+                            .is_ok_and(|resolved| resolved.contains_inference())
+                    })
+            });
+        if !has_local_seeds && !has_unresolved_parameters {
             return;
         }
         let mut probe = self.constraint_probe();

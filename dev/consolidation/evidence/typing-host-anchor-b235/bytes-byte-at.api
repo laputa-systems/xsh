@@ -1,0 +1,10 @@
+query: method:Bytes.byte_at
+status: exact
+
+api: method.Bytes.byte_at
+kind: method
+purpose: Reads one byte at an explicit offset.
+contract: The result is Int?; negative and out-of-range offsets return null. There is no configurable fallback argument and no UTF-8 decoding.
+effects: none
+signature: Bytes.byte_at(index: Int) -> Int?
+tags: bytes, byte_at, lookup, bounds
