@@ -1,0 +1,101 @@
+# Compiler producer and prepared-constant proofs
+
+This archive records focused qualification. It makes no timing claim and does
+not replace the campaign's full native, resource, or performance gates.
+
+## Source boundaries
+
+The generic-body source is `b36703eb90fdb6cb95cfe61630b07a934879bdb9`,
+tree `125bee9d50de4e0a79e01ac55b853c0c223aca7b`. Its predecessor
+`001a12163a425d1df7d1b354347d7c9fd268d0a1` passed 107 distinct selectors;
+b367 changes the empty-pending-context finish route and passes four affected
+selectors plus actual warnings-denied production compilation.
+
+Prepared-constant source is `b045485b86eb07870ce23a07e6b8f8454ad3ad8f`,
+tree `27a4ac7c09ad12e64523401b1410e77207837ce0`, based on combined
+`a122367bf6a45c80d1977ed97b3c3ab85b2d49b4`. The final host build's captured
+a122-relative source diff equals the sealed a122..b045 diff byte for byte.
+
+`LiteralConstant::Record` now exposes `ConstantRecord` with private fields.
+The existing fold retains constructor provenance at each actual record
+occurrence; ordinary data equality ignores that provenance. Executable pools
+store canonical semantic type IDs for constructor identities. Runtime values
+and borrowed execution do not acquire source proof cells or inference.
+
+Prepared constants carry independently checked operand contracts. The verifier
+authenticates actual data and sparse constructor origins; destination binding
+types cannot authenticate them. A structural constant cannot acquire nominal
+identity from equal fields, sibling origins, or a forged operand type.
+Plain nominal constant ascription is rejected according to the existing SPEC.
+The preexisting cold-parameter `DefaultContract` convention remains distinct;
+its nominal arm is not new constructor-origin proof.
+
+The test-only successor `cc205933f38547c92bc4787e3bd4e106ecf23ede` changes
+only a stale exact diagnostic assertion; qualified production products remain
+those built from b045.
+
+## Focused results
+
+- b367: 107 distinct exact selectors across focused groups; four successor
+  no-plan/publication/context/callee selectors also pass. Raw selection maps
+  preserve each original log path; this was not one combined 107-test process.
+- b045 preparation: the affected 47-selector run passed 43 and had four
+  read-only fixture-directory setup failures. All four pass with the corrected
+  writable fixture mount. An earlier ten-selector run had nine passes and a
+  missing SymbolOwner setup failure; the corrected test passes subsequently.
+- b045 final canonical-ID build: actual `-D warnings`, Cargo/Docker/runner zero,
+  build-finished true, no OOM. All 18 exact selectors pass, including the four
+  fixture retries, three default controls, nominal forgeries, and 4096-item
+  ordinary-helper producer budget regression.
+- b045 verification products: actual warnings-denied production Rust commands,
+  Cargo/Docker/runner zero, build-finished true, no OOM. Products are protected
+  copies, outside the mutable Cargo cache.
+- b045 native: all 17 exact `record_binding.xsh` tests and all 17 exact
+  `typing-capability-witnesses.xsh` tests pass with zero failures/skips.
+- Five additional first-slice disposal/forgery host controls pass: four on the
+  original b045 harness, and one after correcting its stale diagnostic assertion
+  and rebuilding the harness with actual warnings denied. The original four-pass,
+  one-fail receipt is retained. Canonical rejection behavior did not change.
+- Documentation generation succeeds. Explicit `xsht check` of
+  `docs/snippets/spec/18-destructuring.xsh` exits zero after generation. Only
+  generated `docs/SPEC.md` changes. The wrapper's original final status one
+  is preserved: its cleanup compared a nonexistent receipt filename. Additive
+  reconciliation uses the existing correct before-input receipt and confirms
+  identical build inputs/products, unchanged source HEAD/tree, expected docs
+  delta, container exit zero/no OOM, and exact container absence.
+
+The archives retain real failing payload-budget and nominal-forgery controls,
+failed setup attempts, old-product source admission receipts, and the distinct
+successful results. Failed setup is not counted as behavioral rejection.
+
+## Work and resources
+
+Generic temporary index controls for 64/128 locals report query/parent/comparison
+counts of (64,64,64)/(128,128,128), and 28,680/56,328 bytes before the constant
+proof scalar extension. These are deterministic bounded controls, not scaling
+or timing acceptance. The checked expression row is 24 bytes; its measured
+capacity delta is 432 bytes. Canonical constant origins occupy 96 sparse proof
+bytes in the focused nominal fixture; the pool row is 40 bytes. Sharing an
+origin adds only pool-row capacity. Canonical constructor types are charged in
+the existing semantic pool. Verified payload occurrences fund one producer
+budget without an additional payload walk or per-owner global allowance.
+
+All builds use pinned image
+`sha256:3b8b01330d40d578781f6391fe25f7b86ef5efdae5628e6eec9bf30487d8852c`,
+Linux musl, offline Cargo, kache, mold, and no additional swap. Final constant
+host checks use 4 CPU on 28–31 and 8 GiB. The authorized product build uses
+8 CPU on 0–7 and 16 GiB. Native/documentation checks use 4 CPU on 28–31 and
+8 GiB under the original native-suite lock inode 62012470. Owned-container
+cleanup and absence receipts are included. No release or full-suite build is
+claimed here.
+
+## Contents
+
+`generic-b367-proof.tar.gz` contains the exact 107-selector list and raw green
+logs, four successor logs, and production build/product receipts.
+`constant-b045-proof.tar.gz` contains focused host logs, actual REDs and setup
+failures, qualified build/product receipts, native logs, and docs reconciliation.
+
+Full `docs.check` and two module integration tests on both routes remain scheduled
+after the resource observer releases the original native-suite lease. The explicit
+destructuring snippet check does not count as the full documentation gate.

@@ -931,7 +931,7 @@ proc report(words: List[Str]) [error] {
   assert pair == named
 
   # A set has no empty or one-element form of its own without a comma.
-  var seen: Set[Str] = set.empty()
+  var seen = set.empty()
   let only = {"one",}
   for word in words {
     if word not in stop {
@@ -974,11 +974,14 @@ is read only through `in`, `not in`, `len()`, `is_empty()`, and `keys()` to a
 `Set[K]` (`lint.prefer-set`), and on request notes every other
 `Map[K, Bool]`, where a stored `false` may mean something.
 
-The `set` module has the two constructors. `set.empty()` takes its element
-type from where it is written, so it needs an expected `Set[T]`: an annotated
-binding, a parameter, a field, or a return type (`check.local-inference`
-anywhere else). `set.from(items)` holds the elements of a list once each; its
-element type is the expected set's, or the list's when none is expected. The
+The `set` module has two constructors. `set.empty()` takes its element type
+from an expected `Set[T]`, such as an annotated binding, parameter, field, or
+return type. It can also infer the element type from writes and other concrete
+constraints when it initializes a mutable local inside a function. Immutable
+locals, top-level bindings, and mutable locals with no concrete contributions
+still need an expected type (`check.local-inference`).
+`set.from(items)` holds the elements of a list once each; its element type is
+the expected set's, or the list's when none is expected. The
 functions `set.add(set, item)` and `set.remove(set, item)`, which updated a
 `Map[Str, Bool]` before there were sets, are gone: a call of either is
 `check.removed-set-function`, and where the first argument is a set the
@@ -1509,8 +1512,7 @@ print ${count == 1}
 A value fits a union only when it fits a member (5.2). A union gives its value
 no expected type: the value is typed on its own and then must fit a member, so
 a string literal in a `Union[Str, Path]` slot is a `Str`. Inference never
-produces a union; branches of different types stay the error they are without
-an annotation, and an annotated union accepts them.
+produces a union.
 
 Without narrowing, a union value may only:
 
@@ -1777,12 +1779,18 @@ never changes the declaration or another call's instance.
 
 An unannotated empty list (`[]`) or `map.empty()` has an unresolved element
 type that later writes, arguments, and returns in the same function resolve,
-including writes in branches and loops. It must be resolved before a concrete
-operation uses it; otherwise annotate it. A `var` initialized to `null`
-becomes `T?` once a non-null assignment determines `T`; `let x = null` stays
-`Null`. An unannotated `{}` is an empty record, or an empty map where a `Map`
-is expected. Incompatible contributions are errors; inference never widens to
-`Any` or invents a union.
+including writes in branches and loops. An unannotated mutable local initialized
+to `set.empty()` follows the same rule for its element type. Resolve these
+types before a concrete operation uses them; otherwise add an annotation. A
+`var` initialized to `null` becomes `T?` once a non-null assignment determines
+`T`; `let x = null` stays `Null`. If all non-null contributions to that `var`
+have one validated type, it keeps that validation in `T?`. If another
+non-null contribution supplies a concrete type that accepts the validated
+type's base, inference uses that contributed type for `T?`. Two distinct
+validated types do not select a common base by themselves. An unannotated `{}`
+is an empty record, or an empty map where a `Map` is expected.
+Incompatible contributions are errors; inference never widens to `Any` or
+invents a union.
 
 ### 5.2 Assignability
 
@@ -2235,6 +2243,9 @@ let merged = {...defaults, ...overrides}
   Elements evaluate once in order, and a failure stops construction.
 - **Records.** Fields may be labeled, quoted (a quoted key containing a dot is
   one key), punned (`{name}`), or spread from a statically known record.
+  Later spreads replace earlier fields, and explicit fields after a spread
+  replace earlier fields. Every entry evaluates once in source order. An
+  explicit field repeated before any spread is an error.
 - **Maps.** A computed key `[expr]: value` makes a brace literal a map, as does
   a non-empty literal in a context expecting `Map`. Computed keys share one key
   domain; constant labels are `Str` keys. Later entries and spreads replace
@@ -2366,11 +2377,16 @@ Group the run form to say which is meant.
 needs an `else`; a value `match` must be exhaustive without relying on guards
 or on text patterns (6.10).
 Branches may contain statements followed by a tail value, and all reachable
-branch values must have one type. A branch that returns, breaks, or fails
-contributes no value. An `if` statement none of whose branches ends in a value
-(each ends in a control transfer, a binding, or nothing) is a statement even
-as the last statement of a block: it needs no `else` and gives the block no
-value, so `if done { return x }` may end a block.
+branch values must fit one selected type. A branch that returns, breaks, or
+fails contributes no value. An `if` statement none of whose branches ends in a
+value (each ends in a control transfer, a binding, or nothing) is a statement
+even as the last statement of a block: it needs no `else` and gives the block
+no value, so `if done { return x }` may end a block.
+
+Without an expected type, an `if` expression may use an `Optional[T]` already
+provided by one reachable branch when every other branch value fits it,
+regardless of branch order. A plain `null` branch and plain `T` branch do not
+infer `T?`. Add an `Optional[T]` context or annotate the result.
 
 ```xsh
 let mode = if release { "release" } else { "debug" }
@@ -3774,15 +3790,41 @@ quantified parameters. Required parameters in `proc` and `stream` declarations,
 callable types, and module contracts still need annotations.
 
 When a checked pure signature retains quantified type or row variables, its
-executable body must consist of one value tail rooted at a parameter. The tail
-may be a bare parameter name, a chain of ordinary required `.field`
-projections, or a chain that also calls statically selected quantified pure
-functions. Each call must supply the target's one required parameter as one
-positional argument. The body cannot contain other statements, an explicit
-`return`, operators, optional field access, indexing, calls to monomorphic or
-dynamically selected functions, or constructed values. The checker reports
-`check.local-inference` when a quantified body falls outside this shape. A
-fully concrete inferred signature has no such body restriction.
+executable body may contain immutable `let` bindings followed by one value
+tail or explicit `return`. Values may be scalar literals, parameter or local
+reads, ground immutable runtime captures, required `.field` projections, or statically
+selected pure calls. User function calls must supply every fixed required
+parameter, by position or name. Registered calls must have a selected pure
+signature with no host effects; their receiver domain and argument layout are
+fixed while checking the declaration. A caller never supplies type evidence
+for choosing that declaration's operations. Unsigned argument and map-key
+contracts keep the ordinary checked conversions and failure propagation.
+
+This body subset excludes mutation, destructuring, operators, branches, loops,
+optional field access, indexing, constructed collections and records,
+interpolated text, dynamically selected calls, expression statements before
+the terminal value, and captured mutable or resource state. Compile-time constant bindings remain outside this
+quantified body subset. Registered calls
+with specialized argument rules, script implementations, or resource receiver
+domains are outside this subset. A registered method may omit only trailing
+defaulted parameters. Calls to user functions with defaulted or rest
+parameters remain outside this body subset. The checker reports
+`check.local-inference` for unsupported quantified body shapes. A fully
+concrete inferred signature has no such body restriction.
+
+Ordinary ground pure helpers called from a quantified body keep their usual
+syntax, including branches, loops, mutation, patterns, defaults, rest arguments,
+and collection callbacks. The compiler verifies their actual producers against
+the selected operation contracts. These helpers do not acquire quantified body
+restrictions.
+
+A checked value return keeps an explicit `Bool` value, including `false`.
+Closed ground `Result` returns preserve an existing result envelope or wrap a
+plain success value under the ordinary return rules. A `Result` whose success
+kind is itself a bare quantified parameter still blocks lowering. Statement
+assertion or discard elaboration is outside this quantified body subset;
+annotated `Unit` returns are supported when their terminal checked value is
+already `Unit`.
 
 At a direct call to an inferred quantified pure declaration, supply all fixed
 required parameters first. Zero or more trailing rest items or list splices may
