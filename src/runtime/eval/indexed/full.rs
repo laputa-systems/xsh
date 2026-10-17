@@ -3002,7 +3002,11 @@ impl FullBuilder {
             headers,
             identities: std::sync::OnceLock::new(),
         };
-        let contexts = FullVerifier::verify_with_contexts(&program, verify_schemes::ProducerContexts::Pending(&self.producer_contexts)).map_err(|error| {
+        let contexts = if self.producer_contexts.is_empty() {
+            FullVerifier::verify(&program).map(|()| Vec::new())
+        } else {
+            FullVerifier::verify_with_contexts(&program, verify_schemes::ProducerContexts::Pending(&self.producer_contexts))
+        }.map_err(|error| {
             IrBuildError::format("full_ir_verification", None, 0, 0).with_detail(Some(error.message))
         })?;
         for (instruction, owner, ty) in contexts {
