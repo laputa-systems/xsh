@@ -1,0 +1,5 @@
+err[check.local-inference]: generic pure body requires immutable bindings and a terminal value composed from checked reads, required fields, and selected pure calls
+  /views/xsh/core/lib/sys_mem.xsh:182:28
+  pure source_error(source)  {
+                             ^ generic pure body requires immutable bindings and a terminal value composed from checked reads, required fields, and selected pure calls
+xsht check: 10 files in 1.78s (thread time by stage: discover 0.00s, load 0.11s, check 1.61s, lower 0.78s)

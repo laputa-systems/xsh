@@ -297,3 +297,13 @@ selector authorities stay unchanged. The earlier failed original attempt and
 its unexecuted reduced group remain preserved. Source/product/view guards and
 cleanup pass. This is bounded paired evidence for the 1,023 candidate; accepted
 removal credit and broader successor acceptance remain with root review.
+
+The [combined compiler joint check](../evidence/typing-corpus-host-obligations/combined-b045/README.md)
+finds no overlap between the fourteen generic-plan additions and the Set and
+collection additions. Their 1,037-site union rejects site 2867 in `source_error`.
+A separate 1,036-site candidate retains that eligible annotation and passes all
+eleven reduced roots with ordinary lowering. Fresh original checks also pass.
+The candidate removes 498 local and 538 internal annotations. All 149 Map
+annotations, 202 private effect clauses and original denominators remain.
+The 1,036 candidate has no paired runtime result on this combined compiler.
+Accepted removal credit remains 877.
