@@ -1965,7 +1965,7 @@ impl FullProgram {
                 .entry((writer.binding_identity, writer.slot))
                 .or_insert(0usize) += 1;
         }
-        let record_output_types = match (record_source, record_target.as_ref()) {
+        let record_output_types = match (record_source, record_target) {
             (Some(source), Some(target)) => {
                 let source_type = decoder
                     .derive_checked_expression_type(source)?
@@ -6432,10 +6432,10 @@ impl<'a> FullDecoder<'a> {
     }
 
     fn checked_target_field_types(
-        target: &LoweredCompTarget,
+        target: decode::CompTargetView<'_>,
         source_type: &Type,
     ) -> Result<BTreeMap<usize, Type>, IrVerifyError> {
-        if !matches!(target, LoweredCompTarget::Record { .. }) {
+        if !matches!(&target, decode::CompTargetView::Record { .. }) {
             return Err(IrVerifyError::new(
                 "driver record target is not a record destructuring",
             ));
@@ -6444,10 +6444,10 @@ impl<'a> FullDecoder<'a> {
         let mut output_types = BTreeMap::new();
         while let Some((target, source_type)) = pending.pop() {
             match target {
-                LoweredCompTarget::Discard => {}
-                LoweredCompTarget::Slot(slot) => {
+                decode::CompTargetView::Discard => {}
+                decode::CompTargetView::Slot(slot) => {
                     if output_types
-                        .insert(*slot, source_type.clone())
+                        .insert(slot, source_type.clone())
                         .is_some()
                     {
                         return Err(IrVerifyError::new(
@@ -6455,19 +6455,20 @@ impl<'a> FullDecoder<'a> {
                         ));
                     }
                 }
-                LoweredCompTarget::Record { fields } => {
+                decode::CompTargetView::Record { mut fields } => {
                     let Type::Record(source_fields) = source_type.unvalidated() else {
                         return Err(IrVerifyError::new(
                             "driver record source field path is not a record",
                         ));
                     };
-                    for (name, target, _) in fields {
-                        let Some(field_type) = source_fields.get(name) else {
+                    for field in &mut fields {
+                        let (name, target, _) = field?;
+                        let Some(field_type) = source_fields.get(&name) else {
                             return Err(IrVerifyError::new(
                                 "driver record source field is missing",
                             ));
                         };
-                        pending.push((target.as_ref(), field_type));
+                        pending.push((target, field_type));
                     }
                 }
             }
@@ -22054,7 +22055,7 @@ run true
         );
 
         let mut initializer_reads_definition = program.clone();
-        let instructions = initializer_reads_definition
+        let mut instructions = initializer_reads_definition
             .store
             .driver_instruction_range(record_step)
             .unwrap();
@@ -22093,7 +22094,7 @@ run true
             "driver definition slots do not match the record payload"
         );
 
-        let writer_range = step
+        let mut writer_range = step
             .writers
             .bounds(program.store.driver_writers.len())
             .unwrap();
