@@ -1,0 +1,1 @@
+initial outer wrapper exit=127 after successful Docker Cargo build: scratch script was edited during execution; Bash reread its old file offset and attempted 'v'

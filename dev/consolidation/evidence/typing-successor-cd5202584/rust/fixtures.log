@@ -1,0 +1,10 @@
+
+running 1 test
+test runtime::eval::indexed::semantic::tests::exact_module_types_keep_their_exactness_and_are_verified ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 891 filtered out; finished in 0.00s
+
+running 1 test
+test runtime::eval::lowered_run::indexed_run::explicit_run::tests::forced_discard_keeps_child_captures_and_skips_parent_defers ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 891 filtered out; finished in 0.01s

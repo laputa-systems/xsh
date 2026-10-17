@@ -1,0 +1,16 @@
+retained=319
+checker=113
+constraints=49
+schemes=10
+verifier=28
+runtime-generic=29
+user_schemes_execute_after_frontend_drop_on_both_routes=1
+builtin_templates_execute_checked_calls_after_frontend_drop_on_both_routes=1
+symbolic_substitution_charges_cloned_type_and_row_evidence=1
+substitutions_share_one_type_materialization_budget=1
+runtime_captures_keep=1
+full_indexed_layouts_keep_hot_rows_compact=1
+distinct=420
+existing-ignored-resource-probe=1 (not selected)
+missing=0
+migrated=0

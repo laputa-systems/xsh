@@ -1,0 +1,23 @@
+
+thread '<unnamed>' (242) panicked at src/runtime/eval.rs:8905:13:
+poison producer state for cleanup regression
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'runtime::eval::frame_scheduler_marker_tests::internal_frame_marker_accepts_only_the_reserved_enabled_value' (245) panicked at src/runtime/eval.rs:255:24:
+reserved `XSH_INTERNAL_TEST_FORCE_FRAMES` marker must be `1`, got "enabled"
+
+thread 'runtime::eval::indexed::semantic::tests::exact_module_types_keep_their_exactness_and_are_verified' (565) panicked at src/runtime/eval/indexed/semantic.rs:2142:9:
+assertion failed: corrupted.verify().unwrap_err().message.contains("module export flags are invalid")
+
+thread '<unnamed>' (653) panicked at src/runtime/eval/lowered_run/indexed_run/explicit_run.rs:569:22:
+parent frame starts: RuntimeError { family: "Error", variant: "unknown-name", kind: "unknown-name", message: "unknown captured name `checks`", payload: Dynamic({}), facets: [], span: Some(Span { source_id: SourceId(0), start: 0, len: 0 }), contexts: [], cause: None, abort: None, within: None, propagated: false, propagated_run_error: None, scope_cleanup: false, family_name: Name(Symbol(19)), family_identity: Name(Symbol(19)), variant_name: Name(Symbol(2151)), _symbols: SymbolOwner(SymbolOwnerData { .. }) }
+
+thread 'sema::check::assignment_facts::tests::assignment_fact_merge_requires_equal_complete_owner_summaries' (756) panicked at src/sema/check/assignment_facts.rs:60:17:
+assertion `left == right` failed: assignment facts differ for AssignmentFactOwner { source_id: SourceId(1), statement_start: 3, statement_len: 2 }
+  left: {Name(Symbol(926))}
+ right: {Name(Symbol(1116))}
+
+thread 'sema::constants::prepared_constant_tests::cli_plan_merge_rejects_conflicting_canonical_results' (870) panicked at src/sema/constants.rs:2404:17:
+assertion `left == right` failed: canonical CLI descriptor plan ((ExprId(1), None), true) has conflicting results
+  left: Ok(CliDescriptorPlan { specs: {"jobs": OptionSpec { value_ty: Int, repeated: false, required: false, flag: false, positional: false, long: ["jobs"], short: ["j"], form: Some("-j --jobs N"), help: None, hidden: false, deprecated: None, optional_value: false, optional_default: None, choices: [], conflicts: [], requires: [], required_group: None, env: None, min: None, max: None, positive: false, nonzero: false, exists: false, file: false, dir: false, default: Some(Int(4)), positional_order: None, numeric: false, stop: false }}, gnu: None, policy: Applet, commands: None })
+ right: Ok(CliDescriptorPlan { specs: {"jobs": OptionSpec { value_ty: Int, repeated: false, required: false, flag: false, positional: false, long: ["jobs"], short: ["j"], form: Some("-j --jobs N"), help: None, hidden: false, deprecated: None, optional_value: false, optional_default: None, choices: [], conflicts: [], requires: [], required_group: None, env: None, min: None, max: None, positive: false, nonzero: false, exists: false, file: false, dir: false, default: Some(Int(5)), positional_order: None, numeric: false, stop: false }}, gnu: None, policy: Applet, commands: None })

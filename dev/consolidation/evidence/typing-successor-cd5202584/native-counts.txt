@@ -1,0 +1,5 @@
+per-invocation=11,14,1,1,9,9,1,1,1,1
+passed=49
+failed=0
+skipped=0
+selector-invocations=10

@@ -1,0 +1,11 @@
+running 9 tests
+tests/xsh/stdlib/process_frames.xsh::test_run_cpu_max_validation_stops_before_later_operands ... ok 4ms
+tests/xsh/stdlib/process_frames.xsh::test_run_operands_evaluate_in_source_order_before_conversion_stops_later_operands ... ok 4ms
+tests/xsh/stdlib/process_frames.xsh::test_run_option_conversion_stops_before_later_operands ... ok 3ms
+tests/xsh/stdlib/process_frames.xsh::test_run_tail_arguments_and_redirections_keep_written_order ... ok 3ms
+tests/xsh/stdlib/process_frames.xsh::test_run_target_conversion_fails_before_later_arguments_run ... ok 2ms
+tests/xsh/stdlib/process_frames.xsh::test_run_capture_and_pipeline_keep_operand_order_on_frames ... ok 26ms
+tests/xsh/stdlib/process_frames.xsh::test_spawn_run_command_and_wait_keep_process_lifecycles_on_frames ... ok 13ms
+tests/xsh/stdlib/process_frames.xsh::test_process_frame_forms_keep_trace_events ... ok 36ms
+tests/xsh/stdlib/process_frames.xsh::test_run_source_order_is_shared_by_spawn_and_process_command_builder ... ok 35ms
+test result: ok. 9 passed; 0 failed; 0 skipped
