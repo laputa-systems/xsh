@@ -289,3 +289,11 @@ passes in the original view. All source/product/view and harness guards hold,
 cleanup completes, and the native lock is released. This archive grants no new
 accepted removal or runtime credit. The capture repair and a qualified successor
 pair remain prerequisites for another paired runtime attempt.
+
+The [module-capture successor](../evidence/typing-corpus-host-obligations/mutable-sets/README.md#module-capture-successor)
+runs those same 24 original and 24 reduced witnesses with compiler a4df. All 48
+select one test and pass, with no failures or skips. Both views, the fixture and
+selector authorities stay unchanged. The earlier failed original attempt and
+its unexecuted reduced group remain preserved. Source/product/view guards and
+cleanup pass. This is bounded paired evidence for the 1,023 candidate; accepted
+removal credit and broader successor acceptance remain with root review.

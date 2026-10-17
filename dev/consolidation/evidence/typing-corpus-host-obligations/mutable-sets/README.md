@@ -204,3 +204,43 @@ Every newly copied raw file and actual runner was compared byte-for-byte with
 its scratch original. The module owner owns the captured-name repair. No
 annotation restoration, algorithm edit, runtime inference or denominator change
 is used to bypass this failure.
+
+## Module-capture successor
+
+`collection-plan/a4df-native-48/` records the successful successor to the failed
+original-view capture attempt. All 24 original and 24 reduced selectors execute.
+Each invocation selects one test and reports one pass, zero failures and zero
+skips. The wrapper exits 0 and reports 48 passes. The standalone nonempty
+unexpected-name fixture passes in both views.
+
+The compiler is clean source `a4dfb63433d6421113398eb75ff99427002c1058`, tree
+`9e9408fa2e69af16af1334373d5bfbbb2368faac`. This compiler includes the dynamic
+module-capture repair. Its physical verification products are xsh
+`dace3a2402a1854fa9a5699ed818e05a68a637fef13eef657c943b6465829696`,
+xsht `f064e7d09d9e62e8abeb24d5afce2c280c96d746015850a7b200281558c9c0c5`,
+and helper `5687f4a562fe6c35e76d4921032d8293303f896bdfc94cd0ae542fe73f0a653d`.
+The successor runner removes the obsolete bc96-to-048 identical-input claim.
+Its SHA-256 is `297149a7ebb0a6b52be5108d9bce6ba76238c1add7998d849e086e76a8cdf003`.
+
+Corpus guard HEAD is `fb3eef4a4163ba334905ddd8ae8c9b687f0d3aaa`, tree
+`daecee5a15344231472691fa5ce1f2d1e0612ec7`. The original e342 and reduced ea2d
+14,287-entry view digests are unchanged. The same 24 selectors, harness fixture,
+harness config and 37-site coverage mapping retain their earlier hashes.
+Their exact authorities are archived with the previous attempt and checked by
+both actual runners. No frozen program source or annotation changes between the
+failed and successful runtime attempts.
+
+The successor retains four CPU quota, affinity 12–13, 8 GiB memory, no extra swap,
+no network, UID 1000 and the same pinned container. Every native selector keeps
+the 120-second deadline. All five source, corpus, product, view and lock guard
+pairs match before and after. Both exact owned containers are absent and the
+original native lock inode 62012470 is released. The raw attempt is
+`native-module-20261017T090957Z-8101`. All 130 copied files, including its actual
+runner, match the scratch originals byte-for-byte.
+
+The previous original 15-pass/9-failure attempt remains unchanged. Its reduced
+group was not run. The successor supplies the first complete paired runtime
+result for the 1,023 candidate. Its ordinary 11-root checker proof remains bound
+to source 048 as recorded above; this runtime result is bound to source a4df.
+These bounded results do not advance accepted removal credit or replace broader
+successor acceptance. The original denominators and unmet targets remain.

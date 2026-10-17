@@ -1,0 +1,3 @@
+running 1 tests
+dev/tests/test-system-report-check.xsh::test_system_report_usb_interface_reference_selects_active_alternate_from_available_settings ... ok 3ms
+test result: ok. 1 passed; 0 failed; 0 skipped

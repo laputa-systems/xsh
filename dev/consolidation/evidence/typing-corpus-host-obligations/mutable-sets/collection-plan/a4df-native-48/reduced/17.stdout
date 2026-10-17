@@ -1,0 +1,3 @@
+running 1 tests
+dev/tests/test-system-report-check.xsh::test_system_report_findmnt_usage_scores_safe_mounts_and_explicit_skips ... ok 4ms
+test result: ok. 1 passed; 0 failed; 0 skipped

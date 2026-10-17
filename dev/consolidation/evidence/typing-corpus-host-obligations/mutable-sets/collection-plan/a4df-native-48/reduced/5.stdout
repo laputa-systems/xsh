@@ -1,0 +1,3 @@
+running 1 tests
+tests/xsh/system-report.xsh::test_system_report_cpu_collection_keeps_sparse_models_policies_and_cpuset ... ok 404ms
+test result: ok. 1 passed; 0 failed; 0 skipped
