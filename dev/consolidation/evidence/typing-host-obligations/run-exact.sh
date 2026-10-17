@@ -2,6 +2,12 @@
 set -Eeuo pipefail
 harness=/target/x86_64-unknown-linux-musl/debug/build/xsh/692c8c084af82ba2/out/xsh-692c8c084af82ba2
 selectors=(
+  sema::check::method::host_obligations::tests::method_dispatch_preserves_receiver_resolution_error_categories
+  sema::check::method::host_obligations::tests::host_candidate_trials_preserve_resolution_error_categories
+  sema::check::infer_param::host_anchor_tests::host_receiver_domains_preserve_record_map_and_signed_unsigned_alternatives
+  sema::constraints::tests::constraint_trials_restore_cells_rows_provenance_and_fresh_id_ownership
+  sema::constraints::tests::constraint_trials_restore_an_in_flight_journal_on_panic
+  sema::constraints::tests::constraint_trial_work_follows_touched_cells_instead_of_unrelated_wide_state
   sema::check::method::host_obligations::tests::host_result_context_does_not_choose_overloads_within_one_receiver_domain
   sema::constraints::tests::failed_unification_rolls_back_rank_binding_and_path_compression
   sema::constraints::tests::failed_unification_after_alias_walk_keeps_probes_independent
@@ -34,6 +40,6 @@ selectors=(
   sema::check::module_driver::tests::captured_mutable_bindings_are_not_generalized
 )
 for selector in "${selectors[@]}"; do
-  "$harness" --exact "$selector" > "/scratch/logs/${selector##*::}-final.log" 2>&1
+  "$harness" --exact "$selector" --nocapture > "/scratch/logs/${selector##*::}-final.log" 2>&1
   grep -q "1 passed; 0 failed;" "/scratch/logs/${selector##*::}-final.log"
 done

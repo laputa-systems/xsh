@@ -300,14 +300,8 @@ impl Checker {
         } else {
             probe.check_function_arena(program, source, definition, pure);
         }
-        match probe.solve_host_obligations() {
-            Ok(()) => {}
-            Err(crate::sema::constraints::ConstraintResolutionError::ForeignVariable) => {
-                panic!("host obligations belong to another checker")
-            }
-            Err(crate::sema::constraints::ConstraintResolutionError::TypeDepth) => {
-                self.error(body, "host inference exceeds the type depth limit", DiagnosticCode::CheckLocalInference);
-            }
+        if let Err(error) = probe.solve_host_obligations() {
+            self.reject_host_inference_resolution(error, body);
         }
         self.type_constraints = probe.type_constraints;
         self.local_inference.bindings = probe.local_inference.bindings;

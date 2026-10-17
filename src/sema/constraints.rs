@@ -152,6 +152,7 @@ impl Clone for RowVariable {
 #[derive(Clone, Debug)]
 enum ConstraintChange {
     Type(TypeVariableId, Variable),
+    FreshType(TypeVariableId),
     Row(RowVariableId, Option<RowVariable>),
 }
 
@@ -280,11 +281,34 @@ impl Clone for Variable {
 /// One local or declaration inference problem. Cloned probes share existing
 /// variable identities, while new variables in either probe remain distinct.
 /// Substitutions and provenance belong to this value, never a global cache.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct TypeConstraints {
     variables: FxHashMap<TypeVariableId, Variable>,
     rows: FxHashMap<RowVariableId, RowVariable>,
     counters: ConstraintCounters,
+    trial_changes: Option<Vec<ConstraintChange>>,
+}
+
+impl Clone for TypeConstraints {
+    fn clone(&self) -> Self {
+        assert!(self.trial_changes.is_none(), "an active constraint trial cannot be cloned");
+        Self {
+            variables: self.variables.clone(),
+            rows: self.rows.clone(),
+            counters: self.counters.clone(),
+            trial_changes: None,
+        }
+    }
+}
+
+struct ConstraintTrial<'a>(&'a mut TypeConstraints);
+
+impl Drop for ConstraintTrial<'_> {
+    fn drop(&mut self) {
+        let changes = self.0.trial_changes.take().expect("constraint trial owns its journal");
+        self.0.rollback(changes);
+        self.0.counters.rollbacks.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -315,6 +339,58 @@ pub(crate) struct ConstraintTypeConflict {
 }
 
 impl TypeConstraints {
+    pub(crate) fn trial(
+        &mut self,
+        operation: impl FnOnce(&mut Self) -> Result<(), ConstraintConflict>,
+    ) -> Result<bool, ConstraintResolutionError> {
+        assert!(self.trial_changes.is_none(), "constraint trials cannot nest");
+        self.trial_changes = Some(Vec::new());
+        let guard = ConstraintTrial(self);
+        match operation(&mut *guard.0) {
+            Ok(()) => Ok(true),
+            Err(conflict) => match conflict.resolution_error {
+                Some(error) => Err(error),
+                None => Ok(false),
+            },
+        }
+    }
+
+    fn retain_trial_changes(&mut self, changes: Vec<ConstraintChange>) {
+        if let Some(journal) = &mut self.trial_changes {
+            journal.extend(changes);
+        }
+    }
+
+    fn apply_journaled<E>(
+        &mut self,
+        operation: impl FnOnce(&mut Self, &mut Vec<ConstraintChange>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut changes = Vec::new();
+        let result = if self.trial_changes.is_some() {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(self, &mut changes))) {
+                Ok(result) => result,
+                Err(payload) => {
+                    self.rollback(changes);
+                    self.counters.rollbacks.fetch_add(1, Ordering::Relaxed);
+                    std::panic::resume_unwind(payload)
+                }
+            }
+        } else {
+            operation(self, &mut changes)
+        };
+        match result {
+            Ok(()) => {
+                self.retain_trial_changes(changes);
+                Ok(())
+            }
+            Err(error) => {
+                self.rollback(changes);
+                self.counters.rollbacks.fetch_add(1, Ordering::Relaxed);
+                Err(error)
+            }
+        }
+    }
+
     pub fn fresh(&mut self, origin: Span) -> Type {
         self.fresh_at_level(origin, 0)
     }
@@ -334,6 +410,9 @@ impl TypeConstraints {
             }),
         );
         self.counters.fresh_variables.fetch_add(1, Ordering::Relaxed);
+        if let Some(journal) = &mut self.trial_changes {
+            journal.push(ConstraintChange::FreshType(id));
+        }
         Type::Inference(id)
     }
 
@@ -365,6 +444,9 @@ impl TypeConstraints {
             }),
         );
         self.counters.fresh_variables.fetch_add(1, Ordering::Relaxed);
+        if let Some(journal) = &mut self.trial_changes {
+            journal.push(ConstraintChange::Row(id, None));
+        }
         id
     }
 
@@ -1077,12 +1159,9 @@ impl TypeConstraints {
                     .find_map(|ty| self.provenance(ty))
             })
             .or_else(|| self.row_provenance(actual));
-        let mut changes = Vec::new();
-        if let Err((expected, actual, resolution_error)) =
-            self.unify_rows_inner(expected, actual, contribution, 0, &mut changes)
-        {
-            self.rollback(changes);
-            self.counters.rollbacks.fetch_add(1, Ordering::Relaxed);
+        if let Err((expected, actual, resolution_error)) = self.apply_journaled(|constraints, changes| {
+            constraints.unify_rows_inner(expected, actual, contribution, 0, changes)
+        }) {
             return Err(ConstraintConflict {
                 expected,
                 actual,
@@ -1302,13 +1381,9 @@ impl TypeConstraints {
         rigid: RigidTypeId,
         contribution: Span,
     ) -> Result<(), Option<ConstraintResolutionError>> {
-        let mut changes = Vec::new();
-        if let Err(error) = self.bind_rigid_inner(id, rigid, contribution, &mut changes) {
-            self.rollback(changes);
-            self.counters.rollbacks.fetch_add(1, Ordering::Relaxed);
-            return Err(error);
-        }
-        Ok(())
+        self.apply_journaled(|constraints, changes| {
+            constraints.bind_rigid_inner(id, rigid, contribution, changes)
+        })
     }
 
     #[cfg(test)]
@@ -1390,12 +1465,9 @@ impl TypeConstraints {
         contribution: Span,
     ) -> Result<(), ConstraintConflict> {
         let provenance = self.provenance(&Type::Inference(id));
-        let mut changes = Vec::new();
-        if let Err((expected, actual, resolution_error)) =
-            self.bind_record_inner(id, shape, contribution, &mut changes)
-        {
-            self.rollback(changes);
-            self.counters.rollbacks.fetch_add(1, Ordering::Relaxed);
+        if let Err((expected, actual, resolution_error)) = self.apply_journaled(|constraints, changes| {
+            constraints.bind_record_inner(id, shape, contribution, changes)
+        }) {
             return Err(ConstraintConflict {
                 expected,
                 actual,
@@ -2153,6 +2225,7 @@ impl TypeConstraints {
         match access {
             #[cfg(test)]
             ResolutionAccess::ReadOnly => self.row_representative_root(id),
+            ResolutionAccess::Compress if self.trial_changes.is_some() => self.row_representative_root(id),
             ResolutionAccess::Compress => self.row_representative(id, None),
             ResolutionAccess::Journal(changes) => {
                 self.row_representative(id, Some(&mut **changes))
@@ -2240,20 +2313,19 @@ impl TypeConstraints {
         let provenance = self
             .provenance(expected)
             .or_else(|| self.provenance(actual));
-        let mut changes = Vec::new();
-        let result = self
-            .constrain_inner(expected, actual, contribution, annotation, 0, &mut changes)
+        let result = self.apply_journaled(|constraints, changes| constraints
+            .constrain_inner(expected, actual, contribution, annotation, 0, changes)
             .and_then(|()| {
-                let resolved_expected = self
-                    .resolve_with_changes(expected, 0, &mut changes)
+                let resolved_expected = constraints
+                    .resolve_with_changes(expected, 0, changes)
                     .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
-                let resolved_actual = self
-                    .resolve_with_changes(actual, 0, &mut changes)
+                let resolved_actual = constraints
+                    .resolve_with_changes(actual, 0, changes)
                     .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
-                let unresolved = self
+                let unresolved = constraints
                     .variable_ids(&resolved_expected)
                     .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
-                let actual_unresolved = self
+                let actual_unresolved = constraints
                     .variable_ids(&resolved_actual)
                     .map_err(|error| (expected.clone(), actual.clone(), Some(error)))?;
                 if unresolved.is_empty()
@@ -2263,10 +2335,8 @@ impl TypeConstraints {
                     return Err((resolved_expected, resolved_actual, None));
                 }
                 Ok(())
-            });
+            }));
         if let Err((expected, actual, resolution_error)) = result {
-            self.rollback(changes);
-            self.counters.rollbacks.fetch_add(1, Ordering::Relaxed);
             return Err(ConstraintConflict {
                 expected,
                 actual,
@@ -3243,6 +3313,7 @@ impl TypeConstraints {
         match access {
             #[cfg(test)]
             ResolutionAccess::ReadOnly => self.representative_root(id),
+            ResolutionAccess::Compress if self.trial_changes.is_some() => self.representative_root(id),
             ResolutionAccess::Compress => self.representative(id, None),
             ResolutionAccess::Journal(changes) => self.representative(id, Some(&mut **changes)),
         }
@@ -3270,6 +3341,9 @@ impl TypeConstraints {
             match change {
                 ConstraintChange::Type(id, previous) => {
                     self.variables.insert(id, previous);
+                }
+                ConstraintChange::FreshType(id) => {
+                    self.variables.remove(&id);
                 }
                 ConstraintChange::Row(id, Some(previous)) => {
                     self.rows.insert(id, previous);
@@ -3637,6 +3711,127 @@ mod tests {
                 .constrain(&variables[left], &variables[right], span(offset + left))
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn constraint_trials_restore_cells_rows_provenance_and_fresh_id_ownership() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            enum End { Match, Conflict, Panic }
+            for end in [End::Match, End::Conflict, End::Panic] {
+                let mut constraints = TypeConstraints::default();
+                let _: &(dyn Send + Sync) = &constraints;
+                let variables = (0..8).map(|index| constraints.fresh(span(index + 1))).collect::<Vec<_>>();
+                union_balanced(&mut constraints, &variables, 20);
+                let field = crate::symbol::Name::intern("field");
+                let extra = crate::symbol::Name::intern("extra");
+                let record = constraints.fresh(span(40));
+                constraints.project_record_field(&record, field, 1, span(41)).unwrap();
+                let before = constraints.clone();
+                let before_metrics = constraints.metrics();
+                let mut trial_ids = Vec::new();
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| constraints.trial(|constraints| {
+                    let fresh = constraints.fresh(span(50));
+                    trial_ids.push(variable_id(&fresh));
+                    constraints.fresh_row_at_level(span(51), 0, [extra]);
+                    constraints.constrain(&fresh, &Type::Str, span(52))?;
+                    constraints.constrain(&variables[7], &Type::Int, span(53))?;
+                    constraints.constrain(&record, &Type::Record(Arc::new(BTreeMap::from([(field, Type::Int), (extra, Type::Bool)]))), span(54))?;
+                    assert_eq!(constraints.resolve(&variables[7]), Ok(Type::Int));
+                    match end {
+                        End::Match => Ok(()),
+                        End::Conflict => constraints.constrain(&Type::Int, &Type::Str, span(55)),
+                        End::Panic => panic!("interrupt candidate trial"),
+                    }
+                })));
+                match end {
+                    End::Match => assert_eq!(result.unwrap(), Ok(true)),
+                    End::Conflict => assert_eq!(result.unwrap(), Ok(false)),
+                    End::Panic => assert!(result.is_err()),
+                }
+                assert!(constraints.trial_changes.is_none());
+                assert_eq!(constraints.variables.len(), before.variables.len());
+                assert_eq!(constraints.rows.len(), before.rows.len());
+                for (id, variable) in &before.variables {
+                    assert_eq!(format!("{:?}", constraints.variables.get(id).unwrap()), format!("{variable:?}"));
+                }
+                for (id, row) in &before.rows {
+                    assert_eq!(format!("{:?}", constraints.rows.get(id).unwrap()), format!("{row:?}"));
+                }
+                let after = constraints.metrics();
+                assert!(after.fresh_variables > before_metrics.fresh_variables);
+                assert!(after.generated_constraints > before_metrics.generated_constraints);
+                assert!(after.compression_writes > before_metrics.compression_writes);
+                assert!(after.rollback_changes > before_metrics.rollback_changes);
+                for id in trial_ids {
+                    assert_eq!(constraints.resolve(&Type::Inference(id)), Err(ConstraintResolutionError::ForeignVariable));
+                    assert_ne!(variable_id(&constraints.fresh(span(60))), id);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn constraint_trials_restore_an_in_flight_journal_on_panic() {
+        let mut constraints = TypeConstraints::default();
+        let earlier = constraints.fresh(span(1));
+        let current = constraints.fresh(span(2));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| constraints.trial(|constraints| {
+            constraints.constrain(&earlier, &Type::Str, span(3))?;
+            let _: Result<(), ()> = constraints.apply_journaled(|constraints, changes| {
+                constraints.constrain_inner(&current, &Type::Int, span(4), false, 0, changes).map_err(|_| ())?;
+                panic!("interrupt active unification");
+            });
+            Ok(())
+        })));
+        assert!(result.is_err());
+        assert_eq!(constraints.resolve(&earlier), Ok(earlier));
+        assert_eq!(constraints.resolve(&current), Ok(current));
+        assert!(constraints.trial_changes.is_none());
+    }
+
+    #[test]
+    fn constraint_trial_work_follows_touched_cells_instead_of_unrelated_wide_state() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let fields = (0..64).map(|index| (crate::symbol::Name::intern(&format!("field_{index}")), Type::Int)).collect::<BTreeMap<_, _>>();
+            for touched in [1, 4, 16, 64] {
+                let mut reference = None;
+                for unrelated in [0, 8, 32] {
+                    let mut constraints = TypeConstraints::default();
+                    for index in 0..unrelated {
+                        let variable = constraints.fresh(span(index + 1));
+                        let tail = constraints.fresh_row(span(index + 40), fields.keys().copied());
+                        constraints.bind_record(variable_id(&variable), &RowShape { fields: fields.clone(), tail: RowTail::Variable(tail) }, span(index + 80)).unwrap();
+                    }
+                    let variables = (0..touched).map(|index| constraints.fresh(span(index + 200))).collect::<Vec<_>>();
+                    let baseline_clone_cells = constraints.variables.len() + constraints.rows.len();
+                    let before = constraints.metrics();
+                    assert_eq!(constraints.trial(|constraints| {
+                        for variable in &variables {
+                            constraints.constrain(variable, &Type::Int, span(300))?;
+                        }
+                        Ok(())
+                    }), Ok(true));
+                    let after = constraints.metrics();
+                    let work = (
+                        after.generated_constraints - before.generated_constraints,
+                        after.unifications - before.unifications,
+                        after.occurs_visits - before.occurs_visits,
+                        after.row_field_visits - before.row_field_visits,
+                        after.rollback_changes - before.rollback_changes,
+                    );
+                    if let Some(reference) = reference {
+                        assert_eq!(work, reference);
+                    } else {
+                        reference = Some(work);
+                    }
+                    assert_eq!(work.0, touched as u64);
+                    assert_eq!(work.3, 0);
+                    assert!(work.4 > 0 && work.4 <= 4 * touched as u64);
+                    assert!(variables.iter().all(|variable| constraints.resolve(variable).unwrap() == *variable));
+                    println!("unrelated_wide_records={unrelated} touched={touched} previous_clone_cells={baseline_clone_cells} actual_trial_work={work:?}");
+                }
+            }
+        });
     }
 
     #[test]
