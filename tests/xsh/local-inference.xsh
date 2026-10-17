@@ -335,7 +335,7 @@ pure strict_return(value: Str?, fallback: Str?) -> Str {
   ] {
     let rejected = test.run_script(ctx, source, [], {XSH_MODULE_PATH: root})?
     assert ! rejected.success
-    let expected_code = if source.contains("malformed_variant") {
+    let expected_code = if "malformed_variant" in source {
       "check.inferred-variant"
     } else {
       "check.type-mismatch"
