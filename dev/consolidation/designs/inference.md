@@ -89,7 +89,8 @@ retain the checker's canonical signature, receiver domain, and source argument
 layout. They require native implementations, standard argument and semantic
 rules, and no host effects. Methods may omit trailing defaults. Checked unsigned argument contracts reuse ordinary value checks and unsigned
 map-key propagation, preserving physical integer storage and source argument
-spans. Runtime
+spans. Source argument checks finish before the next argument is evaluated;
+only initialized operand reads are reordered to checked parameter slots. Runtime
 receiver dispatch uses the verified domain to call the existing host helper.
 
 Mutation, destructuring, operators, branches, loops, optional access, indexing,
@@ -100,9 +101,39 @@ script implementations, and resource receiver domains also remain outside it.
 The checker reports `check.local-inference` for unsupported body shapes. A
 fully concrete inferred signature does not use this gate.
 
+Ordinary ground pure helpers retain the ordinary language grammar. The Full IR
+verifier closes their actual return producers, incoming arguments, and lexical
+writers before accepting values supplied to selected registered operations.
+Inline collection callback returns satisfy the enclosing function header.
+Callback tail values determine the collection stage output.
+
+`CheckedExprPurpose` separates authenticated expression contracts from producer
+input contexts. A context supplies an expected closed type and executable owner.
+It never proves its own producer. Lowering collects input candidates only when
+the selected emitted scope contains registered scheme plans. The normal verifier
+uses authenticated contracts and structural derivation first, independently
+closes needed candidates, and publishes only contexts it consumed. Sealed
+verification rejects missing, duplicate, unused, wrongly owned, or changed rows.
+The verifier runs once before publication.
+
+The producer index exists only during verification. Bindings distinguish header
+parameters, capture identities, and scoped declarations. A use resolves the
+nearest visible declaration before checking every writer in that lifetime.
+Disjoint declarations may reuse physical slots. A declaration cannot overwrite
+an active parameter, capture, or outer binding. The index and pending candidates
+drop before the prepared program reports retained bytes. Existing work budgets
+charge producer traversal, pattern projection, and prepared default values.
+Demanded loop values come from the normal verified return-flow summary, keyed
+by their executable owner and actual loop. The producer index shares that
+ephemeral summary; it does not rebuild a flow graph. Reachable inline callback
+returns retain their enclosing header obligation, while callback tails are
+derived only when the callback can complete.
+
 Ground `Result` conversion uses the same tail-compatibility rule as the
 ordinary checker and the existing fixed return kind. It preserves an envelope
-or wraps a plain success. Bare-parameter `Result[T]` physical returns and
+or wraps a plain success. Fully closed return types publish through the existing
+ground scheme representation, including structural types with unsigned fields,
+so the fixed return header retains ordinary unsigned checks. Bare-parameter `Result[T]` physical returns and
 statement assertion/discard elaboration remain limits. A checked `Bool`
 value return preserves `false`; an annotated `Unit` return requires a terminal
 checked `Unit` value in this subset.

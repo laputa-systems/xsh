@@ -63,6 +63,7 @@ macro_rules! instruction_decoder_method {
     (ExprView, $method:item) => { $method };
     (StmtView, $method:item) => { $method };
     (BoolView, $method:item) => { $method };
+    (IntView, $method:item) => { $method };
     ($view:ident, $method:item) => {};
 }
 

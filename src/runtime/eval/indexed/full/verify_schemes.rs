@@ -1,3 +1,7 @@
+mod producers;
+pub(super) use producers::ProducerContexts;
+pub(super) use producers::GroundProducerIndex;
+
 use super::schema::{self, FullSchemeTypeTag, FullSchemeValidationTag};
 use super::schemes::{
     FullCallableContract, FullScheme, FullSchemeBodyFactKind, FullSchemeId,
@@ -53,6 +57,7 @@ enum CheckedArgumentType {
     Known(Type),
     ListItems(Vec<Type>),
     EmptyList(Option<Type>),
+    EmptyMap,
 }
 
 #[derive(Clone, Default)]
@@ -136,12 +141,12 @@ struct SchemaCoverage {
     children: Vec<bool>,
 }
 
-pub(super) fn verify(store: &FullStore) -> Result<(), IrVerifyError> {
+pub(super) fn verify(store: &FullStore, producer_index: &GroundProducerIndex, contexts: producers::ProducerContexts<'_>) -> Result<Vec<(u32, super::ExecutableOwner, Arc<Type>)>, IrVerifyError> {
     let scopes = verify_function_schemes(store)?;
     verify_scheme_tables(store, &scopes)?;
     verify_scheme_body_facts(store, &scopes)?;
     verify_call_instantiations(store, &scopes)?;
-    Ok(())
+    producers::verify(store, producer_index, contexts)
 }
 
 fn verify_function_schemes(store: &FullStore) -> Result<Vec<Option<SchemeScope>>, IrVerifyError> {
@@ -860,16 +865,19 @@ fn verify_scheme_body_facts(
             };
             if target.insert(instruction, ty).is_some() { return Err(IrVerifyError::new("generic body fact is duplicated")); }
         }
+        let decoder = decoder_for_function(store, function_index)?;
         let mut slots = BTreeMap::new();
         for (slot, parameter) in bounded(scheme.params, &store.scheme_params, "scheme parameter range is invalid")?.iter().enumerate() {
             slots.insert(slot, decode_scheme_type(store, scope, parameter.ty, &mut budget, 0)?);
         }
         for capture in bounded(function.captures, &store.captures, "generic capture range is invalid")? {
+            let slot = (capture.slot_and_flags & !(1 << 31)) as usize;
             if capture.slot_and_flags & (1 << 31) != 0 { return Err(IrVerifyError::new("generic body captures mutable state")); }
             let ty = store.semantic.to_type_with_budget(capture.type_id, &mut budget.semantic_types)?;
             ensure_closed_type(&ty)?;
             if ty.may_hold_resource() { return Err(IrVerifyError::new("generic body captures resource state")); }
-            let slot = (capture.slot_and_flags & !(1 << 31)) as usize;
+            let actual = decoder.checked_slot_type(slot)?.ok_or_else(|| IrVerifyError::new("generic capture has no authenticated lexical writer type"))?;
+            if store.semantic.to_type_with_budget(actual, &mut budget.semantic_types)? != ty { return Err(IrVerifyError::new("generic capture type disagrees with its lexical writer")); }
             if slots.insert(slot, SchemeType::Ground(ty)).is_some() { return Err(IrVerifyError::new("generic capture shares a parameter slot")); }
         }
         let body_id = IrBlockId::from_raw(function.body).ok_or_else(|| IrVerifyError::new("generic body block is invalid"))?;
@@ -880,19 +888,18 @@ fn verify_scheme_body_facts(
         let expected_return = decode_scheme_type(store, scope, scheme.return_type, &mut budget, 0)?;
         for (position, &raw) in statements.iter().skip(1).enumerate() {
             let instruction = raw as usize;
-            let decoder = decoder_for_instruction(store, instruction)?;
             match decoder.statement_view(instruction)? {
                 schema::StmtView::Let { slot, value, annotation } if !returned => {
-                    let ty = verify_body_expression(store, value.raw() as usize, &types, &slots, &mut visited, &mut registered_coverage, &mut budget)?;
+                    let ty = verify_body_expression(store, &decoder, value.raw() as usize, &types, &slots, &mut visited, &mut registered_coverage, &mut budget)?;
                     let stored = if let Some(annotation) = annotation {
                         let annotation = annotation.materialize()?;
-                        if !body_type_matches_ground(&ty, &annotation) { return Err(IrVerifyError::new("generic local storage disagrees with its checked type")); }
+                        if !body_type_matches_ground(&ty, &annotation) || annotation.has_unsigned_constraint() && ty.closed_ground_type() != Some(annotation.clone()) { return Err(IrVerifyError::new("generic local storage disagrees with its checked type")); }
                         SchemeType::Ground(annotation)
                     } else { ty };
                     if slot >= function.slot_count as usize || slots.insert(slot, stored).is_some() { return Err(IrVerifyError::new("generic body slot has multiple writers or is out of bounds")); }
                 }
                 schema::StmtView::Return { value } if !returned && position + 2 == statements.len() => {
-                    let ty = verify_body_expression(store, value.raw() as usize, &types, &slots, &mut visited, &mut registered_coverage, &mut budget)?;
+                    let ty = verify_body_expression(store, &decoder, value.raw() as usize, &types, &slots, &mut visited, &mut registered_coverage, &mut budget)?;
                     if !ty.matches_body_return(&expected_return) { return Err(IrVerifyError::new("generic body return does not match its scheme return")); }
                     if tails.remove(&instruction).is_some_and(|tail| !tail.matches_body_return(&expected_return)) { return Err(IrVerifyError::new("generic body tail does not match its scheme return")); }
                     returned = true;
@@ -933,6 +940,7 @@ fn body_type_matches_ground(actual: &SchemeType, expected: &Type) -> bool {
 
 fn verify_body_expression(
     store: &FullStore,
+    decoder: &FullDecoder<'_>,
     instruction: usize,
     types: &BTreeMap<usize, SchemeType>,
     slots: &BTreeMap<usize, SchemeType>,
@@ -943,8 +951,7 @@ fn verify_body_expression(
     budget.charge(1)?;
     if !visited.insert(instruction) { return Err(IrVerifyError::new("generic body expression is shared or cyclic")); }
     let ty = types.get(&instruction).ok_or_else(|| IrVerifyError::new("generic expression has no checked body fact"))?;
-    let decoder = decoder_for_instruction(store, instruction)?;
-    let mut child = |value: super::decode::ExprInstructionId<'_>| verify_body_expression(store, value.raw() as usize, types, slots, visited, registered_coverage, budget);
+    let mut child = |value: super::decode::ExprInstructionId<'_>| verify_body_expression(store, decoder, value.raw() as usize, types, slots, visited, registered_coverage, budget);
     let expected = match decoder.expression_view(instruction)? {
         schema::ExprView::Param(slot) => slots.get(&slot).cloned().ok_or_else(|| IrVerifyError::new("generic body reads an uninitialized slot"))?,
         schema::ExprView::Null => SchemeType::Ground(Type::Null),
@@ -997,15 +1004,16 @@ fn verify_body_expression(
         }
         schema::ExprView::Require { value, check, .. } => {
             let actual = child(value)?;
-            if check.schema.is_some() || check.ty.materialize()? != Type::UInt || !body_type_matches_ground(&actual, &Type::UInt) { return Err(IrVerifyError::new("generic map key check has an invalid unsigned contract")); }
-            SchemeType::Result(Box::new(SchemeType::Ground(Type::UInt)), Box::new(SchemeType::Ground(Type::Error)))
+            let expected = check.ty.materialize()?;
+            if check.schema.is_some() || expected.contains_any() || expected.contains_inference() || expected.contains_recovery() || expected.may_hold_resource() || !body_type_matches_ground(&actual, &expected) { return Err(IrVerifyError::new("generic storage check has an invalid ground contract")); }
+            SchemeType::Result(Box::new(SchemeType::Ground(expected)), Box::new(SchemeType::Ground(Type::Error)))
         }
         schema::ExprView::Try { value, .. } => {
-            let schema::ExprView::Require { check, .. } = decoder.expression_view(value.raw() as usize)? else { return Err(IrVerifyError::new("generic propagation has no checked unsigned map key")) };
-            if check.schema.is_some() || check.ty.materialize()? != Type::UInt { return Err(IrVerifyError::new("generic propagation has an invalid unsigned map key")); }
+            let schema::ExprView::Require { check, .. } = decoder.expression_view(value.raw() as usize)? else { return Err(IrVerifyError::new("generic propagation has no checked unsigned storage")) };
+            if check.schema.is_some() || check.ty.materialize()?.may_hold_resource() { return Err(IrVerifyError::new("generic propagation has an invalid ground storage contract")); }
             let actual = child(value)?;
-            let SchemeType::Result(ok, error) = actual else { return Err(IrVerifyError::new("generic unsigned map key check is not a result")) };
-            if *error != SchemeType::Ground(Type::Error) { return Err(IrVerifyError::new("generic unsigned map key error contract is invalid")); }
+            let SchemeType::Result(ok, error) = actual else { return Err(IrVerifyError::new("generic unsigned storage check is not a result")) };
+            if *error != SchemeType::Ground(Type::Error) { return Err(IrVerifyError::new("generic unsigned storage error contract is invalid")); }
             *ok
         }
         schema::ExprView::Method { receiver, name, args, .. } => {
@@ -1134,7 +1142,7 @@ fn verify_call_instantiations(
                 &mut budget,
                 0,
             )?;
-            if actual != expected {
+            if actual != expected && !matches!((actual.closed_ground_type(), expected.closed_ground_type()), (Some(actual), Some(expected)) if actual == expected) {
                 return Err(IrVerifyError::new(
                     "generic call result does not match its checked scheme fact",
                 ));
@@ -1999,18 +2007,25 @@ fn verify_instantiated_call_arguments(
                     )?;
                 }
             }
-            CheckedArgumentType::EmptyList(None) => {}
+            CheckedArgumentType::EmptyList(None) | CheckedArgumentType::EmptyMap => {}
         }
     }
     for (expected, expected_scheme_type, _, actual) in &checked_arguments {
-        let CheckedArgumentType::EmptyList(declared) = actual else {
-            continue;
+        let declared = match actual {
+            CheckedArgumentType::EmptyList(declared) => {
+                if expected_list_item(expected, false).is_none() {
+                    return Err(IrVerifyError::new("empty generic list argument has no concrete list contract"));
+                }
+                declared.as_ref()
+            }
+            CheckedArgumentType::EmptyMap => {
+                if !matches!(expected, Type::Map(_, _)) {
+                    return Err(IrVerifyError::new("empty generic map argument has no concrete map contract"));
+                }
+                None
+            }
+            _ => continue,
         };
-        if expected_list_item(expected, false).is_none() {
-            return Err(IrVerifyError::new(
-                "empty generic list argument has no concrete list contract",
-            ));
-        }
         if let Some(id) = expected_scheme_type {
             let (required_types, required_rows) = scheme_type_binders(
                 store,
@@ -2021,7 +2036,7 @@ fn verify_instantiated_call_arguments(
                 || !required_rows.is_subset(&binder_evidence.rows)
             {
                 return Err(IrVerifyError::new(
-                    "empty generic list argument has no independently checked binder evidence",
+                    "empty generic collection argument has no independently checked binder evidence",
                 ));
             }
         }
@@ -2271,6 +2286,7 @@ fn checked_argument_type(
                     CheckedArgumentType::ListItems(items)
                 }
                 CheckedArgumentType::EmptyList(_) => CheckedArgumentType::EmptyList(None),
+                CheckedArgumentType::EmptyMap => CheckedArgumentType::EmptyMap,
                 _ => return Ok(None),
             },
         };
@@ -2313,6 +2329,7 @@ fn checked_argument_type_inner(
         return Ok(Some(CheckedArgumentType::EmptyList(None)));
     }
     match decoder.expression_view(instruction)? {
+        schema::ExprView::EmptyMap => return Ok(Some(CheckedArgumentType::EmptyMap)),
         schema::ExprView::List(mut values) => {
             let mut item_types = Vec::new();
             for value in &mut values {
@@ -2335,7 +2352,7 @@ fn checked_argument_type_inner(
                         };
                         item_types.push(ty);
                     }
-                    CheckedArgumentType::EmptyList(_) => return Ok(None),
+                    CheckedArgumentType::EmptyList(_) | CheckedArgumentType::EmptyMap => return Ok(None),
                 }
             }
             return Ok(Some(CheckedArgumentType::ListItems(item_types)));
@@ -2392,7 +2409,7 @@ fn checked_argument_type_inner(
                     (false, CheckedArgumentType::EmptyList(Some(actual))) => {
                         item_types.push(actual);
                     }
-                    (false, CheckedArgumentType::EmptyList(None)) => return Ok(None),
+                    (false, CheckedArgumentType::EmptyList(None)) | (_, CheckedArgumentType::EmptyMap) => return Ok(None),
                 }
             }
             if item_types.is_empty() {
@@ -2562,6 +2579,7 @@ fn validate_annotated_initializer_type(
                 )?
         }
         CheckedArgumentType::EmptyList(None) => matches!(annotation, Type::List(_)),
+        CheckedArgumentType::EmptyMap => matches!(annotation, Type::Map(_, _)),
     };
     if !matches {
         return Err(IrVerifyError::new(
@@ -2997,7 +3015,7 @@ fn checked_expression_type_id(store: &FullStore, instruction: u32) -> Option<Typ
         .checked_expr_types
         .binary_search_by_key(&instruction, |fact| fact.instruction)
         .ok()
-        .map(|index| store.checked_expr_types[index].type_id)
+        .and_then(|index| { let fact = store.checked_expr_types[index]; fact.is_contract().then_some(fact.type_id) })
 }
 
 fn verify_scheme_argument_evidence(
@@ -3395,19 +3413,36 @@ fn decoder_for_function(store: &FullStore, function_index: usize) -> Result<Full
 }
 
 fn ensure_closed_type(ty: &Type) -> Result<(), IrVerifyError> {
-    if ty.contains_inference() || ty.contains_recovery() {
-        return Err(IrVerifyError::new(
-            "scheme type contains an inference or recovery type",
-        ));
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        match ty {
+            Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid => return Err(IrVerifyError::new("scheme type contains an inference, recovery, or builtin parameter type")),
+            Type::List(inner) | Type::Stream(inner) | Type::Set(inner) | Type::Optional(inner) => pending.push(inner),
+            Type::Map(key, value) | Type::Result(key, value) => { pending.push(key); pending.push(value); }
+            Type::Record(fields) => pending.extend(fields.values()),
+            Type::Union(members) => pending.extend(members),
+            Type::Validated(validated) => pending.push(validated.base()),
+            Type::Callable(callable) => { pending.push(&callable.sig.return_ty); pending.extend(callable.sig.params.iter().map(|parameter| &parameter.ty)); }
+            Type::Module(module) => {
+                for export in module.values() {
+                    match export {
+                        crate::sema::types::ModuleExportType::Value { ty, .. } => pending.push(ty),
+                        crate::sema::types::ModuleExportType::Pure { sig, .. } | crate::sema::types::ModuleExportType::Proc { sig, .. } => { pending.push(&sig.return_ty); pending.extend(sig.params.iter().map(|parameter| &parameter.ty)); }
+                        crate::sema::types::ModuleExportType::GenericPure { .. } => {}
+                    }
+                }
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
 
-fn ensure_substitution_type(ty: &Type) -> Result<(), IrVerifyError> {
+pub(super) fn ensure_substitution_type(ty: &Type) -> Result<(), IrVerifyError> {
     ensure_closed_type(ty)?;
     if ty.contains_any() {
         return Err(IrVerifyError::new(
-            "generic call substitution contains a dynamic type",
+            format!("generic call substitution contains dynamic type {ty}"),
         ));
     }
     Ok(())

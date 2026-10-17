@@ -18,6 +18,29 @@ assert digest({value: b"a", extra: false}).hex() == "ca978112ca1bbdcafac231b39a2
   )?
 }
 
+test test_typing_generic_body_retains_ordinary_ground_helper_syntax { |ctx|
+  test.expect(
+    ctx,
+    r"""type Action = pure(value: Int) -> Int
+pure target(value: Int) -> Int { value }
+pure offset(value: Int = 5) -> Int { value }
+pure rest(base: Int, ...items: List[Int]) -> Int { base + items.len() }
+pure helper(flag: Bool) -> Int {
+  let source = if flag { [1] } else { [2] }
+  let values = source.push(2)
+  let actions: List[Action] = [target]
+  let selected: List[Action] = [action for action in actions]
+  with value = Ok(selected[0](values[0])) {
+    return value + rest(offset(), @[3])
+  } else { |_| return 0 }
+}
+pure read(row) -> Int { let ignored = row.anchor; helper(true).bit_or(0) }
+assert read({anchor: false}) == 7
+""",
+    status: 0,
+  )?
+}
+
 test test_typing_generic_body_sequences_immutable_values_and_captures { |ctx|
   test.expect(
     ctx,
@@ -72,9 +95,33 @@ assert read(values, {key: 0}) == Ok("zero")
 let values: Map[UInt, Str] = {[0]: "zero"}
 let output = read(values, {key: -1})?
 """,
-    status: 1,
+    status: 3,
     stderr: ["schema", "UInt"],
   )?
+
+  for source in [
+    r"""pure minus(value: Int) -> Int { value - 1 }
+pure probe(row) -> Int { let key: UInt = minus(row.key); key }
+let value = probe({key: 0})
+""",
+    r"""pure minus(value: Int) -> Int { value - 1 }
+pure read(row) -> Result[UInt] { minus(row.key) }
+let value = read({key: 0})?
+""",
+    r"""type SourceOutput = {key: Int}
+type Output = {key: UInt}
+pure make(value: Int) -> SourceOutput { {key: value - 1} }
+pure read(row) -> Output { make(row.key) }
+let value = read({key: 0})
+""",
+  ] {
+    test.expect(ctx, source, status: 3, stderr: ["UInt"])?
+  }
+
+  test.expect(ctx, r"""pure make(value: Int) -> List[Int] { [value - 1] }
+pure read(row) -> List[UInt] { make(row.key) }
+let value = read({key: 0})
+""", status: 2, stderr: ["[check.type-mismatch]"])?
 
 }
 
@@ -89,9 +136,23 @@ pure fail(row) -> Int {
 }
 let output = fail({value: 0})
 """,
-    status: 1,
+    status: 3,
     stderr: ["integer-overflow"],
   )?
+  test.expect(
+    ctx,
+    r"""pure key(value: Int) -> Int { value }
+pure explode(value: Int) -> Int { 1 / value }
+pure write(values: Map[UInt, Int], row) -> Map[UInt, Int] {
+  values.set(key(row.key), explode(row.value))
+}
+let values: Map[UInt, Int] = {}
+let output = write(values, {key: -1, value: 0})
+""",
+    status: 3,
+    stderr: ["schema", "UInt"],
+  )?
+
 }
 
 test test_typing_generic_body_rejects_mutable_state_and_local_mutation { |ctx|

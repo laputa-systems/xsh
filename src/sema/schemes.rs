@@ -134,6 +134,7 @@ pub(crate) struct SchemeBodyFacts {
     expression_types: BTreeMap<ExprId, SchemeType>,
     tail_types: BTreeMap<StmtId, SchemeType>,
     registered_calls: BTreeMap<ExprId, Arc<RegisteredCallPlan>>,
+    read_bindings: BTreeSet<super::check::BindingId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -597,12 +598,22 @@ impl SchemeBodyFacts {
             expression_types,
             tail_types,
             registered_calls: BTreeMap::new(),
+            read_bindings: BTreeSet::new(),
         })
     }
 
     pub(crate) fn with_registered_calls(mut self, calls: BTreeMap<ExprId, Arc<RegisteredCallPlan>>) -> Self {
         self.registered_calls = calls;
         self
+    }
+
+    pub(crate) fn with_read_bindings(mut self, bindings: BTreeSet<super::check::BindingId>) -> Self {
+        self.read_bindings = bindings;
+        self
+    }
+
+    pub(crate) fn read_bindings(&self) -> &BTreeSet<super::check::BindingId> {
+        &self.read_bindings
     }
 
     pub(crate) fn registered_calls(&self) -> &BTreeMap<ExprId, Arc<RegisteredCallPlan>> {
@@ -632,6 +643,7 @@ impl SchemeBodyFacts {
                     .map(SchemeType::retained_bytes)
                     .sum::<usize>(),
             )
+            .saturating_add(self.read_bindings.len() * size_of::<super::check::BindingId>())
             .saturating_add(self.registered_calls.len() * size_of::<(ExprId, Arc<RegisteredCallPlan>)>())
             .saturating_add(self.registered_calls.values().map(|plan| plan.retained_bytes()).sum::<usize>())
             .saturating_add(self.tail_types.len() * size_of::<(StmtId, SchemeType)>())

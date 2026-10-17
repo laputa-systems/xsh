@@ -1723,6 +1723,9 @@ missing receiver type.
   Elements evaluate once in order, and a failure stops construction.
 - **Records.** Fields may be labeled, quoted (a quoted key containing a dot is
   one key), punned (`{name}`), or spread from a statically known record.
+  Later spreads replace earlier fields, and explicit fields after a spread
+  replace earlier fields. Every entry evaluates once in source order. An
+  explicit field repeated before any spread is an error.
 - **Maps.** A computed key `[expr]: value` makes a brace literal a map, as does
   a non-empty literal in a context expecting `Map`. Computed keys share one key
   domain; constant labels are `Str` keys. Later entries and spreads replace
@@ -3060,6 +3063,12 @@ defaulted parameters. Calls to user functions with defaulted or rest
 parameters remain outside this body subset. The checker reports
 `check.local-inference` for unsupported quantified body shapes. A fully
 concrete inferred signature has no such body restriction.
+
+Ordinary ground pure helpers called from a quantified body keep their usual
+syntax, including branches, loops, mutation, patterns, defaults, rest arguments,
+and collection callbacks. The compiler verifies their actual producers against
+the selected operation contracts. These helpers do not acquire quantified body
+restrictions.
 
 A checked value return keeps an explicit `Bool` value, including `false`.
 Closed ground `Result` returns preserve an existing result envelope or wrap a

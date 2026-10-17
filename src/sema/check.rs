@@ -1124,12 +1124,20 @@ impl PendingFunctionSig {
         }
     }
 
+    pub(super) fn generalized_read_bindings(&self) -> Option<&std::collections::BTreeSet<BindingId>> {
+        match &self.callable {
+            PendingCallable::Provisional(_) => None,
+            PendingCallable::Generalized(callable) => Some(&callable.read_bindings),
+        }
+    }
+
     pub(super) fn generalize(
         &mut self,
         callable: Arc<super::schemes::CallableScheme>,
         body_types: BTreeMap<ExprId, super::schemes::SchemeType>,
         tail_types: BTreeMap<StmtId, super::schemes::SchemeType>,
         registered_calls: BTreeMap<ExprId, Arc<super::schemes::RegisteredCallPlan>>,
+        read_bindings: std::collections::BTreeSet<BindingId>,
     ) {
         assert!(
             matches!(self.callable, PendingCallable::Provisional(_)),
@@ -1140,6 +1148,7 @@ impl PendingFunctionSig {
             body_types,
             tail_types,
             registered_calls,
+            read_bindings,
         });
     }
 }
@@ -1150,6 +1159,7 @@ struct GeneralizedCallable {
     body_types: BTreeMap<ExprId, super::schemes::SchemeType>,
     tail_types: BTreeMap<StmtId, super::schemes::SchemeType>,
     registered_calls: BTreeMap<ExprId, Arc<super::schemes::RegisteredCallPlan>>,
+    read_bindings: std::collections::BTreeSet<BindingId>,
 }
 
 #[derive(Clone, Debug)]

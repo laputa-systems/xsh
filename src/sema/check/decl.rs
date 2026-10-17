@@ -31,10 +31,12 @@ fn collect_body_type_facts(
     program: &ArenaProgram,
     body: BlockId,
     checked: &BTreeMap<Span, Type>,
+    bindings: &super::ResolvedBindings,
 ) -> (
     BTreeMap<ExprId, Type>,
     BTreeMap<StmtId, Type>,
     std::collections::BTreeSet<Span>,
+    std::collections::BTreeSet<super::BindingId>,
 ) {
     let arena = &program.arena;
     let mut pending = vec![ArenaChild::Block(body)];
@@ -100,7 +102,8 @@ fn collect_body_type_facts(
             | ArenaChild::BuilderBlock(_) => {}
         }
     }
-    (types, tail_types, expression_spans)
+    let reads = expressions.iter().filter_map(|expression| bindings.expressions.get(expression)).chain(statements.iter().filter_map(|statement| bindings.tails.get(statement))).copied().collect();
+    (types, tail_types, expression_spans, reads)
 }
 
 impl Checker {
@@ -136,8 +139,8 @@ impl Checker {
                 .cloned()
                 .unwrap_or_else(|| shape.return_ty().clone()),
         );
-        let (body_types, tail_types, expression_spans) =
-            collect_body_type_facts(program, def.body, &self.expr_types);
+        let (body_types, tail_types, expression_spans, read_bindings) =
+            collect_body_type_facts(program, def.body, &self.expr_types, &self.resolved_bindings);
         let calls = expression_spans.iter().filter_map(|&span| {
             self.pending_call_instantiations.get(&span).map(|(callable, instantiated)| {
                 (span, (Arc::clone(callable), instantiated.clone()))
@@ -330,7 +333,7 @@ impl Checker {
         for &expression in registered_calls.keys() { self.api_calls.remove(&program.arena.expr(expression).span); }
         self.declaration_inference
             .pending_mut(declaration)?
-            .generalize(callable, generalized_body_types, generalized_tail_types, registered_calls);
+            .generalize(callable, generalized_body_types, generalized_tail_types, registered_calls, read_bindings);
         for (span, instantiation) in generalized_calls {
             let previous = self.call_instantiations.insert(span, instantiation);
             assert!(previous.is_none(), "a call instantiation is published once");
@@ -475,7 +478,7 @@ impl Checker {
                 pending.generalized_body_types()?.clone(),
                 pending.generalized_tail_types()?.clone(),
             ) {
-                Ok(facts) => Some(facts.with_registered_calls(pending.generalized_registered_calls()?.clone())),
+                Ok(facts) => Some(facts.with_registered_calls(pending.generalized_registered_calls()?.clone()).with_read_bindings(pending.generalized_read_bindings()?.clone())),
                 Err(_) => {
                     let message = "generic function body has a type outside its checked scheme";
                     self.error(

@@ -1952,15 +1952,13 @@ impl Checker {
                 ArenaRecordFieldKind::Spread { expr, span } => {
                     has_spread = true;
                     last_span = arena.arena.span(*span);
-                    // A spread copies fields, so a validated record spreads
-                    // as the record it is and the result is structural.
                     let ty = self
                         .check_expr_arena(arena, source, *expr, None)
                         .into_unvalidated();
                     match ty {
                         Type::Record(spread_fields) => {
                             for (k, v) in spread_fields.iter() {
-                                record.entry(*k).or_insert_with(|| v.clone());
+                                record.insert(*k, v.clone());
                             }
                         }
                         Type::Any => self.reject_dynamic_use("a record spread", None, arena.arena.expr(*expr).span),
