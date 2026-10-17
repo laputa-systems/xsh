@@ -1,0 +1,3 @@
+running 1 tests
+tests/xsh/stdlib/process.xsh::test_process_command_argv_evaluates_named_operands_in_written_order ... ok 4ms
+test result: ok. 1 passed; 0 failed; 0 skipped

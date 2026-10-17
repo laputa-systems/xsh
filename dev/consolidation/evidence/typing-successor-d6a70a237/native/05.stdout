@@ -1,0 +1,13 @@
+running 11 tests
+tests/xsh/typing-capability-witnesses.xsh::test_typing_dynamic_values_do_not_gain_a_concrete_type ... ok 4ms
+tests/xsh/typing-capability-witnesses.xsh::test_typing_annotated_projection_missing_field_remains_rejected ... ok 5ms
+tests/xsh/typing-capability-witnesses.xsh::test_typing_identity_and_open_record_projection ... ok 4ms
+tests/xsh/typing-capability-witnesses.xsh::test_typing_concrete_module_index_beside_generic_export ... ok 10ms
+tests/xsh/typing-capability-witnesses.xsh::test_typing_identity_rejects_a_wrong_context ... ok 3ms
+tests/xsh/typing-capability-witnesses.xsh::test_typing_open_record_projection_requires_the_projected_field ... ok 4ms
+tests/xsh/typing-capability-witnesses.xsh::test_typing_generic_module_pure_is_not_a_value ... ok 13ms
+tests/xsh/typing-capability-witnesses.xsh::test_typing_recursive_parameter_conflicts_in_both_orders ... ok 6ms
+tests/xsh/typing-capability-witnesses.xsh::test_typing_recursive_parameters_infer_one_concrete_monotype ... ok 8ms
+tests/xsh/typing-capability-witnesses.xsh::test_typing_recursive_parameters_need_declaration_evidence ... ok 5ms
+tests/xsh/typing-capability-witnesses.xsh::test_typing_exported_scheme_is_independent_of_other_importers ... ok 31ms
+test result: ok. 11 passed; 0 failed; 0 skipped

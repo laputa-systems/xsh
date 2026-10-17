@@ -1,0 +1,14 @@
+0	exact:tests/xsh/tooling-test.xsh::test_runner_cov_list_does_not_execute_tests
+0	exact:tests/xsh/tooling-test.xsh::test_runner_cov_exact_prints_coverage_sections
+0	exact:tests/xsh/tooling-test.xsh::test_runner_cov_api_opt_in_prints_api_sections
+0	exact:tests/xsh/tooling-test.xsh::test_runner_cov_json_out_writes_structured_report
+0	file:tests/xsh/typing-capability-witnesses.xsh
+0	file:tests/xsh/rank1-inference.xsh
+0	exact:tests/xsh/size-literals.xsh::test_size_literal_is_a_plain_unsigned_integer
+0	exact:tests/xsh/size-literals.xsh::test_size_literal_binding_is_unsigned
+0	file:tests/xsh/stdlib/process_frames.xsh
+0	frames-file:tests/xsh/stdlib/process_frames.xsh
+0	exact:tests/xsh/stdlib/process.xsh::test_process_command_construction_preserves_operand_order
+0	frames-exact:tests/xsh/stdlib/process.xsh::test_process_command_construction_preserves_operand_order
+0	exact:tests/xsh/stdlib/process.xsh::test_process_command_argv_evaluates_named_operands_in_written_order
+0	frames-exact:tests/xsh/stdlib/process.xsh::test_process_command_argv_evaluates_named_operands_in_written_order

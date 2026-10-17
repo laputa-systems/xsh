@@ -1,0 +1,6 @@
+warning: File system loop found: /work/core/tests/data/grep/fx/dl/alias/up points to an ancestor /work/core/tests/data/grep/fx/dl
+warning: File system loop found: /work/core/tests/data/grep/fx/dl/real/up points to an ancestor /work/core/tests/data/grep/fx/dl
+   Compiling xsh v0.0.1 (/work)
+   Compiling syscalls v0.8.1
+   Compiling xsht v0.0.1 (/work/crates/xsht)
+    Finished `verification` profile [optimized] target(s) in 2m 33s

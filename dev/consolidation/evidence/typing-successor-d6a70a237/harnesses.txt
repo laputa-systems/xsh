@@ -1,0 +1,2 @@
+xsh=/target/x86_64-unknown-linux-musl/debug/build/xsh/692c8c084af82ba2/out/xsh-692c8c084af82ba2
+xsht=/target/x86_64-unknown-linux-musl/debug/build/xsht/2894c094db84d459/out/xsht-2894c094db84d459
