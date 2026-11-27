@@ -53,13 +53,13 @@ for row in rows { print $row }
   assert output.stdout == "row\n"
   assert "err: `sh` exited 7" in output.stderr
 
-  let accepted = test.run_script(
+  let accepted = test.expect(
     ctx,
     r"""let rows = run.stream --text --accept=[7] sh -c "printf 'row\\n'; exit 7" ?
 for row in rows { print $row }
 """,
+    status: 0,
   )?
-  assert accepted.success, accepted.stderr
   assert accepted.stdout == "row\n"
 
   let rejected = test.run_script(
@@ -111,8 +111,7 @@ match outcome {
   else => exit 98
 }
 """
-  let output = test.run_script(ctx, source, [ready, acknowledged])?
-  assert output.success, output.stderr
+  let output = test.expect(ctx, source, status: 0, args: [ready, acknowledged])?
   assert output.stdout == "\x01timeout\n"
 }
 
@@ -165,8 +164,7 @@ for chunk in rows {
   }
 }
 """
-  let output = test.run_script(ctx, source, [ready, acknowledged, completed])?
-  assert output.success, output.stderr
+  let output = test.expect(ctx, source, status: 0, args: [ready, acknowledged, completed])?
   assert output.stdout == "\x01\x02"
 }
 
@@ -206,8 +204,7 @@ match outcome {
 assert ! started.exists()?
 print "not spawned"
 """
-  let output = test.run_script(ctx, source, [started])?
-  assert output.success, output.stderr
+  let output = test.expect(ctx, source, status: 0, args: [started])?
   assert output.stdout == "not spawned\n"
 }
 
@@ -238,8 +235,7 @@ while ! survived.exists()? and attempts < 5000 { time.sleep(1ms)?; attempts += 1
 assert survived.exists()?
 print "survived"
 """
-  let output = test.run_script(ctx, source, [ready, acknowledged, survived])?
-  assert output.success, output.stderr
+  let output = test.expect(ctx, source, status: 0, args: [ready, acknowledged, survived])?
   assert output.stdout == "survived\n"
 }
 
@@ -266,8 +262,7 @@ while ! survived.exists()? and attempts < 5000 { time.sleep(1ms)?; attempts += 1
 assert survived.exists()?
 print "survived"
 """
-  let output = test.run_script(ctx, source, [acknowledged, survived])?
-  assert output.success, output.stderr
+  let output = test.expect(ctx, source, status: 0, args: [acknowledged, survived])?
   assert output.stdout == "survived\n"
 }
 

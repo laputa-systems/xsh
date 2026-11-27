@@ -22,8 +22,7 @@ test test_inferred_lists_do_not_invent_unvalidated_any_fields { |ctx|
 }
 """,
   ] {
-    let output = test.run_script(ctx, prefix + body)?
-    assert output.status == 2
+    let output = test.expect(ctx, prefix + body, status: 2)?
     assert output.stdout == ""
   }
 }

@@ -3,7 +3,7 @@ proc typing_module_fixture(ctx: TestContext, name: Str) [fs, error] -> Result[St
 }
 
 test test_typing_identity_and_open_record_projection { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""pure identity(value) {
   value
@@ -30,12 +30,12 @@ assert numeric_name == 42
 assert boolean_name == false
 assert !boolean_name
 """,
-    [],
-    {},
-    b"",
-    "typing-relationships.xsh",
+    status: 0,
+    args: [],
+    env: {},
+    stdin: b"",
+    name: "typing-relationships.xsh",
   )?
-  assert output.success, output.stderr
   assert output.stdout == ""
 }
 
@@ -284,8 +284,15 @@ pure count_words(text: Str) -> Int {
 assert count_words(" a b\nc ") == 3
 """
   for source in [annotated, annotated.replace("text: Str", with: "text")] {
-    let output = test.run_script(ctx, source, [], {}, b"", "typing-host-result-anchor.xsh")?
-    assert output.success, output.stderr
+    let output = test.expect(
+      ctx,
+      source,
+      status: 0,
+      args: [],
+      env: {},
+      stdin: b"",
+      name: "typing-host-result-anchor.xsh",
+    )?
     assert output.stdout == ""
   }
 }
@@ -308,8 +315,7 @@ test test_typing_host_constraints_follow_chains_and_body_order { |ctx|
 pure anchor(value: Str) -> Bool { value == "x" }
 assert replace("a\tb") == "a b"
 """
-    let output = test.run_script(ctx, source, [], {}, b"", "typing-host-constraints.xsh")?
-    assert output.success, output.stderr
+    let output = test.expect(ctx, source, status: 0, args: [], env: {}, stdin: b"", name: "typing-host-constraints.xsh")?
     assert output.stdout == ""
   }
 }
@@ -407,7 +413,7 @@ let rejected = number(true)
     status: 2,
     stderr: ["[check.callable-mismatch]"],
   )?
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""type Row = {value: Int}
 pure record_keys(value: Row) -> List[Str] { value.keys() }
@@ -419,11 +425,11 @@ assert map_keys(map.empty()).len() == 0
 assert signed(2) == 2.0
 assert unsigned(2) == 2.0
 """,
-    [],
-    {},
-    b"",
-    "typing-host-domain-controls.xsh",
+    status: 0,
+    args: [],
+    env: {},
+    stdin: b"",
+    name: "typing-host-domain-controls.xsh",
   )?
-  assert output.success, output.stderr
   assert output.stdout == ""
 }

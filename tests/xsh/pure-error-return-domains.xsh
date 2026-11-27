@@ -46,9 +46,7 @@ let result = attempt(true, 7)
 match result { Err(problem) => print $problem.message; Ok(_) => print "unexpected" }
 """,
   ] {
-    let output = test.run_script(ctx, source)?
-    assert output.status == 2, output.stderr
-    assert "[check.type-mismatch]" in output.stderr, output.stderr
+    let output = test.expect(ctx, source, status: 2, stderr: ["[check.type-mismatch]"])?
     assert "compact.indexed-build" not in output.stderr, output.stderr
   }
 }
