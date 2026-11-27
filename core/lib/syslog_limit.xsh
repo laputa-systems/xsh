@@ -142,7 +142,7 @@ pure evict_oldest(limiter: Limiter) -> Limiter {
   var order = limiter.order
   senders = senders.remove(order[oldest])
   order = order.remove(oldest)
-  {...limiter, senders: senders, order: order, oldest: oldest + 1, counters: {...limiter.counters, evicted_senders: limiter.counters.evicted_senders + 1}}
+  {...limiter, senders: senders, order: order, oldest: oldest + 1, counters.evicted_senders: limiter.counters.evicted_senders + 1}
 }
 
 pure admitted(limiter: Limiter, key: Str, known: Bool, sender_allowed_at: Int, global_allowed_at: Int) -> Admission {
