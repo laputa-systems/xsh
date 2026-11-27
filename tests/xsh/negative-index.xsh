@@ -196,7 +196,7 @@ show([1, 2, 3], {rows: [[4], [5]]})
 }
 
 test test_inferred_range_storage_preserves_guarded_last_element_reads { |ctx|
-  let output = test.run_script(
+  test.expect(
     ctx,
     r"""type Span = {first: Int, last: Int}
 proc ranges(spans: List[Span]) -> List[Span] {
@@ -213,6 +213,6 @@ proc ranges(spans: List[Span]) -> List[Span] {
 assert ranges([{first: 1, last: 2}, {first: 3, last: 4}]) == [{first: 1, last: 2}, {first: 3, last: 4}]
 assert ranges([{first: 2, last: 4}, {first: 1, last: 3}]) == [{first: 1, last: 4}]
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
 }

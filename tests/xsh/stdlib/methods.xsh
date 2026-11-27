@@ -78,12 +78,15 @@ items -= [2]
 }
 
 test test_empty_map_set_retains_its_receiver_domain { |ctx|
-  let result = test.run_script(ctx, r"""
+  let result = test.expect(
+    ctx,
+    r"""
 var table: Map[List[Int]] = map.empty().set("entry", [1])
 let values = table.get("entry")?
 print values[0]
-""")?
-  assert result.success, result.stderr
+""",
+    status: 0,
+  )?
   assert result.stdout == "1\n"
 }
 

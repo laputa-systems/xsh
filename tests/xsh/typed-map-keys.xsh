@@ -264,8 +264,11 @@ proc main() [io, error] {
     assert ! ("captured" in output.stdout), f"{site}: {output.stdout}"
     assert ! ("unexpected" in output.stdout), f"{site}: {output.stdout}"
   }
-  let propagated = test.run_script(ctx, """proc keyed(values: Map[UInt, Str], key: Int) [io, error] -> Str { values[key] }""" + caller)?
-  assert propagated.success, propagated.stderr
+  let propagated = test.expect(
+    ctx,
+    """proc keyed(values: Map[UInt, Str], key: Int) [io, error] -> Str { values[key] }""" + caller,
+    status: 0,
+  )?
   assert propagated.stdout == "one\ncaptured\n", propagated.stdout
 }
 
@@ -296,7 +299,9 @@ proc main() [io] {
     assert output.stdout == "ok\nerr schema check failed: expected UInt, found Int\n", f"{site}: {output.stdout}"
   }
 
-  let captured = test.run_script(ctx, r"""proc captured(values: Map[UInt, Str], key: Int) {
+  let captured = test.expect(
+    ctx,
+    r"""proc captured(values: Map[UInt, Str], key: Int) {
   match try { values[key] } {
     Ok(value) => value
     Err(_) => "caught"
@@ -315,8 +320,9 @@ proc main() [io, error] {
   assert retried(values, 1) == Ok("one")
   assert retried(values, -1) == Ok("caught")
 }
-""")?
-  assert captured.success, captured.stderr
+""",
+    status: 0,
+  )?
   assert captured.stdout == "", captured.stdout
 }
 
@@ -358,7 +364,9 @@ proc main() [io, error] {
 }
 
 test test_retained_get_preserves_signed_map_and_list_keys { |ctx|
-  let output = test.run_script(ctx, r"""pure keyed(values, key: Int) { let _ = values.get(key); "kept" }
+  let output = test.expect(
+    ctx,
+    r"""pure keyed(values, key: Int) { let _ = values.get(key); "kept" }
 pure grown(items, extra) { items.push(extra).len() }
 proc main() [io, error] {
   let signed: Map[Int, Str] = {[-1]: "negative"}
@@ -366,25 +374,31 @@ proc main() [io, error] {
   print keyed(["one"], -1)
   print grown([1, 2], 3)
 }
-""")?
-  assert output.success, output.stderr
+""",
+    status: 0,
+  )?
   assert output.stdout == "kept\nkept\n3\n", output.stdout
 }
 
 test test_retained_get_captures_key_validation_locally { |ctx|
-  let output = test.run_script(ctx, r"""pure keyed(values, key: Int) { match try { values.get(key) } { Ok(_) => "ok"; Err(_) => "caught" } }
+  let output = test.expect(
+    ctx,
+    r"""pure keyed(values, key: Int) { match try { values.get(key) } { Ok(_) => "ok"; Err(_) => "caught" } }
 proc main() [io, error] {
   let values: Map[UInt, Str] = {[1]: "one"}
   print keyed(values, 1)
   print keyed(values, -1)
 }
-""")?
-  assert output.success, output.stderr
+""",
+    status: 0,
+  )?
   assert output.stdout == "ok\ncaught\n", output.stdout
 }
 
 test test_typed_map_pure_result_and_local_error_boundaries_remain_catchable { |ctx|
-  let output = test.run_script(ctx, r"""pure ground(values: Map[UInt, Result[Str]], key: Int) -> Result[Str] { values[key] }
+  let output = test.expect(
+    ctx,
+    r"""pure ground(values: Map[UInt, Result[Str]], key: Int) -> Result[Str] { values[key] }
 pure optional(values: Map[UInt, Result[Int]?], key: Int) -> Result[Int]? { values[key] }
 pure generic(values, key: Int) { values[key] }
 pure explicit(value: Int) -> Result[UInt] { value.require(UInt) }
@@ -417,8 +431,9 @@ proc main() [error] {
   assert retried(values, 1) == "one"
   assert retried(values, -1) == "caught"
 }
-""")?
-  assert output.success, output.stderr
+""",
+    status: 0,
+  )?
   assert output.stdout == "", output.stdout
 }
 
@@ -459,12 +474,15 @@ print "executed"
     assert ! rejected.success, operation
     assert "UInt map key validation error is outside the callable Result contract" in rejected.stderr, rejected.stderr
     assert rejected.stdout == "", rejected.stdout
-    let accepted = test.run_script(ctx, f"""pure keyed(values: Map[UInt, Str], key: UInt, marker) {{ {operation}; marker }}
+    test.expect(
+      ctx,
+      f"""pure keyed(values: Map[UInt, Str], key: UInt, marker) {{ {operation}; marker }}
 let values: Map[UInt, Str] = {{[1]: "one"}}
 let payload: Result[Int, Str] = Err("payload")
 assert keyed(values, 1, payload) == payload
-""")?
-    assert accepted.success, accepted.stderr
+""",
+      status: 0,
+    )?
   }
   for operation in ["values.get(key: key)", "values.get(...{key: key})"] {
     let fatal = test.run_script(ctx, f"""pure keyed(values: Map[UInt, Str], key: Int, marker) {{ let _ = {operation}; marker }}
@@ -475,7 +493,9 @@ print (try {{ keyed(values, -1, "one") }} ?? "captured")
     assert "schema check failed: expected UInt, found Int" in fatal.stderr, fatal.stderr
     assert fatal.stdout == "", fatal.stdout
   }
-  let valid = test.run_script(ctx, r"""pure keyed(values: Map[UInt, Str], key: UInt, marker) { let _ = values.get(key); marker }
+  test.expect(
+    ctx,
+    r"""pure keyed(values: Map[UInt, Str], key: UInt, marker) { let _ = values.get(key); marker }
 pure captured(values: Map[UInt, Str], key: Int, marker) { let _ = try { values.get(key) }; marker }
 pure propagated(values: Map[UInt, Str], key: Int, marker) { let _ = values.get(key); marker }
 pure late_list(values, key: Int, marker) { let _ = values.get(key); let typed: List[Str] = values; marker }
@@ -493,8 +513,9 @@ let caught = late_capture(values, -1, payload)
 assert caught.marker == payload
 assert caught.captured
 assert match propagated(values, -1, errors) { Err(_) => true; Ok(_) => false }
-""")?
-  assert valid.success, valid.stderr
+""",
+    status: 0,
+  )?
   let late = test.run_script(ctx, r"""pure keyed(values, key: Int, marker) {
   let _ = values.get(key)
   let typed: Map[UInt, Str] = values
@@ -511,7 +532,9 @@ print "executed"
 }
 
 test test_generic_map_key_capture_preserves_nested_guard_scope { |ctx|
-  let output = test.run_script(ctx, r"""pure guarded(values: Map[UInt, Str]?, key: Int, marker) {
+  test.expect(
+    ctx,
+    r"""pure guarded(values: Map[UInt, Str]?, key: Int, marker) {
   let caught = try { if let present = values { let _ = present.get(...{key: key}) }; assert true }
   {marker: marker, captured: match caught { Err(error) => error.message == "schema check failed: expected UInt, found Int"; Ok(_) => false }}
 }
@@ -526,12 +549,15 @@ assert ! valid.captured
 assert absent.marker == payload
 assert invalid.marker == payload
 assert valid.marker == payload
-""")?
-  assert output.success, output.stderr
+""",
+    status: 0,
+  )?
 }
 
 test test_late_map_method_key_validation_keeps_proc_completion { |ctx|
-  let output = test.run_script(ctx, r"""proc map_key(values, key: Int) {
+  test.expect(
+    ctx,
+    r"""proc map_key(values, key: Int) {
   let _ = values.get(key)
   let typed: Map[UInt, Str] = values
   "one"
@@ -547,8 +573,9 @@ proc main() [error] {
   assert match map_key(values, -1) { Err(error) => error.message == "schema check failed: expected UInt, found Int"; Ok(_) => false }
   assert list_key(["one"], -1)? == "one"
 }
-""")?
-  assert output.success, output.stderr
+""",
+    status: 0,
+  )?
 }
 
 test test_known_unsigned_map_infers_the_typed_key_boundary { |ctx|

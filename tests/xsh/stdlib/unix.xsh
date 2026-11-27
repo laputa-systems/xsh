@@ -120,8 +120,7 @@ let member_ids = session_and_group(member.pid)?
 assert member_ids[1] == member.pid
 assert member_ids[0] == session_and_group(own)?[0]
 """
-  let result = test.run_script(ctx, script)?
-  assert result.success, result.stderr
+  test.expect(ctx, script, status: 0)?
 }
 
 test test_unix_shutdown_process_groups_preserves_other_exits_and_escalates_stubborn_groups { |ctx|

@@ -14,9 +14,6 @@ test test_random_bytes {
 }
 
 test test_random_effect { |ctx|
-  let rejected = test.run_script(ctx, "pure draw() -> Result[Bytes] { random.bytes(1) }\n")?
-  assert rejected.status == 2
-  assert "check.pure-effect" in rejected.stderr, rejected.stderr
-  let accepted = test.run_script(ctx, "proc draw() [env] -> Result[Bytes] { random.bytes(1) }\nlet _ = draw()\n")?
-  assert accepted.status == 0, accepted.stderr
+  test.expect(ctx, "pure draw() -> Result[Bytes] { random.bytes(1) }\n", status: 2, stderr: ["check.pure-effect"])?
+  test.expect(ctx, "proc draw() [env] -> Result[Bytes] { random.bytes(1) }\nlet _ = draw()\n", status: 0)?
 }

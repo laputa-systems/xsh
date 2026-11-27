@@ -143,8 +143,15 @@ test test_util_linux_lscpu_json_summary_keeps_field_values_as_strings { |ctx|
   defer root.close()
   write_cpu_fixture(root)
   let source = fp"{ctx.core_dir}/lscpu.xsh".read_text()?
-  let output = test.run_script(ctx, source, ["--json", "--sysroot", f"{dir}"], {XSH_MODULE_PATH: ctx.core_dir}, b"", "lscpu")?
-  assert output.success, output.stderr
+  let output = test.expect(
+    ctx,
+    source,
+    status: 0,
+    args: ["--json", "--sysroot", f"{dir}"],
+    env: {XSH_MODULE_PATH: ctx.core_dir},
+    stdin: b"",
+    name: "lscpu",
+  )?
   let document = json.decode(output.stdout)?.require(CpuSummaryDocument)?
   assert {field: "Architecture:", data: system.uname()?.machine} in document.lscpu
   assert {field: "CPU(s):", data: "2"} in document.lscpu

@@ -7,8 +7,7 @@ type Plugin = module {
 test test_empty_module_static_use { |ctx|
   let root = test.temp_dir(ctx, name: "empty-static")?
   fp"{root}/empty.xsh".write("")
-  let output = test.run_script(ctx, "use empty\n", [], {XSH_MODULE_PATH: root})?
-  assert output.success, output.stderr
+  test.expect(ctx, "use empty\n", status: 0, args: [], env: {XSH_MODULE_PATH: root})?
 }
 
 test test_empty_module_dynamic_load { |ctx|
@@ -18,21 +17,18 @@ test test_empty_module_dynamic_load { |ctx|
   let _ = module.load(module_file)?
   let wrapper = fp"{root}/wrapper.xsh"
   wrapper.write("use empty\n")
-  let output = test.run_script(ctx, f"let _ = module.load(p\"{wrapper}\")?\n", [], {XSH_MODULE_PATH: root})?
-  assert output.success, output.stderr
+  test.expect(ctx, f"let _ = module.load(p\"{wrapper}\")?\n", status: 0, args: [], env: {XSH_MODULE_PATH: root})?
 }
 
 test test_comment_only_module_imports { |ctx|
   let root = test.temp_dir(ctx, name: "empty-comments")?
   let module_file = fp"{root}/comments.xsh"
   module_file.write("  \n# comment\n\n")
-  let output = test.run_script(ctx, "use comments\n", [], {XSH_MODULE_PATH: root})?
-  assert output.success, output.stderr
+  test.expect(ctx, "use comments\n", status: 0, args: [], env: {XSH_MODULE_PATH: root})?
   let _ = module.load(module_file)?
   let wrapper = fp"{root}/wrapper.xsh"
   wrapper.write("use comments\n")
-  let dynamic = test.run_script(ctx, f"let _ = module.load(p\"{wrapper}\")?\n", [], {XSH_MODULE_PATH: root})?
-  assert dynamic.success, dynamic.stderr
+  test.expect(ctx, f"let _ = module.load(p\"{wrapper}\")?\n", status: 0, args: [], env: {XSH_MODULE_PATH: root})?
 }
 
 test test_module_load { |ctx|
@@ -538,7 +534,7 @@ export proc reload_then_increment(plugin_path: Path, replacement: Str) [fs, erro
   Ok(count + 1)
 }
 """
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""type ReloadingModule = module {
   export proc reload_then_increment(plugin_path: Path, replacement: Str) [fs, error] -> Result[Int, Error]
@@ -548,10 +544,10 @@ let plugin_path = Path(args[0])
 let loaded = module.load(plugin_path)?.require(ReloadingModule)?
 print ${loaded.reload_then_increment(plugin_path, args[1])?}
 """,
-    [plugin_path, replacement],
-    {XSH_MODULE_PATH: root},
+    status: 0,
+    args: [plugin_path, replacement],
+    env: {XSH_MODULE_PATH: root},
   )?
-  assert output.success, output.stderr
   assert output.stdout == "2\n", output.stdout
 }
 
@@ -577,7 +573,7 @@ export pure outer() -> Int { report.value }
 ## Reads the nested lexical import.
 export pure nested() -> Int { inner.value() }
 """)
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""use caller as report
 
@@ -593,10 +589,10 @@ print ${loaded.nested()}
 print ${module.load(plugin_path)?.require(Captures)?.outer()}
 print ${report.value}
 """,
-    [plugin],
-    {XSH_MODULE_PATH: root},
+    status: 0,
+    args: [plugin],
+    env: {XSH_MODULE_PATH: root},
   )?
-  assert output.success, output.stderr
   assert output.stdout == "11\n22\n11\n99\n", output.stdout
 }
 
@@ -616,7 +612,7 @@ let nested = module.load(p"{leaf_path}")?.require(Reader)?
 ## Calls the module retained by the initializer.
 export pure value() -> Int {{ nested.value() }}
 """)
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""type Reader = module { export pure value() -> Int }
 let outer_path = Path(args[0])
@@ -624,10 +620,10 @@ let loaded = module.load(outer_path)?.require(Reader)?
 print ${loaded.value()}
 print ${module.load(outer_path)?.require(Reader)?.value()}
 """,
-    [outer_path],
-    {XSH_MODULE_PATH: root},
+    status: 0,
+    args: [outer_path],
+    env: {XSH_MODULE_PATH: root},
   )?
-  assert output.success, output.stderr
   assert output.stdout == "42\n42\n", output.stdout
 }
 
@@ -1925,15 +1921,20 @@ export let value: Int = shared.value
     fp"{root}/{name}.xsh".write(plugin)
   }
   let trace = fp"{root}/trace.tsv"
-  let result = test.run_script(ctx, f"""type Plugin = module {{
+  let result = test.expect(
+    ctx,
+    f"""type Plugin = module {{
   export let value: Int
 }}
 for name in ["a", "b", "c", "d", "e"] {{
   let plugin = module.load(fp"{root}/{{name}}.xsh")?.require(Plugin)?
   print ${{plugin.value}}
 }}
-""", [], {XSH_MODULE_PATH: root, XSH_W9_CACHE_TRACE: trace})?
-  assert result.success, result.stderr
+""",
+    status: 0,
+    args: [],
+    env: {XSH_MODULE_PATH: root, XSH_W9_CACHE_TRACE: trace},
+  )?
   assert result.stdout == "42\n42\n42\n42\n42\n", result.stdout
   var checked = 0
   var hits = 0
@@ -1973,7 +1974,9 @@ export let version: Int = shared.version
 """
   first.write(plugin)
   second.write(plugin)
-  let result = test.run_script(ctx, f"""use shared
+  let result = test.expect(
+    ctx,
+    f"""use shared
 type Plugin = module {{
   export let version: Int
 }}
@@ -1986,8 +1989,11 @@ p"{shared}".write(args[0])?
 print ${{module.load(second)?.require(Plugin)?.version}}
 print ${{module.load(first)?.require(Plugin)?.version}}
 print ${{module.load(first)?.require(Plugin)?.version}}
-""", [after], {XSH_MODULE_PATH: root})?
-  assert result.success, result.stderr
+""",
+    status: 0,
+    args: [after],
+    env: {XSH_MODULE_PATH: root},
+  )?
   assert result.stdout == "1\n1\n1\n2\n2\n2\n", result.stdout
   assert marker.read_text()? == "xxxxx", marker.read_text()?
 }
@@ -2018,14 +2024,19 @@ export let value: Int = shared.value
 """
   fp"{root}/a.xsh".write(plugin)
   fp"{root}/b.xsh".write(plugin)
-  let result = test.run_script(ctx, f"""type Plugin = module {{
+  let result = test.expect(
+    ctx,
+    f"""type Plugin = module {{
   export let value: Int
 }}
 print ${{module.load(p"{root}/a.xsh")?.require(Plugin)?.value}}
 p"{early}/choice.xsh".write(args[0])?
 print ${{module.load(p"{root}/b.xsh")?.require(Plugin)?.value}}
-""", [replacement], {XSH_MODULE_PATH: f"{early}:{late}"})?
-  assert result.success, result.stderr
+""",
+    status: 0,
+    args: [replacement],
+    env: {XSH_MODULE_PATH: f"{early}:{late}"},
+  )?
   assert result.stdout == "1\n2\n", result.stdout
 }
 
@@ -2035,14 +2046,19 @@ test test_module_load_import_cycles_report_each_edge { |ctx|
   fp"{root}/y.xsh".write("##! Y.\nuse x\n")
   fp"{root}/p.xsh".write("##! P.\nuse x\n")
   fp"{root}/q.xsh".write("##! Q.\nuse y\n")
-  let result = test.run_script(ctx, f"""for name in ["p", "q"] {{
+  let result = test.expect(
+    ctx,
+    f"""for name in ["p", "q"] {{
   match module.load(fp"{root}/{{name}}.xsh") {{
     Ok(_) => print "unexpected success"
     Err(error) => print ${{error.message}}
   }}
 }}
-""", [], {XSH_MODULE_PATH: root})?
-  assert result.success, result.stderr
+""",
+    status: 0,
+    args: [],
+    env: {XSH_MODULE_PATH: root},
+  )?
   assert f"{root}/y.xsh:2:1: parse.module-cycle" in result.stdout, result.stdout
   assert f"{root}/x.xsh:2:1: parse.module-cycle" in result.stdout, result.stdout
 }
@@ -2065,14 +2081,19 @@ test test_module_load_shared_diagnostics { |ctx|
   fp"{root}/a.xsh".write("##! A.\nuse shared\n")
   fp"{root}/b.xsh".write("##! B.\nuse shared\n")
   fp"{root}/c.xsh".write("##! C.\nuse shared\nlet a = missing_one\nlet b = missing_two\nlet c = missing_three\n")
-  let result = test.run_script(ctx, f"""for name in ["a", "b", "c"] {{
+  let result = test.expect(
+    ctx,
+    f"""for name in ["a", "b", "c"] {{
   match module.load(fp"{root}/{{name}}.xsh") {{
     Ok(_) => print "unexpected success"
     Err(error) => print ${{error.message}}
   }}
 }}
-""", [], {XSH_MODULE_PATH: root})?
-  assert result.success, result.stderr
+""",
+    status: 0,
+    args: [],
+    env: {XSH_MODULE_PATH: root},
+  )?
   assert result.stdout == f"""module `{root}/a.xsh` failed to check: {root}/shared.xsh:2:13: check.unresolved-name: unresolved name `missing_shared` (unresolved name)
 module `{root}/b.xsh` failed to check: {root}/shared.xsh:2:13: check.unresolved-name: unresolved name `missing_shared` (unresolved name)
 module `{root}/c.xsh` failed to check: {root}/shared.xsh:2:13: check.unresolved-name: unresolved name `missing_shared` (unresolved name); {root}/c.xsh:3:9: check.unresolved-name: unresolved name `missing_one` (unresolved name); {root}/c.xsh:4:9: check.unresolved-name: unresolved name `missing_two` (unresolved name); and 1 more
@@ -2084,14 +2105,19 @@ test test_module_load_shared_parse_diagnostics { |ctx|
   fp"{root}/shared.xsh".write("##! Shared.\nlet value =\n")
   fp"{root}/a.xsh".write("##! A.\nuse shared\n")
   fp"{root}/b.xsh".write("##! B.\nuse shared\n")
-  let result = test.run_script(ctx, f"""for name in ["a", "b"] {{
+  let result = test.expect(
+    ctx,
+    f"""for name in ["a", "b"] {{
   match module.load(fp"{root}/{{name}}.xsh") {{
     Ok(_) => print "unexpected success"
     Err(error) => print ${{error.message}}
   }}
 }}
-""", [], {XSH_MODULE_PATH: root})?
-  assert result.success, result.stderr
+""",
+    status: 0,
+    args: [],
+    env: {XSH_MODULE_PATH: root},
+  )?
   assert result.stdout == f"""module `{root}/a.xsh` failed to parse: {root}/a.xsh:2:1: parse.module-load: failed to load module (`{root}/shared.xsh` has parse errors); {root}/shared.xsh:2:12: parse.expected-expression: expected expression (expected expression)
 module `{root}/b.xsh` failed to parse: {root}/b.xsh:2:1: parse.module-load: failed to load module (`{root}/shared.xsh` has parse errors); {root}/shared.xsh:2:12: parse.expected-expression: expected expression (expected expression)
 """, result.stdout
@@ -2104,15 +2130,18 @@ test test_module_load_shared_imports_in_parallel { |ctx|
   for i in range(16) {
     fp"{root}/p{i}.xsh".write(plugin)
   }
-  let result = test.run_script(ctx, f"""type Plugin = module {{
+  let result = test.expect(
+    ctx,
+    f"""type Plugin = module {{
   export let value: Int
 }}
 let values = range(16) |> par-map(jobs: 4) {{ |i|
   module.load(fp"{root}/p{{i}}.xsh")?.require(Plugin)?.value
 }} |> collect()
 for value in values {{ print $value }}
-""")?
-  assert result.success, result.stderr
+""",
+    status: 0,
+  )?
   assert result.stdout == "42\n42\n42\n42\n42\n42\n42\n42\n42\n42\n42\n42\n42\n42\n42\n42\n", result.stdout
 }
 
@@ -2125,14 +2154,17 @@ test test_module_load_symlinked_import_diagnostic_paths { |ctx|
   fp"{real}/second.xsh".write("##! Second.\nuse shared\n")
   fp"{root}/a".symlink(to: real)
   fp"{root}/b".symlink(to: real)
-  let result = test.run_script(ctx, f"""for item in [p"{root}/a/first.xsh", p"{root}/b/second.xsh"] {{
+  let result = test.expect(
+    ctx,
+    f"""for item in [p"{root}/a/first.xsh", p"{root}/b/second.xsh"] {{
   match module.load(item) {{
     Ok(_) => print "unexpected success"
     Err(error) => print $error.message
   }}
 }}
-""")?
-  assert result.success, result.stderr
+""",
+    status: 0,
+  )?
   assert result.stdout == f"""module `{root}/a/first.xsh` failed to check: {root}/a/shared.xsh:2:13: check.unresolved-name: unresolved name `missing_shared` (unresolved name)
 module `{root}/b/second.xsh` failed to check: {root}/b/shared.xsh:2:13: check.unresolved-name: unresolved name `missing_shared` (unresolved name)
 """, result.stdout
