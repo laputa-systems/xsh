@@ -44,7 +44,7 @@ pure xsh_command(ctx: TestContext, lay: Layout, wrapper: Str, extra: List[Str], 
 ## `ulimit -n 40`, with extra arguments, and opens the readiness FIFO.
 export proc prepare(ctx: TestContext, lay: Layout, wrapper: Str = "", extra: List[Str] = [], stderr_file: Path? = null) [fs, process, net, time, error] -> Result[Prepared, Error] {
   let fifo = fp"{lay.root}/ready.fifo"
-  fifo.remove(missing_ok: true)
+  fifo.remove()
   fs.mkfifo(fifo, 0o600)
   let reader = unix.open_fd(fifo, nonblock: true)?
   let writer = unix.open_fd(fifo, write: true, nonblock: true)?

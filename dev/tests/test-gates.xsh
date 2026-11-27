@@ -10,7 +10,7 @@ use unix
 
 proc init_gate_repository(root: Path, repository: Path) [fs, process, env, error] -> Result[Unit, Error] {
   let dev = fp"{root}/dev"
-  dev.mkdir(parents: true)
+  dev.mkdir()
   fp"{dev}/gate_source.py".write(fp"{repository}/dev/gate_source.py".read_bytes()?)
   fp"{dev}/performance".mkdir()
   fp"{dev}/performance/results.py".write(fp"{repository}/dev/performance/results.py".read_bytes()?)
@@ -23,7 +23,7 @@ proc init_gate_repository(root: Path, repository: Path) [fs, process, env, error
 
 proc open_fixture_to_native_user(root: Path) [fs, process, error] -> Result[Unit, Error] {
   return when unix.id()?.euid != 0
-  fp"{root}/.work/tmp".mkdir(parents: true)
+  fp"{root}/.work/tmp".mkdir()
   for directory in [root, fp"{root}/.work", fp"{root}/.work/tmp", root.parent()] {
     let mode = if directory == root.parent() { "a+x" } else { "a+rwx" }
     let changed = run.capture --text chmod $mode $directory
@@ -33,7 +33,7 @@ proc open_fixture_to_native_user(root: Path) [fs, process, error] -> Result[Unit
 
 proc hand_to_native_user(root: Path) [fs, process, env, error] -> Result[Unit, Error] {
   return when unix.id()?.euid != 0
-  fp"{root}/.work/tmp".mkdir(parents: true)
+  fp"{root}/.work/tmp".mkdir()
   let owner = f"{env.get("HOST_UID")?.trim()}:{env.get("HOST_GID")?.trim()}"
   for step in [["chown", "-R", owner, root.display()], ["chmod", "a+x", root.parent().display()]] {
     let changed = run.capture --text @step
@@ -211,7 +211,7 @@ done
 exec '{python}' "$@"
 """, mode: 0o755)
   let products = fp"{root}/target/x86_64-unknown-linux-musl/verification"
-  products.mkdir(parents: true)
+  products.mkdir()
   fp"{products}/xsht".write("fixture\n", mode: 0o755)
   init_gate_repository(root, repository)
   let inherited = env.get_or("PATH", "")?
@@ -1597,7 +1597,7 @@ test test_evidence_recorded_in_the_container_is_current_on_the_host { |ctx|
   for root in [container, host] {
     fp"{root}/dev".mkdir()
     fp"{root}/dev/gate_product.xsh".write(fp"{repository}/dev/gate_product.xsh".read_bytes()?)
-    fp"{root}/target/x86_64-unknown-linux-musl/verification".mkdir(parents: true)
+    fp"{root}/target/x86_64-unknown-linux-musl/verification".mkdir()
     fp"{root}/{relative}".write("fixture\n", mode: 0o755)
   }
   let environment = {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"}
@@ -2736,13 +2736,13 @@ test test_focused_json_n_binds_prepared_product_and_rejects_incomplete_report { 
   let tools = test.temp_dir(ctx, name: "gate-focused-json")?
   let root = fp"{tools}/checkout"
   root.mkdir()
-  fp"{root}/bench/consolidation".mkdir(parents: true)
+  fp"{root}/bench/consolidation".mkdir()
   fp"{root}/bench/consolidation/fixtures.py".write(fp"{repository}/bench/consolidation/fixtures.py".read_bytes()?)
   init_gate_repository(root, repository)
   fp"{root}/dev/musl-linker.sh".write(fp"{repository}/dev/musl-linker.sh".read_bytes()?)
   fp"{root}/dev/gate_product.xsh".write(fp"{repository}/dev/gate_product.xsh".read_bytes()?)
   let cargo_home = fp"{tools}/cargo"
-  fp"{cargo_home}/bin".mkdir(parents: true)
+  fp"{cargo_home}/bin".mkdir()
   fp"{cargo_home}/bin/kache".write("#!/bin/sh\nexit 0\n", mode: 0o755)
   let target_dir = fp"{tools}/target"
   let product = fp"{target_dir}/x86_64-unknown-linux-musl/verification/xsh"
@@ -2865,7 +2865,7 @@ test test_laputa_mixed_case_preserves_regular_child_status { |ctx|
   checkout.mkdir()
   init_laputa_gate_repository(checkout, repository)
   let products = fp"{checkout}/target/x86_64-unknown-linux-musl/verification"
-  products.mkdir(parents: true)
+  products.mkdir()
   for product in ["xsh", "xsht", "xshi"] { fp"{products}/{product}".write("fixture\n", mode: 0o755) }
   let laputa = fp"{tools}/laputa"
   laputa.mkdir()
@@ -3428,7 +3428,7 @@ test test_gate_status_tracks_laputa_scenario_evidence_after_the_external_run { |
   let laputa = test.temp_dir(ctx, name: "gate-status-laputa-root")?
   let _ = run.capture --text git -C $laputa init --quiet
   let cargo_home = test.temp_dir(ctx, name: "gate-status-cargo-home")?
-  fp"{cargo_home}/bin".mkdir(parents: true)
+  fp"{cargo_home}/bin".mkdir()
   fp"{cargo_home}/bin/kache".write("#!/bin/sh\nexit 0\n", mode: 0o755)
   let python = (run.text which python3)?.trim()
   fp"{root}/tools".mkdir()
@@ -3487,7 +3487,7 @@ printf '%s\\n' "$@" > "$CHOWN_ARGS"
 """, mode: 0o755)
   fp"{tools}/find".write("#!/bin/sh\nprintf '%s' \"$STRAY\"\n", mode: 0o755)
   let checkout = fp"{root}/checkout"
-  fp"{checkout}/.work/gate/cases".mkdir(parents: true)
+  fp"{checkout}/.work/gate/cases".mkdir()
   let gate_ctx = fixtures.linux_context(checkout, "verification")?
   env ({PATH: tools, HOST_UID: "1000", HOST_GID: "1000", CHOWN_ARGS: log, STRAY: ""}) {
     docker.repair_mounted_outputs(gate_ctx)

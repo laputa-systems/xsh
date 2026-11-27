@@ -94,7 +94,7 @@ test test_mdev_accepts_positive_decimal_signs { |ctx|
   let sysfs_root = fp"{root}/sys"
   let device_dir = fp"{sysfs_root}/devices/virtual/block/sda"
   let conf = fp"{root}/mdev.conf"
-  device_dir.mkdir(parents: true)
+  device_dir.mkdir()
   fp"{device_dir}/dev".write("1:3\n")
   fp"{device_dir}/uevent".write("DEVNAME=sda\nSUBSYSTEM=block\n")
   let uid = (run.text id -u).trim()
@@ -124,7 +124,7 @@ test test_mdev_accepts_host_word_boundary_patterns { |ctx|
   let sysfs_root = fp"{root}/sys"
   let device_dir = fp"{sysfs_root}/devices/test"
   let conf = fp"{root}/mdev.conf"
-  device_dir.mkdir(parents: true)
+  device_dir.mkdir()
   fp"{device_dir}/dev".write("1:3\n")
   fp"{device_dir}/uevent".write("SUBSYSTEM=test\n")
   let uid = (run.text id -u).trim()
@@ -150,7 +150,7 @@ test test_mdev_concurrent_alias_parent_creation_is_idempotent { |ctx|
   let device_dir = fp"{sysfs_root}/devices/test"
   let conf = fp"{root}/mdev.conf"
   dev_root.mkdir()
-  device_dir.mkdir(parents: true)
+  device_dir.mkdir()
   fp"{device_dir}/dev".write("1:3\n")
   fp"{device_dir}/uevent".write("SUBSYSTEM=test\n")
   let uid = (run.text id -u).trim()
@@ -210,7 +210,7 @@ test test_mdev_refuses_a_file_as_an_alias_parent { |ctx|
   let device_dir = fp"{sysfs_root}/devices/test"
   let conf = fp"{root}/mdev.conf"
   dev_root.mkdir()
-  device_dir.mkdir(parents: true)
+  device_dir.mkdir()
   fp"{device_dir}/dev".write("1:3\n")
   fp"{device_dir}/uevent".write("SUBSYSTEM=test\n")
   fp"{dev_root}/blocked".write("keep")
@@ -239,7 +239,7 @@ test test_mdev_creates_alias_descendants_through_directory_symlinks { |ctx|
   let conf = fp"{root}/mdev.conf"
   dev_root.mkdir()
   target_root.mkdir()
-  device_dir.mkdir(parents: true)
+  device_dir.mkdir()
   fp"{device_dir}/dev".write("1:3\n")
   fp"{device_dir}/uevent".write("SUBSYSTEM=test\n")
   fp"{dev_root}/alias".symlink(to: target_root)
@@ -268,7 +268,7 @@ test test_mdev_alias_directories_inherit_setgid { |ctx|
   let conf = fp"{root}/mdev.conf"
   dev_root.mkdir()
   dev_root.chmod(0o2755)
-  device_dir.mkdir(parents: true)
+  device_dir.mkdir()
   fp"{device_dir}/dev".write("1:3\n")
   fp"{device_dir}/uevent".write("SUBSYSTEM=test\n")
   let uid = (run.text id -u).trim()
@@ -297,7 +297,7 @@ test test_mdev_scan_accepts_empty_roots { |ctx|
   let sysfs_root = fp"{root}/sys"
   let conf = fp"{root}/mdev.conf"
   dev_root.mkdir()
-  fp"{sysfs_root}/dev".mkdir(parents: true)
+  fp"{sysfs_root}/dev".mkdir()
   conf.write("")
 
   env ({XSH_MDEV_DEV_ROOT: dev_root, XSH_MDEV_SYSFS: sysfs_root, XSH_MDEV_CONF: conf, XSH_MDEV_TEST_PLAIN_FILES: "1"}) {
@@ -430,7 +430,7 @@ test test_mdev_foreground_daemon_reloads_and_terminates { |ctx|
   let marker = fp"{root}/scan-complete"
   let errors = fp"{root}/mdev.err"
   dev_root.mkdir()
-  device_dir.mkdir(parents: true)
+  device_dir.mkdir()
   fp"{device_dir}/dev".write("1:3\n")
   fp"{device_dir}/uevent".write("DEVNAME=testdev\nSUBSYSTEM=misc\n")
   conf.write("testdev 0:0 600 @printf scanned > \"$MARKER\"\n")
