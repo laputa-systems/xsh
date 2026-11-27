@@ -1219,8 +1219,7 @@ pure sort_records(records: List[SortRecord], opts: SortOptions, plan: SortRecord
       var valid = true
       let ordered = collect {
         for record in unique_input {
-          guard record.text != null else { valid = false; break }
-          let raw = record.text ?? ""
+          guard let raw = record.text else { valid = false; break }
           let key = if field_numeric { raw.split(delimiter).get(field) ?? "" } else { raw }
           if let number = leading_integer(key, opts.decimal_point, opts.thousands_separator) {
             yield {record: record, key: {primary: number, raw: raw}}

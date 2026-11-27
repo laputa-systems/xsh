@@ -280,7 +280,7 @@ proc block_size_value(text: Bytes) [process, env, error] -> U64 {
   while position < length {
     let digit = hex_digit_byte(text.byte_at(position) ?? 0)
     break when digit == null
-    let value = (digit ?? 0) as UInt
+    let value = digit as UInt
     let low = number.low * 16 + value
     let carry = low / WORD_BASE
     let high = number.high * 16 + carry
@@ -297,8 +297,9 @@ proc block_size_value(text: Bytes) [process, env, error] -> U64 {
 }
 
 pure decimal_value(text: Str?) -> Int {
-  return 0 when text == null
-  let value = text ?? ""
+  guard let value = text else {
+    return 0
+  }
   var start = 0
   while start < value.byte_len() and " \t\n\r\u{000b}\u{000c}".find(value.byte_slice(start, length: 1)) != null { start += 1 }
   let digits_start = start + (if value.byte_slice(start, length: 1) in ["+", "-"] { 1 } else { 0 })
@@ -696,7 +697,7 @@ proc column_list(text: Bytes, initial: List[Str], limit: Int) [process, env, io]
 ## Selects output columns from explicit output, environment output, or defaults.
 export proc columns(opts: Options, env_columns: Bytes?, raw: List[gnu.RawArgument]) [process, env, io] -> List[Str] {
   let selected = if opts.output_all { COLUMN_NAMES } else { DEFAULT_COLUMNS }
-  let data: Bytes = if opts.output != null { gnu.argument_bytes(opts.output ?? "", raw) } else if env_columns != null { env_columns ?? b"" } else { return selected }
+  let data: Bytes = if opts.output != null { gnu.argument_bytes(opts.output, raw) } else if env_columns != null { env_columns } else { return selected }
   if data.is_empty() { exit 1 }
   let append = data.starts_with(b"+")
   column_list(if append { data.slice(1, length: data.len() - 1) } else { data }, if append { selected } else { [] }, 18)
@@ -704,8 +705,9 @@ export proc columns(opts: Options, env_columns: Bytes?, raw: List[gnu.RawArgumen
 
 ## Selects which attributes prevent adjacent memory blocks from merging.
 export proc split_columns(opts: Options, output_columns: List[Str], raw: List[gnu.RawArgument]) [process, env, io] -> List[Str] {
-  return output_columns when opts.split == null
-  let text = opts.split ?? ""
+  guard let text = opts.split else {
+    return output_columns
+  }
   return [] when text.lower() == "none"
   let data = gnu.argument_bytes(text, raw)
   column_list(if text.starts_with("+") { data.slice(1, length: data.len() - 1) } else { data }, [], 9)
@@ -812,8 +814,9 @@ proc block_json_value(inventory: Inventory, block: Block, column: Str, byte_mode
   if column == "REMOVABLE" { return if block.state == "online" and block.removable { "true" } else { "false" } }
   return null when column == "ZONES" and inventory.have_zones and block.zones.is_empty()
   let value = block_value(inventory, block, column, byte_mode)
-  return null when value == null
-  let text = value ?? ""
+  guard let text = value else {
+    return null
+  }
   return text when column == "NODE" or (column == "SIZE" and byte_mode)
   json.encode(text)?
 }
@@ -951,7 +954,7 @@ proc summary_text(inventory: Inventory, byte_mode: Bool) [error] -> Str {
   }
   if inventory.memmap_parameter != null {
     let label = "Memmap on memory parameter:"
-    let value = inventory.memmap_parameter ?? ""
+    let value = inventory.memmap_parameter
     let width = if byte_mode { 15 } else { 5 }
     output += f"{pad_right(label, 32)} {pad_left(value, width)}\n"
   }

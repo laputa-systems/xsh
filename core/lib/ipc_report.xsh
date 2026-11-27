@@ -740,7 +740,7 @@ pure select(options: Options, argv: List[Str], permute: Bool) -> Result[Selectio
   )
   selection = {...selection, columns: id_columns(selection, resource_order)}
   let last_has_argument = !has_terminator(argv, permute) and !parsed_names.is_empty() and parsed_names[-1] in ARGUMENT_OPTIONS
-  if pretty and !options.creator and !options.time and !last_has_argument and options.output != null and (options.output ?? "").starts_with("+") { selection = {...selection, columns: ALL_COLUMNS} }
+  if pretty and !options.creator and !options.time and !last_has_argument and options.output != null and options.output.starts_with("+") { selection = {...selection, columns: ALL_COLUMNS} }
   let output_resource: Str? = if resource_order.is_empty() { null } else { resource_order[-1] }
   let columns = if let output = options.output {
     output_columns(output, selection, output_resource)?

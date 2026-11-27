@@ -1863,7 +1863,7 @@ proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[St
   let selected_laputa_ids = [id for id in ids if id in laputa_case_ids]
   return Err(PlanError.Invalid(detail: "Laputa root requires an explicit case")) when laputa_root != null and selected_laputa_ids.is_empty()
   let laputa_id = if selected_laputa_ids.is_empty() { laputa_case_id } else { selected_laputa_ids[0] }
-  let laputa_source = if output == Execute and laputa_root != null { bind_laputa_source(ctx, laputa_root ?? "", laputa_id)? } else { null }
+  let laputa_source = if output == Execute and laputa_root != null { bind_laputa_source(ctx, laputa_root, laputa_id)? } else { null }
   let paths = if supplied.is_empty() and ids.is_empty() { changed_paths(ctx)? } else { supplied }
   let profile = tests.execution_profile()?
   let plan = plan_paths(ctx, profile, paths, ids, tier)?
@@ -2138,7 +2138,7 @@ proc prepared_harness(spec: contract.CommandSpec, output: Path, target_dir: Path
     }
   }
   return Err(PlanError.Invalid(detail: "Cargo preparation omitted its test executable or completion")) when executable == null or ! finished
-  let executable_path = fp"{executable ?? ""}".resolve()?
+  let executable_path = fp"{executable}".resolve()?
   let owned = target_dir.resolve()?.display() + "/"
   return Err(PlanError.Invalid(detail: "Cargo test executable escapes owned products")) when ! executable_path.display().starts_with(owned)
   {...spec, executable: executable_path.display(), argv: [executable_path.display(), @harness_arguments(spec.argv)]}
@@ -2331,9 +2331,9 @@ proc inspect_evidence(ctx: context.Context, profile: tests.TestProfile, plan: Ca
   for entry in plan.cases {
     var observed: LaputaBinding? = null
     if entry.id in laputa_case_ids and laputa_root != null {
-      let digest = try { bind_laputa_source(ctx, laputa_root ?? "", entry.id)? }
+      let digest = try { bind_laputa_source(ctx, laputa_root, entry.id)? }
       match digest {
-        Ok(value) => observed = {root: laputa_root ?? "", source: value}
+        Ok(value) => observed = {root: laputa_root, source: value}
         Err(cause) => { print f"{entry.id}: stale (Laputa source unavailable: {cause.message})"; continue }
       }
     }
