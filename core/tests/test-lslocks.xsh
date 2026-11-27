@@ -967,7 +967,7 @@ test test_lslocks_exited_flock_acquirer { |ctx|
   let keeper: ul.Keeper = {child: child, input_fd: input_fd, output_fd: output_fd, ready: "", stderr: stderr}
   let pid = json.get(json.decode(ul.keeper_receive(keeper)?)?, ["pid"])?.require(Int)?
   let inode = fs.stat(lock_path)?.ino
-  let visible = ! [line for line in p"/proc/locks".read_text()?.lines() if f":{inode} " in line].is_empty()
+  let visible = ! [line for line in p"/proc/locks".read_lines()? if f":{inode} " in line].is_empty()
   for args in [
     ["-r", "-n", "-o", "COMMAND,PID,TYPE,MODE,PATH", "-p", f"{pid}"],
     ["-J", "-p", f"{pid}", "-o", "COMMAND,PID,PATH,HOLDERS"],

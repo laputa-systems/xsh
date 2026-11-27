@@ -398,7 +398,7 @@ test test_a_full_pipe_never_stalls_the_receive_loop_and_is_counted { |ctx|
   process.kill(pid, signal: "TERM")
   let status = wait handle?
   assert status.exited_with(0), errors.read_text()?
-  let finale = [line for line in errors.read_text()?.lines() if line.starts_with("event=stop")]
+  let finale = [line for line in errors.read_lines()? if line.starts_with("event=stop")]
   assert finale.len() == 1, errors.read_text()?
   assert svc.counter(finale[0], "dropped_sink_blocked")? > 0, finale[0]
 }
@@ -424,12 +424,12 @@ test test_an_unwritable_sink_is_counted_reported_once_a_second_and_does_not_grow
   assert svc.send(lay.socket, b"<13>sentinel")? > 0
   time.sleep(500ms)
   let seconds = (time.monotonic()? - started) / 1000000000
-  let found = [line for line in errors.read_text()?.lines() if line.starts_with("syslogd: output failed")]
+  let found = [line for line in errors.read_lines()? if line.starts_with("syslogd: output failed")]
   assert found.len() >= 1 and found.len() <= seconds + 2, f"{found.len()} reports in {seconds} s"
   let after = resident.captures(fp"/proc/{pid}/status".read_text()?)[1] as Int
   assert after < before + 30000, f"resident set grew from {before} kB to {after} kB"
   handle.cancel("TERM", kill_after: 10s)
-  let finale = [line for line in errors.read_text()?.lines() if line.starts_with("event=stop")]
+  let finale = [line for line in errors.read_lines()? if line.starts_with("event=stop")]
   assert finale.len() == 1, errors.read_text()?
   assert svc.counter(finale[0], "dropped_sink_error")? > 0, finale[0]
 }

@@ -111,7 +111,7 @@ test test_util_linux_context_second_uid_ipc_creator_and_observer { |ctx|
   defer ul.stop_keeper(keeper)
   let owner = json.decode(keeper.ready)?.require(IpcIdentityReady)?
   assert owner.uid == 10002 and owner.capabilities.CapEff == "0000000000000000"
-  let entries = [line.fields() for line in p"/proc/sysvipc/shm".read_text()?.lines()]
+  let entries = [line.fields() for line in p"/proc/sysvipc/shm".read_lines()?]
   let owned = [fields for fields in entries if fields.len() > 9 and fields[1] == f"{owner.id}"]
   assert owned.len() == 1
   assert owned[0][4] == f"{owner.pid}" and owned[0][7] == "10002" and owned[0][9] == "10002"
@@ -132,7 +132,7 @@ test test_util_linux_context_second_uid_ipc_creator_and_observer { |ctx|
     assert reference == candidate, f"lsipc terminal columns={columns}"
   }
   contexts.release_keeper(keeper)
-  for line in p"/proc/sysvipc/shm".read_text()?.lines() {
+  for line in p"/proc/sysvipc/shm".read_lines()? {
     let fields = line.fields()
     assert fields.len() < 2 or fields[1] != f"{owner.id}"
   }
@@ -200,11 +200,11 @@ test test_util_linux_context_owned_cancellation_releases_lock_and_ipc { |ctx|
   assert lock.pid != segment.pid
   holder.child.cancel(signal: "TERM", kill_after: 2s)
   creator.child.cancel(signal: "TERM", kill_after: 2s)
-  for line in p"/proc/locks".read_text()?.lines() {
+  for line in p"/proc/locks".read_lines()? {
     let fields = line.fields()
     assert fields.len() < 6 or ! fields[5].ends_with(f":{lock.inode}")
   }
-  for line in p"/proc/sysvipc/shm".read_text()?.lines() {
+  for line in p"/proc/sysvipc/shm".read_lines()? {
     let fields = line.fields()
     assert fields.len() < 2 or fields[1] != f"{segment.id}"
   }

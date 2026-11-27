@@ -100,7 +100,7 @@ test test_trace_limit_keeps_the_first_events_and_reports_the_rest_as_dropped { |
   assert traced.status.exited_with(0), traced.stderr
   assert traced.stdout == "2001000\n", traced.stdout
   assert "trace incomplete: kept the first 50 events and dropped" in traced.stderr, traced.stderr
-  let lines = file.read_text()?.lines()
+  let lines = file.read_lines()?
   assert lines.len() == 51, f"{lines.len()}"
   assert "\"type\":\"trace.incomplete\",\"limit\":50,\"stored_event_count\":50" in lines[50], lines[50]
 
