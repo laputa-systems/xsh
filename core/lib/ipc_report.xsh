@@ -546,26 +546,26 @@ pure id_columns(selection: Selection, resource_order: List[Str]) -> List[Str] {
   for resource in resource_order {
     for mode in RESOURCE_OPTIONS {
       if mode.name == resource {
-        columns = columns.extend(mode.columns)
+        columns += mode.columns
       }
     }
   }
-  if selection.global { columns = columns.extend(GLOBAL_COLUMNS) }
+  if selection.global { columns += GLOBAL_COLUMNS }
   if selection.creator {
-    columns = columns.extend(["CUID", "CGID"])
+    columns += ["CUID", "CGID"]
     if "posix_mqueues" not in selection.resources and "posix_shmems" not in selection.resources and "posix_semaphores" not in selection.resources {
-      columns = columns.extend(["UID", "GID"])
+      columns += ["UID", "GID"]
     }
   }
   if selection.time {
-    if "queues" in selection.resources { columns = columns.extend(["SEND", "RECV", "CTIME"]) }
+    if "queues" in selection.resources { columns += ["SEND", "RECV", "CTIME"] }
     if "shmems" in selection.resources {
       let command_last = !columns.is_empty() and columns[-1] == "COMMAND"
       if command_last { columns = columns[0..columns.len() - 1] }
-      columns = columns.extend(["ATTACH", "DETACH"])
-      if command_last { columns = columns.extend(["COMMAND"]) }
+      columns += ["ATTACH", "DETACH"]
+      if command_last { columns += ["COMMAND"] }
     }
-    if "semaphores" in selection.resources { columns = columns.extend(["OTIME", "CTIME"]) }
+    if "semaphores" in selection.resources { columns += ["OTIME", "CTIME"] }
   }
   columns
 }

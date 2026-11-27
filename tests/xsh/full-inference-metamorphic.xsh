@@ -31,7 +31,7 @@ print $second
   for case in cases {
     let output = test.run_xsh(ctx, case.source)?
     assert output.success, f"{case.name}: {output.stderr}"
-    outputs = outputs.push(output.stdout)
+    outputs += [output.stdout]
   }
   assert outputs == ["41\n42\n", "41\n42\n"]
 }
@@ -61,7 +61,7 @@ print ${batch.items[0].value[1] + batch.items[1].value[0]}
   for case in cases {
     let output = test.run_xsh(ctx, case.source)?
     assert output.success, f"{case.name}: {output.stderr}"
-    outputs = outputs.push(output.stdout)
+    outputs += [output.stdout]
   }
   assert outputs == ["8\n", "8\n"]
 
@@ -105,7 +105,7 @@ print $jobs $verbose
   for case in cases {
     let output = test.run_xsh(ctx, case.source)?
     assert output.success, f"{case.name}: {output.stderr}"
-    outputs = outputs.push(output.stdout)
+    outputs += [output.stdout]
   }
   assert outputs == ["6 false\n", "6 false\n"]
 
@@ -135,7 +135,7 @@ print ${combine(right: 9, left: 8)}
   for source in value_cases {
     let output = test.run_xsh(ctx, source)?
     assert output.success, output.stderr
-    value_outputs = value_outputs.push(output.stdout)
+    value_outputs += [output.stdout]
   }
   assert value_outputs == ["89\n", "89\n"]
 
@@ -204,7 +204,7 @@ print ${render("value")}
   for source in cases {
     let output = test.run_xsh(ctx, source)?
     assert output.success, output.stderr
-    outputs = outputs.push(output.stdout)
+    outputs += [output.stdout]
   }
   assert outputs == [
     "body:captured:\ncleanup:captured:\ncaptured:value\n",
@@ -288,7 +288,7 @@ print ${rows[1]}
   for case in cases {
     let output = test.run_xsh(ctx, case.source, env: {XSH_MODULE_PATH: case.roots})?
     assert output.success, output.stderr
-    outputs = outputs.push(output.stdout)
+    outputs += [output.stdout]
   }
   assert outputs == ["41\n41\n", "41\n41\n"]
 }

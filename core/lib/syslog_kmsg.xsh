@@ -116,7 +116,7 @@ export proc drain(source: Source, fd: Int, limit: Int) [process, net, error] -> 
   while count < limit {
     count += 1
     match classify(source.read(fd))? {
-      Message(record) => { records = records.push(record) }
+      Message(record) => { records += [record] }
       Malformed(_) => { malformed += 1 }
       Overrun => { overruns += 1 }
       Empty => { break }
