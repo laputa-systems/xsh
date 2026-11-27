@@ -1605,18 +1605,21 @@ test test_lsipc_creator_command_preserves_and_escapes_bytes { |ctx|
   let s = uu.scene(ctx)?
   let script = uu.at(s, "command-keeper.py")
   uu.write(s, "command-keeper.py",
-    "import ctypes, os, signal, sys\n" +
-    "if len(sys.argv) == 1:\n" +
-    "    os.execv(os.fsencode(sys.executable), [os.fsencode(sys.executable), os.fsencode(__file__), b'', bytes([195,169,92,34,36]), b'a`b', bytes([255]), b'A' * 1100])\n" +
-    "libc = ctypes.CDLL(None, use_errno=True)\n" +
-    "identity = libc.shmget(0, 4096, 0o1600)\n" +
-    "if identity < 0: raise OSError(ctypes.get_errno(), 'shmget')\n" +
-    "signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))\n" +
-    "try:\n" +
-    "    print(identity, flush=True)\n" +
-    "    sys.stdin.readline()\n" +
-    "finally:\n" +
-    "    libc.shmctl(identity, 0, None)\n")
+    """
+    import ctypes, os, signal, sys
+    if len(sys.argv) == 1:
+        os.execv(os.fsencode(sys.executable), [os.fsencode(sys.executable), os.fsencode(__file__), b'', bytes([195,169,92,34,36]), b'a`b', bytes([255]), b'A' * 1100])
+    libc = ctypes.CDLL(None, use_errno=True)
+    identity = libc.shmget(0, 4096, 0o1600)
+    if identity < 0: raise OSError(ctypes.get_errno(), 'shmget')
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    try:
+        print(identity, flush=True)
+        sys.stdin.readline()
+    finally:
+        libc.shmctl(identity, 0, None)
+
+    """)
   let keeper = ul.start_keeper(s, script, [])?
   defer ul.stop_keeper(keeper)
   let id = keeper.ready
@@ -1810,20 +1813,24 @@ test test_lsipc_regression_zero_limit { |ctx|
   let s = uu.scene(ctx)?
   let out = fp"{s.root}/zero.out"
   let err = fp"{s.root}/zero.err"
-  let script = "set -eu\nexport LC_ALL=C TZ=UTC\n" +
-    "qid=$(/usr/bin/ipcmk -Q | awk '{print $NF}')\n" +
-    "trap '/usr/bin/ipcrm -q \"$qid\" 2>/dev/null || true' EXIT\n" +
-    "echo 0 > /proc/sys/kernel/msgmni\n" +
-    "env -u LIBSMARTCOLS_JSON /usr/bin/lsipc -g -J > \"$1/ref\"\n" +
-    "env -u LIBSMARTCOLS_JSON \"$2\" \"$3/lsipc.xsh\" -- -g -J > \"$1/cand\"\n" +
-    "cmp \"$1/ref\" \"$1/cand\"\n" +
-    "grep -q 'inf%' \"$1/ref\"\n" +
-    "/usr/bin/ipcrm -q \"$qid\"\n" +
-    "trap - EXIT\n" +
-    "env -u LIBSMARTCOLS_JSON /usr/bin/lsipc -g -J > \"$1/ref\"\n" +
-    "env -u LIBSMARTCOLS_JSON \"$2\" \"$3/lsipc.xsh\" -- -g -J > \"$1/cand\"\n" +
-    "cmp \"$1/ref\" \"$1/cand\"\n" +
-    "grep -q -- '-nan%' \"$1/ref\"\n"
+  let script = """
+    set -eu
+    export LC_ALL=C TZ=UTC
+    qid=\$(/usr/bin/ipcmk -Q | awk '{print \$NF}')
+    trap '/usr/bin/ipcrm -q \"\$qid\" 2>/dev/null || true' EXIT
+    echo 0 > /proc/sys/kernel/msgmni
+    env -u LIBSMARTCOLS_JSON /usr/bin/lsipc -g -J > \"\$1/ref\"
+    env -u LIBSMARTCOLS_JSON \"\$2\" \"\$3/lsipc.xsh\" -- -g -J > \"\$1/cand\"
+    cmp \"\$1/ref\" \"\$1/cand\"
+    grep -q 'inf%' \"\$1/ref\"
+    /usr/bin/ipcrm -q \"\$qid\"
+    trap - EXIT
+    env -u LIBSMARTCOLS_JSON /usr/bin/lsipc -g -J > \"\$1/ref\"
+    env -u LIBSMARTCOLS_JSON \"\$2\" \"\$3/lsipc.xsh\" -- -g -J > \"\$1/cand\"
+    cmp \"\$1/ref\" \"\$1/cand\"
+    grep -q -- '-nan%' \"\$1/ref\"
+    
+    """
   let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-c", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
   let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 10s)
   assert process.run(plan)?.exited_with(0), err.read_text()?
@@ -1852,10 +1859,13 @@ test test_lsipc_without_procfs_empty_namespace { |ctx|
   let s = uu.scene(ctx)?
   let out = fp"{s.root}/no-proc.out"
   let err = fp"{s.root}/no-proc.err"
-  let script = "mount -t tmpfs none /proc\n" +
-    "LC_ALL=C /usr/bin/lsipc -m > \"$1/ref\" 2> \"$1/referr\"\n" +
-    "LC_ALL=C \"$2\" \"$3/lsipc.xsh\" -- -m > \"$1/cand\" 2> \"$1/canderr\"\n" +
-    "cmp \"$1/ref\" \"$1/cand\" && cmp \"$1/referr\" \"$1/canderr\"\n"
+  let script = """
+    mount -t tmpfs none /proc
+    LC_ALL=C /usr/bin/lsipc -m > \"\$1/ref\" 2> \"\$1/referr\"
+    LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- -m > \"\$1/cand\" 2> \"\$1/canderr\"
+    cmp \"\$1/ref\" \"\$1/cand\" && cmp \"\$1/referr\" \"\$1/canderr\"
+    
+    """
   let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
   let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 10s)
   assert process.run(plan)?.exited_with(0), err.read_text()?
@@ -1867,11 +1877,17 @@ test test_lsipc_global_without_procfs_fails_cleanly { |ctx|
   let s = uu.scene(ctx)?
   let out = fp"{s.root}/no-proc-global.out"
   let err = fp"{s.root}/no-proc-global.err"
-  let script = "mount -t tmpfs none /proc\n" +
-    "set +e\nLC_ALL=C \"$2\" \"$3/lsipc.xsh\" -- -g > \"$1/cand\" 2> \"$1/canderr\"\nstatus=$?\nset -e\n" +
-    "test \"$status\" = 1\n" +
-    "test ! -s \"$1/cand\"\n" +
-    "printf 'lsipc: cannot read IPC limits: System V IPC tables are unavailable\\n' | cmp - \"$1/canderr\"\n"
+  let script = """
+    mount -t tmpfs none /proc
+    set +e
+    LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- -g > \"\$1/cand\" 2> \"\$1/canderr\"
+    status=\$?
+    set -e
+    test \"\$status\" = 1
+    test ! -s \"\$1/cand\"
+    printf 'lsipc: cannot read IPC limits: System V IPC tables are unavailable\\n' | cmp - \"\$1/canderr\"
+    
+    """
   let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
   let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 10s)
   assert process.run(plan)?.exited_with(0), err.read_text()?
@@ -1929,18 +1945,21 @@ test test_lsipc_missing_global_limits { |ctx|
   let s = uu.scene(ctx)?
   let out = fp"{s.root}/limits.out"
   let err = fp"{s.root}/limits.err"
-  let script = "mount -t tmpfs none /proc/sys/fs/mqueue\n" +
-    "for args in '-g' '-g -Q'; do\n" +
-    "  LC_ALL=C /usr/bin/lsipc \$args > \"$1/ref\"\n" +
-    "  LC_ALL=C \"$2\" \"$3/lsipc.xsh\" -- \$args > \"$1/cand\"\n" +
-    "  cmp \"$1/ref\" \"$1/cand\"\n" +
-    "done\n" +
-    "mount -t tmpfs none /proc/sys\n" +
-    "for mode in -q -Q -m -s; do\n" +
-    "  status=0; LC_ALL=C \"$2\" \"$3/lsipc.xsh\" -- -g $mode > \"$1/cand\" 2> \"$1/canderr\" || status=$?\n" +
-    "  test \"$status\" = 1 && test ! -s \"$1/cand\"\n" +
-    "  grep -q '/proc/sys/' \"$1/canderr\" && ! grep -q 'err\\[runtime' \"$1/canderr\"\n" +
-    "done\n"
+  let script = """
+    mount -t tmpfs none /proc/sys/fs/mqueue
+    for args in '-g' '-g -Q'; do
+      LC_ALL=C /usr/bin/lsipc \$args > \"\$1/ref\"
+      LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- \$args > \"\$1/cand\"
+      cmp \"\$1/ref\" \"\$1/cand\"
+    done
+    mount -t tmpfs none /proc/sys
+    for mode in -q -Q -m -s; do
+      status=0; LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- -g \$mode > \"\$1/cand\" 2> \"\$1/canderr\" || status=\$?
+      test \"\$status\" = 1 && test ! -s \"\$1/cand\"
+      grep -q '/proc/sys/' \"\$1/canderr\" && ! grep -q 'err\\[runtime' \"\$1/canderr\"
+    done
+    
+    """
   let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
   let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 30s)
   assert process.run(plan)?.exited_with(0), err.read_text()?
@@ -1951,21 +1970,24 @@ test test_lsipc_global_page_sum_exceeds_int { |ctx|
   return when ul.rerun_ipc_isolated(ctx)
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
-  let code = "import ctypes, os, subprocess, sys\n" +
-    "libc = ctypes.CDLL(None, use_errno=True)\n" +
-    "libc.shmget.argtypes = [ctypes.c_int, ctypes.c_size_t, ctypes.c_int]\n" +
-    "ids = []\n" +
-    "try:\n" +
-    " for _ in range(4097):\n" +
-    "  ident = libc.shmget(0, 2**63-1, 0o11600)\n" +
-    "  assert ident >= 0, ctypes.get_errno()\n" +
-    "  ids.append(ident)\n" +
-    " result = subprocess.run([sys.argv[1], sys.argv[2] + '/lsipc.xsh', '--', '-g', '-m', '-b', '--raw', '-o', 'RESOURCE,USED'], text=True, capture_output=True)\n" +
-    " assert result.returncode == 0, result.stderr\n" +
-    " rows = dict(line.split() for line in result.stdout.splitlines()[1:])\n" +
-    " assert int(rows['SHMALL']) == 4097 * (2**63-1) // os.sysconf('SC_PAGE_SIZE'), rows\n" +
-    "finally:\n" +
-    " for ident in ids: assert libc.shmctl(ident, 0, None) == 0\n"
+  let code = """
+    import ctypes, os, subprocess, sys
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.shmget.argtypes = [ctypes.c_int, ctypes.c_size_t, ctypes.c_int]
+    ids = []
+    try:
+     for _ in range(4097):
+      ident = libc.shmget(0, 2**63-1, 0o11600)
+      assert ident >= 0, ctypes.get_errno()
+      ids.append(ident)
+     result = subprocess.run([sys.argv[1], sys.argv[2] + '/lsipc.xsh', '--', '-g', '-m', '-b', '--raw', '-o', 'RESOURCE,USED'], text=True, capture_output=True)
+     assert result.returncode == 0, result.stderr
+     rows = dict(line.split() for line in result.stdout.splitlines()[1:])
+     assert int(rows['SHMALL']) == 4097 * (2**63-1) // os.sysconf('SC_PAGE_SIZE'), rows
+    finally:
+     for ident in ids: assert libc.shmctl(ident, 0, None) == 0
+    
+    """
   uu.write(s, "large-pages.py", code)
   let script = "echo 4097 > /proc/sys/kernel/shmmni\nexec python3 \"$1/large-pages.py\" \"$2\" \"$3\"\n"
   let out = fp"{s.root}/pages.out"
@@ -1982,12 +2004,15 @@ test test_lsipc_proc_subset_diagnostic { |ctx|
   let s = uu.scene(ctx)?
   let out = fp"{s.root}/subset.out"
   let err = fp"{s.root}/subset.err"
-  let script = "mount -t proc -o subset=pid proc /proc\n" +
-    "LC_ALL=C \"$2\" \"$3/lsipc.xsh\" -- -m > \"$1/cand\" 2> \"$1/canderr\"\n" +
-    "test ! -s \"$1/cand\" && test ! -s \"$1/canderr\"\n" +
-    "status=0; LC_ALL=C \"$2\" \"$3/lsipc.xsh\" -- -g -m > \"$1/cand\" 2> \"$1/canderr\" || status=$?\n" +
-    "test \"$status\" = 1 && test ! -s \"$1/cand\"\n" +
-    "grep -q 'System V IPC tables are unavailable' \"$1/canderr\" && ! grep -q 'procfs is not mounted' \"$1/canderr\"\n"
+  let script = """
+    mount -t proc -o subset=pid proc /proc
+    LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- -m > \"\$1/cand\" 2> \"\$1/canderr\"
+    test ! -s \"\$1/cand\" && test ! -s \"\$1/canderr\"
+    status=0; LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- -g -m > \"\$1/cand\" 2> \"\$1/canderr\" || status=\$?
+    test \"\$status\" = 1 && test ! -s \"\$1/cand\"
+    grep -q 'System V IPC tables are unavailable' \"\$1/canderr\" && ! grep -q 'procfs is not mounted' \"\$1/canderr\"
+    
+    """
   let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
   let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 10s)
   assert process.run(plan)?.exited_with(0), err.read_text()?
@@ -2000,14 +2025,17 @@ test test_lsipc_missing_system_v_table { |ctx|
   let s = uu.scene(ctx)?
   let out = fp"{s.root}/tables.out"
   let err = fp"{s.root}/tables.err"
-  let script = "mount -t tmpfs none /proc/sysvipc\n" +
-    "for mode in -m -q -s; do\n" +
-    "  LC_ALL=C \"$2\" \"$3/lsipc.xsh\" -- $mode > \"$1/cand\" 2> \"$1/canderr\"\n" +
-    "  test ! -s \"$1/cand\" && test ! -s \"$1/canderr\"\n" +
-    "  status=0; LC_ALL=C \"$2\" \"$3/lsipc.xsh\" -- -g $mode > \"$1/cand\" 2> \"$1/canderr\" || status=$?\n" +
-    "  test \"$status\" = 1 && test ! -s \"$1/cand\"\n" +
-    "  grep -q 'System V IPC tables are unavailable' \"$1/canderr\"\n" +
-    "done\n"
+  let script = """
+    mount -t tmpfs none /proc/sysvipc
+    for mode in -m -q -s; do
+      LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- \$mode > \"\$1/cand\" 2> \"\$1/canderr\"
+      test ! -s \"\$1/cand\" && test ! -s \"\$1/canderr\"
+      status=0; LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- -g \$mode > \"\$1/cand\" 2> \"\$1/canderr\" || status=\$?
+      test \"\$status\" = 1 && test ! -s \"\$1/cand\"
+      grep -q 'System V IPC tables are unavailable' \"\$1/canderr\"
+    done
+    
+    """
   let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
   let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 10s)
   assert process.run(plan)?.exited_with(0), err.read_text()?
