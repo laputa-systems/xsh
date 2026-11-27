@@ -567,7 +567,7 @@ pure gcd_big(a: List[Int], b: List[Int]) -> List[Int] {
   var y = b
 
   while ! y.is_empty() {
-    return big_from_int(gcd_int(big_to_int(x), big_to_int(y))) when x.len() <= 2 and y.len() <= 2
+    return gcd_int(big_to_int(x), big_to_int(y)) |> big_from_int(_) when x.len() <= 2 and y.len() <= 2
 
     let rest = big_divmod(x, y).remainder
     x = y
@@ -751,7 +751,7 @@ pure gcd_wide(a: WideLimbs, b: WideLimbs) -> List[Int] {
 
   return wide_big({low: low, mid: high % limb, high: high / limb}) when divisor == 0
 
-  big_from_int(gcd_int(divisor, (high % divisor * limb + low) % divisor))
+  gcd_int(divisor, (high % divisor * limb + low) % divisor) |> big_from_int(_)
 }
 
 pure wide_reduced(a: WideLimbs, m: Montgomery) -> WideLimbs {
@@ -1211,7 +1211,7 @@ pure find_factor(n: List[Int]) -> List[Int] {
     var c = 1
 
     while c < 20 {
-      let found = if value < 2147483648 { big_from_int(rho_int(value, c, 400000)) } else { rho_wide(n, c, 400000) }
+      let found = if value < 2147483648 { rho_int(value, c, 400000) |> big_from_int(_) } else { rho_wide(n, c, 400000) }
 
       return found when ! found.is_empty()
 

@@ -1863,7 +1863,7 @@ proc run_tokei_rust(ctx: context.Context, profile: tests.TestProfile, source: St
 }
 
 proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[Str], output: OutputMode, laputa_root: Str?) [fs, process, env, time, error, io] -> Result[Unit, Error] {
-  let source = if output == Execute { bind_source(ctx, "selection", automatic_budget_ns(tier))? } else { null }
+  let source = if output == Execute { automatic_budget_ns(tier) |> bind_source(ctx, "selection", _)? } else { null }
   let selected_laputa_ids = [id for id in ids if id in laputa_case_ids]
   return Err(PlanError.Invalid(detail: "Laputa root requires an explicit case")) when laputa_root != null and selected_laputa_ids.is_empty()
   let laputa_id = if selected_laputa_ids.is_empty() { laputa_case_id } else { selected_laputa_ids[0] }
@@ -2516,8 +2516,7 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
     }
     if compiled {
       let started = time.monotonic()?
-      let seconds = required_runtime_seconds(entry.limit)?
-      let available_ns = case_budget_ns(entry.tier, seconds, remaining_ns, binding_ns)
+      let available_ns = required_runtime_seconds(entry.limit)? |> case_budget_ns(entry.tier, _, remaining_ns, binding_ns)
       binding_ns = 0
       require_products(ctx, profile, products, entry.id, available_ns)
       require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - started))
