@@ -388,7 +388,7 @@ proc reopen_without_direct(fd: Int, dest: Path, offset: Int, flags: List[Str]) [
   Ok(reopened)
 }
 
-proc skip_block_input(fd: Int, offset: Int, opts: Options, started: monotonic.Reading) [process, time, io, env, error] -> Result[Unit] {
+proc skip_block_input(fd: Int, offset: Int, opts: Options, started: monotonic.Reading) [process, time, io, env, error] {
   if offset > 0 {
     if let Err(failure) = unix.seek_fd(fd, offset, whence: "current") {
       let label = if let input = opts.input { gnu.quote_bytes(input.bytes(), always: false) } else { "'standard input'" }

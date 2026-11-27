@@ -9,7 +9,7 @@ proc fetch() -> Result[Str] {
   "payload"
 }
 
-proc publish(dir: Path, text: Str) -> Result[Unit] {
+proc publish(dir: Path, text: Str) {
   let lock = fp"{dir}/.lock"
   lock.write("held\n")
   defer {

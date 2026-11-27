@@ -557,7 +557,7 @@ proc draw(app: App, previous: tui_surface.CellScreen, columns: Int, rows: Int, n
   })
 }
 
-proc interactive(app: App) [env, fs, process, io, time, error] -> Result[Unit, Error] {
+proc interactive(app: App) [env, fs, process, io, time, error] {
   let session = tui_terminal.enter()?
   var current = app
   var size = unix.window_size(1)?

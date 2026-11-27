@@ -2,7 +2,7 @@ use support.uu
 use support.util_linux as ul
 use support.requires
 
-proc install_lsmem_fixture(s: uu.Scene, name: Str) [fs, error] -> Result[Unit, Error] {
+proc install_lsmem_fixture(s: uu.Scene, name: Str) [fs, error] {
   let source = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/memory/{name}"
   let _ = fs.copy_tree(source, s.root, overwrite: true, follow_symlinks: false)?
   Ok()
@@ -21,7 +21,7 @@ proc print_lsmem_bytes(label: Str, value: Bytes) [io] {
   }
 }
 
-proc compare_lsmem(s: uu.Scene, args: List[Str], vars: Record = {}) [fs, process, env, io, error] -> Result[Unit, Error] {
+proc compare_lsmem(s: uu.Scene, args: List[Str], vars: Record = {}) [fs, process, env, io, error] {
   let reference = ul.reference(s, "lsmem", args, timeout: 5s, vars:)?
   let candidate = uu.invoke(s, "lsmem", args, timeout: 5s, vars:)?
   assert reference.util == candidate.util
@@ -49,11 +49,11 @@ proc compare_lsmem(s: uu.Scene, args: List[Str], vars: Record = {}) [fs, process
   Ok()
 }
 
-proc compare_lsmem_rooted(s: uu.Scene, args: List[Str], vars: Record = {}) [fs, process, env, io, error] -> Result[Unit, Error] {
+proc compare_lsmem_rooted(s: uu.Scene, args: List[Str], vars: Record = {}) [fs, process, env, io, error] {
   compare_lsmem(s, args.extend(["--sysroot", s.root.display()]), vars)
 }
 
-proc compare_lsmem_paths(s: uu.Scene, args: List[Path]) [fs, process, env, error] -> Result[Unit, Error] {
+proc compare_lsmem_paths(s: uu.Scene, args: List[Path]) [fs, process, env, error] {
   let reference = ul.reference_paths(s, "lsmem", args, timeout: 5s)?
   let candidate = uu.invoke_paths(s, "lsmem", args, timeout: 5s)?
   assert reference.status == 0, reference.stderr.utf8() ?? "reference stderr is not UTF-8"
@@ -85,7 +85,7 @@ pure lsmem_zero_entry_error_matches(reference: uu.Ran, candidate: uu.Ran, args: 
     candidate.stderr == bytes.concat([prefix, b"no numeric memory entries\n"])
 }
 
-proc compare_lsmem_zero_entry_rooted(s: uu.Scene, args: List[Str]) [fs, process, env, error] -> Result[Unit, Error] {
+proc compare_lsmem_zero_entry_rooted(s: uu.Scene, args: List[Str]) [fs, process, env, error] {
   let rooted_args = args.extend(["--sysroot", s.root.display()])
   let reference = ul.reference(s, "lsmem", rooted_args)?
   let candidate = uu.invoke(s, "lsmem", rooted_args)?
@@ -94,7 +94,7 @@ proc compare_lsmem_zero_entry_rooted(s: uu.Scene, args: List[Str]) [fs, process,
   Ok()
 }
 
-proc compare_lsmem_upstream_dump(ctx: TestContext, name: Str) [fs, process, env, io, error] -> Result[Unit, Error] {
+proc compare_lsmem_upstream_dump(ctx: TestContext, name: Str) [fs, process, env, io, error] {
   let s = uu.scene(ctx)?
   let dump_archive = fp"{ctx.core_dir}/tests/fixtures/util-linux/memory/upstream/{name}.tar.bz2"
   uu.succeeds(uu.invoke(s, "tar", ["-C", s.root.display(), "-jxf", dump_archive.display()])?)

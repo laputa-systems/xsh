@@ -1,4 +1,4 @@
-proc copy_full_inference_metamorphic_module(root: Path, name: Str) [fs, error] -> Result[Unit] {
+proc copy_full_inference_metamorphic_module(root: Path, name: Str) [fs, error] {
   let fixture = fp"tests/fixtures/modules/full-inference-metamorphic/{name}"
   fp"{root}/{name}".write(fixture.read_text()?)
   Ok()

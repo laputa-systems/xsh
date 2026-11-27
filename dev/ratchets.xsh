@@ -4,7 +4,7 @@ use source_metrics as metrics
 
 type Options = {action: Str, root: Str, report: Str}
 
-proc execute(options: Options) [fs, error, io] -> Result[Unit] {
+proc execute(options: Options) [fs, error, io] {
   guard options.action in ["check", "update"] else { fail "expected check or update" }
   let root = fp"{options.root}"
   let report = metrics.measure(root, metrics.RATCHET_SOURCE_ROOTS)?

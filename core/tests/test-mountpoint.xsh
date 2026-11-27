@@ -2,14 +2,14 @@ use lib.gnu
 use support.uu
 use support.util_linux as ul
 
-proc parity(s: uu.Scene, args: List[Str], vars: Record = {}) [fs, process, env, error] -> Result[Unit, Error] {
+proc parity(s: uu.Scene, args: List[Str], vars: Record = {}) [fs, process, env, error] {
   let reference = ul.reference(s, "mountpoint", args, timeout: 5s, vars:)?
   let candidate = uu.invoke(s, "mountpoint", args, vars:, timeout: 5s)?
   ul.compare(reference, candidate)
   Ok()
 }
 
-proc parity_paths(s: uu.Scene, args: List[Path], vars: Record = {}) [fs, process, env, error] -> Result[Unit, Error] {
+proc parity_paths(s: uu.Scene, args: List[Path], vars: Record = {}) [fs, process, env, error] {
   let reference = ul.reference_paths(s, "mountpoint", args, timeout: 5s, vars:)?
   let candidate = uu.invoke_paths(s, "mountpoint", args, vars:, timeout: 5s)?
   ul.compare(reference, candidate)
@@ -356,7 +356,7 @@ test test_mountpoint_non_utf8_mountinfo_does_not_break_other_queries { |ctx|
   assert fs.mount_for(bad)?.mounted_on == bad
 }
 
-proc review6_mountpoint_fixture(ctx: TestContext, mode: Str) [fs, process, env, error] -> Result[Unit, Error] {
+proc review6_mountpoint_fixture(ctx: TestContext, mode: Str) [fs, process, env, error] {
   guard system.uname()?.sysname == "Linux" else { test.skip("requires Linux"); return }
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
