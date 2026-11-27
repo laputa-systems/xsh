@@ -72,7 +72,7 @@ proc unrecognized_option(value: Bytes) [process, env, io] -> Unit {
 }
 
 proc parse_options(argv: List[Str], raw: List[gnu.RawArgument]) [process, env, io] -> Options {
-  var opts: Options = {quiet: false, nofollow: false, fs_devno: false, devno: false, show: false, help: false, version: false, operands: []}
+  var opts: Options = Options(quiet: false, nofollow: false, fs_devno: false, devno: false, show: false, help: false, version: false, operands: [])
   var at = 0
   while at < argv.len() {
     let word = argv[at]

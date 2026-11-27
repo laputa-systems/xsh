@@ -2291,7 +2291,7 @@ pure evidence_product_path(ctx: context.Context, product: EvidenceProduct) -> St
 export proc store_evidence(record_path: Path, id: Str, source: Str, products: List[EvidenceProduct], target: Str, profile: Str, outside_lane = 0, laputa: LaputaBinding? = null) [fs, time, error] -> Result[Unit, Error] {
   let directory = record_path.parent()
   if ! directory.exists() { directory.mkdir() }
-  let record: EvidenceRecord = {case: id, source: source, target: target, profile: profile, products: products, recorded_ms: time.now(), outside_lane: outside_lane, laputa: laputa}
+  let record: EvidenceRecord = EvidenceRecord(case: id, source:, target:, profile:, products:, recorded_ms: time.now(), outside_lane:, laputa:)
   record_path.write_atomic(json.encode(record)?)
 }
 

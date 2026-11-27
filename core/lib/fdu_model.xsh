@@ -55,24 +55,24 @@ export pure append(
   error: Str? = null,
 ) -> Appended {
   let id = tree.nodes.len()
-  let node: Node = {
-    parent: parent,
+  let node: Node = Node(
+    parent:,
     first_child: null,
     last_child: null,
     next_sibling: null,
-    name: name,
+    name:,
     absolute: location,
-    kind: kind,
-    own_apparent: own_apparent,
-    own_allocated: own_allocated,
+    kind:,
+    own_apparent:,
+    own_allocated:,
     apparent: own_apparent,
     allocated: own_allocated,
-    modified: modified,
-    nlink: nlink,
-    state: state,
-    error: error,
+    modified:,
+    nlink:,
+    state:,
+    error:,
     descendants: 0,
-  }
+  )
   var nodes = tree.nodes
   if let parent_id = parent {
     var upper = nodes[parent_id]

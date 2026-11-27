@@ -24,8 +24,13 @@ test test_util_linux_private_context_rejects_advertised_misconfiguration {
 }
 
 test test_util_linux_comparison_rejects_observable_mutants { |_|
-  let reference: uu.Ran = {util: "lslocks", args: ["--raw"], status: 0,
-    stdout: b"holder=21 blocker=22 inode=101\n", stderr: b""}
+  let reference: uu.Ran = uu.Ran(
+    util: "lslocks",
+    args: ["--raw"],
+    status: 0,
+    stdout: b"holder=21 blocker=22 inode=101\n",
+    stderr: b"",
+  )
   assert ul.equal(reference, reference, reference_state: b"owned=101", candidate_state: b"owned=101")
   for mutant in [
     {...reference, stdout: b"holder=21 blocker=22 inode=101 \n"},
@@ -55,7 +60,7 @@ test test_util_linux_observation_distinguishes_signal_from_shell_exit { |ctx|
   uu.mkdir(s, "tests/support")
   fp"{s.ctx.core_dir}/tests/support/uu-launch.xsh".copy(to: uu.at(s, "tests/support/uu-launch.xsh"))
   uu.write(s, "status.xsh", "let environment: Map[Str, Bytes] = {}\nunix.exec_env(process.command_argv(p\"/bin/sh\", [p\"/bin/sh\", p\"-c\", Path(args[0])]), environment)\n")
-  let staged: uu.Scene = {ctx: {...ctx, core_dir: s.root}, root: s.root}
+  let staged: uu.Scene = uu.Scene({...ctx, core_dir: s.root}, s.root)
   let observed_signal = ul.observe_candidate(staged, "status", [p"kill -TERM $$"])?
   let observed_exit = ul.observe_candidate(staged, "status", [p"exit 143"])?
   assert observed_signal.termination == ul.Signaled(15), observed_signal.stderr as Str
@@ -70,7 +75,7 @@ test test_util_linux_private_namespace_and_unprivileged_identity { |ctx|
   uu.mkdir(s, "tests/support")
   fp"{s.ctx.core_dir}/tests/support/uu-launch.xsh".copy(to: uu.at(s, "tests/support/uu-launch.xsh"))
   uu.write(s, "identity.xsh", "let lines = p\"/proc/self/status\".read_text()?.split(\"\\n\")\nfor line in lines { if line.starts_with(\"Uid:\") or line.starts_with(\"CapEff:\") { print $line } }\n")
-  let staged: uu.Scene = {ctx: {...ctx, core_dir: s.root}, root: s.root}
+  let staged: uu.Scene = uu.Scene({...ctx, core_dir: s.root}, s.root)
   for uid in [10001, 10002] {
     let result = ul.candidate_as_user(staged, "identity", [], uid:)?
     uu.succeeds(result)

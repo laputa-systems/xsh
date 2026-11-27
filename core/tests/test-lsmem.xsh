@@ -519,8 +519,8 @@ test test_lsmem_rooted_nonnumeric_memory_entries_match_reference { |ctx|
   let args = ["--sysroot", "/fixture"]
   let memory_path = "/fixture/sys/devices/system/memory"
   let prefix = bytes.from_text(f"lsmem: Failed to read {memory_path}: ")
-  let reference: uu.Ran = {util: "lsmem", args: args, status: 1, stdout: b"", stderr: bytes.concat([prefix, b"Not a tty\n"])}
-  let candidate: uu.Ran = {util: "lsmem", args: args, status: 1, stdout: b"", stderr: bytes.concat([prefix, b"no numeric memory entries\n"])}
+  let reference: uu.Ran = uu.Ran(util: "lsmem", args:, status: 1, stdout: b"", stderr: bytes.concat([prefix, b"Not a tty\n"]))
+  let candidate: uu.Ran = uu.Ran(util: "lsmem", args:, status: 1, stdout: b"", stderr: bytes.concat([prefix, b"no numeric memory entries\n"]))
   assert lsmem_zero_entry_error_matches(reference, candidate, args, memory_path)
   assert ! ul.equal(reference, candidate)
   assert lsmem_zero_entry_error_matches({...reference, stderr: bytes.concat([prefix, b"reference errno changed\n"])}, candidate, args, memory_path)

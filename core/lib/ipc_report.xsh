@@ -719,14 +719,14 @@ pure select(options: Options, argv: List[Str], permute: Bool) -> Result[Selectio
   if pretty { output_mode = "pretty" }
   var time_format = if pretty { "full" } else { "short" }
   if let explicit_time_format = options.time_format { time_format = explicit_time_format }
-  var selection: Selection = {
-    resources: resources,
-    explicit_resources: explicit_resources,
-    global: global,
-    id: id,
+  var selection: Selection = Selection(
+    resources:,
+    explicit_resources:,
+    global:,
+    id:,
     name: options.name,
-    output_mode: output_mode,
-    output_mode_explicit: output_mode_explicit,
+    output_mode:,
+    output_mode_explicit:,
     columns: [],
     explicit_columns: options.output != null,
     noheadings: options.noheadings,
@@ -736,8 +736,8 @@ pure select(options: Options, argv: List[Str], permute: Bool) -> Result[Selectio
     numeric_perms: options.numeric_perms,
     creator: options.creator,
     time: options.time,
-    time_format: time_format,
-  }
+    time_format:,
+  )
   selection = {...selection, columns: id_columns(selection, resource_order)}
   let last_has_argument = !has_terminator(argv, permute) and !parsed_names.is_empty() and parsed_names[-1] in ARGUMENT_OPTIONS
   if pretty and !options.creator and !options.time and !last_has_argument and options.output != null and (options.output ?? "").starts_with("+") { selection = {...selection, columns: ALL_COLUMNS} }

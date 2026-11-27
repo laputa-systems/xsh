@@ -275,7 +275,7 @@ proc block_size_value(text: Bytes) [process, env, error] -> U64 {
     position += 1
   }
   if position + 2 < length and (text.byte_at(position) ?? 0) == 48 and (text.byte_at(position + 1) ?? 0) in [88, 120] and hex_digit_byte(text.byte_at(position + 2) ?? 0) != null { position += 2 }
-  var number: U64 = {high: 0, low: 0}
+  var number: U64 = U64(high: 0, low: 0)
   var found = false
   while position < length {
     let digit = hex_digit_byte(text.byte_at(position) ?? 0)
@@ -474,11 +474,16 @@ pure mergeable(current: Block, next: Block, inventory: Inventory, split: List[St
 }
 
 proc inventory_blocks(root: FsRoot, entries: List[Entry], config_entries: List[Entry], block_size: U64, have_config: Bool, have_nodes: Bool, have_zones: Bool, split: List[Str], all: Bool, include_summary: Bool) [fs, process, env, error] -> Inventory {
-  var inventory: Inventory = {
-    block_size: block_size, online_bytes: {high: 0, low: 0}, offline_bytes: {high: 0, low: 0},
-    have_nodes: have_nodes, have_zones: have_zones, have_config: have_config,
-    memmap_parameter: null, blocks: [],
-  }
+  var inventory: Inventory = Inventory(
+    block_size:,
+    online_bytes: {high: 0, low: 0},
+    offline_bytes: {high: 0, low: 0},
+    have_nodes:,
+    have_zones:,
+    have_config:,
+    memmap_parameter: null,
+    blocks: [],
+  )
   let selected = if have_config { config_entries } else { entries }
   for entry in selected {
     let block = block_attributes(root, entry, have_config, have_nodes, have_zones)
@@ -776,7 +781,7 @@ proc u64_signed_decimal(value: U64) [error] -> Str {
 proc lsmem_size(value: U64) [error] -> Str {
   var whole = value
   var exponent = 0
-  var fraction: U64 = {high: 0, low: 0}
+  var fraction: U64 = U64(high: 0, low: 0)
   var place: UInt = 1
   while exponent < 6 and (whole.high != 0 or whole.low >= 1024) {
     let division = u64_divide(whole, 1024)
