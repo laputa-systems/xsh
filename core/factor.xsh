@@ -354,8 +354,7 @@ pure mod_info(m: Int) -> Mod {
 pure mulmod(a: Int, b: Int, info: Mod) -> Int {
   return a * b % info.m when info.shift == 0
 
-  let m = info.m
-  let shift = info.shift
+  let {m, shift, ..} = info
   var result = 0
   var rest = b
   var scale = info.top
@@ -682,16 +681,9 @@ pure wide_sub(a: WideLimbs, b: WideLimbs) -> WideLimbs {
 
 pure mont_mul(a: WideLimbs, b: WideLimbs, m: Montgomery) -> WideLimbs {
   let limb = WIDE_LIMB
-  let inverse = m.inverse
-  let n0 = m.n.low
-  let n1 = m.n.mid
-  let n2 = m.n.high
-  let a0 = a.low
-  let a1 = a.mid
-  let a2 = a.high
-  let b0 = b.low
-  let b1 = b.mid
-  let b2 = b.high
+  let {inverse, n: {low: n0, mid: n1, high: n2, ..}, ..} = m
+  let {low: a0, mid: a1, high: a2, ..} = a
+  let {low: b0, mid: b1, high: b2, ..} = b
   var t = a0 * b0
   let m0 = t % limb * inverse % limb
 
@@ -847,13 +839,7 @@ pure is_prime_wide(n: List[Int]) -> Bool {
 pure rho_wide(n: List[Int], c: Int, limit: Int) -> List[Int] {
   let m = montgomery(n)
   let limb = WIDE_LIMB
-  let inverse = m.inverse
-  let n0 = m.n.low
-  let n1 = m.n.mid
-  let n2 = m.n.high
-  let twice0 = m.twice.low
-  let twice1 = m.twice.mid
-  let twice2 = m.twice.high
+  let {inverse, n: {low: n0, mid: n1, high: n2, ..}, twice: {low: twice0, mid: twice1, high: twice2, ..}, ..} = m
   var y0 = 2
   var y1 = 0
   var y2 = 0

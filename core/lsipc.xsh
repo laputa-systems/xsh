@@ -214,15 +214,9 @@ proc command_line(pid: Int) [fs] -> Bytes {
 }
 
 proc make_sysv_entry(kind: Str, record: ipc.SystemVRecord, selection: report.Selection) [fs, process, time, env, error] -> IpcEntry? {
-  let id = record.id
-  let identity = record.identity
+  let {id, identity, ..} = record
   return null when id == null or identity == null
-  let key = identity.key
-  let mode = identity.mode
-  let uid = identity.uid
-  let gid = identity.gid
-  let cuid = identity.creator_uid
-  let cgid = identity.creator_gid
+  let {key, mode, uid, gid, creator_uid: cuid, creator_gid: cgid, ..} = identity
   var values: Map[Str, Str] = {}
   values = values.set("KEY", hex_key(key))
   values = values.set("ID", f"{id}")
@@ -494,10 +488,7 @@ proc global_rows(selection: report.Selection, raw: List[gnu.RawArgument]) [fs, p
       match record.details { ipc.SemaphoreSet(semaphores) => { elements_used += semaphores.elements ?? 0 }, else => {} }
     }
     let limits = semaphore_limits()
-    let semmsl = limits.elements_per_set
-    let semmns = limits.total_elements
-    let semopm = limits.operations_per_call
-    let semmni = limits.sets
+    let {elements_per_set: semmsl, total_elements: semmns, operations_per_call: semopm, sets: semmni, ..} = limits
     rows += [global_row(selection, "SEMMNI", "Number of semaphore identifiers", f"{records.len()}", f"{semmni}", true, false)]
     rows += [global_row(selection, "SEMMNS", "Total number of semaphores", f"{elements_used}", f"{semmns}", true, false)]
     rows += [global_row(selection, "SEMMSL", "Max semaphores per semaphore set.", "0", f"{semmsl}", false, false)]

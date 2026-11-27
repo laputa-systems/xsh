@@ -90,10 +90,8 @@ pure u32_product_low(left: UInt, right: UInt) -> UInt {
 
 proc u64_multiply(left: U64, right: U64) [error] -> U64 {
   let base: UInt = 65536
-  let left_low = left.low
-  let left_high = left.high
-  let right_low = right.low
-  let right_high = right.high
+  let {low: left_low, high: left_high, ..} = left
+  let {low: right_low, high: right_high, ..} = right
   let left0 = left_low % base
   let left1 = left_low / base
   let right0 = right_low % base

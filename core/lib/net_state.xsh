@@ -201,8 +201,7 @@ export pure unspecified(family: Family) -> Str {
 }
 
 pure issue_failure(issue: LinuxNetworkIssue) -> ObserveFailure {
-  let object = issue.object
-  let message = issue.message
+  let {object, message, ..} = issue
   match issue.state {
     "unsupported" => .Unsupported(object:, message:)
     "permission_denied" => .Denied(object:, message:)
