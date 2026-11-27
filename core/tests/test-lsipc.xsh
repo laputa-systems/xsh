@@ -52,7 +52,7 @@ const RESOURCE_MODES: List[ResourceMode] = [
   {kind: "posix_semaphore", selector: "--posix-semaphores", short_selector: "-S", all_columns: "NAME,OWNER,PERMS,CUID,CUSER,CGID,CGROUP,MTIME"},
 ]
 
-const RESOURCE_KINDS: List[Str] = [
+const RESOURCE_KINDS = [
   "sysv_queue",
   "sysv_shmem",
   "sysv_semaphore",
@@ -387,7 +387,7 @@ proc assert_posix_selector_pair_candidate(s: uu.Scene, fixture: IpcKeeper, args:
     for resource in fixture.ready.resources {
       continue when resource.kind not in ["posix_mqueue", "posix_shmem", "posix_semaphore"]
       if let name = resource.lookup_name {
-        var matching: List[Any] = [row for row in rows if json.get(row, ["name"])?.require(Str)? == name]
+        var matching = [row for row in rows if json.get(row, ["name"])?.require(Str)? == name]
         let count = if resource.kind == "posix_mqueue" {
           if has_posix_mqueues { 1 } else { 0 }
         } else if resource.kind == "posix_shmem" {
@@ -1004,7 +1004,7 @@ test test_lsipc_keeper_reference_observes_all_classes_and_release_removes_them {
   defer ul.stop_keeper(fixture.handle)
 
   let before = keeper_snapshot(fixture.handle)?
-  var mqueue_read_indices: List[Int] = []
+  var mqueue_read_indices = []
   let reference_started_ms = time.now()
   assert_seeded_activity(fixture.ready, before)
   for mode in RESOURCE_MODES {

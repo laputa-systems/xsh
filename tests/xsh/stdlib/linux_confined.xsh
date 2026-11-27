@@ -137,15 +137,15 @@ test test_linux_run_confined_fails_before_exec_for_a_missing_declared_path { |ct
 test test_linux_run_confined_keeps_typed_path_lists_and_accepts_mixed_roots { |ctx|
   guard landlock_available() else { return }
   let w = workspace(ctx, "confined-authorities")?
-  let read: List[Path] = [@system_paths()?, w.declared]
-  let write: List[Path] = [w.writable]
+  let read = [@system_paths()?, w.declared]
+  let write = [w.writable]
   let plan = process.command_argv("/bin/sh", ["sh", "-c", f"cat '{w.declared}/input' > '{w.writable}/copy'"])
   assert linux.run_confined(plan, read:, write:)?.ok
   assert fp"{w.writable}/copy".read_text()? == "declared input\n"
   let readable = fs.open_root(w.declared)?
   let writable = fs.open_root(w.writable)?
   let mixed_read: List[Union[Path, FsRoot]] = [p"/bin", p"/usr", p"/lib", readable]
-  let write_roots: List[FsRoot] = [writable]
+  let write_roots = [writable]
   assert linux.run_confined(plan, read: mixed_read, write: write_roots)?.ok
   assert writable.read_text(p"copy")? == "declared input\n"
 }

@@ -237,7 +237,7 @@ test test_udp_error_queue_reports_the_icmp_origin {
     linux.connect(probe, destination)
     assert linux.getsockname(probe)?.port != destination.port
   }
-  var events: List[Str] = []
+  var events = []
   var attempts = 0
   while "error" not in events and attempts < 25 {
     assert linux.sendto(probe, bytes.from_text("x"))? == 1

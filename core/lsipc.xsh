@@ -591,7 +591,7 @@ proc global_rows(selection: report.Selection, raw: List[gnu.RawArgument]) [fs, p
 }
 
 pure prepare_arguments(argv: List[Bytes], byte_locale: Bool) -> Result[gnu.PreparedArguments] {
-  var text: List[Str] = []
+  var text = []
   var raw: List[gnu.RawArgument] = []
   for index in range(argv.len()) {
     let argument = argv[index]

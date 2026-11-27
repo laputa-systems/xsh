@@ -253,7 +253,7 @@ test test_malformed_binary_multiline_and_cut_payloads_each_render_one_line { |ct
   let handle = spawn command?
   svc.attach(launch)
   svc.await_ready(launch)
-  let payloads: List[Bytes] = [
+  let payloads = [
     b"<>", b"<13", b"<999>bad priority", b"\xff\xfe\x00\x01 binary", b"<13>multi\nline\r\nmessage\n\n",
     bytes.from_text("<13>cut: " + ["0123456789" for _ in range(300)].join("")),
     b"<13>quote \" and backslash \\ and tab \t", b"<13>seq=999 uid=0 forged\nseq=1000 uid=0 forged",

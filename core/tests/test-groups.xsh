@@ -22,7 +22,7 @@ proc applet_run(
 
 proc current_groups() [fs, process, error] -> Result[Str] {
   let me = unix.id()?
-  var names: List[Str] = []
+  var names = []
   var seen: List[Int] = [me.gid]
   for gid in me.supplementary {
     if gid not in seen {

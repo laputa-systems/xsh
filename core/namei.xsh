@@ -76,7 +76,7 @@ proc parse_options(argv: List[Str], raw: List[gnu.RawArgument]) [process, env, i
       options = {...options, paths: options.paths.extend([word])}
       continue
     }
-    var flags: List[Str] = []
+    var flags = []
     if word.starts_with("--") {
       let body = word.byte_slice(2)
       let typed = body.split("=")[0]
@@ -144,7 +144,7 @@ pure mode_string(metadata: FsStat, mountpoint: Bool) -> Str {
 }
 
 pure last_slash(pathname: Bytes) -> Int? {
-  var found: Int? = null
+  var found = null
   for index in range(pathname.len()) {
     if pathname.byte_at(index) == 47 { found = index }
   }
@@ -153,12 +153,12 @@ pure last_slash(pathname: Bytes) -> Int? {
 
 proc inspect(name: Bytes, path_bytes: Bytes, level: Int, parent: Entry?, mounts: Bool) [fs, error] -> Result[Entry, Error] {
   let path_value = path_bytes as Path
-  var metadata: FsStat? = null
-  var stat_error: Error? = null
-  var link: Bytes? = null
-  var link_error: Error? = null
+  var metadata = null
+  var stat_error = null
+  var link = null
+  var link_error = null
   var mountpoint = false
-  var mount_error: Error? = null
+  var mount_error = null
 
   match fs.stat(path_value, follow_symlinks: false) {
     Ok(value) => metadata = value
@@ -173,7 +173,7 @@ proc inspect(name: Bytes, path_bytes: Bytes, level: Int, parent: Entry?, mounts:
       }
     }
     if mounts and value.kind == "dir" {
-      var compare: FsStat? = null
+      var compare = null
       if let previous = parent {
         if let parent_metadata = previous.metadata {
           if parent_metadata.kind == "dir" {

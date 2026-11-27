@@ -58,7 +58,7 @@ pure aggregate_delta(current: syscpu.CpuCounters, previous: syscpu.CpuCounters, 
   if current.fields.len() < 4 or previous.fields.len() < 4 {
     return {state: .Invalid, total_ticks: null, busy_ticks: null, idle_ticks: null}
   }
-  var deltas: List[Int] = []
+  var deltas = []
   for index in range(8) {
     let item = counter_delta(current.fields, previous.fields, index, correct_iowait)
     if item.state == .Reset {

@@ -15,7 +15,7 @@ export type Process = {ruid: Int, euid: Int, rgid: Int, egid: Int, groups: List[
 ## The ids of the calling process.
 export proc process_ids() [process, error] -> Result[Process, Error] {
   let me = unix.id()?
-  var groups: List[Int] = []
+  var groups = []
   for gid in me.supplementary {
     if gid != me.egid and gid not in groups { groups += [gid] }
   }

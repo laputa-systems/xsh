@@ -433,7 +433,7 @@ proc block_attributes(root: FsRoot, entry: Entry, have_config: Bool, have_nodes:
   var state = "?"
   var removable = false
   var node = -1
-  var zones: List[Str] = []
+  var zones = []
   var configured = false
   var memmap_on_memory = false
   if have_config {
@@ -670,12 +670,12 @@ export proc modes(argv: List[Str]) [process, env, error] -> Modes {
 proc column_list(text: Bytes, initial: List[Str], limit: Int) [process, env, io] -> List[Str] {
   if text.is_empty() { exit 1 }
   var selected = initial
-  var begin: Int? = null
+  var begin = null
   let length = text.len()
   for position in range(length) {
     let start = begin ?? position
     begin = start
-    var end: Int? = null
+    var end = null
     if text.byte_at(position) == 44 { end = position }
     if position + 1 == length { end = length }
     let stop = end ?? -1
@@ -736,7 +736,7 @@ pure hex_value(value: UInt, width: Int) -> Str {
   var text = ""
   let digits = "0123456789abcdef"
   while number > 0 {
-    let digit: Int = number % 16
+    let digit = number % 16
     text = digits.byte_slice(digit, length: 1) + text
     number /= 16
   }
@@ -919,7 +919,7 @@ proc pairs_text(inventory: Inventory, output_columns: List[Str], opts: Options) 
 proc json_text(inventory: Inventory, output_columns: List[Str], opts: Options, mode: Str) [error] -> Str {
   let shown = [column for column in output_columns if inventory.have_config or column not in ["CONFIGURED", "MEMMAP-ON-MEMORY"]]
   if mode in ["compact", "lines"] {
-    var rows: List[Str] = []
+    var rows = []
     for block in inventory.blocks {
       let fields: List[Str] = collect {
         for column in shown {

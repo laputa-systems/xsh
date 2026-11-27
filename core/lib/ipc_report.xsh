@@ -256,7 +256,7 @@ pure render_table(selection: Selection, rows: List[Row], output_width: Int, byte
     }
   }
   var out = ""
-  var chunks: List[Bytes] = []
+  var chunks = []
   if !selection.noheadings and selection.output_mode != "pretty" {
     let labels: List[Str] = collect {
       for index in range(selection.columns.len()) {
@@ -374,7 +374,7 @@ pure render_json(selection: Selection, rows: List[Row], mode: Str) -> Bytes {
   }
   let table = if selection.global { "ipclimits" } else if resource == "queues" { "messages" } else if resource == "posix_mqueues" { "posix-messages" } else if resource == "shmems" { "sharedmemory" } else if resource == "posix_shmems" { "posix-sharedmemory" } else if resource == "semaphores" { "semaphores" } else if resource == "posix_semaphores" { "posix-semaphores" } else { "" }
   if mode in ["compact", "lines"] {
-    var compact_rows: List[Bytes] = []
+    var compact_rows = []
     for row in rows {
       let fields: List[Bytes] = collect {
         for index in range(selection.columns.len()) {
@@ -562,7 +562,7 @@ pure option_display(code: Str) -> Str {
 
 pure id_columns(selection: Selection, resource_order: List[Str]) -> List[Str] {
   return GLOBAL_COLUMNS when selection.global and ! selection.explicit_resources
-  var columns: List[Str] = []
+  var columns = []
   for resource in resource_order {
     for mode in RESOURCE_OPTIONS {
       if mode.name == resource {
@@ -625,7 +625,7 @@ pure output_columns(raw: Str, selection: Selection, resource: Str?) -> Result[Li
     return Err(OptionError.TooManyColumns()) when columns.len() >= ALL_COLUMNS.len() * 2
     return Err(OptionError.EmptyColumn()) when source.is_empty()
     let remaining = names[index..].join(",")
-    var column: Str? = null
+    var column = null
     if let normalized = ascii_upper(source) {
       for candidate in ALL_COLUMNS {
         if candidate == normalized { column = candidate; break }
@@ -703,13 +703,13 @@ pure select(options: Options, argv: List[Str], permute: Bool) -> Result[Selectio
   }
   let id = parse_id(options.id)?
   let parsed_names = option_names(argv, permute)
-  var resource_order: List[Str] = [
+  var resource_order = [
     mode.name
     for name in parsed_names
     for mode in RESOURCE_OPTIONS
     if mode.option == name.replace("-", with: "_")
   ]
-  var resources: List[Str] = []
+  var resources = []
   for mode in RESOURCE_OPTIONS {
     let selected = match mode.option {
       "shmems" => options.shmems

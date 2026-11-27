@@ -119,7 +119,7 @@ test test_a_priority_inside_the_payload_is_not_reparsed {
 
 test test_hostile_large_inputs_finish_with_all_bytes_accounted_for {
   let started = time.monotonic()?
-  let shapes: List[Bytes] = [
+  let shapes = [
     datagram(repeat("<", 8192)),
     datagram(repeat(" ", 8192)),
     datagram("<13>" + repeat("a", 8192)),

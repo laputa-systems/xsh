@@ -57,8 +57,8 @@ proc parse_options(argv: List[Str]) [process, error] -> Result[Options, Error] {
   var apparent = false
   var interactive_mode = false
   var summary = false
-  var target: Path? = null
-  var target_name: Bytes = b"."
+  var target = null
+  var target_name = b"."
   var positional_only = false
   var index = 0
   let excludes: List[Path] = collect {

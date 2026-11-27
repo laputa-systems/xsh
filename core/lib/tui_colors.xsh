@@ -247,7 +247,7 @@ pure bright(index: Int) -> Color {
 pure glob_match(pattern: Bytes, name: Bytes) -> Bool {
   var px = 0
   var nx = 0
-  var star: Int? = null
+  var star = null
   var mark = 0
   while nx < name.len() {
     if px < pattern.len() and (pattern.byte_at(px) ?? 0) == 42 {

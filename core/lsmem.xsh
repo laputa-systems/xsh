@@ -52,7 +52,7 @@ proc option_diagnostic(argv: List[Str]) [env] -> Str? {
 }
 
 pure canonical_arguments(argv: List[Str]) -> List[Str] {
-  var result: List[Str] = []
+  var result = []
   var index = 0
   while index < argv.len() {
     let word = argv[index]
@@ -77,7 +77,7 @@ pure canonical_arguments(argv: List[Str]) -> List[Str] {
 
 pure value_equals_at(argument: Bytes) -> Int? {
   return null when ! argument.starts_with(b"--")
-  var equals: Int? = null
+  var equals = null
   for index in range(argument.len()) {
     if argument.byte_at(index) == 61 { equals = index; break }
   }
@@ -219,10 +219,10 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
 
   let root_path = opts.sysroot ?? p"/"
   report.require_memory_root(root_path)
-  var selected: List[Str] = []
-  var split: List[Str] = []
+  var selected = []
+  var split = []
   if modes.table {
-    var environment_columns: Bytes? = null
+    var environment_columns = null
     if opts.output == null {
       for entry in env.entries()? {
         if entry.name == b"LSMEM_COLUMNS" { environment_columns = entry.value; break }
