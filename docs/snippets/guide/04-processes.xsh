@@ -1,4 +1,4 @@
-let files = ["two words.txt", "", "*.log"]
+const files = ["two words.txt", "", "*.log"]
 let shown = run.text printf "<%s>\n" @files
 print (shown.trim())
 

@@ -1,4 +1,4 @@
-let narrowed_then_overwritten = [
+const narrowed_then_overwritten = [
   {
     name: "for",
     call: "label(1)",

@@ -124,7 +124,7 @@ pure port_of(settings: Map[Str], key: Str) -> Result[Int, LookupError] {
   text.parse_int() ?? Err(LookupError.Malformed(text:))?
 }
 
-let settings: Map[Str] = {http: "8080", admin: "eighty"}
+const settings: Map[Str] = {http: "8080", admin: "eighty"}
 print f"http: {port_of(settings, "http")?}"
 print f"https, with a default: {port_of(settings, "https") ?? 443}"
 
@@ -156,7 +156,7 @@ split or globbed, and a list is spliced only where you write `@`. The `run`
 form you choose decides what a nonzero exit means:
 
 ```xsh
-let files = ["two words.txt", "", "*.log"]
+const files = ["two words.txt", "", "*.log"]
 let shown = run.text printf "<%s>\n" @files
 print (shown.trim())
 

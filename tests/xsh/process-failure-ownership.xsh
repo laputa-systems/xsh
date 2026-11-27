@@ -1,4 +1,4 @@
-let oracle = r"""proc on_linux() [env, error] -> Bool {
+const oracle = r"""proc on_linux() [env, error] -> Bool {
   system.uname()?.sysname == "Linux"
 }
 proc descriptor_count() [env, fs, error] -> Int {
