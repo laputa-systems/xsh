@@ -1348,7 +1348,7 @@ test test_lslocks_ofd_path_matches_device_when_inodes_collide { |ctx|
   let pid = keeper.ready.trim()
   let result = uu.invoke(s, "lslocks", ["--noheadings", "--raw", "-p", pid, "-o", "TYPE,SIZE,PATH"], timeout: 5s)?
   assert result.status == 0 and result.stderr == b""
-  assert result.stdout as Str == f"OFDLCK 5B {locked.display()}\n"
+  assert result.stdout as Str == f"OFDLCK 5B {locked}\n"
 }
 
 test test_lslocks_json_unresolved_path_is_null { |ctx|

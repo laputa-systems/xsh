@@ -92,7 +92,7 @@ proc same_entry(entry: Path, dev: Int, ino: Int) [fs, error] -> Result[Bool, Err
 }
 
 proc quarantine_stale(temporary: Path, target: Path, dev: Int, ino: Int, shown: Path) [fs, error] -> Result[Unit, Error] {
-  let quarantine = fp"{temporary.display()}.stale"
+  let quarantine = fp"{temporary}.stale"
   fs.rename_noreplace(target, quarantine)
   if ! same_entry(quarantine, dev, ino) {
     fs.rename_noreplace(quarantine, target)

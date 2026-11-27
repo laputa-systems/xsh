@@ -260,8 +260,8 @@ test test_full_inference_reordering_independent_import_roots_preserves_client_by
   let numbers_root = test.temp_dir(ctx, name: "full-inference-metamorphic-numbers")?
   copy_full_inference_metamorphic_module(transport_root, "transport.xsh")
   copy_full_inference_metamorphic_module(numbers_root, "numbers.xsh")
-  let first_roots = f"{transport_root.display()}:{numbers_root.display()}"
-  let second_roots = f"{numbers_root.display()}:{transport_root.display()}"
+  let first_roots = f"{transport_root}:{numbers_root}"
+  let second_roots = f"{numbers_root}:{transport_root}"
   let cases = [
     {
       roots: first_roots,

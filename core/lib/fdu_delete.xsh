@@ -219,7 +219,7 @@ export proc execute(tree: model.Tree, plan: Plan) [fs, error] -> Result[Executed
       }
       Err(failure) => {
         failed += 1
-        messages += [f"{node.absolute.display()}: {failure.message}"]
+        messages += [f"{node.absolute}: {failure.message}"]
         current = model.mark_stale(current, target)
       }
     }

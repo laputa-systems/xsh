@@ -643,7 +643,7 @@ proc main(...argv: List[Str]) [env, fs, process, io, time, error] {
   if options.summary {
     let root = tree.nodes[tree.root]
     let size = if options.apparent { root.apparent } else { root.allocated }
-    print f"{tui_surface.format_size(size)}\t{options.target.display()}"
+    print f"{tui_surface.format_size(size)}\t{options.target}"
     return
   }
   if ! unix.isatty(0) or ! unix.isatty(1) {

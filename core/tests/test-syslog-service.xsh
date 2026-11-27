@@ -381,7 +381,7 @@ test test_a_full_pipe_never_stalls_the_receive_loop_and_is_counted { |ctx|
   let drain = unix.open_fd(fifo, nonblock: true)?
   defer unix.close_fd(drain)
   let errors = fp"{lay.root}/stderr.log"
-  let launch = svc.prepare(ctx, lay, f"exec 1<>{fifo.display()}", stderr_file: errors)?
+  let launch = svc.prepare(ctx, lay, f"exec 1<>{fifo}", stderr_file: errors)?
   let command = launch.command
   let handle = spawn command?
   svc.attach(launch)
