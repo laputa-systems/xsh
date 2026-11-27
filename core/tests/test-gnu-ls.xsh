@@ -322,10 +322,16 @@ test test_gnu_ls_stat_dtype_log { |ctx|
   uu.set_mode(s, "c", 0o644)
   defer { uu.set_mode(s, "c", 0o755) }
   let entries = dtype_kinds(uu.at(s, "c"))
-  match entries {
-    Ok(children) => { if children.len() != 1 or children[0] != expected_kind { test.skip("directory entry types unavailable"); return } }
-    Err(_) => { test.skip("directory entry types unavailable"); return }
+  if let Ok(children) = entries {
+    if children.len() != 1 or children[0] != expected_kind {
+      test.skip("directory entry types unavailable")
+      return
+    }
+  } else {
+    test.skip("directory entry types unavailable")
+    return
   }
+
   let probe = uu.invoke(s, "ls", ["-p", "c"])?
   uu.succeeds(probe)
   uu.stdout_only(probe, "d/\n")

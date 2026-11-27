@@ -1,25 +1,28 @@
 test test_codec_unknown_file_format_keeps_the_input_path { |ctx|
   let config_path = test.temp_path(ctx, name: "missing.data")
-  match codec.read("unavailable", config_path) {
-    Err(CodecError.UnsupportedFormat {input_path: actual, ..}) => assert actual == config_path
-    else => return test.fail("expected unsupported format before opening the file")
+  if let Err(CodecError.UnsupportedFormat {input_path: actual, ..}) = codec.read("unavailable", config_path) {
+    assert actual == config_path
+  } else {
+    return test.fail("expected unsupported format before opening the file")
   }
 }
 
 test test_csv_invalid_file_options_keep_the_input_path { |ctx|
   let config_path = test.temp_path(ctx, name: "missing.csv")
-  match csv.read(config_path, delimiter: "\n") {
-    Err(CodecError.Options {input_path: actual, ..}) => assert actual == config_path
-    else => return test.fail("expected invalid options before opening the file")
+  if let Err(CodecError.Options {input_path: actual, ..}) = csv.read(config_path, delimiter: "\n") {
+    assert actual == config_path
+  } else {
+    return test.fail("expected invalid options before opening the file")
   }
 }
 
 test test_codec_file_sequences_reject_formats_before_opening { |ctx|
   let config_path = test.temp_path(ctx, name: "missing.ini")
   for format in ["unavailable", "ini", "toml"] {
-    match codec.read_all(format, config_path) {
-      Err(CodecError.UnsupportedFormat {input_path: actual, ..}) => assert actual == config_path
-      else => return test.fail("expected sequence format rejection before opening the file")
+    if let Err(CodecError.UnsupportedFormat {input_path: actual, ..}) = codec.read_all(format, config_path) {
+      assert actual == config_path
+    } else {
+      return test.fail("expected sequence format rejection before opening the file")
     }
   }
 }
@@ -64,12 +67,12 @@ test test_codec_file_sequences_preserve_non_utf8_paths { |ctx|
   input.write("bad\n2\n")
   let values = codec.read_all("json", input)? |> collect()
   assert values.len() == 2
-  match values[0] {
-    Err(.Syntax {input_path: actual, ..}) => {
-      assert actual == input
-    }
-    else => return test.fail("expected the byte-safe input path")
+  if let Err(.Syntax {input_path: actual, ..}) = values[0] {
+    assert actual == input
+  } else {
+    return test.fail("expected the byte-safe input path")
   }
+
   assert values[1]? == 2
 }
 
@@ -78,9 +81,10 @@ test test_codec_file_sequence_host_read_failure_names_the_path { |ctx|
   let consumed: Result[Unit] = try {
     for item in codec.read_all("json", directory)? { let _ = item? }
   }
-  match consumed {
-    Err(error) => assert directory.display() in error.message
-    else => return test.fail("expected a host read failure from the directory")
+  if let Err(error) = consumed {
+    assert directory.display() in error.message
+  } else {
+    return test.fail("expected a host read failure from the directory")
   }
 }
 

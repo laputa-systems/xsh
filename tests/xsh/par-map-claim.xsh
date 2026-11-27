@@ -25,8 +25,9 @@ test test_par_map_claim_order {
 
 test test_par_map_claim_failure { |ctx|
   let root = test.temp_dir(ctx, name: "par-map-claim")?
-  match fail_later(root) {
-    Err(failure) => assert "later item" in failure.message, failure.message
-    Ok(_) => assert false, "expected failure"
+  if let Err(failure) = fail_later(root) {
+    assert "later item" in failure.message, failure.message
+  } else {
+    assert false, "expected failure"
   }
 }

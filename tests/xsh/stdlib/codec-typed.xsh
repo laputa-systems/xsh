@@ -111,12 +111,11 @@ test test_codec_typed_maps_and_failure_locations { |ctx|
   assert nested.ports.get("api")? == 443
   let config_path = test.temp_path(ctx, name: "invalid-typed.ini")
   config_path.write("[ports]\nweb=invalid\n")
-  match codec.read_as("ini", config_path, PortGroup) {
-    Err(CodecError.Schema {input_path: actual, value_path: location, ..}) => {
-      assert actual == config_path
-      assert location == "ports.web"
-    }
-    else => assert false
+  if let Err(CodecError.Schema {input_path: actual, value_path: location, ..}) = codec.read_as("ini", config_path, PortGroup) {
+    assert actual == config_path
+    assert location == "ports.web"
+  } else {
+    assert false
   }
 }
 

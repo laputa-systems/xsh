@@ -2446,7 +2446,7 @@ test test_full_inference_managed_resource_scope_preserves_symbolic_results { |ct
   assert generic_managed_value(fp"{parent}/output", "seven")? == "seven"
   let failure: Result[Int, Str] = Err("nested failure")
   let nested = generic_managed_value(fp"{parent}/output", failure)?
-  match nested { Err(message) => assert message == "nested failure"; Ok(_) => assert false }
+  if let Err(message) = nested { assert message == "nested failure" } else { assert false }
 }
 
 test test_full_inference_managed_resource_scope_with_only_returns_releases_resources { |ctx|

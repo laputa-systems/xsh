@@ -34,9 +34,10 @@ proc resource_return_tail_root() [fs, error] -> Result[FsRoot] {
 
 proc resource_return_match_root() [fs, process] -> FsRoot {
   let opened = fs.tempdir()
-  match opened {
-    Ok(root) => root
-    Err(_) => exit 1
+  if let Ok(root) = opened {
+    root
+  } else {
+    exit 1
   }
 }
 
@@ -50,10 +51,7 @@ proc resource_borrow_root(root: FsRoot) [fs, error] {
 }
 
 proc resource_fail_with_root() [fs, error] -> Result[FsRoot, ResourceRootError] {
-  match fs.tempdir() {
-    Ok(root) => { fail .Owned(root:) }
-    Err(_) => { fail .Unavailable() }
-  }
+  if let Ok(root) = fs.tempdir() { fail .Owned(root:) } else { fail .Unavailable() }
 }
 
 test resource_lock_rejects_structural_and_json_forgery { |ctx|

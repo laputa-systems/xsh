@@ -137,9 +137,10 @@ test test_hostile_large_inputs_finish_with_all_bytes_accounted_for {
 }
 
 test test_the_parser_relies_on_the_utf8_failure_naming_the_first_bad_byte {
-  match b"ab\xffc".utf8() {
-    Err(failure) => assert failure.message.ends_with("at byte 2"), failure.message
-    Ok(_) => assert false, "invalid UTF-8 decoded"
+  if let Err(failure) = b"ab\xffc".utf8() {
+    assert failure.message.ends_with("at byte 2"), failure.message
+  } else {
+    assert false, "invalid UTF-8 decoded"
   }
 }
 

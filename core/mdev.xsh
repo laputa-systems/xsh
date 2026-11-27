@@ -219,17 +219,19 @@ proc parse_rule_pattern(text: Str, line_number: Int) [error] -> Result[RulePatte
 
 proc resolve_user(text: Str) [fs, error] -> Result[Int] {
   if let id = parse_device_id(text) { return Ok(id) }
-  match user.lookup(text) {
-    Ok(account) => Ok(account.uid)
-    Err(_) => Err(failure(f"unknown user '{text}'"))
+  if let Ok(account) = user.lookup(text) {
+    Ok(account.uid)
+  } else {
+    Err(failure(f"unknown user '{text}'"))
   }
 }
 
 proc resolve_group(text: Str) [fs, error] -> Result[Int] {
   if let id = parse_device_id(text) { return Ok(id) }
-  match group.lookup(text) {
-    Ok(account) => Ok(account.gid)
-    Err(_) => Err(failure(f"unknown group '{text}'"))
+  if let Ok(account) = group.lookup(text) {
+    Ok(account.gid)
+  } else {
+    Err(failure(f"unknown group '{text}'"))
   }
 }
 
@@ -594,9 +596,10 @@ proc ensure_directory(directory: Path) [fs, error] -> Result[Unit] {
     Ok(_) => Ok(),
     Err(problem) => {
       return Err(problem) when problem.errno != 17
-      match fs.stat(directory, follow_symlinks: true) {
-        Ok(stat) => if stat.kind == "dir" { Ok() } else { Err(problem) }
-        Err(_) => Err(problem)
+      if let Ok(stat) = fs.stat(directory, follow_symlinks: true) {
+        if stat.kind == "dir" { Ok() } else { Err(problem) }
+      } else {
+        Err(problem)
       }
     }
   }

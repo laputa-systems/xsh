@@ -56,10 +56,12 @@ test test_csv_files_preserve_options_and_failed_write_destinations { |ctx|
   assert csv.read(config_path)? == rows
   assert codec.read("csv", config_path)? == rows
   config_path.write(b"name\n\xff\n")
-  match csv.read(config_path) {
-    Err(CodecError.Encoding {input_path: actual, ..}) => assert actual == config_path
-    else => return test.fail("expected CSV input path")
+  if let Err(CodecError.Encoding {input_path: actual, ..}) = csv.read(config_path) {
+    assert actual == config_path
+  } else {
+    return test.fail("expected CSV input path")
   }
+
   let effect = test.expect(ctx, "pure read_csv(config_path: Path) -> Result[Any] { csv.read(config_path) }\n", status: 2)?
   assert "effect" in effect.stderr
 }

@@ -4,9 +4,10 @@ test test_linux_ipc_name_bytes_reject_embedded_nul_without_truncation {
     linux.posix_semaphore_value(b"missing\0suffix"),
     linux.posix_message_queue_messages(b"/missing\0suffix"),
   ] {
-    match result {
-      Err(failure) => assert failure.errno == 22
-      Ok(_) => assert false, "an IPC name containing NUL must not address its prefix"
+    if let Err(failure) = result {
+      assert failure.errno == 22
+    } else {
+      assert false, "an IPC name containing NUL must not address its prefix"
     }
   }
 }
@@ -19,9 +20,10 @@ test test_linux_system_v_semaphore_element_rejects_unrepresentable_ids_and_indic
     linux.system_v_semaphore_element(2147483648, 0),
     linux.system_v_semaphore_element(0, 2147483648),
   ] {
-    match result {
-      Err(failure) => assert failure.errno == 22
-      Ok(_) => assert false, "invalid native IPC integers must not wrap"
+    if let Err(failure) = result {
+      assert failure.errno == 22
+    } else {
+      assert false, "invalid native IPC integers must not wrap"
     }
   }
 }

@@ -72,9 +72,10 @@ pure without_trailer(data: Bytes) -> Bytes {
 
 pure optional_number(text: Str) -> Int? {
   return null when text.is_empty()
-  match text.parse_uint() {
-    Ok(number) => number
-    Err(_) => null
+  if let Ok(number) = text.parse_uint() {
+    number
+  } else {
+    null
   }
 }
 

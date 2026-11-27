@@ -409,9 +409,10 @@ proc zone_values(root: FsRoot, block_path: RelPath) [fs, error] -> List[Str] {
       for at in range(length + 1) {
         continue when at < length and (raw.byte_at(at) ?? 0) != 32
         if at > start {
-          let token = match raw.slice(start, length: at - start).utf8() {
-            Ok(text) => text.lower()
-            Err(_) => ""
+          let token = if let Ok(text) = raw.slice(start, length: at - start).utf8() {
+            text.lower()
+          } else {
+            ""
           }
           var zone = "Unknown"
           for known in ZONE_NAMES {

@@ -159,49 +159,46 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
     let mount_result = if direct_mount is Err(_) and ! name.starts_with(b"/") {
       fs.mount_for(ul_io.process_cwd_path(name)?)
     } else { direct_mount }
-    match mount_result {
-      Ok(mount) => {
-        if direct_mount is Err(_) and fs.stat(mount.mounted_on) is Err(_) {
-          gnu.error("--show is not supported on this system")
-          exit 1
-        }
-        ul_io.write_bytes(bytes.concat([mount.mounted_on.bytes(), b"\n"]))
-      }
-      Err(_) => {
+    if let Ok(mount) = mount_result {
+      if direct_mount is Err(_) and fs.stat(mount.mounted_on) is Err(_) {
         gnu.error("--show is not supported on this system")
         exit 1
       }
+    
+      ul_io.write_bytes(bytes.concat([mount.mounted_on.bytes(), b"\n"]))
+    } else {
+      gnu.error("--show is not supported on this system")
+      exit 1
     }
+
     return
   }
 
   let resolved = path_value.resolve()
   var is_mountpoint = false
   var mount_device = metadata.dev
-  match resolved {
-    Ok(value) => {
-      match fs.mount_for(value) {
-        Ok(mount) => {
-          is_mountpoint = value == mount.mounted_on
-          mount_device = mount.device
-        }
-        Err(failure) => {
-          guard failure.message == "mount not found" else {
-            if ! opts.quiet { report_path_error(name, failure) }
-            exit 1
-          }
+  if let Ok(value) = resolved {
+    match fs.mount_for(value) {
+      Ok(mount) => {
+        is_mountpoint = value == mount.mounted_on
+        mount_device = mount.device
+      }
+      Err(failure) => {
+        guard failure.message == "mount not found" else {
+          if ! opts.quiet { report_path_error(name, failure) }
+          exit 1
         }
       }
     }
-    Err(_) => {
-      if metadata.kind == "dir" {
-        let parent = bytes.concat([name, b"/.."]) as Path
-        if let Ok(parent_stat) = fs.stat(parent) {
-          is_mountpoint = metadata.dev != parent_stat.dev
-        }
+  } else {
+    if metadata.kind == "dir" {
+      let parent = bytes.concat([name, b"/.."]) as Path
+      if let Ok(parent_stat) = fs.stat(parent) {
+        is_mountpoint = metadata.dev != parent_stat.dev
       }
     }
   }
+
   if ! is_mountpoint {
     if ! opts.quiet { ul_io.write_bytes(bytes.concat([name, b" is not a mountpoint\n"])) }
     exit 32

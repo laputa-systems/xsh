@@ -358,9 +358,10 @@ proc row_for(selection: report.Selection, entry: IpcEntry, resource: Str) -> rep
       if let Ok(raw_value) = entry.raw_values.get(column) {
         yield {text: raw_value, present: true}
       } else {
-        match entry.values.get(column) {
-          Ok(value) => yield {text: bytes.from_text(value), present: true}
-          Err(_) => yield {text: b"", present: false}
+        if let Ok(value) = entry.values.get(column) {
+          yield {text: bytes.from_text(value), present: true}
+        } else {
+          yield {text: b"", present: false}
         }
       }
     }
@@ -516,19 +517,16 @@ proc global_rows(selection: report.Selection, raw: List[gnu.RawArgument]) [fs, p
       var pages_low = 0
       var remaining_bytes = 0
       for record in records {
-        match record.details {
-          ipc.SharedMemory(segment) => {
-            let size = segment.size_bytes ?? 0
-            let pages = size / page_size
-            pages_high += pages / 1000000000
-            pages_low += pages % 1000000000
-            remaining_bytes += size % page_size
-            pages_low += remaining_bytes / page_size
-            remaining_bytes = remaining_bytes % page_size
-            pages_high += pages_low / 1000000000
-            pages_low = pages_low % 1000000000
-          }
-          else => {}
+        if let .SharedMemory(segment) = record.details {
+          let size = segment.size_bytes ?? 0
+          let pages = size / page_size
+          pages_high += pages / 1000000000
+          pages_low += pages % 1000000000
+          remaining_bytes += size % page_size
+          pages_low += remaining_bytes / page_size
+          remaining_bytes = remaining_bytes % page_size
+          pages_high += pages_low / 1000000000
+          pages_low = pages_low % 1000000000
         }
       }
 
@@ -567,9 +565,8 @@ proc global_rows(selection: report.Selection, raw: List[gnu.RawArgument]) [fs, p
       let records = ipc.collect_system_v(ipc.SemaphoreSets)
       var elements_used = 0
       for record in records {
-        match record.details {
-          ipc.SemaphoreSet(semaphores) => elements_used += semaphores.elements ?? 0
-          else => {}
+        if let .SemaphoreSet(semaphores) = record.details {
+          elements_used += semaphores.elements ?? 0
         }
       }
 

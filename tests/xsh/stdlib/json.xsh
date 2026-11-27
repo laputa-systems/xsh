@@ -559,13 +559,12 @@ test test_json_codec_rejects_duplicates_and_preserves_numeric_boundaries {
   test.error_kind(json.decode(r"""{"x":1,"x":2}"""), "CodecError.DuplicateKey")
   test.error_kind(json.decode(r"""{"outer":{"x":1,"x":2}}"""), "CodecError.DuplicateKey")
   test.error_kind(json.decode("[] false"), "CodecError.Syntax")
-  match json.decode("{") {
-    Err(CodecError.Syntax {format: format, input_path: input_path, value_path: value_path, ..}) => {
-      assert format == "json"
-      assert input_path == null
-      assert value_path == null
-    }
-    else => return test.fail("expected CodecError")
+  if let Err(CodecError.Syntax {format: format, input_path: input_path, value_path: value_path, ..}) = json.decode("{") {
+    assert format == "json"
+    assert input_path == null
+    assert value_path == null
+  } else {
+    return test.fail("expected CodecError")
   }
 }
 
@@ -573,18 +572,19 @@ test test_json_read_reports_encoding_and_input_path { |ctx|
   let root = test.temp_dir(ctx, name: "json-encoding")?
   let invalid = fp"{root}/invalid.json"
   invalid.write(b"\xff")
-  match json.read(invalid) {
-    Err(CodecError.Encoding {format: format, input_path: input_path, offset: offset, ..}) => {
-      assert format == "json"
-      assert input_path == invalid
-      assert offset == 0
-    }
-    else => return test.fail("expected CodecError.Encoding")
+  if let Err(CodecError.Encoding {format: format, input_path: input_path, offset: offset, ..}) = json.read(invalid) {
+    assert format == "json"
+    assert input_path == invalid
+    assert offset == 0
+  } else {
+    return test.fail("expected CodecError.Encoding")
   }
+
   invalid.write("{")
-  match json.read(invalid) {
-    Err(CodecError.Syntax {input_path: input_path, ..}) => assert input_path == invalid
-    else => return test.fail("expected CodecError.Syntax")
+  if let Err(CodecError.Syntax {input_path: input_path, ..}) = json.read(invalid) {
+    assert input_path == invalid
+  } else {
+    return test.fail("expected CodecError.Syntax")
   }
 }
 

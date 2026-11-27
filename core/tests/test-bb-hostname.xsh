@@ -21,7 +21,7 @@ test test_bb_hostname_hostname_i_works_89c47685 { |ctx|
   let out = uu.at(s, "host-out")
   let err = uu.at(s, "host-err")
   let host = process.command_argv(p"/bin/hostname", ["/bin/hostname", "-i"], s.root, {LC_ALL: "C"}, b"", out, err, timeout: 5s)
-  let resolved = match process.run(host) { Ok(status) => status.exited_with(0), Err(_) => false }
+  let resolved = if let Ok(status) = process.run(host) { status.exited_with(0) } else { false }
   if ! resolved { test.skip("system hostname does not resolve") }
   let r = uu.invoke(s, "hostname", ["-i"])?
   uu.succeeds(r)
