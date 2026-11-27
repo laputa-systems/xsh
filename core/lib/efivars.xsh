@@ -52,7 +52,7 @@ export type Node = {kind: Int, subtype: Int, data: Bytes}
 export type LoadOption = {attributes: Int, description: Str, path: List[Node], data: Bytes}
 
 ## Hex digits of `value`, at least `width` wide, in the requested case.
-export pure hex(value: Int, width: Int, upper: Bool = false) -> Str {
+export pure hex(value: Int, width: Int, upper = false) -> Str {
   var number = value
   var text = ""
   let digits = if upper { "0123456789ABCDEF" } else { "0123456789abcdef" }

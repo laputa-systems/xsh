@@ -314,7 +314,7 @@ pure full_bytes(surface: Surface) -> Str {
 export pure prepare(
   committed: Committed,
   desired: Surface,
-  style_key: Str = "",
+  style_key = "",
 ) -> Update {
   if ! committed.valid or committed.surface == null {
     return {surface: desired, bytes: full_bytes(desired), full_redraw: true, style_key: style_key}

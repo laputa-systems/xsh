@@ -58,12 +58,12 @@ export proc terminal_observe(s: uu.Scene, command: Str, args: List[Path], words:
 }
 
 ## Runs the qualified reference through the shared launcher with both output streams on terminals.
-export proc terminal_reference(s: uu.Scene, command: Str, args: List[Path], columns: Int = 40, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
+export proc terminal_reference(s: uu.Scene, command: Str, args: List[Path], columns = 40, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
   terminal_observe(s, command, args, ul.reference_argv(s, command, args, vars)?, columns, vars)
 }
 
 ## Runs the candidate through the shared launcher with identical terminal dimensions and capture bounds.
-export proc terminal_candidate(s: uu.Scene, command: Str, args: List[Path], columns: Int = 40, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
+export proc terminal_candidate(s: uu.Scene, command: Str, args: List[Path], columns = 40, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
   terminal_observe(s, command, args, uu.argv(s, command, args, vars)?, columns, vars)
 }
 
@@ -75,7 +75,7 @@ export proc start_identity_keeper(s: uu.Scene, script: Path, args: List[Str]) [f
 }
 
 ## Sends the keeper release request and observes successful completion while its owning scope is live.
-export proc release_keeper(keeper: ul.Keeper, request: Str = "DONE") [fs, process, net, error] {
+export proc release_keeper(keeper: ul.Keeper, request = "DONE") [fs, process, net, error] {
   ul.keeper_send(keeper, request)
   ul.finish_keeper(keeper)
 }

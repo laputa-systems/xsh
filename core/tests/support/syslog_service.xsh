@@ -42,7 +42,7 @@ pure xsh_command(ctx: TestContext, lay: Layout, wrapper: Str, extra: List[Str], 
 
 ## Builds the command for the service under `wrapper`, a shell prefix such as
 ## `ulimit -n 40`, with extra arguments, and opens the readiness FIFO.
-export proc prepare(ctx: TestContext, lay: Layout, wrapper: Str = "", extra: List[Str] = [], stderr_file: Path? = null) [fs, process, net, time, error] -> Result[Prepared, Error] {
+export proc prepare(ctx: TestContext, lay: Layout, wrapper = "", extra: List[Str] = [], stderr_file: Path? = null) [fs, process, net, time, error] -> Result[Prepared, Error] {
   let fifo = fp"{lay.root}/ready.fifo"
   fifo.remove()
   fs.mkfifo(fifo, 0o600)

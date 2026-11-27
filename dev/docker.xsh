@@ -185,7 +185,7 @@ export pure internal_argv(
   host_link_tools: HostLinkTools? = null,
   confinement: Confinement = Default,
   cidfile: Path? = null,
-  build_only: Bool = false,
+  build_only = false,
 ) -> Result[List[Str], Error] {
   let git_mount = if git_common_dir == null { [] } else { ["-v", f"{git_common_dir}:{git_common_dir}:ro"] }
   let lease_mount = if shared_lease_dir == null { [] } else { ["-v", f"{shared_lease_dir}:{shared_lease_dir}"] }
@@ -319,7 +319,7 @@ proc internal_command(
   extra: List[Str],
   confinement: Confinement = Default,
   cidfile: Path? = null,
-  build_only: Bool = false,
+  build_only = false,
   pinned_image: Str? = null,
 ) [fs, process, env, error, io] -> Result[contract.CommandSpec, Error] {
   if linux_test_operation(operation) {
@@ -391,7 +391,7 @@ export proc run_internal(ctx: context.Context, operation: Str, privileged: Bool,
 ## Returns ownership of the mounted target tree, gate evidence, and consolidation metrics to the host user, then looks for a file that is still
 ## owned by anyone else. After a cancellation the hook repairs first and leaves a marker, because the deferred repair
 ## would run its chown as a child of a script that is already being cancelled; the deferred call skips on the marker.
-export proc repair_mounted_outputs(ctx: context.Context, after_cancellation: Bool = false) [fs, process, env, error, io] -> Result[Unit, Error] {
+export proc repair_mounted_outputs(ctx: context.Context, after_cancellation = false) [fs, process, env, error, io] -> Result[Unit, Error] {
   let uid = env.get_or("HOST_UID", "")?.trim()
   let gid = env.get_or("HOST_GID", "")?.trim()
 
@@ -435,7 +435,7 @@ proc ask_docker(ctx: context.Context, arguments: List[Str], timeout_ms: Int) [fs
 ## Removes a container the gate started, by the ID its cidfile recorded, and verifies it is gone. A client that is
 ## cancelled can leave the container running; this never touches a container the gate did not start. Each docker
 ## call is bounded by query_timeout_ms, so a hung daemon makes the removal unverified instead of blocking.
-export proc remove_owned_container(ctx: context.Context, cidfile: Path, query_timeout_ms: Int = 10000) [fs, process, error, io, time] -> Result[Unit, Error] {
+export proc remove_owned_container(ctx: context.Context, cidfile: Path, query_timeout_ms = 10000) [fs, process, error, io, time] -> Result[Unit, Error] {
   return when ! cidfile.exists()
   let id = cidfile.read_text()?.trim()
   return when id == ""
