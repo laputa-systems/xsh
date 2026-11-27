@@ -224,7 +224,7 @@ pure switch_pane(app: App, columns: Int, rows: Int) -> App {
     browser.Browser => browser.Marked
     browser.Marked => browser.Browser
   }
-  let next = {...app, browser: {...app.browser, focus: focus}}
+  let next = {...app, browser.focus: focus}
   {...next, browser: browser.normalize(next.browser, columns, rows)}
 }
 
