@@ -112,7 +112,7 @@ export proc ensure_image(ctx: context.Context) [fs, process, env, error, io] -> 
 
 pure valid_image_identity(identity: Str) -> Bool {
   return false when ! identity.starts_with("sha256:") or identity.byte_len() != 71
-  for digit in identity[7..].split("") {
+  for digit in identity[7..] {
     return false when digit not in "0123456789abcdef"
   }
   true
@@ -441,7 +441,7 @@ export proc remove_owned_container(ctx: context.Context, cidfile: Path, query_ti
   let id = cidfile.read_text()?.trim()
   return when id == ""
   guard id.byte_len() == 64 else { return Err(ContainerError.InvalidIdentity(detail: "the cidfile does not hold a container ID")) }
-  for digit in id.split("") {
+  for digit in id {
     return Err(ContainerError.InvalidIdentity(detail: "the cidfile does not hold a container ID")) when digit not in "0123456789abcdef"
   }
   var attempt = 0
