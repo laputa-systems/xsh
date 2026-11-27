@@ -294,7 +294,7 @@ proc read_rules(rules_path: Path) [fs, error] -> Result[List[Rule]] {
   let text_result = rules_path.read_text()
   if let Err(problem) = text_result {
     return Ok([]) when problem.errno == 2
-    return Err(error.failure(f"reading {rules_path.display()}: {problem.message}"))
+    return Err(error.failure(f"reading {rules_path}: {problem.message}"))
   }
   let text = text_result?
   var rules: List[Rule] = []
@@ -312,7 +312,7 @@ proc read_uevent_env(uevent_path: Path, missing_ok: Bool) [fs, error] -> Result[
   let text_result = uevent_path.read_text()
   if let Err(problem) = text_result {
     return Ok({}) when missing_ok and problem.errno == 2
-    return Err(error.failure(f"reading {uevent_path.display()}: {problem.message}"))
+    return Err(error.failure(f"reading {uevent_path}: {problem.message}"))
   }
   let text = text_result?
   var values: Map[Str, Bytes] = {}
@@ -329,7 +329,7 @@ proc read_subsystem(sysfs_path: Path) [fs, error] -> Result[Str?] {
   let link_result = subsystem_path.readlink()
   if let Err(problem) = link_result {
     return Ok(null) when problem.errno == 2
-    return Err(error.failure(f"reading {subsystem_path.display()}: {problem.message}"))
+    return Err(error.failure(f"reading {subsystem_path}: {problem.message}"))
   }
   let link = link_result?
   Ok(link.name())
@@ -544,7 +544,7 @@ proc create_device(paths: Paths, name: Bytes, spec: DeviceSpec) [fs, error] -> R
   } else {
     let kind = if spec.kind == .BlockDevice { "block" } else { "char" }
     if let Err(problem) = fs.mknod(target, kind, spec.mode, major: spec.major, minor: spec.minor) {
-      guard problem.errno == 17 else { return Err(error.failure(f"creating {target.display()}: {problem.message}")) }
+      guard problem.errno == 17 else { return Err(error.failure(f"creating {target}: {problem.message}")) }
     }
   }
   target.chmod(spec.mode)
@@ -569,11 +569,11 @@ proc ensure_parent(target: Path) [fs, error] -> Result[Unit] {
 
 proc ensure_directory(directory: Path) [fs, error] -> Result[Unit] {
   if let Ok(stat) = fs.stat(directory, follow_symlinks: true) {
-    guard stat.kind == "dir" else { return Err(failure(f"creating {directory.display()}: path is not a directory")) }
+    guard stat.kind == "dir" else { return Err(failure(f"creating {directory}: path is not a directory")) }
     return
   }
   let parent = directory.parent()
-  if parent == directory { return Err(failure(f"creating {directory.display()}: no parent directory")) }
+  if parent == directory { return Err(failure(f"creating {directory}: no parent directory")) }
   ensure_directory(parent)
   let inherited = fs.stat(parent, follow_symlinks: true)?.mode.bit_and(0o2000)
   let root = fs.open_root(parent)?
@@ -595,7 +595,7 @@ proc ensure_directory(directory: Path) [fs, error] -> Result[Unit] {
 proc remove_existing(target: Path) [fs, error] -> Result[Unit] {
   match fs.stat(target, follow_symlinks: false) {
     Ok(stat) => {
-      if stat.kind == "dir" { return Err(failure(f"refusing to remove directory {target.display()}")) }
+      return Err(failure(f"refusing to remove directory {target}")) when stat.kind == "dir"
       target.unlink()
     }
     Err(problem) => if problem.errno == 2 { Ok() } else { Err(problem) }
@@ -671,7 +671,7 @@ proc run_scan(paths: Paths, rules: List[Rule]) [fs, process, env, error, time, i
     let children = fs.children(directory, stat: false, ordered: false)
     if let Err(problem) = children {
       continue when problem.errno == 2
-      return Err(error.failure(f"reading {directory.display()}: {problem.message}"))
+      return Err(error.failure(f"reading {directory}: {problem.message}"))
     }
     for entry in children? {
       let entry_path = entry.path

@@ -153,10 +153,10 @@ test test_pinky_terminal_file_gives_mesg_and_idle { |ctx|
   let lines = pinky_run(ctx, ["-f", "-w"], w)?.stdout.lines()
   let elapsed_s = (time.now() - started) / 1000 + 1
   assert lines.len() == 3
-  assert lines[0] == f"alice     {open_line.display()}        Nov 14 22:13", lines[0]
-  let shut_idles = [f"bob      *{shut_line.display()} 00:{50 + minute}  Nov 14 22:13" for minute in range((3000 + elapsed_s) / 60 - 49)]
+  assert lines[0] == f"alice     {open_line}        Nov 14 22:13", lines[0]
+  let shut_idles = [f"bob      *{shut_line} 00:{50 + minute}  Nov 14 22:13" for minute in range((3000 + elapsed_s) / 60 - 49)]
   assert lines[1] in shut_idles, lines[1]
-  assert lines[2] == f"blank     {old_line.display()} 2d     Nov 14 22:13", lines[2]
+  assert lines[2] == f"blank     {old_line} 2d     Nov 14 22:13", lines[2]
 }
 
 test test_pinky_time_follows_the_locale { |ctx|
