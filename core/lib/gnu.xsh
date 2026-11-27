@@ -35,8 +35,7 @@ export pure prepare_arguments(argv: List[Bytes]) -> PreparedArguments {
       let suffix = argument[prefix..]
       let digits = "0123456789abcdef"
       let encoded = collect {
-        for at in range(suffix.len()) {
-          let byte = suffix.byte_at(at) ?? 0
+        for byte in suffix {
           yield @[digits.byte_slice(byte / 16, 1), digits.byte_slice(byte % 16, 1)]
         }
       }.join("")

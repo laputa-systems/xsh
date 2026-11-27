@@ -97,7 +97,7 @@ proc parse_options(argv: List[Str]) -> Result[Options] {
     return Err(failure("extra operand")) when arg == "--"
     return Err(failure(f"unrecognized option '{arg}'")) when arg.starts_with("--")
     if arg.starts_with("-") and arg.byte_len() > 1 {
-      for flag in arg.byte_slice(1).split("") {
+      for flag in arg.byte_slice(1) {
         if flag == "s" { scan = true }
         if flag == "d" { daemon = true }
         if flag == "f" { foreground = true }

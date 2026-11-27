@@ -1588,7 +1588,7 @@ proc bind_laputa_source(ctx: context.Context, root: Str, case_id: Str) [fs, proc
       return Err(ExecutionError.SourceUnavailable(detail: f"Laputa source inspection exited {raw}")) when raw != 0
       let digest = output.read_text()?.trim()
       return Err(ExecutionError.SourceUnavailable(detail: "invalid Laputa source digest")) when digest.byte_len() != 64
-      for digit in digest.split("") {
+      for digit in digest {
         return Err(ExecutionError.SourceUnavailable(detail: "invalid Laputa source digest")) when digit not in "0123456789abcdef"
       }
       digest
@@ -2201,7 +2201,7 @@ proc bind_product(ctx: context.Context, product_path: Str, product: Str, case_id
     Err(cause) => { return Err(ExecutionError.ProductUnavailable(product:, detail: cause.message)) }
   }
   return Err(ExecutionError.ProductUnavailable(product:, detail: "invalid digest")) when observation.digest.byte_len() != 64
-  for digit in observation.digest.split("") {
+  for digit in observation.digest {
     return Err(ExecutionError.ProductUnavailable(product:, detail: "invalid digest")) when digit not in "0123456789abcdef"
   }
   observation
@@ -2237,7 +2237,7 @@ proc bind_source(ctx: context.Context, case_id: Str, available_ns: Int) [fs, pro
   }
   let digest = observed.output.trim()
   return Err(ExecutionError.SourceUnavailable(detail: "invalid digest")) when digest.byte_len() != 64
-  for digit in digest.split("") {
+  for digit in digest {
     return Err(ExecutionError.SourceUnavailable(detail: "invalid digest")) when digit not in "0123456789abcdef"
   }
   digest
