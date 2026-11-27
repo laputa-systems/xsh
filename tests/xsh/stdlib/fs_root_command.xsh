@@ -1,5 +1,5 @@
 proc install_shell(base: Path) [fs, error] {
-  fp"{base}/root/bin".mkdir(parents: true)
+  fp"{base}/root/bin".mkdir()
   p"/bin/sh".resolve()?.copy(to: fp"{base}/root/bin/sh")
   fp"{base}/root/bin/sh".chmod(0o755)
 }

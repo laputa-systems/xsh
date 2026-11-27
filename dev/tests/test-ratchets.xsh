@@ -429,7 +429,7 @@ pure stage_table(count: Int) -> Str {
 
 proc ratchet_tree(ctx: TestContext, payload_calls: Int) [fs, error] -> Result[Path] {
   let root = tree(ctx)?
-  fp"{root}/src/runtime/eval/indexed".mkdir(parents: true)
+  fp"{root}/src/runtime/eval/indexed".mkdir()
   fp"{root}/src/runtime/eval/indexed/full.rs".write(stage_table(46))
   var calls = ""
   for _ in range(payload_calls) { calls = f"{calls} indexed_raw(x);" }

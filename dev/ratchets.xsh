@@ -10,7 +10,7 @@ proc execute(options: Options) [fs, error, io] -> Result[Unit] {
   let report = metrics.measure(root, metrics.RATCHET_SOURCE_ROOTS)?
   if options.report != "" {
     let report_path = fp"{options.report}"
-    if ! report_path.parent().exists() { report_path.parent().mkdir(parents: true) }
+    if ! report_path.parent().exists() { report_path.parent().mkdir() }
     json.write(report_path, report)
   }
   metrics.assert_source_contract(report)

@@ -155,13 +155,13 @@ test test_linux_run_confined_held_roots_survive_ancestor_replacement_before_poli
   let base = test.temp_dir(ctx, name: "confined-held-swap")?
   let parent = fp"{base}/parent"
   let original = fp"{parent}/root"
-  fp"{original}/manuals".mkdir(parents: true)
+  fp"{original}/manuals".mkdir()
   fp"{original}/bin".mkdir()
   p"/bin/sh".resolve()?.copy(to: fp"{original}/bin/sh")
   fp"{original}/bin/sh".chmod(0o755)
   fp"{original}/input".write("held input\n")
   let outside = fp"{base}/outside"
-  fp"{outside}/root/manuals".mkdir(parents: true)
+  fp"{outside}/root/manuals".mkdir()
   fp"{outside}/root/input".write("outside secret\n")
   fp"{outside}/root/tool".write("#!/bin/sh\necho escaped > \"$1\"\n", mode: 0o755)
   fp"{outside}/root/manuals/sentinel".write("outside unchanged\n")

@@ -10,7 +10,7 @@ use targets as target_policy
 use unix
 
 proc install_split_wrapper(root: Path) [fs, error] -> Result[Unit, Error] {
-  fp"{root}/dev/tests".mkdir(parents: true)
+  fp"{root}/dev/tests".mkdir()
   fp"{root}/dev/tests/split-docker.sh".write("#!/bin/sh\nshift 2\nexec \"$@\"\n", mode: 0o755)
 }
 

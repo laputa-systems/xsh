@@ -262,7 +262,7 @@ export proc full(
   let records = test_records(ctx)
   records.remove()
   let cargo_records = fp"{records}/cargo"
-  cargo_records.mkdir(parents: true)
+  cargo_records.mkdir()
   if ctx.target.os == "linux" and unix.id()?.euid == 0 {
     let owner = f"{env.get("HOST_UID")?.trim()}:{env.get("HOST_GID")?.trim()}"
     stages.execute(stages.command("test-records-owner", ctx.target.triple, "chown",

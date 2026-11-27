@@ -757,7 +757,7 @@ proc dispatch_manual(ctx: context.Context, profile: tests.TestProfile, request: 
 }
 
 proc execute_full(ctx: context.Context, profile: tests.TestProfile, plan: CatalogPlan) [fs, process, env, time, error, io] -> Result[Unit, Error] {
-  full_evidence_path(ctx).remove(missing_ok: true)
+  full_evidence_path(ctx).remove()
   let source = try { bind_source(ctx, full_evidence_id, 30000000000)? }
   for entry in plan.cases {
     match entry.execution {
@@ -2290,7 +2290,7 @@ pure evidence_product_path(ctx: context.Context, product: EvidenceProduct) -> St
 ## Writes the record for a case that passed.
 export proc store_evidence(record_path: Path, id: Str, source: Str, products: List[EvidenceProduct], target: Str, profile: Str, outside_lane: Int = 0, laputa: LaputaBinding? = null) [fs, time, error] -> Result[Unit, Error] {
   let directory = record_path.parent()
-  if ! directory.exists() { directory.mkdir(parents: true) }
+  if ! directory.exists() { directory.mkdir() }
   let record: EvidenceRecord = {case: id, source: source, target: target, profile: profile, products: products, recorded_ms: time.now(), outside_lane: outside_lane, laputa: laputa}
   record_path.write_atomic(json.encode(record)?)
 }
@@ -2463,7 +2463,7 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
   var harnesses: Map[Str] = {}
   var harness_bindings: Map[ProductObservation] = {}
   for entry in plan.cases {
-    case_evidence_path(ctx, entry.id).remove(missing_ok: true)
+    case_evidence_path(ctx, entry.id).remove()
     var commands: List[contract.CommandSpec] = []
     var outside_lane = 0
     var compiled = false

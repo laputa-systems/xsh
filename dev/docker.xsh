@@ -323,7 +323,7 @@ proc internal_command(
   pinned_image: Str? = null,
 ) [fs, process, env, error, io] -> Result[contract.CommandSpec, Error] {
   if linux_test_operation(operation) {
-    internal_target_dir(ctx, operation).mkdir(parents: true)
+    internal_target_dir(ctx, operation).mkdir()
     stages.ensure_dir(fp"{ctx.root}/.work/tmp")
   }
   let image = pinned_image ?? (if gate_operation(operation) { resolve_image(ctx)? } else { ensure_image(ctx)? })
@@ -342,7 +342,7 @@ proc internal_command(
   var shared_lease_dir = null
   if common_git != null {
     let lease_dir = fp"{common_git.parent()}/.work/consolidation/infra"
-    lease_dir.mkdir(parents: true)
+    lease_dir.mkdir()
     shared_lease_dir = lease_dir
   }
   let argv = internal_argv(
@@ -376,7 +376,7 @@ proc internal_command(
 export proc run_internal(ctx: context.Context, operation: Str, privileged: Bool, extra: List[Str]) [fs, process, env, error, io] -> Result[Unit, Error] {
   if operation in ["test-linux-split", "test-linux-ci-split"] {
     let temp = fp"{ctx.root}/.work/tmp"
-    temp.mkdir(parents: true)
+    temp.mkdir()
     let control = fs.tempdir_in(temp)?
     let directory = control.host_path()?
     let cidfile = fp"{directory}/container.cid"
@@ -398,7 +398,7 @@ export proc repair_mounted_outputs(ctx: context.Context, after_cancellation: Boo
   return when uid == "" or gid == ""
   let marker = fp"{ctx.root}/.work/tmp/ownership-repaired-{process.current_pid()?}"
   if ! after_cancellation and marker.exists() {
-    marker.remove(missing_ok: true)
+    marker.remove()
     return
   }
   let container_written = [fp"{ctx.root}/.work/gate", fp"{ctx.root}/.work/consolidation", fp"{ctx.root}/.work/test-records"]
@@ -465,7 +465,7 @@ proc remove_registry(ctx: context.Context, registry: Path) [fs, process, error, 
   for entry in fs.children(registry)? {
     if entry.name.ends_with(".cid") {
       match remove_owned_container(ctx, entry.path) {
-        Ok(_) => entry.path.remove(missing_ok: true)
+        Ok(_) => entry.path.remove()
         Err(cause) => {
           match cause {
             ContainerError.Unverified {id: id, detail: detail} => print f"container {id} removal is unverified ({detail}); remove it by hand with: docker rm -f {id}"
@@ -478,7 +478,7 @@ proc remove_registry(ctx: context.Context, registry: Path) [fs, process, error, 
     }
   }
   if let cause = failure { return Err(cause) }
-  registry.remove(missing_ok: true)
+  registry.remove()
 }
 
 proc registry_prefix() [fs, error] -> Result[Str, Error] {
@@ -529,19 +529,19 @@ export proc run_internal_status(ctx: context.Context, operation: Str, privileged
     let registry = owned_container_dir(ctx)?
     let cidfile = fp"{registry}/{operation}-{time.monotonic()?}.cid"
     let spec = internal_command(ctx, operation, privileged, extra, confinement:, cidfile:, build_only:, pinned_image: image)?
-    registry.mkdir(parents: true)
+    registry.mkdir()
     print f"[{spec.stage}{if build_only { "-build" } else { "" }} target={spec.target}] {spec.argv.join(" ")}"
     let is_split = operation in ["test-linux-split", "test-linux-ci-split"]
     let executable = if is_split { fp"{ctx.root}/dev/tests/split-docker.sh".display() } else { spec.executable }
     let argv = if is_split { [executable, cidfile.display(), registry.display(), @spec.argv] } else { spec.argv }
     let ran = try { process.run(process.command_argv(executable, argv, cwd: spec.cwd, env: spec.environment))? }
     remove_owned_container(ctx, cidfile)
-    cidfile.remove(missing_ok: true)
+    cidfile.remove()
     if is_split {
-      fp"{registry}/ready".remove(missing_ok: true)
-      fp"{registry}/go".remove(missing_ok: true)
+      fp"{registry}/ready".remove()
+      fp"{registry}/go".remove()
     }
-    registry.remove(missing_ok: true) when (fs.children(registry)? |> count()) == 0
+    registry.remove() when (fs.children(registry)? |> count()) == 0
     outcome = ran
     break when ! build_only
     match ran {
