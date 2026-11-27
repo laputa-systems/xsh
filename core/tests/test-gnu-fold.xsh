@@ -124,7 +124,7 @@ proc full_output(s: uu.Scene, script: Path, character: Str, allowance: Int) [fs,
   let ready_fd = unix.open_fd(ready, nonblock: true)?
   defer unix.close_fd(ready_fd)
   let vars = {LC_ALL: "", LC_CTYPE: UTF8, LANG: "C", XSH_FOLD_READY: ready.display()}
-  let words = constrained(fold_argv(s, script, [], vars)?, allowance)
+  let words = fold_argv(s, script, [], vars)? |> constrained(_, allowance)
   let diagnostic = uu.at(s, "err")
   let shell = p"tr '\\0' \"$1\" </dev/zero | { shift; \"$@\" > /dev/full; }"
   let args = [p"sh", p"-c", shell, p"fold-stream", fp"{character}", @words]

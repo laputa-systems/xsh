@@ -104,10 +104,10 @@ test test_reply_for_another_sequence_or_port_is_rejected { |ctx|
     test.skip("the linux netlink fake requires Linux")
     return
   }
-  let outer_sequence = message(NLMSG_ERROR, NLM_F_CAPPED, 2, PORT, error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)?)?
-  let echoed_sequence = message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, PORT, error_payload(0, RTM_NEWADDR, 2, PORT)?)?
-  let outer_port = message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, 4243, error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)?)?
-  let echoed_port = message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, PORT, error_payload(0, RTM_NEWADDR, SEQUENCE, 4243)?)?
+  let outer_sequence = error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)? |> message(NLMSG_ERROR, NLM_F_CAPPED, 2, PORT, _)?
+  let echoed_sequence = error_payload(0, RTM_NEWADDR, 2, PORT)? |> message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, PORT, _)?
+  let outer_port = error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)? |> message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, 4243, _)?
+  let echoed_port = error_payload(0, RTM_NEWADDR, SEQUENCE, 4243)? |> message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, PORT, _)?
   for item in [{name: "outer-sequence", datagram: outer_sequence}, {name: "echoed-sequence", datagram: echoed_sequence}] {
     let _ = install_reply(ctx, item.name, [item.datagram])?
     let _ = failure_of(request(), "linux-netlink-wrong-sequence")
@@ -123,8 +123,7 @@ test test_multipart_replies_are_rejected { |ctx|
     test.skip("the linux netlink fake requires Linux")
     return
   }
-  let body = error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)?
-  let flagged = message(NLMSG_ERROR, NLM_F_MULTI, SEQUENCE, PORT, body)?
+  let flagged = error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)? |> message(NLMSG_ERROR, NLM_F_MULTI, SEQUENCE, PORT, _)?
   let terminator = message(NLMSG_DONE, 0, SEQUENCE, PORT, bytes.zero(4)?)?
   let two_messages = bytes.concat([acknowledgement(0, RTM_NEWADDR, SEQUENCE, PORT)?, acknowledgement(0, RTM_NEWADDR, SEQUENCE, PORT)?])
   for item in [{name: "flagged", datagram: flagged}, {name: "terminator", datagram: terminator}, {name: "two-messages", datagram: two_messages}] {
@@ -144,7 +143,7 @@ test test_truncated_and_inconsistent_replies_are_malformed { |ctx|
   let shorter_than_header = bytes.concat([bytes.pack_le(8, 4)?, good[4..good.len()]])
   let data_message = message(RTM_NEWADDR, 0, SEQUENCE, PORT, ADDRESS)?
   let positive_code = message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, PORT, bytes.concat([bytes.pack_le(17, 4)?, message(RTM_NEWADDR, SENT_FLAGS, SEQUENCE, PORT, b"")?]))?
-  let extended = message(NLMSG_ERROR, NLM_F_ACK_TLVS, SEQUENCE, PORT, error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)?)?
+  let extended = error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)? |> message(NLMSG_ERROR, NLM_F_ACK_TLVS, SEQUENCE, PORT, _)?
   let other_request = acknowledgement(0, RTM_GETLINK, SEQUENCE, PORT)?
   let stray = bytes.concat([good, b"\x01\x02"])
   for item in [

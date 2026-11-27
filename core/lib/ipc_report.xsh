@@ -213,7 +213,7 @@ pure render_table(selection: Selection, rows: List[Row], output_width: Int, byte
           for reverse_index in range(selection.columns.len()) {
             let index = selection.columns.len() - reverse_index - 1
             if selection.columns[index] == "COMMAND" {
-              let minimum = if selection.noheadings { 1 } else { display_width(heading(selection, selection.columns[index])) }
+              let minimum = if selection.noheadings { 1 } else { heading(selection, selection.columns[index]) |> display_width(_) }
               let available = widths[index] - minimum
               let wanted = if first_command { 3 } else { 1 }
               let change = if available < wanted { available } else if reduction < wanted { reduction } else { wanted }
@@ -228,7 +228,7 @@ pure render_table(selection: Selection, rows: List[Row], output_width: Int, byte
         for reverse_index in range(selection.columns.len()) {
           let index = selection.columns.len() - reverse_index - 1
           if !selection.notruncate and selection.columns[index] == "COMMAND" {
-            let minimum = if selection.noheadings { 1 } else { display_width(heading(selection, selection.columns[index])) }
+            let minimum = if selection.noheadings { 1 } else { heading(selection, selection.columns[index]) |> display_width(_) }
             let available = widths[index] - minimum
             let change = if available < reduction { available } else { reduction }
             if change > 0 { widths[index] -= change; reduction -= change }
