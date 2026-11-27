@@ -679,7 +679,7 @@ test test_gnu_sort_sort_merge_fdlimit_log { |ctx|
   let plain = shell_sort(s, ["-m", "--batch-size=16"].extend(files), r"""ulimit -n 19 || exit 77; exec "$@";""")?
   assert plain.status == 0 or ! ("open failed" in plain.stderr as Str)
   for extra in [[], ["--random-source=some-data"]] {
-    let shuffled = shell_sort(s, ["-mR"].extend(extra).extend(["--batch-size=16"]).extend(files), r"""ulimit -n 20 || exit; exec "$@";""")?
+    let shuffled = shell_sort(s, ["-mR", @extra, "--batch-size=16", @files], r"""ulimit -n 20 || exit; exec "$@";""")?
     assert shuffled.status == 0 or ! ("open failed" in shuffled.stderr as Str)
   }
   uu.write(s, "out", "6\n")

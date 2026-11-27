@@ -171,7 +171,7 @@ test test_gnu_chmod_symlinks_log { |ctx|
     uu.succeeds(uu.invoke(s, "chmod", ["755", "--no-dereference", option, "a/dangle"])?)
   }
   for options in [[], ["--deref"], ["-R"]] {
-    uu.fails_with_code(uu.invoke(s, "chmod", ["755"].extend(options).extend(["a/dangle"]))?, 1)
+    uu.fails_with_code(uu.invoke(s, "chmod", ["755", @options, "a/dangle"])?, 1)
   }
   uu.mkdir(s, "cyc/b/c")
   uu.symlink(s, uu.at(s, "cyc").display(), "cyc/b/c/d")

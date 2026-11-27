@@ -995,7 +995,7 @@ test test_cp_gnu_option_conflicts_and_destination_lookup_errors { |ctx|
   uu.fails(backup)
   uu.stderr_is(backup, "cp: --backup is mutually exclusive with -n or --update=none-fail\nTry 'cp --help' for more information.\n")
   for flags in [[], ["--attributes-only"]] {
-    let result = uu.invoke(s, "cp", flags + ["source", "/dev/null/n.txt"])?
+    let result = uu.invoke(s, "cp", [@flags, "source", "/dev/null/n.txt"])?
     uu.fails(result)
     uu.stderr_is(result, "cp: cannot stat '/dev/null/n.txt': Not a directory\n")
   }

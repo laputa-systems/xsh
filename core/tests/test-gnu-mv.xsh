@@ -641,7 +641,7 @@ test test_gnu_mv_trailing_slash_log { |ctx|
       for name in ["d", "e"] { uu.remove(s, name) }
       uu.mkdir(s, "d")
       let base = if util == "cp" { ["-r"] } else { [] }
-      uu.succeeds(uu.invoke(s, util, base.extend(option).extend(["d", "e/"]))?)
+      uu.succeeds(uu.invoke(s, util, [@base, @option, "d", "e/"])?)
       assert uu.exists(s, "d")? == (util == "cp")
       assert uu.dir_exists(s, "e")?
     }

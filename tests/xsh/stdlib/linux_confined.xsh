@@ -54,7 +54,7 @@ echo done
 """
   let out = fp"{w.writable}/out"
   let plan = process.command_argv("/bin/sh", ["sh", "-c", script], w.writable, {}, b"", out)
-  let status = linux.run_confined(plan, read: system_paths()? + [w.declared], write: [w.writable])?
+  let status = linux.run_confined(plan, read: [@system_paths()?, w.declared], write: [w.writable])?
   assert status.exited_with(0), out.read_text()?
   assert out.read_text()? == "read-declared ok\ndone\n"
   assert fp"{w.writable}/copy".read_text()? == "declared input\n"
@@ -70,7 +70,7 @@ proc connect_probe(
 ) [fs, process, error] -> Result[Str] {
   let out = fp"{w.writable}/out-{tcp}"
   let plan = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, client], w.declared, {}, b"", out)
-  let status = linux.run_confined(plan, read: system_paths()? + [ctx.xsh_bin, w.declared], tcp:)?
+  let status = linux.run_confined(plan, read: [@system_paths()?, ctx.xsh_bin, w.declared], tcp:)?
   assert status.exited_with(0), out.read_text()?
   out.read_text()
 }
@@ -124,7 +124,7 @@ test test_linux_run_confined_fails_before_exec_for_a_missing_declared_path { |ct
   let w = workspace(ctx, "confined-missing")?
   let marker = fp"{w.writable}/ran"
   let plan = process.command_argv("/bin/sh", ["sh", "-c", f"touch '{marker}'"], w.writable)
-  match linux.run_confined(plan, read: system_paths()? + [fp"{w.outside}/missing"], write: [w.writable]) {
+  match linux.run_confined(plan, read: [@system_paths()?, fp"{w.outside}/missing"], write: [w.writable]) {
     Ok(_) => assert false, "a missing declared path must fail the call"
     Err(failure) => {
       assert "cannot confine to" in failure.message, failure.message
@@ -137,7 +137,7 @@ test test_linux_run_confined_fails_before_exec_for_a_missing_declared_path { |ct
 test test_linux_run_confined_keeps_typed_path_lists_and_accepts_mixed_roots { |ctx|
   guard landlock_available() else { return }
   let w = workspace(ctx, "confined-authorities")?
-  let read: List[Path] = system_paths()? + [w.declared]
+  let read: List[Path] = [@system_paths()?, w.declared]
   let write: List[Path] = [w.writable]
   let plan = process.command_argv("/bin/sh", ["sh", "-c", f"cat '{w.declared}/input' > '{w.writable}/copy'"])
   assert linux.run_confined(plan, read:, write:)?.ok
