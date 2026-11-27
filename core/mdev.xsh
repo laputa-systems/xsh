@@ -506,7 +506,7 @@ proc handle_event_rules(paths: Paths, rules: List[Rule], event: Event) [fs, proc
     break unless rule.keep_matching
   }
   if ! matched {
-    let fallback: Rule = {keep_matching: false, env_matches: [], pattern: .PatternName(".*"), uid: 0, gid: 0, mode: 0o660, alias: .AliasNone, command: null}
+    let fallback: Rule = Rule(keep_matching: false, env_matches: [], pattern: .PatternName(".*"), uid: 0, gid: 0, mode: 0o660, alias: .AliasNone, command: null)
     apply_rule(paths, event, fallback, {matched: false, values: []})
   }
   if event.action == .DeviceAdd { maybe_load_firmware(paths, event) }

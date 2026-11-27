@@ -846,7 +846,7 @@ pure rho_wide(n: List[Int], c: Int, limit: Int) -> List[Int] {
   var x0 = 2
   var x1 = 0
   var x2 = 0
-  var back: WideLimbs = {low: 2, mid: 0, high: 0}
+  var back: WideLimbs = WideLimbs(low: 2, mid: 0, high: 0)
   var q0 = 1
   var q1 = 0
   var q2 = 0
@@ -936,7 +936,7 @@ pure rho_wide(n: List[Int], c: Int, limit: Int) -> List[Int] {
 
   return [] when big_is_one(g)
 
-  let x: WideLimbs = {low: x0, mid: x1, high: x2}
+  let x: WideLimbs = WideLimbs(low: x0, mid: x1, high: x2)
 
   if big_cmp(g, n) == 0 {
     loop {

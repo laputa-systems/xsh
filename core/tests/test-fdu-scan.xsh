@@ -60,13 +60,22 @@ test test_fdu_displays_incomplete_directory_from_scan_record { |ctx|
   let tree = scan.tree(root, excludes: [p"sub/omit"])?
   let rows = ui.visible_rows(tree, tree.root, "", ui.Name, ui.Apparent)
   assert tree.nodes[rows[0]].state == .Incomplete
-  let view: ui.View = {
-    tree: tree, current: tree.root, rows: rows,
-    browser: browser.reconcile(browser.initial(), rows), filter: "",
-    size_mode: ui.Apparent, sort_mode: ui.Name, dialog: ui.None,
-    message: null, read_only: false, pending: null, indexed: tree.nodes.len() - 1,
-    scan_errors: 0, colors: colors.default_ls_colors(),
-  }
+  let view: ui.View = ui.View(
+    tree:,
+    current: tree.root,
+    rows:,
+    browser: browser.reconcile(browser.initial(), rows),
+    filter: "",
+    size_mode: ui.Apparent,
+    sort_mode: ui.Name,
+    dialog: ui.None,
+    message: null,
+    read_only: false,
+    pending: null,
+    indexed: tree.nodes.len() - 1,
+    scan_errors: 0,
+    colors: colors.default_ls_colors(),
+  )
   let rendered = ui.render(view, 120, 30, 0)?
   let display = surface.cell_plain(rendered.screen)
   let sub_lines = [line for line in display.split("\n") if "sub/" in line]

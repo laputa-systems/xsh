@@ -60,7 +60,7 @@ export type Admission = {limiter: Limiter, accepted: Bool, reason: Reason?}
 
 ## Defaults: a sender may burst 200 messages and sustain 100 per second; the whole
 ## receiver may burst 4000 and sustain 2000 per second.
-export const DEFAULT_CONFIG: Config = {sender_rate: 100, sender_burst: 200, global_rate: 2000, global_burst: 4000}
+export const DEFAULT_CONFIG: Config = Config(sender_rate: 100, sender_burst: 200, global_rate: 2000, global_burst: 4000)
 
 pure zero_counters() -> Counters {
   {offered: 0, accepted: 0, rate: 0, oversize: 0, control_truncated: 0, rights: 0, sink_blocked: 0, sink_error: 0, evicted_senders: 0}

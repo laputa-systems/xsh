@@ -151,11 +151,11 @@ export pure browser_plan(tree: model.Tree, selected: List[Int]) -> PlanResult {
     return {ok: false, plan: empty_plan(tree.nodes.len()), rejected: rejected}
   }
 
-  var work: Work = {
+  var work: Work = Work(
     disposition: [Retain for _ in range(tree.nodes.len())],
     targets: [],
     skipped: [],
-  }
+  )
   var roots: List[Int] = []
   for id in unique {
     work = classify_subtree(tree, id, work)

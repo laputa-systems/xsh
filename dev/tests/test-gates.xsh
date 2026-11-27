@@ -1632,7 +1632,7 @@ main()?
 test test_laputa_evidence_is_current_only_for_the_laputa_checkout_it_ran_against { |ctx|
   let ctx_root = fixtures.linux_context(test.temp_dir(ctx, name: "laputa-evidence")?)?
   let record = gates.case_evidence_path(ctx_root, "laputa/pm.make/plan")
-  let ran: gates.LaputaBinding = {root: "/laputa", source: "a"}
+  let ran: gates.LaputaBinding = gates.LaputaBinding(root: "/laputa", source: "a")
   gates.store_evidence(record, "laputa/pm.make/plan", "xsh", [], "x86_64-unknown-linux-musl", "verification", laputa: ran)
   let cases = [
     {observed: ran, expected: "current (passed"},

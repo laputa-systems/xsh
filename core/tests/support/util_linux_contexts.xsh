@@ -86,12 +86,12 @@ export type OutsideHolder = {pid: Int, path: Path, device: Int, inode: Int}
 ## Verifies the exported outside inode and device remain present but absent from private procfs locks.
 export proc outside_holder() [fs, env, error] -> Result[OutsideHolder, Error] {
   ul.require_private_namespace()
-  let holder: OutsideHolder = {
+  let holder: OutsideHolder = OutsideHolder(
     pid: e"XSH_UTIL_LINUX_OUTSIDE_PID"?.parse_int()?,
     path: env.Path.XSH_UTIL_LINUX_OUTSIDE_LOCK_PATH?,
     device: e"XSH_UTIL_LINUX_OUTSIDE_DEV"?.parse_int()?,
     inode: e"XSH_UTIL_LINUX_OUTSIDE_INO"?.parse_int()?,
-  }
+  )
   let metadata = fs.stat(holder.path)?
   assert metadata.dev == holder.device and metadata.ino == holder.inode
   let locks = p"/proc/locks".read_text()?

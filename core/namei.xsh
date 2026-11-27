@@ -66,7 +66,7 @@ proc unrecognized_option(value: Bytes) [process, env, io] -> Unit {
 }
 
 proc parse_options(argv: List[Str], raw: List[gnu.RawArgument]) [process, env, io] -> Options {
-  var options: Options = {mounts: false, modes: false, owners: false, long: false, nosymlinks: false, vertical: false, help: false, version: false, paths: []}
+  var options: Options = Options(mounts: false, modes: false, owners: false, long: false, nosymlinks: false, vertical: false, help: false, version: false, paths: [])
   var at = 0
   while at < argv.len() {
     let word = argv[at]
@@ -497,7 +497,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   var failed = false
   var user_width = 0
   var group_width = 0
-  var output: Output = {buffer: b"", initialized: false, failed: false}
+  var output: Output = Output(buffer: b"", initialized: false, failed: false)
   let byte_locale = ul_io.byte_locale()
   let terminal = unix.isatty(1)
   for token in normalized_options.paths {

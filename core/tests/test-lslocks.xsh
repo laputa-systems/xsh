@@ -964,7 +964,7 @@ test test_lslocks_exited_flock_acquirer { |ctx|
   let plan = process.command_argv(words[0], words, s.root, {LC_ALL: "C"}, input, output, stderr, timeout: 25s)
   let child = spawn plan?
   defer child.cancel(signal: "TERM", kill_after: 2s)
-  let keeper: ul.Keeper = {child: child, input_fd: input_fd, output_fd: output_fd, ready: "", stderr: stderr}
+  let keeper: ul.Keeper = ul.Keeper(child:, input_fd:, output_fd:, ready: "", stderr:)
   let pid = json.get(json.decode(ul.keeper_receive(keeper)?)?, ["pid"])?.require(Int)?
   let inode = fs.stat(lock_path)?.ino
   let visible = ! [line for line in p"/proc/locks".read_lines()? if f":{inode} " in line].is_empty()

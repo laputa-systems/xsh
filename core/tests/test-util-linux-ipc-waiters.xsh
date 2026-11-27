@@ -60,13 +60,7 @@ proc observe_element(s: uu.Scene, identity: Int, index: Int) [fs, process, env, 
 proc assert_element_reads(report: ApiReport, expected: SemaphoreElement) [error] {
   assert report.before == report.after, f"API call leaked a descriptor: {report.before} -> {report.after}"
   assert report.observations.len() == 8
-  let observation: ApiObservation = {
-    errno: null,
-    value: expected.value,
-    waiting_for_increase: expected.waiting_for_increase,
-    waiting_for_zero: expected.waiting_for_zero,
-    pid: expected.pid,
-  }
+  let observation: ApiObservation = ApiObservation(errno: null, ...expected)
   for actual in report.observations {
     assert actual == observation
   }
@@ -118,18 +112,18 @@ test test_linux_system_v_semaphore_waiter_counts_and_pid_match_kernel { |ctx|
   assert ready.waiters[0] != ready.pid and ready.waiters[1] != ready.pid
   assert ready.elements.len() == 2
 
-  let increase_waiter: SemaphoreElement = {
+  let increase_waiter: SemaphoreElement = SemaphoreElement(
     value: 0,
     waiting_for_increase: 1,
     waiting_for_zero: 0,
     pid: ready.waiters[0],
-  }
-  let zero_waiter: SemaphoreElement = {
+  )
+  let zero_waiter: SemaphoreElement = SemaphoreElement(
     value: 1,
     waiting_for_increase: 0,
     waiting_for_zero: 1,
     pid: ready.waiters[1],
-  }
+  )
   assert ready.elements[0] == increase_waiter
   assert ready.elements[1] == zero_waiter
 

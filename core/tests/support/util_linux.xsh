@@ -80,7 +80,7 @@ export proc start_keeper(s: uu.Scene, script: Path, args: List[Str]) [fs, proces
   let child = spawn plan?
   var started = false
   defer { if ! started { child.cancel(signal: "TERM", kill_after: 2s) } }
-  let keeper: Keeper = {child: child, input_fd: input_fd, output_fd: output_fd, ready: "", stderr: stderr}
+  let keeper: Keeper = Keeper(child:, input_fd:, output_fd:, ready: "", stderr:)
   let ready = keeper_receive(keeper)?
   started = true
   input_open = false

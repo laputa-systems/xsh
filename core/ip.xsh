@@ -132,7 +132,7 @@ type RouteWords = {destination: Str, gateway: Str?, device: Str?, metric: Int}
 
 pure route_words(words: List[Str]) -> Result[RouteWords, Error] {
   fail "expected a route destination" when words.is_empty()
-  var found: RouteWords = {destination: words[0], gateway: null, device: null, metric: 0}
+  var found: RouteWords = RouteWords(destination: words[0], gateway: null, device: null, metric: 0)
   var at = 1
   while at < words.len() {
     fail f"\"{words[at]}\" needs a value" when at + 1 >= words.len()
