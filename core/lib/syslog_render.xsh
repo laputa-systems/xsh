@@ -97,19 +97,19 @@ pure boundary(content: Bytes, limit: Int) -> Int {
 
 pure number_field(name: Str, value: Int?) -> Str {
   return f"{name}=-" when value == null
-  f"{name}={value ?? 0}"
+  f"{name}={value}"
 }
 
 pure text_field(name: Str, value: Str?) -> Str {
   return f"{name}=-" when value == null
-  let raw = bytes.from_text(value ?? "")
+  let raw = bytes.from_text(value)
   f"{name}=\"{escape(raw) ?? raw.base64()}\""
 }
 
 pure payload_field(content: Bytes) -> Str {
   let escaped = escape(content)
   return f"payload_base64=\"{content.base64()}\"" when escaped == null
-  f"msg=\"{escaped ?? ""}\""
+  f"msg=\"{escaped}\""
 }
 
 ## Renders `entry` as one line without a terminator. `cut` counts payload bytes

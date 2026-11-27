@@ -143,14 +143,16 @@ pure valid_env_name(name: Str) -> Bool {
 
 proc parse_env_prefix(text: Str) [error] -> EnvPrefix? {
   let equals_at = text.find("=")
-  return null when equals_at == null
-  let equals = equals_at ?? 0
+  guard let equals = equals_at else {
+    return null
+  }
   let name = text.byte_slice(0, length: equals)
   return null when ! valid_env_name(name)
   let remainder = text.byte_slice(equals + 1)
   let separator_at = remainder.find(";")
-  return null when separator_at == null
-  let separator = separator_at ?? 0
+  guard let separator = separator_at else {
+    return null
+  }
   let pattern = remainder.byte_slice(0, length: separator)
   return null when ! regex_is_valid(pattern)
   {entry: {name: name, pattern: pattern}, rest: remainder.byte_slice(separator + 1)}
@@ -158,27 +160,32 @@ proc parse_env_prefix(text: Str) [error] -> EnvPrefix? {
 
 proc parse_major_minor(text: Str, line_number: Int) -> Result[RulePattern] {
   let comma_at = text.find(",")
-  return Err(config_error(line_number, f"invalid major/minor match '@{text}'")) when comma_at == null
-  let comma = comma_at ?? 0
+  guard let comma = comma_at else {
+    return Err(config_error(line_number, f"invalid major/minor match '@{text}'"))
+  }
   let major_text = text.byte_slice(0, length: comma)
   let minor_text = text.byte_slice(comma + 1)
   let major_value = parse_device_id(major_text)
-  return Err(config_error(line_number, f"invalid major in '@{text}'")) when major_value == null
-  let major = major_value ?? 0
+  guard let major = major_value else {
+    return Err(config_error(line_number, f"invalid major in '@{text}'"))
+  }
   let range_separator = minor_text.find("-")
   if range_separator != null {
-    let separator = range_separator ?? 0
+    let separator = range_separator
     let start_value = parse_device_id(minor_text.byte_slice(0, length: separator))
-    return Err(config_error(line_number, f"invalid minor range in '@{text}'")) when start_value == null
-    let start = start_value ?? 0
+    guard let start = start_value else {
+      return Err(config_error(line_number, f"invalid minor range in '@{text}'"))
+    }
     let end_value = parse_device_id(minor_text.byte_slice(separator + 1))
-    return Err(config_error(line_number, f"invalid minor range in '@{text}'")) when end_value == null
-    let end = end_value ?? 0
+    guard let end = end_value else {
+      return Err(config_error(line_number, f"invalid minor range in '@{text}'"))
+    }
     return Ok(.PatternMajorMinor(major, start, end))
   }
   let minor_value = parse_device_id(minor_text)
-  return Err(config_error(line_number, f"invalid minor in '@{text}'")) when minor_value == null
-  let minor = minor_value ?? 0
+  guard let minor = minor_value else {
+    return Err(config_error(line_number, f"invalid minor in '@{text}'"))
+  }
   Ok(.PatternMajorMinor(major, minor, minor))
 }
 
@@ -197,8 +204,9 @@ proc parse_rule_pattern(text: Str, line_number: Int) [error] -> Result[RulePatte
   if text.starts_with("$") {
     let pattern_text = text.byte_slice(1)
     let equals_at = pattern_text.find("=")
-    return Err(config_error(line_number, f"invalid env match '{text}'")) when equals_at == null
-    let equals = equals_at ?? 0
+    guard let equals = equals_at else {
+      return Err(config_error(line_number, f"invalid env match '{text}'"))
+    }
     let name = pattern_text.byte_slice(0, length: equals)
     return Err(config_error(line_number, "missing env name")) when name.is_empty()
     let pattern = pattern_text.byte_slice(equals + 1)
@@ -227,8 +235,9 @@ proc resolve_group(text: Str) [fs, error] -> Result[Int] {
 
 proc parse_owner(spec: Str, line_number: Int) [fs, error] -> Result[Owner] {
   let separator_at = spec.find(":")
-  return Err(config_error(line_number, "uid:gid field is required")) when separator_at == null
-  let separator = separator_at ?? 0
+  guard let separator = separator_at else {
+    return Err(config_error(line_number, "uid:gid field is required"))
+  }
   let uid_result = resolve_user(spec.byte_slice(0, length: separator))
   if let Err(problem) = uid_result { return Err(config_error(line_number, problem.message)) }
   let uid = uid_result?
@@ -244,10 +253,10 @@ pure parse_mode(text: Str, line_number: Int) -> Result[Int] {
   var mode = 0
   for character in digits {
     let digit = "01234567".find(character)
-    if digit == null or mode > (4294967295 - (digit ?? 0)) / 8 {
+    if digit == null or mode > (4294967295 - digit) / 8 {
       return Err(config_error(line_number, f"invalid mode '{text}'"))
     }
-    mode = mode * 8 + (digit ?? 0)
+    mode = mode * 8 + digit
   }
   Ok(mode)
 }

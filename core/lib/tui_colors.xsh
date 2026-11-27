@@ -58,8 +58,9 @@ export pure parse_ls_colors(value: Str) -> LsColors {
   var colors = default_ls_colors()
   for entry in value.split(":") {
     let separator = entry.find("=")
-    continue when separator == null
-    let at = separator ?? 0
+    guard let at = separator else {
+      continue
+    }
     let key = entry[..at]
     continue when key == ""
     let style = parse_sgr(entry[at + 1..])

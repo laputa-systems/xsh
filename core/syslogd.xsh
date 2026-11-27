@@ -150,7 +150,7 @@ proc main(...argv: List[Str]) [fs, process, net, io, time, env, error] {
   }
   let socket_path = fp"{opts.socket}"
   process.set_signal_action("HUP", "ignore")
-  let state_dir = fp"{state ?? "/"}"
+  let state_dir = fp"{state}"
   let lock_path = fp"{state_dir}/syslog.lock"
   let lock = fs.lock(lock_path, nonblocking: true) ?? { |failure|
     complain(f"syslogd: another receiver holds {lock_path}: {failure.message}")

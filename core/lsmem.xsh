@@ -204,7 +204,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
     version: {form: "-V --version", default: false, stop: true},
     operands: {form: "...ARG"},
   })?
-  let sysroot: Path? = if parsed.sysroot == null or parsed.sysroot == "" { null } else { gnu.argument_bytes(parsed.sysroot ?? "", prepared.raw) as Path }
+  let sysroot: Path? = if parsed.sysroot == null or parsed.sysroot == "" { null } else { gnu.argument_bytes(parsed.sysroot, prepared.raw) as Path }
   let opts: report.Options = {...parsed, sysroot: sysroot}
   let canonical = canonical_arguments(arguments)
   let modes = report.modes(canonical)

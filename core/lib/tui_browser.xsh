@@ -137,8 +137,7 @@ export pure select(state: State, entries: List[Int], id: Int) -> State {
 
 pure extend_range(state: State, entries: List[Int]) -> State {
   return state when state.range_anchor == null or state.cursor == null
-  let anchor = state.range_anchor ?? 0
-  let target = state.cursor ?? 0
+  let {range_anchor: anchor, cursor: target, ..} = state
   var anchor_at: Int? = null
   var target_at: Int? = null
   for index in range(entries.len()) {
@@ -146,8 +145,8 @@ pure extend_range(state: State, entries: List[Int]) -> State {
     if entries[index] == target { target_at = index }
   }
   return state when anchor_at == null or target_at == null
-  let first = anchor_at ?? 0
-  let last = target_at ?? 0
+  let first = anchor_at
+  let last = target_at
   let start = if first < last { first } else { last }
   let stop = if first < last { last } else { first }
   var marks = state.marks

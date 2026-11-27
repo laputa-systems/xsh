@@ -200,8 +200,9 @@ pure refresh_rows(app: App, columns: Int, rows: Int) -> App {
 
 pure toggle_mark(app: App, columns: Int, rows: Int) -> App {
   let selected = app.browser.cursor
-  return app when selected == null
-  let cursor = selected ?? 0
+  guard let cursor = selected else {
+    return app
+  }
   var next = app
   if cursor in app.browser.marked_set {
     next.browser = with_marks(app.browser, [id for id in app.browser.marks if id != cursor])
@@ -299,7 +300,7 @@ pure begin_delete(app: App) -> App {
     let first = result.rejected[0]
     let more = result.rejected.len() - 1
     let detail = if first.node != null {
-      f"{model.relative_display(app.tree, first.node ?? 0)}: {first.reason}"
+      f"{model.relative_display(app.tree, first.node)}: {first.reason}"
     } else {
       first.reason
     }

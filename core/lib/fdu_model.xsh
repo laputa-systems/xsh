@@ -135,7 +135,7 @@ export pure mark_stale(tree: Tree, id: Int) -> Tree {
   var nodes = tree.nodes
   var current: Int? = id
   while current != null {
-    let at = current ?? 0
+    let at = current
     var node = nodes[at]
     if node.state != Tombstone {
       node.state = Stale
@@ -154,7 +154,7 @@ export pure tombstone(tree: Tree, id: Int) -> Tree {
   nodes[id] = node
   var current = node.parent
   while current != null {
-    let at = current ?? 0
+    let at = current
     var upper = nodes[at]
     upper.apparent -= node.own_apparent
     upper.allocated -= node.own_allocated
@@ -170,7 +170,7 @@ export pure children(tree: Tree, id: Int) -> List[Int] {
   var found: List[Int] = []
   var child = tree.nodes[id].first_child
   while child != null {
-    let at = child ?? 0
+    let at = child
     found += [at]
     child = tree.nodes[at].next_sibling
   }
@@ -182,7 +182,7 @@ export pure chain_to_root(tree: Tree, id: Int) -> List[Int] {
   var found: List[Int] = []
   var current: Int? = id
   while current != null {
-    let at = current ?? 0
+    let at = current
     if at != tree.root {
       found += [at]
     }
@@ -195,7 +195,7 @@ export pure chain_to_root(tree: Tree, id: Int) -> List[Int] {
 export pure is_inside(tree: Tree, node: Int, ancestor: Int) -> Bool {
   var current = tree.nodes[node].parent
   while current != null {
-    let at = current ?? 0
+    let at = current
     return true when at == ancestor
     current = tree.nodes[at].parent
   }
@@ -206,7 +206,7 @@ export pure is_inside(tree: Tree, node: Int, ancestor: Int) -> Bool {
 export pure marked_ancestor(tree: Tree, id: Int, marks: Set[Int]) -> Int? {
   var current = tree.nodes[id].parent
   while current != null {
-    let at = current ?? 0
+    let at = current
     return at when at in marks
     current = tree.nodes[at].parent
   }

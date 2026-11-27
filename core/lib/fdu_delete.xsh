@@ -71,7 +71,7 @@ pure classify_subtree(tree: model.Tree, id: Int, initial: Work) -> Work {
     var any_planned = false
     var child = node.first_child
     while child != null {
-      let at = child ?? 0
+      let at = child
       work = classify_subtree(tree, at, work)
       let outcome = work.disposition[at]
       all_removed = all_removed and outcome == Remove
@@ -105,7 +105,7 @@ pure classify_subtree(tree: model.Tree, id: Int, initial: Work) -> Work {
 pure has_selected_ancestor(tree: model.Tree, selected: Set[Int], id: Int) -> Bool {
   var current = tree.nodes[id].parent
   while current != null {
-    let at = current ?? 0
+    let at = current
     return true when at in selected
     current = tree.nodes[at].parent
   }
