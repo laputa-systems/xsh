@@ -81,7 +81,7 @@ proc start_keeper(s: uu.Scene, kinds: List[Str]) [fs, process, env, net, time, e
     "--observer-gid", "10002",
   ]
   for kind in kinds {
-    args = args.extend(["--resource", kind])
+    args += ["--resource", kind]
   }
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/ipc/keeper.py"
   let handle = ul.start_keeper(s, script:, args:)?
@@ -724,17 +724,14 @@ test test_lsipc_output_column_capacity_matches_reference { |ctx|
   return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   ul.require_private_namespace()
-  var columns: List[Str] = []
-  for _ in range(74) {
-    columns = columns.extend(["ID"])
-  }
+  var columns: List[Str] = ["ID" for _ in range(74)]
   let accepted = run_both(s, ["--queues", "--noheadings", "--output", columns.join(",")])?
   ul.compare(accepted.reference, accepted.candidate)
   assert accepted.candidate.status == 0
   assert accepted.candidate.stdout == b""
   assert accepted.candidate.stderr == b""
 
-  columns = columns.extend(["ID"])
+  columns += ["ID"]
   let rejected = run_both(s, ["--queues", "--noheadings", "--output", columns.join(",")])?
   ul.compare(rejected.reference, rejected.candidate)
   assert rejected.candidate.status == 1
@@ -743,7 +740,7 @@ test test_lsipc_output_column_capacity_matches_reference { |ctx|
 
   columns = []
   for _ in range(66) {
-    columns = columns.extend(["ID"])
+    columns += ["ID"]
   }
   let appended = run_both(s, ["--queues", "--noheadings", "--output", "+" + columns.join(",")])?
   ul.compare(appended.reference, appended.candidate)
@@ -751,7 +748,7 @@ test test_lsipc_output_column_capacity_matches_reference { |ctx|
   assert appended.candidate.stdout == b""
   assert appended.candidate.stderr == b""
 
-  columns = columns.extend(["ID"])
+  columns += ["ID"]
   let appended_overflow = run_both(s, ["--queues", "--noheadings", "--output", "+" + columns.join(",")])?
   ul.compare(appended_overflow.reference, appended_overflow.candidate)
   assert appended_overflow.candidate.status == 1
@@ -1017,7 +1014,7 @@ test test_lsipc_keeper_reference_observes_all_classes_and_release_removes_them {
     if resource.kind == "posix_mqueue" {
       var index = 0
       for candidate in fixture.ready.resources {
-        if candidate.kind == "posix_mqueue" and index not in mqueue_read_indices { mqueue_read_indices = mqueue_read_indices.extend([index]) }
+        if candidate.kind == "posix_mqueue" and index not in mqueue_read_indices { mqueue_read_indices += [index] }
         index += 1
       }
     }
@@ -1415,7 +1412,7 @@ test test_lsipc_collectors_preserve_state_except_mqueue_ctime_read_effect { |ctx
     var index = 0
     if mode.kind == "posix_mqueue" {
       for resource in fixture.ready.resources {
-        if resource.kind == "posix_mqueue" { mqueue_read_indices = mqueue_read_indices.extend([index]) }
+        if resource.kind == "posix_mqueue" { mqueue_read_indices += [index] }
         index += 1
       }
     }
