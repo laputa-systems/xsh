@@ -1,5 +1,5 @@
 ##! Collects memory block data from a rooted sysfs tree and renders lsmem output.
-use lib.gnu as gnu
+use lib.gnu
 use lib.util_linux_io as ul_io
 
 const MEMORY_PATH: RelPath = p"sys/devices/system/memory"

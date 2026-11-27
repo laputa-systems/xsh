@@ -1,5 +1,5 @@
 #!/bin/xsh
-use lib.gnu as gnu
+use lib.gnu
 use lib.util_linux_io as ul_io
 
 pure util_strerror(failure: Error) -> Str {

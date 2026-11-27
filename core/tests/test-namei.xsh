@@ -1,4 +1,4 @@
-use lib.gnu as gnu
+use lib.gnu
 use support.uu
 use support.util_linux as ul
 
