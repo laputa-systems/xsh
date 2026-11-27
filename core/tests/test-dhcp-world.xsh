@@ -65,7 +65,7 @@ proc live_support_pids(dir: Path) [process, time, error] -> Result[List[Str]] {
   while waited <= 3000 {
     let rows: List[ProcessEntry] = process.list()? |> collect
     pids = [f"{row.pid}" for row in rows if dir.display() in row.argv]
-    break when pids.len() == 0
+    break when pids.is_empty()
     time.sleep(100ms)
     waited += 100
   }

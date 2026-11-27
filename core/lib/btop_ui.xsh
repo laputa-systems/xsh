@@ -324,7 +324,7 @@ export pure visible_processes(
 }
 
 pure active_collapses(state: State, value: model.Model) -> Set[Str] {
-  return state.collapsed when state.collapsed.len() == 0
+  return state.collapsed when state.collapsed.is_empty()
   var identities: Set[Str] = set.empty()
   for row in value.processes { identities = identities.add(identity_key(identity(row))) }
   var retained: Set[Str] = set.empty()

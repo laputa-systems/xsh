@@ -3,7 +3,7 @@ proc draw(count: Int) [env] -> Result[Bytes] {
 }
 
 test test_random_bytes {
-  assert (draw(0)?).len() == 0
+  assert (draw(0)?).is_empty()
   assert (draw(1)?).len() == 1
   assert (draw(4096)?).len() == 4096
   assert draw(32)? != draw(32)?

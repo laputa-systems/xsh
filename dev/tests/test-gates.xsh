@@ -1511,7 +1511,7 @@ test test_root_and_namespace_groups_are_separate_scenarios_each_selected_alone {
       Err(error) => assert error.message == "PlanError.Invalid"
     }
   }
-  assert gate_lane.root_tests.len() > 0 and gate_lane.namespace_tests.len() > 0
+  assert ! gate_lane.root_tests.is_empty() and ! gate_lane.namespace_tests.is_empty()
   for id in gate_lane.root_tests { assert id not in gate_lane.namespace_tests }
 }
 
