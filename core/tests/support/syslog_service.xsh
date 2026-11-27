@@ -80,14 +80,14 @@ export proc log_text(lay: Layout) [fs, error] -> Result[Str, Error] {
 
 ## Lines of the log that start with the given prefix.
 export proc lines_with(lay: Layout, prefix: Str) [fs, error] -> Result[List[Str], Error] {
-  Ok([line for line in lay.log.read_text()?.lines() if line.starts_with(prefix)])
+  Ok([line for line in lay.log.read_lines()? if line.starts_with(prefix)])
 }
 
 ## Waits until the log holds at least `count` lines containing the text.
 export proc await_containing(lay: Layout, needle: Str, count: Int) [fs, time, error] -> Result[List[Str], Error] {
   let deadline = time.now() + 30000
   while time.now() < deadline {
-    let found = [line for line in lay.log.read_text()?.lines() if needle in line]
+    let found = [line for line in lay.log.read_lines()? if needle in line]
     return Ok(found) when found.len() >= count
     time.sleep(20ms)
   }
@@ -98,7 +98,7 @@ export proc await_containing(lay: Layout, needle: Str, count: Int) [fs, time, er
 export proc await_containing_in(file: Path, needle: Str, count: Int) [fs, time, error] -> Result[List[Str], Error] {
   let deadline = time.now() + 30000
   while time.now() < deadline {
-    let found = [line for line in file.read_text()?.lines() if needle in line]
+    let found = [line for line in file.read_lines()? if needle in line]
     return Ok(found) when found.len() >= count
     time.sleep(20ms)
   }

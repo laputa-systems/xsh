@@ -17,7 +17,7 @@ proc proc_status_field(pid: Int, field: Str) [fs, error] -> Result[Str?, Error] 
   let status = fp"/proc/{pid}/status"
   return null when ! status.exists()
 
-  for line in status.read_text()?.lines() {
+  for line in status.read_lines()? {
     return line.split(":")[1].trim() when line.starts_with(f"{field}:")
   }
   null

@@ -28,7 +28,7 @@ test test_bb_taskset_taskset_set_aff_needs_CAP_SYS_NICE_95ac36d5 { |ctx|
 
 proc lowest_allowed_cpu_mask() [fs, error] -> Str {
   var allowed = ""
-  for line in p"/proc/self/status".read_text()?.lines() {
+  for line in p"/proc/self/status".read_lines()? {
     if line.starts_with("Cpus_allowed_list:") {
       allowed = line.split(":")[1].trim()
     }

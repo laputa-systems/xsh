@@ -42,7 +42,7 @@ test test_util_linux_lslocks_owner_exit_after_both_kernel_snapshots { |ctx|
   ul.keeper_send(owner, "DONE")
   ul.finish_keeper(owner)
   assert ! fp"/proc/{held.pid}".exists()?
-  for line in p"/proc/locks".read_text()?.lines() {
+  for line in p"/proc/locks".read_lines()? {
     let fields = line.fields()
     assert fields.len() < 6 or fields[4] != f"{held.pid}" or ! fields[5].ends_with(f":{held.inode}")
   }
