@@ -147,7 +147,7 @@ export pure unquote_name(raw: Str) -> Result[Str, Error] {
 }
 
 ## Preserve per-operand errors and the conventional missing-attribute message.
-export proc report(name: Str, failure: Error, attribute: Str = "") [process] {
+export proc report(name: Str, failure: Error, attribute = "") [process] {
   let message = if failure.errno == 61 or failure.errno == 93 { "No such attribute" } else { gnu.strerror(failure) }
   if attribute != "" { eprint f"{quote_name(name)}: {quote_name(attribute, attribute: true)}: {message}" } else { eprint f"{gnu.prog()}: {quote_name(name)}: {message}" }
 }

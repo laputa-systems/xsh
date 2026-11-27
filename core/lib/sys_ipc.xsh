@@ -73,7 +73,7 @@ pure system_v_record(kind: SystemVKind, record: Map[Str, Str]) -> SystemVRecord 
 }
 
 ## Reads one System V table; unreadable sources retain their native errors.
-export proc collect_system_v(kind: SystemVKind, root: Path = p"/") [fs, error] -> List[SystemVRecord] {
+export proc collect_system_v(kind: SystemVKind, root = p"/") [fs, error] -> List[SystemVRecord] {
   let name = match kind { MessageQueues => "msg", MemorySegments => "shm", SemaphoreSets => "sem" }
   let lines = source_path(root, fp"proc/sysvipc/{name}").read_text()?.split("\n")
   return [] when lines.is_empty()
@@ -90,7 +90,7 @@ export proc collect_system_v(kind: SystemVKind, root: Path = p"/") [fs, error] -
 }
 
 ## Reads unbounded native argv bytes without extra process-lifetime observations.
-export proc read_process_arguments(pid: Int, root: Path = p"/") [fs, error] -> Bytes {
+export proc read_process_arguments(pid: Int, root = p"/") [fs, error] -> Bytes {
   source_path(root, fp"proc/{pid}/cmdline").read_bytes()?
 }
 
@@ -99,7 +99,7 @@ pure posix_directory(kind: PosixKind, root: Path) -> Path {
 }
 
 ## Tests whether procfs exposes System V IPC tables beneath root.
-export proc system_v_available(root: Path = p"/") [fs, error] -> Bool {
+export proc system_v_available(root = p"/") [fs, error] -> Bool {
   for name in ["msg", "shm", "sem"] {
     return false unless source_path(root, fp"proc/sysvipc/{name}").exists()
   }
@@ -107,7 +107,7 @@ export proc system_v_available(root: Path = p"/") [fs, error] -> Bool {
 }
 
 ## Tests mount-directory availability without changing listing or error policy.
-export proc posix_directory_available(kind: PosixKind, root: Path = p"/") [fs] -> Bool {
+export proc posix_directory_available(kind: PosixKind, root = p"/") [fs] -> Bool {
   fs.stat(posix_directory(kind, root)) is Ok(_)
 }
 
@@ -130,7 +130,7 @@ proc read_posix_object(kind: PosixKind, entry_path: Path, name: Str, native_name
 }
 
 ## Lists in filesystem order and retains each resource's independent observation error.
-export proc collect_posix(kind: PosixKind, root: Path = p"/") [fs, process, error] -> List[Result[PosixObject, Error]] {
+export proc collect_posix(kind: PosixKind, root = p"/") [fs, process, error] -> List[Result[PosixObject, Error]] {
   let found = fs.children(posix_directory(kind, root), ordered: false)?
   var objects: List[Result[PosixObject, Error]] = []
   for child in found {
@@ -149,7 +149,7 @@ export proc collect_posix(kind: PosixKind, root: Path = p"/") [fs, process, erro
 }
 
 ## Reads one limit as trimmed ABI text; numeric interpretation belongs to its consumer.
-export proc read_limit_text(limit: Limit, root: Path = p"/") [fs, error] -> Str {
+export proc read_limit_text(limit: Limit, root = p"/") [fs, error] -> Str {
   let relative = match limit {
     MessageQueueCount => "kernel/msgmni"
     MessageBytes => "kernel/msgmax"
@@ -169,7 +169,7 @@ export proc read_limit_text(limit: Limit, root: Path = p"/") [fs, error] -> Str 
 }
 
 ## Reads semaphore limits without folding them into command summary rows.
-export proc read_semaphore_limits(root: Path = p"/") [fs, error] -> SemaphoreLimits {
+export proc read_semaphore_limits(root = p"/") [fs, error] -> SemaphoreLimits {
   let fields = words(source_path(root, p"proc/sys/kernel/sem").read_text()?)
   let elements_per_set = fields[0] as Int
   let total_elements = fields[1] as Int

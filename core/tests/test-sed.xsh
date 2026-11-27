@@ -417,7 +417,7 @@ proc expected_transcripts(ctx: TestContext) [fs, error] -> Result[Map[Str]] {
 }
 
 # Run every row whose name starts with PREFIX and report the rows that differ.
-proc check_group(ctx: TestContext, prefix: Str, expected: Map[Str], selected: List[Str] = [], only: Bool = false) [fs, process, error] -> Result[List[Str]] {
+proc check_group(ctx: TestContext, prefix: Str, expected: Map[Str], selected: List[Str] = [], only = false) [fs, process, error] -> Result[List[Str]] {
   let scratch = test.temp_dir(ctx, name: "sed-table")?
   let work = fp"{scratch}/work"
   var failures = []

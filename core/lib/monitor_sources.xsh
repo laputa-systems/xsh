@@ -29,7 +29,7 @@ export pure issue(
 }
 
 ## Reads one bounded source file as an observation.
-export proc read_value(root: FsRoot, source_path: RelPath, max_bytes: Int = 65536) [fs, error] -> collectors.SourceRead {
+export proc read_value(root: FsRoot, source_path: RelPath, max_bytes = 65536) [fs, error] -> collectors.SourceRead {
   src.read_source_text(root, source_path, max_bytes)
 }
 
@@ -255,7 +255,7 @@ pure proc_counter(raw: Str) -> ProcCounter {
 }
 
 ## Parses an optional process counter bounded to the exact-number range.
-export pure proc_optional_number(raw: Str, positive: Bool = false) -> ProcOptionalNumber {
+export pure proc_optional_number(raw: Str, positive = false) -> ProcOptionalNumber {
   let parsed = parse_integer(raw)
   if parsed == null {
     return {value: null, issue_state: if decimal_identifier(raw) { report.RangeFailure } else { report.Malformed }}

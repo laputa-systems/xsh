@@ -1959,7 +1959,7 @@ proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[St
 ## It then repairs the ownership of the mounted outputs, which the deferred repair cannot do once cancellation has begun,
 ## and last removes the containers this run started and verifies each removal, as a backstop that kills nothing that
 ## could still clean up. The host grace must exceed the grace of the hook inside the container.
-export proc cancel_owned_work(ctx: context.Context, signal: Str, grace_ms: Int = 30000) [fs, process, error, io, time] {
+export proc cancel_owned_work(ctx: context.Context, signal: Str, grace_ms = 30000) [fs, process, error, io, time] {
   let me = process.current_pid()?
   let owned = [entry for entry in process.list()? if entry.parent_pid == me and entry.status != "Z"]
   for entry in owned {
@@ -2288,7 +2288,7 @@ pure evidence_product_path(ctx: context.Context, product: EvidenceProduct) -> St
 }
 
 ## Writes the record for a case that passed.
-export proc store_evidence(record_path: Path, id: Str, source: Str, products: List[EvidenceProduct], target: Str, profile: Str, outside_lane: Int = 0, laputa: LaputaBinding? = null) [fs, time, error] -> Result[Unit, Error] {
+export proc store_evidence(record_path: Path, id: Str, source: Str, products: List[EvidenceProduct], target: Str, profile: Str, outside_lane = 0, laputa: LaputaBinding? = null) [fs, time, error] -> Result[Unit, Error] {
   let directory = record_path.parent()
   if ! directory.exists() { directory.mkdir() }
   let record: EvidenceRecord = {case: id, source: source, target: target, profile: profile, products: products, recorded_ms: time.now(), outside_lane: outside_lane, laputa: laputa}

@@ -1,5 +1,5 @@
 #!/usr/bin/env -S xsh --
-cli main(dir: Path, keep: Int = 3, dry_run = false) {
+cli main(dir: Path, keep = 3, dry_run = false) {
   guard keep >= 1 else {
     eprint f"--keep must be positive, got {keep}"
     exit 2

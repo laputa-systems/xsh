@@ -128,7 +128,7 @@ proc snapshot_resource_index(ready: KeeperReady, selected: IpcResource) [error] 
   Err(error.failure(f"fixture snapshot omitted {selected.kind}"))
 }
 
-proc observe_ipc_api(s: uu.Scene, uid: Int, operation: Str, identity: Str, index: Int = 0) [fs, process, env, error] -> Result[ApiReport, Error] {
+proc observe_ipc_api(s: uu.Scene, uid: Int, operation: Str, identity: Str, index = 0) [fs, process, env, error] -> Result[ApiReport, Error] {
   assert uid in [10001, 10002]
   let output = fp"{s.root}/api-{uid}-{operation}.out"
   let errors = fp"{s.root}/api-{uid}-{operation}.err"

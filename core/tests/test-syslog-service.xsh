@@ -172,7 +172,7 @@ test test_an_unsafe_socket_directory_is_refused { |ctx|
   assert ! lay.socket.exists()?
 }
 
-proc boot(ctx: TestContext, lay: svc.Layout, wrapper: Str = "") [fs, process, net, time, error] -> Result[svc.Prepared, Error] {
+proc boot(ctx: TestContext, lay: svc.Layout, wrapper = "") [fs, process, net, time, error] -> Result[svc.Prepared, Error] {
   svc.prepare(ctx, lay, wrapper)
 }
 

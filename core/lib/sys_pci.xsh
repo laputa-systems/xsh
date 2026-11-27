@@ -150,7 +150,7 @@ proc read_numeric_attribute(
   root: FsRoot,
   source_path: RelPath,
   hexadecimal: Bool,
-  allow_unknown_numa: Bool = false,
+  allow_unknown_numa = false,
 ) [fs, error] -> NumericRead {
   let source = src.read_source_text(root, source_path)
   var state = source.observation.state
