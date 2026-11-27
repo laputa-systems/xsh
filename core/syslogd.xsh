@@ -152,21 +152,15 @@ proc main(...argv: List[Str]) [fs, process, net, io, time, env, error] {
   process.set_signal_action("HUP", "ignore")
   let state_dir = fp"{state ?? "/"}"
   let lock_path = fp"{state_dir}/syslog.lock"
-  let lock = match fs.lock(lock_path, nonblocking: true) {
-    Ok(held) => held
-    Err(failure) => {
-      complain(f"syslogd: another receiver holds {lock_path}: {failure.message}")
-      exit 1
-    }
+  let lock = fs.lock(lock_path, nonblocking: true) ?? { |failure|
+    complain(f"syslogd: another receiver holds {lock_path}: {failure.message}")
+    exit 1
   }
   defer fs.unlock(lock)
 
-  let published = match sock.publish(socket_path) {
-    Ok(socket) => socket
-    Err(failure) => {
-      complain(f"syslogd: cannot publish {socket_path}: {failure.message}")
-      exit 1
-    }
+  let published = sock.publish(socket_path) ?? { |failure|
+    complain(f"syslogd: cannot publish {socket_path}: {failure.message}")
+    exit 1
   }
   let boot_id = kernel.boot_id()?
   var limiter = limit.new_limiter(limit.DEFAULT_CONFIG)?

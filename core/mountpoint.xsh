@@ -133,12 +133,9 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
 
   let name = gnu.argument_bytes(opts.operands[0], prepared.raw)
   let path_value = name as Path
-  let metadata = match fs.stat(path_value, follow_symlinks: ! opts.nofollow) {
-    Ok(value) => value
-    Err(failure) => {
-      if ! opts.quiet { report_path_error(name, failure) }
-      exit 1
-    }
+  let metadata = fs.stat(path_value, follow_symlinks: ! opts.nofollow) ?? { |failure|
+    if ! opts.quiet { report_path_error(name, failure) }
+    exit 1
   }
 
   if opts.devno {

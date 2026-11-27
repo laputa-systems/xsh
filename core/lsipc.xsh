@@ -654,10 +654,7 @@ proc main(...arguments: List[Bytes]) [fs, process, env, time, io, error] {
   })?
   if options.help { ul_io.help(help_text()); return }
   if options.version { ul_io.version("lsipc"); return }
-  let selection = match report.resolve(options, argv, permute) {
-    Ok(value) => value
-    Err(failure) => { report_failure(failure, prepared.raw); return }
-  }
+  let selection = report.resolve(options, argv, permute) ?? { |failure| report_failure(failure, prepared.raw); return }
   let result = if selection.global { {rows: global_rows(selection, prepared.raw), diagnostic_failed: false} } else { selected_rows(selection, prepared.raw) }
   let json_mode = if let Ok(value) = env.get("LIBSMARTCOLS_JSON") { value } else { "" }
   ul_io.write_bytes(report.render(selection, result.rows, output_width(), ul_io.byte_locale(), json_mode))

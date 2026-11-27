@@ -38,9 +38,8 @@ proc main(...argv: List[Str]) [process, fs, env, error] {
       continue
     }
     var found = false
-    let search = match env.get("PATH") {
-      Ok(value) => value
-      Err(_) => DEFAULT_PATH
+    let search = env.get("PATH") ?? { |_|
+      DEFAULT_PATH
     }
     for directory in search.split(":") {
       break when found and ! opts.all
