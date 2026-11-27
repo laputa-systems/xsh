@@ -165,12 +165,13 @@ if let Ok(ready) = e"XSH_FOLD_READY" {
   let stream_locale = {LC_ALL: "", LC_CTYPE: UTF8, LANG: "C"}
   let empty_words = fold_argv(s, script, [p"/dev/null"], stream_locale)?
   var minimum = 0
-  var probe_results = []
   let candidates = [@[n * 5000 for n in range(1, 11)], 100000, 200000, 400000, 800000]
-  for candidate in candidates {
-    let code = limited(s, empty_words, candidate, p"/dev/null", p"/dev/null", uu.at(s, "probe.err"), stream_locale)?
-    probe_results += [code]
-    if code { minimum = candidate; break }
+  let probe_results = collect {
+    for candidate in candidates {
+      let code = limited(s, empty_words, candidate, p"/dev/null", p"/dev/null", uu.at(s, "probe.err"), stream_locale)?
+      yield code
+      if code { minimum = candidate; break }
+    }
   }
   assert minimum > 0, f"fold startup did not fit through 800000 KiB; probes {json.encode(probe_results)?}; last diagnostic {uu.read_text(s, "probe.err")?}"
   var previous = minimum

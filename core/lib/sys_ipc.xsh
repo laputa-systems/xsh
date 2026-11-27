@@ -78,13 +78,14 @@ export proc collect_system_v(kind: SystemVKind, root = p"/") [fs, error] -> List
   let lines = source_path(root, fp"proc/sysvipc/{name}").read_text()?.split("\n")
   return [] when lines.is_empty()
   let header = words(lines[0])
-  var records: List[SystemVRecord] = []
-  for line in lines[1..] {
-    let fields = words(line)
-    continue when fields.len() < header.len()
-    var record: Map[Str, Str] = {}
-    for index in range(header.len()) { record = record.set(header[index], fields[index]) }
-    records += [system_v_record(kind, record)]
+  let records: List[SystemVRecord] = collect {
+    for line in lines[1..] {
+      let fields = words(line)
+      continue when fields.len() < header.len()
+      var record: Map[Str, Str] = {}
+      for index in range(header.len()) { record = record.set(header[index], fields[index]) }
+      yield system_v_record(kind, record)
+    }
   }
   records
 }
@@ -132,17 +133,18 @@ proc read_posix_object(kind: PosixKind, entry_path: Path, name: Str, native_name
 ## Lists in filesystem order and retains each resource's independent observation error.
 export proc collect_posix(kind: PosixKind, root = p"/") [fs, process, error] -> List[Result[PosixObject, Error]] {
   let found = fs.children(posix_directory(kind, root), ordered: false)?
-  var objects: List[Result[PosixObject, Error]] = []
-  for child in found {
-    let raw_name = child.path.components()[-1].bytes()
-    if kind == PosixQueues {
-      objects += [try { read_posix_object(kind, child.path, f"/{child.name}", bytes.concat([b"/", raw_name])) }]
-    } else if kind == PosixMemory {
-      continue when raw_name.starts_with(b"sem.")
-      objects += [try { read_posix_object(kind, child.path, child.name, raw_name) }]
-    } else {
-      continue when !raw_name.starts_with(b"sem.")
-      objects += [try { read_posix_object(kind, child.path, child.name.byte_slice(4), raw_name[4..]) }]
+  let objects: List[Result[PosixObject, Error]] = collect {
+    for child in found {
+      let raw_name = child.path.components()[-1].bytes()
+      if kind == PosixQueues {
+        yield try { read_posix_object(kind, child.path, f"/{child.name}", bytes.concat([b"/", raw_name])) }
+      } else if kind == PosixMemory {
+        continue when raw_name.starts_with(b"sem.")
+        yield try { read_posix_object(kind, child.path, child.name, raw_name) }
+      } else {
+        continue when !raw_name.starts_with(b"sem.")
+        yield try { read_posix_object(kind, child.path, child.name.byte_slice(4), raw_name[4..]) }
+      }
     }
   }
   objects

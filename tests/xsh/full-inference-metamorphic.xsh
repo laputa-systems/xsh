@@ -27,11 +27,12 @@ print $second
 """,
     },
   ]
-  var outputs: List[Str] = []
-  for case in cases {
-    let output = test.run_xsh(ctx, case.source)?
-    assert output.success, f"{case.name}: {output.stderr}"
-    outputs += [output.stdout]
+  let outputs: List[Str] = collect {
+    for case in cases {
+      let output = test.run_xsh(ctx, case.source)?
+      assert output.success, f"{case.name}: {output.stderr}"
+      yield output.stdout
+    }
   }
   assert outputs == ["41\n42\n", "41\n42\n"]
 }
@@ -57,11 +58,12 @@ print ${batch.items[0].value[1] + batch.items[1].value[0]}
 """,
     },
   ]
-  var outputs: List[Str] = []
-  for case in cases {
-    let output = test.run_xsh(ctx, case.source)?
-    assert output.success, f"{case.name}: {output.stderr}"
-    outputs += [output.stdout]
+  let outputs: List[Str] = collect {
+    for case in cases {
+      let output = test.run_xsh(ctx, case.source)?
+      assert output.success, f"{case.name}: {output.stderr}"
+      yield output.stdout
+    }
   }
   assert outputs == ["8\n", "8\n"]
 
@@ -101,11 +103,12 @@ print $jobs $verbose
 """,
     },
   ]
-  var outputs: List[Str] = []
-  for case in cases {
-    let output = test.run_xsh(ctx, case.source)?
-    assert output.success, f"{case.name}: {output.stderr}"
-    outputs += [output.stdout]
+  let outputs: List[Str] = collect {
+    for case in cases {
+      let output = test.run_xsh(ctx, case.source)?
+      assert output.success, f"{case.name}: {output.stderr}"
+      yield output.stdout
+    }
   }
   assert outputs == ["6 false\n", "6 false\n"]
 
@@ -131,11 +134,12 @@ print ${combine(left: 8, right: 9)}
 print ${combine(right: 9, left: 8)}
 """,
   ]
-  var value_outputs: List[Str] = []
-  for source in value_cases {
-    let output = test.run_xsh(ctx, source)?
-    assert output.success, output.stderr
-    value_outputs += [output.stdout]
+  let value_outputs: List[Str] = collect {
+    for source in value_cases {
+      let output = test.run_xsh(ctx, source)?
+      assert output.success, output.stderr
+      yield output.stdout
+    }
   }
   assert value_outputs == ["89\n", "89\n"]
 
@@ -200,11 +204,12 @@ proc render(value: Str) [io] -> Str {
 print ${render("value")}
 """,
   ]
-  var outputs: List[Str] = []
-  for source in cases {
-    let output = test.run_xsh(ctx, source)?
-    assert output.success, output.stderr
-    outputs += [output.stdout]
+  let outputs: List[Str] = collect {
+    for source in cases {
+      let output = test.run_xsh(ctx, source)?
+      assert output.success, output.stderr
+      yield output.stdout
+    }
   }
   assert outputs == [
     "body:captured:\ncleanup:captured:\ncaptured:value\n",
@@ -284,11 +289,12 @@ print ${rows[1]}
 """,
     },
   ]
-  var outputs: List[Str] = []
-  for case in cases {
-    let output = test.run_xsh(ctx, case.source, env: {XSH_MODULE_PATH: case.roots})?
-    assert output.success, output.stderr
-    outputs += [output.stdout]
+  let outputs: List[Str] = collect {
+    for case in cases {
+      let output = test.run_xsh(ctx, case.source, env: {XSH_MODULE_PATH: case.roots})?
+      assert output.success, output.stderr
+      yield output.stdout
+    }
   }
   assert outputs == ["41\n41\n", "41\n41\n"]
 }

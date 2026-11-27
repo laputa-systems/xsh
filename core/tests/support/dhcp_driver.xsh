@@ -88,11 +88,12 @@ proc read_clocks() [fs, process, time, error] -> Result[Clocks, Error] {
 }
 
 proc sample_clocks(target: Path, window_ms: Int, period_ms: Int) [fs, process, time, error] {
-  var samples: List[Clocks] = []
   let started = time.monotonic()? / 1000000
-  while time.monotonic()? / 1000000 - started < window_ms {
-    samples += [read_clocks()?]
-    time.sleep(period_ms * 1ms)
+  let samples: List[Clocks] = collect {
+    while time.monotonic()? / 1000000 - started < window_ms {
+      yield read_clocks()?
+      time.sleep(period_ms * 1ms)
+    }
   }
   target.write(json.encode(samples)?)
 }

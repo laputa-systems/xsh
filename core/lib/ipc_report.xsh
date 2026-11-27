@@ -106,14 +106,31 @@ pure hex_byte(byte: Int) -> Str {
 }
 
 pure escape_json_bytes(data: Bytes) -> Bytes {
-  var chunks: List[Bytes] = []
-  for index in range(data.len()) {
-    let byte = data.byte_at(index) ?? 0
-    if byte < 32 or byte == 34 or byte == 92 {
-      let escaped = if byte == 34 { "\\\"" } else if byte == 92 { "\\\\" } else if byte == 8 { "\\b" } else if byte == 12 { "\\f" } else if byte == 10 { "\\n" } else if byte == 13 { "\\r" } else if byte == 9 { "\\t" } else { f"\\u00{hex_byte(byte).byte_slice(2)}" }
-      chunks += [bytes.from_text(escaped)]
-    } else {
-      chunks += [data[index..index + 1]]
+  let chunks: List[Bytes] = collect {
+    for index in range(data.len()) {
+      let byte = data.byte_at(index) ?? 0
+      if byte < 32 or byte == 34 or byte == 92 {
+        let escaped = if byte == 34 {
+          "\\\""
+        } else if byte == 92 {
+          "\\\\"
+        } else if byte == 8 {
+          "\\b"
+        } else if byte == 12 {
+          "\\f"
+        } else if byte == 10 {
+          "\\n"
+        } else if byte == 13 {
+          "\\r"
+        } else if byte == 9 {
+          "\\t"
+        } else {
+          f"\\u00{hex_byte(byte).byte_slice(2)}"
+        }
+        yield bytes.from_text(escaped)
+      } else {
+        yield data[index..index + 1]
+      }
     }
   }
   bytes.concat(chunks)
@@ -359,11 +376,12 @@ pure render_json(selection: Selection, rows: List[Row], mode: Str) -> Bytes {
   if mode in ["compact", "lines"] {
     var compact_rows: List[Bytes] = []
     for row in rows {
-      var fields: List[Bytes] = []
-      for index in range(selection.columns.len()) {
-        let cell = row.cells[index]
-        let value = if !cell.present { b"null" } else { bytes.concat([b"\"", escape_json_bytes(cell.text), b"\""]) }
-        fields += [bytes.concat([bytes.from_text(f"\"{heading(selection, selection.columns[index]).lower()}\":"), value])]
+      let fields: List[Bytes] = collect {
+        for index in range(selection.columns.len()) {
+          let cell = row.cells[index]
+          let value = if !cell.present { b"null" } else { bytes.concat([b"\"", escape_json_bytes(cell.text), b"\""]) }
+          yield bytes.concat([bytes.from_text(f"\"{heading(selection, selection.columns[index]).lower()}\":"), value])
+        }
       }
       var parts: List[Bytes] = [b"{"]
       for index in range(fields.len()) {
@@ -373,34 +391,36 @@ pure render_json(selection: Selection, rows: List[Row], mode: Str) -> Bytes {
       parts += [b"}"]
       compact_rows += [bytes.concat(parts)]
     }
-    var parts: List[Bytes] = []
-    if mode == "compact" { parts += [bytes.from_text(f"{{\"{table}\":[\n")] }
-    for index in range(compact_rows.len()) {
-      if index > 0 { parts += [if mode == "compact" { b",\n" } else { b"\n" }] }
-      parts += [compact_rows[index]]
+    let parts: List[Bytes] = collect {
+      yield bytes.from_text(f"{{\"{table}\":[\n") when mode == "compact"
+      for index in range(compact_rows.len()) {
+        yield if mode == "compact" { b",\n" } else { b"\n" } when index > 0
+        yield compact_rows[index]
+      }
+      yield b"\n" unless compact_rows.is_empty()
+      yield b"]}\n" when mode == "compact"
     }
-    if !compact_rows.is_empty() { parts += [b"\n"] }
-    if mode == "compact" { parts += [b"]}\n"] }
     return bytes.concat(parts)
   }
   var out = f"{{\n   \"{table}\": [\n"
-  var chunks: List[Bytes] = []
-  for row_index in range(rows.len()) {
-    let row = rows[row_index]
-    out += if row_index == 0 { "      {\n" } else { "{\n" }
-    for index in range(selection.columns.len()) {
-      let cell = row.cells[index]
-      let value = if !cell.present { b"null" } else { bytes.concat([b"\"", escape_json_bytes(cell.text), b"\""]) }
-      let comma = if index == selection.columns.len() - 1 { "" } else { "," }
-      out += f"         \"{heading(selection, selection.columns[index]).lower()}\": "
-      chunks += [bytes.from_text(out), value]
-      out = comma + "\n"
+  let chunks: List[Bytes] = collect {
+    for row_index in range(rows.len()) {
+      let row = rows[row_index]
+      out += if row_index == 0 { "      {\n" } else { "{\n" }
+      for index in range(selection.columns.len()) {
+        let cell = row.cells[index]
+        let value = if !cell.present { b"null" } else { bytes.concat([b"\"", escape_json_bytes(cell.text), b"\""]) }
+        let comma = if index == selection.columns.len() - 1 { "" } else { "," }
+        out += f"         \"{heading(selection, selection.columns[index]).lower()}\": "
+        yield @[bytes.from_text(out), value]
+        out = comma + "\n"
+      }
+      let suffix = if row_index == rows.len() - 1 { "      }\n" } else { "      }," }
+      out += suffix
     }
-    let suffix = if row_index == rows.len() - 1 { "      }\n" } else { "      }," }
-    out += suffix
+    if rows.is_empty() { out += "\n" }
+    yield bytes.from_text(out + "   ]\n}\n")
   }
-  if rows.is_empty() { out += "\n" }
-  chunks += [bytes.from_text(out + "   ]\n}\n")]
   bytes.concat(chunks)
 }
 
@@ -624,28 +644,29 @@ pure output_columns(raw: Str, selection: Selection, resource: Str?) -> Result[Li
 }
 
 pure option_names(argv: List[Str], permute: Bool) -> List[Str] {
-  var names: List[Str] = []
   var index = 0
-  while index < argv.len() {
-    let argument = argv[index]
-    break when argument == "--"
-    if let name = option_name(argument) {
-      names += [name]
-      if name in ARGUMENT_OPTIONS and argument.find("=") == null { index += 1 }
-    } else if argument.starts_with("-") and argument != "-" {
-      let shorts = argument.byte_slice(1)
-      for offset in range(shorts.byte_len()) {
-        let name = short_option_name(shorts.byte_slice(offset, length: 1))
-        names += [name]
-        if name in ARGUMENT_OPTIONS {
-          if offset + 1 == shorts.byte_len() { index += 1 }
-          break
+  let names: List[Str] = collect {
+    while index < argv.len() {
+      let argument = argv[index]
+      break when argument == "--"
+      if let name = option_name(argument) {
+        yield name
+        if name in ARGUMENT_OPTIONS and argument.find("=") == null { index += 1 }
+      } else if argument.starts_with("-") and argument != "-" {
+        let shorts = argument.byte_slice(1)
+        for offset in range(shorts.byte_len()) {
+          let name = short_option_name(shorts.byte_slice(offset, length: 1))
+          yield name
+          if name in ARGUMENT_OPTIONS {
+            if offset + 1 == shorts.byte_len() { index += 1 }
+            break
+          }
         }
+      } else if !permute {
+        break
       }
-    } else if !permute {
-      break
+      index += 1
     }
-    index += 1
   }
   names
 }

@@ -57,60 +57,61 @@ proc parse_options(argv: List[Str]) [process, error] -> Result[Options, Error] {
   var apparent = false
   var interactive_mode = false
   var summary = false
-  var excludes: List[Path] = []
   var target: Path? = null
   var target_name: Bytes = b"."
   var positional_only = false
   var index = 0
-  while index < argv.len() {
-    let raw = argv[index]
-    index += 1
-    if ! positional_only {
-      if raw == "--" {
-        positional_only = true
-        continue
-      }
-      if raw == "-h" or raw == "--help" {
-        print $USAGE
-        exit 0
-      }
-      if raw == "-a" or raw == "--apparent" {
-        apparent = true
-        continue
-      }
-      if raw == "--read-only" {
-        read_only = true
-        continue
-      }
-      if raw == "--summary" {
-        summary = true
-        continue
-      }
-      if raw == "--interactive" {
-        interactive_mode = true
-        continue
-      }
-      if raw == "-x" or raw == "--exclude" {
-        guard index < argv.len() else {
-          return Err(error.failure(f"option '{raw}' requires an argument"))
+  let excludes: List[Path] = collect {
+    while index < argv.len() {
+      let raw = argv[index]
+      index += 1
+      if ! positional_only {
+        if raw == "--" {
+          positional_only = true
+          continue
         }
-        excludes += [fp"{argv[index]}"]
-        index += 1
-        continue
+        if raw == "-h" or raw == "--help" {
+          print $USAGE
+          exit 0
+        }
+        if raw == "-a" or raw == "--apparent" {
+          apparent = true
+          continue
+        }
+        if raw == "--read-only" {
+          read_only = true
+          continue
+        }
+        if raw == "--summary" {
+          summary = true
+          continue
+        }
+        if raw == "--interactive" {
+          interactive_mode = true
+          continue
+        }
+        if raw == "-x" or raw == "--exclude" {
+          guard index < argv.len() else {
+            return Err(error.failure(f"option '{raw}' requires an argument"))
+          }
+          yield fp"{argv[index]}"
+          index += 1
+          continue
+        }
+        if raw.starts_with("-x") and raw.byte_len() > 2 {
+          yield fp"{raw.byte_slice(2)}"
+          continue
+        }
+        if raw.starts_with("-") and raw.byte_len() > 1 {
+          return Err(error.failure(f"unrecognized option '{raw}'"))
+        }
       }
-      if raw.starts_with("-x") and raw.byte_len() > 2 {
-        excludes += [fp"{raw.byte_slice(2)}"]
-        continue
+      guard target == null else {
+        return Err(error.failure(f"unexpected argument '{raw}'"))
       }
-      if raw.starts_with("-") and raw.byte_len() > 1 {
-        return Err(error.failure(f"unrecognized option '{raw}'"))
-      }
+      target = fp"{raw}"
+      target_name = bytes.from_text(raw)
     }
-    guard target == null else {
-      return Err(error.failure(f"unexpected argument '{raw}'"))
-    }
-    target = fp"{raw}"
-    target_name = bytes.from_text(raw)
   }
   {
     read_only: read_only,

@@ -13,11 +13,10 @@ match raw.require(List[Host]) {
 tempdir dir {
   let file = fp"{dir}/hosts.txt"
   file.write_atomic("web 80\nmail 25\n\ndb 5432\n")
-  var hosts: List[Host] = []
-  for line in file.lines()? {
-    let fields = line.fields()
-    if fields.len() == 2 {
-      hosts += [Host(name: fields[0], port: fields[1] as Int)]
+  let hosts: List[Host] = collect {
+    for line in file.lines()? {
+      let fields = line.fields()
+      yield Host(name: fields[0], port: fields[1] as Int) when fields.len() == 2
     }
   }
 

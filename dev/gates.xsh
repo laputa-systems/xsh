@@ -2079,31 +2079,32 @@ export pure harness_arguments(argv: List[Str]) -> List[Str] {
 ## qualify, so the caller treats the run as unselectable.
 export pure harness_selects(id: Str, argv: List[Str]) -> Bool {
   var filter: Str? = null
-  var skips: List[Str] = []
   var exact = false
   var index = 1
-  while index < argv.len() {
-    let word = argv[index]
-    if word == "--skip" {
-      return false when index + 1 >= argv.len()
-      skips += [argv[index + 1]]
-      index += 2
-      continue
+  let skips: List[Str] = collect {
+    while index < argv.len() {
+      let word = argv[index]
+      if word == "--skip" {
+        return false when index + 1 >= argv.len()
+        yield argv[index + 1]
+        index += 2
+        continue
+      }
+      if word == "--test-threads" {
+        return false when index + 1 >= argv.len()
+        index += 2
+        continue
+      }
+      if word == "--exact" {
+        exact = true
+      } else if word.starts_with("--test-threads=") {
+      } else if word.starts_with("-") or filter != null {
+        return false
+      } else {
+        filter = word
+      }
+      index += 1
     }
-    if word == "--test-threads" {
-      return false when index + 1 >= argv.len()
-      index += 2
-      continue
-    }
-    if word == "--exact" {
-      exact = true
-    } else if word.starts_with("--test-threads=") {
-    } else if word.starts_with("-") or filter != null {
-      return false
-    } else {
-      filter = word
-    }
-    index += 1
   }
   if let required = filter {
     return false when if exact { id != required } else { required not in id }
@@ -2200,14 +2201,15 @@ proc bind_product(ctx: context.Context, product_path: Str, product: Str, case_id
 }
 
 proc bind_products(ctx: context.Context, profile: tests.TestProfile, products: List[tests.Product], case_id: Str, available_ns: Int) [fs, process, env, time, error, io] -> Result[List[ProductBinding], Error] {
-  var bindings: List[ProductBinding] = []
   let started = time.monotonic()?
-  for product in products {
-    let remaining = available_ns - (time.monotonic()? - started)
-    return Err(ExecutionError.BudgetExpired(case_id:)) when remaining < 1000000
-    let product_path = tests.product_path(ctx, profile, product)
-    let observation = bind_product(ctx, product_path.display(), product_name(product), case_id, remaining)?
-    bindings += [{product: product, digest: observation.digest, mode: observation.mode}]
+  let bindings: List[ProductBinding] = collect {
+    for product in products {
+      let remaining = available_ns - (time.monotonic()? - started)
+      return Err(ExecutionError.BudgetExpired(case_id:)) when remaining < 1000000
+      let product_path = tests.product_path(ctx, profile, product)
+      let observation = bind_product(ctx, product_path.display(), product_name(product), case_id, remaining)?
+      yield {product: product, digest: observation.digest, mode: observation.mode}
+    }
   }
   bindings
 }
@@ -2377,9 +2379,10 @@ pure lane_excluded_tests() -> List[Str] {
 type LaneNote = {keep: Bool, unresolved: List[Str], scenarios: List[Str]}
 
 pure other_platform_tests() -> List[Str] {
-  var ids: List[Str] = []
-  for exclusion in gate_lane.lane_exclusions {
-    ids += exclusion.tests when exclusion.missing == gate_lane.other_platform
+  let ids: List[Str] = collect {
+    for exclusion in gate_lane.lane_exclusions {
+      yield @exclusion.tests when exclusion.missing == gate_lane.other_platform
+    }
   }
   ids
 }

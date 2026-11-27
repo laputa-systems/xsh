@@ -378,28 +378,27 @@ pure route_request(item: Route, add: Bool) -> Result[Request, Error] {
   let hop = item.hops[0]
   let header_table = if item.table > 255 { 0 } else { item.table }
   let header = bytes.concat([bytes.from_ints([family_number(item.family), item.prefix, item.source_prefix, item.tos, header_table, item.protocol, item.scope, item.route_type])?, bytes.zero(4)?])
-  var attributes: List[Bytes] = []
-  if item.prefix > 0 {
-    guard let destination = item.destination else { fail f"a /{item.prefix} route needs a destination" }
-    attributes += [address_attribute(c.RTA_DST, item.family, destination)?]
+  let attributes: List[Bytes] = collect {
+    if item.prefix > 0 {
+      guard let destination = item.destination else { fail f"a /{item.prefix} route needs a destination" }
+      yield address_attribute(c.RTA_DST, item.family, destination)?
+    }
+    if item.source_prefix > 0 {
+      guard let source = item.source else { fail f"a /{item.source_prefix} source selector needs a source" }
+      yield address_attribute(RTA_SRC, item.family, source)?
+    }
+    if let preferred = item.preferred_source {
+      yield address_attribute(c.RTA_PREFSRC, item.family, preferred)?
+    }
+    if let gateway = hop.gateway {
+      yield address_attribute(c.RTA_GATEWAY, item.family, gateway)?
+    }
+    if let ifindex = hop.ifindex {
+      yield int_attribute(c.RTA_OIF, ifindex)?
+    }
+    yield int_attribute(c.RTA_PRIORITY, item.priority)? when item.priority != 0
+    yield int_attribute(c.RTA_TABLE, item.table)?
   }
-  if item.source_prefix > 0 {
-    guard let source = item.source else { fail f"a /{item.source_prefix} source selector needs a source" }
-    attributes += [address_attribute(RTA_SRC, item.family, source)?]
-  }
-  if let preferred = item.preferred_source {
-    attributes += [address_attribute(c.RTA_PREFSRC, item.family, preferred)?]
-  }
-  if let gateway = hop.gateway {
-    attributes += [address_attribute(c.RTA_GATEWAY, item.family, gateway)?]
-  }
-  if let ifindex = hop.ifindex {
-    attributes += [int_attribute(c.RTA_OIF, ifindex)?]
-  }
-  if item.priority != 0 {
-    attributes += [int_attribute(c.RTA_PRIORITY, item.priority)?]
-  }
-  attributes += [int_attribute(c.RTA_TABLE, item.table)?]
   let base = c.NLM_F_REQUEST.bit_or(c.NLM_F_ACK)
   Ok({
     message_type: if add { c.RTM_NEWROUTE } else { c.RTM_DELROUTE },
@@ -455,15 +454,16 @@ export proc subscribe() [process, net, error] -> Result[Int, Error] {
 export pure notice_types(datagram: Bytes) -> Result[List[Int], Error] {
   let c = linux.net_constants()
   var offset = 0
-  var kinds: List[Int] = []
-  while offset < datagram.len() {
-    fail f"notification header truncated at byte {offset}" when datagram.len() - offset < NLMSG_HEADER
-    let length = bytes.unpack_le(datagram, 4, offset) ?? 0
-    fail f"notification length {length} at byte {offset} does not fit the datagram" when length < NLMSG_HEADER or length > datagram.len() - offset
-    let kind = bytes.unpack_le(datagram, 2, offset + 4) ?? 0
-    fail "kernel reported a notification overrun" when kind == c.NLMSG_OVERRUN
-    kinds += [kind]
-    offset += (length + 3) / 4 * 4
+  let kinds: List[Int] = collect {
+    while offset < datagram.len() {
+      fail f"notification header truncated at byte {offset}" when datagram.len() - offset < NLMSG_HEADER
+      let length = bytes.unpack_le(datagram, 4, offset) ?? 0
+      fail f"notification length {length} at byte {offset} does not fit the datagram" when length < NLMSG_HEADER or length > datagram.len() - offset
+      let kind = bytes.unpack_le(datagram, 2, offset + 4) ?? 0
+      fail "kernel reported a notification overrun" when kind == c.NLMSG_OVERRUN
+      yield kind
+      offset += (length + 3) / 4 * 4
+    }
   }
   Ok(kinds)
 }

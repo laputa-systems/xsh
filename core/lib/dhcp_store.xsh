@@ -207,14 +207,15 @@ pure prefix_of(prefix: Int, what: Str) -> Result[Int, StoreReject] {
 
 pure classless_of(items: List[ClasslessJson]) -> Result[List[wire.ClasslessRoute], StoreReject] {
   fail .Value("classless routes") when items.len() > MAX_CLASSLESS
-  var routes = []
-  for entry in items {
-    let prefix = prefix_of(entry.prefix, "classless prefix")?
-    let destination = address_of(entry.destination, "classless destination")?
-    fail .Value("classless destination") unless destination.bit_and(wire.prefix_mask(prefix) ?? 0) == destination
-    let gateway = address_of(entry.gateway, "classless gateway")?
-    fail .Value("classless gateway") unless gateway == 0 or wire.is_unicast(gateway)
-    routes += [wire.ClasslessRoute(destination:, prefix:, gateway:)]
+  let routes = collect {
+    for entry in items {
+      let prefix = prefix_of(entry.prefix, "classless prefix")?
+      let destination = address_of(entry.destination, "classless destination")?
+      fail .Value("classless destination") unless destination.bit_and(wire.prefix_mask(prefix) ?? 0) == destination
+      let gateway = address_of(entry.gateway, "classless gateway")?
+      fail .Value("classless gateway") unless gateway == 0 or wire.is_unicast(gateway)
+      yield wire.ClasslessRoute(destination:, prefix:, gateway:)
+    }
   }
   Ok(routes)
 }

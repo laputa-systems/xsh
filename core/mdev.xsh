@@ -267,12 +267,13 @@ proc parse_rule_line(line: Str, line_number: Int) [fs, error] -> Result[Rule] {
   guard let third = next_field(second.rest) else { return Err(config_error(line_number, "missing mode")) }
   let keep_matching = first.field.starts_with("-")
   var pattern_text = if keep_matching { first.field.byte_slice(1) } else { first.field }
-  var env_matches: List[EnvMatch] = []
-  loop {
-    if let prefix = parse_env_prefix(pattern_text) {
-      env_matches += [prefix.entry]
-      pattern_text = prefix.rest
-    } else { break }
+  let env_matches: List[EnvMatch] = collect {
+    loop {
+      if let prefix = parse_env_prefix(pattern_text) {
+        yield prefix.entry
+        pattern_text = prefix.rest
+      } else { break }
+    }
   }
   return Err(config_error(line_number, "missing match pattern")) when pattern_text.is_empty()
   let pattern = parse_rule_pattern(pattern_text, line_number)?

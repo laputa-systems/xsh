@@ -58,13 +58,14 @@ pure escape_unsafe(character: Str) -> Str {
 }
 
 pure escape_text(text: Str, hits: List[Hit]) -> Str {
-  var pieces: List[Str] = []
   var position = 0
-  for hit in hits {
-    pieces += [text.byte_slice(position, hit.start - position), escape_unsafe(hit.text)]
-    position = hit.end
+  let pieces: List[Str] = collect {
+    for hit in hits {
+      yield @[text.byte_slice(position, hit.start - position), escape_unsafe(hit.text)]
+      position = hit.end
+    }
+    yield text.byte_slice(position)
   }
-  pieces += [text.byte_slice(position)]
   pieces.join("")
 }
 
