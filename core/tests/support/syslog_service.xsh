@@ -119,7 +119,7 @@ export proc await_lines(lay: Layout, prefix: Str, count: Int) [fs, time, error] 
 ## The pid in the latest start event of the log.
 export proc reported_pid(lay: Layout) [fs, time, error] -> Result[Int, Error] {
   let starts = await_lines(lay, "event=start", 1)?
-  let start = starts[starts.len() - 1]
+  let start = starts[-1]
   let field = rx"pid=([0-9]+)".captures(start)
   Ok(field[1] as Int)
 }

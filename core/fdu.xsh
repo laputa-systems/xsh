@@ -351,7 +351,7 @@ pure keeps_mark(tree: model.Tree, id: Int) -> Bool {
   return true when tree.nodes[id].state == .Stale
   var pending = [id]
   while ! pending.is_empty() {
-    let at = pending[pending.len() - 1]
+    let at = pending[-1]
     pending = pending[..pending.len() - 1]
     return true when tree.nodes[at].state == .Stale
     for child in model.children(tree, at) {

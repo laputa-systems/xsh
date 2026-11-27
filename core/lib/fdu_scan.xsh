@@ -36,7 +36,7 @@ export proc tree(root: Path, excludes: List[Path] = [], name: Bytes? = null) [fs
       guard !directories.is_empty() else {
         return Err(error.failure("scan stream closed an unknown directory"))
       }
-      let id = directories[directories.len() - 1]
+      let id = directories[-1]
       directories = directories[..directories.len() - 1]
       built = model.settle(built, id, state_from(record.state), record.error)
     } else {

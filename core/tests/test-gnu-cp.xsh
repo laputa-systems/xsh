@@ -725,7 +725,7 @@ test test_gnu_cp_sparse_2_log { |ctx|
 test test_gnu_cp_sparse_extents_2_log { |ctx|
   let s = uu.scene(ctx)?
   let counts = [1, 2, 31, 100]
-  let blocks = [bytes.from_ints([index for _ in range(0, 1024)])? for index in range(1, counts[counts.len() - 1] + 1)]
+  let blocks = [bytes.from_ints([index for _ in range(0, 1024)])? for index in range(1, counts[-1] + 1)]
   for width in [2 * n + 1 for n in range(0, 11)] {
     for count in counts {
       uu.touch(s, "j1")
