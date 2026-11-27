@@ -1,5 +1,5 @@
-use support.uu
 use support.requires
+use support.uu
 
 proc shell(s: uu.Scene, code: Str, words: List[Path], stdin: Path? = null, stderr: Path? = null) [fs, process, env, error] -> uu.Ran {
   let out = uu.at(s, "wrapped-out")

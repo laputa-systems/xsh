@@ -1,10 +1,10 @@
 ##! Changed-path verification plans and the complete integration gate.
-use context
 use cargo_steps
-use gate_execution
-use gate_lane
+use context
 use docker
 use docs as documentation
+use gate_execution
+use gate_lane
 use stage as stages
 use stage_contract as contract
 use test_workflows as tests

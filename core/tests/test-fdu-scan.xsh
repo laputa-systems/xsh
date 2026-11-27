@@ -1,5 +1,5 @@
-use core.lib.fdu_scan as scan
 use core.lib.fdu_model as model
+use core.lib.fdu_scan as scan
 use core.lib.fdu_ui as ui
 use core.lib.tui_browser as browser
 use core.lib.tui_colors as colors

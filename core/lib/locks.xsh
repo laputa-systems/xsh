@@ -4,8 +4,8 @@ use disk_usage as usage
 use gnu
 use lib.util_linux_io as ul_io
 use smart_json as smart
-use text_a2 as text
 use sys_source as src
+use text_a2 as text
 use tui
 
 const COLUMNS = ["COMMAND", "PID", "TYPE", "SIZE", "INODE", "MAJ:MIN", "MODE", "M", "START", "END", "PATH", "BLOCKER", "HOLDERS"]

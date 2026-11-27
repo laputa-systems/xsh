@@ -1,5 +1,5 @@
-use support.uu
 use support.requires
+use support.uu
 
 # origin: busybox pidof/pidof (exit with error)
 test test_bb_pidof_pidof_exit_with_error_503ff3da { |ctx|

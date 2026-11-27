@@ -1,5 +1,5 @@
-use support.uu
 use support.util_linux as ul
+use support.uu
 
 type SemaphoreElement = {
   value: Int,

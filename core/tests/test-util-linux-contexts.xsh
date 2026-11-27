@@ -1,6 +1,6 @@
-use support.uu
 use support.util_linux as ul
 use support.util_linux_contexts as contexts
+use support.uu
 
 type IdentityStatus = {Uid: Str, Gid: Str, CapEff: Str, CapPrm: Str, CapInh: Str, CapAmb: Str, CapBnd: Str}
 type IdentityReady = {pid: Int, inode: Int, uid: Int, status: IdentityStatus}

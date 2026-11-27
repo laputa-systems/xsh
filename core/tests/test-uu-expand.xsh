@@ -1,6 +1,6 @@
 ##! Native ports of the uutils expand integration tests.
-use support.uu
 use support.requires
+use support.uu
 
 # origin: uutils test_expand::test_invalid_arg
 test test_uu_expand_invalid_arg { |ctx|

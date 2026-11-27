@@ -1,7 +1,7 @@
 ##! Transcribed from the uutils factor integration tests.
 
-use support.uu
 use support.requires
+use support.uu
 
 const TEST_BIG_PRIMES_OUTPUT = [
   "18446744073709551557: 18446744073709551557\n",

@@ -1,6 +1,6 @@
 ##! Transcribed from the uutils coreutils mktemp integration suite.
-use support.uu
 use support.requires
+use support.uu
 
 # Only X characters are wildcards; every other byte and the length must match.
 proc matches_template(pattern: Str, filename: Str) {

@@ -1,7 +1,7 @@
 ##! Transcribed from the uutils coreutils fmt integration suite.
 
-use support.uu
 use support.requires
+use support.uu
 
 # origin: uutils test_fmt::fmt_reflow_unicode
 test test_uu_fmt_fmt_reflow_unicode { |ctx|

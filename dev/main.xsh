@@ -14,8 +14,8 @@ use install as installations
 use internal as container_internal
 use release as releases
 use stage as stages
-use test_workflows as tests
 use targets as target_policy
+use test_workflows as tests
 
 type GlobalOptions = {target: Str, rest: List[Str]}
 

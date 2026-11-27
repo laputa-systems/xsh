@@ -1,5 +1,5 @@
-use support.uu
 use lib.text_a2 as text
+use support.uu
 
 const BUFFER = 262144
 const UTF8 = "fr_FR.UTF-8"

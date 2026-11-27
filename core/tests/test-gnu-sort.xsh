@@ -1,5 +1,5 @@
-use support.uu
 use support.requires
+use support.uu
 
 pure reversed(items: List[Str]) -> List[Str] { [items[items.len() - index - 1] for index in range(items.len())] }
 

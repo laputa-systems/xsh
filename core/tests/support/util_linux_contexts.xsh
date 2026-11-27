@@ -1,6 +1,6 @@
 ##! Real private identities and bounded terminal captures for util-linux parity.
-use uu
 use util_linux as ul
+use uu
 
 proc terminal_pair(columns: Int) [process, error] -> Result[UnixPty, Error] {
   assert columns > 0 and columns <= 512

@@ -1,7 +1,7 @@
 ##! Transcribed from the uutils coreutils integration tests for tsort.
 
-use support.uu
 use support.requires
+use support.uu
 
 proc tsort_scene(ctx: TestContext) [fs, error] -> Result[uu.Scene, Error] {
   let s = uu.scene(ctx)?

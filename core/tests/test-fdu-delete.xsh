@@ -1,5 +1,5 @@
-use core.lib.fdu_model as model
 use core.lib.fdu_delete as delete
+use core.lib.fdu_model as model
 
 type Fixture = {tree: model.Tree, directory: Int, file: Int, second: Int}
 

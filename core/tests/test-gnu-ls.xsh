@@ -1,5 +1,5 @@
-use support.uu
 use support.requires
+use support.uu
 
 pure has_bytes(data: Bytes, needle: Bytes) -> Bool {
   let data_len = data.len()

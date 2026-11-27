@@ -1,5 +1,5 @@
-use support.uu
 use support.requires
+use support.uu
 
 proc copied(s: uu.Scene, args: List[Str], mask: Int? = null) [fs, process, env, error] {
   uu.succeeds(uu.invoke(s, "cp", args, umask: mask)?)

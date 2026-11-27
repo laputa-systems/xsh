@@ -1,6 +1,6 @@
 ##! Transcribed from the MIT-licensed uutils fold integration tests.
-use support.uu
 use support.requires
+use support.uu
 
 # Unicode cases need a UTF-8 locale so fold measures decoded characters and columns.
 

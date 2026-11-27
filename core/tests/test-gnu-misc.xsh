@@ -1,5 +1,5 @@
-use support.uu
 use support.requires
+use support.uu
 
 pure shell_words(words: List[Path]) -> Str {
   ["'" + word.display().replace("'", with: "'\\''") + "'" for word in words].join(" ")

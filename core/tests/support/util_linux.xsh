@@ -1,6 +1,6 @@
 ##! Exact comparisons against the qualified util-linux reference in native scenes.
-use uu
 use core.lib.gnu
+use uu
 
 ## The kernel distinguishes an exit code from termination by a signal.
 export enum Termination { Exited(Int), Signaled(Int) }
