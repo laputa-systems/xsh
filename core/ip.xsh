@@ -32,10 +32,7 @@ pure render_links(state: net_state.State, filter: Str, addresses: Bool) -> List[
 }
 
 pure link_names(state: net_state.State) -> Map[Int, Str] {
-  var names: Map[Int, Str] = {}
-  for link in state.links {
-    names[link.ifindex] = link.name
-  }
+  var names: Map[Int, Str] = {link.ifindex: link.name for link in state.links}
   names
 }
 

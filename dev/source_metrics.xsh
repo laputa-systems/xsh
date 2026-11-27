@@ -1482,19 +1482,20 @@ export proc measure_with_allowances(root: Path, source_roots: List[Str]) [fs, er
       scans += [scan]
     }
   }
-  var owner_sensitive: Map[Bool] = {}
-  for scan in scans { owner_sensitive[scan.count.path] = (scan.modules |> where .directory != .path_directory |> count()) > 0 }
+  var owner_sensitive: Map[Bool] = {
+    scan.count.path: (scan.modules |> where .directory != .path_directory |> count()) > 0
+    for scan in scans
+  }
   var path_owners: Map[Bool] = {}
   var resolved_ownership = false
   var pass = 0
   while pass <= scans.len() {
-    var next: Map[Bool] = {}
-    for scan in scans {
-      for edge in scan.modules {
-        if edge.explicit_path != null {
-          for target in module_candidates(base, edge, path_owners.get(scan.count.path) ?? false)? { next[target] = true }
-        }
-      }
+    var next: Map[Bool] = {
+      target: true
+      for scan in scans
+      for edge in scan.modules
+      if edge.explicit_path != null
+      for target in module_candidates(base, edge, path_owners.get(scan.count.path) ?? false)?
     }
     if next == path_owners { resolved_ownership = true; break }
     path_owners = next
