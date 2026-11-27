@@ -1904,10 +1904,7 @@ proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[St
       }
     }
     let external = try { run_laputa(ctx, profile, laputa_id, root, source ?? "", laputa_source ?? "", image)? }
-    match external {
-      Ok(_) => {}
-      Err(cause) => { return Err(cause) }
-    }
+    external?
     return Err(ExecutionError.Incomplete(case_id: "container", raw_status: 2)) when regular_incomplete
     return
   }
