@@ -1251,8 +1251,7 @@ test test_lslocks_unreadable_proc_locks { |ctx|
   }
   let s = uu.scene(ctx)?
   let source = fp"{s.root}/unreadable-locks"
-  source.write("")
-  source.chmod(0)
+  source.write("", mode: 0)
   var mounted = false
   defer { if mounted { run.status umount /proc/locks } }
   assert (run.capture --text mount --bind $source /proc/locks).status.exited_with(0)

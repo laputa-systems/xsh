@@ -42,8 +42,7 @@ test fs_root_command_runs_the_opened_file_after_its_path_is_swapped { |ctx|
   let base = test.temp_dir(ctx, name: "root-command-swap")?
   install_shell(base)
   fp"{base}/outside".mkdir()
-  fp"{base}/outside/sh".write("#!/bin/sh\necho outside > \"$OUT\"\n")
-  fp"{base}/outside/sh".chmod(0o755)
+  fp"{base}/outside/sh".write("#!/bin/sh\necho outside > \"$OUT\"\n", mode: 0o755)
   let root = fs.open_root(fp"{base}/root")?
   let argv = ["sh", "-c", "echo inside > \"$OUT\""]
   let rooted = root.command(p"bin/sh", argv, env: {OUT: f"{base}/rooted"})?
