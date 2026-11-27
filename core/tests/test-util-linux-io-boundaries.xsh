@@ -56,18 +56,21 @@ proc closed_reader(s: uu.Scene, util: Str, args: List[Path], is_reference: Bool,
 
   let wrapper = uu.at(s, "closed-reader.xsh")
   uu.write(s, "closed-reader.xsh",
-    "let ready_fd = unix.open_fd(Path(args[0]), write: true)?\n" +
-    "defer unix.close_fd(ready_fd)\n" +
-    "let release_fd = unix.open_fd(Path(args[1]))?\n" +
-    "defer unix.close_fd(release_fd)\n" +
-    "assert unix.write_fd(ready_fd, b\"R\")? == 1\n" +
-    "let events = unix.poll_fd(release_fd, [\"readable\"], timeout_ms: 3000)?\n" +
-    "assert \"readable\" in events\n" +
-    "assert unix.read_fd(release_fd, 1)? == b\"R\"\n" +
-    "assert args[2] in [\"default\", \"ignore\"]\n" +
-    "let words = [Path(word) for word in args[3..]]\n" +
-    "process.set_signal_action(\"PIPE\", args[2])?\n" +
-    "unix.exec(process.command_argv(words[0], words))?\n")
+    """
+    let ready_fd = unix.open_fd(Path(args[0]), write: true)?
+    defer unix.close_fd(ready_fd)
+    let release_fd = unix.open_fd(Path(args[1]))?
+    defer unix.close_fd(release_fd)
+    assert unix.write_fd(ready_fd, b\"R\")? == 1
+    let events = unix.poll_fd(release_fd, [\"readable\"], timeout_ms: 3000)?
+    assert \"readable\" in events
+    assert unix.read_fd(release_fd, 1)? == b\"R\"
+    assert args[2] in [\"default\", \"ignore\"]
+    let words = [Path(word) for word in args[3..]]
+    process.set_signal_action(\"PIPE\", args[2])?
+    unix.exec(process.command_argv(words[0], words))?
+
+    """)
 
   let vars = {LC_ALL: "C", TZ: "UTC"}
   let command_words = if is_reference {
