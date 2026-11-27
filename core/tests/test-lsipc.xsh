@@ -1,7 +1,7 @@
-use support.uu as uu
+use support.uu
 use support.util_linux as ul
 use support.util_linux_contexts as contexts
-use core.lib.gnu as gnu
+use core.lib.gnu
 use support.requires
 
 type LsipcPair = {reference: uu.Ran, candidate: uu.Ran}

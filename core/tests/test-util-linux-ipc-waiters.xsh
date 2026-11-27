@@ -1,4 +1,4 @@
-use support.uu as uu
+use support.uu
 use support.util_linux as ul
 
 type SemaphoreElement = {
