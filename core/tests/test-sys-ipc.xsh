@@ -2,7 +2,6 @@ use core.lib.sys_ipc as ipc
 
 test test_sys_ipc_system_v_schema_and_partial_fields {
   let root = fs.tempdir()?
-  defer root.close()
   root.mkdir(p"proc/sysvipc", parents: true)
   root.write(p"proc/sysvipc/msg", "key msqid perms cbytes qnum lspid lrpid uid gid cuid cgid stime rtime ctime\n-1 7 1600 42 invalid 13 14 10 11 12 15 100 0 200\n0 8 bad 0 1 0 0 10 11 12 15 0 0 0\nshort row\n")
   let records = ipc.collect_system_v(.MessageQueues, root.host_path()?)
@@ -25,7 +24,6 @@ test test_sys_ipc_system_v_schema_and_partial_fields {
 
 test test_sys_ipc_shared_memory_and_semaphore_abi_fields {
   let root = fs.tempdir()?
-  defer root.close()
   root.mkdir(p"proc/sysvipc", parents: true)
   root.write(p"proc/sysvipc/shm", "key shmid perms size cpid lpid nattch uid gid cuid cgid atime dtime ctime\n0 21 600 8192 31 32 2 10 11 12 13 100 200 300\n")
   root.write(p"proc/sysvipc/sem", "key semid perms nsems uid gid cuid cgid otime ctime\n0 22 640 3 10 11 12 13 400 500\n")
@@ -48,7 +46,6 @@ test test_sys_ipc_shared_memory_and_semaphore_abi_fields {
 
 test test_sys_ipc_limits_preserve_raw_text_and_native_read_errors {
   let root = fs.tempdir()?
-  defer root.close()
   root.mkdir(p"proc/sys/kernel", parents: true)
   root.write(p"proc/sys/kernel/shmmax", "18446744073692774399\n")
   root.write(p"proc/sys/kernel/sem", "32000\t1024000000 500 32000\n")
@@ -84,7 +81,6 @@ test test_sys_ipc_limits_preserve_raw_text_and_native_read_errors {
 
 test test_sys_ipc_process_arguments_preserve_native_bytes_and_read_failure {
   let root = fs.tempdir()?
-  defer root.close()
   root.mkdir(p"proc/41", parents: true)
   root.write(p"proc/41/cmdline", b"keeper\0\xff\0tail")
   assert ipc.read_process_arguments(41, root.host_path()?) == b"keeper\0\xff\0tail"
@@ -96,7 +92,6 @@ test test_sys_ipc_process_arguments_preserve_native_bytes_and_read_failure {
 
 test test_sys_ipc_posix_shared_memory_separates_semaphore_names_and_retains_metadata {
   let root = fs.tempdir()?
-  defer root.close()
   root.mkdir(p"dev/shm", parents: true)
   root.write(p"dev/shm/segment", "contents")
   root.write(p"dev/shm/sem.other", "excluded")
@@ -118,7 +113,6 @@ test test_sys_ipc_posix_shared_memory_separates_semaphore_names_and_retains_meta
 
 test test_sys_ipc_posix_queue_failures_remain_per_resource {
   let root = fs.tempdir()?
-  defer root.close()
   root.mkdir(p"dev/mqueue", parents: true)
   root.write(p"dev/mqueue/not-a-queue", "not a queue status")
   root.write(p"dev/mqueue/invalid-size", "QSIZE: invalid NOTIFY:0 SIGNO:0 NOTIFY_PID:0\n")

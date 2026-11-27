@@ -103,7 +103,6 @@ test test_util_linux_lock_fixture_preserves_kernel_holder_identity { |ctx|
 test test_util_linux_rooted_memory_reference_cannot_use_host_sysfs { |ctx|
   let s = uu.scene(ctx)?
   let root = fs.tempdir()?
-  defer root.close()
   root.mkdir(p"sys/devices/system/memory/memory0", parents: true)
   root.write(p"sys/devices/system/memory/block_size_bytes", "10000000\n")
   root.write(p"sys/devices/system/memory/memory0/state", "online\n")
