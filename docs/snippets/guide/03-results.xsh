@@ -7,7 +7,7 @@ pure port_of(settings: Map[Str], key: Str) -> Result[Int, LookupError] {
   text.parse_int() ?? Err(LookupError.Malformed(text:))?
 }
 
-let settings: Map[Str] = {http: "8080", admin: "eighty"}
+const settings: Map[Str] = {http: "8080", admin: "eighty"}
 print f"http: {port_of(settings, "http")?}"
 print f"https, with a default: {port_of(settings, "https") ?? 443}"
 
