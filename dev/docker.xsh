@@ -427,7 +427,7 @@ proc ask_docker(ctx: context.Context, arguments: List[Str], timeout_ms: Int) [fs
     Ok(status) => DockerAnswer(ok: status.ok, timed_out: false, stderr: errors.read_text()?.trim())
     Err(cause) => match cause {
       ProcessError.Timeout {..} => DockerAnswer(ok: false, timed_out: true, stderr: "docker did not answer in time")
-      else => { return Err(cause) }
+      else => { Err(cause) }
     }
   }
 }
