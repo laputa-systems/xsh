@@ -2220,7 +2220,7 @@ test test_native_file_case_discovery_rejects_symlink_escapes { |ctx|
   fp"{root}/tests/xsh".mkdir()
   let target = fp"{outside}/external.xsh"
   target.write("test test_external {}")
-  fs.symlink(target, fp"{root}/tests/xsh/escape.xsh")
+  fp"{root}/tests/xsh/escape.xsh".symlink(to: target)
   match gates.plan_paths(fixtures.linux_context(root)?, tests.Verification, [], ["native-tests/xsh/escape.xsh"], gates.Change) {
     Ok(_) => test.fail("native case discovery escaped its owned root")
     Err(error) => assert error.message == "PlanError.Invalid"
