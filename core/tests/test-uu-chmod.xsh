@@ -1,7 +1,7 @@
 ##! Transcribed from the uutils coreutils chmod integration tests.
 
-use support.uu
 use support.requires
+use support.uu
 
 proc make_file(s: uu.Scene, name: Str, mode: Int) [fs, error] {
   uu.touch(s, name)

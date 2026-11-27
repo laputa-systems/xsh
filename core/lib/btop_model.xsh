@@ -5,12 +5,12 @@
 use btop_disks as disks
 use btop_rates as rates
 use btop_sensors as sensors
+use monitor_sources as monitor
 use sys_cpu as syscpu
 use sys_mem as memory
 use sys_net as network
 use sys_proc as processes
 use system_report as report
-use monitor_sources as monitor
 
 const PROCESS_METADATA_TTL_NS = 5000000000
 

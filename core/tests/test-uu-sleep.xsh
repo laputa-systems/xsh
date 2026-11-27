@@ -1,8 +1,8 @@
 ##! Native ports of the uutils sleep integration tests.
 
+use support.requires
 use support.sleep_signals
 use support.uu
-use support.requires
 
 # Process measurements use a monotonic elapsed counter and keep both streams.
 proc timed_sleep(s: uu.Scene, args: List[Str], minimum_ns: Int) [fs, process, env, time, error] {

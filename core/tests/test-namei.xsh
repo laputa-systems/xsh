@@ -1,6 +1,6 @@
 use lib.gnu
-use support.uu
 use support.util_linux as ul
+use support.uu
 
 proc parity(s: uu.Scene, args: List[Str], vars: Record = {}) [fs, process, env, error] {
   let reference = ul.reference(s, "namei", args, timeout: 5s, vars:)?

@@ -1,14 +1,14 @@
 #!/bin/xsh
-use core.lib.tui_browser as browser
-use core.lib.tui_colors as colors
-use core.lib.tui_input as input
-use core.lib.tui_surface
-use core.lib.tui_terminal
 use core.lib.fdu_delete
 use core.lib.fdu_model as model
 use core.lib.fdu_scan
 use core.lib.fdu_ui as ui
 use core.lib.monotonic
+use core.lib.tui_browser as browser
+use core.lib.tui_colors as colors
+use core.lib.tui_input as input
+use core.lib.tui_surface
+use core.lib.tui_terminal
 use lib.gnu
 
 type Options = {

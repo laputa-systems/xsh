@@ -5,8 +5,8 @@ use env
 use fixtures
 use release as releases
 use stage as stages
-use test_workflows as workflows
 use targets as target_policy
+use test_workflows as workflows
 use unix
 
 proc install_split_wrapper(root: Path) [fs, error] {

@@ -1,7 +1,7 @@
 use support.requires
-use support.uu
 use support.util_linux as ul
 use support.util_linux_contexts as contexts
+use support.uu
 
 type LockReady = {
   method: Str,

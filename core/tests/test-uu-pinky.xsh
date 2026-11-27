@@ -1,7 +1,7 @@
 ##! Transcribed from the uutils coreutils integration tests for pinky.
 
-use support.uu
 use support.requires
+use support.uu
 
 type Account = {name: Str, gecos: Str, directory: Str, shell: Str}
 

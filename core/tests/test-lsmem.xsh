@@ -1,6 +1,6 @@
-use support.uu
-use support.util_linux as ul
 use support.requires
+use support.util_linux as ul
+use support.uu
 
 proc install_lsmem_fixture(s: uu.Scene, name: Str) [fs, error] {
   let source = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/memory/{name}"

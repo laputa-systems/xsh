@@ -1,7 +1,7 @@
 ##! Native join compatibility tests transcribed from the uutils integration suite.
 
-use support.uu
 use support.requires
+use support.uu
 
 proc fixtures(s: uu.Scene) {
   for name in [

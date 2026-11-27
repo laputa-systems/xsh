@@ -1,9 +1,9 @@
 #!/bin/xsh
-use lib.gnu
-use lib.util_linux_io as ul_io
 use core.lib.ipc_report as report
 use core.lib.sys_ipc as ipc
 use core.lib.text_a2 as text
+use lib.gnu
+use lib.util_linux_io as ul_io
 
 type IpcEntry = {values: Map[Str, Str], raw_values: Map[Str, Bytes], elements: List[report.Element]}
 type DecimalDivision = {quotient: Str, remainder: Int}

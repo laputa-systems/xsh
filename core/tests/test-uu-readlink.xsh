@@ -1,7 +1,7 @@
 ##! Native readlink cases transcribed from the uutils integration suite.
 
-use support.uu
 use support.requires
+use support.uu
 
 # origin: uutils test_readlink::test_no_args
 test test_uu_readlink_no_args { |ctx|

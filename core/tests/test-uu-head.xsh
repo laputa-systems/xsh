@@ -1,5 +1,5 @@
-use support.uu
 use support.requires
+use support.uu
 
 # origin: uutils test_head::test_stdin_default
 test test_uu_head_stdin_default { |ctx|

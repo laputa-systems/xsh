@@ -1,7 +1,7 @@
 ##! Transcribed from the uutils coreutils install integration tests.
 
-use support.uu
 use support.requires
+use support.uu
 
 # Scene symlinks have absolute targets unless the original used a relative link.
 proc absolute_link(s: uu.Scene, target: Str, name: Str) [fs, error] {

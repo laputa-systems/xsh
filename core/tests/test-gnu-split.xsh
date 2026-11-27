@@ -1,5 +1,5 @@
-use support.uu
 use support.requires
+use support.uu
 
 proc pieces(s: uu.Scene) [fs, error] -> Result[List[Path], Error] {
   Ok(collect { for entry in fs.children(s.root, ordered: true)? { yield entry.path when entry.name.starts_with("x") } })

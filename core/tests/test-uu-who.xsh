@@ -1,7 +1,7 @@
 ##! Native ports of the uutils who integration tests.
 
-use support.uu
 use support.requires
+use support.uu
 
 proc default_utmp() [process, error] -> Result[List[UnixUtmp], Error] {
   match unix.read_utmp() {

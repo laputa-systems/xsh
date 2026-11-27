@@ -1,5 +1,5 @@
-use support.uu
 use support.util_linux as ul
+use support.uu
 
 type Holder = {pid: Int, inode: Int, device: Str}
 type Barrier = {holder_pid: Int, inode: Int, reference_row: Str, candidate_row: Str}

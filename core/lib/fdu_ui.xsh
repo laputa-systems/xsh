@@ -3,12 +3,12 @@
 ##! The layout follows fdu: a reversed title strip, two panes that are side by
 ##! side or stacked, a status strip that leads with the entry count, and a
 ##! centered modal for help and filtering.
+use core.lib.fdu_delete as delete
+use core.lib.fdu_model as model
+use tui
 use tui_browser as browser
 use tui_colors as colors
 use tui_surface
-use tui
-use core.lib.fdu_model as model
-use core.lib.fdu_delete as delete
 
 ## Selects which size a row reports.
 export enum SizeMode { Allocated, Apparent }

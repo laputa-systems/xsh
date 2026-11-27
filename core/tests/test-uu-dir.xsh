@@ -1,7 +1,7 @@
 ##! Transcribed from the uutils coreutils integration suite, tests/by-util/test_dir.rs.
 
-use support.uu
 use support.requires
+use support.uu
 
 # A FIFO preserves the upstream diagnostic's pipe descriptor while a bounded
 # reader owns the bytes; regular-file capture would change this boundary.

@@ -1,10 +1,10 @@
 use docker
 use fixtures
+use gate_execution
 use gate_lane
 use gates
-use gate_execution
-use stage_contract as contract
 use internal as container_internal
+use stage_contract as contract
 use test_workflows as tests
 use unix
 
