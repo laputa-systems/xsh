@@ -305,10 +305,7 @@ proc run_both(s: uu.Scene, args: List[Str]) [fs, process, env, error] -> Result[
 
 proc run_both_with_vars(s: uu.Scene, args: List[Str], vars: Record) [fs, process, env, error] -> Result[LsipcPair, Error] {
   requires.host_path(p"/usr/bin/lsipc", "util-linux lsipc reference executable is unavailable")
-  let reference = match ul.reference(s, "lsipc", args, timeout: 5s, vars:) {
-    Ok(result) => result,
-    Err(failure) => { return Err(error.failure(f"lsipc reference argv {args.join(" ")}: {failure.message}"), cause: failure) }
-  }
+  let reference = ul.reference(s, "lsipc", args, timeout: 5s, vars:) ?? { |failure| return Err(error.failure(f"lsipc reference argv {args.join(" ")}: {failure.message}"), cause: failure) }
   let candidate = uu.invoke(s, "lsipc", args, vars:, timeout: 5s)?
   Ok({reference: reference, candidate: candidate})
 }

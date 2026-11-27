@@ -1467,10 +1467,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
     continue when ! id.starts_with("native-") or ! id.ends_with(".xsh")
     let file = id[7..]
     return Err(PlanError.Invalid(detail: f"invalid native case path {file}")) when file.starts_with("/") or ".." in file.split("/")
-    let owner = match select([file]) {
-      Ok(owned) => owned
-      Err(_) => { return Err(PlanError.Invalid(detail: f"native case {id} has no file owner")) }
-    }
+    let owner = select([file]) ?? { |_| return Err(PlanError.Invalid(detail: f"native case {id} has no file owner")) }
     return Err(PlanError.Invalid(detail: f"native case {id} has no file owner")) when file not in owner.native_files
     let native_path = fp"{ctx.root}/{file}"
     return Err(PlanError.Invalid(detail: f"native case {id} is missing")) when ! native_path.exists()
@@ -1731,9 +1728,8 @@ proc run_focused_workload(ctx: context.Context, profile: tests.TestProfile, sour
         let record = decoded.require(Record)?
         json.encode(record.get("resource_diagnostics")?.require(Record)?)?
       }
-      let resource_text = match resource_report {
-        Ok(value) => value
-        Err(_) => "unavailable"
+      let resource_text = resource_report ?? { |_|
+        "unavailable"
       }
       print f"Selected scope: {case_name} correctness passed"
       print "Product source binding: gate-prepared product bound to selected source"
@@ -2165,9 +2161,8 @@ proc observe_input(ctx: context.Context, observer: InputObserver, arguments: Lis
   }
   let command = process.command_argv(executable, argv,
     cwd: ctx.root, stdout: output, stderr: diagnostics, timeout: time.millis(available_ns / 1000000))
-  let status = match process.run(command) {
-    Ok(value) => value
-    Err(cause) => match cause {
+  let status = process.run(command) ?? { |cause|
+    match cause {
       ProcessError.Timeout {..} => { return Err(ExecutionError.TimedOut(case_id:, cause:)) }
       else => { return Err(ExecutionError.ProcessFailed(case_id:, cause:)) }
     }
@@ -2196,10 +2191,7 @@ proc bind_product(ctx: context.Context, product_path: Str, product: Str, case_id
     Ok(value) => value
     Err(cause) => { return Err(ExecutionError.ProductUnavailable(product:, detail: cause.message)) }
   }
-  let observation = match decoded.require(ProductObservation) {
-    Ok(value) => value
-    Err(cause) => { return Err(ExecutionError.ProductUnavailable(product:, detail: cause.message)) }
-  }
+  let observation = decoded.require(ProductObservation) ?? { |cause| return Err(ExecutionError.ProductUnavailable(product:, detail: cause.message)) }
   return Err(ExecutionError.ProductUnavailable(product:, detail: "invalid digest")) when observation.digest.byte_len() != 64
   for digit in observation.digest {
     return Err(ExecutionError.ProductUnavailable(product:, detail: "invalid digest")) when digit not in "0123456789abcdef"
@@ -2299,10 +2291,7 @@ export proc store_evidence(record_path: Path, id: Str, source: Str, products: Li
 export proc evidence_state(ctx: context.Context, record_path: Path, id: Str, current_source: Result[Str, Error], profile: Str, laputa: LaputaBinding? = null) [fs, process, env, time, error, io] -> Result[EvidenceState, Error] {
   return NotRun when ! record_path.exists()
   let loaded = try { json.decode(record_path.read_text()?)?.require(EvidenceRecord)? }
-  let record = match loaded {
-    Ok(value) => value
-    Err(cause) => { return Stale(f"unreadable record: {cause.message}") }
-  }
+  let record = loaded ?? { |cause| return Stale(f"unreadable record: {cause.message}") }
   return Stale("record belongs to another case") when record.case != id
   return Stale(f"target changed: {record.target} to {ctx.target.triple}") when record.target != ctx.target.triple
   return Stale(f"profile changed: {record.profile} to {profile}") when record.profile != profile
@@ -2563,9 +2552,8 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
         let listing = as_native_user(native, {...command, argv: [command.executable, "test", "--list-json", command.argv[2]]})
         let discovery = process.command_argv(listing.executable, listing.argv, cwd: listing.cwd,
           env: listing.environment, stdout: output, timeout: time.millis(gate_execution.limit_ms(seconds, discovery_ns)?))
-        let status = match process.run(discovery) {
-          Ok(status) => status
-          Err(cause) => match cause {
+        let status = process.run(discovery) ?? { |cause|
+          match cause {
             ProcessError.Timeout {..} => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause:)) }
             else => { return Err(ExecutionError.ProcessFailed(case_id: entry.id, cause:)) }
           }
@@ -2576,18 +2564,12 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
         return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when ! status.ok
         require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))
         require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))
-        let text = match output.read_text() {
-          Ok(value) => value
-          Err(cause) => { return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
-        }
+        let text = output.read_text() ?? { |cause| return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
         let decoded = match json.decode(text) {
           Ok(value) => value
           Err(cause) => { return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
         }
-        let ids = match decoded.require(List[Str]) {
-          Ok(value) => value
-          Err(cause) => { return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
-        }
+        let ids = decoded.require(List[Str]) ?? { |cause| return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
         return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when ids.is_empty()
         var seen: List[Str] = []
         for id in ids {
@@ -2662,10 +2644,7 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
           gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause:)) }
           gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ResultsUnavailable(case_id: entry.id, detail: cause.message)) }
         }
-        selected_ids = match names_output.read_lines() {
-          Ok(lines) => lines
-          Err(cause) => { return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
-        }
+        selected_ids = names_output.read_lines() ?? { |cause| return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
         return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when selected_ids.is_empty()
         for id in selected_ids {
           return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when ! harness_selects(id, command.argv)

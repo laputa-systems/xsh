@@ -362,12 +362,9 @@ proc children(root: FsRoot, directory_path: RelPath, label: Str) [fs, process, e
 
 proc node_id(root: FsRoot, block_path: RelPath, block_name: Str) [fs, process, env, error] -> Int {
   let host = root.host_path()?
-  let block_root = match fs.open_root(fp"{host}/{block_path}") {
-    Ok(directory) => directory
-    Err(failure) => {
-      fail(f"Failed to open {block_name}: {gnu.strerror(failure)}")
-      return -1
-    }
+  let block_root = fs.open_root(fp"{host}/{block_path}") ?? { |failure|
+    fail(f"Failed to open {block_name}: {gnu.strerror(failure)}")
+    return -1
   }
   defer block_root.close()
   let listing = block_root.children(p".", max_entries: 65536)?
@@ -505,10 +502,7 @@ proc inventory_blocks(root: FsRoot, entries: List[Entry], config_entries: List[E
 
 ## Exits with util-linux's diagnostic unless root holds a readable memory block directory.
 export proc require_memory_root(root_path: Path) [fs, process, env, error] {
-  let root = match fs.open_root(root_path) {
-    Ok(value) => value
-    Err(failure) => { gnu.error(f"cannot open /{MEMORY_PATH}: {gnu.strerror(failure)}"); exit 1 }
-  }
+  let root = fs.open_root(root_path) ?? { |failure| gnu.error(f"cannot open /{MEMORY_PATH}: {gnu.strerror(failure)}"); exit 1 }
   let rooted_directory = root.metadata(MEMORY_PATH)
   let directory = if let Err(failure) = rooted_directory {
     if gnu.strerror(failure) == "Invalid cross-device link" { match fp"{root_path}/{MEMORY_PATH}".resolve() { Ok(target) => target.metadata(), Err(resolve_failure) => Err(resolve_failure) } } else { rooted_directory }
@@ -526,33 +520,24 @@ export proc require_memory_root(root_path: Path) [fs, process, env, error] {
 
 ## Reads the memory block inventory and optional summary parameter beneath root.
 export proc collect(root_path: Path, split: List[Str], all: Bool, include_summary: Bool) [fs, process, env, error] -> Inventory {
-  let root = match fs.open_root(root_path) {
-    Ok(value) => value
-    Err(failure) => { fail(f"cannot open /{MEMORY_PATH}: {gnu.strerror(failure)}"); return {block_size: {high: 0, low: 0}, online_bytes: {high: 0, low: 0}, offline_bytes: {high: 0, low: 0}, have_nodes: false, have_zones: false, have_config: false, memmap_parameter: null, blocks: []} }
-  }
+  let root = fs.open_root(root_path) ?? { |failure| fail(f"cannot open /{MEMORY_PATH}: {gnu.strerror(failure)}"); return {block_size: {high: 0, low: 0}, online_bytes: {high: 0, low: 0}, offline_bytes: {high: 0, low: 0}, have_nodes: false, have_zones: false, have_config: false, memmap_parameter: null, blocks: []} }
   defer root.close()
   let memory_path = MEMORY_PATH
   let rooted_directory = root.metadata(memory_path)
   let memory_directory = if let Err(failure) = rooted_directory {
     if gnu.strerror(failure) == "Invalid cross-device link" { match fp"{root_path}/{memory_path}".resolve() { Ok(target) => target.metadata(), Err(resolve_failure) => Err(resolve_failure) } } else { rooted_directory }
   } else { rooted_directory }
-  let directory = match memory_directory {
-    Ok(metadata) => metadata
-    Err(failure) => {
-      fail(f"cannot open /sys/devices/system/memory: {gnu.strerror(failure)}")
-      return {block_size: {high: 0, low: 0}, online_bytes: {high: 0, low: 0}, offline_bytes: {high: 0, low: 0}, have_nodes: false, have_zones: false, have_config: false, memmap_parameter: null, blocks: []}
-    }
+  let directory = memory_directory ?? { |failure|
+    fail(f"cannot open /sys/devices/system/memory: {gnu.strerror(failure)}")
+    return {block_size: {high: 0, low: 0}, online_bytes: {high: 0, low: 0}, offline_bytes: {high: 0, low: 0}, have_nodes: false, have_zones: false, have_config: false, memmap_parameter: null, blocks: []}
   }
   if directory.kind != "dir" { fail("cannot open /sys/devices/system/memory: Not a directory") }
   let block_size_path: RelPath = fp"{MEMORY_PATH}/block_size_bytes"
-  let block_size_contents = match read_attribute(root, block_size_path) {
-    Ok(text) => text
-    Err(failure) => {
-      let detail = gnu.strerror(failure)
-      if detail in ["No such file or directory", "Invalid cross-device link"] { fail("This system does not support memory blocks") }
-      fail(f"failed to read memory block size: {detail}")
-      b""
-    }
+  let block_size_contents = read_attribute(root, block_size_path) ?? { |failure|
+    let detail = gnu.strerror(failure)
+    if detail in ["No such file or directory", "Invalid cross-device link"] { fail("This system does not support memory blocks") }
+    fail(f"failed to read memory block size: {detail}")
+    b""
   }
   var no_digits = true
   for at in range(block_size_contents.len()) {
