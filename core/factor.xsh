@@ -30,6 +30,10 @@ const BASE = 1000000000
 
 const SQUFOF_MULTIPLIERS = [1, 3, 5, 7, 11, 15, 21, 33, 35, 55, 77, 105, 165, 231, 385, 1155]
 
+const WIDE_LIMB = 8388608
+const WIDE_LIMIT = [838206464, 786976294, 73]
+const WIDE_RHO_STEPS = 8000
+
 pure trim_limbs(parts: List[Int]) -> List[Int] {
   var end = parts.len()
 
@@ -639,12 +643,6 @@ pure rho_big(n: List[Int], c: Int, limit: Int) -> List[Int] {
 
   if big_cmp(g, n) == 0 { [] } else { g }
 }
-
-const WIDE_LIMB = 8388608
-
-const WIDE_LIMIT = [838206464, 786976294, 73]
-
-const WIDE_RHO_STEPS = 8000
 
 type WideLimbs = {low: Int, mid: Int, high: Int}
 

@@ -101,6 +101,31 @@ const LONG_OPTIONS = [
   "bytes", "creator", "export", "global", "help", "id", "json", "list", "name", "newline", "noheadings", "notruncate", "numeric-perms", "output", "posix-mqueues", "posix-semaphores", "posix-shmems", "queues", "raw", "semaphores", "shmems", "time", "time-format", "version", "shell",
 ]
 
+const SHORT_OPTIONS = [
+  {code: "b", name: "bytes"},
+  {code: "c", name: "creator"},
+  {code: "e", name: "export"},
+  {code: "g", name: "global"},
+  {code: "h", name: "help"},
+  {code: "i", name: "id"},
+  {code: "J", name: "json"},
+  {code: "l", name: "list"},
+  {code: "m", name: "shmems"},
+  {code: "M", name: "posix-shmems"},
+  {code: "n", name: "newline"},
+  {code: "N", name: "name"},
+  {code: "o", name: "output"},
+  {code: "P", name: "numeric-perms"},
+  {code: "Q", name: "posix-mqueues"},
+  {code: "q", name: "queues"},
+  {code: "r", name: "raw"},
+  {code: "S", name: "posix-semaphores"},
+  {code: "s", name: "semaphores"},
+  {code: "t", name: "time"},
+  {code: "V", name: "version"},
+  {code: "y", name: "shell"},
+]
+
 pure hex_byte(byte: Int) -> Str {
   f"\\x{HEX.byte_slice(byte / 16, length: 1)}{HEX.byte_slice(byte % 16, length: 1)}"
 }
@@ -490,31 +515,6 @@ pure option_name(argument: Str) -> Str? {
   let matching = [name for name in LONG_OPTIONS if name.starts_with(typed)]
   if matching.len() == 1 { matching[0] } else { null }
 }
-
-const SHORT_OPTIONS = [
-  {code: "b", name: "bytes"},
-  {code: "c", name: "creator"},
-  {code: "e", name: "export"},
-  {code: "g", name: "global"},
-  {code: "h", name: "help"},
-  {code: "i", name: "id"},
-  {code: "J", name: "json"},
-  {code: "l", name: "list"},
-  {code: "m", name: "shmems"},
-  {code: "M", name: "posix-shmems"},
-  {code: "n", name: "newline"},
-  {code: "N", name: "name"},
-  {code: "o", name: "output"},
-  {code: "P", name: "numeric-perms"},
-  {code: "Q", name: "posix-mqueues"},
-  {code: "q", name: "queues"},
-  {code: "r", name: "raw"},
-  {code: "S", name: "posix-semaphores"},
-  {code: "s", name: "semaphores"},
-  {code: "t", name: "time"},
-  {code: "V", name: "version"},
-  {code: "y", name: "shell"},
-]
 
 pure option_code(name: Str) -> Str? {
   for option in SHORT_OPTIONS {

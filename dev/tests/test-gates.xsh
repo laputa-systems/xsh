@@ -8,6 +8,48 @@ use stage_contract as contract
 use test_workflows as tests
 use unix
 
+const harness_owner_paths = [
+  "src/diagnostic.rs",
+  "src/syntax/token.rs",
+  "src/syntax/grammar.rs",
+  "src/sema/check/expr.rs",
+  "src/loader.rs",
+  "src/runtime/value.rs",
+  "src/runtime/eval/route_witness.rs",
+  "src/runner.rs",
+  "src/trace.rs",
+  "src/stdlib.rs",
+  "src/modules/json.rs",
+  "src/frontend_stats.rs",
+  "crates/xsht/src/lint.rs",
+  "crates/xsht/src/sugar_expand.rs",
+  "crates/xsh-registry/src/lib.rs",
+  "crates/xsh-fuzz/src/driver.rs",
+  "crates/xshi/src/lib.rs",
+]
+
+const harnesses_run_outside_change_cases = [
+  {package: "xsh", harness: "linux_priv"},
+  {package: "xsht", harness: "profile_parity"},
+  {package: "oxish-client", harness: "connect"},
+  {package: "oxish-client", harness: "exec"},
+  {package: "oxish-client", harness: "stream"},
+  {package: "oxish-client", harness: "agent"},
+  {package: "oxish-client", harness: "authentication"},
+  {package: "oxish-client", harness: "descriptors"},
+  {package: "oxish-client", harness: "hostile"},
+  {package: "oxish-client", harness: "known_hosts"},
+  {package: "oxish-client", harness: "protocol"},
+  {package: "oxish-client", harness: "wipe"},
+  {package: "oxish-client", harness: "private_key_wipe"},
+  {package: "oxish-client", harness: "review_probes"},
+  {package: "xsh-archive", harness: "interop"},
+]
+
+const harnesses_without_tests = [
+  {package: "xsh-archive", harness: "lib"},
+]
+
 proc init_gate_repository(root: Path, repository: Path) [fs, process, env, error] {
   let dev = fp"{root}/dev"
   dev.mkdir()
@@ -724,48 +766,6 @@ test test_sema_gate_runs_the_library_unit_tests_of_the_files_it_owns {
 }
 
 type RustHarness = {package: Str, harness: Str}
-
-const harness_owner_paths = [
-  "src/diagnostic.rs",
-  "src/syntax/token.rs",
-  "src/syntax/grammar.rs",
-  "src/sema/check/expr.rs",
-  "src/loader.rs",
-  "src/runtime/value.rs",
-  "src/runtime/eval/route_witness.rs",
-  "src/runner.rs",
-  "src/trace.rs",
-  "src/stdlib.rs",
-  "src/modules/json.rs",
-  "src/frontend_stats.rs",
-  "crates/xsht/src/lint.rs",
-  "crates/xsht/src/sugar_expand.rs",
-  "crates/xsh-registry/src/lib.rs",
-  "crates/xsh-fuzz/src/driver.rs",
-  "crates/xshi/src/lib.rs",
-]
-
-const harnesses_run_outside_change_cases = [
-  {package: "xsh", harness: "linux_priv"},
-  {package: "xsht", harness: "profile_parity"},
-  {package: "oxish-client", harness: "connect"},
-  {package: "oxish-client", harness: "exec"},
-  {package: "oxish-client", harness: "stream"},
-  {package: "oxish-client", harness: "agent"},
-  {package: "oxish-client", harness: "authentication"},
-  {package: "oxish-client", harness: "descriptors"},
-  {package: "oxish-client", harness: "hostile"},
-  {package: "oxish-client", harness: "known_hosts"},
-  {package: "oxish-client", harness: "protocol"},
-  {package: "oxish-client", harness: "wipe"},
-  {package: "oxish-client", harness: "private_key_wipe"},
-  {package: "oxish-client", harness: "review_probes"},
-  {package: "xsh-archive", harness: "interop"},
-]
-
-const harnesses_without_tests = [
-  {package: "xsh-archive", harness: "lib"},
-]
 
 pure planned_harnesses(plan: List[contract.CommandSpec]) -> List[RustHarness] {
   let found: List[RustHarness] = collect {

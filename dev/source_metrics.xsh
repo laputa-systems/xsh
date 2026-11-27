@@ -41,6 +41,20 @@ const PATTERN_SCHEMA_VARIANTS = ["Alias", "Alternation", "List", "TagType", "Rec
 const PATTERN_SCHEMA_ORDINALS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "15", "16", "17"]
 const end_token: Token = Token(text: "", start: 0, end: 0, line: 0, last_line: 0, literal: false)
 
+## The repository-relative ratchet baseline.
+export const RATCHET_BASELINE = "dev/ratchets.json"
+
+## The production source roots the ratchets measure.
+export const RATCHET_SOURCE_ROOTS = ["src", "crates/xsht/src"]
+
+## Source line totals the ratchet reports without enforcing.
+export const ADVISORY_METRICS = ["source_lines_src", "source_lines_xsht"]
+
+const LOWERING_RESOLVER_METRIC = "lowering_type_resolver_definitions"
+const GENERATED_STAGE_METRIC = "stage_variants"
+const GENERATED_STAGE_COUNT = 46
+const GENERATED_STAGE_SOURCE = "src/runtime/eval/indexed/full.rs"
+
 pure ident_start(value: Str) -> Bool {
   value != "" and (value in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_" or value.byte_len() > 1)
 }
@@ -1586,17 +1600,6 @@ export proc measure_with_allowances(root: Path, source_roots: List[Str]) [fs, er
   let metrics = collect { for name in totals.keys() |> sort { yield {name: name, value: totals[name], evidence: occurrences[name]} } }
   {report: {schema: 1, sources: sources, metrics: metrics}, item_allowances: {schema: 1, entries: item_allowances}}
 }
-
-## The repository-relative ratchet baseline.
-export const RATCHET_BASELINE = "dev/ratchets.json"
-## The production source roots the ratchets measure.
-export const RATCHET_SOURCE_ROOTS = ["src", "crates/xsht/src"]
-## Source line totals the ratchet reports without enforcing.
-export const ADVISORY_METRICS = ["source_lines_src", "source_lines_xsht"]
-const LOWERING_RESOLVER_METRIC = "lowering_type_resolver_definitions"
-const GENERATED_STAGE_METRIC = "stage_variants"
-const GENERATED_STAGE_COUNT = 46
-const GENERATED_STAGE_SOURCE = "src/runtime/eval/indexed/full.rs"
 
 ## One recorded structural metric value.
 export type Ratchet = {name: Str, value: Int}

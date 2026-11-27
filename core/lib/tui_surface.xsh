@@ -36,6 +36,8 @@ export type CellScreen = {
 ## Pairs a bordered cell screen with the inner area a caller may fill.
 export type BorderedCells = {screen: CellScreen, inner: Rect}
 
+const PLAIN_STYLE = "\u{1b}[0m"
+
 pure valid_dimensions(width: Int, height: Int) -> Bool {
   if width < 0 or height < 0 or width > MAX_DIMENSION or height > MAX_DIMENSION {
     return false
@@ -543,8 +545,6 @@ export pure format_age(modified_seconds: Int?, now_seconds: Int) -> Str {
   let elapsed = if now_seconds > modified { now_seconds - modified } else { 0 }
   format_age_seconds(elapsed)
 }
-
-const PLAIN_STYLE = "\u{1b}[0m"
 
 ## Creates a blank cell screen after checking its total cell bound.
 export pure cell_screen(width: Int, height: Int) -> Result[CellScreen, Error] {

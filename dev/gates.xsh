@@ -69,131 +69,6 @@ export enum CaseAction { Prepare, ExecuteLeaf }
 ## Focused execution retains raw child status and structured failure causes.
 export error ExecutionError = Failed(case_id: Str, raw_status: Int) | TimedOut(case_id: Str, cause: ProcessError) | Cancelled(case_id: Str, raw_status: Int) | ProcessFailed(case_id: Str, cause: ProcessError) | BudgetExpired(case_id: Str) | Incomplete(case_id: Str, raw_status: Int) | DiscoveryUnavailable(case_id: Str, detail: Str) | ResultsUnavailable(case_id: Str, detail: Str) | ProductChanged(case_id: Str, product: Str) | ProductUnavailable(product: Str, detail: Str) | SourceChanged(case_id: Str) | SourceUnavailable(detail: Str)
 
-## Only the sole literal --full requests comprehensive verification.
-export pure parse_request(arguments: List[Str]) -> Result[GateRequest, Error] {
-  return Full when arguments == ["--full"]
-  var tier = Change
-  var paths: List[Str] = []
-  var case_ids: List[Str] = []
-  var laputa_root: Str? = null
-  var inspect = false
-  var machine = false
-  var status = false
-  var index = 0
-  while index < arguments.len() {
-    let arg = arguments[index]
-    match arg {
-      "--plan" => inspect = true
-      "--status" => status = true
-      "--json" => machine = true
-      "--tier" => {
-        return Err(PlanError.Invalid(detail: "--tier requires edit or change")) when index + 1 >= arguments.len()
-        index += 1
-        tier = match arguments[index] {
-          "edit" => Edit
-          "change" => Change
-          else => { return Err(PlanError.Invalid(detail: "--tier accepts only edit or change")) }
-        }
-      }
-      "--laputa-root" => {
-        return Err(PlanError.Invalid(detail: "--laputa-root requires one absolute path")) when index + 1 >= arguments.len() or laputa_root != null
-        index += 1
-        let root = arguments[index]
-        return Err(PlanError.Invalid(detail: "--laputa-root requires one absolute path")) when ! root.starts_with("/") or root == "/" or ".." in root.split("/") or "." in root.split("/")
-        laputa_root = root
-      }
-      "--case" => {
-        return Err(PlanError.Invalid(detail: "--case requires an ID")) when index + 1 >= arguments.len()
-        index += 1
-        let id = arguments[index]
-        return Err(PlanError.Invalid(detail: "--case requires a non-option ID")) when id == "" or id.starts_with("-")
-        return Err(PlanError.Invalid(detail: f"duplicate case ID {id}")) when id in case_ids
-        case_ids += [id]
-      }
-      else => {
-        return Err(PlanError.Invalid(detail: f"unsupported gate option {arg}")) when arg.starts_with("-")
-        paths += [arg]
-      }
-    }
-    index += 1
-  }
-  return Err(PlanError.Invalid(detail: "--json requires --plan")) when machine and ! inspect
-  return Err(PlanError.Invalid(detail: "--status cannot be combined with --plan")) when status and inspect
-  let output = if status { InspectStatus } else if machine { InspectJson } else if inspect { InspectText } else { Execute }
-  let selected_laputa_ids = [id for id in case_ids if id in laputa_case_ids]
-  let selected_core_workloads = [item for item in focused_core_workloads if item.id in case_ids]
-  for lane_id in lane_scenario_ids {
-    return Err(PlanError.Invalid(detail: f"{lane_id} must be selected alone")) when lane_id in case_ids and (case_ids.len() != 1 or ! paths.is_empty())
-  }
-  return Err(PlanError.Invalid(detail: "core workload correctness must be selected alone")) when ! selected_core_workloads.is_empty() and case_ids.len() != 1
-  return Err(PlanError.Invalid(detail: "Laputa and json-n correctness must be selected separately")) when ! selected_laputa_ids.is_empty() and focused_json_case_id in case_ids
-  return Err(PlanError.Invalid(detail: "Laputa and Tokei correctness must be selected separately")) when ! selected_laputa_ids.is_empty() and tokei_scenario_case_id in case_ids
-  return Err(PlanError.Invalid(detail: "json-n and Tokei correctness must be selected separately")) when focused_json_case_id in case_ids and tokei_scenario_case_id in case_ids
-  return Err(PlanError.Invalid(detail: "Laputa cases require --laputa-root")) when ! selected_laputa_ids.is_empty() and laputa_root == null
-  return Err(PlanError.Invalid(detail: "select one Laputa case per request")) when selected_laputa_ids.len() > 1
-  return Err(PlanError.Invalid(detail: "--laputa-root requires an explicit Laputa case")) when laputa_root != null and selected_laputa_ids.is_empty()
-  Focused(tier, paths, case_ids, output, laputa_root)
-}
-
-pure resolve_case(entries: List[CatalogCase], id: Str, explicit: List[Str], visiting: List[Str], completed: List[CatalogCase], authority: RequestAuthority) -> Result[List[CatalogCase], Error] {
-  return Err(PlanError.Invalid(detail: f"catalogue cycle at {id}")) when id in visiting
-  return completed when id in [entry.id for entry in completed]
-  let matches = [entry for entry in entries |> where .id == id]
-  return Err(PlanError.Invalid(detail: f"case {id} has {matches.len()} declarations")) when matches.len() != 1
-  let entry = matches[0]
-  match entry.execution {
-    ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => {
-      return Err(PlanError.Invalid(detail: f"manual case {id} requires sole --full")) when authority == FocusedAuthority
-    }
-    RunCommand(_) | DocumentationCheck | Alias => {}
-  }
-  return Err(PlanError.Invalid(detail: f"scenario {id} requires explicit --case")) when entry.tier == Scenario and id not in explicit
-  match entry.limit {
-    RuntimeSeconds(seconds) => {
-      return Err(PlanError.Invalid(detail: f"case {id} has no positive runtime limit")) when seconds <= 0
-      match entry.execution {
-        ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => { return Err(PlanError.Invalid(detail: f"manual case {id} must retain its owner lifecycle")) }
-        RunCommand(_) | DocumentationCheck | Alias => {}
-      }
-    }
-    ManualOwner => match entry.execution {
-      RunCommand(_) | DocumentationCheck => { return Err(PlanError.Invalid(detail: f"case {id} requires a runtime limit")) }
-      Alias | ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => {}
-    }
-  }
-  var resolved = completed
-  for dependency in entry.prerequisite_ids {
-    resolved = resolve_case(entries, dependency, explicit, [@visiting, id], resolved, authority)?
-  }
-  [@resolved, entry]
-}
-
-pure validate_cases(entries: List[CatalogCase]) -> Result[Unit, Error] {
-  var ids: List[Str] = []
-  for entry in entries {
-    return Err(PlanError.Invalid(detail: "catalogue case IDs cannot be empty")) when entry.id.trim() == ""
-    return Err(PlanError.Invalid(detail: f"duplicate catalogue case ID {entry.id}")) when entry.id in ids
-    ids += [entry.id]
-  }
-}
-
-## Resolves the entire focused dependency closure before returning commands.
-export pure resolve_selection(entries: List[CatalogCase], ids: List[Str], explicit_ids: List[Str], tier: Tier) -> Result[CatalogPlan, Error] {
-  validate_cases(entries)
-  var resolved: List[CatalogCase] = []
-  for id in ids {
-    resolved = resolve_case(entries, id, explicit_ids, [], resolved, FocusedAuthority)?
-  }
-  var products: List[tests.Product] = []
-  for entry in resolved {
-    return Err(PlanError.Invalid(detail: f"case {entry.id} requires Change; Edit cannot escalate")) when tier == Edit and entry.tier == Change
-    for product in entry.products {
-      products += [product] when product not in products
-    }
-  }
-  {tier: tier, cases: resolved, products: products, unresolved: [], available_scenarios: []}
-}
-
 const cargo_caller_native_files = [
   "dev/tests/test-cargo-steps.xsh",
   "dev/tests/test-lifecycle.xsh",
@@ -393,18 +268,6 @@ const effect_inference_test_ids = [
   "tests/xsh/full-inference-stream-effects.xsh::test_full_inference_inferred_stream_effect_alias_rejects_empty_bound",
 ]
 
-type SourceEditCase = {source: Str, id: Str, reason: Str, test_ids: List[Str]}
-
-const source_edit_cases: List[SourceEditCase] = [
-  {source: "core/uniq.xsh", id: "core/uniq/records", reason: "adjacent record grouping, chunk boundaries, comparison keys and NUL delimiters", test_ids: uniq_record_test_ids},
-  {source: "core/find.xsh", id: "core/find/traversal", reason: "pruned and depth-limited traversal, metadata actions and raw path operands", test_ids: find_traversal_test_ids},
-  {source: "core/sort.xsh", id: "core/sort/ordering", reason: "unique and numeric ordering, NUL separators and spilled runs", test_ids: sort_ordering_test_ids},
-  {source: "core/xargs.xsh", id: "core/xargs/processes", reason: "argument boundaries, process status, parallel children and stdin streams", test_ids: xargs_process_test_ids},
-  {source: "core/awk.xsh", id: "core/awk/records", reason: "record and field mutation, program evaluation and regex separators", test_ids: awk_record_test_ids},
-  {source: "src/modules/json.rs", id: "runtime/json/structured-data", reason: "JSON numeric and duplicate boundaries, lines and path mutations", test_ids: json_structured_test_ids},
-  {source: "src/sema/check/infer_effects.rs", id: "compiler/effect-inference/correctness", reason: "inferred capability bounds and rejected dynamic effects", test_ids: effect_inference_test_ids},
-]
-
 const local_inference_test_ids = [
   "tests/xsh/local-inference.xsh::nullable_local_has_one_fixed_optional_type",
   "tests/xsh/local-inference.xsh::empty_list_collects_loop_contributions_before_earlier_reads",
@@ -420,6 +283,215 @@ const imported_inference_test_ids = [
 const ratchet_native_files = [
   "dev/tests/test-source-metrics.xsh",
   "dev/tests/test-ratchets.xsh",
+]
+
+const manual_lean_conformance = "production_matches_lean_"
+const manual_program_image_measurements = "formal_bridge::raw_full::program_image::awk_program_image_"
+const manual_raw_ir_module_writer = "formal_bridge::raw_full::program_image::write_lean_raw_ir_modules"
+const lint_format_corpus_filter = "lint_format_invariance::"
+const laputa_case_id = "laputa/pm.make/plan"
+const laputa_kbuild_case_id = "laputa/kbuild/discovery"
+const laputa_kbuild_graph_case_id = "laputa/kbuild/graph-cache"
+const laputa_kbuild_make_case_id = "laputa/kbuild/make-semantics"
+const laputa_reuse_case_id = "laputa/pm.execute/reuse-count"
+const laputa_root_case_id = "laputa/pm.root/compose"
+const laputa_inventory_case_id = "laputa/pm.plan/inventory"
+const laputa_world_case_id = "laputa/world/host-plan"
+const root_native_case_id = "lane/root-native"
+const namespace_native_case_id = "lane/namespace-native"
+const cat_byte_stream_case_id = "core/cat/byte-stream"
+const cat_full_module_case_id = "core/cat/full-module"
+const cat_external_consumers_case_id = "core/cat/external-consumers"
+const focused_adapter_case_id = "verification/focused-adapter"
+const performance_check_case_id = "verification/performance-check"
+const tokei_corpus_case_id = "verification/tokei-corpus"
+const tokei_adapter_case_id = "verification/tokei-scenario"
+const resource_diagnostics_case_id = "verification/resource-diagnostics"
+const laputa_adapter_case_id = "verification/laputa-adapter"
+const native_leases_case_id = "verification/native-leases"
+const focused_json_case_id = "performance/json-n/correctness"
+const frontend_scenario_case_id = "performance/frontend-edit/correctness"
+
+const core_standalone_trace_cases = [
+  {id: "performance/core-wc-small/trace", name: "core-wc-small"},
+  {id: "performance/core-wc-medium/trace", name: "core-wc-medium"},
+  {id: "performance/core-sort-small/trace", name: "core-sort-small"},
+  {id: "performance/core-awk-small/trace", name: "core-awk-small"},
+  {id: "performance/core-traversal-small/trace", name: "core-traversal-small"},
+  {id: "performance/core-traversal-medium/trace", name: "core-traversal-medium"},
+  {id: "performance/core-traversal-large/trace", name: "core-traversal-large"},
+  {id: "performance/core-spawn-small/trace", name: "core-spawn-small"},
+  {id: "performance/core-spawn-medium/trace", name: "core-spawn-medium"},
+  {id: "performance/core-spawn-large/trace", name: "core-spawn-large"},
+  {id: "performance/core-json-small/trace", name: "core-json-small"},
+]
+
+const core_pipeline_cases = [
+  {id: "performance/core-pipeline-small/correctness", shape: "small"},
+  {id: "performance/core-pipeline-medium/correctness", shape: "medium"},
+  {id: "performance/core-pipeline-large/correctness", shape: "large"},
+]
+
+const focused_core_workloads = [
+  {id: "performance/core-json-small/correctness", name: "core-json-small"},
+  {id: "performance/core-json-medium/correctness", name: "core-json-medium"},
+  {id: "performance/core-json-large/correctness", name: "core-json-large"},
+  {id: "performance/core-wc-small/correctness", name: "core-wc-small"},
+  {id: "performance/core-wc-medium/correctness", name: "core-wc-medium"},
+  {id: "performance/core-wc-large/correctness", name: "core-wc-large"},
+  {id: "performance/core-sort-small/correctness", name: "core-sort-small"},
+  {id: "performance/core-sort-medium/correctness", name: "core-sort-medium"},
+  {id: "performance/core-sort-large/correctness", name: "core-sort-large"},
+  {id: "performance/core-traversal-small/correctness", name: "core-traversal-small"},
+  {id: "performance/core-traversal-medium/correctness", name: "core-traversal-medium"},
+  {id: "performance/core-traversal-large/correctness", name: "core-traversal-large"},
+  {id: "performance/core-awk-small/correctness", name: "core-awk-small"},
+  {id: "performance/core-awk-medium/correctness", name: "core-awk-medium"},
+  {id: "performance/core-awk-large/correctness", name: "core-awk-large"},
+]
+
+const tokei_scenario_case_id = "showcase/tokei/uutils-rust-correctness"
+const constraint_solver_case_id = "compiler/constraint-solver/correctness"
+const soundness_scenario_id = "test-soundness"
+const core_suite_scenario_id = "native-core/tests"
+const cargo_valued_options = ["--target", "--target-dir", "--profile", "-p", "--package", "--test", "--bin", "--features"]
+const full_evidence_id = "full"
+
+## Only the sole literal --full requests comprehensive verification.
+export pure parse_request(arguments: List[Str]) -> Result[GateRequest, Error] {
+  return Full when arguments == ["--full"]
+  var tier = Change
+  var paths: List[Str] = []
+  var case_ids: List[Str] = []
+  var laputa_root: Str? = null
+  var inspect = false
+  var machine = false
+  var status = false
+  var index = 0
+  while index < arguments.len() {
+    let arg = arguments[index]
+    match arg {
+      "--plan" => inspect = true
+      "--status" => status = true
+      "--json" => machine = true
+      "--tier" => {
+        return Err(PlanError.Invalid(detail: "--tier requires edit or change")) when index + 1 >= arguments.len()
+        index += 1
+        tier = match arguments[index] {
+          "edit" => Edit
+          "change" => Change
+          else => { return Err(PlanError.Invalid(detail: "--tier accepts only edit or change")) }
+        }
+      }
+      "--laputa-root" => {
+        return Err(PlanError.Invalid(detail: "--laputa-root requires one absolute path")) when index + 1 >= arguments.len() or laputa_root != null
+        index += 1
+        let root = arguments[index]
+        return Err(PlanError.Invalid(detail: "--laputa-root requires one absolute path")) when ! root.starts_with("/") or root == "/" or ".." in root.split("/") or "." in root.split("/")
+        laputa_root = root
+      }
+      "--case" => {
+        return Err(PlanError.Invalid(detail: "--case requires an ID")) when index + 1 >= arguments.len()
+        index += 1
+        let id = arguments[index]
+        return Err(PlanError.Invalid(detail: "--case requires a non-option ID")) when id == "" or id.starts_with("-")
+        return Err(PlanError.Invalid(detail: f"duplicate case ID {id}")) when id in case_ids
+        case_ids += [id]
+      }
+      else => {
+        return Err(PlanError.Invalid(detail: f"unsupported gate option {arg}")) when arg.starts_with("-")
+        paths += [arg]
+      }
+    }
+    index += 1
+  }
+  return Err(PlanError.Invalid(detail: "--json requires --plan")) when machine and ! inspect
+  return Err(PlanError.Invalid(detail: "--status cannot be combined with --plan")) when status and inspect
+  let output = if status { InspectStatus } else if machine { InspectJson } else if inspect { InspectText } else { Execute }
+  let selected_laputa_ids = [id for id in case_ids if id in laputa_case_ids]
+  let selected_core_workloads = [item for item in focused_core_workloads if item.id in case_ids]
+  for lane_id in lane_scenario_ids {
+    return Err(PlanError.Invalid(detail: f"{lane_id} must be selected alone")) when lane_id in case_ids and (case_ids.len() != 1 or ! paths.is_empty())
+  }
+  return Err(PlanError.Invalid(detail: "core workload correctness must be selected alone")) when ! selected_core_workloads.is_empty() and case_ids.len() != 1
+  return Err(PlanError.Invalid(detail: "Laputa and json-n correctness must be selected separately")) when ! selected_laputa_ids.is_empty() and focused_json_case_id in case_ids
+  return Err(PlanError.Invalid(detail: "Laputa and Tokei correctness must be selected separately")) when ! selected_laputa_ids.is_empty() and tokei_scenario_case_id in case_ids
+  return Err(PlanError.Invalid(detail: "json-n and Tokei correctness must be selected separately")) when focused_json_case_id in case_ids and tokei_scenario_case_id in case_ids
+  return Err(PlanError.Invalid(detail: "Laputa cases require --laputa-root")) when ! selected_laputa_ids.is_empty() and laputa_root == null
+  return Err(PlanError.Invalid(detail: "select one Laputa case per request")) when selected_laputa_ids.len() > 1
+  return Err(PlanError.Invalid(detail: "--laputa-root requires an explicit Laputa case")) when laputa_root != null and selected_laputa_ids.is_empty()
+  Focused(tier, paths, case_ids, output, laputa_root)
+}
+
+pure resolve_case(entries: List[CatalogCase], id: Str, explicit: List[Str], visiting: List[Str], completed: List[CatalogCase], authority: RequestAuthority) -> Result[List[CatalogCase], Error] {
+  return Err(PlanError.Invalid(detail: f"catalogue cycle at {id}")) when id in visiting
+  return completed when id in [entry.id for entry in completed]
+  let matches = [entry for entry in entries |> where .id == id]
+  return Err(PlanError.Invalid(detail: f"case {id} has {matches.len()} declarations")) when matches.len() != 1
+  let entry = matches[0]
+  match entry.execution {
+    ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => {
+      return Err(PlanError.Invalid(detail: f"manual case {id} requires sole --full")) when authority == FocusedAuthority
+    }
+    RunCommand(_) | DocumentationCheck | Alias => {}
+  }
+  return Err(PlanError.Invalid(detail: f"scenario {id} requires explicit --case")) when entry.tier == Scenario and id not in explicit
+  match entry.limit {
+    RuntimeSeconds(seconds) => {
+      return Err(PlanError.Invalid(detail: f"case {id} has no positive runtime limit")) when seconds <= 0
+      match entry.execution {
+        ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => { return Err(PlanError.Invalid(detail: f"manual case {id} must retain its owner lifecycle")) }
+        RunCommand(_) | DocumentationCheck | Alias => {}
+      }
+    }
+    ManualOwner => match entry.execution {
+      RunCommand(_) | DocumentationCheck => { return Err(PlanError.Invalid(detail: f"case {id} requires a runtime limit")) }
+      Alias | ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => {}
+    }
+  }
+  var resolved = completed
+  for dependency in entry.prerequisite_ids {
+    resolved = resolve_case(entries, dependency, explicit, [@visiting, id], resolved, authority)?
+  }
+  [@resolved, entry]
+}
+
+pure validate_cases(entries: List[CatalogCase]) -> Result[Unit, Error] {
+  var ids: List[Str] = []
+  for entry in entries {
+    return Err(PlanError.Invalid(detail: "catalogue case IDs cannot be empty")) when entry.id.trim() == ""
+    return Err(PlanError.Invalid(detail: f"duplicate catalogue case ID {entry.id}")) when entry.id in ids
+    ids += [entry.id]
+  }
+}
+
+## Resolves the entire focused dependency closure before returning commands.
+export pure resolve_selection(entries: List[CatalogCase], ids: List[Str], explicit_ids: List[Str], tier: Tier) -> Result[CatalogPlan, Error] {
+  validate_cases(entries)
+  var resolved: List[CatalogCase] = []
+  for id in ids {
+    resolved = resolve_case(entries, id, explicit_ids, [], resolved, FocusedAuthority)?
+  }
+  var products: List[tests.Product] = []
+  for entry in resolved {
+    return Err(PlanError.Invalid(detail: f"case {entry.id} requires Change; Edit cannot escalate")) when tier == Edit and entry.tier == Change
+    for product in entry.products {
+      products += [product] when product not in products
+    }
+  }
+  {tier: tier, cases: resolved, products: products, unresolved: [], available_scenarios: []}
+}
+
+type SourceEditCase = {source: Str, id: Str, reason: Str, test_ids: List[Str]}
+
+const source_edit_cases: List[SourceEditCase] = [
+  {source: "core/uniq.xsh", id: "core/uniq/records", reason: "adjacent record grouping, chunk boundaries, comparison keys and NUL delimiters", test_ids: uniq_record_test_ids},
+  {source: "core/find.xsh", id: "core/find/traversal", reason: "pruned and depth-limited traversal, metadata actions and raw path operands", test_ids: find_traversal_test_ids},
+  {source: "core/sort.xsh", id: "core/sort/ordering", reason: "unique and numeric ordering, NUL separators and spilled runs", test_ids: sort_ordering_test_ids},
+  {source: "core/xargs.xsh", id: "core/xargs/processes", reason: "argument boundaries, process status, parallel children and stdin streams", test_ids: xargs_process_test_ids},
+  {source: "core/awk.xsh", id: "core/awk/records", reason: "record and field mutation, program evaluation and regex separators", test_ids: awk_record_test_ids},
+  {source: "src/modules/json.rs", id: "runtime/json/structured-data", reason: "JSON numeric and duplicate boundaries, lines and path mutations", test_ids: json_structured_test_ids},
+  {source: "src/sema/check/infer_effects.rs", id: "compiler/effect-inference/correctness", reason: "inferred capability bounds and rejected dynamic effects", test_ids: effect_inference_test_ids},
 ]
 
 pure cargo_caller_tests(changed_path: Str) -> List[Str] {
@@ -582,10 +654,6 @@ pure required_products(selection: Selection) -> List[tests.Product] {
   return [tests.Xsht] when Memory in selection.areas
   []
 }
-
-const manual_lean_conformance = "production_matches_lean_"
-const manual_program_image_measurements = "formal_bridge::raw_full::program_image::awk_program_image_"
-const manual_raw_ir_module_writer = "formal_bridge::raw_full::program_image::write_lean_raw_ir_modules"
 
 pure skipping(names: List[Str]) -> List[Str] {
   collect {
@@ -785,8 +853,6 @@ pure tier_name(tier: Tier) -> Str {
   match tier { Edit => "edit", Change => "change", Scenario => "scenario" }
 }
 
-const lint_format_corpus_filter = "lint_format_invariance::"
-
 pure scenario_seconds_for_stage(stage: Str) -> Int? {
   match stage {
     "test-soundness" => 1200
@@ -805,67 +871,8 @@ pure declared_case(spec: contract.CommandSpec, products: List[tests.Product], re
     prerequisite_ids: [], reasons: reasons, execution: RunCommand(spec)}
 }
 
-const laputa_case_id = "laputa/pm.make/plan"
-const laputa_kbuild_case_id = "laputa/kbuild/discovery"
-const laputa_kbuild_graph_case_id = "laputa/kbuild/graph-cache"
-const laputa_kbuild_make_case_id = "laputa/kbuild/make-semantics"
-const laputa_reuse_case_id = "laputa/pm.execute/reuse-count"
-const laputa_root_case_id = "laputa/pm.root/compose"
-const laputa_inventory_case_id = "laputa/pm.plan/inventory"
-const laputa_world_case_id = "laputa/world/host-plan"
 const laputa_case_ids = [laputa_case_id, laputa_kbuild_case_id, laputa_kbuild_graph_case_id, laputa_kbuild_make_case_id, laputa_reuse_case_id, laputa_root_case_id, laputa_inventory_case_id, laputa_world_case_id]
-const root_native_case_id = "lane/root-native"
-const namespace_native_case_id = "lane/namespace-native"
 const lane_scenario_ids = [root_native_case_id, namespace_native_case_id]
-const cat_byte_stream_case_id = "core/cat/byte-stream"
-const cat_full_module_case_id = "core/cat/full-module"
-const cat_external_consumers_case_id = "core/cat/external-consumers"
-const focused_adapter_case_id = "verification/focused-adapter"
-const performance_check_case_id = "verification/performance-check"
-const tokei_corpus_case_id = "verification/tokei-corpus"
-const tokei_adapter_case_id = "verification/tokei-scenario"
-const resource_diagnostics_case_id = "verification/resource-diagnostics"
-const laputa_adapter_case_id = "verification/laputa-adapter"
-const native_leases_case_id = "verification/native-leases"
-const focused_json_case_id = "performance/json-n/correctness"
-const frontend_scenario_case_id = "performance/frontend-edit/correctness"
-const core_standalone_trace_cases = [
-  {id: "performance/core-wc-small/trace", name: "core-wc-small"},
-  {id: "performance/core-wc-medium/trace", name: "core-wc-medium"},
-  {id: "performance/core-sort-small/trace", name: "core-sort-small"},
-  {id: "performance/core-awk-small/trace", name: "core-awk-small"},
-  {id: "performance/core-traversal-small/trace", name: "core-traversal-small"},
-  {id: "performance/core-traversal-medium/trace", name: "core-traversal-medium"},
-  {id: "performance/core-traversal-large/trace", name: "core-traversal-large"},
-  {id: "performance/core-spawn-small/trace", name: "core-spawn-small"},
-  {id: "performance/core-spawn-medium/trace", name: "core-spawn-medium"},
-  {id: "performance/core-spawn-large/trace", name: "core-spawn-large"},
-  {id: "performance/core-json-small/trace", name: "core-json-small"},
-]
-const core_pipeline_cases = [
-  {id: "performance/core-pipeline-small/correctness", shape: "small"},
-  {id: "performance/core-pipeline-medium/correctness", shape: "medium"},
-  {id: "performance/core-pipeline-large/correctness", shape: "large"},
-]
-const focused_core_workloads = [
-  {id: "performance/core-json-small/correctness", name: "core-json-small"},
-  {id: "performance/core-json-medium/correctness", name: "core-json-medium"},
-  {id: "performance/core-json-large/correctness", name: "core-json-large"},
-  {id: "performance/core-wc-small/correctness", name: "core-wc-small"},
-  {id: "performance/core-wc-medium/correctness", name: "core-wc-medium"},
-  {id: "performance/core-wc-large/correctness", name: "core-wc-large"},
-  {id: "performance/core-sort-small/correctness", name: "core-sort-small"},
-  {id: "performance/core-sort-medium/correctness", name: "core-sort-medium"},
-  {id: "performance/core-sort-large/correctness", name: "core-sort-large"},
-  {id: "performance/core-traversal-small/correctness", name: "core-traversal-small"},
-  {id: "performance/core-traversal-medium/correctness", name: "core-traversal-medium"},
-  {id: "performance/core-traversal-large/correctness", name: "core-traversal-large"},
-  {id: "performance/core-awk-small/correctness", name: "core-awk-small"},
-  {id: "performance/core-awk-medium/correctness", name: "core-awk-medium"},
-  {id: "performance/core-awk-large/correctness", name: "core-awk-large"},
-]
-const tokei_scenario_case_id = "showcase/tokei/uutils-rust-correctness"
-const constraint_solver_case_id = "compiler/constraint-solver/correctness"
 
 ## The products a Laputa case runs against, which its record binds.
 export pure laputa_products(case_id: Str) -> List[tests.Product] {
@@ -873,9 +880,6 @@ export pure laputa_products(case_id: Str) -> List[tests.Product] {
 }
 
 type ProductObservation = {digest: Str, mode: Int}
-
-const soundness_scenario_id = "test-soundness"
-const core_suite_scenario_id = "native-core/tests"
 
 pure soundness_owners(areas: List[Area]) -> Bool {
   ! [area for area in areas if area in [Checker, Lowering, Runtime, RouteWitness, Syntax, Grammar, Soundness]].is_empty()
@@ -2039,8 +2043,6 @@ export proc run_case(ctx: context.Context, action: CaseAction, id: Str, paths: L
   }
 }
 
-const cargo_valued_options = ["--target", "--target-dir", "--profile", "-p", "--package", "--test", "--bin", "--features"]
-
 ## Derives the Cargo build command that compiles a harness case's test executable.
 export pure harness_build_argv(argv: List[Str]) -> List[Str] {
   var build = ["cargo", "test"]
@@ -2260,8 +2262,6 @@ export pure reduced_verdict(outside: Int) -> Str {
 
 ## What the recorded evidence for a case says about the current source and products.
 export enum EvidenceState { Current(Int), Reduced(Int), Stale(Str), NotRun }
-
-const full_evidence_id = "full"
 
 ## The record a case writes when it passes.
 export pure case_evidence_path(ctx: context.Context, id: Str) -> Path {

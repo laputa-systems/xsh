@@ -1,3 +1,9 @@
+const MIN_INT = 0 - 9223372036854775807 - 1
+const MAX_INT = 9223372036854775807
+const FOLDED_QUOTIENT = (0 - 7) / 2
+const FOLDED_REMAINDER = (0 - 7) % 2
+const FOLDED_MIRROR = 7 % (0 - 2)
+
 pure typed_route(op: Str, left: Int, right: Int) -> Int {
   if op == "+" {
     let result = left + right
@@ -44,12 +50,6 @@ pure compound_route(op: Str, left: Int, right: Int) -> Int {
   }
   value
 }
-
-const MIN_INT = 0 - 9223372036854775807 - 1
-const MAX_INT = 9223372036854775807
-const FOLDED_QUOTIENT = (0 - 7) / 2
-const FOLDED_REMAINDER = (0 - 7) % 2
-const FOLDED_MIRROR = 7 % (0 - 2)
 
 test test_int_routes_truncate_toward_zero {
   for route in ["typed", "returned", "compound"] {
