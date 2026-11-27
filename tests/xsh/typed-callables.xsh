@@ -54,14 +54,12 @@ pure triple(n: Int) -> Int {
 
 pure parse_number(value: Int) -> Int {
   var parsed_value = 0
-  match f"{value}".parse_int() {
-    Ok(parsed) => {
-      parsed_value = parsed
-    }
-    Err(_) => {
-      parsed_value = -1
-    }
+  if let Ok(parsed) = f"{value}".parse_int() {
+    parsed_value = parsed
+  } else {
+    parsed_value = -1
   }
+
   parsed_value
 }
 
@@ -72,27 +70,23 @@ pure empty_callback_count() -> Int {
 
 pure floor_computed_float(value: Float) -> Int {
   var result = 0
-  match (value + 0.5).floor() {
-    Ok(rounded) => {
-      result = rounded
-    }
-    Err(_) => {
-      result = -1
-    }
+  if let Ok(rounded) = (value + 0.5).floor() {
+    result = rounded
+  } else {
+    result = -1
   }
+
   result
 }
 
 pure parse_computed_string(value: Int) -> Int {
   var result = 0
-  match (f"{value}" + "").parse_int() {
-    Ok(parsed) => {
-      result = parsed
-    }
-    Err(_) => {
-      result = -1
-    }
+  if let Ok(parsed) = (f"{value}" + "").parse_int() {
+    result = parsed
+  } else {
+    result = -1
   }
+
   result
 }
 

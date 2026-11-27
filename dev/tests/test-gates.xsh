@@ -2597,9 +2597,10 @@ test test_annotation_erasure_tool_changes_select_their_contract_tests {
     assert [entry.id for entry in selected.cases] == ["verification/erase-sites"]
     assert selected.products.is_empty()
     assert selected.unresolved.is_empty()
-    match selected.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv == ["python3", "-B", "-m", "unittest", "dev.performance.corpus.test_erase_sites"]
-      else => test.fail("the erasure case was not a Python command")
+    if let .RunCommand(spec) = selected.cases[0].execution {
+      assert spec.argv == ["python3", "-B", "-m", "unittest", "dev.performance.corpus.test_erase_sites"]
+    } else {
+      test.fail("the erasure case was not a Python command")
     }
   }
   let other = gates.plan_paths(context, tests.Verification, ["dev/performance/corpus/inventory.sh"], [], gates.Change)?
@@ -2613,9 +2614,10 @@ test test_frontend_disposal_scenarios_select_exact_runtime_controls {
     assert [entry.id for entry in selected.cases] == [id]
     assert selected.products.is_empty()
     assert selected.cases[0].tier == .Scenario
-    match selected.cases[0].execution {
-      gates.RunCommand(spec) => assert "--exact" in spec.argv
-      else => test.fail("frontend disposal case must run its exact Rust control")
+    if let .RunCommand(spec) = selected.cases[0].execution {
+      assert "--exact" in spec.argv
+    } else {
+      test.fail("frontend disposal case must run its exact Rust control")
     }
   }
 }
@@ -2668,37 +2670,44 @@ test test_performance_python_owners_select_contract_tests {
   for changed_path in ["dev/performance/tokei_scenario.py", "dev/performance/test_tokei_scenario.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/tokei-scenario"]
-    match plan.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_tokei_scenario"]
-      else => test.fail("Tokei scenario owner did not select its contract test")
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_tokei_scenario"]
+    } else {
+      test.fail("Tokei scenario owner did not select its contract test")
     }
   }
   for changed_path in ["dev/performance/tokei_corpus.py", "dev/performance/test_tokei_corpus.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/tokei-corpus"]
-    match plan.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_tokei_corpus"]
-      else => test.fail("Tokei corpus owner did not select its contract test")
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_tokei_corpus"]
+    } else {
+      test.fail("Tokei corpus owner did not select its contract test")
     }
   }
   for changed_path in ["dev/performance/focused.py", "dev/performance/test_focused.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/focused-adapter"]
     assert plan.products.is_empty()
-    match plan.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv[1..] == [
-        "-B", "-m", "unittest", "dev.performance.test_focused",
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == [
+        "-B",
+        "-m",
+        "unittest",
+        "dev.performance.test_focused",
         "dev.performance.test_check.AdapterDeadlineTests",
       ]
-      else => test.fail("focused Python owner did not select its contract test")
+    } else {
+      test.fail("focused Python owner did not select its contract test")
     }
   }
   for changed_path in ["dev/performance/check.py", "dev/performance/owned_containers.py", "dev/performance/test_check.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/performance-check"]
-    match plan.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_check"]
-      else => test.fail("performance check owner did not select its full contract suite")
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_check"]
+    } else {
+      test.fail("performance check owner did not select its full contract suite")
     }
   }
   let workloads = gates.plan_paths(context, tests.Verification, ["dev/performance/workloads.py"], [], gates.Change)?
@@ -2708,25 +2717,28 @@ test test_performance_python_owners_select_contract_tests {
   for changed_path in ["dev/performance/resources.py", "dev/performance/test_resources.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/resource-diagnostics"]
-    match plan.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_resources"]
-      else => test.fail("resource Python owner did not select its contract test")
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_resources"]
+    } else {
+      test.fail("resource Python owner did not select its contract test")
     }
   }
   for changed_path in ["dev/performance/laputa_plan.py", "dev/performance/test_laputa_plan.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/laputa-adapter"]
-    match plan.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_laputa_plan"]
-      else => test.fail("Laputa Python owner did not select its contract test")
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_laputa_plan"]
+    } else {
+      test.fail("Laputa Python owner did not select its contract test")
     }
   }
   for changed_path in ["dev/util-linux/leases.py", "dev/util-linux/test_leases.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/native-leases"]
-    match plan.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv[1..] == ["-B", "dev/util-linux/test_leases.py"]
-      else => test.fail("native lease Python owner did not select its contract test")
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == ["-B", "dev/util-linux/test_leases.py"]
+    } else {
+      test.fail("native lease Python owner did not select its contract test")
     }
   }
 }

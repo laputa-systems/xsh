@@ -20,7 +20,7 @@ test pure_error_returns_preserve_explicit_payloads_and_nominal_errors {
   assert integer == Ok(7)
   assert word == Ok("kept")
   assert pure_return_attempt(true, 7) is Err(_)
-  assert match pure_return_string(true, 7) { Err(problem) => problem == "stop"; Ok(_) => false }
+  assert if let Err(problem) = pure_return_string(true, 7) { problem == "stop" } else { false }
 }
 
 test pure_error_returns_reject_incompatible_payloads_during_check { |ctx|

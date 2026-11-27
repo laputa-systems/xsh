@@ -1426,17 +1426,22 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
         continue
       }
     }
-    match select([changed_path]) {
-      Ok(owned) => {
-        let note = if owned.native_files == [changed_path] { lane_note(ctx, changed_path)? } else { LaneNote(keep: true, unresolved: [], scenarios: []) }
-        unresolved += note.unresolved
-        for scenario in note.scenarios { lane_scenarios += [scenario] when scenario not in lane_scenarios }
-        if note.keep {
-          known_paths += [changed_path]
-          unresolved += [f"no Change case owns {changed_path}; its shared core coverage is the explicit {core_suite_scenario_id} scenario"] when Core in owned.areas
-        }
+    if let Ok(owned) = select([changed_path]) {
+      let note = if owned.native_files == [changed_path] {
+        lane_note(ctx, changed_path)?
+      } else {
+        LaneNote(keep: true, unresolved: [], scenarios: [])
       }
-      Err(_) => unresolved += [f"unknown verification owner: {changed_path}"]
+      unresolved += note.unresolved
+      for scenario in note.scenarios { lane_scenarios += [scenario] when scenario not in lane_scenarios }
+      if note.keep {
+        known_paths += [changed_path]
+        unresolved += [
+          f"no Change case owns {changed_path}; its shared core coverage is the explicit {core_suite_scenario_id} scenario",
+        ] when Core in owned.areas
+      }
+    } else {
+      unresolved += [f"unknown verification owner: {changed_path}"]
     }
   }
   let selection = select(known_paths)?

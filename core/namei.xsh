@@ -354,16 +354,18 @@ pure valid_account_name(name: Str, byte_locale: Bool) -> Bool {
 }
 
 proc username(uid: Int, byte_locale: Bool) [fs] -> Str {
-  match user.by_uid(uid) {
-    Ok(account) => if valid_account_name(account.name, byte_locale) { account.name } else { f"{uid}" }
-    Err(_) => f"{uid}"
+  if let Ok(account) = user.by_uid(uid) {
+    if valid_account_name(account.name, byte_locale) { account.name } else { f"{uid}" }
+  } else {
+    f"{uid}"
   }
 }
 
 proc groupname(gid: Int, byte_locale: Bool) [fs] -> Str {
-  match group.by_gid(gid) {
-    Ok(group_entry) => if valid_account_name(group_entry.name, byte_locale) { group_entry.name } else { f"{gid}" }
-    Err(_) => f"{gid}"
+  if let Ok(group_entry) = group.by_gid(gid) {
+    if valid_account_name(group_entry.name, byte_locale) { group_entry.name } else { f"{gid}" }
+  } else {
+    f"{gid}"
   }
 }
 

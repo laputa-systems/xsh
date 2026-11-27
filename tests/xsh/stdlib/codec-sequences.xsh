@@ -3,13 +3,13 @@ test test_codec_sequences_recover_json_lines_and_csv_records {
   assert lines.len() == 3
   assert lines[0]? == 1
   assert lines[2]? == 2
-  match lines[1] {
-    Err(.Syntax {line, value_path, ..}) => {
-      assert line == 3
-      assert value_path == "[2]"
-    }
-    else => return test.fail("expected an indexed JSON line error")
+  if let Err(.Syntax {line, value_path, ..}) = lines[1] {
+    assert line == 3
+    assert value_path == "[2]"
+  } else {
+    return test.fail("expected an indexed JSON line error")
   }
+
   let rows = codec.decode_all("csv", "a,b\n1,2\nwrong\n3,4\n")? |> collect()
   assert rows.len() == 3
   assert rows[0]? == {a: "1", b: "2"}
