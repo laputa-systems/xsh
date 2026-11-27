@@ -603,7 +603,7 @@ test test_gnu_cksum_cksum_sha3_log { |ctx|
   uu.succeeds(uu.invoke(s, "cksum", [@base, "-l", "253", "-l", "256", "/dev/null"])?)
   for length in ["216", "248", "376", "504", "513", "1024", "18446744073709551616"] {
     for mode in [[], ["--check"]] {
-      let r = uu.invoke(s, "cksum", [@base, "-l", length] + mode + ["/dev/null"])?
+      let r = uu.invoke(s, "cksum", [@base, "-l", length, @mode, "/dev/null"])?
       uu.fails_with_code(r, 1)
       uu.stderr_is(r, f"cksum: invalid length: '{length}'\ncksum: digest length for 'SHA3' must be 224, 256, 384, or 512\n")
     }

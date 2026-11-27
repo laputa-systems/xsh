@@ -303,7 +303,7 @@ proc filtered_lock_case(s: uu.Scene) [fs, process, env, net, time, error] -> Res
 
 pure scene_rows(s: uu.Scene, lines: List[Str]) -> List[Str] {
   return [] when lines.is_empty()
-  [lines[0]] + [line for line in lines[1..] if s.root.display() in line]
+  [lines[0], @[line for line in lines[1..] if s.root.display() in line]]
 }
 
 proc selected_lock_rows_case(s: uu.Scene) [fs, process, env, net, time, error] -> Result[Unit, Error] {

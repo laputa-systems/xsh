@@ -57,7 +57,7 @@ pure canonical_arguments(argv: List[Str]) -> List[Str] {
   while index < argv.len() {
     let word = argv[index]
     index += 1
-    return result.extend([word]).extend(argv[index..]) when word == "--"
+    return [@result, word, @argv[index..]] when word == "--"
     if word.starts_with("--") {
       let parts = word.byte_slice(2).split("=", maxsplit: 1)
       let matches = [option for option in LONG_OPTIONS if option.starts_with(parts[0])]

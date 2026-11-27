@@ -82,7 +82,7 @@ proc limited(s: uu.Scene, words: List[Path], kib: Int, input: Path, output: Path
 proc zero_width_file(ctx: TestContext, name: Str, data: Bytes, args: List[Str], expected_lines: Int) [fs, process, env, error] {
   let s = uu.scene(ctx)?
   uu.write_bytes(s, name, data)
-  let r = uu.invoke(s, "fold", args + [name], vars: {LC_ALL: "", LC_CTYPE: UTF8, LANG: "C"}, timeout: 600s)?
+  let r = uu.invoke(s, "fold", [@args, name], vars: {LC_ALL: "", LC_CTYPE: UTF8, LANG: "C"}, timeout: 600s)?
   uu.succeeds(r)
   uu.no_stderr(r)
   let output = r.stdout as Str

@@ -210,7 +210,7 @@ pure toggle_mark(app: App, columns: Int, rows: Int) -> App {
     return next
   } else {
     let kept = [id for id in app.browser.marks if ! model.is_inside(app.tree, id, cursor)]
-    next.browser = with_marks(app.browser, kept + [cursor])
+    next.browser = with_marks(app.browser, [@kept, cursor])
   }
   next.message = null
   next.browser = browser.move_cursor(next.browser, rows_of(next), 1)

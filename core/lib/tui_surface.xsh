@@ -478,7 +478,7 @@ export pure clip_start(text: Str, maximum: Int) -> Str {
     index -= 1
     let width = tui.cell_width(clusters[index])
     break when used + width > maximum - 1
-    kept = [clusters[index]] + kept
+    kept = [clusters[index], @kept]
     used += width
   }
   "…" + kept.join("")
@@ -649,8 +649,8 @@ export pure cell_text(screen: CellScreen, area: Rect, text: Str, style: colors.S
   }
   {
     ...screen,
-    texts: screen.texts[..area.y] + [row_texts[..span.start] + replaced_texts + row_texts[span.stop..]] + screen.texts[area.y + 1..],
-    styles: screen.styles[..area.y] + [row_styles[..span.start] + replaced_styles + row_styles[span.stop..]] + screen.styles[area.y + 1..],
+    texts: [@screen.texts[..area.y], [@row_texts[..span.start], @replaced_texts, @row_texts[span.stop..]], @screen.texts[area.y + 1..]],
+    styles: [@screen.styles[..area.y], [@row_styles[..span.start], @replaced_styles, @row_styles[span.stop..]], @screen.styles[area.y + 1..]],
   }
 }
 
@@ -681,7 +681,7 @@ export pure cell_clear(screen: CellScreen, area: Rect) -> CellScreen {
         let row = screen.texts[y]
         let span = erase_span(row, screen.width, start_x, end_x)
         let blanks: List[Str] = [" " for _ in range(span.stop - span.start)]
-        yield row[..span.start] + blanks + row[span.stop..]
+        yield [@row[..span.start], @blanks, @row[span.stop..]]
       } else {
         yield screen.texts[y]
       }
@@ -693,7 +693,7 @@ export pure cell_clear(screen: CellScreen, area: Rect) -> CellScreen {
         let row = screen.styles[y]
         let span = erase_span(screen.texts[y], screen.width, start_x, end_x)
         let blanks: List[Str] = [PLAIN_STYLE for _ in range(span.stop - span.start)]
-        yield row[..span.start] + blanks + row[span.stop..]
+        yield [@row[..span.start], @blanks, @row[span.stop..]]
       } else {
         yield screen.styles[y]
       }

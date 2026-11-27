@@ -850,7 +850,7 @@ test test_sort_numeric_integer_prefix_ties_and_reverse { |ctx|
   let input = b"2,z\n01,z\n1,a\n10,x\n1,b\n"
   for args in [["-n"], ["-n", "-r"], ["-n", "-s"], ["-n", "-u"]] {
     let result = process.run(process.command_argv(ctx.xsh_bin,
-      [ctx.xsh_bin.display(), "--", script.display()] + args, root, {LC_ALL: "C"}, input, stdout, stderr))?
+      [ctx.xsh_bin, "--", script, @args], root, {LC_ALL: "C"}, input, stdout, stderr))?
     assert result.exit_code()? == 0
     let expected = if args == ["-n"] { b"01,z\n1,a\n1,b\n2,z\n10,x\n" } else if args == ["-n", "-r"] {
       b"10,x\n2,z\n1,b\n1,a\n01,z\n"
