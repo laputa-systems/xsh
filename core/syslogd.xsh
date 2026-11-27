@@ -220,7 +220,7 @@ proc main(...argv: List[Str]) [fs, process, net, io, time, env, error] {
         exit 1
       }
     }
-    if kmsg_fd >= 0 and [entry for entry in ready if entry.fd == kmsg_fd].len() > 0 {
+    if kmsg_fd >= 0 and ! [entry for entry in ready if entry.fd == kmsg_fd].is_empty() {
       let batch = kmsg.drain({read: kmsg.device_read}, kmsg_fd, BATCH_LIMIT)?
       if batch.overruns > 0 { finish_line(f"event=kmsg-overrun count={batch.overruns}") }
       if batch.malformed > 0 { finish_line(f"event=kmsg-malformed count={batch.malformed}") }

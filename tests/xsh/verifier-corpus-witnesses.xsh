@@ -269,7 +269,7 @@ test test_capture_may_end_in_a_status_run {
 
 test test_pipeline_over_an_empty_list_literal_has_no_items {
   let none = [] |> map(twice)
-  assert none.len() == 0
+  assert none.is_empty()
 }
 
 test test_never_completing_scope_in_a_capture_is_not_a_source {

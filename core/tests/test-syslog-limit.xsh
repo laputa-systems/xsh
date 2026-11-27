@@ -89,7 +89,7 @@ test test_oversize_truncated_control_and_descriptor_datagrams_drop_without_using
   }
   assert l.counters.oversize == 100 and l.counters.control_truncated == 100 and l.counters.rights == 100
   assert l.counters.accepted == 0 and l.counters.offered == 300
-  assert l.senders.len() == 0
+  assert l.senders.is_empty()
   assert limit.admit(l, plain(1, 7), 0).accepted
 }
 

@@ -760,9 +760,9 @@ test test_namespace_confinement_swaps_only_the_seccomp_profile {
   let confined = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", [], confinement: docker_workflows.Namespaces)?
   assert "seccomp=/repo/dev/gate-namespaces.seccomp.json" in confined
   assert "--privileged" not in confined and "--cap-add" not in confined
-  assert [word for word in confined if word.starts_with("systempaths=") or word == "seccomp=unconfined"].len() == 0
+  assert [word for word in confined if word.starts_with("systempaths=") or word == "seccomp=unconfined"].is_empty()
   let plain = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", [])?
-  assert [word for word in plain if word.starts_with("seccomp=")].len() == 0
+  assert [word for word in plain if word.starts_with("seccomp=")].is_empty()
 }
 
 test test_isolated_confinement_only_removes_the_network {
@@ -770,7 +770,7 @@ test test_isolated_confinement_only_removes_the_network {
   let isolated = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", [], confinement: docker_workflows.Isolated)?
   assert "--network" in isolated and "none" in isolated
   assert "--privileged" not in isolated and "--cap-add" not in isolated
-  assert [word for word in isolated if word.starts_with("seccomp=") or word.starts_with("systempaths=")].len() == 0
+  assert [word for word in isolated if word.starts_with("seccomp=") or word.starts_with("systempaths=")].is_empty()
   let plain = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", [])?
   assert "--network" not in plain
 }

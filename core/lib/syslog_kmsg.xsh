@@ -63,7 +63,7 @@ pure header_text(body: Bytes) -> Str {
 ## Parses one record: `priority,sequence,microseconds,flag[,...];message` and
 ## optional ` KEY=value` continuation lines. Returns null for anything else.
 export pure parse(raw: Bytes) -> KernelRecord? {
-  return null when raw.len() == 0 or raw.len() > RECORD_LIMIT
+  return null when raw.is_empty() or raw.len() > RECORD_LIMIT
   let end = if (raw.byte_at(raw.len() - 1) ?? 0) == 10 { raw.len() - 1 } else { raw.len() }
   let body = raw.slice(0, end)
   let head = header_text(body)
