@@ -150,7 +150,7 @@ test ssh_exec_moves_stdin_larger_than_the_window {
     host_key: fixture.host_key,
     timeout_ms: fixture.timeout_ms,
   }
-  let payload = bytes.zero(3 * 1024 * 1024)?
+  let payload = bytes.zero(3MiB)?
   with session = ssh.connect(options)? {
     let result = ssh.exec(session, "cat", {stdin: payload, timeout_ms: 60000})?
     assert result.exit_code == 0
@@ -431,7 +431,7 @@ test ssh_session_reports_itself_dead_after_a_stdin_timeout { |ctx|
   }
   let root = test.temp_dir(ctx, name: "stdin-timeout")?
   let payload = fp"{root}/payload.bin"
-  let _ = bytes.zero_at(payload, 0, 64 * 1024 * 1024, create: true)?
+  let _ = bytes.zero_at(payload, 0, 64MiB, create: true)?
   let options = {
     host: fixture.host,
     port: fixture.port,

@@ -640,10 +640,10 @@ test test_archive_extraction_policy_and_budgets { |ctx|
 
   let bomb = fp"{root}/bomb.gz"
   let zeros = fp"{root}/zeros"
-  zeros.write(bytes.zero(2 * 1024 * 1024)?)
+  zeros.write(bytes.zero(2MiB)?)
   archive.compress(zeros, bomb)
   assert archive.decompress_bytes(bomb, max_bytes: 1024) is Err(.Limit {..})
-  assert archive.decompress_bytes(bomb)?.len() == 2 * 1024 * 1024
+  assert archive.decompress_bytes(bomb)?.len() == 2MiB
 }
 
 test test_archive_error_variants_carry_the_entry_and_facets { |ctx|

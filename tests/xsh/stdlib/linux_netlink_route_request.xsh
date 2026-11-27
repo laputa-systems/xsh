@@ -170,7 +170,7 @@ test test_reply_larger_than_an_acknowledgement_can_be_is_rejected { |ctx|
     test.skip("the linux netlink fake requires Linux")
     return
   }
-  let limit = 16 * 1024 + 20
+  let limit = 16KiB + 20
   let at_limit = message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, PORT, bytes.concat([error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)?, bytes.zero(limit - 36)?]))?
   assert at_limit.len() == limit
   let _ = install_reply(ctx, "at-limit", [at_limit])?
@@ -218,5 +218,5 @@ test test_request_arguments_are_bounded_before_anything_is_sent {
   test.error_kind(linux.netlink_route_request(RTM_NEWADDR, 8, ADDRESS, 1000), "invalid-argument")
   test.error_kind(linux.netlink_route_request(RTM_NEWADDR, 0, ADDRESS, 0), "invalid-argument")
   test.error_kind(linux.netlink_route_request(RTM_NEWADDR, 0, ADDRESS, 60001), "invalid-argument")
-  test.error_kind(linux.netlink_route_request(RTM_NEWADDR, 0, bytes.zero(16 * 1024 - 15)?, 1000), "invalid-argument")
+  test.error_kind(linux.netlink_route_request(RTM_NEWADDR, 0, bytes.zero(16KiB - 15)?, 1000), "invalid-argument")
 }
