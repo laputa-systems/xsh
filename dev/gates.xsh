@@ -1609,7 +1609,7 @@ proc gate_image(ctx: context.Context, case_id: Str) [fs, process, env, time, err
   }
 }
 
-proc require_laputa_source(ctx: context.Context, root: Str, case_id: Str, expected: Str) [fs, process, env, time, error, io] -> Result[Unit, Error] {
+proc require_laputa_source(ctx: context.Context, root: Str, case_id: Str, expected: Str) [fs, process, env, time, error, io] {
   return Err(ExecutionError.SourceChanged(case_id:)) when bind_laputa_source(ctx, root, case_id)? != expected
 }
 
@@ -1858,7 +1858,7 @@ proc run_tokei_rust(ctx: context.Context, profile: tests.TestProfile, source: St
   }
 }
 
-proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[Str], output: OutputMode, laputa_root: Str?) [fs, process, env, time, error, io] -> Result[Unit, Error] {
+proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[Str], output: OutputMode, laputa_root: Str?) [fs, process, env, time, error, io] {
   let source = if output == Execute { automatic_budget_ns(tier) |> bind_source(ctx, "selection", _)? } else { null }
   let selected_laputa_ids = [id for id in ids if id in laputa_case_ids]
   return Err(PlanError.Invalid(detail: "Laputa root requires an explicit case")) when laputa_root != null and selected_laputa_ids.is_empty()
@@ -2214,7 +2214,7 @@ proc bind_products(ctx: context.Context, profile: tests.TestProfile, products: L
   bindings
 }
 
-proc require_products(ctx: context.Context, profile: tests.TestProfile, bindings: List[ProductBinding], case_id: Str, available_ns: Int) [fs, process, env, time, error, io] -> Result[Unit, Error] {
+proc require_products(ctx: context.Context, profile: tests.TestProfile, bindings: List[ProductBinding], case_id: Str, available_ns: Int) [fs, process, env, time, error, io] {
   let current = bind_products(ctx, profile, [binding.product for binding in bindings], case_id, available_ns)?
   var index = 0
   while index < bindings.len() {
@@ -2237,7 +2237,7 @@ proc bind_source(ctx: context.Context, case_id: Str, available_ns: Int) [fs, pro
   digest
 }
 
-proc require_source(ctx: context.Context, source: Str, case_id: Str, available_ns: Int) [fs, process, env, time, error, io] -> Result[Unit, Error] {
+proc require_source(ctx: context.Context, source: Str, case_id: Str, available_ns: Int) [fs, process, env, time, error, io] {
   return Err(ExecutionError.SourceChanged(case_id:)) when bind_source(ctx, case_id, available_ns)? != source
 }
 
@@ -2328,7 +2328,7 @@ export proc evidence_label(state: EvidenceState) [time, error] -> Result[Str, Er
   }
 }
 
-proc inspect_evidence(ctx: context.Context, profile: tests.TestProfile, plan: CatalogPlan, laputa_root: Str?) [fs, process, env, time, error, io] -> Result[Unit, Error] {
+proc inspect_evidence(ctx: context.Context, profile: tests.TestProfile, plan: CatalogPlan, laputa_root: Str?) [fs, process, env, time, error, io] {
   let source = try { bind_source(ctx, "status", 30000000000)? }
   for entry in plan.cases {
     var observed: LaputaBinding? = null
@@ -2418,7 +2418,7 @@ pure as_native_user(account: NativeUser?, spec: contract.CommandSpec) -> contrac
   }
 }
 
-proc hand_to_native_user(ctx: context.Context, account: NativeUser?, directory: Path) [process, error, io] -> Result[Unit, Error] {
+proc hand_to_native_user(ctx: context.Context, account: NativeUser?, directory: Path) [process, error, io] {
   if let owner = account {
     stages.execute(stages.command("native-user-scratch-owner", ctx.target.triple, "chown",
       ["chown", f"{owner.uid}:{owner.gid}", directory.display()], ctx.root, {}))

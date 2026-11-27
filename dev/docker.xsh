@@ -459,7 +459,7 @@ export proc remove_owned_container(ctx: context.Context, cidfile: Path, query_ti
   Err(ContainerError.Survived(id:))
 }
 
-proc remove_registry(ctx: context.Context, registry: Path) [fs, process, error, io, time] -> Result[Unit, Error] {
+proc remove_registry(ctx: context.Context, registry: Path) [fs, process, error, io, time] {
   return when ! registry.exists()
   var failure: Error? = null
   for entry in fs.children(registry)? {

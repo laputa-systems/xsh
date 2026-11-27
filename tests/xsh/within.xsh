@@ -411,7 +411,7 @@ test test_within_passes_a_mocked_network_call_through { |ctx|
   assert status == Ok(200)
 }
 
-proc check_silent_server_deadlines(first_port: Int, second_port: Int) [net, time, error] -> Result[Unit] {
+proc check_silent_server_deadlines(first_port: Int, second_port: Int) [net, time, error] {
   let started = time.now()
   let propagated = within 200ms {
     net.request({method: "GET", url: f"http://127.0.0.1:{first_port}/"})?.status

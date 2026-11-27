@@ -293,7 +293,7 @@ proc assert_snapshot_read_preserves_state(ready: KeeperReady, before: Bytes, aft
   }
 }
 
-proc release_keeper(handle: ul.Keeper) [fs, net, process, error] -> Result[Unit, Error] {
+proc release_keeper(handle: ul.Keeper) [fs, net, process, error] {
   ul.keeper_send(handle, "release")
   ul.finish_keeper(handle)
   Ok()
@@ -349,7 +349,7 @@ proc merged_columns_json(s: uu.Scene, output: Bytes) [fs, process, env, error] -
   folded.stdout
 }
 
-proc assert_posix_selector_pair_candidate(s: uu.Scene, fixture: IpcKeeper, args: List[Str], candidate: ul.Observed) [fs, process, env, error] -> Result[Unit, Error] {
+proc assert_posix_selector_pair_candidate(s: uu.Scene, fixture: IpcKeeper, args: List[Str], candidate: ul.Observed) [fs, process, env, error] {
   let selectors = [args[0], args[1]]
   let json_output = args.len() == 3 and args[2] == "--json"
   let has_posix_mqueues = "--posix-mqueues" in selectors
@@ -491,7 +491,7 @@ proc run_both_as_user(s: uu.Scene, args: List[Str], uid: Int) [fs, process, env,
   Ok({reference: reference, candidate: candidate})
 }
 
-proc compare_option_alias(s: uu.Scene, prefix: List[Str], long: List[Str], short: List[Str]) [fs, process, env, error] -> Result[Unit, Error] {
+proc compare_option_alias(s: uu.Scene, prefix: List[Str], long: List[Str], short: List[Str]) [fs, process, env, error] {
   let long_pair = run_both(s, prefix.extend(long))?
   let short_pair = run_both(s, prefix.extend(short))?
   ul.compare(long_pair.reference, long_pair.candidate)

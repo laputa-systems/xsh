@@ -60,21 +60,21 @@ proc observe() [process, env, error] -> Result[net_state.State, Error] {
   net_state.observe()?
 }
 
-proc show_links(filter: Str, addresses: Bool) [process, env, error] -> Result[Unit, Error] {
+proc show_links(filter: Str, addresses: Bool) [process, env, error] {
   for line in render_links(observe()?, filter, addresses) {
     print $line
   }
   Ok()
 }
 
-proc show_routes() [process, env, error] -> Result[Unit, Error] {
+proc show_routes() [process, env, error] {
   for line in render_routes(observe()?) {
     print $line
   }
   Ok()
 }
 
-proc change(request: net_state.Change) [process, net, error] -> Result[Unit, Error] {
+proc change(request: net_state.Change) [process, net, error] {
   net_state.apply(request)
 }
 
@@ -116,7 +116,7 @@ proc link_set(name: Str, state_word: Str) [process, env, net, error] -> Result[U
   }
 }
 
-proc address_change(add: Bool, word: Str, name: Str, broadcast: Str?) [process, env, net, error] -> Result[Unit, Error] {
+proc address_change(add: Bool, word: Str, name: Str, broadcast: Str?) [process, env, net, error] {
   let state = observe()?
   let link = device(state, name)?
   let wanted = parsed_prefix(word)?
@@ -172,7 +172,7 @@ pure route_selector(state: net_state.State, words: RouteWords) -> Result[RouteSe
   Ok({family: target.family, destination: target.host, prefix: target.prefix, gateway: words.gateway, ifindex, metric: words.metric})
 }
 
-proc route_change(add: Bool, words: List[Str]) [process, env, net, error] -> Result[Unit, Error] {
+proc route_change(add: Bool, words: List[Str]) [process, env, net, error] {
   let state = observe()?
   let wanted = route_selector(state, route_words(words)?)?
   if !add {

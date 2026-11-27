@@ -60,7 +60,7 @@ proc interrupt(ctx: TestContext, signal: Str) [fs, process, time, error] -> Resu
   Ok({status, stdout: out.read_text()?, stderr: err.read_text()?})
 }
 
-proc wait_for_marker(marker: Path, handle: ProcessHandle, description: Str, started: Int) [fs, process, time, error] -> Result[Unit] {
+proc wait_for_marker(marker: Path, handle: ProcessHandle, description: Str, started: Int) [fs, process, time, error] {
   while ! marker.exists() {
     if time.now() - started >= 15000 {
       handle.cancel(signal: "KILL", kill_after: 0ms)

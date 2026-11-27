@@ -247,7 +247,7 @@ db.close()?
   assert "sqlite-secret-972" not in trace.stderr
 }
 
-proc sqlite_fails_after_write(file: Path) [fs, error] -> Result[Unit] {
+proc sqlite_fails_after_write(file: Path) [fs, error] {
   with db = sqlite.open(file)? {
     db.begin()?
     let _ = db.execute("INSERT INTO item VALUES (3)")?

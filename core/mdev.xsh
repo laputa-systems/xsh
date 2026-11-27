@@ -467,7 +467,7 @@ pure build_alias(pattern: Str, device_name: Bytes, captures: Captures) -> Bytes 
   output
 }
 
-proc handle_event(paths: Paths, rules: List[Rule], event: Event) [fs, process, env, error, time, io, net] -> Result[Unit] {
+proc handle_event(paths: Paths, rules: List[Rule], event: Event) [fs, process, env, error, time, io, net] {
   return when event.action == .DeviceOther
   let next_sequence = sequence_next(paths, event.env)?
   let result = handle_event_rules(paths, rules, event)
@@ -506,7 +506,7 @@ proc sequence_next(paths: Paths, event_env: Map[Str, Bytes]) [fs, time, error] -
   }
 }
 
-proc handle_event_rules(paths: Paths, rules: List[Rule], event: Event) [fs, process, env, error, time, io, net] -> Result[Unit] {
+proc handle_event_rules(paths: Paths, rules: List[Rule], event: Event) [fs, process, env, error, time, io, net] {
   var matched = false
   for rule in rules {
     let captures = rule_matches(rule, event)?
@@ -523,7 +523,7 @@ proc handle_event_rules(paths: Paths, rules: List[Rule], event: Event) [fs, proc
   Ok()
 }
 
-proc apply_rule(paths: Paths, event: Event, rule: Rule, captures: Captures) [fs, process, env, error, io, time] -> Result[Unit] {
+proc apply_rule(paths: Paths, event: Event, rule: Rule, captures: Captures) [fs, process, env, error, io, time] {
   let resolved = resolve_node(rule, event.device_name.bytes(), captures)?
   if event.action == .DeviceAdd and ! resolved.suppressed {
     if let kind = event.kind {
@@ -545,7 +545,7 @@ proc apply_rule(paths: Paths, event: Event, rule: Rule, captures: Captures) [fs,
   Ok()
 }
 
-proc create_device(paths: Paths, name: Bytes, spec: DeviceSpec) [fs, error] -> Result[Unit] {
+proc create_device(paths: Paths, name: Bytes, spec: DeviceSpec) [fs, error] {
   let target = path_join(paths.dev_root, name)?
   ensure_parent(target)
   if paths.plain_files {
@@ -562,18 +562,18 @@ proc create_device(paths: Paths, name: Bytes, spec: DeviceSpec) [fs, error] -> R
   Ok()
 }
 
-proc create_device_link(paths: Paths, device_name: Bytes, node_name: Bytes) [fs, error] -> Result[Unit] {
+proc create_device_link(paths: Paths, device_name: Bytes, node_name: Bytes) [fs, error] {
   let link_path = path_join(paths.dev_root, device_name)?
   ensure_parent(link_path)
   remove_existing(link_path)
   link_path.symlink(to: node_name as Path)
 }
 
-proc remove_node(paths: Paths, name: Bytes) [fs, error] -> Result[Unit] {
+proc remove_node(paths: Paths, name: Bytes) [fs, error] {
   remove_existing(path_join(paths.dev_root, name)?)
 }
 
-proc ensure_parent(target: Path) [fs, error] -> Result[Unit] {
+proc ensure_parent(target: Path) [fs, error] {
   ensure_directory(target.parent())
 }
 
@@ -612,7 +612,7 @@ proc remove_existing(target: Path) [fs, error] -> Result[Unit] {
   }
 }
 
-proc run_rule_command(command: CommandRule, event_env: Map[Str, Bytes], node_name: Bytes) [fs, process, env, error] -> Result[Unit] {
+proc run_rule_command(command: CommandRule, event_env: Map[Str, Bytes], node_name: Bytes) [fs, process, env, error] {
   let environment = event_env.set("MDEV", node_name)
   let words = [p"/bin/sh", p"-c", p"umask 000; exec /bin/sh -c \"$1\" sh", p"mdev", command.command as Path]
   let status = process.run(process.command_argv(p"/bin/sh", words, env: environment))?
@@ -620,7 +620,7 @@ proc run_rule_command(command: CommandRule, event_env: Map[Str, Bytes], node_nam
   Ok()
 }
 
-proc write_fd_all(fd: Int, data: Bytes) [process, net, error] -> Result[Unit] {
+proc write_fd_all(fd: Int, data: Bytes) [process, net, error] {
   var offset = 0
   while offset < data.len() {
     let written = unix.write_fd(fd, data[offset..])?
@@ -630,7 +630,7 @@ proc write_fd_all(fd: Int, data: Bytes) [process, net, error] -> Result[Unit] {
   Ok()
 }
 
-proc maybe_load_firmware(paths: Paths, event: Event) [fs, process, env, error, time, net] -> Result[Unit] {
+proc maybe_load_firmware(paths: Paths, event: Event) [fs, process, env, error, time, net] {
   let firmware_name_result = event.env.get("FIRMWARE")
   return when firmware_name_result is Err(_)
   let firmware_name = firmware_name_result?
@@ -667,7 +667,7 @@ proc read_firmware(fd: Int) [process, net, error] -> Result[Bytes] {
   Ok(data)
 }
 
-proc run_scan(paths: Paths, rules: List[Rule]) [fs, process, env, error, time, io, net] -> Result[Unit] {
+proc run_scan(paths: Paths, rules: List[Rule]) [fs, process, env, error, time, io, net] {
   let root = path_join(paths.sysfs_root, b"dev")?
   var pending: List[Path] = [root]
   var visited: Map[Path, Bool] = {}
@@ -740,7 +740,7 @@ proc start_daemon_worker() [process, error] -> Result[Int] {
   status?.shell_code() ?? Ok(0)
 }
 
-proc mdev_daemon_worker(detached: Bool) [fs, process, env, error, io, time, net] -> Result[Unit] {
+proc mdev_daemon_worker(detached: Bool) [fs, process, env, error, io, time, net] {
   let signals = ["HUP", "INT", "TERM"]
   unix.signal_setup(signals)
   var ready_fd: Int? = null
@@ -780,7 +780,7 @@ proc open_uevent_socket() [process, net, error] -> Result[Int] {
   Ok(socket)
 }
 
-proc daemon_loop(socket: Int, paths: Paths, rules: List[Rule]) [fs, process, env, error, io, time, net] -> Result[Unit] {
+proc daemon_loop(socket: Int, paths: Paths, rules: List[Rule]) [fs, process, env, error, io, time, net] {
   var current_rules = rules
   loop {
     let pending = unix.take_signals()?
@@ -804,13 +804,13 @@ proc reload_rules(paths: Paths, current: List[Rule]) [fs, io, error] -> Result[L
   }
 }
 
-proc report_daemon_error(message: Str) [io, error] -> Result[Unit] {
+proc report_daemon_error(message: Str) [io, error] {
   eprint $message
   io.flush_stderr()
   Ok()
 }
 
-proc receive_daemon_event(socket: Int, paths: Paths, rules: List[Rule]) [fs, process, env, error, io, time, net] -> Result[Unit] {
+proc receive_daemon_event(socket: Int, paths: Paths, rules: List[Rule]) [fs, process, env, error, io, time, net] {
   let constants = linux.net_constants()
   let message_result = linux.recvfrom(socket, UEVENT_BUFFER_SIZE, constants.MSG_DONTWAIT.bit_or(constants.MSG_TRUNC))
   if let Err(problem) = message_result {

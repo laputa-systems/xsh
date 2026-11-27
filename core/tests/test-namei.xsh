@@ -2,14 +2,14 @@ use lib.gnu
 use support.uu
 use support.util_linux as ul
 
-proc parity(s: uu.Scene, args: List[Str], vars: Record = {}) [fs, process, env, error] -> Result[Unit, Error] {
+proc parity(s: uu.Scene, args: List[Str], vars: Record = {}) [fs, process, env, error] {
   let reference = ul.reference(s, "namei", args, timeout: 5s, vars:)?
   let candidate = uu.invoke(s, "namei", args, vars:, timeout: 5s)?
   ul.compare(reference, candidate)
   Ok()
 }
 
-proc parity_paths(s: uu.Scene, args: List[Path], vars: Record = {}) [fs, process, env, error] -> Result[Unit, Error] {
+proc parity_paths(s: uu.Scene, args: List[Path], vars: Record = {}) [fs, process, env, error] {
   let reference = ul.reference_paths(s, "namei", args, timeout: 5s, vars:)?
   let candidate = uu.invoke_paths(s, "namei", args, vars:, timeout: 5s)?
   ul.compare(reference, candidate)

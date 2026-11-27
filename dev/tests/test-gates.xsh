@@ -8,7 +8,7 @@ use internal as container_internal
 use test_workflows as tests
 use unix
 
-proc init_gate_repository(root: Path, repository: Path) [fs, process, env, error] -> Result[Unit, Error] {
+proc init_gate_repository(root: Path, repository: Path) [fs, process, env, error] {
   let dev = fp"{root}/dev"
   dev.mkdir()
   fp"{dev}/gate_source.py".write(fp"{repository}/dev/gate_source.py".read_bytes()?)
@@ -21,7 +21,7 @@ proc init_gate_repository(root: Path, repository: Path) [fs, process, env, error
   open_fixture_to_native_user(root)
 }
 
-proc open_fixture_to_native_user(root: Path) [fs, process, error] -> Result[Unit, Error] {
+proc open_fixture_to_native_user(root: Path) [fs, process, error] {
   return when unix.id()?.euid != 0
   fp"{root}/.work/tmp".mkdir()
   for directory in [root, fp"{root}/.work", fp"{root}/.work/tmp", root.parent()] {
@@ -31,7 +31,7 @@ proc open_fixture_to_native_user(root: Path) [fs, process, error] -> Result[Unit
   }
 }
 
-proc hand_to_native_user(root: Path) [fs, process, env, error] -> Result[Unit, Error] {
+proc hand_to_native_user(root: Path) [fs, process, env, error] {
   return when unix.id()?.euid != 0
   fp"{root}/.work/tmp".mkdir()
   let owner = f"{env.get("HOST_UID")?.trim()}:{env.get("HOST_GID")?.trim()}"
@@ -41,13 +41,13 @@ proc hand_to_native_user(root: Path) [fs, process, env, error] -> Result[Unit, E
   }
 }
 
-proc open_to_native_user(directory: Path) [process, error] -> Result[Unit, Error] {
+proc open_to_native_user(directory: Path) [process, error] {
   return when unix.id()?.euid != 0
   let changed = run.capture --text chmod -R a+rwX $directory
   guard changed.status.shell_code()? == 0 else { fail f"cannot open {directory} to the native test user: {changed.stderr}" }
 }
 
-proc init_laputa_gate_repository(root: Path, repository: Path) [fs, process, env, error] -> Result[Unit, Error] {
+proc init_laputa_gate_repository(root: Path, repository: Path) [fs, process, env, error] {
   init_gate_repository(root, repository)
   for entry in fs.children(fp"{repository}/dev/performance")? {
     if entry.name.ends_with(".py") and entry.kind == "file" {

@@ -44,7 +44,7 @@ proc compared(s: uu.Scene, args: List[Str], vars: Record = {}) [fs, process, env
   Ok(candidate)
 }
 
-proc parity(s: uu.Scene, args: List[Str], vars: Record = {}) [fs, process, env, error] -> Result[Unit, Error] {
+proc parity(s: uu.Scene, args: List[Str], vars: Record = {}) [fs, process, env, error] {
   let _ = compared(s, args, vars:)?
   Ok()
 }
@@ -61,7 +61,7 @@ proc compared_with_stdout_dump(s: uu.Scene, args: List[Str], vars: Record = {}) 
   Ok(candidate)
 }
 
-proc rejected(s: uu.Scene, args: List[Str]) [fs, process, env, error] -> Result[Unit, Error] {
+proc rejected(s: uu.Scene, args: List[Str]) [fs, process, env, error] {
   let reference = ul.reference(s, "lslocks", args, timeout: 5s)?
   let candidate = uu.invoke(s, "lslocks", args, timeout: 5s)?
   let invocation = args.join(" ")
@@ -73,7 +73,7 @@ proc rejected(s: uu.Scene, args: List[Str]) [fs, process, env, error] -> Result[
   Ok()
 }
 
-proc upstream_lock_case(s: uu.Scene, method: Str, holders: Bool) [fs, process, env, net, time, error] -> Result[Unit, Error] {
+proc upstream_lock_case(s: uu.Scene, method: Str, holders: Bool) [fs, process, env, net, time, error] {
   let lock_path = uu.at(s, f"lock-{method}")
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   let descriptor_mode = if holders { "duplicate" } else { "none" }
@@ -132,7 +132,7 @@ proc upstream_lock_case(s: uu.Scene, method: Str, holders: Bool) [fs, process, e
   Ok()
 }
 
-proc blocked_lock_case(s: uu.Scene, method: Str) [fs, process, env, net, time, error] -> Result[Unit, Error] {
+proc blocked_lock_case(s: uu.Scene, method: Str) [fs, process, env, net, time, error] {
   let lock_path = uu.at(s, f"blocked-{method}")
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   let owner = ul.start_keeper(s, script, ["hold", method, lock_path.display(), "none"])?
@@ -177,7 +177,7 @@ proc blocked_lock_case(s: uu.Scene, method: Str) [fs, process, env, net, time, e
   Ok()
 }
 
-proc all_columns_json_case(s: uu.Scene) [fs, process, env, net, time, error] -> Result[Unit, Error] {
+proc all_columns_json_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-r-"
   let lock_path = uu.at(s, f"json-{method}")
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
@@ -208,7 +208,7 @@ proc all_columns_json_case(s: uu.Scene) [fs, process, env, net, time, error] -> 
   Ok()
 }
 
-proc byte_size_case(s: uu.Scene) [fs, process, env, net, time, error] -> Result[Unit, Error] {
+proc byte_size_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-size"
   let lock_path = uu.at(s, f"bytes-{method}")
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
@@ -233,7 +233,7 @@ proc byte_size_case(s: uu.Scene) [fs, process, env, net, time, error] -> Result[
   Ok()
 }
 
-proc ranged_lock_case(s: uu.Scene, method: Str, expected: List[Str]) [fs, process, env, net, time, error] -> Result[Unit, Error] {
+proc ranged_lock_case(s: uu.Scene, method: Str, expected: List[Str]) [fs, process, env, net, time, error] {
   let lock_path = uu.at(s, f"ranges-{method}")
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   let keeper = ul.start_keeper(s, script, ["hold", method, lock_path.display(), "none"])?
@@ -258,7 +258,7 @@ proc ranged_lock_case(s: uu.Scene, method: Str, expected: List[Str]) [fs, proces
   Ok()
 }
 
-proc filtered_lock_case(s: uu.Scene) [fs, process, env, net, time, error] -> Result[Unit, Error] {
+proc filtered_lock_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-size"
   let lock_path = uu.at(s, f"filter-{method}")
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
@@ -307,7 +307,7 @@ pure scene_rows(s: uu.Scene, lines: List[Str]) -> List[Str] {
   [lines[0], @[line for line in lines[1..] if s.root.display() in line]]
 }
 
-proc selected_lock_rows_case(s: uu.Scene) [fs, process, env, net, time, error] -> Result[Unit, Error] {
+proc selected_lock_rows_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   let first_path = uu.at(s, "rows-first")
   let second_path = uu.at(s, "rows-second")
@@ -354,7 +354,7 @@ proc selected_lock_rows_case(s: uu.Scene) [fs, process, env, net, time, error] -
   Ok()
 }
 
-proc output_lock_modes_case(s: uu.Scene) [fs, process, env, net, time, error] -> Result[Unit, Error] {
+proc output_lock_modes_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-r-"
   let lock_path = uu.at(s, f"output-{method}")
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
@@ -391,7 +391,7 @@ proc output_lock_modes_case(s: uu.Scene) [fs, process, env, net, time, error] ->
   Ok()
 }
 
-proc json_environment_case(s: uu.Scene) [fs, process, env, net, time, error] -> Result[Unit, Error] {
+proc json_environment_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-r-"
   let lock_path = uu.at(s, f"json-environment-{method}")
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
@@ -425,7 +425,7 @@ proc json_environment_case(s: uu.Scene) [fs, process, env, net, time, error] -> 
   Ok()
 }
 
-proc deleted_path_and_owner_exit_case(s: uu.Scene) [fs, process, env, net, time, error] -> Result[Unit, Error] {
+proc deleted_path_and_owner_exit_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-r-"
   let lock_path = uu.at(s, f"deleted-{method}")
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
@@ -447,7 +447,7 @@ proc deleted_path_and_owner_exit_case(s: uu.Scene) [fs, process, env, net, time,
   Ok()
 }
 
-proc path_escaping_case(s: uu.Scene) [fs, process, env, net, time, error] -> Result[Unit, Error] {
+proc path_escaping_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-r-"
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   let escaped = uu.at(s, "space name\ttab\nline\\slash")
@@ -516,7 +516,7 @@ proc path_escaping_case(s: uu.Scene) [fs, process, env, net, time, error] -> Res
   Ok()
 }
 
-proc reference_path_case(s: uu.Scene) [fs, process, env, net, time, error] -> Result[Unit, Error] {
+proc reference_path_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-r-"
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   let escaped = uu.at(s, "space name\ttab\nline\\slash")
@@ -1199,7 +1199,7 @@ test test_lslocks_review6_empty_cells { |ctx|
   ul.finish_keeper(keeper)
 }
 
-proc empty_cell_comparisons(s: uu.Scene, column: Str, blocked: Bool) [fs, process, env, net, time, error] -> Result[Unit, Error] {
+proc empty_cell_comparisons(s: uu.Scene, column: Str, blocked: Bool) [fs, process, env, net, time, error] {
   ul.require_private_namespace()
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   let lock_path = uu.at(s, "empty-comparisons")

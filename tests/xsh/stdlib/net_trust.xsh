@@ -1,6 +1,6 @@
 const valid_root_bundle = b"-----BEGIN CERTIFICATE-----\nMIIBiTCCAS+gAwIBAgIUYzdXOaaSy4+qMqBhCb1RlSx+uskwCgYIKoZIzj0EAwIw\nETEPMA0GA1UEAwwGcm9vdC1hMCAXDTI2MTAyMTE2NDQyMloYDzIxMjYwOTI3MTY0\nNDIyWjARMQ8wDQYDVQQDDAZyb290LWEwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNC\nAARcP2UyLdgkd5fYxeNJTsg4NzPis/YuI9aOpSQdh39Xg0ABt9fuakMI/yaRMzjH\n9IOJ48a47y/CETqeHPm1jqaFo2MwYTAdBgNVHQ4EFgQUwZF2LXHG9HCa0fHnqlZG\nZQvt77AwHwYDVR0jBBgwFoAUwZF2LXHG9HCa0fHnqlZGZQvt77AwDwYDVR0TAQH/\nBAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwCgYIKoZIzj0EAwIDSAAwRQIgdKlanzXx\nwTyOI1EX6qrW7L/SbQFbLo/bjxfrkMjLUS8CIQD4LQ8LDeEzq1LSK49qc8Uy/n0a\nxAPXzKgnnPJo3S06Qg==\n-----END CERTIFICATE-----\n"
 
-proc check_root_bundle(pem: Bytes) [] -> Result[Unit] {
+proc check_root_bundle(pem: Bytes) [] {
   net.validate_root_bundle(pem)
 }
 

@@ -91,7 +91,7 @@ proc same_entry(entry: Path, dev: Int, ino: Int) [fs, error] -> Result[Bool, Err
   Ok(now.dev == dev and now.ino == ino)
 }
 
-proc quarantine_stale(temporary: Path, target: Path, dev: Int, ino: Int, shown: Path) [fs, error] -> Result[Unit, Error] {
+proc quarantine_stale(temporary: Path, target: Path, dev: Int, ino: Int, shown: Path) [fs, error] {
   let quarantine = fp"{temporary}.stale"
   fs.rename_noreplace(target, quarantine)
   if ! same_entry(quarantine, dev, ino) {
@@ -108,7 +108,7 @@ proc quarantine_stale(temporary: Path, target: Path, dev: Int, ino: Int, shown: 
   quarantine.unlink()
 }
 
-proc replace_stale(temporary: Path, target: Path, shown: Path) [fs, process, net, io, error] -> Result[Unit, Error] {
+proc replace_stale(temporary: Path, target: Path, shown: Path) [fs, process, net, io, error] {
   let seen = fs.stat(target)?
   if seen.kind != "socket" {
     return Err(refuse(f"{shown} exists and is a {seen.kind}, not a socket"))
