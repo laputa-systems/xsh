@@ -796,7 +796,7 @@ proc declared_harnesses(directory: Path) [fs, error] -> Result[List[RustHarness]
   let name = package.get("name")?.require(Str)?
   var found: List[RustHarness] = []
   found += [{package: name, harness: "lib"}] when fp"{directory}/src/lib.rs".exists()
-  var declared: List[Str] = []
+  var declared = []
   if "test" in manifest.keys() {
     for entry in manifest.get("test")?.require(List[Record])? {
       declared += [entry.get("name")?.require(Str)?]
@@ -1479,7 +1479,7 @@ test test_lane_scope_tables_name_declared_tests_once {
   for exclusion in gate_lane.lane_exclusions {
     declared += exclusion.tests
   }
-  var seen: List[Str] = []
+  var seen = []
   for id in declared {
     assert id not in seen, f"{id} is declared twice"
     seen += [id]

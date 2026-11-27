@@ -8,7 +8,7 @@ test test_env_overlay_joins_a_path_list_and_reads_it_back {
   }
 
   # An empty entry is kept, and an empty list is the empty value.
-  let none: List[Path] = []
+  let none = []
   env ({XSH_PATH_LIST: [p"/a", p"", p"/b"], XSH_PATH_LIST_EMPTY: none}) {
     assert e"XSH_PATH_LIST"? == "/a::/b"
     assert e"XSH_PATH_LIST_EMPTY"? == ""

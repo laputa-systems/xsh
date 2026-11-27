@@ -358,7 +358,7 @@ proc event_from_environment(paths: Paths, values: Map[Str, Bytes]) [fs, error] -
   for name in uevent_env.keys() {
     if event_env.get(name) is Err(_) { event_env = event_env.set(name, uevent_env.get(name) ?? b"") }
   }
-  var subsystem: Str? = null
+  var subsystem = null
   if let Ok(value) = event_env.get("SUBSYSTEM") {
     if let Ok(name) = value.utf8() { subsystem = name }
   }
@@ -645,7 +645,7 @@ proc maybe_load_firmware(paths: Paths, event: Event) [fs, process, env, error, t
   let loading_fd = unix.open_fd(loading_path, write: true)?
   defer unix.close_fd(loading_fd)
   let firmware_fd = unix.open_fd(firmware_path)
-  var firmware: Bytes? = null
+  var firmware = null
   if let Ok(fd) = firmware_fd {
     defer unix.close_fd(fd)
     firmware = read_firmware(fd)?
@@ -746,7 +746,7 @@ proc start_daemon_worker() [process, error] -> Result[Int] {
 proc mdev_daemon_worker(detached: Bool) [fs, process, env, error, io, time, net] {
   let signals = ["HUP", "INT", "TERM"]
   unix.signal_setup(signals)
-  var ready_fd: Int? = null
+  var ready_fd = null
   var ready_open = true
   if detached {
     let notification_text = env.get("NOTIFY_FD")?

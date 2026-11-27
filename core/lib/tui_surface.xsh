@@ -204,7 +204,7 @@ export pure clip_rect(surface: Surface, rectangle: Rect) -> Result[Surface, Erro
     tui.cell_right_pad(tui.cell_slice(surface.lines[y], area.x, area.width), area.width)
     for y in range(area.y, area.y + area.height)
   ]
-  var styles: List[Str] = []
+  var styles = []
   for y in range(area.y, area.y + area.height) {
     styles += [if y < surface.styles.len() { surface.styles[y] } else { "" }]
   }
@@ -471,7 +471,7 @@ export pure clip_start(text: Str, maximum: Int) -> Str {
   return text when tui.cell_width(text) <= maximum
   return "" when maximum == 0
   let clusters = glyph_clusters(text)
-  var kept: List[Str] = []
+  var kept = []
   var used = 0
   var index = clusters.len()
   while index > 0 {
@@ -681,7 +681,7 @@ export pure cell_clear(screen: CellScreen, area: Rect) -> CellScreen {
       if y >= start_y and y < end_y {
         let row = screen.texts[y]
         let span = erase_span(row, screen.width, start_x, end_x)
-        let blanks: List[Str] = [" " for _ in range(span.stop - span.start)]
+        let blanks = [" " for _ in range(span.stop - span.start)]
         yield [@row[..span.start], @blanks, @row[span.stop..]]
       } else {
         yield screen.texts[y]
@@ -693,7 +693,7 @@ export pure cell_clear(screen: CellScreen, area: Rect) -> CellScreen {
       if y >= start_y and y < end_y {
         let row = screen.styles[y]
         let span = erase_span(screen.texts[y], screen.width, start_x, end_x)
-        let blanks: List[Str] = [PLAIN_STYLE for _ in range(span.stop - span.start)]
+        let blanks = [PLAIN_STYLE for _ in range(span.stop - span.start)]
         yield [@row[..span.start], @blanks, @row[span.stop..]]
       } else {
         yield screen.styles[y]

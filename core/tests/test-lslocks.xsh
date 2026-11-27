@@ -1306,7 +1306,7 @@ test test_lslocks_descriptor_device_collision { |ctx|
   assert (run.capture --text mount -t tmpfs none $mountpoint).status.exited_with(0)
   defer { run.status umount $mountpoint }
   let null_inode = fs.stat(p"/dev/null", follow_symlinks: true)?.ino
-  var target: Path? = null
+  var target = null
   for index in range(20) {
     let file = fp"{mountpoint}/{index}"
     file.write("hello")

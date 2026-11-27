@@ -266,8 +266,8 @@ test test_mountpoint_show_deleted_working_directory { |ctx|
     let args = [p"--show", target]
     let reference_words = ul.reference_argv(s, "mountpoint", args)?
     let candidate_words = uu.argv(s, "mountpoint", args)?
-    var outputs: List[Bytes] = []
-    var errors: List[Bytes] = []
+    var outputs = []
+    var errors = []
     for words in [reference_words, candidate_words] {
       let directory = uu.at(s, "deleted-cwd")
       directory.mkdir()

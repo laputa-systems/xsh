@@ -30,7 +30,7 @@ pure state_from(text: Str) -> model.State {
 export proc tree(root: Path, excludes: List[Path] = [], name: Bytes? = null) [fs, error] -> Result[model.Tree, Error] {
   let entries = fs.scan(root, exclude: excludes)?
   var built = model.empty()
-  var directories: List[Int] = []
+  var directories = []
   for record in entries {
     if record.done {
       guard !directories.is_empty() else {

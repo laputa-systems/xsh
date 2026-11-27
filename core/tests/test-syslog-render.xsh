@@ -105,7 +105,7 @@ test test_every_single_byte_datagram_renders_one_well_formed_line {
 proc generated(seed: Int, count: Int) -> List[Bytes] {
   const alphabet = [0, 10, 13, 34, 92, 9, 255, 128, 194, 226, 60, 62, 49, 51, 32, 58, 91, 93, 97, 98, 127, 1, 77, 111]
   var state = seed
-  var datagrams: List[Bytes] = []
+  var datagrams = []
   for _ in range(count) {
     state = (state * 1103515245 + 12345) % 2147483648
     let length = state / 65536 % 200

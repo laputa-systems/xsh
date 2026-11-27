@@ -294,9 +294,9 @@ proc holders_for_lock(fallback: List[DescriptorLock], lock: KernelLock) [fs] -> 
 
 pure mount_fallback(lock: KernelLock, content: Bytes) -> Bytes? {
   let device = bytes.from_text(f"{lock.major}:{lock.minor}")
-  var target: Bytes? = null
+  var target = null
   for line in content.lines() {
-    var fields: List[Bytes] = []
+    var fields = []
     var start = 0
     for index in range(line.len()) {
       if line.byte_at(index) == 32 {
@@ -366,7 +366,7 @@ proc collect(no_inaccessible: Bool) [fs, process, error] -> List[Lock] {
       } else { 0 }
       let visible_path: Bytes? = if lock_path != null { lock_path } else if no_inaccessible { null } else { mount_fallback(lock, mountinfo) }
       continue when no_inaccessible and visible_path == null
-      var blocker: Int? = null
+      var blocker = null
       if lock.blocked {
         for held in locks {
           if held.id == lock.id and ! held.blocked {
@@ -926,8 +926,8 @@ pure pad_right(value: Str, width: Int) -> Str {
 }
 
 pure render_table(columns: List[Str], locks: List[Lock], headings: Bool, raw: Bool, as_bytes: Bool, notruncate: Bool, terminal: Bool, terminal_width: Int, byte_locale: Bool) -> Bytes {
-  let values: List[List[Bytes]] = [[table_value(lock, column, as_bytes, raw) for column in columns] for lock in locks]
-  let data: List[List[Str]] = [[safe_table_text(values[row_index][index], columns[index], byte_locale) for index in range(columns.len())] for row_index in range(values.len())]
+  let values = [[table_value(lock, column, as_bytes, raw) for column in columns] for lock in locks]
+  let data = [[safe_table_text(values[row_index][index], columns[index], byte_locale) for index in range(columns.len())] for row_index in range(values.len())]
   var widths = table_width(columns, data, headings)
   var output_width = columns.len() - 1
   for width in widths { output_width += width }
@@ -974,8 +974,8 @@ pure render_table(columns: List[Str], locks: List[Lock], headings: Bool, raw: Bo
       }
     }
     for line_index in range(line_count) {
-      var rendered_cells: List[Str] = []
-      var raw_cells: List[Bytes] = []
+      var rendered_cells = []
+      var raw_cells = []
       for index in range(row.len()) {
         let value = if heading {
           row[index]
@@ -1136,7 +1136,7 @@ pure json_output(locks: List[Lock], columns: List[Str], as_bytes: Bool, mode: St
   for index in range(locks.len()) {
     let lock = locks[index]
     var rendered_lock = lock
-    var path_override: Str? = null
+    var path_override = null
     if let path_bytes = lock.path {
       if path_bytes.utf8() is Err(_) {
         let marker = json_path_marker(index)
@@ -1196,7 +1196,7 @@ proc validate_early(argv: List[Str], permute: Bool) [process, env, io, error] {
   while index < argv.len() {
     let argument = argv[index]
     return when argument == "--"
-    var options: List[Str] = []
+    var options = []
     var attached = ""
     var has_attached = false
     if argument.starts_with("--") {
@@ -1301,7 +1301,7 @@ export proc main(...arguments: List[Bytes]) [fs, process, env, error, io] {
       }
     }
     var value_kind = ""
-    var raw_value: Bytes? = null
+    var raw_value = null
     if word.starts_with(b"--output=") { value_kind = "output"; raw_value = word[9..] }
     if word.starts_with(b"--pid=") { value_kind = "pid"; raw_value = word[6..] }
     if word in [b"--output", b"--pid"] and raw_index < arguments.len() {

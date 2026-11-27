@@ -242,7 +242,7 @@ test test_lsmem_rooted_non_utf8_sysroot_arguments_match_reference { |ctx|
   let _ = fs.copy_tree(source, raw_root, overwrite: true, follow_symlinks: false)?
   let long_attached = bytes.concat([b"--sysroot=", raw_root.bytes()]) as Path
   let short_attached = bytes.concat([b"-s", raw_root.bytes()]) as Path
-  let cases: List[List[Path]] = [
+  let cases = [
     [long_attached, p"--summary=only"],
     [short_attached, p"--summary=only"],
     [p"--sysroot", raw_root, p"--summary=only"],

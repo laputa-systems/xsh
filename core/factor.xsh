@@ -1502,7 +1502,7 @@ proc main(...argv: List[Str]) [process, env, error, io] {
     }
   }
 
-  var out: List[Str] = []
+  var out = []
   var failed = false
 
   for raw in tokens {

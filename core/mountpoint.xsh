@@ -82,7 +82,7 @@ proc parse_options(argv: List[Str], raw: List[gnu.RawArgument]) [process, env, i
       opts = {...opts, operands: opts.operands.extend([word])}
       continue
     }
-    var flags: List[Str] = []
+    var flags = []
     if word.starts_with("--") {
       let body = word.byte_slice(2)
       let typed = body.split("=")[0]

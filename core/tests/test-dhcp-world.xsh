@@ -60,7 +60,7 @@ test test_the_veth_peer_is_created_with_the_requested_name_in_the_server_namespa
 }
 
 proc live_support_pids(dir: Path) [process, time, error] -> Result[List[Str]] {
-  var pids: List[Str] = []
+  var pids = []
   var waited = 0
   while waited <= 3000 {
     let rows: List[ProcessEntry] = process.list()? |> collect

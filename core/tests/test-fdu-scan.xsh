@@ -44,7 +44,7 @@ test test_fdu_indexed_scan_with_exclusions_omits_excluded_paths { |ctx|
   fp"{root}/keep/file.txt".write("kept")
   fp"{root}/omit/file.txt".write("omitted")
   let tree = scan.tree(root, excludes: [p"omit"])?
-  let names: List[Str] = [tree.nodes[id].name.utf8() ?? "" for id in model.children(tree, tree.root)]
+  let names = [tree.nodes[id].name.utf8() ?? "" for id in model.children(tree, tree.root)]
   assert "keep" in names
   assert "omit" not in names
   assert tree.nodes[tree.root].state == .Incomplete

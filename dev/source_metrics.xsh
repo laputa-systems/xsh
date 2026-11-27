@@ -1483,7 +1483,7 @@ export proc measure_with_allowances(root: Path, source_roots: List[Str]) [fs, er
       }
     }
   }
-  var owner_sensitive: Map[Bool] = {
+  var owner_sensitive = {
     scan.count.path: (scan.modules |> where .directory != .path_directory |> count()) > 0
     for scan in scans
   }

@@ -175,8 +175,8 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   var ids: Map[Str, Int] = {}
   var labels = []
   var keys = []
-  var succ: List[List[Int]] = []
-  var preds: List[Int] = []
+  var succ = []
+  var preds = []
   var ends = []
   let text_mode = data.utf8() is Ok(_)
 
