@@ -39,6 +39,14 @@ export error TargetError = Unsupported(target: Str)
 ## The ordinary local distribution target.
 export const default_triple = "x86_64-unknown-linux-musl"
 
+## Static-link flags for a Linux build linked by the host C compiler driver,
+## which needs the `-Wl,` form of the symbol aliases the container adapter
+## translates, and mold because GNU ld rejects an alias to an unreferenced
+## symbol.
+export const host_driver_rustflags = "-C target-feature=+crt-static -C link-arg=-fuse-ld=mold -C link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf -C link-arg=-Wl,--defsym=__isoc23_strtol=strtol"
+
+const linux_test_rustflags = "-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol"
+
 ## Returns the host-native target triple used when TARGET is unset.
 export pure host_default_triple(os: HostOs, arch: HostArch) -> Result[Str, Error] {
   return "x86_64-unknown-linux-musl" when os == Linux and arch == X86_64
@@ -307,19 +315,11 @@ export pure cflags_variable(triple: Str) -> Result[Str, Error] {
   }
 }
 
-## Static-link flags for a Linux build linked by the host C compiler driver,
-## which needs the `-Wl,` form of the symbol aliases the container adapter
-## translates, and mold because GNU ld rejects an alias to an unreferenced
-## symbol.
-export const host_driver_rustflags = "-C target-feature=+crt-static -C link-arg=-fuse-ld=mold -C link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf -C link-arg=-Wl,--defsym=__isoc23_strtol=strtol"
-
 ## Uses C-driver forwarding for the two musl symbol aliases.
 export pure mold_driver_rustflags(flags: Str) -> Str {
   flags.replace("link-arg=--defsym=__isoc23_sscanf=sscanf", with: "link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf")
     .replace("link-arg=--defsym=__isoc23_strtol=strtol", with: "link-arg=-Wl,--defsym=__isoc23_strtol=strtol")
 }
-
-const linux_test_rustflags = "-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol"
 
 ## Produces the static-link flags needed by Linux container test builds.
 export pure docker_test_env(triple: Str) -> Result[Record, Error] {

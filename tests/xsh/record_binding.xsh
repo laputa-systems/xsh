@@ -15,6 +15,9 @@ let {driver_value_block} = {
   {driver_value_block: local}
 }
 
+const constant_manifest = {name: "core", build: {jobs: 3}}
+const constant_entries = [{name: "first"}, {name: "second"}]
+
 test test_driver_record_binding_keeps_initializer_local_values {
   assert driver_value_block == 7
 }
@@ -324,9 +327,7 @@ test test_nested_record_binding_keeps_selected_field_types { |ctx|
   assert discards.stderr == "", discards.stderr
 }
 
-const constant_manifest = {name: "core", build: {jobs: 3}}
 let {name: constant_name, build: {jobs: constant_jobs}} = constant_manifest
-const constant_entries = [{name: "first"}, {name: "second"}]
 
 test test_driver_record_binding_uses_checked_constant_types {
   assert constant_name == "core"

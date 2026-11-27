@@ -9,6 +9,50 @@ type Fixture = {
   timeout_ms: Int,
 }
 
+const CLEANUP_PROGRAM = """
+proc main(...argv: List[Str]) [env, fs, net, time, error] {
+let ready = fp"{argv[0]}"
+let options = {
+  host: env.get("XINFRA_FIXTURE_A_HOST")?,
+  port: env.get("XINFRA_FIXTURE_A_PORT")?.parse_int()?,
+  user: env.get("XINFRA_FIXTURE_USER")?,
+  key: fp"{env.get("XINFRA_FIXTURE_KEY")?}",
+  host_key: env.get("XINFRA_FIXTURE_A_HOST_KEY")?,
+  timeout_ms: 10000,
+}
+defer {
+  let reopened = ssh.connect(options)
+  match reopened {
+    Ok(again) => {
+      let _ = ssh.exec(again, "touch /tmp/xsh-cleanup-after-signal", {})
+      let _ = ssh.close(again)
+    }
+    Err(_) => {}
+  }
+}
+ready.write("ready")?
+time.sleep(60s)
+}
+"""
+
+const CANCEL_PROGRAM = """
+proc main(...argv: List[Str]) [env, fs, net, error] {
+let outcome = fp"{argv[0]}"
+let options = {
+  host: env.get("XINFRA_FIXTURE_A_HOST")?,
+  port: env.get("XINFRA_FIXTURE_A_PORT")?.parse_int()?,
+  user: env.get("XINFRA_FIXTURE_USER")?,
+  key: fp"{env.get("XINFRA_FIXTURE_KEY")?}",
+  host_key: env.get("XINFRA_FIXTURE_A_HOST_KEY")?,
+  timeout_ms: 10000,
+}
+let session = ssh.connect(options)?
+defer { outcome.write("cleanup ran") }
+let _ = ssh.exec(session, "touch /tmp/xsh-exec-before-signal; sleep 30", {})
+outcome.write("the command was not cancelled")?
+}
+"""
+
 proc open_fixture(suffix: Str) [env, error] -> Result[Fixture, Error] {
   let host = env.get(f"XINFRA_FIXTURE_{suffix}_HOST")?
   let port = env.get(f"XINFRA_FIXTURE_{suffix}_PORT")?.parse_int()?
@@ -223,32 +267,6 @@ proc command_for(xsh_bin: Path, program: Path, ready: Path) -> List[Str] {
   [xsh_bin.display(), program.display(), ready.display()]
 }
 
-const CLEANUP_PROGRAM = """
-proc main(...argv: List[Str]) [env, fs, net, time, error] {
-let ready = fp"{argv[0]}"
-let options = {
-  host: env.get("XINFRA_FIXTURE_A_HOST")?,
-  port: env.get("XINFRA_FIXTURE_A_PORT")?.parse_int()?,
-  user: env.get("XINFRA_FIXTURE_USER")?,
-  key: fp"{env.get("XINFRA_FIXTURE_KEY")?}",
-  host_key: env.get("XINFRA_FIXTURE_A_HOST_KEY")?,
-  timeout_ms: 10000,
-}
-defer {
-  let reopened = ssh.connect(options)
-  match reopened {
-    Ok(again) => {
-      let _ = ssh.exec(again, "touch /tmp/xsh-cleanup-after-signal", {})
-      let _ = ssh.close(again)
-    }
-    Err(_) => {}
-  }
-}
-ready.write("ready")?
-time.sleep(60s)
-}
-"""
-
 test ssh_work_in_a_defer_after_sigterm_still_reaches_the_host { |ctx|
   let fixture = open_fixture("A") ?? { |_|
     test.skip("fixture environment is absent")
@@ -274,24 +292,6 @@ test ssh_work_in_a_defer_after_sigterm_still_reaches_the_host { |ctx|
     wait until ssh.exec(session, "test -e /tmp/xsh-cleanup-after-signal", {})?.exit_code == 0 within 30s every 100ms
   }
 }
-
-const CANCEL_PROGRAM = """
-proc main(...argv: List[Str]) [env, fs, net, error] {
-let outcome = fp"{argv[0]}"
-let options = {
-  host: env.get("XINFRA_FIXTURE_A_HOST")?,
-  port: env.get("XINFRA_FIXTURE_A_PORT")?.parse_int()?,
-  user: env.get("XINFRA_FIXTURE_USER")?,
-  key: fp"{env.get("XINFRA_FIXTURE_KEY")?}",
-  host_key: env.get("XINFRA_FIXTURE_A_HOST_KEY")?,
-  timeout_ms: 10000,
-}
-let session = ssh.connect(options)?
-defer { outcome.write("cleanup ran") }
-let _ = ssh.exec(session, "touch /tmp/xsh-exec-before-signal; sleep 30", {})
-outcome.write("the command was not cancelled")?
-}
-"""
 
 test ssh_exec_running_when_sigterm_arrives_is_canceled_promptly { |ctx|
   let fixture = open_fixture("A") ?? { |_|

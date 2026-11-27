@@ -2,15 +2,6 @@
 use lib.gnu
 use lib.util_linux_io as ul_io
 
-pure util_strerror(failure: Error) -> Str {
-  let text = failure.message
-  let segments = text.split(" (os error ")
-  let at = if segments.len() > 1 { text.byte_len() - segments[-1].byte_len() - " (os error ".byte_len() } else { -1 }
-  return text when at < 0
-  let parts = text.byte_slice(0, at).split(": ")
-  parts[-1]
-}
-
 const USAGE = """Usage:
  mountpoint [-qd] /path/to/directory
  mountpoint -x /dev/device
@@ -29,6 +20,15 @@ Options:
 
 For more details see mountpoint(1).
 """
+
+pure util_strerror(failure: Error) -> Str {
+  let text = failure.message
+  let segments = text.split(" (os error ")
+  let at = if segments.len() > 1 { text.byte_len() - segments[-1].byte_len() - " (os error ".byte_len() } else { -1 }
+  return text when at < 0
+  let parts = text.byte_slice(0, at).split(": ")
+  parts[-1]
+}
 
 type Options = {
   quiet: Bool,

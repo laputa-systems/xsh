@@ -1,6 +1,8 @@
 #!/bin/xsh
 error AppletError = Usage : Usage
 
+const DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 pure usage(applet_name: Str, summary: Str) -> Str {
   f"usage: xsh applets/{applet_name}.xsh -- {summary}"
 }
@@ -10,8 +12,6 @@ pure usage_error(applet_name: Str, summary: Str) -> Error {
 }
 
 type WhichOptions = {all: Bool, names: List[Str]}
-
-const DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 proc main(...argv: List[Str]) [process, fs, env, error] {
   let opts: WhichOptions = cli.applet(

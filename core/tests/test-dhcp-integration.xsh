@@ -16,6 +16,8 @@ type RouteRow = {destination: Str?, prefix: Int, gateway: Str?, ifindex: Int?, t
 
 type Snapshot = {state: Str, links: List[LinkRow], addresses: List[AddressRow], routes: List[RouteRow]}
 
+const SERVER_MAC = b"\x02\x00\x00\x00\x00\x02"
+
 proc write_rules(ctx: TestContext, rules: List[types.Rule]) [fs, process, error] -> Result[Path, Error] {
   test.temp_file(ctx, name: "server-script.json", contents: bytes.from_text(json.encode({rules: rules})?))
 }
@@ -94,8 +96,6 @@ test test_the_supervised_client_acquires_a_lease_and_leaves_foreign_state_alone 
   let announces = [frame for frame in frames if frame.ethertype == 2054 and frame.arp?.sender_ip == OFFERED and frame.arp?.target_ip == OFFERED]
   assert probes.len() == 3 and announces.len() == 2, f"{probes.len()} probes, {announces.len()} announcements"
 }
-
-const SERVER_MAC = b"\x02\x00\x00\x00\x00\x02"
 
 test test_renewal_is_unicast_at_t1_rebinding_is_broadcast_at_t2_and_expiry_withdraws_the_lease { |ctx|
   let rules = [

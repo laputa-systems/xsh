@@ -1,6 +1,30 @@
 use core.lib.net_state
 use tests.support.netlink_replay as replay
 
+const OBSERVE_CHANGE_OBSERVE = """proc show(result: Result[net_state.State, net_state.ObserveFailure]) [io] {
+  match result {
+    Ok(state) => print f"v0 {net_state.addresses_of(state, 2).len()} addresses"
+    Err(net_state.ObserveFailure.Denied {object, ..}) => print f"denied {object}"
+    Err(net_state.ObserveFailure.Malformed {object, ..}) => print f"malformed {object}"
+    Err(net_state.ObserveFailure.Limited {object, ..}) => print f"limited {object}"
+    Err(net_state.ObserveFailure.Failed {object, errno, message}) => print f"failed {object} {errno ?? -1}: {message}"
+    Err(_) => print "other"
+  }
+}
+
+proc main() [process, env, net, io, error] {
+  show(net_state.observe())
+  match net_state.apply(net_state.AddAddress({ifindex: 2, family: .Inet, local: "192.0.2.2", prefix: 24, peer: null, broadcast: null, scope: 0, flags: 0})) {
+    Ok(_) => print "applied"
+    Err(net_state.ChangeFailure.Refused {errno, ..}) => print f"refused {errno}"
+    Err(net_state.ChangeFailure.Transport {message}) => print f"transport: {message}"
+    Err(_) => print "unencodable"
+  }
+  show(net_state.observe())
+}
+main()?
+"""
+
 pure link_entry(ifindex: Int, name: Str?) -> LinuxNetworkLink {
   {address: b"\x02\x00\x00\x00\x00\x07", attributes: [], broadcast: null, flags: 65603, hardware_type: 1, ifindex, kind: "veth", lower_ifindex: 8, master_ifindex: null, mtu: 1500, name, name_bytes: null, operstate: 6, rx_bytes: 0, tx_bytes: 0}
 }
@@ -314,30 +338,6 @@ proc main() [fs, process, env, net, io, error] {
   guard let listing = in_network_namespace(ctx, "net-state-lost", body)? else { return }
   assert listing == "quiet\nchanged\nquiet\nlost: kernel dropped notifications (ENOBUFS)\nreobserved 64\n", listing
 }
-
-const OBSERVE_CHANGE_OBSERVE = """proc show(result: Result[net_state.State, net_state.ObserveFailure]) [io] {
-  match result {
-    Ok(state) => print f"v0 {net_state.addresses_of(state, 2).len()} addresses"
-    Err(net_state.ObserveFailure.Denied {object, ..}) => print f"denied {object}"
-    Err(net_state.ObserveFailure.Malformed {object, ..}) => print f"malformed {object}"
-    Err(net_state.ObserveFailure.Limited {object, ..}) => print f"limited {object}"
-    Err(net_state.ObserveFailure.Failed {object, errno, message}) => print f"failed {object} {errno ?? -1}: {message}"
-    Err(_) => print "other"
-  }
-}
-
-proc main() [process, env, net, io, error] {
-  show(net_state.observe())
-  match net_state.apply(net_state.AddAddress({ifindex: 2, family: .Inet, local: "192.0.2.2", prefix: 24, peer: null, broadcast: null, scope: 0, flags: 0})) {
-    Ok(_) => print "applied"
-    Err(net_state.ChangeFailure.Refused {errno, ..}) => print f"refused {errno}"
-    Err(net_state.ChangeFailure.Transport {message}) => print f"transport: {message}"
-    Err(_) => print "unencodable"
-  }
-  show(net_state.observe())
-}
-main()?
-"""
 
 type ReplayedDump = {op: Str, links: Any, addresses: Any, routes: Any, rules: Any}
 type ReplayedChange = {op: Str, type: Int, datagrams: List[Str]}

@@ -13,6 +13,22 @@ while ! marker.exists()? and ready_tries < 300 {
 
 type FakeChildEvent = {pid: Int, status: Status}
 
+const crashed_leader_script = r"""unix.pid1_setup(["TERM", "INT"], subreaper: true, allow_non_pid1: true)
+let leader = unix.spawn_process_group(process.command_argv("demo", ["demo"]))?
+let event = unix.wait_pid1_event()?
+assert event.children[0].pid == leader.pid
+let _ = unix.shutdown_process_groups([leader.pid], 200ms, kill_timeout: 100ms)?
+let replacement = unix.spawn_process_group(process.command_argv("demo", ["demo"]))?
+print $replacement.pid
+"""
+
+const crashed_leader_replay = """pid1_setup ?signals=TERM,INT ?allow_non_pid1=true
+spawn_process_group ?pid=1000 ?command=demo
+wait_pid1_event event_kind=child pid=1000 status_kind=exit status_code=137
+pid1_shutdown ?groups=1000
+spawn_process_group ?pid=1001
+"""
+
 test test_unix_fake_covers_module_surface { |ctx|
   let root = test.temp_dir(ctx, name: "unix")?
   let log = fp"{root}/unix.jsonl"
@@ -178,22 +194,6 @@ test test_unix_fake_rejects_unknown_settings { |ctx|
   test.error_kind(test.unix_fake(ctx, {uptime_seconds: 17}), "test-unix-fake")
   test.error_kind(test.unix_fake(ctx, {log: true}), "test-unix-fake")
 }
-
-const crashed_leader_script = r"""unix.pid1_setup(["TERM", "INT"], subreaper: true, allow_non_pid1: true)
-let leader = unix.spawn_process_group(process.command_argv("demo", ["demo"]))?
-let event = unix.wait_pid1_event()?
-assert event.children[0].pid == leader.pid
-let _ = unix.shutdown_process_groups([leader.pid], 200ms, kill_timeout: 100ms)?
-let replacement = unix.spawn_process_group(process.command_argv("demo", ["demo"]))?
-print $replacement.pid
-"""
-
-const crashed_leader_replay = """pid1_setup ?signals=TERM,INT ?allow_non_pid1=true
-spawn_process_group ?pid=1000 ?command=demo
-wait_pid1_event event_kind=child pid=1000 status_kind=exit status_code=137
-pid1_shutdown ?groups=1000
-spawn_process_group ?pid=1001
-"""
 
 type ReplayRun = {success: Bool, stdout: Str, stderr: Str}
 
