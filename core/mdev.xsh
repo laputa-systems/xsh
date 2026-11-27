@@ -458,7 +458,7 @@ pure build_alias(pattern: Str, device_name: Bytes, captures: Captures) -> Bytes 
 }
 
 proc handle_event(paths: Paths, rules: List[Rule], event: Event) [fs, process, env, error, time, io, net] -> Result[Unit] {
-  return Ok() when event.action == .DeviceOther
+  return when event.action == .DeviceOther
   let next_sequence = sequence_next(paths, event.env)?
   let result = handle_event_rules(paths, rules, event)
   if let next = next_sequence {
@@ -570,7 +570,7 @@ proc ensure_parent(target: Path) [fs, error] -> Result[Unit] {
 proc ensure_directory(directory: Path) [fs, error] -> Result[Unit] {
   if let Ok(stat) = fs.stat(directory, follow_symlinks: true) {
     guard stat.kind == "dir" else { return Err(failure(f"creating {directory.display()}: path is not a directory")) }
-    return Ok()
+    return
   }
   let parent = directory.parent()
   if parent == directory { return Err(failure(f"creating {directory.display()}: no parent directory")) }
@@ -622,7 +622,7 @@ proc write_fd_all(fd: Int, data: Bytes) [process, net, error] -> Result[Unit] {
 
 proc maybe_load_firmware(paths: Paths, event: Event) [fs, process, env, error, time, net] -> Result[Unit] {
   let firmware_name_result = event.env.get("FIRMWARE")
-  return Ok() when firmware_name_result is Err(_)
+  return when firmware_name_result is Err(_)
   let firmware_name = firmware_name_result?
   let firmware_path = path_join(paths.firmware_root, firmware_name)?
   let loading_path = path_join(event.sysfs_path, b"loading")?
@@ -774,11 +774,11 @@ proc daemon_loop(socket: Int, paths: Paths, rules: List[Rule]) [fs, process, env
   var current_rules = rules
   loop {
     let pending = unix.take_signals()?
-    return Ok() when "TERM" in pending or "INT" in pending
+    return when "TERM" in pending or "INT" in pending
     if "HUP" in pending { current_rules = reload_rules(paths, current_rules)? }
     let readable = unix.poll_fd(socket, ["readable"], timeout_ms: 100)?
     let pending_after_poll = unix.take_signals()?
-    return Ok() when "TERM" in pending_after_poll or "INT" in pending_after_poll
+    return when "TERM" in pending_after_poll or "INT" in pending_after_poll
     if "HUP" in pending_after_poll { current_rules = reload_rules(paths, current_rules)? }
     if "readable" in readable { receive_daemon_event(socket, paths, current_rules) }
   }
@@ -806,25 +806,25 @@ proc receive_daemon_event(socket: Int, paths: Paths, rules: List[Rule]) [fs, pro
   if let Err(problem) = message_result {
     if problem.errno == 105 {
       report_daemon_error("mdev: netlink receive buffer overflow; uevents may have been missed")
-      return Ok()
+      return
     }
-    return Ok() when problem.errno == 11
+    return when problem.errno == 11
     return Err(problem)
   }
   let message = message_result?
   if message.flags.bit_and(constants.MSG_TRUNC) != 0 {
     report_daemon_error(f"mdev: truncated uevent message: more than {UEVENT_BUFFER_SIZE} bytes exceeds {UEVENT_BUFFER_SIZE} byte buffer")
-    return Ok()
+    return
   }
   let values = parse_uevent_message(message.data)
   if values.get("ACTION") is Err(_) or values.get("DEVPATH") is Err(_) {
     report_daemon_error("mdev: ignoring malformed uevent")
-    return Ok()
+    return
   }
   let event = event_from_environment(paths, values)
   if let Err(problem) = event {
     report_daemon_error(f"mdev: event: {problem.message}")
-    return Ok()
+    return
   }
   if let Err(problem) = handle_event(paths, rules, event?) {
     report_daemon_error(f"mdev: event: {problem.message}")
