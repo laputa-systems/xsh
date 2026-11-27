@@ -389,10 +389,7 @@ proc assert_posix_selector_pair_candidate(s: uu.Scene, fixture: IpcKeeper, args:
     for resource in fixture.ready.resources {
       continue when resource.kind not in ["posix_mqueue", "posix_shmem", "posix_semaphore"]
       if let name = resource.lookup_name {
-        var matching: List[Any] = []
-        for row in rows {
-          if json.get(row, ["name"])?.require(Str)? == name { matching += [row] }
-        }
+        var matching: List[Any] = [row for row in rows if json.get(row, ["name"])?.require(Str)? == name]
         let count = if resource.kind == "posix_mqueue" {
           if has_posix_mqueues { 1 } else { 0 }
         } else if resource.kind == "posix_shmem" {
