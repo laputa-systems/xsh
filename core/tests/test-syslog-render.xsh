@@ -109,10 +109,11 @@ proc generated(seed: Int, count: Int) -> List[Bytes] {
   for _ in range(count) {
     state = (state * 1103515245 + 12345) % 2147483648
     let length = state / 65536 % 200
-    var values: List[Int] = []
-    for _ in range(length) {
-      state = (state * 1103515245 + 12345) % 2147483648
-      values += [if state / 16 % 4 == 0 { state / 256 % 256 } else { alphabet[state / 256 % alphabet.len()] }]
+    let values: List[Int] = collect {
+      for _ in range(length) {
+        state = (state * 1103515245 + 12345) % 2147483648
+        yield if state / 16 % 4 == 0 { state / 256 % 256 } else { alphabet[state / 256 % alphabet.len()] }
+      }
     }
     datagrams += [bytes.from_ints(values)?]
   }

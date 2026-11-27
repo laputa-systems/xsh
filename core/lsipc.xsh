@@ -201,15 +201,16 @@ proc command_line(pid: Int) [fs] -> Bytes {
   let length = if content.len() > 1023 { 1023 } else { content.len() }
   let raw = content[0..length]
   var at = 0
-  var words: List[Bytes] = []
-  for index in range(raw.len()) {
-    if raw.byte_at(index) == 0 {
-      words += [raw[at..index]]
-      if index + 1 < raw.len() { words += [b" "] }
-      at = index + 1
+  let words: List[Bytes] = collect {
+    for index in range(raw.len()) {
+      if raw.byte_at(index) == 0 {
+        yield raw[at..index]
+        yield b" " when index + 1 < raw.len()
+        at = index + 1
+      }
     }
+    yield raw[at..] when at < raw.len()
   }
-  if at < raw.len() { words += [raw[at..]] }
   bytes.concat(words)
 }
 
@@ -244,11 +245,12 @@ proc make_sysv_entry(kind: Str, record: ipc.SystemVRecord, selection: report.Sel
     ipc.SharedMemory(segment) => {
     if let byte_count = segment.size_bytes { values = values.set("SIZE", if selection.bytes { f"{byte_count}" } else { human_size(byte_count) }) }
     if let count = segment.attachments { values = values.set("NATTCH", f"{count}") }
-    var status: List[Str] = []
-    if mode.bit_and(0o1000) != 0 { status += ["dest"] }
-    if mode.bit_and(0o2000) != 0 { status += ["locked"] }
-    if mode.bit_and(0o4000) != 0 { status += ["hugetlb"] }
-    if mode.bit_and(0o10000) != 0 { status += ["noreserve"] }
+    let status: List[Str] = collect {
+      yield "dest" when mode.bit_and(0o1000) != 0
+      yield "locked" when mode.bit_and(0o2000) != 0
+      yield "hugetlb" when mode.bit_and(0o4000) != 0
+      yield "noreserve" when mode.bit_and(0o10000) != 0
+    }
     if !status.is_empty() or selection.output_mode == "pretty" {
       values = values.set("STATUS", status.join(","))
     }
@@ -330,9 +332,10 @@ proc posix_entries(kind: Str, selection: report.Selection, raw: List[gnu.RawArgu
     if kind == "posix_mqueues" { gnu.error("cannot open /dev/mqueue") } else { gnu.error("cannot open /dev/shm") }
     return []
   }
-  var entries: List[IpcEntry] = []
-  for observation in found? {
-    if let Ok(object) = observation { entries += [posix_entry(object, selection)] }
+  let entries: List[IpcEntry] = collect {
+    for observation in found? {
+      if let Ok(object) = observation { yield posix_entry(object, selection) }
+    }
   }
   if let wanted = selection.name {
     var found_name = false
@@ -443,57 +446,149 @@ proc global_rows(selection: report.Selection, raw: List[gnu.RawArgument]) [fs, p
     gnu.error("cannot read IPC limits: System V IPC tables are unavailable")
     exit 1
   }
-  var rows: List[report.Row] = []
-  if "queues" in selection.resources {
-    let records = ipc.collect_system_v(ipc.MessageQueues)
-    rows += [global_row(selection, "MSGMNI", "Number of System V message queues", f"{records.len()}", limit_text(ipc.MessageQueueCount), true, false)]
-    rows += [global_row(selection, "MSGMAX", "Max size of System V message (bytes)", "0", limit_text(ipc.MessageBytes), false, true)]
-    rows += [global_row(selection, "MSGMNB", "Default max size of System V queue (bytes)", "0", limit_text(ipc.QueueBytes), false, true)]
-  }
-  if "posix_mqueues" in selection.resources {
-    let posix = posix_entries("posix_mqueues", selection, raw)
-    rows += [global_row(selection, "MQUMNI", "Number of POSIX message queues", f"{posix.len()}", limit_text(ipc.PosixQueueCount), true, false)]
-    rows += [global_row(selection, "MQUMAX", "Max size of POSIX message (bytes)", "0", limit_text(ipc.PosixMessageBytes), false, true)]
-    rows += [global_row(selection, "MQUMNB", "Number of messages in POSIX message queue", "0", limit_text(ipc.PosixQueueMessages), false, false)]
-  }
-  if "shmems" in selection.resources {
-    let records = ipc.collect_system_v(ipc.MemorySegments)
-    let page_size = system.execution_units()?.page_size_bytes
-    var pages_high = 0
-    var pages_low = 0
-    var remaining_bytes = 0
-    for record in records {
-      match record.details { ipc.SharedMemory(segment) => {
-        let size = segment.size_bytes ?? 0
-        let pages = size / page_size
-        pages_high += pages / 1000000000
-        pages_low += pages % 1000000000
-        remaining_bytes += size % page_size
-        pages_low += remaining_bytes / page_size
-        remaining_bytes = remaining_bytes % page_size
-        pages_high += pages_low / 1000000000
-        pages_low = pages_low % 1000000000
-      }, else => {} }
+  let rows: List[report.Row] = collect {
+    if "queues" in selection.resources {
+      let records = ipc.collect_system_v(ipc.MessageQueues)
+      yield global_row(
+        selection,
+        "MSGMNI",
+        "Number of System V message queues",
+        f"{records.len()}",
+        limit_text(ipc.MessageQueueCount),
+        true,
+        false,
+      )
+      yield global_row(
+        selection,
+        "MSGMAX",
+        "Max size of System V message (bytes)",
+        "0",
+        limit_text(ipc.MessageBytes),
+        false,
+        true,
+      )
+      yield global_row(
+        selection,
+        "MSGMNB",
+        "Default max size of System V queue (bytes)",
+        "0",
+        limit_text(ipc.QueueBytes),
+        false,
+        true,
+      )
     }
-    let pages_used = if pages_high == 0 { f"{pages_low}" } else { f"{pages_high}{pages_low:09}" }
-    rows += [global_row(selection, "SHMMNI", "Shared memory segments", f"{records.len()}", limit_text(ipc.SharedMemoryCount), true, false)]
-    rows += [global_row(selection, "SHMALL", "Shared memory pages", pages_used, limit_text(ipc.SharedMemoryPages), true, false)]
-    rows += [global_row(selection, "SHMMAX", "Max size of shared memory segment (bytes)", "0", limit_text(ipc.SharedMemoryBytes), false, true)]
-    rows += [global_row(selection, "SHMMIN", "Min size of shared memory segment (bytes)", "0", "1", false, true)]
-  }
-  if "semaphores" in selection.resources {
-    let records = ipc.collect_system_v(ipc.SemaphoreSets)
-    var elements_used = 0
-    for record in records {
-      match record.details { ipc.SemaphoreSet(semaphores) => { elements_used += semaphores.elements ?? 0 }, else => {} }
+
+    if "posix_mqueues" in selection.resources {
+      let posix = posix_entries("posix_mqueues", selection, raw)
+      yield global_row(
+        selection,
+        "MQUMNI",
+        "Number of POSIX message queues",
+        f"{posix.len()}",
+        limit_text(ipc.PosixQueueCount),
+        true,
+        false,
+      )
+      yield global_row(
+        selection,
+        "MQUMAX",
+        "Max size of POSIX message (bytes)",
+        "0",
+        limit_text(ipc.PosixMessageBytes),
+        false,
+        true,
+      )
+      yield global_row(
+        selection,
+        "MQUMNB",
+        "Number of messages in POSIX message queue",
+        "0",
+        limit_text(ipc.PosixQueueMessages),
+        false,
+        false,
+      )
     }
-    let limits = semaphore_limits()
-    let {elements_per_set: semmsl, total_elements: semmns, operations_per_call: semopm, sets: semmni, ..} = limits
-    rows += [global_row(selection, "SEMMNI", "Number of semaphore identifiers", f"{records.len()}", f"{semmni}", true, false)]
-    rows += [global_row(selection, "SEMMNS", "Total number of semaphores", f"{elements_used}", f"{semmns}", true, false)]
-    rows += [global_row(selection, "SEMMSL", "Max semaphores per semaphore set.", "0", f"{semmsl}", false, false)]
-    rows += [global_row(selection, "SEMOPM", "Max number of operations per semop(2)", "0", f"{semopm}", false, false)]
-    rows += [global_row(selection, "SEMVMX", "Semaphore max value", "0", "32767", false, false)]
+
+    if "shmems" in selection.resources {
+      let records = ipc.collect_system_v(ipc.MemorySegments)
+      let page_size = system.execution_units()?.page_size_bytes
+      var pages_high = 0
+      var pages_low = 0
+      var remaining_bytes = 0
+      for record in records {
+        match record.details {
+          ipc.SharedMemory(segment) => {
+            let size = segment.size_bytes ?? 0
+            let pages = size / page_size
+            pages_high += pages / 1000000000
+            pages_low += pages % 1000000000
+            remaining_bytes += size % page_size
+            pages_low += remaining_bytes / page_size
+            remaining_bytes = remaining_bytes % page_size
+            pages_high += pages_low / 1000000000
+            pages_low = pages_low % 1000000000
+          }
+          else => {}
+        }
+      }
+
+      let pages_used = if pages_high == 0 { f"{pages_low}" } else { f"{pages_high}{pages_low:09}" }
+      yield global_row(
+        selection,
+        "SHMMNI",
+        "Shared memory segments",
+        f"{records.len()}",
+        limit_text(ipc.SharedMemoryCount),
+        true,
+        false,
+      )
+      yield global_row(
+        selection,
+        "SHMALL",
+        "Shared memory pages",
+        pages_used,
+        limit_text(ipc.SharedMemoryPages),
+        true,
+        false,
+      )
+      yield global_row(
+        selection,
+        "SHMMAX",
+        "Max size of shared memory segment (bytes)",
+        "0",
+        limit_text(ipc.SharedMemoryBytes),
+        false,
+        true,
+      )
+      yield global_row(selection, "SHMMIN", "Min size of shared memory segment (bytes)", "0", "1", false, true)
+    }
+
+    if "semaphores" in selection.resources {
+      let records = ipc.collect_system_v(ipc.SemaphoreSets)
+      var elements_used = 0
+      for record in records {
+        match record.details {
+          ipc.SemaphoreSet(semaphores) => elements_used += semaphores.elements ?? 0
+          else => {}
+        }
+      }
+
+      let limits = semaphore_limits()
+      let {elements_per_set: semmsl, total_elements: semmns, operations_per_call: semopm, sets: semmni, ..} = limits
+      yield global_row(
+        selection,
+        "SEMMNI",
+        "Number of semaphore identifiers",
+        f"{records.len()}",
+        f"{semmni}",
+        true,
+        false,
+      )
+      yield global_row(selection, "SEMMNS", "Total number of semaphores", f"{elements_used}", f"{semmns}", true, false)
+      yield global_row(selection, "SEMMSL", "Max semaphores per semaphore set.", "0", f"{semmsl}", false, false)
+      yield global_row(selection, "SEMOPM", "Max number of operations per semop(2)", "0", f"{semopm}", false, false)
+      yield global_row(selection, "SEMVMX", "Semaphore max value", "0", "32767", false, false)
+    }
   }
   rows
 }
@@ -570,22 +665,23 @@ pure prepare_arguments(argv: List[Bytes], byte_locale: Bool) -> Result[gnu.Prepa
 
 pure diagnostic_bytes(text: Str, raw: List[gnu.RawArgument]) -> Bytes {
   var at = 0
-  var parts: List[Bytes] = []
-  while at < text.byte_len() {
-    var next = text.byte_len()
-    var replacement = b""
-    var marker_length = 0
-    for argument in raw {
-      if let offset = text.byte_slice(at).find(argument.marker) {
-        if at + offset < next {
-          next = at + offset
-          replacement = argument.value
-          marker_length = argument.marker.byte_len()
+  let parts: List[Bytes] = collect {
+    while at < text.byte_len() {
+      var next = text.byte_len()
+      var replacement = b""
+      var marker_length = 0
+      for argument in raw {
+        if let offset = text.byte_slice(at).find(argument.marker) {
+          if at + offset < next {
+            next = at + offset
+            replacement = argument.value
+            marker_length = argument.marker.byte_len()
+          }
         }
       }
+      yield @[bytes.from_text(text.byte_slice(at, length: next - at)), replacement]
+      at = next + marker_length
     }
-    parts += [bytes.from_text(text.byte_slice(at, length: next - at)), replacement]
-    at = next + marker_length
   }
   bytes.concat(parts)
 }

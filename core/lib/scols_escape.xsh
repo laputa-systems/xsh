@@ -83,13 +83,14 @@ export pure safe_table_text(raw: Bytes, allow_newline: Bool, byte_locale: Bool) 
 
 ## Applies libsmartcols raw output byte escaping.
 export pure raw_table_text(raw: Bytes) -> Bytes {
-  var output: List[Bytes] = []
-  for index in range(raw.len()) {
-    let byte = raw.byte_at(index) ?? 0
-    if byte == 32 or byte == 92 or byte < 32 or byte >= 127 {
-      output += [bytes.from_text(hex_byte(byte))]
-    } else {
-      output += [raw[index..index + 1]]
+  let output: List[Bytes] = collect {
+    for index in range(raw.len()) {
+      let byte = raw.byte_at(index) ?? 0
+      if byte == 32 or byte == 92 or byte < 32 or byte >= 127 {
+        yield bytes.from_text(hex_byte(byte))
+      } else {
+        yield raw[index..index + 1]
+      }
     }
   }
   bytes.concat(output)

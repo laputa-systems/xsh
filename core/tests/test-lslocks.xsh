@@ -242,12 +242,13 @@ proc ranged_lock_case(s: uu.Scene, method: Str, expected: List[Str]) [fs, proces
   let candidate = compared(s, ["--json", "--pid", f"{ready.pid}", "--output", "MODE,START,END"])?
   let document = json.decode(candidate.stdout.utf8() ?? "")?
   let rows = json.get(document, ["locks"])?.require(List[Any])?
-  var actual: List[Str] = []
-  for index in range(rows.len()) {
-    let mode = json.get(document, ["locks", index, "mode"])?.require(Str)?
-    let start = json.get(document, ["locks", index, "start"])?.require(Int)?
-    let end = json.get(document, ["locks", index, "end"])?.require(Int)?
-    actual += [f"{start}:{end}:{mode}"]
+  let actual: List[Str] = collect {
+    for index in range(rows.len()) {
+      let mode = json.get(document, ["locks", index, "mode"])?.require(Str)?
+      let start = json.get(document, ["locks", index, "start"])?.require(Int)?
+      let end = json.get(document, ["locks", index, "end"])?.require(Int)?
+      yield f"{start}:{end}:{mode}"
+    }
   }
   let actual_sorted = actual |> sort() |> collect()
   let wanted = expected |> sort() |> collect()

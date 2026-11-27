@@ -307,12 +307,25 @@ pure mount_fallback(lock: KernelLock, content: Bytes) -> Bytes? {
     }
     if fields.len() >= 5 and fields[2] == device {
       let field = fields[4]
-      var parts: List[Bytes] = []
       var index = 0
-      while index < field.len() {
-        let escape = if index + 4 <= field.len() { field[index..index + 4] } else { b"" }
-        let decoded = match escape { b"\\040" => b" "; b"\\011" => b"\t"; b"\\012" => b"\n"; b"\\134" => b"\\"; else => b"" }
-        if ! decoded.is_empty() { parts += [decoded]; index += 4 } else { parts += [field[index..index + 1]]; index += 1 }
+      let parts: List[Bytes] = collect {
+        while index < field.len() {
+          let escape = if index + 4 <= field.len() { field[index..index + 4] } else { b"" }
+          let decoded = match escape {
+            b"\\040" => b" ",
+            b"\\011" => b"\t",
+            b"\\012" => b"\n",
+            b"\\134" => b"\\",
+            else => b"",
+          }
+          if ! decoded.is_empty() {
+            yield decoded
+            index += 4
+          } else {
+            yield field[index..index + 1]
+            index += 1
+          }
+        }
       }
       target = bytes.concat(parts.extend([b"..."]))
     }
@@ -324,9 +337,10 @@ proc collect(no_inaccessible: Bool) [fs, process, error] -> List[Lock] {
   let text = fp"/proc/locks".read_text() ?? { |_| exit 255 }
   let files: List[LinuxOpenFile] = linux.open_files()?.collect()
   let fallback = descriptor_locks(files)
-  var locks: List[KernelLock] = []
-  for line in text.lines() {
-    if let lock = parse_kernel_lock(line) { locks += [lock] }
+  let locks: List[KernelLock] = collect {
+    for line in text.lines() {
+      if let lock = parse_kernel_lock(line) { yield lock }
+    }
   }
   let mountinfo = if no_inaccessible or locks.is_empty() { b"" } else { fp"/proc/self/mountinfo".read_bytes() ?? b"" }
   let rows = collect {
@@ -592,21 +606,22 @@ pure filter_program(tokens: List[FilterToken]) -> Result[List[FilterToken], Filt
     output += [top]
   }
   var depth = 0
-  var unknown: List[Str] = []
-  for token in output {
-    if token.kind == "word" {
-      let upper = token.value.upper()
-      if canonical_column(token.value) == null and upper not in ["TRUE", "FALSE"] and ! filter_number(token.value) {
-        unknown += [token.value]
+  let unknown: List[Str] = collect {
+    for token in output {
+      if token.kind == "word" {
+        let upper = token.value.upper()
+        if canonical_column(token.value) == null and upper not in ["TRUE", "FALSE"] and ! filter_number(token.value) {
+          yield token.value
+        }
       }
-    }
-    if token.kind in ["word", "literal"] {
-      depth += 1
-    } else if token.value in ["NOT", "!"] {
-      return Err(InvalidExpression) when depth < 1
-    } else {
-      return Err(InvalidExpression) when depth < 2
-      depth -= 1
+      if token.kind in ["word", "literal"] {
+        depth += 1
+      } else if token.value in ["NOT", "!"] {
+        return Err(InvalidExpression) when depth < 1
+      } else {
+        return Err(InvalidExpression) when depth < 2
+        depth -= 1
+      }
     }
   }
   return Err(InvalidExpression) when depth != 1
@@ -656,17 +671,18 @@ pure filter_literal(token: FilterToken) -> FilterValue {
 
 pure regex_byte_text(value: Str) -> Str {
   let raw = bytes.from_text(value)
-  var chunks: List[Bytes] = []
   var index = 0
-  while index < raw.len() {
-    if raw.byte_at(index) == 0 and index + 3 < raw.len() and raw.byte_at(index + 3) == 0 {
-      let hex = raw[index + 1..index + 3].utf8() ?? ""
-      let byte = hexadecimal(hex) ?? 0
-      chunks += [bytes.from_ints([238, 128 + byte / 64, 128 + byte % 64]) ?? b""]
-      index += 4
-    } else {
-      chunks += [raw[index..index + 1]]
-      index += 1
+  let chunks: List[Bytes] = collect {
+    while index < raw.len() {
+      if raw.byte_at(index) == 0 and index + 3 < raw.len() and raw.byte_at(index + 3) == 0 {
+        let hex = raw[index + 1..index + 3].utf8() ?? ""
+        let byte = hexadecimal(hex) ?? 0
+        yield bytes.from_ints([238, 128 + byte / 64, 128 + byte % 64]) ?? b""
+        index += 4
+      } else {
+        yield raw[index..index + 1]
+        index += 1
+      }
     }
   }
   bytes.concat(chunks).utf8() ?? ""
@@ -674,15 +690,16 @@ pure regex_byte_text(value: Str) -> Str {
 
 pure filter_bytes(value: Str) -> List[Int] {
   let raw = bytes.from_text(value)
-  var result: List[Int] = []
   var index = 0
-  while index < raw.len() {
-    if raw.byte_at(index) == 0 and index + 3 < raw.len() and raw.byte_at(index + 3) == 0 {
-      result += [hexadecimal(raw[index + 1..index + 3].utf8() ?? "") ?? 0]
-      index += 4
-    } else {
-      result += [raw.byte_at(index) ?? 0]
-      index += 1
+  let result: List[Int] = collect {
+    while index < raw.len() {
+      if raw.byte_at(index) == 0 and index + 3 < raw.len() and raw.byte_at(index + 3) == 0 {
+        yield hexadecimal(raw[index + 1..index + 3].utf8() ?? "") ?? 0
+        index += 4
+      } else {
+        yield raw.byte_at(index) ?? 0
+        index += 1
+      }
     }
   }
   result
@@ -1091,22 +1108,23 @@ pure json_string_bytes(value: Bytes) -> Bytes {
 }
 
 pure replace_json_paths(rendered: Bytes, replacements: List[JsonPathReplacement]) -> Bytes {
-  var output: List[Bytes] = []
   var at = 0
-  while at < rendered.len() {
-    var replaced = false
-    for replacement in replacements {
-      let end = at + replacement.marker.len()
-      if end <= rendered.len() and rendered[at..end] == replacement.marker {
-        output += [replacement.value]
-        at = end
-        replaced = true
-        break
+  let output: List[Bytes] = collect {
+    while at < rendered.len() {
+      var replaced = false
+      for replacement in replacements {
+        let end = at + replacement.marker.len()
+        if end <= rendered.len() and rendered[at..end] == replacement.marker {
+          yield replacement.value
+          at = end
+          replaced = true
+          break
+        }
       }
-    }
-    if ! replaced {
-      output += [rendered[at..at + 1]]
-      at += 1
+      if ! replaced {
+        yield rendered[at..at + 1]
+        at += 1
+      }
     }
   }
   bytes.concat(output)

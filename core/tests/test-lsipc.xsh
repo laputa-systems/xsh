@@ -355,15 +355,16 @@ proc assert_posix_selector_pair_candidate(s: uu.Scene, fixture: IpcKeeper, args:
   let has_posix_mqueues = "--posix-mqueues" in selectors
   let has_posix_shmems = "--posix-shmems" in selectors
   let has_posix_semaphores = "--posix-semaphores" in selectors
-  var expected_columns: List[Str] = []
-  for selector in selectors {
-    if selector == "--posix-mqueues" {
-      expected_columns += ["NAME", "PERMS", "OWNER", "MTIME", "USEDBYTES", "MSGS"]
-    } else if selector == "--posix-shmems" {
-      expected_columns += ["NAME", "PERMS", "OWNER", "SIZE", "MTIME"]
-    } else {
-      assert selector == "--posix-semaphores"
-      expected_columns += ["NAME", "PERMS", "OWNER", "MTIME", "SVAL"]
+  let expected_columns: List[Str] = collect {
+    for selector in selectors {
+      if selector == "--posix-mqueues" {
+        yield @["NAME", "PERMS", "OWNER", "MTIME", "USEDBYTES", "MSGS"]
+      } else if selector == "--posix-shmems" {
+        yield @["NAME", "PERMS", "OWNER", "SIZE", "MTIME"]
+      } else {
+        assert selector == "--posix-semaphores"
+        yield @["NAME", "PERMS", "OWNER", "MTIME", "SVAL"]
+      }
     }
   }
 
@@ -1405,12 +1406,13 @@ test test_lsipc_collectors_preserve_state_except_mqueue_ctime_read_effect { |ctx
 
   for mode in RESOURCE_MODES {
     let before = keeper_snapshot(fixture.handle)?
-    var mqueue_read_indices: List[Int] = []
     var index = 0
-    if mode.kind == "posix_mqueue" {
-      for resource in fixture.ready.resources {
-        if resource.kind == "posix_mqueue" { mqueue_read_indices += [index] }
-        index += 1
+    let mqueue_read_indices: List[Int] = collect {
+      if mode.kind == "posix_mqueue" {
+        for resource in fixture.ready.resources {
+          yield index when resource.kind == "posix_mqueue"
+          index += 1
+        }
       }
     }
     let reference_started_ms = time.now()

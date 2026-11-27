@@ -112,21 +112,26 @@ proc closed_reader(s: uu.Scene, util: Str, args: List[Path], is_reference: Bool,
 proc output_failure_mismatches(s: uu.Scene, util: Str, args: List[Path], output_stream: Str) [fs, process, env, error] -> Result[List[Str], Error] {
   let reference = output_failure(s, util, args, true, output_stream)?
   let candidate = output_failure(s, util, args, false, output_stream)?
-  var mismatches: List[Str] = []
-  if reference.termination == ul.Exited(0) {
-    mismatches += [f"{util} {output_stream}: reference exited successfully"]
-  }
-  if output_stream == "stderr" and ! reference.stdout.is_empty() {
-    mismatches += [f"{util} stderr: reference unexpectedly wrote stdout {reference.stdout as Str}"]
-  }
-  if candidate.termination != reference.termination {
-    mismatches += [f"{util} {output_stream}: reference {termination_label(reference.termination)}; candidate {termination_label(candidate.termination)}"]
-  }
-  if candidate.stdout != reference.stdout {
-    mismatches += [f"{util} {output_stream}: stdout differs; reference={reference.stdout as Str}; candidate={candidate.stdout as Str}"]
-  }
-  if candidate.stderr != reference.stderr {
-    mismatches += [f"{util} {output_stream}: stderr differs; reference={reference.stderr as Str}; candidate={candidate.stderr as Str}"]
+  let mismatches: List[Str] = collect {
+    if reference.termination == ul.Exited(0) {
+      yield f"{util} {output_stream}: reference exited successfully"
+    }
+
+    if output_stream == "stderr" and ! reference.stdout.is_empty() {
+      yield f"{util} stderr: reference unexpectedly wrote stdout {reference.stdout as Str}"
+    }
+
+    if candidate.termination != reference.termination {
+      yield f"{util} {output_stream}: reference {termination_label(reference.termination)}; candidate {termination_label(candidate.termination)}"
+    }
+
+    if candidate.stdout != reference.stdout {
+      yield f"{util} {output_stream}: stdout differs; reference={reference.stdout as Str}; candidate={candidate.stdout as Str}"
+    }
+
+    if candidate.stderr != reference.stderr {
+      yield f"{util} {output_stream}: stderr differs; reference={reference.stderr as Str}; candidate={candidate.stderr as Str}"
+    }
   }
   Ok(mismatches)
 }
@@ -151,10 +156,11 @@ test test_util_linux_stdout_and_stderr_write_failures_match_reference { |ctx|
     {util: "mountpoint", args: [p"--show", p"/proc"], error_args: [p"--not-an-option"]},
     {util: "namei", args: [p"--", s.root], error_args: [p"-Z"]},
   ]
-  var write_mismatches: List[Str] = []
-  for command in commands {
-    write_mismatches += output_failure_mismatches(s, command.util, command.args, "stdout")?
-    write_mismatches += output_failure_mismatches(s, command.util, command.error_args, "stderr")?
+  let write_mismatches: List[Str] = collect {
+    for command in commands {
+      yield @output_failure_mismatches(s, command.util, command.args, "stdout")?
+      yield @output_failure_mismatches(s, command.util, command.error_args, "stderr")?
+    }
   }
   assert write_mismatches.is_empty(), write_mismatches.join("\n")
   for command in commands {
@@ -184,17 +190,19 @@ test test_util_linux_closed_reader_termination_matches_reference { |ctx|
     {util: "mountpoint", args: [p"--show", p"/proc"], error_args: []},
     {util: "namei", args: [p"--", s.root], error_args: []},
   ]
-  var mismatches: List[Str] = []
-  for pipe_action in ["default", "ignore"] {
-    for command in commands {
-      let reference = closed_reader(s, command.util, command.args, true, pipe_action)?
-      let candidate = closed_reader(s, command.util, command.args, false, pipe_action)?
-      assert reference.termination != ul.Exited(0), f"{command.util} {pipe_action}"
-      if reference.termination != candidate.termination {
-        mismatches += [f"{command.util} {pipe_action}: reference {termination_label(reference.termination)} stderr={reference.stderr as Str}; candidate {termination_label(candidate.termination)} stderr={candidate.stderr as Str}"]
-      }
-      if reference.stderr != candidate.stderr {
-        mismatches += [f"{command.util} {pipe_action}: stderr differs: reference {reference.stderr as Str}; candidate {candidate.stderr as Str}"]
+  let mismatches: List[Str] = collect {
+    for pipe_action in ["default", "ignore"] {
+      for command in commands {
+        let reference = closed_reader(s, command.util, command.args, true, pipe_action)?
+        let candidate = closed_reader(s, command.util, command.args, false, pipe_action)?
+        assert reference.termination != ul.Exited(0), f"{command.util} {pipe_action}"
+        if reference.termination != candidate.termination {
+          yield f"{command.util} {pipe_action}: reference {termination_label(reference.termination)} stderr={reference.stderr as Str}; candidate {termination_label(candidate.termination)} stderr={candidate.stderr as Str}"
+        }
+
+        if reference.stderr != candidate.stderr {
+          yield f"{command.util} {pipe_action}: stderr differs: reference {reference.stderr as Str}; candidate {candidate.stderr as Str}"
+        }
       }
     }
   }

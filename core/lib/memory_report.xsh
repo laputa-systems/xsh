@@ -578,35 +578,36 @@ export proc collect(root_path: Path, split: List[Str], all: Bool, include_summar
 }
 
 pure exclusive_options(argv: List[Str]) -> List[Str] {
-  var names: List[Str] = []
   var index = 0
   var end_options = false
-  while index < argv.len() {
-    let word = argv[index]
-    index += 1
-    continue when end_options
-    if word == "--" { end_options = true; continue }
-    if word.starts_with("--") {
-      let parts = word.byte_slice(2).split("=", maxsplit: 1)
-      let name = parts[0]
-      if name == "all" { names += ["all"] }
-      if name == "split" { names += ["split"]; if parts.len() == 1 { index += 1 } }
-      if name == "json" { names += ["json"] }
-      if name == "pairs" { names += ["pairs"] }
-      if name == "raw" { names += ["raw"] }
-      if name in ["output", "sysroot"] and parts.len() == 1 { index += 1 }
-      continue
-    }
-    if word.starts_with("-") and word != "-" {
-      let flags = word.byte_slice(1)
-      for flag in flags {
-        break when flag in ["h", "V"]
-        if flag == "a" { names += ["all"] }
-        if flag == "J" { names += ["json"] }
-        if flag == "P" { names += ["pairs"] }
-        if flag == "r" { names += ["raw"] }
-        if flag == "S" { names += ["split"]; if flags.byte_len() == 1 { index += 1 }; break }
-        if flag in ["o", "s"] { if flags.byte_len() == 1 { index += 1 }; break }
+  let names: List[Str] = collect {
+    while index < argv.len() {
+      let word = argv[index]
+      index += 1
+      continue when end_options
+      if word == "--" { end_options = true; continue }
+      if word.starts_with("--") {
+        let parts = word.byte_slice(2).split("=", maxsplit: 1)
+        let name = parts[0]
+        yield "all" when name == "all"
+        if name == "split" { yield "split"; if parts.len() == 1 { index += 1 } }
+        yield "json" when name == "json"
+        yield "pairs" when name == "pairs"
+        yield "raw" when name == "raw"
+        if name in ["output", "sysroot"] and parts.len() == 1 { index += 1 }
+        continue
+      }
+      if word.starts_with("-") and word != "-" {
+        let flags = word.byte_slice(1)
+        for flag in flags {
+          break when flag in ["h", "V"]
+          yield "all" when flag == "a"
+          yield "json" when flag == "J"
+          yield "pairs" when flag == "P"
+          yield "raw" when flag == "r"
+          if flag == "S" { yield "split"; if flags.byte_len() == 1 { index += 1 }; break }
+          if flag in ["o", "s"] { if flags.byte_len() == 1 { index += 1 }; break }
+        }
       }
     }
   }
@@ -857,19 +858,31 @@ proc table_text(inventory: Inventory, output_columns: List[Str], opts: Options) 
   }
   var output = ""
   if ! opts.noheadings {
-    var headings = []
-    for index in range(shown.len()) {
-      let column = shown[index]
-      headings += [if column == "RANGE" { if index == shown.len() - 1 { column } else { pad_right(column, widths[index]) } } else { pad_left(column, widths[index]) }]
+    let headings = collect {
+      for index in range(shown.len()) {
+        let column = shown[index]
+        yield if column == "RANGE" {
+          if index == shown.len() - 1 { column } else { pad_right(column, widths[index]) }
+        } else {
+          pad_left(column, widths[index])
+        }
+      }
     }
     output += headings.join(" ") + "\n"
   }
   for row in rows {
-    var cells = []
-    for index in range(shown.len()) {
-      let column = shown[index]
-      let cell = if column == "RANGE" { if index == shown.len() - 1 { row[index] } else { pad_right(row[index], widths[index]) } } else if index == shown.len() - 1 and row[index] == "" { "" } else { pad_left(row[index], widths[index]) }
-      cells += [cell]
+    let cells = collect {
+      for index in range(shown.len()) {
+        let column = shown[index]
+        let cell = if column == "RANGE" {
+          if index == shown.len() - 1 { row[index] } else { pad_right(row[index], widths[index]) }
+        } else if index == shown.len() - 1 and row[index] == "" {
+          ""
+        } else {
+          pad_left(row[index], widths[index])
+        }
+        yield cell
+      }
     }
     output += cells.join(" ") + "\n"
   }
@@ -907,11 +920,12 @@ proc json_text(inventory: Inventory, output_columns: List[Str], opts: Options, m
   if mode in ["compact", "lines"] {
     var rows: List[Str] = []
     for block in inventory.blocks {
-      var fields: List[Str] = []
-      for column in shown {
-        let key = json.encode(column.lower())?
-        let value = block_json_value(inventory, block, column, opts.bytes) ?? "null"
-        fields += [f"{key}:{value}"]
+      let fields: List[Str] = collect {
+        for column in shown {
+          let key = json.encode(column.lower())?
+          let value = block_json_value(inventory, block, column, opts.bytes) ?? "null"
+          yield f"{key}:{value}"
+        }
       }
       rows += ["{" + fields.join(",") + "}"]
     }
@@ -923,12 +937,13 @@ proc json_text(inventory: Inventory, output_columns: List[Str], opts: Options, m
   for block_index in range(inventory.blocks.len()) {
     let block = inventory.blocks[block_index]
     if block_index == 0 { output += "      {\n" } else { output += "{\n" }
-    var fields = []
-    for column in shown {
-      let value = block_json_value(inventory, block, column, opts.bytes)
-      let key = json.encode(column.lower())?
-      let encoded = value ?? "null"
-      fields += [f"         {key}: {encoded}"]
+    let fields = collect {
+      for column in shown {
+        let value = block_json_value(inventory, block, column, opts.bytes)
+        let key = json.encode(column.lower())?
+        let encoded = value ?? "null"
+        yield f"         {key}: {encoded}"
+      }
     }
     output += fields.join(",\n") + "\n      }"
     if block_index + 1 < inventory.blocks.len() { output += "," } else { output += "\n" }

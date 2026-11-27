@@ -102,16 +102,17 @@ pure short_value_start(argument: Bytes) -> Int? {
 }
 
 pure normalize_sysroot_arguments(argv: List[Bytes]) -> List[Bytes] {
-  var normalized: List[Bytes] = []
-  for argument in argv {
-    if let Ok(_) = argument.utf8() { normalized += [argument]; continue }
-    if argument.starts_with(b"--summary=") { normalized += [b"--summary=invalid"]; continue }
-    if let at = value_equals_at(argument) {
-      normalized += [argument.slice(0, length: at), argument.slice(at + 1, length: argument.len() - at - 1)]
-    } else if let at = short_value_start(argument) {
-      normalized += [argument.slice(0, length: at), argument.slice(at, length: argument.len() - at)]
-    } else {
-      normalized += [argument]
+  let normalized: List[Bytes] = collect {
+    for argument in argv {
+      if let Ok(_) = argument.utf8() { yield argument; continue }
+      if argument.starts_with(b"--summary=") { yield b"--summary=invalid"; continue }
+      if let at = value_equals_at(argument) {
+        yield @[argument.slice(0, length: at), argument.slice(at + 1, length: argument.len() - at - 1)]
+      } else if let at = short_value_start(argument) {
+        yield @[argument.slice(0, length: at), argument.slice(at, length: argument.len() - at)]
+      } else {
+        yield argument
+      }
     }
   }
   normalized

@@ -84,13 +84,14 @@ pure encode(data: Bytes, kind: Str) -> Result[Str] {
       }
       while carry > 0 { limbs += [carry % B58_LIMB]; carry /= B58_LIMB }
     }
-    var digits = []
-    for i in range(limbs.len()) {
-      var limb = limbs[i]
-      if i + 1 == limbs.len() {
-        while limb > 0 { digits += [limb % 58]; limb /= 58 }
-      } else {
-        for _ in range(5) { digits += [limb % 58]; limb /= 58 }
+    let digits = collect {
+      for i in range(limbs.len()) {
+        var limb = limbs[i]
+        if i + 1 == limbs.len() {
+          while limb > 0 { yield limb % 58; limb /= 58 }
+        } else {
+          for _ in range(5) { yield limb % 58; limb /= 58 }
+        }
       }
     }
     # Doubling builds the zero prefix without a list of individual characters.

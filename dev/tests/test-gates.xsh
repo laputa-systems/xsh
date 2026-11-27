@@ -768,22 +768,23 @@ const harnesses_without_tests = [
 ]
 
 pure planned_harnesses(plan: List[contract.CommandSpec]) -> List[RustHarness] {
-  var found: List[RustHarness] = []
-  for spec in plan {
-    continue when spec.executable != "cargo" or spec.argv[1] != "test"
-    var package = ""
-    var index = 2
-    while index < spec.argv.len() {
-      let word = spec.argv[index]
-      break when word == "--"
-      if word == "-p" {
-        package = spec.argv[index + 1]
-      } else if word == "--lib" {
-        found += [{package: package, harness: "lib"}]
-      } else if word == "--test" {
-        found += [{package: package, harness: spec.argv[index + 1]}]
+  let found: List[RustHarness] = collect {
+    for spec in plan {
+      continue when spec.executable != "cargo" or spec.argv[1] != "test"
+      var package = ""
+      var index = 2
+      while index < spec.argv.len() {
+        let word = spec.argv[index]
+        break when word == "--"
+        if word == "-p" {
+          package = spec.argv[index + 1]
+        } else if word == "--lib" {
+          yield {package: package, harness: "lib"}
+        } else if word == "--test" {
+          yield {package: package, harness: spec.argv[index + 1]}
+        }
+        index += 1
       }
-      index += 1
     }
   }
   found
@@ -924,9 +925,10 @@ test test_every_workspace_rust_harness_has_a_change_case {
   for member in root.get("workspace")?.require(Record)?.get("members")?.require(List[Str])? {
     directories += [fp"{repository}/{member}"]
   }
-  var declared: List[RustHarness] = []
-  for directory in directories {
-    declared += declared_harnesses(directory)?
+  let declared: List[RustHarness] = collect {
+    for directory in directories {
+      yield @declared_harnesses(directory)?
+    }
   }
   assert declared.len() > 40
   for harness in declared {
@@ -3100,11 +3102,12 @@ test test_cat_change_selects_its_module_and_exact_external_consumers {
     gates.RunCommand(spec) => {
       assert spec.argv[1] == "test"
       assert spec.argv.len() == 134
-      var ids: List[Str] = []
-      for index in range(spec.argv.len()) {
-        continue when index < 2 or index % 2 != 0
-        assert spec.argv[index] == "--exact-id"
-        ids += [spec.argv[index + 1]]
+      let ids: List[Str] = collect {
+        for index in range(spec.argv.len()) {
+          continue when index < 2 or index % 2 != 0
+          assert spec.argv[index] == "--exact-id"
+          yield spec.argv[index + 1]
+        }
       }
       assert ids.len() == 66
       for id in [

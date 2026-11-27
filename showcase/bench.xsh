@@ -29,8 +29,6 @@ proc main(...cmd: List[Str]) [time, error] {
   )?
 
   let command = process.command_argv(opts.argv.get(0)?, opts.argv)
-  var times = []
-
   for _ in range(opts.warmup) {
     let result = time.measure(command)?
 
@@ -40,15 +38,17 @@ proc main(...cmd: List[Str]) [time, error] {
     }
   }
 
-  for _ in range(opts.runs) {
-    let result = time.measure(command)?
+  let times = collect {
+    for _ in range(opts.runs) {
+      let result = time.measure(command)?
 
-    if ! result.status.exited_with(0) {
-      print f"command failed with exit code {result.status.exit_code()?}"
-      return
+      if ! result.status.exited_with(0) {
+        print f"command failed with exit code {result.status.exit_code()?}"
+        return
+      }
+
+      yield result.duration_ms
     }
-
-    times += [result.duration_ms]
   }
 
   let n = times.len()

@@ -109,17 +109,18 @@ export pure classify(result: Result[Bytes, Error]) -> Result[Outcome, Error] {
 ## Reads up to `limit` records without blocking. Any error other than overrun and
 ## an empty queue is returned, never swallowed.
 export proc drain(source: Source, fd: Int, limit: Int) [process, net, error] -> Result[Drained, Error] {
-  var records: List[KernelRecord] = []
   var overruns = 0
   var malformed = 0
   var count = 0
-  while count < limit {
-    count += 1
-    match classify(source.read(fd))? {
-      Message(record) => { records += [record] }
-      Malformed(_) => { malformed += 1 }
-      Overrun => { overruns += 1 }
-      Empty => { break }
+  let records: List[KernelRecord] = collect {
+    while count < limit {
+      count += 1
+      match classify(source.read(fd))? {
+        Message(record) => { yield record }
+        Malformed(_) => { malformed += 1 }
+        Overrun => { overruns += 1 }
+        Empty => { break }
+      }
     }
   }
   Ok({records, overruns, malformed})

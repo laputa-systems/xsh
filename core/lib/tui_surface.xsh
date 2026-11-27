@@ -618,16 +618,17 @@ export pure cell_text(screen: CellScreen, area: Rect, text: Str, style: colors.S
   let end = if right < screen.width { right } else { screen.width }
   let start_x = if area.x < 0 { 0 } else { area.x }
   var x = start_x
-  var glyph_texts: List[Str] = []
-  for glyph in glyph_clusters(text) {
-    let glyph_width = tui.cell_width(glyph)
-    continue when glyph_width == 0
-    break when x + glyph_width > end
-    glyph_texts += [glyph]
-    for _ in range(1, glyph_width) {
-      glyph_texts += [""]
+  let glyph_texts: List[Str] = collect {
+    for glyph in glyph_clusters(text) {
+      let glyph_width = tui.cell_width(glyph)
+      continue when glyph_width == 0
+      break when x + glyph_width > end
+      yield glyph
+      for _ in range(1, glyph_width) {
+        yield ""
+      }
+      x += glyph_width
     }
-    x += glyph_width
   }
   return screen when glyph_texts.is_empty()
   let row_texts = screen.texts[area.y]

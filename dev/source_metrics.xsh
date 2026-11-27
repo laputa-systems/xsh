@@ -1467,19 +1467,20 @@ export proc measure(root: Path, source_roots: List[Str]) [fs, error] -> Result[R
 export proc measure_with_allowances(root: Path, source_roots: List[Str]) [fs, error] -> Result[Measurement, Error] {
   guard (source_roots |> sort) == ["crates/xsht/src", "src"] else { return Err(MetricError.Contract(detail: "source roots must be exactly src and crates/xsht/src")) }
   let base = root.resolve()?
-  var scans: List[SourceScan] = []
   var sizes: Map[Int] = {}
   var referenced: Map[Bool] = {}
   var active: Map[Bool] = {}
   var inherited: Map[Bool] = {}
   var edges: List[ModuleEdge] = []
-  for source_root in source_roots {
-    for entry in fs.walk(fp"{base}/{source_root}")? |> where .kind == "file" and .path.ext() == "rs" |> sort-by .path {
-      let source_path = entry.path.strip_prefix(base)?.display()
-      let source = entry.path.read_text()?
-      let scan = scan_file(source_path, source)?
-      sizes[source_path] = source.count_chars()
-      scans += [scan]
+  let scans: List[SourceScan] = collect {
+    for source_root in source_roots {
+      for entry in fs.walk(fp"{base}/{source_root}")? |> where .kind == "file" and .path.ext() == "rs" |> sort-by .path {
+        let source_path = entry.path.strip_prefix(base)?.display()
+        let source = entry.path.read_text()?
+        let scan = scan_file(source_path, source)?
+        sizes[source_path] = source.count_chars()
+        yield scan
+      }
     }
   }
   var owner_sensitive: Map[Bool] = {
