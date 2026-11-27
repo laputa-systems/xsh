@@ -682,12 +682,12 @@ pure select(options: Options, argv: List[Str], permute: Bool) -> Result[Selectio
   }
   let id = parse_id(options.id)?
   let parsed_names = option_names(argv, permute)
-  var resource_order: List[Str] = []
-  for name in parsed_names {
-    for mode in RESOURCE_OPTIONS {
-      if mode.option == name.replace("-", with: "_") { resource_order += [mode.name] }
-    }
-  }
+  var resource_order: List[Str] = [
+    mode.name
+    for name in parsed_names
+    for mode in RESOURCE_OPTIONS
+    if mode.option == name.replace("-", with: "_")
+  ]
   var resources: List[Str] = []
   for mode in RESOURCE_OPTIONS {
     let selected = match mode.option {
