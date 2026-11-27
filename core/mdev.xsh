@@ -577,7 +577,6 @@ proc ensure_directory(directory: Path) [fs, error] -> Result[Unit] {
   ensure_directory(parent)
   let inherited = fs.stat(parent, follow_symlinks: true)?.mode.bit_and(0o2000)
   let root = fs.open_root(parent)?
-  defer root.close()
   let components = directory.components()
   let leaf = components[-1].require(RelPath)?
   let mode = 0o755.clear_bits(fs.umask()?).bit_or(inherited)

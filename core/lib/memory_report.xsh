@@ -348,7 +348,6 @@ proc rooted_listing(root: FsRoot, directory_path: RelPath) [fs, error] -> Result
   return Ok(listing) when listing.errno != 18
   let host = root.host_path()?
   let target = fs.open_root(fp"{host}/{directory_path}")?
-  defer target.close()
   target.children(p".", max_entries: 65536)
 }
 

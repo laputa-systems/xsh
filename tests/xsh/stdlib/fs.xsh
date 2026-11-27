@@ -486,7 +486,6 @@ test test_fs_root_atomic_interruption_keeps_old_file_and_contains_partial_write 
   outside_sentinel.write("outside")
 
   let root = fs.open_root(root_dir)?
-  defer root.close()
   root.write(p"state", "old")
 
   let child = test.run_script(
@@ -519,7 +518,6 @@ test test_fs_root_atomic_publication_keeps_hardlinks_and_confines_symlinks { |ct
   outside_secret.write("outside")
 
   let root = fs.open_root(root_dir)?
-  defer root.close()
   root.write(p"linked", "old")
   fs.link(fp"{root_dir}/linked", outside_link)
   let original = root.stat(p"linked")?
@@ -555,7 +553,6 @@ test test_fs_root_atomic_permission_failure_keeps_existing_file { |ctx|
 
   let root_dir = test.temp_dir(ctx, name: "fs-root-atomic-permission")?
   let root = fs.open_root(root_dir)?
-  defer root.close()
   root.mkdir(p"restricted")
   root.write(p"restricted/state", "old")
   defer { root.chmod(p"restricted", 0o700) }

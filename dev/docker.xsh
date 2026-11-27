@@ -378,7 +378,6 @@ export proc run_internal(ctx: context.Context, operation: Str, privileged: Bool,
     let temp = fp"{ctx.root}/.work/tmp"
     temp.mkdir(parents: true)
     let control = fs.tempdir_in(temp)?
-    defer control.close()
     let directory = control.host_path()?
     let cidfile = fp"{directory}/container.cid"
     let spec = internal_command(ctx, operation, privileged, extra, cidfile:)?
