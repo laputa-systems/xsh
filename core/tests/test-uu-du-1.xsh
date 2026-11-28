@@ -242,6 +242,7 @@ test test_uu_du_du_hard_links_multiple_links_in_args { |ctx|
 
 # origin: uutils test_du::test_du_inaccessible_directory
 test test_uu_du_du_inaccessible_directory { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = scene(ctx)?
   uu.mkdir(s, "d")
   uu.mkdir(s, "d/no-x")
@@ -788,6 +789,9 @@ test test_uu_du_du_invalid_size { |ctx|
 # origin: uutils test_du::test_du_long_path_safe_traversal
 test test_uu_du_du_long_path_safe_traversal { |ctx|
   let s = scene(ctx)?
+  let component = ["a" for _ in range(100)].join("")
+  let required = "long_path_test" + [f"/{component}{i}" for i in range(15)].join("") + "/test.txt"
+  if s.root.bytes().len() + required.byte_len() + 2 > fs.path_limits(s.root)?.path_max { test.skip("the filesystem path limit prevents this long-path fixture"); return }
   var deep = "long_path_test"
   uu.mkdir(s, deep)
   let name = ["a" for _ in range(100)].join("")
@@ -853,6 +857,7 @@ test test_uu_du_du_no_dereference { |ctx|
 
 # origin: uutils test_du::test_du_no_exec_permission
 test test_uu_du_du_no_exec_permission { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = scene(ctx)?
   uu.mkdir(s, "d/no-x/y")
   uu.set_mode(s, "d/no-x", 0o600)
@@ -864,6 +869,7 @@ test test_uu_du_du_no_exec_permission { |ctx|
 
 # origin: uutils test_du::test_du_no_permission
 test test_uu_du_du_no_permission { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = scene(ctx)?
   uu.mkdir(s, "subdir/links")
   uu.set_mode(s, "subdir/links", 0o311)

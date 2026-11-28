@@ -1,5 +1,6 @@
 ##! Transcribed from the uutils coreutils integration suite, tests/by-util/test_dir.rs.
 
+use support.requires
 use support.uu
 
 # A FIFO preserves the upstream diagnostic's pipe descriptor while a bounded
@@ -84,10 +85,8 @@ test test_uu_dir_literal_quoting_on_terminal { |ctx|
   uu.touch(s, "a\nb")
   let pty = unix.open_pty()?
   defer unix.close_fd(pty.master)
-  let r = {
-    defer unix.close_fd(pty.replica)
-    uu.invoke(s, "dir", [], vars: {QUOTING_STYLE: "literal"}, stdout: fp"{pty.name}", timeout: 5s)?
-  }
+  defer unix.close_fd(pty.replica)
+  let r = uu.invoke(s, "dir", [], vars: {QUOTING_STYLE: "literal"}, stdout: fp"{pty.name}", timeout: 5s)?
   uu.succeeds(r)
   uu.no_stderr(r)
   assert unix.read_fd(pty.master, 4096)? == b"a?b\r\n"
@@ -129,6 +128,7 @@ test test_uu_dir_quoting_defaults { |ctx|
 
 # origin: uutils test_dir::test_write_error
 test test_uu_dir_write_error { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   uu.touch(s, "file")
   let r = uu.invoke(s, "dir", ["file"], stdout: p"/dev/full")?

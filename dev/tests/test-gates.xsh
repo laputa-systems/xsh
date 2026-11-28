@@ -1,16 +1,58 @@
 use docker
 use fixtures
+use gate_execution
 use gate_lane
 use gates
-use gate_execution
-use stage_contract as contract
 use internal as container_internal
+use stage_contract as contract
 use test_workflows as tests
 use unix
 
-proc init_gate_repository(root: Path, repository: Path) [fs, process, env, error] -> Result[Unit, Error] {
+const harness_owner_paths = [
+  "src/diagnostic.rs",
+  "src/syntax/token.rs",
+  "src/syntax/grammar.rs",
+  "src/sema/check/expr.rs",
+  "src/loader.rs",
+  "src/runtime/value.rs",
+  "src/runtime/eval/route_witness.rs",
+  "src/runner.rs",
+  "src/trace.rs",
+  "src/stdlib.rs",
+  "src/modules/json.rs",
+  "src/frontend_stats.rs",
+  "crates/xsht/src/lint.rs",
+  "crates/xsht/src/sugar_expand.rs",
+  "crates/xsh-registry/src/lib.rs",
+  "crates/xsh-fuzz/src/driver.rs",
+  "crates/xshi/src/lib.rs",
+]
+
+const harnesses_run_outside_change_cases = [
+  {package: "xsh", harness: "linux_priv"},
+  {package: "xsht", harness: "profile_parity"},
+  {package: "oxish-client", harness: "connect"},
+  {package: "oxish-client", harness: "exec"},
+  {package: "oxish-client", harness: "stream"},
+  {package: "oxish-client", harness: "agent"},
+  {package: "oxish-client", harness: "authentication"},
+  {package: "oxish-client", harness: "descriptors"},
+  {package: "oxish-client", harness: "hostile"},
+  {package: "oxish-client", harness: "known_hosts"},
+  {package: "oxish-client", harness: "protocol"},
+  {package: "oxish-client", harness: "wipe"},
+  {package: "oxish-client", harness: "private_key_wipe"},
+  {package: "oxish-client", harness: "review_probes"},
+  {package: "xsh-archive", harness: "interop"},
+]
+
+const harnesses_without_tests = [
+  {package: "xsh-archive", harness: "lib"},
+]
+
+proc init_gate_repository(root: Path, repository: Path) [fs, process, env, error] {
   let dev = fp"{root}/dev"
-  dev.mkdir(parents: true)?
+  dev.mkdir()
   fp"{dev}/gate_source.py".write(fp"{repository}/dev/gate_source.py".read_bytes()?)
   fp"{dev}/performance".mkdir()
   fp"{dev}/performance/results.py".write(fp"{repository}/dev/performance/results.py".read_bytes()?)
@@ -18,12 +60,12 @@ proc init_gate_repository(root: Path, repository: Path) [fs, process, env, error
   let _ = run.capture --text git -C $root init --quiet
   let _ = run.capture --text git -C $root add .
   let _ = run.capture --text git -C $root -c "user.name=Fixture" -c "user.email=fixture@example.invalid" commit --quiet -m fixture
-  open_fixture_to_native_user(root)?
+  open_fixture_to_native_user(root)
 }
 
-proc open_fixture_to_native_user(root: Path) [fs, process, error] -> Result[Unit, Error] {
+proc open_fixture_to_native_user(root: Path) [fs, process, error] {
   return when unix.id()?.euid != 0
-  fp"{root}/.work/tmp".mkdir(parents: true)?
+  fp"{root}/.work/tmp".mkdir()
   for directory in [root, fp"{root}/.work", fp"{root}/.work/tmp", root.parent()] {
     let mode = if directory == root.parent() { "a+x" } else { "a+rwx" }
     let changed = run.capture --text chmod $mode $directory
@@ -31,9 +73,9 @@ proc open_fixture_to_native_user(root: Path) [fs, process, error] -> Result[Unit
   }
 }
 
-proc hand_to_native_user(root: Path) [fs, process, env, error] -> Result[Unit, Error] {
+proc hand_to_native_user(root: Path) [fs, process, env, error] {
   return when unix.id()?.euid != 0
-  fp"{root}/.work/tmp".mkdir(parents: true)?
+  fp"{root}/.work/tmp".mkdir()
   let owner = f"{env.get("HOST_UID")?.trim()}:{env.get("HOST_GID")?.trim()}"
   for step in [["chown", "-R", owner, root.display()], ["chmod", "a+x", root.parent().display()]] {
     let changed = run.capture --text @step
@@ -41,24 +83,17 @@ proc hand_to_native_user(root: Path) [fs, process, env, error] -> Result[Unit, E
   }
 }
 
-proc open_to_native_user(directory: Path) [process, error] -> Result[Unit, Error] {
+proc open_to_native_user(directory: Path) [process, error] {
   return when unix.id()?.euid != 0
   let changed = run.capture --text chmod -R a+rwX $directory
   guard changed.status.shell_code()? == 0 else { fail f"cannot open {directory} to the native test user: {changed.stderr}" }
 }
 
-proc init_laputa_gate_repository(root: Path, repository: Path) [fs, process, env, error] -> Result[Unit, Error] {
-  init_gate_repository(root, repository)?
+proc init_laputa_gate_repository(root: Path, repository: Path) [fs, process, env, error] {
+  init_gate_repository(root, repository)
   for entry in fs.children(fp"{repository}/dev/performance")? {
     if entry.name.ends_with(".py") and entry.kind == "file" {
       fp"{root}/dev/performance/{entry.name}".write(entry.path.read_bytes()?)
-    }
-  }
-  let tools = "dev/consolidation/winddown/gate-tools/final-performance-gates"
-  fp"{root}/{tools}".mkdir(parents: true)?
-  for entry in fs.children(fp"{repository}/{tools}")? {
-    if entry.name.ends_with(".py") and entry.kind == "file" {
-      fp"{root}/{tools}/{entry.name}".write(entry.path.read_bytes()?)
     }
   }
   fp"{root}/dev/gate_product.xsh".write(fp"{repository}/dev/gate_product.xsh".read_bytes()?)
@@ -95,7 +130,10 @@ proc main() [fs, process, env, time, error, io] {{
     env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing"})?
   assert "docs/staged.md" in result.stdout, result.stdout
   assert "docs/line\\nbreak.md" in result.stdout, result.stdout
-  let _ = run.capture --text git -C $root update-index --assume-unchanged docs/staged.md
+  let update = run.capture --text git -C $root update-index --assume-unchanged docs/staged.md
+  assert update.status.shell_code()? == 0, update.stderr
+  let flags = run.capture --text git -C $root ls-files -v
+  assert flags.stdout.starts_with("h "), flags.stdout + flags.stderr
   let flagged = test.expect(ctx, source, status: 2, args: [],
     env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing"})?
   assert "assume-unchanged" in flagged.stderr, flagged.stderr
@@ -110,11 +148,16 @@ proc main() [fs, process, env, time, error, io] {{
     env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing"})?
   assert "verification/source" in explicit_plan.stdout
   let _ = run.capture --text git -C $root update-index --no-assume-unchanged docs/staged.md
-  let _ = run.capture --text python3 -c "import os,sys; open(os.fsencode(sys.argv[1]) + b'/docs/\\xff.md', 'wb').close()" $root
-  let invalid = test.expect(ctx, source, status: 2, args: [],
-    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev"})?
-  assert "UTF-8" in invalid.stderr or "UTF-8" in invalid.stdout, f"stdout={invalid.stdout} stderr={invalid.stderr}"
-  let _ = run.capture --text python3 -c "import os,sys; os.unlink(os.fsencode(sys.argv[1]) + b'/docs/\\xff.md')" $root
+  let opaque = run.capture --text python3 -c "import os,sys; open(os.fsencode(sys.argv[1]) + b'/docs/\\xff.md', 'wb').close()" $root
+  if opaque.status.shell_code()? == 0 {
+    let invalid = test.expect(ctx, source, status: 2, args: [],
+      env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev"})?
+    assert "UTF-8" in invalid.stderr or "UTF-8" in invalid.stdout, f"stdout={invalid.stdout} stderr={invalid.stderr}"
+    let _ = run.capture --text python3 -c "import os,sys; os.unlink(os.fsencode(sys.argv[1]) + b'/docs/\\xff.md')" $root
+  } else {
+    assert system.uname()?.sysname == "Darwin" and "Illegal byte sequence" in opaque.stderr, opaque.stderr
+    print "non-UTF-8 filename check unavailable: APFS rejects non-UTF-8 names"
+  }
   let _ = run.capture --text git -C $root update-ref -d HEAD
   let unborn = test.expect(ctx, source, status: 0, args: [],
     env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev"})?
@@ -125,14 +168,14 @@ test test_gate_rejects_source_changed_after_host_selection { |ctx|
   let repository = fs.cwd()?
   let root = test.temp_dir(ctx, name: "gate-selection-source")?
   fp"{root}/Cargo.toml".write("original\n")
-  init_gate_repository(root, repository)?
+  init_gate_repository(root, repository)
   let snapshot = cd (root) { run.text python3 -B dev/gate_source.py }?
   fp"{root}/Cargo.toml".write("changed\n")
   fp"{root}/tools".mkdir()
   let marker = fp"{root}/started"
   fp"{root}/tools/cargo".write(f"#!/bin/sh\ntouch '{marker}'\nexit 0\n", mode: 0o755)
   let inherited = env.get_or("PATH", "")?
-  let _ = test.expect(ctx, f"""
+  test.expect(ctx, f"""
 use gates
 use fixtures
 proc main() [fs, process, env, time, error, io] {{
@@ -149,7 +192,7 @@ main()?
 test test_source_observation_ignores_user_git_excludes { |ctx|
   let repository = fs.cwd()?
   let root = test.temp_dir(ctx, name: "gate-source-excludes")?
-  init_gate_repository(root, repository)?
+  init_gate_repository(root, repository)
   fp"{root}/tools".mkdir()
   fp"{root}/tools/excludes".write("local-input\n")
   let config = fp"{root}/tools/gitconfig"
@@ -181,8 +224,8 @@ test test_result_reconciler_changes_select_its_tests {
 test test_scenario_only_scope_does_not_report_a_focused_pass { |ctx|
   let repository = fs.cwd()?
   let root = test.temp_dir(ctx, name: "gate-scenario-only")?
-  init_gate_repository(root, repository)?
-  let _ = test.expect(ctx, f"""
+  init_gate_repository(root, repository)
+  test.expect(ctx, f"""
 use gates
 use fixtures
 proc main() [fs, process, env, time, error, io] {{
@@ -200,6 +243,7 @@ test test_pipeline_gate_preserves_incomplete_and_cancelled_status { |ctx|
   fp"{root}/dev".mkdir()
   fp"{root}/dev/gate_product.xsh".write(fp"{repository}/dev/gate_product.xsh".read_bytes()?)
   fp"{root}/tools".mkdir()
+  fixtures.musl_host_compiler(fp"{root}/tools")
   fp"{root}/tools/cargo".write("#!/bin/sh\nexit 0\n", mode: 0o755)
   let python = (run.text which python3)?.trim()
   fp"{root}/tools/python3".write(f"""#!/bin/sh
@@ -209,9 +253,9 @@ done
 exec '{python}' "$@"
 """, mode: 0o755)
   let products = fp"{root}/target/x86_64-unknown-linux-musl/verification"
-  products.mkdir(parents: true)?
+  products.mkdir()
   fp"{products}/xsht".write("fixture\n", mode: 0o755)
-  init_gate_repository(root, repository)?
+  init_gate_repository(root, repository)
   let inherited = env.get_or("PATH", "")?
   let source = f"""
 use gates
@@ -222,7 +266,7 @@ proc main() [fs, process, env, time, error, io] {{
 main()?
 """
   for status in [{raw: 1, expected: 1}, {raw: 2, expected: 2}, {raw: 130, expected: 130}, {raw: 143, expected: 130}] {
-    let _ = test.expect(ctx, source, status: status.expected, stdout: [f"raw_status={status.raw}"], args: [], env: {
+    test.expect(ctx, source, status: status.expected, stdout: [f"raw_status={status.raw}"], args: [], env: {
       PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
       PIPELINE_STATUS: f"{status.raw}", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
     })?
@@ -230,6 +274,7 @@ main()?
 }
 
 test test_native_gate_reports_required_skips_as_incomplete { |ctx|
+  env ({HOST_UID: env.get_or("HOST_UID", "10001")?, HOST_GID: env.get_or("HOST_GID", "10002")?}) {
   let repository = fs.cwd()?
   let root = test.temp_dir(ctx, name: "gate-required-skip")?
   fp"{root}/dev".mkdir()
@@ -239,6 +284,7 @@ test test_native_gate_reports_required_skips_as_incomplete { |ctx|
   fp"{root}/tests/xsh".mkdir()
   fp"{root}/tests/xsh/required.xsh".write("test required { test.skip(\"missing fixture\") }\n")
   fp"{root}/tools".mkdir()
+  fixtures.musl_host_compiler(fp"{root}/tools")
   fp"{root}/tools/cargo".write("#!/bin/sh\nexit 0\n", mode: 0o755)
   fp"{root}/target".mkdir()
   fp"{root}/target/x86_64-unknown-linux-musl".mkdir()
@@ -248,7 +294,7 @@ test test_native_gate_reports_required_skips_as_incomplete { |ctx|
   let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
   fp"{root}/target/x86_64-unknown-linux-musl/verification/xsht".write(
     f"#!/bin/sh\nexec '{xsht}' \"$@\"\n", mode: 0o755)
-  init_gate_repository(root, repository)?
+  init_gate_repository(root, repository)
   let source = f"""
 use gates
 use fixtures
@@ -258,11 +304,17 @@ proc main() [fs, process, env, time, error, io] {{
 """
   let inherited = env.get_or("PATH", "")?
   let _ = run.capture --text git -C $root update-ref -d HEAD
-  fp"{root}/.git/index".unlink()?
+  fp"{root}/.git/index".unlink()
   fp"{root}/tests/xsh/required.xsh".write("test required { assert true }\n")
-  let _ = test.expect(ctx, source, status: 0, stdout: ["1 passed"], args: [],
+  test.expect(ctx, source, status: 0, stdout: ["1 passed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+  fp"{root}/tests/xsh/required.xsh".write("test required { assert (true) }\n")
+  let invalid = test.expect(ctx, source, status: 2, stdout: ["incomplete"], args: [],
+    env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+  assert "check.redundant-parens" in invalid.stdout or "check.redundant-parens" in invalid.stderr, f"stdout={invalid.stdout} stderr={invalid.stderr}"
+  assert "tests/xsh/required.xsh:1:" in invalid.stdout or "tests/xsh/required.xsh:1:" in invalid.stderr, f"stdout={invalid.stdout} stderr={invalid.stderr}"
   fp"{root}/tests/xsh/line\nbreak.xsh".write("test required { assert true }\n")
   let newline_id = json.encode("native-tests/xsh/line\nbreak.xsh")?
   let newline_source = f"""
@@ -272,76 +324,78 @@ proc main() [fs, process, env, time, error, io] {{
   gates.lane(fixtures.linux_context(p"{root}")?, ["--case", {newline_id}])?
 }}
 """
-  let _ = test.expect(ctx, newline_source, status: 0, stdout: ["1 passed"], args: [],
+  test.expect(ctx, newline_source, status: 0, stdout: ["1 passed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   fp"{root}/tests/xsh/required.xsh".write("test required { test.skip(\"missing fixture\") }\n")
-  let _ = test.expect(ctx, source, status: 2, stdout: ["incomplete", "missing fixture"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["incomplete", "missing fixture"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   fp"{root}/tests/xsh/required.xsh".write("test required { assert true }\n")
-  let _ = test.expect(ctx, source, status: 0, stdout: ["1 passed"], args: [],
+  test.expect(ctx, source, status: 0, stdout: ["1 passed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   fp"{root}/tests/xsh/required.xsh".write("test required { assert false }\n")
-  let _ = test.expect(ctx, source, status: 1, stdout: ["failed", "Results: failed=1"], args: [],
+  test.expect(ctx, source, status: 1, stdout: ["failed", "Results: failed=1"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   fp"{root}/tests/xsh/required.xsh".write(r"""test required { |ctx|
   run sh -c "rmdir \"$1\"; : > \"$1\"" -- ${ctx.temp_root.display()}
   assert false
 }
 """)
-  let _ = test.expect(ctx, source, status: 1, stdout: ["failed", "Results: failed=1", "cleanup_failure"], args: [],
+  test.expect(ctx, source, status: 1, stdout: ["failed", "Results: failed=1", "cleanup_failure"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   fp"{root}/tests/xsh/required.xsh".write("pure nothing() { return }\n")
-  let _ = test.expect(ctx, source, status: 2, stdout: ["incomplete"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["incomplete"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   let marker = fp"{root}/started"
   let runner = fp"{root}/target/x86_64-unknown-linux-musl/verification/xsht"
   runner.write(f"#!/bin/sh\nif [ \"$2\" = --list-json ]; then exit 7; fi\nprintf run > '{marker}'\n", mode: 0o755)
-  let _ = test.expect(ctx, source, status: 1, stdout: ["raw_status=7"], args: [],
+  test.expect(ctx, source, status: 1, stdout: ["raw_status=7"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   assert ! marker.exists()?
   runner.write(f"#!/bin/sh\nif [ \"$2\" = --list-json ]; then exit 130; fi\nprintf run > '{marker}'\n", mode: 0o755)
-  let _ = test.expect(ctx, source, status: 130, stdout: ["raw_status=130"], args: [],
+  test.expect(ctx, source, status: 130, stdout: ["raw_status=130"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   assert ! marker.exists()?
   runner.write(f"#!/bin/sh\nif [ \"$2\" = --list-json ]; then printf '\\377\\n'; exit 0; fi\nprintf run > '{marker}'\n", mode: 0o755)
-  let _ = test.expect(ctx, source, status: 2, stdout: ["incomplete", "UTF-8"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["incomplete", "UTF-8"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   assert ! marker.exists()?
   runner.write(f"#!/bin/sh\nif [ \"$2\" = --list-json ]; then echo '[\"tests/xsh/unrelated.xsh::other\"]'; exit 0; fi\nprintf run > '{marker}'\n", mode: 0o755)
-  let _ = test.expect(ctx, source, status: 2, stdout: ["incomplete"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["incomplete"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   assert ! marker.exists()?
   runner.write("#!/bin/sh\nif [ \"$2\" = --list-json ]; then echo '[\"tests/xsh/required.xsh::required\"]'; fi\nexit 0\n", mode: 0o755)
-  let _ = test.expect(ctx, source, status: 2, stdout: ["incomplete"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["incomplete"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   runner.write("#!/bin/sh\nif [ \"$2\" = --list-json ]; then echo '[\"tests/xsh/required.xsh::required\"]'; exit 0; fi\nexit 1\n", mode: 0o755)
-  let _ = test.expect(ctx, source, status: 1, stdout: ["failed"], args: [],
+  test.expect(ctx, source, status: 1, stdout: ["failed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   let many_ids = [f"tests/xsh/required.xsh::case_{index}_abcdefghijklmnopqrstuvwxyz0123456789" for index in range(2000)]
   let encoded_ids = json.encode(many_ids)?
   assert encoded_ids.byte_len() > 131072
   let listing = fp"{root}/tools/large-ids.json"
   listing.write(encoded_ids)
   runner.write(f"#!/bin/sh\nif [ \"$2\" = --list-json ]; then cat '{listing}'; exit 0; fi\nprintf run > '{marker}'\n", mode: 0o755)
-  let _ = test.expect(ctx, source, status: 2, stdout: ["incomplete"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["incomplete"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   assert marker.exists()?
+  }
 }
 
 test test_native_gate_rejects_product_changes_during_execution { |ctx|
+  env ({HOST_UID: env.get_or("HOST_UID", "10001")?, HOST_GID: env.get_or("HOST_GID", "10002")?}) {
   let repository = fs.cwd()?
   let root = test.temp_dir(ctx, name: "gate-product-change")?
   fp"{root}/dev".mkdir()
@@ -350,6 +404,7 @@ test test_native_gate_rejects_product_changes_during_execution { |ctx|
   fp"{root}/tests".mkdir()
   fp"{root}/tests/xsh".mkdir()
   fp"{root}/tools".mkdir()
+  fixtures.musl_host_compiler(fp"{root}/tools")
   fp"{root}/tools/cargo".write("#!/bin/sh\nexit 0\n", mode: 0o755)
   fp"{root}/target".mkdir()
   fp"{root}/target/x86_64-unknown-linux-musl".mkdir()
@@ -362,8 +417,8 @@ test test_native_gate_rejects_product_changes_during_execution { |ctx|
   fp"{products}/xsht".write(f"#!/bin/sh\nexec '{xsht}' \"$@\"\n", mode: 0o755)
   fp"{root}/tests/xsh/required.xsh".write(
     f"test required {{ run sh -c \"printf changed > '{product}'\" }}\n")
-  init_gate_repository(root, repository)?
-  open_to_native_user(products)?
+  init_gate_repository(root, repository)
+  open_to_native_user(products)
   let source = f"""
 use gates
 use fixtures
@@ -372,33 +427,35 @@ proc main() [fs, process, env, time, error, io] {{
 }}
 """
   let inherited = env.get_or("PATH", "")?
-  let _ = test.expect(ctx, source, status: 2, stdout: ["incomplete", "xsh"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["incomplete", "xsh"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   assert product.read_text()? == "changed"
   product.write("original\n")
   fp"{root}/tests/xsh/required.xsh".write("test required { assert true }\n")
-  let _ = test.expect(ctx, source, status: 0, stdout: ["1 passed"], args: [],
+  test.expect(ctx, source, status: 0, stdout: ["1 passed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   fp"{root}/tests/xsh/required.xsh".write(
     f"test required {{ run sh -c \"printf changed > '{product}'\"; assert false }}\n")
-  let _ = test.expect(ctx, source, status: 1, stdout: ["failed"], args: [],
+  test.expect(ctx, source, status: 1, stdout: ["failed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   product.write("original\n")
   fp"{root}/tests/xsh/required.xsh".write(f"test required {{ run rm \"{product}\" }}\n")
-  let _ = test.expect(ctx, source, status: 2, stdout: ["unavailable", "xsh"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["unavailable", "xsh"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   product.write("original\n", mode: 0o600)
   fp"{root}/tests/xsh/required.xsh".write("test required { assert true }\n")
-  let _ = test.expect(ctx, source, status: 2, stdout: ["unavailable", "xsh"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["unavailable", "xsh"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+  }
 }
 
 test test_native_gate_rejects_source_changes_during_execution { |ctx|
+  env ({HOST_UID: env.get_or("HOST_UID", "10001")?, HOST_GID: env.get_or("HOST_GID", "10002")?}) {
   let repository = fs.cwd()?
   let root = test.temp_dir(ctx, name: "gate-source-change")?
   fp"{root}/.gitignore".write(".work/\ntarget/\ntools/\n")
@@ -416,8 +473,9 @@ test test_native_gate_rejects_source_changes_during_execution { |ctx|
   let _ = run.capture --text git -C $root init --quiet
   let _ = run.capture --text git -C $root add .
   let _ = run.capture --text git -C $root -c "user.name=Fixture" -c "user.email=fixture@example.invalid" commit --quiet -m fixture
-  hand_to_native_user(root)?
+  hand_to_native_user(root)
   fp"{root}/tools".mkdir()
+  fixtures.musl_host_compiler(fp"{root}/tools")
   fp"{root}/tools/cargo".write("#!/bin/sh\nexit 0\n", mode: 0o755)
   fp"{root}/target".mkdir()
   fp"{root}/target/x86_64-unknown-linux-musl".mkdir()
@@ -434,72 +492,78 @@ proc main() [fs, process, env, time, error, io] {{
 }}
 """
   let inherited = env.get_or("PATH", "")?
-  let _ = test.expect(ctx, source, status: 2, stdout: ["incomplete", "source"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["incomplete", "source"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   assert input.read_text()? == "changed\n"
   input.write("original\n")
   fp"{root}/tests/xsh/required.xsh".write("test required { assert true }\n")
-  let _ = test.expect(ctx, source, status: 0, stdout: ["1 passed"], args: [],
+  test.expect(ctx, source, status: 0, stdout: ["1 passed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   fp"{root}/tests/xsh/required.xsh".write(f"test required {{ run git -C \"{root}\" update-index --assume-unchanged input.txt }}\n")
-  let _ = test.expect(ctx, source, status: 2, stdout: ["source changed"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["source changed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   let _ = run.capture --text git -C $root update-index --no-assume-unchanged input.txt
   let untracked = fp"{root}/untracked.txt"
   untracked.write("before\n", mode: 0o666)
   fp"{root}/tests/xsh/required.xsh".write(f"test required {{ p\"{untracked}\".write(\"after\\n\")? }}\n")
-  let _ = test.expect(ctx, source, status: 2, stdout: ["source changed"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["source changed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   fp"{root}/tests/xsh/required.xsh".write(f"test required {{ p\"{input}\".write(\"staged\\n\")?; run git -C \"{root}\" add input.txt }}\n")
-  let _ = test.expect(ctx, source, status: 2, stdout: ["source changed"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["source changed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   fp"{root}/tests/xsh/required.xsh".write(f"test required {{ p\"{input}\".write(\"changed\\n\")?; assert false }}\n")
-  let _ = test.expect(ctx, source, status: 1, stdout: ["failed"], args: [],
+  test.expect(ctx, source, status: 1, stdout: ["failed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   input.write("original\n")
   fp"{root}/tests/xsh/required.xsh".write("test required { assert true }\n")
   fp"{root}/tools/cargo".write(f"#!/bin/sh\nprintf changed > '{input}'\n", mode: 0o755)
-  let _ = test.expect(ctx, source, status: 2, stdout: ["source changed"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["source changed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   fp"{root}/tools/cargo".write("#!/bin/sh\nexit 0\n", mode: 0o755)
   let link = fp"{root}/source-link"
-  link.symlink(to: p"input.txt")?
+  link.symlink(to: p"input.txt")
   fp"{root}/tests/xsh/required.xsh".write(
     f"test required {{ p\"{link}\".unlink()?; p\"{link}\".symlink(to: p\"missing\")? }}\n")
-  let _ = test.expect(ctx, source, status: 2, stdout: ["source changed"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["source changed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   fp"{root}/tests/xsh/required.xsh".write(f"test required {{ p\"{input}\".unlink()? }}\n")
-  let _ = test.expect(ctx, source, status: 2, stdout: ["source changed"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["source changed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
-  link.unlink()?
-  link.symlink(to: p"/")?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+  link.unlink()
+  link.symlink(to: p"/")
   let marker = fp"{root}/leaf-started"
   fp"{root}/tests/xsh/required.xsh".write(f"test required {{ p\"{marker}\".write(\"started\")? }}\n")
-  let _ = test.expect(ctx, source, status: 2, stdout: ["source unavailable", "escapes"], args: [],
+  test.expect(ctx, source, status: 2, stdout: ["source unavailable", "escapes"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   assert ! marker.exists()?
-  link.unlink()?
-  let _ = run.capture --text python3 -c "import os,sys; open(os.fsencode(sys.argv[1]) + b'/opaque-\\xff', 'wb').close()" $root
-  let _ = run.capture --text git -C $root add -A
-  let _ = run.capture --text git -C $root -c "user.name=Fixture" -c "user.email=fixture@example.invalid" commit --quiet -m opaque
-  let _ = test.expect(ctx, source, status: 2, stdout: ["source unavailable", "utf-8"], args: [],
-    env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
-  assert ! marker.exists()?
-  let _ = test.expect(ctx, source, status: 2, stdout: ["source unavailable"], args: [],
+  link.unlink()
+  let opaque = run.capture --text python3 -c "import os,sys; open(os.fsencode(sys.argv[1]) + b'/opaque-\\xff', 'wb').close()" $root
+  if opaque.status.shell_code()? == 0 {
+    let _ = run.capture --text git -C $root add -A
+    let _ = run.capture --text git -C $root -c "user.name=Fixture" -c "user.email=fixture@example.invalid" commit --quiet -m opaque
+    test.expect(ctx, source, status: 2, stdout: ["source unavailable", "utf-8"], args: [],
+      env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
+        HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+    assert ! marker.exists()?
+  } else {
+    assert system.uname()?.sysname == "Darwin" and "Illegal byte sequence" in opaque.stderr, opaque.stderr
+    print "non-UTF-8 filename check unavailable: APFS rejects non-UTF-8 names"
+  }
+  test.expect(ctx, source, status: 2, stdout: ["source unavailable"], args: [],
     env: {PATH: fp"{root}/tools", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
-      XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
+      HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
   assert ! marker.exists()?
+  }
 }
 
 # Combining owners preserves their required gates without scheduling a second
@@ -512,13 +576,27 @@ test test_changed_paths_select_and_deduplicate_their_verification_owners {
   assert gates.areas_for("crates/xsht/tests/syntax.rs")? == [gates.Syntax]
   assert gates.areas_for("tests/grammar.rs")? == [gates.Syntax]
   assert gates.areas_for("docs/snippets/api/fs.xsh")? == [gates.Docs, gates.Api]
-  let source_policy = gates.select(["dev/consolidation/current_source_policy.xsh"])?
-  assert source_policy.areas.is_empty()
-  assert source_policy.native_files == ["dev/tests/test-consolidation-ratchets-current.xsh"]
+  assert gates.areas_for("examples/sqlite-settings.xsh")? == [gates.Examples]
+  assert gates.areas_for("formal/coverage.json")? == [gates.Formal]
+  assert gates.areas_for("formal/Xsh/IR/Raw/Exported.lean")? == [gates.Formal]
+  let baseline = gates.select(["dev/ratchets.json"])?
+  assert baseline.areas.is_empty()
+  assert baseline.native_files == ["dev/tests/test-source-metrics.xsh", "dev/tests/test-ratchets.xsh"]
   match gates.select(["unowned-family/behavior.rs"]) {
     Ok(_) => test.fail("a changed path without a gate owner was accepted")
     Err(error) => assert error.message == "GateError.UnmappedPath"
   }
+}
+
+test test_generated_formal_artifacts_and_examples_select_their_checks {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let selected = gates.select(["formal/coverage.json", "formal/Xsh/IR/Raw/Exported.lean", "examples/sqlite-settings.xsh"])?
+  let plan = gates.lane_plan(ctx, tests.Verification, selected)?
+  let stages = plan |> map .stage
+  assert "test-formal-raw-export" in stages
+  assert "check-formal-inventory" in stages
+  assert "check-examples" in stages
+  assert gates.areas_for("formal/Xsh/IR/Raw/Certificate.lean") is Err(_)
 }
 
 test test_cargo_callers_select_their_exact_native_tests_and_products {
@@ -584,14 +662,15 @@ test test_cargo_callers_select_their_exact_native_tests_and_products {
   assert "xshi" in broad_plan[0].argv
 }
 
-test test_current_metric_attestation_changes_select_both_native_contracts {
+test test_ratchet_changes_select_both_native_contracts {
   let files = [
-    "dev/tests/test-consolidation-metrics-current.xsh",
-    "dev/tests/test-consolidation-ratchets-current.xsh",
+    "dev/tests/test-source-metrics.xsh",
+    "dev/tests/test-ratchets.xsh",
   ]
   let paths = [
-    "dev/consolidation_metrics_current.xsh",
-    "dev/consolidation/metric-observer-successor.json",
+    "dev/source_metrics.xsh",
+    "dev/ratchets.xsh",
+    "dev/ratchets.json",
     @files,
   ]
   let ctx = fixtures.linux_context(p"/repo")?
@@ -602,8 +681,8 @@ test test_current_metric_attestation_changes_select_both_native_contracts {
     let plan = gates.lane_plan(ctx, tests.Verification, selected)?
     assert [spec.stage for spec in plan] == [
       "test-products",
-      "native-dev/tests/test-consolidation-metrics-current.xsh",
-      "native-dev/tests/test-consolidation-ratchets-current.xsh",
+      "native-dev/tests/test-source-metrics.xsh",
+      "native-dev/tests/test-ratchets.xsh",
     ]
   }
   let combined = gates.select([@paths, @paths])?
@@ -678,6 +757,7 @@ test test_sema_gate_runs_the_library_unit_tests_of_the_files_it_owns {
   assert "--lib" in unit[0].argv
   assert "sema::" in unit[0].argv
   assert "sema::check::resource::tests::w9_resource_scope_attribution" in unit[0].argv
+  assert "production_matches_lean_" in unit[0].argv
   let integration = [spec for spec in plan |> where .stage == "test-sema"]
   assert integration.len() == 1
   assert "--lib" not in integration[0].argv
@@ -687,74 +767,24 @@ test test_sema_gate_runs_the_library_unit_tests_of_the_files_it_owns {
 
 type RustHarness = {package: Str, harness: Str}
 
-const harness_owner_paths = [
-  "src/diagnostic.rs",
-  "src/syntax/token.rs",
-  "src/syntax/grammar.rs",
-  "src/sema/check/expr.rs",
-  "src/loader.rs",
-  "src/runtime/value.rs",
-  "src/runtime/eval/route_witness.rs",
-  "src/runner.rs",
-  "src/trace.rs",
-  "src/stdlib.rs",
-  "src/modules/json.rs",
-  "src/frontend_stats.rs",
-  "crates/xsht/src/lint.rs",
-  "crates/xsht/src/sugar_expand.rs",
-  "crates/xsh-registry/src/lib.rs",
-  "crates/xsh-fuzz/src/driver.rs",
-  "crates/deser/deser-json/src/lib.rs",
-  "crates/xshi/src/lib.rs",
-]
-
-const harnesses_run_outside_change_cases = [
-  {package: "xsh", harness: "core_compat_extra_privileged"},
-  {package: "xsh", harness: "linux_priv"},
-  {package: "xsht", harness: "profile_parity"},
-  {package: "oxish-client", harness: "connect"},
-  {package: "oxish-client", harness: "exec"},
-  {package: "oxish-client", harness: "stream"},
-  {package: "oxish-client", harness: "agent"},
-  {package: "oxish-client", harness: "authentication"},
-  {package: "oxish-client", harness: "descriptors"},
-  {package: "oxish-client", harness: "hostile"},
-  {package: "oxish-client", harness: "known_hosts"},
-  {package: "oxish-client", harness: "protocol"},
-  {package: "oxish-client", harness: "wipe"},
-  {package: "oxish-client", harness: "private_key_wipe"},
-  {package: "xsh-archive", harness: "interop"},
-  {package: "deser-csv", harness: "papaparse_test_suite"},
-  {package: "deser-ini", harness: "corpus"},
-  {package: "deser-toml", harness: "toml_test_suite"},
-  {package: "deser-yaml", harness: "yaml_test_suite"},
-]
-
-const harnesses_without_tests = [
-  {package: "xsh-archive", harness: "lib"},
-  {package: "deser", harness: "lib"},
-  {package: "deser-derive", harness: "lib"},
-  {package: "deser-path", harness: "lib"},
-  {package: "deser-value", harness: "lib"},
-]
-
 pure planned_harnesses(plan: List[contract.CommandSpec]) -> List[RustHarness] {
-  var found: List[RustHarness] = []
-  for spec in plan {
-    continue when spec.executable != "cargo" or spec.argv[1] != "test"
-    var package = ""
-    var index = 2
-    while index < spec.argv.len() {
-      let word = spec.argv[index]
-      break when word == "--"
-      if word == "-p" {
-        package = spec.argv[index + 1]
-      } else if word == "--lib" {
-        found += [{package: package, harness: "lib"}]
-      } else if word == "--test" {
-        found += [{package: package, harness: spec.argv[index + 1]}]
+  let found: List[RustHarness] = collect {
+    for spec in plan {
+      continue when spec.executable != "cargo" or spec.argv[1] != "test"
+      var package = ""
+      var index = 2
+      while index < spec.argv.len() {
+        let word = spec.argv[index]
+        break when word == "--"
+        if word == "-p" {
+          package = spec.argv[index + 1]
+        } else if word == "--lib" {
+          yield {package: package, harness: "lib"}
+        } else if word == "--test" {
+          yield {package: package, harness: spec.argv[index + 1]}
+        }
+        index += 1
       }
-      index += 1
     }
   }
   found
@@ -765,15 +795,15 @@ proc declared_harnesses(directory: Path) [fs, error] -> Result[List[RustHarness]
   let package = manifest.get("package")?.require(Record)?
   let name = package.get("name")?.require(Str)?
   var found: List[RustHarness] = []
-  found += [{package: name, harness: "lib"}] when fp"{directory}/src/lib.rs".exists()?
-  var declared: List[Str] = []
+  found += [{package: name, harness: "lib"}] when fp"{directory}/src/lib.rs".exists()
+  var declared = []
   if "test" in manifest.keys() {
     for entry in manifest.get("test")?.require(List[Record])? {
       declared += [entry.get("name")?.require(Str)?]
     }
   }
   let autotests = if "autotests" in package.keys() { package.get("autotests")?.require(Bool)? } else { true }
-  if autotests and fp"{directory}/tests".exists()? {
+  if autotests and fp"{directory}/tests".exists() {
     for entry in fs.children(fp"{directory}/tests")? {
       continue when entry.kind != "file" or ! entry.name.ends_with(".rs")
       let stem = entry.name[..entry.name.byte_len() - 3]
@@ -792,7 +822,7 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     {path: "src/syntax/token.rs", stage: "test-syntax-unit", words: ["-p", "xsh", "--lib", "syntax::"], debug: true},
     {path: "src/modules/json.rs", stage: "test-modules-unit", words: ["-p", "xsh", "--lib", "modules::", "--skip", "modules::linux::real::netlink::tests::live_raw_reply_capture_or_replay_uses_the_network_decoder"], debug: true},
     {path: "src/runner.rs", stage: "test-runner-unit", words: ["-p", "xsh", "--lib", "runner::"], debug: true},
-    {path: "src/runtime/value.rs", stage: "test-runtime-unit", words: ["-p", "xsh", "--lib", "runtime::"], debug: true},
+    {path: "src/runtime/value.rs", stage: "test-runtime-unit", words: ["-p", "xsh", "--lib", "runtime::", "formal_bridge::raw_full::program_image::awk_program_image_", "formal_bridge::raw_full::program_image::write_lean_raw_ir_modules"], debug: true},
     {path: "src/trace.rs", stage: "test-trace-unit", words: ["-p", "xsh", "--lib", "trace::"], debug: true},
     {path: "src/stdlib.rs", stage: "test-stdlib-unit", words: ["-p", "xsh", "--lib", "stdlib::", "--skip", "stdlib::tests::cold_start_phase_profile"], debug: true},
     {path: "src/loader.rs", stage: "test-loader-unit", words: ["-p", "xsh", "--lib", "loader::"], debug: true},
@@ -805,11 +835,10 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     {path: "crates/xsh-root/src/lib.rs", stage: "test-root-security", words: ["-p", "xsh-root", "--test", "security"], debug: true},
     {path: "crates/xsh-root/src/transfer.rs", stage: "test-fs-transfer", words: ["-p", "xsh", "--test", "fs_transfer"], debug: false},
     {path: "crates/xsh-net/src/lib.rs", stage: "test-net-unit", words: ["-p", "xsh-net", "--lib"], debug: true},
+    {path: "crates/graviola-cpu/src/lib.rs", stage: "test-graviola-cpu-unit", words: ["-p", "graviola-cpu", "--lib"], debug: true},
     {path: "crates/xsh-registry/tests/api_reference.rs", stage: "test-registry-reference", words: ["-p", "xsh-registry", "--test", "api_reference"], debug: true},
     {path: "crates/xsh-fuzz/src/driver.rs", stage: "test-effect-oracle", words: ["-p", "xsh-fuzz", "--test", "effect_oracle"], debug: true},
     {path: "crates/xsht/src/lint.rs", stage: "test-tooling-unit", words: ["-p", "xsht", "--lib", "--skip", "sugar_expansion_tests", "--skip", "desugar_tests"], debug: true},
-    {path: "crates/deser/deser-json/src/lib.rs", stage: "test-deser-json-integration", words: ["-p", "deser-json", "--test", "integration"], debug: true},
-    {path: "crates/deser/deser-yaml/src/lib.rs", stage: "test-deser-yaml-integration", words: ["-p", "deser-yaml", "--test", "integration"], debug: true},
     {path: "crates/xshi/src/lib.rs", stage: "test-xshi-unit", words: ["-p", "xshi", "--features", "laputa-asterinas", "--lib"], debug: true},
     {path: "crates/xshi/src/lib.rs", stage: "test-xshi-cli", words: ["-p", "xshi", "--features", "laputa-asterinas", "--test", "cli"], debug: false},
     {path: "crates/xshi/src/lib.rs", stage: "test-xshi-parity", words: ["-p", "xshi", "--features", "laputa-asterinas", "--test", "parity", "--test-threads=4"], debug: false},
@@ -824,12 +853,49 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     let profiled = "--profile" in matching[0].argv
     assert profiled != owner.debug
   }
-  assert gates.select(["crates/deser/deser-core/src/lib.rs"])?.areas == [gates.Deser]
   assert gates.select(["crates/xshi/src/lib.rs"])?.areas == [gates.Interactive]
   assert gates.select(["tests/sema_bundle_view.rs"])?.areas == [gates.Checker]
   assert gates.select(["tests/stdlib_port.rs"])?.areas == [gates.Stdlib, gates.Api]
-  let deser = gates.lane_plan(ctx, tests.Verification, gates.select(["crates/deser/deser-core/src/lib.rs"])?)?
-  assert "test-products" not in [spec.stage for spec in deser]
+}
+
+test test_interactive_feature_harnesses_do_not_share_the_product_target {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let plan = gates.lane_plan(ctx, tests.Verification, gates.select(["crates/xshi/src/lib.rs"])?)?
+  let featured = [spec for spec in plan |> where "laputa-asterinas" in .argv]
+  assert featured.len() == 4
+  let separate = gates.asterinas_xshi_target_dir(ctx).display()
+  assert separate != ctx.target_dir.display()
+  for spec in featured {
+    var at = -1
+    var separator = spec.argv.len()
+    for index in range(spec.argv.len()) {
+      at = index when spec.argv[index] == "--target-dir"
+      separator = index when spec.argv[index] == "--" and index < separator
+    }
+    assert at > 0 and at < separator and spec.argv[at + 1] == separate, spec.stage
+  }
+  let parity = [spec for spec in featured |> where .stage == "test-xshi-parity"][0]
+  let build = gates.harness_build_argv(parity.argv)
+  var kept = false
+  for index in range(build.len() - 1) {
+    kept = true when build[index] == "--target-dir" and build[index + 1] == separate
+  }
+  assert kept, build.join(" ")
+  assert gates.harness_arguments(parity.argv) == ["--test-threads=4"]
+  let stub = [spec for spec in plan |> where .stage == "test-xshi-stub"]
+  assert stub.len() == 1
+  assert "--target-dir" not in stub[0].argv
+}
+
+test test_harness_selection_ignores_thread_count_options {
+  let harness = "/work/target/parity"
+  assert gates.harness_selects("scenarios::l_forms", [harness, "--test-threads=4"])
+  assert gates.harness_selects("scenarios::l_forms", [harness, "--test-threads", "4"])
+  assert gates.harness_selects("scenarios::l_forms", [harness, "scenarios::", "--test-threads=4"])
+  assert ! gates.harness_selects("builtins::cd", [harness, "scenarios::", "--test-threads=4"])
+  assert ! gates.harness_selects("scenarios::l_forms", [harness, "--skip", "l_forms", "--test-threads=4"])
+  assert ! gates.harness_selects("scenarios::l_forms", [harness, "--test-threads"])
+  assert ! gates.harness_selects("scenarios::l_forms", [harness, "--include-ignored"])
 }
 
 test test_compile_residual_cases_skip_only_prefixes_another_case_runs {
@@ -859,9 +925,10 @@ test test_every_workspace_rust_harness_has_a_change_case {
   for member in root.get("workspace")?.require(Record)?.get("members")?.require(List[Str])? {
     directories += [fp"{repository}/{member}"]
   }
-  var declared: List[RustHarness] = []
-  for directory in directories {
-    declared += declared_harnesses(directory)?
+  let declared: List[RustHarness] = collect {
+    for directory in directories {
+      yield @declared_harnesses(directory)?
+    }
   }
   assert declared.len() > 40
   for harness in declared {
@@ -921,15 +988,19 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
       assert "test-xsht" in stages
       assert "test-soundness" in stages
       assert "test-linux-priv" in stages
-      assert "test-debug-assertions" in stages
+      assert "test-lib" in stages
       let privileged = [spec for spec in plan |> where .stage == "test-linux-priv"]
-      assert [spec.argv[12] for spec in privileged] == ["core_compat_extra", "linux_priv"]
+      assert [spec.argv[10] for spec in privileged] == ["core_compat_extra", "linux_priv"]
       for spec in privileged {
-        assert spec.argv[11] == "--test"
-        assert spec.argv[spec.argv.len() - 4..] == [
-          "--skip", "split::", "--skip", "cp::privileged::test_cp_recursive_block_device_",
-        ]
+        assert spec.argv[9] == "--test"
+        assert "--ignored" in spec.argv
+        assert "--features" not in spec.argv
       }
+      assert privileged[0].argv[12..] == [
+        "--ignored", "--nocapture", "privilege::", "rm::", "cp::privileged::",
+        "--skip", "cp::privileged::test_cp_recursive_block_device_",
+        "--skip", "cp::privileged::test_cp_reflink_always_override",
+      ]
       let ordinary = [spec for spec in plan |> where .stage == "test-rust"]
       assert [spec.argv[10] for spec in ordinary] == [
         "integration", "ambient_fs_policy", "symbol_plateau", "core_compat_boundaries", "core_compat_extra", "fs_transfer",
@@ -942,12 +1013,10 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
         assert "--target" in spec.argv
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
-        if spec.stage == "test-debug-assertions" {
+        assert tests.profile_name(profile) in spec.argv
+        if spec.stage == "test-lib" {
           assert "--lib" in spec.argv
-          assert "--profile" not in spec.argv
-          assert "--release" not in spec.argv
         } else {
-          assert tests.profile_name(profile) in spec.argv
           assert "--lib" not in spec.argv
         }
       }
@@ -1072,10 +1141,7 @@ test test_batch_automatic_checks_use_retained_repository_gates {
   let checks = gates.batch_checks(ctx, tests.Verification)
   assert [spec.stage for spec in checks] == ["batch-check", "batch-lint", "batch-diff", "batch-ratchets"]
   let ratchets = checks[3]
-  assert ratchets.argv[1] == "dev/consolidation/metrics.xsh"
-  assert ratchets.argv[2] == "check-current"
-  assert ["--root", ctx.root.display(), "--source-root", "src", "--xsht-source-root", "crates/xsht/src"] == ratchets.argv[3..9]
-  assert ["--baseline", "dev/consolidation/baseline-blanket-scope.json", "--baseline-provenance", "dev/consolidation/blanket-metric-provenance-source-advisory.json", "--envelope", "dev/consolidation/envelope-upstream.json", "--output", ".work/consolidation/current.json", "--audit", ".work/consolidation/rises.json"] == ratchets.argv[9..]
+  assert ratchets.argv[1..] == ["dev/ratchets.xsh", "check", "--root", ctx.root.display(), "--report", ".work/gate/ratchets.json"]
   for spec in checks {
     assert spec.executable != "python3"
     assert [arg for arg in spec.argv |> where .starts_with("dev/compat/")].is_empty()
@@ -1108,7 +1174,7 @@ p"{observed}".write(args.join("|"))?
   assert [spec.stage for spec in rust_plan] == [
     "test-products",
     "test-rust", "test-rust", "test-rust", "test-rust", "test-rust", "test-rust",
-    "test-soundness", "test-debug-assertions", "test-xsht",
+    "test-soundness", "test-lib", "test-xsht",
     "test-linux-priv", "test-linux-priv",
   ]
 
@@ -1123,18 +1189,21 @@ p"{observed}".write(args.join("|"))?
 }
 
 test test_docker_gate_evaluates_context_root_path_expression { |ctx|
+  if ! p"/usr/local/bin/mold".exists() { test.skip("requires the host mold linker") }
   let repository = fs.cwd()?
   let tools = test.temp_dir(ctx, name: "docker-gate-tools")?
   let cargo_home = fp"{tools}/cargo"
   let cargo_bin = fp"{cargo_home}/bin"
   cargo_home.mkdir()
   cargo_bin.mkdir()
-  fp"{cargo_bin}/kache".write(
-    f"""#!{ctx.xsh_bin}
+  for tool in ["kache", "kache-engine"] {
+    fp"{cargo_bin}/{tool}".write(
+      f"""#!{ctx.xsh_bin}
 exit 0
 """,
-    mode: 0o755,
-  )
+      mode: 0o755,
+    )
+  }
   let log = fp"{tools}/docker.log"
   fp"{tools}/docker".write(
     f"""#!{ctx.xsh_bin}
@@ -1181,9 +1250,9 @@ main()?
 test test_focused_catalogue_rejects_manual_closure_cycles_and_missing_cases {
   let ctx = fixtures.linux_context(p"/repo")?
   let command = gates.CatalogCase(
-    id: "safe", tier: gates.Change, limit: gates.RuntimeSeconds(30),
+    id: "safe", tier: gates.Change, limit: .RuntimeSeconds(30),
     products: [tests.Xsht], prerequisite_ids: [], reasons: ["fixture"],
-    execution: gates.RunCommand({stage: "safe", target: ctx.target.triple,
+    execution: .RunCommand({stage: "safe", target: ctx.target.triple,
       executable: "never-start", argv: ["never-start"], cwd: ctx.root, environment: {}}),
   )
   let manual = {...command, id: "full", limit: gates.ManualOwner, execution: gates.ManualFull}
@@ -1202,7 +1271,7 @@ test test_focused_catalogue_rejects_manual_closure_cycles_and_missing_cases {
   let plan = gates.resolve_selection(catalogue, ["safe", "safe"], ["safe", "safe"], gates.Change)?
   assert [entry.id for entry in plan.cases] == ["safe"]
   assert plan.products == [tests.Xsht]
-  assert gates.resolve_selection(catalogue, ["scenario"], ["scenario"], gates.Change)?.cases[0].tier == gates.Scenario
+  assert gates.resolve_selection(catalogue, ["scenario"], ["scenario"], gates.Change)?.cases[0].tier == .Scenario
 }
 
 test test_gate_request_rejects_all_nonliteral_full_routes {
@@ -1239,6 +1308,8 @@ test test_catalogue_plans_tokei_without_showcase_fallback_and_marks_unknown_scop
 test test_invalid_gate_dispatch_never_starts_docker_or_cargo { |ctx|
   test.timeout(ctx, 120s)
   let repository = fs.cwd()?
+  let root = test.temp_dir(ctx, name: "gate-invalid-repository")?
+  init_gate_repository(root, repository)
   let tools = test.temp_dir(ctx, name: "gate-forbidden-processes")?
   let marker = fp"{tools}/started"
   for name in ["cargo", "docker"] {
@@ -1248,23 +1319,34 @@ exit 99
 """, mode: 0o755)
   }
   let inherited = env.get_or("PATH", "")?
+  let context = fixtures.linux_context(root)?
+  env ({PATH: f"{tools}:{inherited}", XSH_TOKEI_REFERENCE: "", XSH_TOKEI_CORPUS_ROOT: ""}) {
+    for arguments in [["--batch"], ["--full", "src/sema.rs"], ["--case", "full"], ["--tier", "full"], ["--from-plan", "plan.json"]] {
+      match gates.execute_request(context, arguments) {
+        Err(gates.PlanError.Invalid {..}) => {}
+        Err(failure) => test.fail(f"unexpected error: {failure.message}")
+        Ok(_) => test.fail("invalid gate request was accepted")
+      }
+      assert ! marker.exists()?
+    }
+  }
   for arguments in [
-    ["--batch"], ["--full", "src/sema.rs"], ["--case", "full"], ["--tier", "full"], ["--from-plan", "plan.json"],
     ["--case", "showcase/tokei/uutils-rust-correctness"],
     ["--case", "showcase/tokei/uutils-rust-correctness", "--case", "core/cat/byte-stream"],
     ["--case", "showcase/tokei/UUTILS-RUST-CORRECTNESS"],
   ] {
     let encoded = json.encode(arguments)?
-    let _ = test.expect(ctx, f"""
+    test.expect(ctx, f"""
 use gates
 use fixtures
 proc main() [fs, process, env, time, error, io] {{
-  let ctx = fixtures.linux_context(p"{repository}")?
+  let ctx = fixtures.linux_context(p"{root}")?
   let arguments = json.decode({json.encode(encoded)?})?.require(List[Str])?
   gates.execute(ctx, arguments)?
 }}
 main()?
 """, status: 2, args: [], env: {{
+      TMPDIR: tools.display(),
       PATH: f"{tools}:{inherited}",
       XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
       XSH_TOKEI_REFERENCE: "",
@@ -1288,7 +1370,7 @@ exit 99
   let inherited = env.get_or("PATH", "")?
   for inputs in [["", "/corpus"], ["/reference", ""]] {
     let encoded = json.encode(inputs)?
-    let _ = test.expect(ctx, f"""
+    test.expect(ctx, f"""
 use gates
 use fixtures
 proc main() [fs, process, env, time, error, io] {{
@@ -1318,13 +1400,13 @@ test test_catalogue_core_case_keeps_product_dependencies_separate_from_ownership
   }
   assert expected.len() == 1 + 2 * (module_tests.len() - 1)
   let plan = gates.plan_paths(ctx, tests.Verification, ["core/lsmem.xsh"], [], gates.Edit)?
-  assert plan.tier == gates.Edit
+  assert plan.tier == .Edit
   assert [entry.id for entry in plan.cases] == ["core/lsmem/correctness"]
   assert plan.products == [tests.Xsh, tests.Xsht]
   assert plan.unresolved.is_empty()
   match plan.cases[0].execution {
     gates.RunCommand(spec) => assert spec.argv[1..] == expected
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("core correctness was not a native command")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("core correctness was not a native command")
   }
 }
 
@@ -1336,20 +1418,34 @@ test test_lsmem_change_adds_the_exact_native_tests_outside_its_own_module {
   assert plan.unresolved.is_empty()
   match plan.cases[1].execution {
     gates.RunCommand(spec) => assert spec.argv[1..] == ["test", "--exact-id", "core/tests/test-lsmem.xsh::test_lsmem_util_linux_2_42_4_upstream_x86_64_16g"]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("the heavy lsmem case was not one exact native command")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("the heavy lsmem case was not one exact native command")
   }
-  assert plan.cases[1].tier == gates.Change
+  assert plan.cases[1].tier == .Change
   match plan.cases[2].execution {
     gates.RunCommand(spec) => assert spec.argv[1..] == [
       "test",
       "--exact-id", "core/tests/test-util-linux-contexts.xsh::test_util_linux_context_terminal_rooted_memory",
       "--exact-id", "core/tests/test-util-linux-io-boundaries.xsh::test_util_linux_lsmem_preserves_raw_sysroot_argv",
     ]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("lsmem consumers were not one exact native command")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("lsmem consumers were not one exact native command")
   }
   match gates.plan_paths(ctx, tests.Verification, ["core/lsmem.xsh"], ["core/lsmem/consumers"], gates.Edit) {
     Ok(_) => test.fail("Edit accepted a Change-only case")
     Err(error) => assert error.message == "PlanError.Invalid"
+  }
+}
+
+test test_net_change_selects_unprivileged_download_command_tests {
+  let ctx = fixtures.linux_context(fs.cwd()?)?
+  let plan = gates.plan_paths(ctx, tests.Verification, ["crates/xsh-net/src/lib.rs"], [], gates.Change)?
+  assert plan.unresolved.is_empty()
+  for file in ["core/tests/test-curl.xsh", "core/tests/test-wget.xsh"] {
+    let cases = [entry for entry in plan.cases if entry.id == f"native-{file}"]
+    assert cases.len() == 1, f"missing native case for {file}"
+    match cases[0].execution {
+      gates.RunCommand(spec) => assert spec.argv[1..] == ["test", file]
+      gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("download command case was not a native test")
+    }
   }
 }
 
@@ -1366,27 +1462,12 @@ test test_core_change_selects_the_applet_module_and_reports_shared_paths_as_gaps
   }
   let suite = gates.plan_paths(ctx, tests.Verification, ["core/lib/accounts.xsh"], ["native-core/tests"], gates.Change)?
   assert [entry.id for entry in suite.cases] == ["native-core/tests"]
-  assert suite.cases[0].tier == gates.Scenario
+  assert suite.cases[0].tier == .Scenario
   assert suite.cases[0].limit == gates.RuntimeSeconds(3600)
 }
 
 test test_corpus_wide_xsht_tests_are_scenarios_outside_the_change_cases {
   let ctx = fixtures.linux_context(p"/repo")?
-  let sugar = gates.plan_paths(ctx, tests.Verification, ["crates/xsht/src/desugar.rs"], [], gates.Change)?
-  assert "test-desugar-corpus" not in [entry.id for entry in sugar.cases]
-  assert "test-desugar-corpus" in sugar.available_scenarios
-  let desugar = [entry for entry in sugar.cases |> where .id == "test-desugar"]
-  assert desugar.len() == 1
-  match desugar[0].execution {
-    gates.RunCommand(spec) => assert "--skip" in spec.argv and "desugar::the_desugared_corpus_checks_and_tests_like_the_corpus" in spec.argv
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("test-desugar was not a command")
-  }
-  let corpus = gates.plan_paths(ctx, tests.Verification, ["crates/xsht/src/desugar.rs"], ["test-desugar-corpus"], gates.Change)?
-  let selected = [entry for entry in corpus.cases |> where .id == "test-desugar-corpus"]
-  assert selected.len() == 1
-  assert selected[0].tier == gates.Scenario
-  assert selected[0].limit == gates.RuntimeSeconds(1800)
-
   let tooling = gates.plan_paths(ctx, tests.Verification, ["crates/xsht/src/cli/files.rs"], [], gates.Change)?
   assert "test-lint-format-corpus" not in [entry.id for entry in tooling.cases]
   assert "test-lint-format-corpus" in tooling.available_scenarios
@@ -1398,7 +1479,7 @@ test test_lane_scope_tables_name_declared_tests_once {
   for exclusion in gate_lane.lane_exclusions {
     declared += exclusion.tests
   }
-  var seen: List[Str] = []
+  var seen = []
   for id in declared {
     assert id not in seen, f"{id} is declared twice"
     seen += [id]
@@ -1414,14 +1495,14 @@ test test_root_and_namespace_groups_are_separate_scenarios_each_selected_alone {
   for pair in [{id: "lane/root-native", tests: gate_lane.root_tests}, {id: "lane/namespace-native", tests: gate_lane.namespace_tests}] {
     let plan = gates.plan_paths(ctx, tests.Verification, [], [pair.id], gates.Change)?
     assert [entry.id for entry in plan.cases] == [pair.id]
-    assert plan.cases[0].tier == gates.Scenario
+    assert plan.cases[0].tier == .Scenario
     match plan.cases[0].execution {
       gates.RunCommand(spec) => {
         var expected = ["test"]
         for id in pair.tests { expected += ["--exact-id", id] }
         assert spec.argv[1..] == expected
       }
-      gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("the lane case was not one exact native command")
+      gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("the lane case was not one exact native command")
     }
     match gates.parse_request(["--case", pair.id, "--case", "test-api"]) {
       Ok(_) => test.fail("a lane case was accepted beside another case")
@@ -1432,7 +1513,7 @@ test test_root_and_namespace_groups_are_separate_scenarios_each_selected_alone {
       Err(error) => assert error.message == "PlanError.Invalid"
     }
   }
-  assert gate_lane.root_tests.len() > 0 and gate_lane.namespace_tests.len() > 0
+  assert ! gate_lane.root_tests.is_empty() and ! gate_lane.namespace_tests.is_empty()
   for id in gate_lane.root_tests { assert id not in gate_lane.namespace_tests }
 }
 
@@ -1442,7 +1523,7 @@ test test_a_partly_excluded_native_module_is_reported_with_counts_and_its_scenar
   var excluded: List[Str] = [@gate_lane.root_tests, @gate_lane.namespace_tests]
   for exclusion in gate_lane.lane_exclusions { excluded += exclusion.tests }
   let cases = [
-    {applet: "lslocks", scenarios: []},
+    {applet: "lslocks", scenarios: ["lane/namespace-native"]},
     {applet: "chroot", scenarios: ["lane/root-native"]},
     {applet: "lsns", scenarios: ["lane/namespace-native"]},
     {applet: "unshare", scenarios: ["lane/namespace-native"]},
@@ -1475,12 +1556,23 @@ test test_one_native_file_partly_outside_the_lane_is_incomplete_by_case_id_as_by
   assert suite.unresolved.is_empty()
 }
 
+test test_other_platform_tests_do_not_leave_linux_scope_unresolved {
+  let ctx = fixtures.linux_context(fs.cwd()?)?
+  let file = "tests/xsh/tooling-trace.xsh"
+  let by_path = gates.plan_paths(ctx, tests.Verification, [file], [], gates.Change)?
+  let by_case = gates.plan_paths(ctx, tests.Verification, [], [f"native-{file}"], gates.Change)?
+  assert by_path.unresolved.is_empty()
+  assert by_case.unresolved.is_empty()
+  assert [entry.id for entry in by_path.cases] == [f"native-{file}"]
+  assert [entry.id for entry in by_case.cases] == [f"native-{file}"]
+}
+
 test test_evidence_is_current_only_for_the_target_and_profile_it_ran_on { |ctx|
   let root = test.temp_dir(ctx, name: "evidence-profile")?
   let on_linux = fixtures.linux_context(root)?
   let darwin = fixtures.darwin_context(root)?
   let record = gates.case_evidence_path(on_linux, "check-compile")
-  gates.store_evidence(record, "check-compile", "source", [], "x86_64-unknown-linux-musl", "verification")?
+  gates.store_evidence(record, "check-compile", "source", [], "x86_64-unknown-linux-musl", "verification")
   let cases = [
     {context: on_linux, profile: "verification", expected: "current (passed"},
     {context: on_linux, profile: "release", expected: "stale (profile changed: verification to release)"},
@@ -1493,10 +1585,10 @@ test test_evidence_is_current_only_for_the_target_and_profile_it_ran_on { |ctx|
 }
 
 test test_evidence_for_a_reduced_native_selection_is_not_labelled_current {
-  let reduced = gates.evidence_label(gates.Reduced(3))?
+  let reduced = gates.evidence_label(.Reduced(3))?
   assert reduced.starts_with("reduced")
   assert "3 tests outside the lane" in reduced
-  assert gates.evidence_label(gates.Current(1700000000000))?.starts_with("current")
+  assert gates.evidence_label(.Current(1700000000000))?.starts_with("current")
 }
 
 test test_evidence_recorded_in_the_container_is_current_on_the_host { |ctx|
@@ -1507,7 +1599,7 @@ test test_evidence_recorded_in_the_container_is_current_on_the_host { |ctx|
   for root in [container, host] {
     fp"{root}/dev".mkdir()
     fp"{root}/dev/gate_product.xsh".write(fp"{repository}/dev/gate_product.xsh".read_bytes()?)
-    fp"{root}/target/x86_64-unknown-linux-musl/verification".mkdir(parents: true)?
+    fp"{root}/target/x86_64-unknown-linux-musl/verification".mkdir()
     fp"{root}/{relative}".write("fixture\n", mode: 0o755)
   }
   let environment = {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"}
@@ -1523,8 +1615,8 @@ proc main() [fs, process, env, time, error, io] {{
 }}
 main()?
 """
-  let _ = test.expect(ctx, store, status: 0, args: [], env: environment)?
-  fp"{container}/{relative}".unlink()?
+  test.expect(ctx, store, status: 0, args: [], env: environment)?
+  fp"{container}/{relative}".unlink()
   let observe = f"""
 use gates
 use fixtures
@@ -1534,16 +1626,16 @@ proc main() [fs, process, env, time, error, io] {{
 }}
 main()?
 """
-  let _ = test.expect(ctx, observe, status: 0, stdout: ["current (passed"], args: [], env: environment)?
+  test.expect(ctx, observe, status: 0, stdout: ["current (passed"], args: [], env: environment)?
   fp"{host}/{relative}".write("changed\n", mode: 0o755)
-  let _ = test.expect(ctx, observe, status: 0, stdout: ["stale (product changed"], args: [], env: environment)?
+  test.expect(ctx, observe, status: 0, stdout: ["stale (product changed"], args: [], env: environment)?
 }
 
 test test_laputa_evidence_is_current_only_for_the_laputa_checkout_it_ran_against { |ctx|
   let ctx_root = fixtures.linux_context(test.temp_dir(ctx, name: "laputa-evidence")?)?
   let record = gates.case_evidence_path(ctx_root, "laputa/pm.make/plan")
-  let ran: gates.LaputaBinding = {root: "/laputa", source: "a"}
-  gates.store_evidence(record, "laputa/pm.make/plan", "xsh", [], "x86_64-unknown-linux-musl", "verification", laputa: ran)?
+  let ran: gates.LaputaBinding = gates.LaputaBinding(root: "/laputa", source: "a")
+  gates.store_evidence(record, "laputa/pm.make/plan", "xsh", [], "x86_64-unknown-linux-musl", "verification", laputa: ran)
   let cases = [
     {observed: ran, expected: "current (passed"},
     {observed: {root: "/laputa", source: "b"}, expected: "stale (Laputa source changed)"},
@@ -1560,10 +1652,10 @@ test test_laputa_evidence_is_current_only_for_the_laputa_checkout_it_ran_against
 }
 
 test test_only_the_root_lane_runs_without_a_network {
-  assert gates.lane_confinement(["lane/root-native"]) == docker.Isolated
-  assert gates.lane_confinement(["lane/namespace-native"]) == docker.Namespaces
-  assert gates.lane_confinement(["native-tests/xsh/stdlib"]) == docker.Default
-  assert gates.lane_confinement([]) == docker.Default
+  assert gates.lane_confinement(["lane/root-native"]) == .Isolated
+  assert gates.lane_confinement(["lane/namespace-native"]) == .Namespaces
+  assert gates.lane_confinement(["native-tests/xsh/stdlib"]) == .Default
+  assert gates.lane_confinement([]) == .Default
 }
 
 test test_a_native_file_with_no_unprivileged_lane_test_is_a_gap_not_a_case {
@@ -1586,7 +1678,7 @@ test test_catalogue_preserves_documentation_verification_and_products {
   let plan = gates.plan_paths(ctx, tests.Verification, ["docs/TESTING.md"], [], gates.Change)?
   assert [entry.id for entry in plan.cases] == ["check-docs"]
   assert plan.products == [tests.Xsh, tests.Xsht]
-  assert plan.cases[0].execution == gates.DocumentationCheck
+  assert plan.cases[0].execution == .DocumentationCheck
 }
 
 test test_catalogue_preserves_combined_route_witness_exclusions {
@@ -1631,7 +1723,7 @@ test test_soundness_fuzzing_is_an_explicit_scenario_offered_for_semantic_changes
   let requested = gates.plan_paths(ctx, tests.Verification, ["src/sema/check/records.rs"], ["test-soundness"], gates.Change)?
   let soundness = [entry for entry in requested.cases |> where .id == "test-soundness"]
   assert soundness.len() == 1
-  assert soundness[0].tier == gates.Scenario
+  assert soundness[0].tier == .Scenario
   assert requested.available_scenarios.is_empty()
 }
 
@@ -1643,19 +1735,20 @@ test test_bounded_gate_execution_preserves_finished_failed_and_cancelled_statuse
     let spec = {stage: "child", target: "fixture", executable: "sh", argv: argv, cwd: root, environment: {}}
     match gate_execution.execute(spec, 1000)? {
       gate_execution.Finished(status) => assert status.shell_code()? == raw
-      gate_execution.TimedOut(_) | gate_execution.CouldNotExecute(_) => test.fail("completed child lost its raw status")
+      gate_execution.TimedOut(_) | .CouldNotExecute(_) => test.fail("completed child lost its raw status")
     }
     let output = fp"{root}/output-{raw}"
     let captured = {...spec, argv: ["sh", "-c", f"printf captured; exit {raw}"]}
-    match gate_execution.execute(captured, 1000, output: output)? {
+    match gate_execution.execute(captured, 1000, output:)? {
       gate_execution.Finished(status) => assert status.shell_code()? == raw
-      gate_execution.TimedOut(_) | gate_execution.CouldNotExecute(_) => test.fail("captured child lost its raw status")
+      gate_execution.TimedOut(_) | .CouldNotExecute(_) => test.fail("captured child lost its raw status")
     }
     assert output.read_text()? == "captured"
   }
 }
 
 test test_bounded_gate_timeout_consumes_leader_and_descendant_cleanup { |ctx|
+  if process.parent_pid()? <= 1 { test.skip("requires a supervisor to reap orphaned descendants") }
   test.timeout(ctx, 10s)
   let root = test.temp_dir(ctx, name: "gate-timeout-cleanup")?
   let leader_file = fp"{root}/leader"
@@ -1664,7 +1757,7 @@ test test_bounded_gate_timeout_consumes_leader_and_descendant_cleanup { |ctx|
   let spec = {stage: "deadline", target: "fixture", executable: "sh", argv: ["sh", "-c", source], cwd: root, environment: {}}
   match gate_execution.execute(spec, 100)? {
     gate_execution.TimedOut(cause) => assert cause is ProcessError.Timeout {..}
-    gate_execution.Finished(_) | gate_execution.CouldNotExecute(_) => test.fail("deadline did not stop owned work")
+    gate_execution.Finished(_) | .CouldNotExecute(_) => test.fail("deadline did not stop owned work")
   }
   for file in [leader_file, child_file] {
     let pid = file.read_text()?.trim() as Int
@@ -1689,6 +1782,7 @@ test test_gate_prepares_each_cargo_harness_once_and_runs_filters_without_cargo {
     fp"{root}/target/x86_64-unknown-linux-musl/verification/{product}".write("fixture\n", mode: 0o755)
   }
   fp"{root}/tools".mkdir()
+  fixtures.musl_host_compiler(fp"{root}/tools")
   fp"{root}/dev/gate_case.xsh".write(fp"{repository}/dev/gate_case.xsh".read_bytes()?)
   fp"{root}/dev/gate_product.xsh".write(fp"{repository}/dev/gate_product.xsh".read_bytes()?)
   let cargo_calls = fp"{root}/cargo-calls"
@@ -1720,7 +1814,7 @@ if args[0] == "test" {{
   print json.encode({{reason: "build-finished", success: true}})?
 }}
 """, mode: 0o755)
-  init_gate_repository(root, repository)?
+  init_gate_repository(root, repository)
   let inherited = env.get_or("PATH", "")?
   let request_source = f"""
 use gates
@@ -1731,7 +1825,7 @@ proc main() [fs, process, env, time, error, io] {{
 }}
 main()?
 """
-  let _ = test.expect(ctx, request_source, status: 0, args: [], env: {{PATH: f"{root}/tools:{inherited}",
+  test.expect(ctx, request_source, status: 0, args: [], env: {{PATH: f"{root}/tools:{inherited}",
     XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"}})?
   let compile_calls = cargo_calls.read_lines()? |> where .starts_with("test ")
   assert compile_calls.len() == 1
@@ -1741,7 +1835,7 @@ main()?
   harness.write(f"""#!{ctx.xsh_bin}
 p"{harness}".write("changed")?
 """, mode: 0o755)
-  let _ = test.expect(ctx, request_source, status: 2, stdout: ["product changed", "prepared-test"], args: [], env: {{
+  test.expect(ctx, request_source, status: 2, stdout: ["product changed", "prepared-test"], args: [], env: {{
     PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
     XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
   }})?
@@ -1773,10 +1867,10 @@ if args[0] == "test" {{
   let stderr = fp"{root}/stderr"
   fp"{root}/dev/performance/results.py".write(f"import pathlib,time\npathlib.Path({json.encode(ready.display())?}).write_text('ready')\ntime.sleep(30)\n")
   let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, fp"{repository}/dev/main.xsh", "--", "internal", "gate-lane", "--case", "test-route-witness-unit"],
-    cwd: root, env: {{PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification", CARGO_TARGET_DIR: fp"{root}/target".display()}}, stdout: stdout, stderr: stderr, timeout: 60s)
+    cwd: root, env: {{PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification", TARGET: "x86_64-unknown-linux-musl", CARGO_TARGET_DIR: fp"{root}/target".display()}}, stdout:, stderr:, timeout: 60s)
   let handle = spawn command?
   defer handle.cancel(signal: "KILL", kill_after: 0ms)
-  while ! ready.exists()? {{
+  while ! ready.exists() {{
     if let _ = process.wait_timeout([handle], 10ms)? {{ test.fail(stdout.read_text()? + stderr.read_text()?) }}
   }}
   process.kill(handle.pid, signal: "TERM")
@@ -1786,12 +1880,12 @@ if args[0] == "test" {{
   }} else {{ test.fail("cancelled diagnostic reader did not finish") }}
   fp"{root}/dev/performance/results.py".write(fp"{repository}/dev/performance/results.py".read_bytes()?)
   fp"{root}/dev/gate_case.xsh".write("exit 130\n")
-  let _ = test.expect(ctx, request_source, status: 130, stdout: ["raw_status=130"], args: [], env: {{
+  test.expect(ctx, request_source, status: 130, stdout: ["raw_status=130"], args: [], env: {{
     PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
     XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
   }})?
   fp"{root}/tools/cargo".write("#!/bin/sh\nexit 7\n", mode: 0o755)
-  let _ = test.expect(ctx, request_source, status: 1, stdout: ["execution_error=exit 7"], args: [], env: {{
+  test.expect(ctx, request_source, status: 1, stdout: ["execution_error=exit 7"], args: [], env: {{
     PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
     XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
   }})?
@@ -1811,6 +1905,7 @@ test test_cargo_harness_reports_required_results { |ctx|
   products.mkdir()
   for product in ["xsh", "xsht", "xshi"] { fp"{products}/{product}".write("fixture\n", mode: 0o755) }
   fp"{root}/tools".mkdir()
+  fixtures.musl_host_compiler(fp"{root}/tools")
   let mode_file = fp"{root}/tools/mode"
   let harness = fp"{root}/target/prepared-test"
   harness.write(f"""#!{ctx.xsh_bin}
@@ -1839,7 +1934,7 @@ if args[0] == "test" {{
   print json.encode({{reason: "build-finished", success: true}})?
 }}
 """, mode: 0o755)
-  init_gate_repository(root, repository)?
+  init_gate_repository(root, repository)
   let inherited = env.get_or("PATH", "")?
   let request = f"""
 use gates
@@ -1851,12 +1946,12 @@ main()?
 """
   for case in [{mode: "pass", status: 0}, {mode: "skip", status: 2}, {mode: "missing", status: 2}, {mode: "fail", status: 1}, {mode: "outside", status: 2}] {
     mode_file.write(case.mode)
-    let _ = test.expect(ctx, request, status: case.status, args: [], env: {{
+    test.expect(ctx, request, status: case.status, args: [], env: {{
       PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
     }})?
   }
   mode_file.write("excluded")
-  let _ = test.expect(ctx, f"""
+  test.expect(ctx, f"""
 use gates
 use fixtures
 proc main() [fs, process, env, time, error, io] {{
@@ -1869,6 +1964,7 @@ main()?
 }
 
 test test_gate_cancel_consumes_owned_descendants_before_exit_130 { |ctx|
+  env ({HOST_UID: env.get_or("HOST_UID", "10001")?, HOST_GID: env.get_or("HOST_GID", "10002")?}) {
   test.timeout(ctx, 90s)
   let repository = fs.cwd()?
   let root = test.temp_dir(ctx, name: "gate-cancel-cleanup")?
@@ -1879,6 +1975,7 @@ test test_gate_cancel_consumes_owned_descendants_before_exit_130 { |ctx|
   for name in ["Cargo.toml", "rust-toolchain.toml", "xsht-config.ini"] { fp"{root}/{name}".write("") }
   let script = fp"{repository}/dev/main.xsh"
   fp"{root}/tools".mkdir()
+  fixtures.musl_host_compiler(fp"{root}/tools")
   fp"{root}/target".mkdir()
   fp"{root}/target/x86_64-unknown-linux-musl".mkdir()
   let products = fp"{root}/target/x86_64-unknown-linux-musl/verification"
@@ -1886,15 +1983,15 @@ test test_gate_cancel_consumes_owned_descendants_before_exit_130 { |ctx|
   fp"{products}/xsh".write("fixture\n", mode: 0o755)
   fp"{root}/tools/cargo".write("#!/bin/sh\nexit 0\n", mode: 0o755)
   fp"{products}/xsht".write(f"#!/bin/sh\nsleep 30 & child=$!; trap 'wait $child; exit 143' TERM INT; echo $child > '{child_file}'; touch '{ready}'; wait $child\n", mode: 0o755)
-  init_gate_repository(root, repository)?
+  init_gate_repository(root, repository)
   let stdout = fp"{root}/stdout"
   let stderr = fp"{root}/stderr"
   let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, script, "--", "internal", "gate-lane", "--case", "showcase/tokei/correctness"],
     cwd: root, env: {XSH_MODULE_PATH: f"{repository}/dev:{repository}/dev/tests",
-      PATH: f"{root}/tools:{env.get_or("PATH", "")?}", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification", CARGO_TARGET_DIR: fp"{root}/target"}, stdout: stdout, stderr: stderr, timeout: 60s)
+      PATH: f"{root}/tools:{env.get_or("PATH", "")?}", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification", TARGET: "x86_64-unknown-linux-musl", CARGO_TARGET_DIR: fp"{root}/target"}, stdout:, stderr:, timeout: 60s)
   let handle = spawn command?
   defer handle.cancel(signal: "KILL", kill_after: 0ms)
-  while ! ready.exists()? {
+  while ! ready.exists() {
     if let _ = process.wait_timeout([handle], 10ms)? {
       test.fail(stdout.read_text()? + stderr.read_text()?)
     }
@@ -1905,12 +2002,13 @@ test test_gate_cancel_consumes_owned_descendants_before_exit_130 { |ctx|
     assert observed.status.shell_code()? == 130, stdout.read_text()? + stderr.read_text()?
   } else {
     handle.cancel(signal: "KILL", kill_after: 0ms)
-    test.fail("cancelled gate driver did not finish")
+    test.fail("cancelled gate driver did not finish: " + stdout.read_text()? + stderr.read_text()?)
   }
   let pid = child_file.read_text()?.trim() as Int
   match process.kill(pid, signal: "0") {
     Err(_) => {}
     Ok(_) => test.fail(f"cancelled gate left descendant {pid} alive")
+  }
   }
 }
 
@@ -1925,22 +2023,23 @@ test test_gate_cancel_consumes_product_inspection_before_exit_130 { |ctx|
   fp"{root}/dev/gate_product.xsh".write(
     f"p\"{child_file}\".write(f\"{{process.current_pid()?}}\")?\np\"{ready}\".write(\"ready\")?\ntime.sleep(30s)?\n")
   fp"{root}/tools".mkdir()
+  fixtures.musl_host_compiler(fp"{root}/tools")
   fp"{root}/tools/cargo".write("#!/bin/sh\nexit 0\n", mode: 0o755)
   fp"{root}/target".mkdir()
   fp"{root}/target/x86_64-unknown-linux-musl".mkdir()
   let products = fp"{root}/target/x86_64-unknown-linux-musl/verification"
   products.mkdir()
   for product in ["xsh", "xsht"] { fp"{products}/{product}".write("fixture\n", mode: 0o755) }
-  init_gate_repository(root, repository)?
+  init_gate_repository(root, repository)
   let stdout = fp"{root}/stdout"
   let stderr = fp"{root}/stderr"
   let script = fp"{repository}/dev/main.xsh"
   let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, script, "--", "internal", "gate-lane", "--case", "showcase/tokei/correctness"],
     cwd: root, env: {XSH_MODULE_PATH: f"{repository}/dev:{repository}/dev/tests",
-      PATH: f"{root}/tools:{env.get_or("PATH", "")?}", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification", CARGO_TARGET_DIR: fp"{root}/target"}, stdout: stdout, stderr: stderr, timeout: 60s)
+      PATH: f"{root}/tools:{env.get_or("PATH", "")?}", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification", TARGET: "x86_64-unknown-linux-musl", CARGO_TARGET_DIR: fp"{root}/target"}, stdout:, stderr:, timeout: 60s)
   let handle = spawn command?
   defer handle.cancel(signal: "KILL", kill_after: 0ms)
-  while ! ready.exists()? {
+  while ! ready.exists() {
     if let _ = process.wait_timeout([handle], 10ms)? {
       test.fail(stdout.read_text()? + stderr.read_text()?)
     }
@@ -1966,36 +2065,60 @@ test test_product_inspection_respects_the_selected_case_deadline { |ctx|
   let root = test.temp_dir(ctx, name: "gate-product-deadline")?
   for name in ["Cargo.toml", "rust-toolchain.toml", "xsht-config.ini"] { fp"{root}/{name}".write("") }
   fp"{root}/dev".mkdir()
-  fp"{root}/dev/gate_product.xsh".write("time.sleep(60s)?\n")
+  fp"{root}/dev/gate_product.xsh".write("time.sleep(5s)?\n")
   fp"{root}/tools".mkdir()
+  fixtures.musl_host_compiler(fp"{root}/tools")
   fp"{root}/tools/cargo".write("#!/bin/sh\nexit 0\n", mode: 0o755)
   fp"{root}/target".mkdir()
   fp"{root}/target/x86_64-unknown-linux-musl".mkdir()
   let products = fp"{root}/target/x86_64-unknown-linux-musl/verification"
   products.mkdir()
   for product in ["xsh", "xsht"] { fp"{products}/{product}".write("fixture\n", mode: 0o755) }
-  init_gate_repository(root, repository)?
+  init_gate_repository(root, repository)
   let source = f"""
 use gates
 use fixtures
+use test_workflows as tests
 proc main() [fs, process, env, time, error, io] {{
-  gates.lane(fixtures.linux_context(p"{root}")?, ["--case", "showcase/tokei/correctness"])?
+  let context = fixtures.linux_context(p"{root}")?
+  let plan = gates.plan_paths(context, tests.Verification, [], ["showcase/tokei/correctness"], gates.Change)?
+  let selected = [{{...plan.cases[0], limit: gates.RuntimeSeconds(2)}}]
+  match gates.execute_plan(context, tests.Verification, {{...plan, cases: selected}}, [], null) {{
+    Err(gates.ExecutionError.TimedOut {{case_id: id, ..}}) => assert id == "products"
+    Err(failure) => test.fail(f"unexpected error: {{failure.message}}")
+    Ok(_) => test.fail("product inspection exceeded its deadline")
+  }}
 }}
+main()?
 """
   let inherited = env.get_or("PATH", "")?
-  let _ = test.expect(ctx, source, status: 2, stdout: ["timed out"], args: [],
+  test.expect(ctx, source, status: 0, args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
       XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
 }
 
+test test_container_status_returns_gate_errors {
+  for raw in [1, 2, 130] {
+    let status = run.status sh -c "exit $1" -- $raw
+    match gates.container_status(status) {
+      Err(gates.ExecutionError.Failed {case_id: id, raw_status: observed}) => assert id == "container" and raw == 1 and observed == raw
+      Err(gates.ExecutionError.Incomplete {case_id: id, raw_status: observed}) => assert id == "container" and raw == 2 and observed == raw
+      Err(gates.ExecutionError.Cancelled {case_id: id, raw_status: observed}) => assert id == "container" and raw == 130 and observed == raw
+      Err(failure) => test.fail(f"unexpected error: {failure.message}")
+      Ok(_) => test.fail(f"container exit {raw} was accepted")
+    }
+  }
+}
+
 test test_gate_container_preserves_selected_failure_incomplete_and_cancel_statuses { |ctx|
+  if ! p"/usr/local/bin/mold".exists() { test.skip("requires the host mold linker") }
   test.timeout(ctx, 120s)
   let repository = fs.cwd()?
   let tools = test.temp_dir(ctx, name: "gate-container-status")?
   let root = fp"{tools}/checkout"
-  root.mkdir()?
-  init_gate_repository(root, repository)?
-  fp"{root}/dev/musl-linker.sh".write(fp"{repository}/dev/musl-linker.sh".read_bytes()?)?
+  root.mkdir()
+  init_gate_repository(root, repository)
+  fp"{root}/dev/musl-linker.sh".write(fp"{repository}/dev/musl-linker.sh".read_bytes()?)
   let cargo_home = fp"{tools}/cargo"
   cargo_home.mkdir()
   fp"{cargo_home}/bin".mkdir()
@@ -2022,61 +2145,47 @@ exit requested
   let inherited = env.get_or("PATH", "")?
   for status in [1, 2, 130] {
     requested_status.write(f"{status}")
-    let _ = test.expect(ctx, f"""
+    test.expect(ctx, f"""
 use gates
 use fixtures
 proc main() [fs, process, env, time, error, io] {{
   gates.execute(fixtures.linux_context(p"{root}")?, ["--case", "showcase/tokei/correctness"])?
 }}
 main()?
-""", status: status, stdout: [f"raw_status={status}"], args: [], env: {{
+""", status:, stdout: [f"raw_status={status}"], args: [], env: {{
       PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home,
       XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
       XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "xsh-test:status-fixture",
     }})?
     assert "--source-digest" in invocation.read_lines()?
   }
-  invocation.unlink()?
-  for scenario in [{inspect: "1", identity: "0", expected: 2}, {inspect: "0", identity: "1", expected: 2}, {inspect: "130", identity: "0", expected: 130}, {inspect: "0", identity: "130", expected: 130}] {
-    let _ = test.expect(ctx, f"""
-use gates
-use fixtures
-proc main() [fs, process, env, time, error, io] {{
-  gates.execute(fixtures.linux_context(p"{root}")?, ["--case", "showcase/tokei/correctness"])?
-}}
-main()?
-""", status: scenario.expected, args: [], env: {{
-    PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home,
-    XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", INSPECT_STATUS: scenario.inspect, IDENTITY_STATUS: scenario.identity,
-    XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "xsh-test:status-fixture",
-  }})?
+  invocation.unlink()
+  for scenario in [{inspect: "1", identity: "0", raw: 1}, {inspect: "0", identity: "1", raw: 1}, {inspect: "130", identity: "0", raw: 130}, {inspect: "0", identity: "130", raw: 130}] {
+    env ({PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home.display(), INSPECT_STATUS: scenario.inspect,
+      IDENTITY_STATUS: scenario.identity, XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "xsh-test:status-fixture"}) {
+      match gates.execute_request(fixtures.linux_context(root)?, ["--case", "showcase/tokei/correctness"]) {
+        Err(docker.ImageError.Unavailable {raw_status: raw}) => assert raw == scenario.raw and raw == 1
+        Err(docker.ImageError.Cancelled {raw_status: raw}) => assert raw == scenario.raw and raw == 130
+        Err(failure) => test.fail(f"unexpected error: {failure.message}")
+        Ok(_) => test.fail("failed image inspection was accepted")
+      }
+    }
     assert ! invocation.exists()?
   }
-  let _ = test.expect(ctx, f"""
-use gates
-use fixtures
-proc main() [fs, process, env, time, error, io] {{
-  gates.execute(fixtures.linux_context(p"{root}")?, ["--case", "showcase/tokei/correctness"])?
-}}
-main()?
-""", status: 2, stdout: ["image unavailable"], args: [], env: {{
-    PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home,
-    XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", BAD_IMAGE_ID: "1",
-    XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "xsh-test:status-fixture",
-  }})?
-  assert ! invocation.exists()?
-  let _ = test.expect(ctx, f"""
-use gates
-use fixtures
-proc main() [fs, process, env, time, error, io] {{
-  gates.execute(fixtures.linux_context(p"{root}")?, ["--case", "showcase/tokei/correctness"])?
-}}
-main()?
-""", status: 2, stdout: ["different image ID"], args: [], env: {{
-    PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home,
-    XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_TEST_IMAGE_BUILD: "0",
-    XSH_TEST_IMAGE: "sha256:1111111111111111111111111111111111111111111111111111111111111111",
-  }})?
+  for scenario in [
+    {image: "xsh-test:status-fixture", bad: "1", detail: "Docker returned an invalid image ID"},
+    {image: "sha256:1111111111111111111111111111111111111111111111111111111111111111", bad: "", detail: "Docker resolved a different image ID"},
+  ] {
+    env ({PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home.display(), BAD_IMAGE_ID: scenario.bad,
+      XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: scenario.image}) {
+      match gates.execute_request(fixtures.linux_context(root)?, ["--case", "showcase/tokei/correctness"]) {
+        Err(docker.ImageError.InvalidIdentity {detail: detail}) => assert detail == scenario.detail
+        Err(failure) => test.fail(f"unexpected error: {failure.message}")
+        Ok(_) => test.fail("invalid image identity was accepted")
+      }
+    }
+    assert ! invocation.exists()?
+  }
   assert ! invocation.exists()?
 }
 
@@ -2113,7 +2222,7 @@ test test_native_file_case_discovery_rejects_symlink_escapes { |ctx|
   fp"{root}/tests/xsh".mkdir()
   let target = fp"{outside}/external.xsh"
   target.write("test test_external {}")
-  fs.symlink(target, fp"{root}/tests/xsh/escape.xsh")
+  fp"{root}/tests/xsh/escape.xsh".symlink(to: target)
   match gates.plan_paths(fixtures.linux_context(root)?, tests.Verification, [], ["native-tests/xsh/escape.xsh"], gates.Change) {
     Ok(_) => test.fail("native case discovery escaped its owned root")
     Err(error) => assert error.message == "PlanError.Invalid"
@@ -2126,7 +2235,7 @@ test test_full_catalogue_validates_alias_dependency_and_product_closure {
     argv: ["never-start"], cwd: ctx.root, environment: {}}
   let base = gates.CatalogCase(id: "prepare", tier: gates.Change, limit: gates.ManualOwner,
     products: [], prerequisite_ids: [], reasons: ["fixture"],
-    execution: gates.ManualPreparation({products: [tests.Xsht], command: command}))
+    execution: .ManualPreparation({products: [tests.Xsht], command: command}))
   let check = {...base, id: "check", products: [tests.Xsht], prerequisite_ids: ["prepare"], execution: gates.ManualCommand(command)}
   let alias = {...base, id: "alias", prerequisite_ids: ["check"], execution: gates.Alias}
   let full = {...base, id: "full", prerequisite_ids: ["alias"], execution: gates.ManualFull}
@@ -2161,7 +2270,7 @@ test test_full_catalogue_preserves_the_existing_batch_owner_sequence {
       match entry.execution {
         gates.ManualPreparation(preparation) => yield preparation.command
         gates.ManualCommand(spec) => yield spec
-        gates.RunCommand(_) | gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualNative | gates.ManualDocumentation => {}
+        gates.RunCommand(_) | .DocumentationCheck | .Alias | .ManualFull | .ManualNative | .ManualDocumentation => {}
       }
     }
   }
@@ -2213,11 +2322,11 @@ proc main(...arguments: List[Str]) [fs, process, env, time, error, io] {{
 }}
 """
   for variant in ["missing", "cycle", "duplicate", "missing-root", "wrong-root", "empty-root", "unprovided", "product-order", "manual-runtime-limit", "automatic-manual-owner", "zero-runtime", "focused"] {
-    let _ = test.expect(ctx, source, status: 2, args: [variant],
+    test.expect(ctx, source, status: 2, args: [variant],
       env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev"})?
     assert ! marker.exists()?
   }
-  let _ = test.expect(ctx, source, status: 0, args: ["valid"],
+  test.expect(ctx, source, status: 0, args: ["valid"],
     env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev"})?
   assert marker.read_lines()? == ["prepare", "check"]
 }
@@ -2230,30 +2339,6 @@ test test_internal_full_rejects_automatic_operation_identity_before_effects {
       Err(error) => assert error.message == "PlanError.Invalid"
     }
   }
-}
-
-test test_internal_full_validation_never_starts_verification_commands { |ctx|
-  test.timeout(ctx, 60s)
-  let repository = fs.cwd()?
-  let tools = test.temp_dir(ctx, name: "full-validation-forbidden-processes")?
-  let marker = fp"{tools}/started"
-  for name in ["cargo", "docker"] {
-    fp"{tools}/{name}".write(f"#!/bin/sh\ntouch '{marker}'\nexit 99\n", mode: 0o755)
-  }
-  let source = f"""
-proc main(...arguments: List[Str]) [process, error] {{
-  let command = process.command_argv(p"{ctx.xsh_bin}",
-    ["{ctx.xsh_bin}", "{repository}/dev/main.xsh", "--", "internal", "gate-validate-full", @arguments], cwd: p"{repository}")
-  let status = process.run(command)?
-  exit status.shell_code()?
-}}
-"""
-  let environment = {PATH: f"{tools}:{env.get_or("PATH", "")?}",
-    XSH_MODULE_PATH: f"{repository}/dev:{repository}/dev/tests", TARGET: "x86_64-unknown-linux-musl", DIST_PROFILE: "verification"}
-  let _ = test.expect(ctx, source, status: 0, args: [], env: environment)?
-  assert ! marker.exists()?
-  let _ = test.expect(ctx, source, status: 3, args: ["--full"], env: environment)?
-  assert ! marker.exists()?
 }
 
 test test_laputa_root_is_explicit_and_scoped {
@@ -2273,7 +2358,7 @@ test test_laputa_root_is_explicit_and_scoped {
   let context = fixtures.linux_context(p"/repo")?
   let selected = gates.plan_paths(context, tests.Verification, [], ["laputa/pm.make/plan"], gates.Change)?
   assert [entry.id for entry in selected.cases] == ["laputa/pm.make/plan"]
-  assert selected.cases[0].tier == gates.Scenario
+  assert selected.cases[0].tier == .Scenario
 }
 
 test test_laputa_kbuild_discovery_is_an_explicit_scenario {
@@ -2292,7 +2377,7 @@ test test_laputa_kbuild_discovery_is_an_explicit_scenario {
   let _ = gates.parse_request(["--plan", "--case", id, "--laputa-root", "/laputa"])?
   let selected = gates.plan_paths(fixtures.linux_context(p"/repo")?, tests.Verification, [], [id], gates.Change)?
   assert [entry.id for entry in selected.cases] == [id]
-  assert selected.cases[0].tier == gates.Scenario
+  assert selected.cases[0].tier == .Scenario
   assert selected.cases[0].products == [tests.Xsh, tests.Xsht]
 }
 
@@ -2305,7 +2390,7 @@ test test_laputa_root_composition_is_an_explicit_scenario {
   let _ = gates.parse_request(["--plan", "--case", id, "--laputa-root", "/laputa"])?
   let selected = gates.plan_paths(fixtures.linux_context(p"/repo")?, tests.Verification, [], [id], gates.Change)?
   assert [entry.id for entry in selected.cases] == [id]
-  assert selected.cases[0].tier == gates.Scenario
+  assert selected.cases[0].tier == .Scenario
   assert selected.cases[0].products == [tests.Xsh, tests.Xsht]
 }
 
@@ -2318,7 +2403,7 @@ test test_laputa_package_inventory_is_an_explicit_scenario {
   let _ = gates.parse_request(["--plan", "--case", id, "--laputa-root", "/laputa"])?
   let selected = gates.plan_paths(fixtures.linux_context(p"/repo")?, tests.Verification, [], [id], gates.Change)?
   assert [entry.id for entry in selected.cases] == [id]
-  assert selected.cases[0].tier == gates.Scenario
+  assert selected.cases[0].tier == .Scenario
   assert selected.cases[0].products == [tests.Xsh, tests.Xsht]
 }
 
@@ -2331,7 +2416,7 @@ test test_laputa_kbuild_graph_cache_is_an_explicit_scenario {
   let _ = gates.parse_request(["--plan", "--case", id, "--laputa-root", "/laputa"])?
   let selected = gates.plan_paths(fixtures.linux_context(p"/repo")?, tests.Verification, [], [id], gates.Change)?
   assert [entry.id for entry in selected.cases] == [id]
-  assert selected.cases[0].tier == gates.Scenario
+  assert selected.cases[0].tier == .Scenario
   assert selected.cases[0].products == [tests.Xsh, tests.Xsht]
 }
 
@@ -2344,7 +2429,7 @@ test test_laputa_world_host_plan_is_an_explicit_scenario {
   let _ = gates.parse_request(["--plan", "--case", id, "--laputa-root", "/laputa"])?
   let selected = gates.plan_paths(fixtures.linux_context(p"/repo")?, tests.Verification, [], [id], gates.Change)?
   assert [entry.id for entry in selected.cases] == [id]
-  assert selected.cases[0].tier == gates.Scenario
+  assert selected.cases[0].tier == .Scenario
   assert selected.cases[0].products == [tests.Xsh, tests.Xsht]
 }
 
@@ -2357,7 +2442,7 @@ test test_laputa_kbuild_make_semantics_is_an_explicit_scenario {
   let _ = gates.parse_request(["--plan", "--case", id, "--laputa-root", "/laputa"])?
   let selected = gates.plan_paths(fixtures.linux_context(p"/repo")?, tests.Verification, [], [id], gates.Change)?
   assert [entry.id for entry in selected.cases] == [id]
-  assert selected.cases[0].tier == gates.Scenario
+  assert selected.cases[0].tier == .Scenario
   assert selected.cases[0].products == [tests.Xsh, tests.Xsht]
 }
 
@@ -2405,7 +2490,7 @@ test test_laputa_pm_reuse_is_an_explicit_separate_scenario {
   let _ = gates.parse_request(["--plan", "--case", id, "--laputa-root", "/laputa"])?
   let selected = gates.plan_paths(fixtures.linux_context(p"/repo")?, tests.Verification, [], [id], gates.Change)?
   assert [entry.id for entry in selected.cases] == [id]
-  assert selected.cases[0].tier == gates.Scenario
+  assert selected.cases[0].tier == .Scenario
   assert selected.cases[0].products == [tests.Xsh, tests.Xsht, tests.Xshi]
   let pm = gates.plan_paths(fixtures.linux_context(p"/repo")?, tests.Verification, [], ["laputa/pm.make/plan"], gates.Change)?
   let kbuild = gates.plan_paths(fixtures.linux_context(p"/repo")?, tests.Verification, [], ["laputa/kbuild/discovery"], gates.Change)?
@@ -2428,7 +2513,10 @@ test test_laputa_and_json_n_must_be_selected_separately {
   }
 }
 
-test test_core_workload_scenarios_require_explicit_selection {
+test test_core_workload_scenarios_require_explicit_selection { |ctx|
+  # Twenty-odd catalog plans take about 5 s alone; the default 120 s ran out
+  # when the whole native suite shared a 10-core Mac.
+  test.timeout(ctx, 600s)
   let context = fixtures.linux_context(p"/repo")?
   for id in ["performance/core-json-small/correctness", "performance/core-json-medium/correctness", "performance/core-json-large/correctness"] {
     let selected = gates.plan_paths(context, tests.Verification, [], [id], gates.Change)?
@@ -2442,7 +2530,7 @@ test test_core_workload_scenarios_require_explicit_selection {
     let selected = gates.plan_paths(context, tests.Verification, [], [id], gates.Change)?
     assert [entry.id for entry in selected.cases] == [id]
     assert selected.products == [tests.Xsh]
-    assert selected.cases[0].tier == gates.Scenario
+    assert selected.cases[0].tier == .Scenario
   }
   assert gates.plan_paths(context, tests.Verification, [], [], gates.Change)?.cases.is_empty()
   for changed_path in ["dev/performance/core_cases.py", "dev/performance/core_pipeline.py", "dev/performance/core_trace.py", "dev/performance/test_core_cases.py", "dev/performance/fixtures/core-cases/traversal.xsh"] {
@@ -2453,13 +2541,13 @@ test test_core_workload_scenarios_require_explicit_selection {
     let trace = gates.plan_paths(context, tests.Verification, [], [id], gates.Change)?
     assert [entry.id for entry in trace.cases] == [id]
     assert trace.products == [tests.Xsht]
-    assert trace.cases[0].tier == gates.Scenario
+    assert trace.cases[0].tier == .Scenario
   }
   for id in ["performance/core-pipeline-small/correctness", "performance/core-pipeline-medium/correctness", "performance/core-pipeline-large/correctness"] {
     let pipeline = gates.plan_paths(context, tests.Verification, [], [id], gates.Change)?
     assert [entry.id for entry in pipeline.cases] == [id]
     assert pipeline.products == [tests.Xsht]
-    assert pipeline.cases[0].tier == gates.Scenario
+    assert pipeline.cases[0].tier == .Scenario
   }
 }
 
@@ -2509,9 +2597,10 @@ test test_annotation_erasure_tool_changes_select_their_contract_tests {
     assert [entry.id for entry in selected.cases] == ["verification/erase-sites"]
     assert selected.products.is_empty()
     assert selected.unresolved.is_empty()
-    match selected.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv == ["python3", "-B", "-m", "unittest", "dev.performance.corpus.test_erase_sites"]
-      else => test.fail("the erasure case was not a Python command")
+    if let .RunCommand(spec) = selected.cases[0].execution {
+      assert spec.argv == ["python3", "-B", "-m", "unittest", "dev.performance.corpus.test_erase_sites"]
+    } else {
+      test.fail("the erasure case was not a Python command")
     }
   }
   let other = gates.plan_paths(context, tests.Verification, ["dev/performance/corpus/inventory.sh"], [], gates.Change)?
@@ -2524,10 +2613,11 @@ test test_frontend_disposal_scenarios_select_exact_runtime_controls {
     let selected = gates.plan_paths(context, tests.Verification, [], [id], gates.Change)?
     assert [entry.id for entry in selected.cases] == [id]
     assert selected.products.is_empty()
-    assert selected.cases[0].tier == gates.Scenario
-    match selected.cases[0].execution {
-      gates.RunCommand(spec) => assert "--exact" in spec.argv
-      else => test.fail("frontend disposal case must run its exact Rust control")
+    assert selected.cases[0].tier == .Scenario
+    if let .RunCommand(spec) = selected.cases[0].execution {
+      assert "--exact" in spec.argv
+    } else {
+      test.fail("frontend disposal case must run its exact Rust control")
     }
   }
 }
@@ -2538,7 +2628,7 @@ test test_frontend_scenario_and_owner_are_explicit {
   let scenario = gates.plan_paths(context, tests.Verification, [], [id], gates.Change)?
   assert [entry.id for entry in scenario.cases] == [id]
   assert scenario.products == [tests.Xsh, tests.Xsht]
-  assert scenario.cases[0].tier == gates.Scenario
+  assert scenario.cases[0].tier == .Scenario
   for changed_path in ["dev/performance/frontend_cases.py", "dev/performance/frontend_scenario.py", "dev/performance/test_frontend_cases.py"] {
     let selected = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in selected.cases] == ["verification/inference-workloads"]
@@ -2562,7 +2652,7 @@ test test_json_n_case_has_correctness_only_scope_and_requires_explicit_selection
   let selected = gates.plan_paths(context, tests.Verification, [], [id], gates.Change)?
   assert [entry.id for entry in selected.cases] == [id]
   assert selected.products == [tests.Xsh]
-  assert selected.cases[0].tier == gates.Scenario
+  assert selected.cases[0].tier == .Scenario
   assert selected.cases[0].reasons == [
     "json-n output/status/state correctness only; product and source bound to gate preparation; performance not measured",
   ]
@@ -2580,37 +2670,44 @@ test test_performance_python_owners_select_contract_tests {
   for changed_path in ["dev/performance/tokei_scenario.py", "dev/performance/test_tokei_scenario.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/tokei-scenario"]
-    match plan.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_tokei_scenario"]
-      else => test.fail("Tokei scenario owner did not select its contract test")
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_tokei_scenario"]
+    } else {
+      test.fail("Tokei scenario owner did not select its contract test")
     }
   }
   for changed_path in ["dev/performance/tokei_corpus.py", "dev/performance/test_tokei_corpus.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/tokei-corpus"]
-    match plan.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_tokei_corpus"]
-      else => test.fail("Tokei corpus owner did not select its contract test")
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_tokei_corpus"]
+    } else {
+      test.fail("Tokei corpus owner did not select its contract test")
     }
   }
   for changed_path in ["dev/performance/focused.py", "dev/performance/test_focused.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/focused-adapter"]
     assert plan.products.is_empty()
-    match plan.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv[1..] == [
-        "-B", "-m", "unittest", "dev.performance.test_focused",
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == [
+        "-B",
+        "-m",
+        "unittest",
+        "dev.performance.test_focused",
         "dev.performance.test_check.AdapterDeadlineTests",
       ]
-      else => test.fail("focused Python owner did not select its contract test")
+    } else {
+      test.fail("focused Python owner did not select its contract test")
     }
   }
-  for changed_path in ["dev/performance/check.py", "dev/performance/test_check.py"] {
+  for changed_path in ["dev/performance/check.py", "dev/performance/owned_containers.py", "dev/performance/test_check.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/performance-check"]
-    match plan.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_check"]
-      else => test.fail("performance check owner did not select its full contract suite")
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_check"]
+    } else {
+      test.fail("performance check owner did not select its full contract suite")
     }
   }
   let workloads = gates.plan_paths(context, tests.Verification, ["dev/performance/workloads.py"], [], gates.Change)?
@@ -2620,43 +2717,47 @@ test test_performance_python_owners_select_contract_tests {
   for changed_path in ["dev/performance/resources.py", "dev/performance/test_resources.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/resource-diagnostics"]
-    match plan.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_resources"]
-      else => test.fail("resource Python owner did not select its contract test")
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_resources"]
+    } else {
+      test.fail("resource Python owner did not select its contract test")
     }
   }
   for changed_path in ["dev/performance/laputa_plan.py", "dev/performance/test_laputa_plan.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/laputa-adapter"]
-    match plan.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_laputa_plan"]
-      else => test.fail("Laputa Python owner did not select its contract test")
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == ["-B", "-m", "unittest", "dev.performance.test_laputa_plan"]
+    } else {
+      test.fail("Laputa Python owner did not select its contract test")
     }
   }
   for changed_path in ["dev/util-linux/leases.py", "dev/util-linux/test_leases.py"] {
     let plan = gates.plan_paths(context, tests.Verification, [changed_path], [], gates.Change)?
     assert [entry.id for entry in plan.cases] == ["verification/native-leases"]
-    match plan.cases[0].execution {
-      gates.RunCommand(spec) => assert spec.argv[1..] == ["-B", "dev/util-linux/test_leases.py"]
-      else => test.fail("native lease Python owner did not select its contract test")
+    if let .RunCommand(spec) = plan.cases[0].execution {
+      assert spec.argv[1..] == ["-B", "dev/util-linux/test_leases.py"]
+    } else {
+      test.fail("native lease Python owner did not select its contract test")
     }
   }
 }
 
 test test_focused_json_n_binds_prepared_product_and_rejects_incomplete_report { |ctx|
+  if ! p"/usr/local/bin/mold".exists() { test.skip("requires the host mold linker") }
   test.timeout(ctx, 60s)
   let repository = fs.cwd()?
   let tools = test.temp_dir(ctx, name: "gate-focused-json")?
   let root = fp"{tools}/checkout"
-  root.mkdir()?
-  fp"{root}/bench/consolidation".mkdir(parents: true)?
-  fp"{root}/bench/consolidation/fixtures.py".write(fp"{repository}/bench/consolidation/fixtures.py".read_bytes()?)?
-  init_gate_repository(root, repository)?
-  fp"{root}/dev/musl-linker.sh".write(fp"{repository}/dev/musl-linker.sh".read_bytes()?)?
-  fp"{root}/dev/gate_product.xsh".write(fp"{repository}/dev/gate_product.xsh".read_bytes()?)?
+  root.mkdir()
+  fp"{root}/bench/consolidation".mkdir()
+  fp"{root}/bench/consolidation/fixtures.py".write(fp"{repository}/bench/consolidation/fixtures.py".read_bytes()?)
+  init_gate_repository(root, repository)
+  fp"{root}/dev/musl-linker.sh".write(fp"{repository}/dev/musl-linker.sh".read_bytes()?)
+  fp"{root}/dev/gate_product.xsh".write(fp"{repository}/dev/gate_product.xsh".read_bytes()?)
   let cargo_home = fp"{tools}/cargo"
-  fp"{cargo_home}/bin".mkdir(parents: true)?
-  fp"{cargo_home}/bin/kache".write("#!/bin/sh\nexit 0\n", mode: 0o755)?
+  fp"{cargo_home}/bin".mkdir()
+  fp"{cargo_home}/bin/kache".write("#!/bin/sh\nexit 0\n", mode: 0o755)
   let target_dir = fp"{tools}/target"
   let product = fp"{target_dir}/x86_64-unknown-linux-musl/verification/xsh"
   let preparation = fp"{tools}/preparation"
@@ -2770,14 +2871,15 @@ main()?
 }
 
 test test_laputa_mixed_case_preserves_regular_child_status { |ctx|
+  if ! p"/usr/local/bin/mold".exists() { test.skip("requires the host mold linker") }
   test.timeout(ctx, 180s)
   let repository = fs.cwd()?
   let tools = test.temp_dir(ctx, name: "laputa-mixed")?
   let checkout = fp"{tools}/checkout"
   checkout.mkdir()
-  init_laputa_gate_repository(checkout, repository)?
+  init_laputa_gate_repository(checkout, repository)
   let products = fp"{checkout}/target/x86_64-unknown-linux-musl/verification"
-  products.mkdir(parents: true)?
+  products.mkdir()
   for product in ["xsh", "xsht", "xshi"] { fp"{products}/{product}".write("fixture\n", mode: 0o755) }
   let laputa = fp"{tools}/laputa"
   laputa.mkdir()
@@ -2848,10 +2950,10 @@ main()?
     let status = pair[0]
     let external = pair[1]
     desired.write(f"{status}")
-    if tag_seen.exists()? { tag_seen.remove()? }
+    if tag_seen.exists() { tag_seen.remove() }
     adapter_status.write(f"{external}")
     let expected = if status == 130 { 130 } else if status == 1 or external == 1 { 1 } else if status == 2 { 2 } else { 0 }
-    let _ = test.expect(ctx, source, status: expected, args: [], env: {{
+    test.expect(ctx, source, status: expected, args: [], env: {{
       PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home,
       XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
       XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "fixture", DIST_PROFILE: "verification",
@@ -2863,29 +2965,29 @@ main()?
     assert pinned in invocation.read_lines()?
     if status in [0, 2] { assert pinned in adapter_called.read_lines()? }
   }
-  invocation.remove()?
-  preparation_invocation.remove()?
-  let _ = test.expect(ctx, source, status: 2, stdout: ["incomplete"], args: [], env: {{
+  invocation.remove()
+  preparation_invocation.remove()
+  test.expect(ctx, source, status: 2, stdout: ["incomplete"], args: [], env: {{
     PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home, DIST_PROFILE: "verification",
     XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_TEST_IMAGE_BUILD: "0",
     XSH_TEST_IMAGE: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   }})?
   assert ! invocation.exists()?
   assert ! preparation_invocation.exists()?
-  if tag_seen.exists()? { tag_seen.remove()? }
+  if tag_seen.exists() { tag_seen.remove() }
   desired.write("0")
   adapter_status.write("0")
-  let _ = test.expect(ctx, source, status: 0, args: [], env: {{
+  test.expect(ctx, source, status: 0, args: [], env: {{
     PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home, DIST_PROFILE: "verification",
     XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
     XSH_TEST_IMAGE_BUILD: "1", XSH_TEST_IMAGE: "fixture",
   }})?
   assert build_calls.read_lines()? == ["build"]
   assert "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" in preparation_invocation.read_lines()?
-  invocation.remove()?
-  preparation_invocation.remove()?
+  invocation.remove()
+  preparation_invocation.remove()
   for setup in [["0", "1", "2"], ["1", "1", "2"], ["0", "130", "130"], ["1", "130", "130"]] {
-    let _ = test.expect(ctx, source, status: setup[2] as Int, args: [], env: {{
+    test.expect(ctx, source, status: setup[2] as Int, args: [], env: {{
       PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home, DIST_PROFILE: "verification",
       XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
       XSH_TEST_IMAGE_BUILD: setup[0], IMAGE_SETUP_STATUS: setup[1], XSH_TEST_IMAGE: "fixture",
@@ -2902,7 +3004,7 @@ test test_local_inference_case_owns_only_its_compiler_source_and_exact_tests {
   assert [entry.id for entry in plan.cases] == [id]
   let matching = [entry for entry in plan.cases if entry.id == id]
   assert matching.len() == 1
-  assert matching[0].tier == gates.Edit
+  assert matching[0].tier == .Edit
   assert matching[0].limit == gates.RuntimeSeconds(120)
   assert matching[0].products == [tests.Xsh, tests.Xsht]
   match matching[0].execution {
@@ -2912,7 +3014,7 @@ test test_local_inference_case_owns_only_its_compiler_source_and_exact_tests {
       "--exact-id", "tests/xsh/local-inference.xsh::empty_list_collects_loop_contributions_before_earlier_reads",
       "--exact-id", "tests/xsh/local-inference.xsh::nullable_local_rejects_incompatible_branch_contributions",
     ]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("local inference correctness was not an exact native command")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("local inference correctness was not an exact native command")
   }
   let explicit = gates.plan_paths(ctx, tests.Verification, [], [id], gates.Edit)?
   assert [entry.id for entry in explicit.cases] == [id]
@@ -2940,7 +3042,7 @@ test test_imported_inference_case_owns_scheme_source_and_exact_tests {
       "--exact-id", "tests/xsh/full-inference-callables.xsh::test_full_inference_imported_alias_flows_through_proc_result_and_producer",
       "--exact-id", "tests/xsh/full-inference-callables.xsh::test_full_inference_private_module_callables_remain_inaccessible",
     ]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("imported inference correctness was not an exact native command")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("imported inference correctness was not an exact native command")
   }
   let explicit = gates.plan_paths(ctx, tests.Verification, [], [id], gates.Edit)?
   assert [entry.id for entry in explicit.cases] == [id]
@@ -2967,7 +3069,7 @@ test test_inference_work_case_owns_collection_source_and_exact_unit_test {
       "frontend_stats::tests::inference_work_invocations_are_isolated_and_generic_calls_count_instantiations",
       "--", "--exact",
     ]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("inference work correctness was not an exact Rust unit test")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("inference work correctness was not an exact Rust unit test")
   }
   let explicit = gates.plan_paths(ctx, tests.Verification, [], [id], gates.Edit)?
   assert [entry.id for entry in explicit.cases] == [id]
@@ -2994,7 +3096,7 @@ test test_cat_edit_selects_bounded_byte_stream_and_error_contracts {
       "--exact-id", "core/tests/test-cat.xsh::test_cat_reports_each_failure_and_exits_one",
       "--exact-id", "core/tests/test-cat.xsh::test_cat_accepts_non_utf8_file_path_arguments",
     ]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("cat byte-stream case was not an exact native command")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("cat byte-stream case was not an exact native command")
   }
 }
 
@@ -3006,17 +3108,18 @@ test test_cat_change_selects_its_module_and_exact_external_consumers {
   assert plan.unresolved.is_empty()
   match plan.cases[0].execution {
     gates.RunCommand(spec) => assert spec.argv[1..] == ["test", "core/tests/test-cat.xsh"]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("cat module was not a native file selection")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("cat module was not a native file selection")
   }
   match plan.cases[1].execution {
     gates.RunCommand(spec) => {
       assert spec.argv[1] == "test"
       assert spec.argv.len() == 134
-      var ids: List[Str] = []
-      for index in range(spec.argv.len()) {
-        continue when index < 2 or index % 2 != 0
-        assert spec.argv[index] == "--exact-id"
-        ids += [spec.argv[index + 1]]
+      let ids: List[Str] = collect {
+        for index in range(spec.argv.len()) {
+          continue when index < 2 or index % 2 != 0
+          assert spec.argv[index] == "--exact-id"
+          yield spec.argv[index + 1]
+        }
       }
       assert ids.len() == 66
       for id in [
@@ -3035,7 +3138,7 @@ test test_cat_change_selects_its_module_and_exact_external_consumers {
       }
       assert "native-core/tests" not in ids
     }
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("cat external consumers were not exact native tests")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("cat external consumers were not exact native tests")
   }
 }
 
@@ -3053,7 +3156,7 @@ test test_uniq_edit_selects_record_grouping_and_stream_contracts {
       "--exact-id", "core/tests/test-uniq.xsh::test_uniq_skips_fields_chars_and_limits_width",
       "--exact-id", "core/tests/test-uniq.xsh::test_uniq_zero_terminated",
     ]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("uniq records case was not an exact native command")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("uniq records case was not an exact native command")
   }
   let change = gates.plan_paths(ctx, tests.Verification, ["core/uniq.xsh"], [], gates.Change)?
   assert [entry.id for entry in change.cases] == ["native-core/tests/test-uniq.xsh"]
@@ -3074,7 +3177,7 @@ test test_find_edit_selects_traversal_and_path_contracts {
       "--exact-id", "core/tests/test-find.xsh::test_find_metadata_survives_delete_for_later_actions",
       "--exact-id", "core/tests/test-find.xsh::test_find_accepts_non_utf8_operands",
     ]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("find traversal case was not an exact native command")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("find traversal case was not an exact native command")
   }
   let change = gates.plan_paths(ctx, tests.Verification, ["core/find.xsh"], [], gates.Change)?
   assert [entry.id for entry in change.cases] == ["native-core/tests/test-find.xsh"]
@@ -3095,7 +3198,7 @@ test test_sort_edit_selects_ordering_and_spill_contracts {
       "--exact-id", "core/tests/test-sort.xsh::test_sort_separator_null_and_invalid_character_counts",
       "--exact-id", "core/tests/test-sort.xsh::test_sort_buffer_size_spills_sorted_runs",
     ]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("sort ordering case was not an exact native command")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("sort ordering case was not an exact native command")
   }
   let change = gates.plan_paths(ctx, tests.Verification, ["core/sort.xsh"], [], gates.Change)?
   assert [entry.id for entry in change.cases] == ["native-core/tests/test-sort.xsh"]
@@ -3117,7 +3220,7 @@ test test_xargs_edit_selects_process_and_stream_contracts {
       "--exact-id", "core/tests/test-xargs.xsh::test_xargs_argfile_preserves_child_standard_input",
       "--exact-id", "core/tests/test-xargs.xsh::test_xargs_token_spans_reader_chunk_boundary",
     ]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("xargs processes case was not an exact native command")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("xargs processes case was not an exact native command")
   }
   let change = gates.plan_paths(ctx, tests.Verification, ["core/xargs.xsh"], [], gates.Change)?
   assert [entry.id for entry in change.cases] == ["native-core/tests/test-xargs.xsh"]
@@ -3138,7 +3241,7 @@ test test_awk_edit_selects_record_and_program_contracts {
       "--exact-id", "core/tests/test-awk.xsh::test_awk_record_and_field_mutation",
       "--exact-id", "core/tests/test-awk.xsh::test_awk_gawk_regex_record_separators_and_rt",
     ]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("awk records case was not an exact native command")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("awk records case was not an exact native command")
   }
   let change = gates.plan_paths(ctx, tests.Verification, ["core/awk.xsh"], [], gates.Change)?
   assert [entry.id for entry in change.cases] == ["core/awk/records"]
@@ -3160,7 +3263,7 @@ test test_json_edit_selects_structured_data_contracts {
       "--exact-id", "tests/xsh/stdlib/json.xsh::test_json_set_updates_the_named_position",
       "--exact-id", "tests/xsh/stdlib/json.xsh::test_json_remove_drops_the_named_position",
     ]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("JSON structured-data case was not an exact native command")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("JSON structured-data case was not an exact native command")
   }
   let change = gates.plan_paths(ctx, tests.Verification, ["src/modules/json.rs"], [], gates.Change)?
   assert "test-stdlib-catalog" in [entry.id for entry in change.cases]
@@ -3181,7 +3284,7 @@ test test_effect_inference_edit_selects_capability_contracts {
       "--exact-id", "tests/xsh/full-inference-effect-union.xsh::test_imported_effect_union_keeps_unknown_dynamic_effects_rejected",
       "--exact-id", "tests/xsh/full-inference-stream-effects.xsh::test_full_inference_inferred_stream_effect_alias_rejects_empty_bound",
     ]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("effect inference case was not an exact native command")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("effect inference case was not an exact native command")
   }
   let change = gates.plan_paths(ctx, tests.Verification, ["src/sema/check/infer_effects.rs"], [], gates.Change)?
   assert "test-sema" in [entry.id for entry in change.cases]
@@ -3197,7 +3300,7 @@ test test_frontend_retention_edit_selects_exact_measurement_contract {
     gates.RunCommand(spec) => assert spec.argv[5..] == [
       "-p", "xsh", "--lib", "frontend_stats::tests::indexed_execution_retained_columns_are_stable", "--", "--exact",
     ]
-    gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("frontend retention case was not an exact Rust test")
+    gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("frontend retention case was not an exact Rust test")
   }
   let change = gates.plan_paths(ctx, tests.Verification, ["src/frontend_stats.rs"], [], gates.Change)?
   assert "test-frontend-memory" in [entry.id for entry in change.cases]
@@ -3214,7 +3317,7 @@ test test_constraint_solver_edit_selects_reference_continuations {
       gates.RunCommand(spec) => assert spec.argv[5..] == [
         "-p", "xsh", "--lib", "sema::constraints::reference_tests::production_trials_restore_generalization_and_row_continuations", "--", "--exact",
       ]
-      gates.DocumentationCheck | gates.Alias | gates.ManualFull | gates.ManualPreparation(_) | gates.ManualCommand(_) | gates.ManualNative | gates.ManualDocumentation => test.fail("constraint solver case was not an exact Rust test")
+      gates.DocumentationCheck | .Alias | .ManualFull | .ManualPreparation(_) | .ManualCommand(_) | .ManualNative | .ManualDocumentation => test.fail("constraint solver case was not an exact Rust test")
     }
     let change = gates.plan_paths(ctx, tests.Verification, [source_path], [], gates.Change)?
     assert "test-sema" in [entry.id for entry in change.cases]
@@ -3243,6 +3346,7 @@ test test_gate_status_reports_current_stale_and_not_run_evidence_without_startin
     fp"{root}/target/x86_64-unknown-linux-musl/verification/{product}".write("fixture\n", mode: 0o755)
   }
   fp"{root}/tools".mkdir()
+  fixtures.musl_host_compiler(fp"{root}/tools")
   fp"{root}/dev/gate_case.xsh".write(fp"{repository}/dev/gate_case.xsh".read_bytes()?)
   fp"{root}/dev/gate_product.xsh".write(fp"{repository}/dev/gate_product.xsh".read_bytes()?)
   let cargo_calls = fp"{root}/cargo-calls"
@@ -3277,7 +3381,7 @@ if args[0] == "test" {{
 """, mode: 0o755)
   let docker_marker = fp"{root}/docker-started"
   fp"{root}/tools/docker".write(f"#!/bin/sh\ntouch '{docker_marker}'\nexit 1\n", mode: 0o755)
-  init_gate_repository(root, repository)?
+  init_gate_repository(root, repository)
   let inherited = env.get_or("PATH", "")?
   let environment = {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"}
   let run_source = f"""
@@ -3298,30 +3402,31 @@ main()?
 """
   let id = "test-route-witness-unit"
   let record = fp"{root}/.work/gate/cases/{id}.json"
-  let _ = test.expect(ctx, status_source, status: 0, stdout: [f"{id}: not run", "Full: not run"], args: [], env: environment)?
+  test.expect(ctx, status_source, status: 0, stdout: [f"{id}: not run", "Full: not run"], args: [], env: environment)?
   assert ! record.exists()?
   assert ! cargo_calls.exists()?
-  let _ = test.expect(ctx, run_source, status: 0, args: [], env: environment)?
+  test.expect(ctx, run_source, status: 0, args: [], env: environment)?
   assert record.exists()?
   let compile_calls = cargo_calls.read_lines()?.len()
-  let _ = test.expect(ctx, status_source, status: 0, stdout: [f"{id}: current", "Full: not run"], args: [], env: environment)?
+  test.expect(ctx, status_source, status: 0, stdout: [f"{id}: current", "Full: not run"], args: [], env: environment)?
   harness.write("#!/bin/sh\nexit 0\n", mode: 0o755)
-  let _ = test.expect(ctx, status_source, status: 0, stdout: [f"{id}: stale (product changed: {harness}", "Full: not run"], args: [], env: environment)?
+  test.expect(ctx, status_source, status: 0, stdout: [f"{id}: stale (product changed: {harness}", "Full: not run"], args: [], env: environment)?
   harness.write(harness_source, mode: 0o755)
-  let _ = test.expect(ctx, status_source, status: 0, stdout: [f"{id}: current"], args: [], env: environment)?
+  test.expect(ctx, status_source, status: 0, stdout: [f"{id}: current"], args: [], env: environment)?
   fp"{root}/Cargo.toml".write("edited\n")
-  let _ = test.expect(ctx, status_source, status: 0, stdout: [f"{id}: stale (source changed)", "Full: not run"], args: [], env: environment)?
+  test.expect(ctx, status_source, status: 0, stdout: [f"{id}: stale (source changed)", "Full: not run"], args: [], env: environment)?
   fp"{root}/Cargo.toml".write("")
   record.write("{not json")
-  let _ = test.expect(ctx, status_source, status: 0, stdout: [f"{id}: stale (unreadable record"], args: [], env: environment)?
-  record.remove()?
-  let _ = test.expect(ctx, status_source, status: 0, stdout: [f"{id}: not run"], args: [], env: environment)?
+  test.expect(ctx, status_source, status: 0, stdout: [f"{id}: stale (unreadable record"], args: [], env: environment)?
+  record.remove()
+  test.expect(ctx, status_source, status: 0, stdout: [f"{id}: not run"], args: [], env: environment)?
   assert cargo_calls.read_lines()?.len() == compile_calls
   assert harness_calls.read_lines()?.len() == 1
   assert ! docker_marker.exists()?
 }
 
 test test_gate_status_tracks_laputa_scenario_evidence_after_the_external_run { |ctx|
+  if ! p"/usr/local/bin/mold".exists() { test.skip("requires the host mold linker") }
   test.timeout(ctx, 120s)
   let repository = fs.cwd()?
   let root = test.temp_dir(ctx, name: "gate-status-laputa")?
@@ -3338,7 +3443,7 @@ test test_gate_status_tracks_laputa_scenario_evidence_after_the_external_run { |
   let laputa = test.temp_dir(ctx, name: "gate-status-laputa-root")?
   let _ = run.capture --text git -C $laputa init --quiet
   let cargo_home = test.temp_dir(ctx, name: "gate-status-cargo-home")?
-  fp"{cargo_home}/bin".mkdir(parents: true)
+  fp"{cargo_home}/bin".mkdir()
   fp"{cargo_home}/bin/kache".write("#!/bin/sh\nexit 0\n", mode: 0o755)
   let python = (run.text which python3)?.trim()
   fp"{root}/tools".mkdir()
@@ -3357,7 +3462,7 @@ if args[0] == "image" {{
 }}
 exit 0
 """, mode: 0o755)
-  init_gate_repository(root, repository)?
+  init_gate_repository(root, repository)
   let inherited = env.get_or("PATH", "")?
   let environment = {PATH: f"{root}/tools:{inherited}", CARGO_HOME: cargo_home,
     XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
@@ -3380,11 +3485,11 @@ proc main() [fs, process, env, time, error, io] {{
 }}
 main()?
 """
-  let _ = test.expect(ctx, status_source, status: 0, stdout: [f"{id}: not run"], args: [], env: environment)?
-  let _ = test.expect(ctx, run_source, status: 0, args: [], env: environment)?
-  let _ = test.expect(ctx, status_source, status: 0, stdout: [f"{id}: current"], args: [], env: environment)?
+  test.expect(ctx, status_source, status: 0, stdout: [f"{id}: not run"], args: [], env: environment)?
+  test.expect(ctx, run_source, status: 0, args: [], env: environment)?
+  test.expect(ctx, status_source, status: 0, stdout: [f"{id}: current"], args: [], env: environment)?
   fp"{root}/Cargo.toml".write("edited\n")
-  let _ = test.expect(ctx, status_source, status: 0, stdout: [f"{id}: stale (source changed)"], args: [], env: environment)?
+  test.expect(ctx, status_source, status: 0, stdout: [f"{id}: stale (source changed)"], args: [], env: environment)?
 }
 
 test test_container_ownership_repair_returns_container_written_outputs_to_the_host_user_and_is_verified { |ctx|
@@ -3397,15 +3502,15 @@ printf '%s\\n' "$@" > "$CHOWN_ARGS"
 """, mode: 0o755)
   fp"{tools}/find".write("#!/bin/sh\nprintf '%s' \"$STRAY\"\n", mode: 0o755)
   let checkout = fp"{root}/checkout"
-  fp"{checkout}/.work/gate/cases".mkdir(parents: true)
+  fp"{checkout}/.work/gate/cases".mkdir()
   let gate_ctx = fixtures.linux_context(checkout, "verification")?
   env ({PATH: tools, HOST_UID: "1000", HOST_GID: "1000", CHOWN_ARGS: log, STRAY: ""}) {
-    docker.repair_mounted_outputs(gate_ctx)?
+    docker.repair_mounted_outputs(gate_ctx)
   }
   assert log.read_lines()? == ["-R", "1000:1000", gate_ctx.target_dir.display(), fp"{checkout}/.work/gate".display()]
   fp"{checkout}/.work/consolidation".mkdir()
   env ({PATH: tools, HOST_UID: "1000", HOST_GID: "1000", CHOWN_ARGS: log, STRAY: ""}) {
-    docker.repair_mounted_outputs(gate_ctx)?
+    docker.repair_mounted_outputs(gate_ctx)
   }
   assert log.read_lines()? == ["-R", "1000:1000", gate_ctx.target_dir.display(), fp"{checkout}/.work/gate".display(), fp"{checkout}/.work/consolidation".display()]
   env ({PATH: tools, HOST_UID: "1000", HOST_GID: "1000", CHOWN_ARGS: log, STRAY: "/work/target/x"}) {

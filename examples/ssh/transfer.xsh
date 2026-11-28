@@ -5,7 +5,7 @@ let target = session.target("A")?
 let scratch = fs.tempdir()?
 let source = fp"{scratch.host_path()?}/payload.bin"
 let echoed = fp"{scratch.host_path()?}/echoed.bin"
-let _ = bytes.zero_at(source, 0, 8 * 1024 * 1024, create: true)?
+let _ = bytes.zero_at(source, 0, 8MiB, create: true)?
 
 with connection = ssh.connect(target)? {
   let result = ssh.exec(connection, "cat", {stdin_path: source, stdout_path: echoed, timeout_ms: 60000})?

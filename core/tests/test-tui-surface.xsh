@@ -45,7 +45,7 @@ test test_tui_surface_ports_fdu_clipping_escaping_and_size_text {
   assert surface.format_size(512) == "512 B"
   assert surface.format_size(1024) == "1.0 KiB"
   assert surface.format_size(4096) == "4.0 KiB"
-  assert surface.format_size(5 * 1024 * 1024) == "5.0 MiB"
+  assert surface.format_size(5MiB) == "5.0 MiB"
 }
 
 test test_tui_surface_ports_fdu_age_rounding_and_unknown_times {

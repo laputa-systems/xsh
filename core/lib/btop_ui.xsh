@@ -118,7 +118,7 @@ pure promote_cpu_spikes(rows: List[model.ProcessRow], state: State) -> List[mode
   for index in range(ordered.len()) {
     let row = ordered[index]
     let displayed = if state.process_cpu_per_core { row.cpu_percent_per_core } else { row.cpu_percent }
-    let value = if displayed.state == .Observed and displayed.value != null { displayed.value ?? 0.0 } else { 0.0 }
+    let value = if displayed.state == .Observed and displayed.value != null { displayed.value } else { 0.0 }
     if index <= 5 and value > maximum {
       maximum = value
     } else if index == 6 {
@@ -152,7 +152,7 @@ pure ranked_key(missing: Bool, value: Int, pid: Int, reverse: Bool) -> RankedKey
 
 pure cpu_ranked_key(value: rates.Rate, scale: Int, pid: Int, reverse: Bool) -> RankedKey {
   if value.state == .Observed and value.value != null {
-    let scaled = (value.value ?? 0.0) * scale.float()
+    let scaled = value.value * scale.float()
     let units = if let Ok(rounded) = scaled.round() {
       rounded
     } else if scaled < 0.0 {
@@ -324,7 +324,7 @@ export pure visible_processes(
 }
 
 pure active_collapses(state: State, value: model.Model) -> Set[Str] {
-  return state.collapsed when state.collapsed.len() == 0
+  return state.collapsed when state.collapsed.is_empty()
   var identities: Set[Str] = set.empty()
   for row in value.processes { identities = identities.add(identity_key(identity(row))) }
   var retained: Set[Str] = set.empty()

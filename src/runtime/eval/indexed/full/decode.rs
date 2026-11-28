@@ -71,6 +71,7 @@ impl<'a> DecodeContext<'a> {
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
+            decoded_views: super::DecodedViews::default(),
             function_signature_index: None,
             return_analysis: RefCell::default(),
             producer_demand: crate::runtime::eval::ProducerDemand::Absent,
@@ -301,6 +302,22 @@ impl TypeRef<'_> {
         super::lowered_type_from_type(&self.materialize()?)
     }
 }
+impl<'a> TypeRef<'a> {
+    pub(in crate::runtime::eval) fn integer_record_fields(self) -> Result<Option<&'a [Name]>, IrVerifyError> {
+        use super::super::semantic::TypeTag;
+        if self.store.semantic.type_tag(self.id)? != TypeTag::Record {
+            return Ok(None);
+        }
+        let (names, types) = self.store.semantic.record_fields(self.id)?;
+        for raw in types {
+            let id = TypeId::from_raw(*raw).ok_or_else(|| IrVerifyError::new("record field type id is invalid"))?;
+            if self.store.semantic.type_tag(id)? != TypeTag::Int {
+                return Ok(None);
+            }
+        }
+        Ok(Some(names))
+    }
+}
 macro_rules! type_field {
     ($($ty:ty),* $(,)?) => {$(
         impl BorrowCodec for $ty {
@@ -438,6 +455,12 @@ pub(in crate::runtime::eval) struct ListView<'a, T> {
     input: FullCursor<'a>,
     remaining: usize,
     element: PhantomData<T>,
+}
+
+impl<T> Clone for ListView<'_, T> {
+    fn clone(&self) -> Self {
+        ListView { context: self.context, block: self.block, input: self.input, remaining: self.remaining, element: PhantomData }
+    }
 }
 
 /// A typed list cursor can resume only against the store and block it came from.
@@ -701,6 +724,11 @@ pub(in crate::runtime::eval) struct InlineList<'a, T> {
     remaining: usize,
     element: PhantomData<T>,
 }
+impl<T> Clone for InlineList<'_, T> {
+    fn clone(&self) -> Self {
+        InlineList { context: self.context, input: self.input, remaining: self.remaining, element: PhantomData }
+    }
+}
 impl<'a, T: BorrowCodec> InlineList<'a, T> {
     fn borrow(context: DecodeContext<'a>, input: &mut FullCursor<'a>)
     -> Result<Self, IrVerifyError> {
@@ -828,6 +856,7 @@ macro_rules! struct_schema {
     (@define $ty:ident => $view:ident { $($field:ident: $field_ty:ty),* $(,)? }
      $(with { $($omitted_field:ident: $omitted_value:expr),* $(,)? })?
      $(validate |$decoder:ident, $value:ident| $validation:block)?) => {
+        #[derive(Clone)]
         pub(in crate::runtime::eval) struct $view<'a> {
             $(pub(in crate::runtime::eval) $field: <$field_ty as BorrowCodec>::View<'a>,)*
             program: PhantomData<&'a FullStore>,
@@ -837,6 +866,13 @@ macro_rules! struct_schema {
             fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>)
             -> Result<Self::View<'a>, IrVerifyError> {
                 Ok($view { $($field: <$field_ty>::borrow(context, input)?,)* program: PhantomData })
+            }
+        }
+        #[cfg(test)]
+        impl super::wire_shape::PayloadWords for $ty {
+            fn shape() -> super::wire_shape::PayloadShape {
+                super::wire_shape::PayloadShape::Named(stringify!($ty), || super::wire_shape::PayloadShape::Fields(
+                    vec![$(<$field_ty as super::wire_shape::PayloadWords>::shape()),*]))
             }
         }
         impl FullCodec for $ty {
@@ -885,6 +921,12 @@ macro_rules! decode_field {
     };
 }
 
+#[cfg(test)]
+macro_rules! enum_field_shape {
+    ($ty:ty) => { <$ty as super::wire_shape::PayloadWords>::shape() };
+    ($ty:ty as $wire:ty) => { <$wire as super::wire_shape::PayloadWords>::shape() };
+}
+
 macro_rules! enum_schema {
     (
         $(#[$view_attribute:meta])*
@@ -898,6 +940,7 @@ macro_rules! enum_schema {
         }
     ) => {
         $(#[$view_attribute])*
+        #[derive(Clone)]
         pub(in crate::runtime::eval) enum $view<'a> {
             $(
                 $variant $(($(<$tuple_ty as BorrowCodec>::View<'a>),*))?
@@ -918,6 +961,17 @@ macro_rules! enum_schema {
                     )*
                     _ => return Err(IrVerifyError::new($message)),
                 })
+            }
+        }
+        #[cfg(test)]
+        impl super::wire_shape::PayloadWords for $ty {
+            fn shape() -> super::wire_shape::PayloadShape {
+                super::wire_shape::PayloadShape::Named(stringify!($ty), || super::wire_shape::PayloadShape::Choice(vec![$(
+                    ($tag, super::wire_shape::PayloadShape::Fields(vec![
+                        $($(enum_field_shape!($tuple_ty $(as $wire_ty)?),)*)?
+                        $($(<$field_ty as super::wire_shape::PayloadWords>::shape(),)*)?
+                    ])),
+                )*]))
             }
         }
         impl FullCodec for $ty {
@@ -1027,6 +1081,7 @@ impl TryFrom<u32> for ValueCheckTag {
     }
 }
 
+#[derive(Clone)]
 pub(in crate::runtime::eval) enum ValueCheckView<'a> {
     MembershipKey(u32),
     MapKey(u32),

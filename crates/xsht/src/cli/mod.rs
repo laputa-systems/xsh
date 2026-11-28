@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 
 use crate::xsht::trace::SyscallSummary;
 use xsh::execution::script::ScriptOutput;
@@ -40,6 +39,7 @@ pub struct TraceOptions {
     pub file: Option<String>,
     pub syscalls: bool,
     pub top_syscalls: usize,
+    pub limit: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -95,6 +95,7 @@ mod grep;
 mod highlight;
 mod lint;
 mod refactor;
+mod profile;
 mod syntax_tree;
 mod timing;
 mod trace;
@@ -114,15 +115,16 @@ pub use files::{
 };
 pub(crate) use files::{
     ConfigCache, DiscoveryFor, collect_xsh_files, discover_scripts, is_path_excluded,
-    load_config_from, nearest_config_for_file,
+    nearest_config_for_file,
 };
 pub use fmt::format_files;
 pub use grep::grep_scripts;
 pub use highlight::highlight_script;
 pub use lint::{lint_files, lint_files_timed};
 pub use refactor::refactor_scripts;
+pub use profile::{ProfileOptions, profile_script};
 pub use syntax_tree::ast_script;
 pub use timing::StageTimings;
 pub use trace::trace_script;
 
-use xsh::frontend::load::{parse_script, parse_script_with_module_roots};
+use xsh::frontend::load::parse_script_with_module_roots;

@@ -1,5 +1,6 @@
 ##! Transcribed from the uutils coreutils integration suite, tests/by-util/test_cp.rs.
 
+use support.requires
 use support.uu
 
 proc fixture_scene(ctx: TestContext) [fs, error] -> Result[uu.Scene, Error] {
@@ -54,7 +55,8 @@ test test_uu_cp_cp_debug_default { |ctx|
   uu.touch(s, "a")
   let r = uu.invoke(s, "cp", ["--debug", "a", "b"])?
   uu.succeeds(r)
-  uu.stdout_contains(r, "copy offload: unknown, reflink: Operation not supported, sparse detection: no")
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  uu.stdout_contains(r, expected)
 }
 
 # origin: uutils test_cp::test_cp_debug_default_empty_file_with_hole
@@ -64,7 +66,8 @@ test test_uu_cp_cp_debug_default_empty_file_with_hole { |ctx|
   uu.truncate(s, "a", 10000)
   let r = uu.invoke(s, "cp", ["--debug", "a", "b"])?
   uu.succeeds(r)
-  uu.stdout_contains(r, "copy offload: unknown, reflink: Operation not supported, sparse detection: SEEK_HOLE")
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: SEEK_HOLE" } else { "copy offload: unknown, reflink: unknown, sparse detection: SEEK_HOLE" }
+  uu.stdout_contains(r, expected)
   assert fs.stat(uu.at(s, "a"))?.blocks_512 == fs.stat(uu.at(s, "b"))?.blocks_512
 }
 
@@ -75,11 +78,13 @@ test test_uu_cp_cp_debug_default_less_than_512_bytes { |ctx|
   uu.truncate(s, "a", 400)
   let r = uu.invoke(s, "cp", ["--debug", "--reflink=auto", "--sparse=auto", "a", "b"])?
   uu.succeeds(r)
-  uu.stdout_contains(r, "copy offload: yes, reflink: Operation not supported, sparse detection: no")
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: yes, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  uu.stdout_contains(r, expected)
 }
 
 # origin: uutils test_cp::test_cp_debug_default_sparse_virtual_file
 test test_uu_cp_cp_debug_default_sparse_virtual_file { |ctx|
+  requires.linux_kernel("macOS has no Linux sysfs profiling file")
   let s = uu.scene(ctx)?
   return unless p"/sys/kernel/profiling".is_file()
   let r = uu.invoke(s, "cp", ["--debug", "/sys/kernel/profiling", "b"])?
@@ -95,7 +100,8 @@ test test_uu_cp_cp_debug_default_with_hole { |ctx|
   let _ = bytes.write_at(uu.at(s, "a"), 16384, b"hello")?
   let r = uu.invoke(s, "cp", ["--debug", "a", "b"])?
   uu.succeeds(r)
-  uu.stdout_contains(r, "copy offload: yes, reflink: Operation not supported, sparse detection: SEEK_HOLE")
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: yes, reflink: Operation not supported, sparse detection: SEEK_HOLE" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  uu.stdout_contains(r, expected)
   assert fs.stat(uu.at(s, "a"))?.blocks_512 == fs.stat(uu.at(s, "b"))?.blocks_512
 }
 
@@ -105,11 +111,13 @@ test test_uu_cp_cp_debug_default_without_hole { |ctx|
   uu.write_bytes(s, "a", bytes.concat([b"hello", bytes.zero(10000)?]))
   let r = uu.invoke(s, "cp", ["--debug", "a", "b"])?
   uu.succeeds(r)
-  uu.stdout_contains(r, "copy offload: yes, reflink: Operation not supported, sparse detection: no")
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: yes, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  uu.stdout_contains(r, expected)
 }
 
 # origin: uutils test_cp::test_cp_debug_default_zero_sized_virtual_file
 test test_uu_cp_cp_debug_default_zero_sized_virtual_file { |ctx|
+  requires.linux_kernel("macOS has no Linux procfs version file")
   let s = uu.scene(ctx)?
   let r = uu.invoke(s, "cp", ["--debug", "/proc/version", "b"])?
   uu.succeeds(r)
@@ -124,7 +132,8 @@ test test_uu_cp_cp_debug_multiple_default { |ctx|
   uu.mkdir(s, "dir")
   let r = uu.invoke(s, "cp", ["--debug", "a", "b", "dir"])?
   uu.succeeds(r)
-  assert r.stdout.utf8()?.split("copy offload: unknown, reflink: Operation not supported, sparse detection: no").len() == 3
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  assert r.stdout.utf8()?.split(expected).len() == 3
 }
 
 # origin: uutils test_cp::test_cp_debug_no_update
@@ -143,7 +152,8 @@ test test_uu_cp_cp_debug_reflink_auto { |ctx|
   uu.touch(s, "a")
   let r = uu.invoke(s, "cp", ["--debug", "--reflink=auto", "a", "b"])?
   uu.succeeds(r)
-  uu.stdout_contains(r, "copy offload: unknown, reflink: Operation not supported, sparse detection: no")
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  uu.stdout_contains(r, expected)
 }
 
 # origin: uutils test_cp::test_cp_debug_reflink_auto_sparse_always_non_sparse_file_with_long_zero_sequence
@@ -152,7 +162,8 @@ test test_uu_cp_cp_debug_reflink_auto_sparse_always_non_sparse_file_with_long_ze
   uu.write_bytes(s, "a", bytes.concat([bytes.zero(4096 * 4)?, b"hello"]))
   let r = uu.invoke(s, "cp", ["--debug", "--sparse=always", "a", "b"])?
   uu.succeeds(r)
-  uu.stdout_contains(r, "copy offload: avoided, reflink: Operation not supported, sparse detection: zeros")
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: avoided, reflink: Operation not supported, sparse detection: zeros" } else { "copy offload: avoided, reflink: unknown, sparse detection: zeros" }
+  uu.stdout_contains(r, expected)
   let dst = fs.stat(uu.at(s, "b"))?
   assert dst.blocks_512 == dst.blksize / 512
 }
@@ -176,7 +187,8 @@ test test_uu_cp_cp_debug_reflink_never_file_with_hole { |ctx|
   let _ = bytes.write_at(uu.at(s, "a"), 16384, b"hello")?
   let r = uu.invoke(s, "cp", ["--debug", "--reflink=never", "--sparse=never", "a", "b"])?
   uu.succeeds(r)
-  uu.stdout_contains(r, "copy offload: avoided, reflink: no, sparse detection: SEEK_HOLE")
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: avoided, reflink: no, sparse detection: SEEK_HOLE" } else { "copy offload: avoided, reflink: no, sparse detection: no" }
+  uu.stdout_contains(r, expected)
 }
 
 # origin: uutils test_cp::test_cp_debug_reflink_never_less_than_512_bytes
@@ -229,7 +241,12 @@ test test_uu_cp_cp_debug_reflink_never_sparse_always_without_hole { |ctx|
   uu.succeeds(r)
   uu.stdout_contains(r, "copy offload: avoided, reflink: no, sparse detection: zeros")
   let dst = fs.stat(uu.at(s, "b"))?
-  assert dst.blocks_512 == dst.blksize / 512
+  if system.uname()?.sysname == "Linux" {
+    assert dst.blocks_512 == dst.blksize / 512
+  } else {
+    assert uu.read(s, "b")? == uu.read(s, "a")?
+    assert fs.data_ranges(uu.at(s, "b"))? == [{offset: 0, length: 4096}, {offset: 8192, length: 1813}]
+  }
 }
 
 # origin: uutils test_cp::test_cp_debug_reflink_never_sparse_never_empty_file_with_hole
@@ -268,7 +285,8 @@ test test_uu_cp_cp_debug_sparse_always { |ctx|
   uu.touch(s, "a")
   let r = uu.invoke(s, "cp", ["--debug", "--sparse=always", "a", "b"])?
   uu.succeeds(r)
-  uu.stdout_contains(r, "copy offload: avoided, reflink: Operation not supported, sparse detection: zeros")
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: avoided, reflink: Operation not supported, sparse detection: zeros" } else { "copy offload: avoided, reflink: unknown, sparse detection: zeros" }
+  uu.stdout_contains(r, expected)
 }
 
 # origin: uutils test_cp::test_cp_debug_sparse_always_reflink_auto
@@ -277,11 +295,13 @@ test test_uu_cp_cp_debug_sparse_always_reflink_auto { |ctx|
   uu.touch(s, "a")
   let r = uu.invoke(s, "cp", ["--debug", "--sparse=always", "--reflink=auto", "a", "b"])?
   uu.succeeds(r)
-  uu.stdout_contains(r, "copy offload: avoided, reflink: Operation not supported, sparse detection: zeros")
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: avoided, reflink: Operation not supported, sparse detection: zeros" } else { "copy offload: avoided, reflink: unknown, sparse detection: zeros" }
+  uu.stdout_contains(r, expected)
 }
 
 # origin: uutils test_cp::test_cp_debug_sparse_always_sparse_virtual_file
 test test_uu_cp_cp_debug_sparse_always_sparse_virtual_file { |ctx|
+  requires.linux_kernel("macOS has no Linux sysfs profiling file")
   let s = uu.scene(ctx)?
   return unless p"/sys/kernel/profiling".is_file()
   let r = uu.invoke(s, "cp", ["--debug", "--sparse=always", "/sys/kernel/profiling", "b"])?
@@ -295,7 +315,8 @@ test test_uu_cp_cp_debug_sparse_auto { |ctx|
   uu.touch(s, "a")
   let r = uu.invoke(s, "cp", ["--debug", "--sparse=auto", "a", "b"])?
   uu.succeeds(r)
-  uu.stdout_contains(r, "copy offload: unknown, reflink: Operation not supported, sparse detection: no")
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  uu.stdout_contains(r, expected)
 }
 
 # origin: uutils test_cp::test_cp_debug_sparse_never
@@ -334,7 +355,8 @@ test test_uu_cp_cp_debug_sparse_never_file_with_hole { |ctx|
   let _ = bytes.write_at(uu.at(s, "a"), 16384, b"hello")?
   let r = uu.invoke(s, "cp", ["--debug", "--reflink=auto", "--sparse=never", "a", "b"])?
   uu.succeeds(r)
-  uu.stdout_contains(r, "copy offload: avoided, reflink: no, sparse detection: SEEK_HOLE")
+  let expected = if system.uname()?.sysname == "Linux" { "copy offload: avoided, reflink: no, sparse detection: SEEK_HOLE" } else { "copy offload: avoided, reflink: no, sparse detection: no" }
+  uu.stdout_contains(r, expected)
 }
 
 # origin: uutils test_cp::test_cp_debug_sparse_never_less_than_512_bytes
@@ -358,6 +380,7 @@ test test_uu_cp_cp_debug_sparse_never_without_hole { |ctx|
 
 # origin: uutils test_cp::test_cp_debug_sparse_never_zero_sized_virtual_file
 test test_uu_cp_cp_debug_sparse_never_zero_sized_virtual_file { |ctx|
+  requires.linux_kernel("macOS has no Linux procfs version file")
   let s = uu.scene(ctx)?
   let r = uu.invoke(s, "cp", ["--debug", "--sparse=never", "/proc/version", "b"])?
   uu.succeeds(r)
@@ -375,6 +398,7 @@ test test_uu_cp_cp_debug_sparse_reflink { |ctx|
 
 # origin: uutils test_cp::test_cp_default_virtual_file
 test test_uu_cp_cp_default_virtual_file { |ctx|
+  requires.linux_kernel("macOS has no Linux sysfs profiling file")
   let s = uu.scene(ctx)?
   return unless p"/sys/kernel/profiling".is_file()
   let r = uu.invoke(s, "cp", ["/sys/kernel/profiling", "b"])?
@@ -413,6 +437,7 @@ test test_uu_cp_cp_deref_folder_to_folder { |ctx|
 
 # origin: uutils test_cp::test_cp_dest_no_permissions
 test test_uu_cp_cp_dest_no_permissions { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = uu.scene(ctx)?
   uu.touch(s, "valid.txt")
   uu.touch(s, "invalid_perms.txt")

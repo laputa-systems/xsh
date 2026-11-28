@@ -515,7 +515,8 @@ impl Checker {
             }
             return;
         }
-        if actual.any_flows_to_concrete(expected) && expected.contains_typed_callable() {
+        let flows_to_concrete = actual.any_flows_to_concrete(expected);
+        if flows_to_concrete && expected.contains_typed_callable() {
             // No validation can establish a callable signature, so the
             // report offers no `.require` rewrite.
             self.report_dynamic_boundary(
@@ -525,7 +526,7 @@ impl Checker {
             );
             return;
         }
-        if actual.any_flows_to_concrete(expected) {
+        if flows_to_concrete {
             let target = (*actual == Type::Any).then_some(expected);
             self.report_dynamic_boundary(
                 format!("unchecked {actual} cannot establish {expected}; validate with `.require(Type)` or use a checked type pattern"),
@@ -755,7 +756,7 @@ impl Checker {
             ArenaTypeExprTag::Qualified => {
                 let namespace = Name::from_symbol(Symbol::from_raw(data.lhs));
                 let name = Name::from_symbol(Symbol::from_raw(data.rhs));
-                let qualified = Name::intern(format!("{namespace}.{name}"));
+                let qualified = Name::dotted(namespace, name);
                 if self.error_families.contains_key(&qualified) {
                     return Type::ErrorFamily(self.canonical_error_family(qualified));
                 }
@@ -921,7 +922,7 @@ impl Checker {
         name: Name,
         span: Span,
     ) -> Type {
-        let qualified = Name::intern(format!("{namespace}.{name}"));
+        let qualified = Name::dotted(namespace, name);
         if self.error_families.contains_key(&qualified) {
             return Type::ErrorFamily(self.canonical_error_family(qualified));
         }

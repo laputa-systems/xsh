@@ -54,6 +54,10 @@ POSITIVE_SELECTORS = {
 TARGET = "x86_64-unknown-linux-musl"
 HOST_NATIVE_BUDGET_SECONDS = 1200
 FULL_NATIVE_TIMEOUT_SECONDS = 3600
+FULL_SUITE_CPUS = os.cpu_count() or 1
+FULL_SUITE_MEMORY_GIB = 32
+FULL_SUITE_PIDS_LIMIT = 16384
+FULL_NATIVE_CHILD_TIMEOUT_SECONDS = FULL_NATIVE_TIMEOUT_SECONDS - 300
 RUST_GATE_TIMEOUT_SECONDS = 3600
 REPOSITORY_GATE_TIMEOUT_SECONDS = 900
 DOCS_GATE_TIMEOUT_SECONDS = 3600
@@ -66,40 +70,48 @@ _CARGO_SUMMARY = re.compile(
     r"(?P<failed>\d+) failed; (?P<ignored>\d+) ignored; "
     r"(?P<measured>\d+) measured; (?P<filtered>\d+) filtered out; finished in .+$"
 )
+_SPLIT_SKIP = ("--", "--skip", "split::")
+
 _RUST_GATE_CASES = (
     (
         "core_compat_boundaries",
         ("cargo", "test", "--locked", "--profile", "verification", "--target", TARGET,
          "-p", "xsh", "--test", "core_compat_boundaries"),
-        ("--", "--skip", "split::"),
+        None,
+        _SPLIT_SKIP,
     ),
     (
         "core_compat_extra",
         ("cargo", "test", "--locked", "--profile", "verification", "--target", TARGET,
          "-p", "xsh", "--test", "core_compat_extra"),
-        ("--", "--skip", "split::"),
+        None,
+        _SPLIT_SKIP,
     ),
     (
         "libxsh_api",
         ("cargo", "test", "--locked", "--profile", "verification", "--target", TARGET,
-         "-p", "xsh", "--test", "integration", "libxsh_api"),
-        (),
+         "-p", "xsh", "--test", "integration"),
+        "libxsh_api",
+        ("--", "libxsh_api"),
     ),
     (
         "xsh_registry",
         ("cargo", "test", "--locked", "-p", "xsh-registry", "--lib"),
+        None,
         (),
     ),
     (
         "xsh_signature",
-        ("cargo", "test", "--locked", "-p", "xsh", "--lib", "modules::signature"),
-        (),
+        ("cargo", "test", "--locked", "--target", TARGET, "-p", "xsh", "--lib"),
+        "modules::signature",
+        ("--", "modules::signature"),
     ),
     (
         "xsht_api",
         ("cargo", "test", "--locked", "--profile", "verification", "--target", TARGET,
-         "-p", "xsht", "--test", "integration", "api::"),
-        (),
+         "-p", "xsht", "--test", "integration"),
+        "api::",
+        ("--", "api::"),
     ),
 )
 
@@ -1873,10 +1885,10 @@ def emit(label, content):
 
 for label, command in (
     ("list", ["/products/xsht", "test", "--list"]),
-    ("result", ["/products/xsht", "test", "--jobs", "1"]),
+    ("result", ["/products/xsht", "test"]),
 ):
     child = subprocess.run(command, cwd="/work", stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3500)
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=@CHILD_TIMEOUT@)
     if child.returncode != 0:
         sys.stderr.buffer.write(child.stdout)
         sys.stderr.buffer.write(child.stderr)
@@ -1903,15 +1915,19 @@ def run_full_native(runtime: ResourceRuntime, source: SourceIdentity) -> GateRes
     }
     mandatory.update(acceptance.declared_native_selectors(runtime.ROOT, acceptance.HOST_BOUNDARY_FILES))
     mandatory.update(_selectors(runtime, source))
-    driver = _FULL_NATIVE_DRIVER.replace("@REQUIRED@", repr(tuple(sorted(mandatory))))
+    driver = (
+        _FULL_NATIVE_DRIVER
+        .replace("@REQUIRED@", repr(tuple(sorted(mandatory))))
+        .replace("@CHILD_TIMEOUT@", str(FULL_NATIVE_CHILD_TIMEOUT_SECONDS))
+    )
     output = runtime.container(
         "cd /work; " + runtime.PRIVATE_NAMESPACE.rstrip() + " "
         + "python3 -c " + shlex.quote(driver),
         mounts=_candidate_mounts(runtime, products[0]),
         capabilities=["SYS_ADMIN"],
         timeout=FULL_NATIVE_TIMEOUT_SECONDS,
-        cpus=1,
-        memory_gib=4,
+        cpus=FULL_SUITE_CPUS,
+        memory_gib=FULL_SUITE_MEMORY_GIB,
     )
     _require_current(runtime, source, "full native suite")
     _recheck_candidate(runtime, source, products, "full native suite")
@@ -2008,6 +2024,7 @@ def _rust_test_results(
     output: bytes,
     *,
     filtered: tuple[str, ...] = (),
+    unselected: int = 0,
 ) -> tuple[int, int, tuple[str, ...], tuple[str, ...]]:
     try:
         lines = output.decode("utf-8").splitlines()
@@ -2044,7 +2061,7 @@ def _rust_test_results(
         raise ValueError(f"{label} Rust summaries differ from their observed test results")
     if summary_failed or any(match.group("result") != "ok" for match in summaries):
         raise ValueError(f"{label} Rust tests failed")
-    if summary_measured or summary_filtered != len(filtered):
+    if summary_measured or summary_filtered != len(filtered) + unselected:
         raise ValueError(f"{label} did not account for each selected and filtered test")
     accounted_skips = tuple(sorted(
         (*ignored, *(f"cargo:{label}::{selector}: filtered by --skip split::" for selector in filtered))
@@ -2091,8 +2108,10 @@ if failed:
 
 
 def _rust_gate_script() -> str:
-    cases = tuple((label, command, suffix) for label, command, suffix in _RUST_GATE_CASES)
-    return _framed_script(_CARGO_GATE_DRIVER.replace("@CASES@", repr(cases)))
+    cases = tuple((label, command, suffix) for label, command, _, suffix in _RUST_GATE_CASES)
+    products = shlex.join(("cargo", "build", "--locked", "--profile", "verification", "--target", TARGET,
+                           "-p", "xsh", "-p", "xsht", "--bin", "xsh", "--bin", "xsht"))
+    return "cd /work; " + products + " >&2; " + _framed_script(_CARGO_GATE_DRIVER.replace("@CASES@", repr(cases)))
 
 
 def _cargo_mounts(
@@ -2138,7 +2157,7 @@ def _cargo_environment() -> str:
         "RUSTC_WRAPPER=/usr/local/bin/kache TARGET=" + TARGET + " "
         "XSH_LAPUTA_CORPUS=" + shlex.quote(str(laputa_corpus)) + " "
         "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=/usr/local/bin/xsh-mold-linker "
-        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=" + shlex.quote(RUSTFLAGS) + " "
+        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=" + shlex.quote(RUSTFLAGS) + "; "
     )
 
 
@@ -2147,29 +2166,25 @@ def _parse_rust_gate(
 ) -> tuple[int, tuple[str, ...], tuple[str, ...]]:
     labels = tuple(
         label + suffix
-        for label, _, _ in _RUST_GATE_CASES
+        for label, _, _, _ in _RUST_GATE_CASES
         for suffix in (".list", ".run")
     )
     frames = _parse_frames(output, labels)
-    filtered = {
-        label: tuple(
-            selector
-            for selector in _rust_test_list(frames[label + ".list"], label)
-            if "split::" in selector
-        )
-        for label, _, suffix in _RUST_GATE_CASES
-        if suffix == ("--", "--skip", "split::")
-    }
     total = 0
     selectors: list[str] = []
     skips: list[str] = []
-    for label, _, _ in _RUST_GATE_CASES:
-        listed = _rust_test_list(frames[label + ".list"], label)
+    for label, _, name_filter, suffix in _RUST_GATE_CASES:
+        every = _rust_test_list(frames[label + ".list"], label)
+        listed = every if name_filter is None else tuple(selector for selector in every if name_filter in selector)
+        if not listed:
+            raise ValueError(f"{label} name filter selected no Rust tests")
+        filtered = tuple(selector for selector in listed if "split::" in selector) if suffix == _SPLIT_SKIP else ()
         passed, executed, observed, accounted = _rust_test_results(
             label,
             listed,
             frames[label + ".run"],
-            filtered=filtered.get(label, ()),
+            filtered=filtered,
+            unselected=len(every) - len(listed),
         )
         total += executed
         selectors.extend(observed)
@@ -2256,19 +2271,23 @@ def run_repository_contract(runtime: ResourceRuntime, source: SourceIdentity) ->
     )
 
 
+DOCS_PRIVATE_CARGO_LOCKS = "type=tmpfs,target=/work/.work/consolidation/infra"
+
+
 def run_docs(runtime: ResourceRuntime, source: SourceIdentity) -> GateResult:
     products = _qualified_candidate(runtime, source)
     target = products[0].parent.parent
     script = (
-        "cd /work; "
-        + _cargo_environment().replace("CARGO_TARGET_DIR=/cargo-target", "CARGO_TARGET_DIR=/target")
-        + "cargo dev docs check"
+        "trap 'rm -rf /t/cargo-target' EXIT; cd /work; "
+        + _cargo_environment().replace("CARGO_TARGET_DIR=/cargo-target", "CARGO_TARGET_DIR=/t/cargo-target")
+        + shlex.join(("cargo", "run", "--quiet", "--locked", "--target", TARGET, "-p", "xsh", "--bin", "xsh",
+                      "--", "dev/main.xsh", "--", "docs", "check"))
     )
     runtime.container(
         script,
         mounts=[
             f"type=bind,source={runtime.ROOT},target=/work,readonly",
-            f"type=bind,source={target},target=/target",
+            DOCS_PRIVATE_CARGO_LOCKS,
             f"type=bind,source={products[0]},target=/products,readonly",
             *[
                 mount

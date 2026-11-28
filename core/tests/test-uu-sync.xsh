@@ -10,6 +10,7 @@ test test_uu_sync_invalid_arg { |ctx|
 
 # origin: uutils test_sync::test_sync_data
 test test_uu_sync_sync_data { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("fs.sync_path data mode requires Linux fdatasync"); return }
   let s = uu.scene(ctx)?
   let directory = test.temp_dir(ctx, name: "sync-data")?
   uu.succeeds(uu.invoke(s, "sync", ["--data", directory.display()], timeout: 30s)?)
@@ -25,6 +26,7 @@ test test_uu_sync_sync_data_but_not_file { |ctx|
 
 # origin: uutils test_sync::test_sync_data_fifo_fails_immediately
 test test_uu_sync_sync_data_fifo_fails_immediately { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("fs.sync_path data mode requires Linux fdatasync"); return }
   let s = uu.scene(ctx)?
   uu.mkfifo(s, "test-fifo")
   let r = uu.invoke(s, "sync", ["--data", uu.at(s, "test-fifo").display()], timeout: 2s)?
@@ -36,6 +38,7 @@ test test_uu_sync_sync_data_fifo_fails_immediately { |ctx|
 
 # origin: uutils test_sync::test_sync_data_nonblock_flag_reset
 test test_uu_sync_sync_data_nonblock_flag_reset { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("fs.sync_path data mode requires Linux fdatasync"); return }
   let s = uu.scene(ctx)?
   uu.write(s, "test_file.txt", "test content")
   uu.succeeds(uu.invoke(s, "sync", ["--data", "test_file.txt"], timeout: 30s)?)
@@ -59,14 +62,22 @@ test test_uu_sync_sync_fdatasync_error_handling { |ctx|
 test test_uu_sync_sync_fs { |ctx|
   let s = uu.scene(ctx)?
   let directory = test.temp_dir(ctx, name: "sync-fs")?
-  uu.succeeds(uu.invoke(s, "sync", ["--file-system", directory.display()], timeout: 30s)?)
+  let r = uu.invoke(s, "sync", ["--file-system", directory.display()], timeout: 30s)?
+  if system.uname()?.sysname == "Linux" { uu.succeeds(r) } else {
+    uu.fails_with_code(r, 1)
+    uu.stderr_contains(r, "Operation not supported")
+  }
 }
 
 # origin: uutils test_sync::test_sync_fs_nonblock_flag_reset
 test test_uu_sync_sync_fs_nonblock_flag_reset { |ctx|
   let s = uu.scene(ctx)?
   let directory = test.temp_dir(ctx, name: "sync-fs-flags")?
-  uu.succeeds(uu.invoke(s, "sync", ["--file-system", directory.display()], timeout: 30s)?)
+  let r = uu.invoke(s, "sync", ["--file-system", directory.display()], timeout: 30s)?
+  if system.uname()?.sysname == "Linux" { uu.succeeds(r) } else {
+    uu.fails_with_code(r, 1)
+    uu.stderr_contains(r, "Operation not supported")
+  }
 }
 
 # origin: uutils test_sync::test_sync_fs_without_files_falls_back_to_full_sync
@@ -89,7 +100,11 @@ test test_uu_sync_sync_multiple_files { |ctx|
   let file2 = fp"{directory}/file2.txt"
   file1.write("content1")
   file2.write("content2")
-  uu.succeeds(uu.invoke(s, "sync", ["--data", file1.display(), file2.display()], timeout: 30s)?)
+  let r = uu.invoke(s, "sync", ["--data", file1.display(), file2.display()], timeout: 30s)?
+  if system.uname()?.sysname == "Linux" { uu.succeeds(r) } else {
+    uu.fails_with_code(r, 1)
+    uu.stderr_contains(r, "Operation not supported")
+  }
 }
 
 # origin: uutils test_sync::test_sync_multiple_nonexistent_files
@@ -110,6 +125,7 @@ test test_uu_sync_sync_no_existing_files { |ctx|
 
 # origin: uutils test_sync::test_sync_no_permission_dir
 test test_uu_sync_sync_no_permission_dir { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = uu.scene(ctx)?
   uu.mkdir_all(s, "foo")
   uu.set_mode(s, "foo", 0o000)

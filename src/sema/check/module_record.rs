@@ -1,7 +1,7 @@
 use super::{
     CacheTrace, CheckBundleView, CheckOutput, Checker, Diagnostic, RecordConstructors,
     ResolvedBindings, ResourceTransferFacts, UserModuleSig,
-    infer_return::ReturnInferenceIndex, local_inference::LocalInference,
+    infer_return::{RecordShorthandIndex, ReturnInferenceIndex}, local_inference::LocalInference,
 };
 use crate::sema::constants::PreparedConstants;
 use crate::syntax::arena::{ArenaProgram, ArenaStmtKind, ArenaUserModule, StmtId};
@@ -58,6 +58,7 @@ impl ModuleRecordKey {
 
 pub(super) struct ModuleRecord {
     key: ModuleRecordKey,
+    dependency_keys: FxHashSet<String>,
     statements: Arc<[StmtId]>,
     owner_facts: Arc<PreparedModuleFacts>,
     prepared_facts: Arc<PreparedModuleFacts>,
@@ -132,8 +133,9 @@ impl ModuleRecords {
     ) -> Self {
         let program = view.program;
         let mut prepared = FxHashMap::<Arc<str>, Arc<ModuleRecord>>::default();
+        let shorthand_records = std::cell::OnceCell::new();
         for module in view.modules.iter().copied() {
-            let source_id = module_source_id(program, module);
+            let source_id = module.source_id;
             let role = if module.internal {
                 ModuleRecordRole::Embedded
             } else {
@@ -154,25 +156,34 @@ impl ModuleRecords {
             let (record, created) = match cache.entry(key.clone()) {
                 Entry::Occupied(entry) => (entry.get().clone(), false),
                 Entry::Vacant(entry) => {
-                    let dependency_facts = Self::module_dependency_facts(view, module, &prepared);
+                    let dependency_keys = module_dependency_keys(program, module);
+                    let dependency_facts = Self::module_dependency_facts(view, module, &dependency_keys, &prepared);
                     let module_view = CheckBundleView::for_module_owner(
                         program,
                         module,
                         view.sources,
                         source_id,
                     );
-                    let owner_facts = Arc::new(PreparedModuleFacts::prepare_owner(
+                    let (owner_facts, visible_bindings) = PreparedModuleFacts::prepare_owner(
                         &module_view,
                         &dependency_facts,
-                    ));
+                        shorthand_records.get_or_init(|| RecordShorthandIndex::build(program)),
+                        !view.modules.iter().any(|dependency| {
+                            dependency.key != module.key
+                                && dependency_keys.contains(&dependency.key)
+                                && module_view.contains_source(dependency.source_id)
+                        }),
+                    );
+                    let owner_facts = Arc::new(owner_facts);
                     let mut visible_facts = dependency_facts;
-                    visible_facts.merge_owner(program, &owner_facts);
+                    visible_facts.merge_prepared_owner(&owner_facts, visible_bindings);
                     #[cfg(test)]
                     {
                         record_test_preparation(preparations, key.clone());
                     }
                     let record = Arc::new(ModuleRecord {
                         key: key.clone(),
+                        dependency_keys,
                         statements: program.module_statements(module).collect::<Vec<_>>().into(),
                         owner_facts,
                         prepared_facts: Arc::new(visible_facts),
@@ -203,27 +214,30 @@ impl ModuleRecords {
                 Entry::Occupied(entry) => (entry.get().clone(), false),
                 Entry::Vacant(entry) => {
                     let mut dependency_facts = PreparedModuleFacts::default();
-                    for module in view.modules.iter().copied() {
-                        let record = prepared
+                    let dependencies = view.modules.iter().map(|module| {
+                        prepared
                             .get(module.key.as_str())
-                            .expect("reachable module was prepared before entry facts");
-                        dependency_facts.merge_owner_unresolved(record.owner_facts());
-                    }
-                    dependency_facts.resolve_module_fields(program);
+                            .expect("reachable module was prepared before entry facts")
+                            .as_ref()
+                    }).collect::<Vec<_>>();
+                    dependency_facts.merge_dependencies(&dependencies);
                     let root_view = CheckBundleView::for_module(
                         program,
                         view.root_statements,
                         view.sources,
                         Some(root_source_id),
                     );
-                    let owner_facts = Arc::new(PreparedModuleFacts::prepare_owner(
+                    let (owner_facts, visible_bindings) = PreparedModuleFacts::prepare_owner(
                         &root_view,
                         &dependency_facts,
-                    ));
+                        shorthand_records.get_or_init(|| RecordShorthandIndex::build(program)),
+                        !view.modules.iter().any(|dependency| root_view.contains_source(dependency.source_id)),
+                    );
+                    let owner_facts = Arc::new(owner_facts);
                     let mut wire_diagnostics = owner_facts.wire_diagnostics.clone();
                     wire_diagnostics.extend(dependency_facts.wire_diagnostics.iter().cloned());
                     let mut visible_facts = dependency_facts;
-                    visible_facts.merge_owner(program, &owner_facts);
+                    visible_facts.merge_prepared_owner(&owner_facts, visible_bindings);
                     visible_facts.wire_diagnostics = wire_diagnostics;
                     // The legacy collector visited entry constants before module constants.
                     // Reassemble owner-local instances in that order for stable publication.
@@ -243,6 +257,7 @@ impl ModuleRecords {
                     record_test_preparation(preparations, root_key.clone());
                     let record = Arc::new(ModuleRecord {
                         key: root_key.clone(),
+                        dependency_keys: FxHashSet::default(),
                         statements: view.statement_ids().collect::<Vec<_>>().into(),
                         owner_facts,
                         prepared_facts: Arc::new(visible_facts),
@@ -266,13 +281,14 @@ impl ModuleRecords {
     fn module_dependency_facts(
         view: &CheckBundleView<'_>,
         module: &ArenaUserModule,
+        dependency_keys: &FxHashSet<String>,
         prepared: &FxHashMap<Arc<str>, Arc<ModuleRecord>>,
     ) -> PreparedModuleFacts {
-        let dependency_keys = module_dependency_keys(view.program, module);
         let mut facts = PreparedModuleFacts::default();
-        for dependency in view.modules.iter().copied() {
-            if dependency.key != module.key && dependency_keys.contains(&dependency.key) {
-                let record = prepared
+        let dependencies = view.modules.iter().copied()
+            .filter(|dependency| dependency.key != module.key && dependency_keys.contains(&dependency.key))
+            .map(|dependency| {
+                prepared
                     .get(dependency.key.as_str())
                     .unwrap_or_else(|| {
                         panic!(
@@ -281,10 +297,11 @@ impl ModuleRecords {
                             dependency.name.as_str(),
                             prepared.len(),
                         )
-                    });
-                facts.merge_owner(view.program, record.owner_facts());
-            }
-        }
+                    })
+                    .as_ref()
+            })
+            .collect::<Vec<_>>();
+        facts.merge_dependencies(&dependencies);
         facts
     }
 
@@ -315,21 +332,12 @@ impl ModuleRecords {
     }
 }
 
-fn module_source_id(program: &ArenaProgram, module: &ArenaUserModule) -> SourceId {
-    program
-        .module_statements(module)
-        .next()
-        .map(|statement| program.arena.stmt(statement).span.source_id)
-        .or_else(|| program.module_doc_for(module.statements).map(|span| span.source_id))
-        .unwrap_or_else(|| panic!("module source identity missing for `{}`", module.name.as_str()))
-}
-
 fn module_import_keys<'a>(
     program: &'a ArenaProgram,
     module: &'a ArenaUserModule,
 ) -> impl Iterator<Item = String> + 'a {
     program.module_statements(module).filter_map(|statement| {
-        let ArenaStmtKind::Use(use_id) = program.arena.stmt(statement).kind else {
+        let ArenaStmtKind::Use(use_id) = program.arena.stmt_kind(statement) else {
             return None;
         };
         program.arena.use_stmt(use_id).resolved.as_deref().map(str::to_owned)
@@ -373,6 +381,30 @@ fn record_test_preparation(
         .expect("module preparation counter poisoned")
         .entry(key)
         .or_default() += 1;
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct SharedModuleRecords(Arc<Mutex<FxHashMap<ModuleRecordKey, Arc<ModuleRecord>>>>);
+
+impl SharedModuleRecords {
+    pub(crate) fn check_root(
+        &self,
+        program: &Arc<ArenaProgram>,
+        sources: &crate::source::SourceMap,
+        root: crate::syntax::arena::ArenaRange,
+        entry_id: SourceId,
+    ) -> CheckOutput {
+        let view = CheckBundleView::for_root(program, root, Some(sources), Some(entry_id));
+        let source = sources.get(entry_id).expect("entry source exists").text();
+        let mut cache = ModuleRecordCache::with_shared(Arc::clone(&self.0), CacheTrace::shared());
+        let output = Checker::check_bundle_in_session(
+            &view, source, super::CheckOptions::for_execution(), Arc::clone(program), Some(sources), &mut cache,
+        );
+        self.0.lock().expect("module record cache poisoned").retain(|key, _| {
+            key.role != ModuleRecordRole::Entry || key.source_id != entry_id
+        });
+        output
+    }
 }
 
 pub(super) struct ModuleRecordCache {
@@ -464,19 +496,19 @@ impl PreparedModuleFacts {
     fn prepare_owner(
         view: &CheckBundleView<'_>,
         dependencies: &PreparedModuleFacts,
-    ) -> Self {
+        shorthand_records: &RecordShorthandIndex,
+        dependency_sources_disjoint: bool,
+    ) -> (Self, ResolvedBindings) {
         let program = view.program;
         let (owner_bindings, assignment_facts) =
             ResolvedBindings::collect_bundle_with_assignment_facts(view);
         let mut visible_bindings = dependencies
             .resolved_bindings
             .merge_visible(&owner_bindings);
-        let declarations = visible_bindings.declarations.clone();
-        visible_bindings.resolve_module_fields(program, &declarations);
         let mut resolved_bindings = owner_bindings;
-        resolved_bindings.resolve_module_fields(program, &declarations);
+        visible_bindings.resolve_owner_module_fields(&mut resolved_bindings, program);
         let resolved_bindings = Arc::new(resolved_bindings);
-        let return_inference_index = Arc::new(ReturnInferenceIndex::collect(view));
+        let return_inference_index = Arc::new(ReturnInferenceIndex::collect_with(view, shorthand_records));
         let local_inference = LocalInference::prepare(view);
         let regex_diagnostics = Checker::prepare_regex_literals(view);
         let mut record_constructors = RecordConstructors::collect_bundle(view);
@@ -488,6 +520,7 @@ impl PreparedModuleFacts {
                 view,
                 &visible_constructors,
                 &visible_bindings,
+                if dependency_sources_disjoint { &resolved_bindings } else { &visible_bindings },
                 &dependencies.prepared_constants,
             );
         record_constructors.merge_instance_facts(&owner_instances);
@@ -501,7 +534,7 @@ impl PreparedModuleFacts {
             view.root_source_id().unwrap_or_else(|| SourceId::new(0)),
             &visible_bindings,
         );
-        Self {
+        let owner = Self {
             resolved_bindings,
             assignment_facts,
             return_inference_index,
@@ -510,39 +543,55 @@ impl PreparedModuleFacts {
             prepared_constants: prepared_for_owner,
             regex_diagnostics,
             wire_diagnostics,
+        };
+        (owner, visible_bindings)
+    }
+
+    fn merge_prepared_owner(&mut self, owner: &Self, visible_bindings: ResolvedBindings) {
+        self.resolved_bindings = Arc::new(visible_bindings);
+        self.merge_owner_facts(&[owner]);
+    }
+
+    fn merge_dependencies(&mut self, dependencies: &[&ModuleRecord]) {
+        let Some(covering) = dependencies.iter().copied().max_by_key(|record| record.dependency_keys.len()) else {
+            return;
+        };
+        self.resolved_bindings = Arc::clone(&covering.prepared_facts().resolved_bindings);
+        let uncovered = dependencies.iter().filter(|record| {
+            record.key.module_key != covering.key.module_key
+                && !covering.dependency_keys.contains(record.key.module_key.as_ref())
+        }).collect::<Vec<_>>();
+        if !uncovered.is_empty() {
+            let bindings = Arc::make_mut(&mut self.resolved_bindings);
+            for record in uncovered {
+                bindings.merge_visible_in_place(&record.owner_facts().resolved_bindings);
+            }
         }
+        let owners = dependencies.iter().map(|record| record.owner_facts().as_ref()).collect::<Vec<_>>();
+        self.merge_owner_facts(&owners);
     }
 
-    fn merge_owner(&mut self, program: &ArenaProgram, owner: &Self) {
-        self.merge_owner_unresolved(owner);
-        self.resolve_module_fields(program);
-    }
-
-    fn resolve_module_fields(&mut self, program: &ArenaProgram) {
-        let bindings = Arc::make_mut(&mut self.resolved_bindings);
-        let declarations = bindings.declarations.clone();
-        bindings.resolve_module_fields(program, &declarations);
-    }
-
-    fn merge_owner_unresolved(&mut self, owner: &Self) {
-        Arc::make_mut(&mut self.resolved_bindings).merge_visible_in_place(&owner.resolved_bindings);
-        self.assignment_facts.merge(&owner.assignment_facts);
+    fn merge_owner_facts(&mut self, owners: &[&Self]) {
+        for owner in owners {
+            self.assignment_facts.merge(&owner.assignment_facts);
+            self.local_inference
+                .merge_prepared_owner(&owner.local_inference);
+            self.record_constructors
+                .merge_visible(&owner.record_constructors);
+            self.prepared_constants
+                .merge_visible(&owner.prepared_constants);
+            self.regex_diagnostics
+                .extend(owner.regex_diagnostics.iter().cloned());
+            self.wire_diagnostics
+                .extend(owner.wire_diagnostics.iter().cloned());
+        }
         Arc::make_mut(&mut self.return_inference_index)
-            .merge_owner(&owner.return_inference_index);
-        self.local_inference
-            .merge_prepared_owner(&owner.local_inference);
-        self.record_constructors
-            .merge_visible(&owner.record_constructors);
-        self.prepared_constants
-            .merge_visible(&owner.prepared_constants);
-        self.regex_diagnostics
-            .extend(owner.regex_diagnostics.iter().cloned());
-        self.wire_diagnostics
-            .extend(owner.wire_diagnostics.iter().cloned());
+            .merge_owners(owners.iter().map(|owner| owner.return_inference_index.as_ref()));
     }
 
     pub(super) fn install(&self, checker: &mut Checker, program: &ArenaProgram) {
         checker.resolved_bindings = self.resolved_bindings.clone();
+        checker.prepared_bindings = Some(super::PreparedBindings::new(&self.resolved_bindings));
         checker.assignment_facts = self.assignment_facts.clone();
         checker.return_inference_index = Some(self.return_inference_index.clone());
         checker.local_inference = self.local_inference.clone();
@@ -559,7 +608,7 @@ impl PreparedModuleFacts {
         for (expression, fact) in &self.prepared_constants.record_constructor_instances {
             checker
                 .record_constructor_instances
-                .insert(program.arena.expr(*expression).span, fact.clone());
+                .insert(program.arena.expr_span(*expression), fact.clone());
         }
     }
 }
@@ -673,7 +722,7 @@ mod tests {
         assert!(root.diagnostics.is_empty(), "{:?}", root.diagnostics);
         assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
         let module_name = builder.symbol_owner().intern("owned");
-        builder.push_internal_arena_module("owned".to_string(), module_name, module.statements);
+        builder.push_internal_arena_module("owned".to_string(), module_name, module.source_id(), module.statements);
 
         let program = builder.finish_with_statements(root.statements);
         let _symbol_owner = program.symbol_owner().enter();
@@ -685,7 +734,7 @@ mod tests {
         );
         let root_type = program
             .statement_ids()
-            .find_map(|statement| match program.arena.stmt(statement).kind {
+            .find_map(|statement| match program.arena.stmt_kind(statement) {
                 ArenaStmtKind::TypeDef(definition) => Some(definition),
                 _ => None,
             })
@@ -693,8 +742,8 @@ mod tests {
         let module = view.modules.first().expect("embedded module");
         let module_type = program
             .module_statements(module)
-            .find_map(|statement| match program.arena.stmt(statement).kind {
-                ArenaStmtKind::Export(inner) => match program.arena.stmt(inner).kind {
+            .find_map(|statement| match program.arena.stmt_kind(statement) {
+                ArenaStmtKind::Export(inner) => match program.arena.stmt_kind(inner) {
                     ArenaStmtKind::TypeDef(definition) => Some(definition),
                     _ => None,
                 },
@@ -754,14 +803,15 @@ mod tests {
         }
         for (name, parsed) in [("shared", &shared), ("left", &left), ("right", &right)] {
             let symbol = builder.symbol_owner().intern(name);
-            builder.push_arena_module(name.to_string(), symbol, parsed.statements);
+            builder.push_arena_module(name.to_string(), symbol, parsed.source_id(), parsed.statements);
         }
         let alias = builder.symbol_owner().intern("shared_alias");
-        builder.push_arena_module("shared_alias".to_string(), alias, shared.statements);
+        builder.push_arena_module("shared_alias".to_string(), alias, shared.source_id(), shared.statements);
         let embedded_name = builder.symbol_owner().intern("shared");
         builder.push_internal_arena_module(
             "embedded-shared".to_string(),
             embedded_name,
+            embedded_shared.source_id(),
             embedded_shared.statements,
         );
         for (statements, names) in [
@@ -918,6 +968,7 @@ mod tests {
         other_builder.push_arena_module(
             "shared".to_string(),
             other_name,
+            other_shared.source_id(),
             other_shared.statements,
         );
         for statement in other_builder.statement_ids(other_root.statements) {
@@ -937,5 +988,172 @@ mod tests {
         assert!(!Arc::ptr_eq(shared, &other_module));
         assert_ne!(shared.source_id(), other_module.source_id());
 
+    }
+
+    struct Workspace {
+        program: Arc<ArenaProgram>,
+        sources: crate::source::SourceMap,
+        root: crate::syntax::arena::ArenaRange,
+        root_source: SourceId,
+    }
+
+    fn workspace(modules: &[(&str, &str)], root_text: &str) -> Workspace {
+        let mut sources = crate::source::SourceMap::new();
+        let mut builder = ArenaProgramBuilder::with_token_capacity(512);
+        let root_source = sources.add_file("entry.xsh", root_text.to_owned());
+        let root = Parser::parse_source_into_arena_builder(root_source, root_text, &mut builder);
+        assert!(root.diagnostics.is_empty(), "{:?}", root.diagnostics);
+        let mut parsed = vec![(root.statements, root_text)];
+        for &(name, text) in modules {
+            let source_id = sources.add_file(format!("{name}.xsh"), text.to_owned());
+            let module = Parser::parse_source_into_arena_builder(source_id, text, &mut builder);
+            assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+            let symbol = builder.symbol_owner().intern(name);
+            builder.push_arena_module(name.to_string(), symbol, module.source_id(), module.statements);
+            parsed.push((module.statements, text));
+        }
+        for (statements, text) in parsed {
+            let mut imports = text.lines().filter_map(|line| line.strip_prefix("use "));
+            for statement in builder.statement_ids(statements) {
+                if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
+                    builder.set_use_resolved(use_id, Arc::from(imports.next().unwrap()));
+                }
+            }
+        }
+        Workspace {
+            program: Arc::new(builder.finish_with_statements(root.statements)),
+            sources,
+            root: root.statements,
+            root_source,
+        }
+    }
+
+    const CHAIN_MODULES: [(&str, &str); 4] = [
+        (
+            "base",
+            "##! Base values.\n## The base.\nexport const BASE = 10\n## Doubles.\nexport pure double(v: Int) -> Int { v * 2 }\n",
+        ),
+        ("limit", "##! Limits.\n## The limit.\nexport const LIMIT = 5\n"),
+        (
+            "left",
+            "##! Left values.\nuse base\n## Left.\nexport const LEFT = base.BASE + 1\n## Row.\nexport pure row(n: Int) { let value = n; {value} }\n",
+        ),
+        (
+            "right",
+            "##! Right values.\nuse limit\n## Right.\nexport const RIGHT = limit.LIMIT\n## Binds.\nexport proc bind(binary: Str) { let flag = true\n  run echo flag\n  print $binary\n}\n",
+        ),
+    ];
+    const CHAIN_ROOT: &str = "use left\nuse right\nlet total = left.LEFT + right.RIGHT\nlet shown = left.row(total)\nprint $total\n";
+
+    fn check_workspace(workspace: &Workspace) -> (CheckOutput, SharedModuleRecords) {
+        let records = SharedModuleRecords::default();
+        let output = records.check_root(&workspace.program, &workspace.sources, workspace.root, workspace.root_source);
+        (output, records)
+    }
+
+    #[test]
+    fn module_outputs_that_extend_their_prepared_bindings_merge_only_their_published_sites() {
+        let workspace = workspace(&CHAIN_MODULES, CHAIN_ROOT);
+        let (output, records) = check_workspace(&workspace);
+        let errors = output
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error)
+            .collect::<Vec<_>>();
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(
+            output.prepared_bindings.is_some(),
+            "every module merged by its own entries, so the entry bindings still derive from their prepared base"
+        );
+        let records = records.0.lock().unwrap();
+        let mut unchanged = 0;
+        let mut extended = 0;
+        for record in records.values().filter(|record| record.key.role == ModuleRecordRole::User) {
+            let checked = record.checked.get().expect("every reachable module is checked");
+            let prepared = checked.output.prepared_bindings.as_ref().expect("module checkers install prepared bindings");
+            let base = prepared.base.upgrade().expect("the record owns its prepared bindings");
+            assert!(Arc::ptr_eq(&base, &record.prepared_facts.resolved_bindings));
+            if Arc::ptr_eq(&checked.output.resolved_bindings, &base) {
+                unchanged += 1;
+                assert!(prepared.command_sites.is_empty());
+            } else {
+                extended += 1;
+                assert!(!prepared.command_sites.is_empty());
+                assert!(checked.output.resolved_bindings.extends_with_command_sites(&base, &prepared.command_sites));
+            }
+            let mut merged = (*output.resolved_bindings).clone();
+            merged.merge_visible_in_place(&checked.output.resolved_bindings);
+            assert!(
+                merged.same_facts(&output.resolved_bindings),
+                "the entry bindings already hold everything module `{}` resolved",
+                record.key.module_key
+            );
+        }
+        assert_eq!(unchanged + extended, 4);
+        assert!(unchanged >= 1);
+    }
+
+    #[test]
+    fn merging_command_sites_matches_a_full_merge_and_rejects_conflicts() {
+        let workspace = workspace(&CHAIN_MODULES, CHAIN_ROOT);
+        let _symbol_owner = workspace.program.symbol_owner().enter();
+        let base = Arc::new(ResolvedBindings::collect(&workspace.program));
+        let (&(span, name), &binding) = base.value_sites.iter().next().expect("the entry reads a value");
+        let other_name = super::super::Name::intern("published_site");
+        let sites = std::collections::BTreeMap::from([((span, other_name), binding)]);
+        let mut module = (*base).clone();
+        module.value_sites.insert((span, other_name), binding);
+        assert!(module.extends_with_command_sites(&base, &sites));
+        assert!(!module.extends_with_command_sites(&base, &std::collections::BTreeMap::new()));
+        let mut entry = (*base).clone();
+        let mut full = (*base).clone();
+        full.merge_visible_in_place(&module);
+        entry.merge_command_sites(&sites);
+        assert!(entry.same_facts(&full));
+        assert!(entry.value_sites.contains_key(&(span, other_name)));
+        assert_eq!(entry.value_sites.len(), base.value_sites.len() + 1);
+        entry.merge_command_sites(&sites);
+        assert_eq!(entry.value_sites.len(), base.value_sites.len() + 1);
+        let conflicting = std::collections::BTreeMap::from([((span, name), super::super::BindingId::args())]);
+        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut entry = (*base).clone();
+            entry.merge_command_sites(&conflicting);
+        }));
+        assert!(rejected.is_err());
+    }
+
+    #[test]
+    fn module_preparation_reads_only_its_own_constants_in_a_multi_module_bundle() {
+        let workspace = workspace(&CHAIN_MODULES, CHAIN_ROOT);
+        let _symbol_owner = workspace.program.symbol_owner().enter();
+        let view = CheckBundleView::for_root(
+            &workspace.program,
+            workspace.root,
+            Some(&workspace.sources),
+            Some(workspace.root_source),
+        );
+        let mut cache = ModuleRecordCache::default();
+        let records = cache.get_or_prepare(&view, ArgsDomain::Str);
+        let left = records.module("left").unwrap();
+        let base = records.module("base").unwrap();
+        let program = &workspace.program;
+        let in_source = |facts: &PreparedModuleFacts, source: SourceId| {
+            facts
+                .prepared_constants
+                .values
+                .keys()
+                .all(|&id| program.arena.expr_span(id).source_id == source)
+        };
+        assert!(!left.owner_facts().prepared_constants.values.is_empty());
+        assert!(in_source(left.owner_facts(), left.source_id()));
+        assert!(in_source(base.owner_facts(), base.source_id()));
+        assert!(left.prepared_facts().prepared_constants.values.len()
+            >= left.owner_facts().prepared_constants.values.len()
+                + base.owner_facts().prepared_constants.values.len());
+        assert!(
+            records.root().prepared_facts().prepared_constants.values.len()
+                >= records.root().owner_facts().prepared_constants.values.len()
+                    + left.owner_facts().prepared_constants.values.len()
+        );
     }
 }

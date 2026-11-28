@@ -17,11 +17,13 @@ def resultCallRows : RawInstructionRows :=
     [0, 0, 1, 1, 2, 1, 0, 1, 0, 3, 1, 2, 2, 4, 3, 5, 6, 1, 7],
     [], [],
     [⟨0, 0⟩, ⟨99, 7⟩, ⟨99, 8⟩, ⟨0, 54⟩, ⟨55, 55⟩], [0, 0, 0, 0, 0],
-    [⟨0, 4⟩, ⟨4, 1⟩, ⟨5, 4⟩, ⟨9, 4⟩], [119, 114, 97, 112, 110, 97, 114, 103, 115, 108, 105, 102, 116]⟩
+    [⟨0, 4⟩, ⟨4, 1⟩, ⟨5, 4⟩, ⟨9, 4⟩], [119, 114, 97, 112, 110, 97, 114, 103, 115, 108, 105, 102, 116], []⟩
 
 def resultCallFunctions : RawFunctionRows :=
   ⟨[⟨⟨3, 2⟩, 4294967295, 1, 3, (0, 0, 0)⟩, ⟨⟨7, 3⟩, 4294967295, 2, 0, (0, 0, 0)⟩, ⟨⟨17, 2⟩, 4294967295, 2, 3, (0, 0, 0)⟩],
     [⟨1, .ground 1, ⟨0, 1⟩, ⟨0, 1⟩, 1, 2, ⟨0, 2⟩, 4⟩, ⟨4, .ground 2, ⟨1, 0⟩, ⟨1, 1⟩, 3, 1, ⟨2, 1⟩, 4⟩]⟩
+
+def resultCallParameters : List RawParameter := [⟨2, 0, (0, 0, 0)⟩]
 
 def resultCallSignatures : List ResultSignature :=
   [⟨"wrap", ⟨0, 38, 16⟩, [("n", .primitive .integer)], .result (.primitive .integer) (.primitive .string),
@@ -48,7 +50,8 @@ def resultCallCandidates : List (List StatementNode × List DerivationStep) :=
 
 def resultCallCertified : Bool :=
   match admitSource 0 resultCallSource with
-  | .ok unit => certifyResultControl unit resultCallSignatures resultCallRows resultCallFunctions resultCallCandidates
+  | .ok unit => certifyResultControl unit resultCallSignatures resultCallRows resultCallFunctions resultCallParameters
+      resultCallCandidates
   | .error _ => false
 
 set_option maxRecDepth 100000 in

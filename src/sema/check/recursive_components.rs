@@ -149,7 +149,7 @@ fn function_contains_span(program: &ArenaProgram, definition: FunctionDefId, spa
     let contains = |owner: Span| owner.source_id == span.source_id && owner.start() <= span.start() && span.end() <= owner.end();
     contains(program.arena.span(program.arena.block(def.body).span))
         || program.arena.params(def.params).iter().filter_map(|parameter| parameter.default)
-            .any(|expression| contains(program.arena.expr(expression).span))
+            .any(|expression| contains(program.arena.expr_span(expression)))
 }
 
 #[cfg(test)]
@@ -389,7 +389,7 @@ mod tests {
             let module = Parser::parse_source_into_arena_builder(module_id, module_text, &mut builder);
             assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
             let module_name = builder.symbol_owner().intern("shared");
-            builder.push_arena_module("shared".to_string(), module_name, module.statements);
+            builder.push_arena_module("shared".to_string(), module_name, module.source_id(), module.statements);
             for &(statements, _) in &entries {
                 for statement in builder.statement_ids(statements) {
                     if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) { builder.set_use_resolved(use_id, Arc::from("shared")); }
@@ -434,7 +434,7 @@ mod tests {
         assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
         let module_name = builder.symbol_owner().intern("shared");
         let export_name = builder.symbol_owner().intern("fixed");
-        builder.push_arena_module("shared".to_string(), module_name, module.statements);
+        builder.push_arena_module("shared".to_string(), module_name, module.source_id(), module.statements);
         for statement in builder.statement_ids(entry.statements) {
             if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) { builder.set_use_resolved(use_id, Arc::from("shared")); }
         }
@@ -698,7 +698,7 @@ mod tests {
             assert_eq!(peer_calls.len(), 2);
             for span in peer_calls {
                 assert!(phase.latent_stream_error_spans.contains(&span));
-                let expression = view.expr_ids().into_iter().find(|&expression| program.arena.expr(expression).span == span).expect("actual selected recursive stream expression");
+                let expression = view.expr_ids().into_iter().find(|&expression| program.arena.expr_span(expression) == span).expect("actual selected recursive stream expression");
                 let mut origin = phase.stream_expr_origin(program, expression);
                 assert!(!origin.join(&super::super::stream_origins::StreamOrigins::error()));
             }
@@ -879,7 +879,7 @@ mod tests {
             assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
             let module_name = builder.symbol_owner().intern("shared");
             let callees = [builder.symbol_owner().intern("left"), builder.symbol_owner().intern("right")];
-            builder.push_arena_module("shared".to_string(), module_name, module.statements);
+            builder.push_arena_module("shared".to_string(), module_name, module.source_id(), module.statements);
             for &(statements, _) in &entries {
                 for statement in builder.statement_ids(statements) {
                     if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {

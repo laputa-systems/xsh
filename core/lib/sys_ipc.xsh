@@ -45,7 +45,7 @@ pure octal(value: Str) -> Int? {
   return null when value.is_empty()
   var accumulated = 0
   for digit in value {
-    if digit < "0" or digit > "7" { return null }
+    return null when digit < "0" or digit > "7"
     accumulated = accumulated * 8 + (digit.byte_at(0) ?? 48) - 48
   }
   accumulated
@@ -73,24 +73,25 @@ pure system_v_record(kind: SystemVKind, record: Map[Str, Str]) -> SystemVRecord 
 }
 
 ## Reads one System V table; unreadable sources retain their native errors.
-export proc collect_system_v(kind: SystemVKind, root: Path = p"/") [fs, error] -> List[SystemVRecord] {
+export proc collect_system_v(kind: SystemVKind, root = p"/") [fs, error] -> List[SystemVRecord] {
   let name = match kind { MessageQueues => "msg", MemorySegments => "shm", SemaphoreSets => "sem" }
   let lines = source_path(root, fp"proc/sysvipc/{name}").read_text()?.split("\n")
   return [] when lines.is_empty()
   let header = words(lines[0])
-  var records: List[SystemVRecord] = []
-  for line in lines[1..] {
-    let fields = words(line)
-    continue when fields.len() < header.len()
-    var record: Map[Str, Str] = {}
-    for index in range(header.len()) { record = record.set(header[index], fields[index]) }
-    records += [system_v_record(kind, record)]
+  let records: List[SystemVRecord] = collect {
+    for line in lines[1..] {
+      let fields = words(line)
+      continue when fields.len() < header.len()
+      var record: Map[Str, Str] = {}
+      for index in range(header.len()) { record = record.set(header[index], fields[index]) }
+      yield system_v_record(kind, record)
+    }
   }
   records
 }
 
 ## Reads unbounded native argv bytes without extra process-lifetime observations.
-export proc read_process_arguments(pid: Int, root: Path = p"/") [fs, error] -> Bytes {
+export proc read_process_arguments(pid: Int, root = p"/") [fs, error] -> Bytes {
   source_path(root, fp"proc/{pid}/cmdline").read_bytes()?
 }
 
@@ -98,19 +99,27 @@ pure posix_directory(kind: PosixKind, root: Path) -> Path {
   if kind == PosixQueues { source_path(root, p"dev/mqueue") } else { source_path(root, p"dev/shm") }
 }
 
+## Tests whether procfs exposes System V IPC tables beneath root.
+export proc system_v_available(root = p"/") [fs, error] -> Bool {
+  for name in ["msg", "shm", "sem"] {
+    return false unless source_path(root, fp"proc/sysvipc/{name}").exists()
+  }
+  true
+}
+
 ## Tests mount-directory availability without changing listing or error policy.
-export proc posix_directory_available(kind: PosixKind, root: Path = p"/") [fs] -> Bool {
+export proc posix_directory_available(kind: PosixKind, root = p"/") [fs] -> Bool {
   fs.stat(posix_directory(kind, root)) is Ok(_)
 }
 
 proc read_posix_object(kind: PosixKind, entry_path: Path, name: Str, native_name: Bytes) [fs, process, error] -> PosixObject {
-  let info = fs.stat(entry_path)?
+  let info = fs.stat(entry_path, follow_symlinks: true)?
   let details = if kind == PosixQueues {
     let status = words(entry_path.read_text()?)
     guard !status.is_empty() and status[0].starts_with("QSIZE:") else { return Err(InvalidObservation.QueueStatus("invalid POSIX message queue status"))? }
     let inline = status[0].byte_slice("QSIZE:".byte_len())
     let text = if inline.is_empty() and status.len() > 1 { status[1] } else { inline }
-    let used_bytes = text.parse_int()?
+    let used_bytes = text as Int
     let messages = linux.posix_message_queue_messages(native_name)?
     PosixQueue({used_bytes: used_bytes, messages: messages})
   } else if kind == PosixMemory {
@@ -122,26 +131,27 @@ proc read_posix_object(kind: PosixKind, entry_path: Path, name: Str, native_name
 }
 
 ## Lists in filesystem order and retains each resource's independent observation error.
-export proc collect_posix(kind: PosixKind, root: Path = p"/") [fs, process, error] -> List[Result[PosixObject, Error]] {
+export proc collect_posix(kind: PosixKind, root = p"/") [fs, process, error] -> List[Result[PosixObject, Error]] {
   let found = fs.children(posix_directory(kind, root), ordered: false)?
-  var objects: List[Result[PosixObject, Error]] = []
-  for child in found {
-    let raw_name = child.path.components()[-1].bytes()
-    if kind == PosixQueues {
-      objects += [try { read_posix_object(kind, child.path, f"/{child.name}", bytes.concat([b"/", raw_name])) }]
-    } else if kind == PosixMemory {
-      continue when raw_name.starts_with(b"sem.")
-      objects += [try { read_posix_object(kind, child.path, child.name, raw_name) }]
-    } else {
-      continue when !raw_name.starts_with(b"sem.")
-      objects += [try { read_posix_object(kind, child.path, child.name.byte_slice(4), raw_name[4..]) }]
+  let objects: List[Result[PosixObject, Error]] = collect {
+    for child in found {
+      let raw_name = child.path.components()[-1].bytes()
+      if kind == PosixQueues {
+        yield try { read_posix_object(kind, child.path, f"/{child.name}", bytes.concat([b"/", raw_name])) }
+      } else if kind == PosixMemory {
+        continue when raw_name.starts_with(b"sem.")
+        yield try { read_posix_object(kind, child.path, child.name, raw_name) }
+      } else {
+        continue when !raw_name.starts_with(b"sem.")
+        yield try { read_posix_object(kind, child.path, child.name.byte_slice(4), raw_name[4..]) }
+      }
     }
   }
   objects
 }
 
 ## Reads one limit as trimmed ABI text; numeric interpretation belongs to its consumer.
-export proc read_limit_text(limit: Limit, root: Path = p"/") [fs, error] -> Str {
+export proc read_limit_text(limit: Limit, root = p"/") [fs, error] -> Str {
   let relative = match limit {
     MessageQueueCount => "kernel/msgmni"
     MessageBytes => "kernel/msgmax"
@@ -153,15 +163,19 @@ export proc read_limit_text(limit: Limit, root: Path = p"/") [fs, error] -> Str 
     SharedMemoryPages => "kernel/shmall"
     SharedMemoryBytes => "kernel/shmmax"
   }
-  source_path(root, fp"proc/sys/{relative}").read_text()?.trim()
+  let limit_path = source_path(root, fp"proc/sys/{relative}")
+  let content = try { limit_path.read_text()? }
+  if let Ok(value) = content { return value.trim() }
+  if limit in [PosixQueueCount, PosixMessageBytes, PosixQueueMessages] and !limit_path.exists() and source_path(root, p"proc/sys/kernel").exists() { return "0" }
+  content?.trim()
 }
 
 ## Reads semaphore limits without folding them into command summary rows.
-export proc read_semaphore_limits(root: Path = p"/") [fs, error] -> SemaphoreLimits {
+export proc read_semaphore_limits(root = p"/") [fs, error] -> SemaphoreLimits {
   let fields = words(source_path(root, p"proc/sys/kernel/sem").read_text()?)
-  let elements_per_set = fields[0].parse_int()?
-  let total_elements = fields[1].parse_int()?
-  let operations_per_call = fields[2].parse_int()?
-  let sets = fields[3].parse_int()?
+  let elements_per_set = fields[0] as Int
+  let total_elements = fields[1] as Int
+  let operations_per_call = fields[2] as Int
+  let sets = fields[3] as Int
   {elements_per_set: elements_per_set, total_elements: total_elements, operations_per_call: operations_per_call, sets: sets}
 }

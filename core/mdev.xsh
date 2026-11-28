@@ -32,7 +32,7 @@ pure failure(message: Str) -> Error {
 
 pure path_join(root: Path, child: Bytes) -> Result[Path] {
   let prefix = root.bytes()
-  if prefix.is_empty() or child.starts_with(b"/") { return Path.parse_bytes(child) }
+  return Path.parse_bytes(child) when prefix.is_empty() or child.starts_with(b"/")
   Path.parse_bytes(bytes.concat([prefix, if prefix.ends_with(b"/") { b"" } else { b"/" }, child]))
 }
 
@@ -70,9 +70,9 @@ proc load_paths() [env, error] -> Result[Paths] {
   let conf = configured_path(entries, "CONF", b"/etc/mdev.conf")?
   let firmware_root = configured_path(entries, "FIRMWARE_ROOT", b"/lib/firmware")?
   let seq_file = if let value = environment_value(entries, "XSH_MDEV_SEQ") {
-    Path.parse_bytes(value)?
+    value as Path
   } else if let value = environment_value(entries, "SEED_MDEV_SEQ") {
-    Path.parse_bytes(value)?
+    value as Path
   } else {
     path_join(dev_root, b"mdev.seq")?
   }
@@ -94,20 +94,20 @@ proc parse_options(argv: List[Str]) -> Result[Options] {
     if arg == "--scan" { scan = true; continue }
     if arg == "--daemon" { daemon = true; continue }
     if arg == "--foreground" { foreground = true; continue }
-    if arg == "--" { return Err(failure("extra operand")) }
-    if arg.starts_with("--") { return Err(failure(f"unrecognized option '{arg}'")) }
+    return Err(failure("extra operand")) when arg == "--"
+    return Err(failure(f"unrecognized option '{arg}'")) when arg.starts_with("--")
     if arg.starts_with("-") and arg.byte_len() > 1 {
-      for flag in arg.byte_slice(1).split("") {
+      for flag in arg.byte_slice(1) {
         if flag == "s" { scan = true }
         if flag == "d" { daemon = true }
         if flag == "f" { foreground = true }
-        if flag not in ["s", "d", "f"] { return Err(failure(f"invalid option -- '{flag}'")) }
+        return Err(failure(f"invalid option -- '{flag}'")) when flag not in ["s", "d", "f"]
       }
       continue
     }
     return Err(failure("extra operand"))
   }
-  if foreground and ! daemon { return Err(failure("foreground mode requires daemon mode")) }
+  return Err(failure("foreground mode requires daemon mode")) when foreground and ! daemon
   Ok({scan: scan, daemon: daemon, foreground: foreground})
 }
 
@@ -116,7 +116,7 @@ pure next_field(text: Str) -> Field? {
   return null when trimmed.is_empty()
   var end = 0
   for character in trimmed {
-    if rx"^\s$".matches(character) { break }
+    break when rx"^\s$".matches(character)
     end += character.byte_len()
   }
   {field: trimmed.byte_slice(0, length: end), rest: trimmed.byte_slice(end)}
@@ -143,14 +143,16 @@ pure valid_env_name(name: Str) -> Bool {
 
 proc parse_env_prefix(text: Str) [error] -> EnvPrefix? {
   let equals_at = text.find("=")
-  return null when equals_at == null
-  let equals = equals_at ?? 0
+  guard let equals = equals_at else {
+    return null
+  }
   let name = text.byte_slice(0, length: equals)
   return null when ! valid_env_name(name)
   let remainder = text.byte_slice(equals + 1)
   let separator_at = remainder.find(";")
-  return null when separator_at == null
-  let separator = separator_at ?? 0
+  guard let separator = separator_at else {
+    return null
+  }
   let pattern = remainder.byte_slice(0, length: separator)
   return null when ! regex_is_valid(pattern)
   {entry: {name: name, pattern: pattern}, rest: remainder.byte_slice(separator + 1)}
@@ -158,27 +160,32 @@ proc parse_env_prefix(text: Str) [error] -> EnvPrefix? {
 
 proc parse_major_minor(text: Str, line_number: Int) -> Result[RulePattern] {
   let comma_at = text.find(",")
-  return Err(config_error(line_number, f"invalid major/minor match '@{text}'")) when comma_at == null
-  let comma = comma_at ?? 0
+  guard let comma = comma_at else {
+    return Err(config_error(line_number, f"invalid major/minor match '@{text}'"))
+  }
   let major_text = text.byte_slice(0, length: comma)
   let minor_text = text.byte_slice(comma + 1)
   let major_value = parse_device_id(major_text)
-  return Err(config_error(line_number, f"invalid major in '@{text}'")) when major_value == null
-  let major = major_value ?? 0
+  guard let major = major_value else {
+    return Err(config_error(line_number, f"invalid major in '@{text}'"))
+  }
   let range_separator = minor_text.find("-")
   if range_separator != null {
-    let separator = range_separator ?? 0
+    let separator = range_separator
     let start_value = parse_device_id(minor_text.byte_slice(0, length: separator))
-    return Err(config_error(line_number, f"invalid minor range in '@{text}'")) when start_value == null
-    let start = start_value ?? 0
+    guard let start = start_value else {
+      return Err(config_error(line_number, f"invalid minor range in '@{text}'"))
+    }
     let end_value = parse_device_id(minor_text.byte_slice(separator + 1))
-    return Err(config_error(line_number, f"invalid minor range in '@{text}'")) when end_value == null
-    let end = end_value ?? 0
+    guard let end = end_value else {
+      return Err(config_error(line_number, f"invalid minor range in '@{text}'"))
+    }
     return Ok(.PatternMajorMinor(major, start, end))
   }
   let minor_value = parse_device_id(minor_text)
-  return Err(config_error(line_number, f"invalid minor in '@{text}'")) when minor_value == null
-  let minor = minor_value ?? 0
+  guard let minor = minor_value else {
+    return Err(config_error(line_number, f"invalid minor in '@{text}'"))
+  }
   Ok(.PatternMajorMinor(major, minor, minor))
 }
 
@@ -193,12 +200,13 @@ pure parse_device_id(text: Str) -> Int? {
 }
 
 proc parse_rule_pattern(text: Str, line_number: Int) [error] -> Result[RulePattern] {
-  if text.starts_with("@") { return parse_major_minor(text.byte_slice(1), line_number) }
+  return parse_major_minor(text.byte_slice(1), line_number) when text.starts_with("@")
   if text.starts_with("$") {
     let pattern_text = text.byte_slice(1)
     let equals_at = pattern_text.find("=")
-    return Err(config_error(line_number, f"invalid env match '{text}'")) when equals_at == null
-    let equals = equals_at ?? 0
+    guard let equals = equals_at else {
+      return Err(config_error(line_number, f"invalid env match '{text}'"))
+    }
     let name = pattern_text.byte_slice(0, length: equals)
     return Err(config_error(line_number, "missing env name")) when name.is_empty()
     let pattern = pattern_text.byte_slice(equals + 1)
@@ -211,24 +219,27 @@ proc parse_rule_pattern(text: Str, line_number: Int) [error] -> Result[RulePatte
 
 proc resolve_user(text: Str) [fs, error] -> Result[Int] {
   if let id = parse_device_id(text) { return Ok(id) }
-  match user.lookup(text) {
-    Ok(account) => Ok(account.uid)
-    Err(_) => Err(failure(f"unknown user '{text}'"))
+  if let Ok(account) = user.lookup(text) {
+    Ok(account.uid)
+  } else {
+    Err(failure(f"unknown user '{text}'"))
   }
 }
 
 proc resolve_group(text: Str) [fs, error] -> Result[Int] {
   if let id = parse_device_id(text) { return Ok(id) }
-  match group.lookup(text) {
-    Ok(account) => Ok(account.gid)
-    Err(_) => Err(failure(f"unknown group '{text}'"))
+  if let Ok(account) = group.lookup(text) {
+    Ok(account.gid)
+  } else {
+    Err(failure(f"unknown group '{text}'"))
   }
 }
 
 proc parse_owner(spec: Str, line_number: Int) [fs, error] -> Result[Owner] {
   let separator_at = spec.find(":")
-  return Err(config_error(line_number, "uid:gid field is required")) when separator_at == null
-  let separator = separator_at ?? 0
+  guard let separator = separator_at else {
+    return Err(config_error(line_number, "uid:gid field is required"))
+  }
   let uid_result = resolve_user(spec.byte_slice(0, length: separator))
   if let Err(problem) = uid_result { return Err(config_error(line_number, problem.message)) }
   let uid = uid_result?
@@ -244,10 +255,10 @@ pure parse_mode(text: Str, line_number: Int) -> Result[Int] {
   var mode = 0
   for character in digits {
     let digit = "01234567".find(character)
-    if digit == null or mode > (4294967295 - (digit ?? 0)) / 8 {
+    if digit == null or mode > (4294967295 - digit) / 8 {
       return Err(config_error(line_number, f"invalid mode '{text}'"))
     }
-    mode = mode * 8 + (digit ?? 0)
+    mode = mode * 8 + digit
   }
   Ok(mode)
 }
@@ -258,12 +269,13 @@ proc parse_rule_line(line: Str, line_number: Int) [fs, error] -> Result[Rule] {
   guard let third = next_field(second.rest) else { return Err(config_error(line_number, "missing mode")) }
   let keep_matching = first.field.starts_with("-")
   var pattern_text = if keep_matching { first.field.byte_slice(1) } else { first.field }
-  var env_matches: List[EnvMatch] = []
-  loop {
-    if let prefix = parse_env_prefix(pattern_text) {
-      env_matches += [prefix.entry]
-      pattern_text = prefix.rest
-    } else { break }
+  let env_matches: List[EnvMatch] = collect {
+    loop {
+      if let prefix = parse_env_prefix(pattern_text) {
+        yield prefix.entry
+        pattern_text = prefix.rest
+      } else { break }
+    }
   }
   return Err(config_error(line_number, "missing match pattern")) when pattern_text.is_empty()
   let pattern = parse_rule_pattern(pattern_text, line_number)?
@@ -293,8 +305,8 @@ proc parse_rule_line(line: Str, line_number: Int) [fs, error] -> Result[Rule] {
 proc read_rules(rules_path: Path) [fs, error] -> Result[List[Rule]] {
   let text_result = rules_path.read_text()
   if let Err(problem) = text_result {
-    if problem.errno == 2 { return Ok([]) }
-    return Err(error.failure(f"reading {rules_path.display()}: {problem.message}"))
+    return Ok([]) when problem.errno == 2
+    return Err(error.failure(f"reading {rules_path}: {problem.message}"))
   }
   let text = text_result?
   var rules: List[Rule] = []
@@ -311,8 +323,8 @@ proc read_rules(rules_path: Path) [fs, error] -> Result[List[Rule]] {
 proc read_uevent_env(uevent_path: Path, missing_ok: Bool) [fs, error] -> Result[Map[Str, Bytes]] {
   let text_result = uevent_path.read_text()
   if let Err(problem) = text_result {
-    if missing_ok and problem.errno == 2 { return Ok({}) }
-    return Err(error.failure(f"reading {uevent_path.display()}: {problem.message}"))
+    return Ok({}) when missing_ok and problem.errno == 2
+    return Err(error.failure(f"reading {uevent_path}: {problem.message}"))
   }
   let text = text_result?
   var values: Map[Str, Bytes] = {}
@@ -328,8 +340,8 @@ proc read_subsystem(sysfs_path: Path) [fs, error] -> Result[Str?] {
   let subsystem_path = path_join(sysfs_path, b"subsystem")?
   let link_result = subsystem_path.readlink()
   if let Err(problem) = link_result {
-    if problem.errno == 2 { return Ok(null) }
-    return Err(error.failure(f"reading {subsystem_path.display()}: {problem.message}"))
+    return Ok(null) when problem.errno == 2
+    return Err(error.failure(f"reading {subsystem_path}: {problem.message}"))
   }
   let link = link_result?
   Ok(link.name())
@@ -346,7 +358,7 @@ proc event_from_environment(paths: Paths, values: Map[Str, Bytes]) [fs, error] -
   for name in uevent_env.keys() {
     if event_env.get(name) is Err(_) { event_env = event_env.set(name, uevent_env.get(name) ?? b"") }
   }
-  var subsystem: Str? = null
+  var subsystem = null
   if let Ok(value) = event_env.get("SUBSYSTEM") {
     if let Ok(name) = value.utf8() { subsystem = name }
   }
@@ -362,7 +374,7 @@ proc event_from_environment(paths: Paths, values: Map[Str, Bytes]) [fs, error] -
   let has_block_component = sysfs_path.components() |> any { |component| component.name() == "block" }
   let kind: NodeKind = if has_block_component or subsystem == "block" { .BlockDevice } else { .CharacterDevice }
   let device_kind: NodeKind? = if numbers.major == null or numbers.minor == null { null } else { kind }
-  Ok({action: action, device_name: Path.parse_bytes(device_name)?, sysfs_path: sysfs_path, kind: device_kind, major: numbers.major, minor: numbers.minor, env: event_env})
+  Ok({action: action, device_name: device_name as Path, sysfs_path: sysfs_path, kind: device_kind, major: numbers.major, minor: numbers.minor, env: event_env})
 }
 
 proc read_dev_numbers(sysfs_path: Path) [fs, error] -> DeviceNumbers {
@@ -404,15 +416,15 @@ pure full_match(captures: Captures, input_length: Int) -> Bool {
 proc rule_matches(rule: Rule, event: Event) [error] -> Result[Captures] {
   for constraint in rule.env_matches {
     let value = event.env.get(constraint.name)
-    if value is Err(_) { return Ok({matched: false, values: []}) }
+    return Ok({matched: false, values: []}) when value is Err(_)
     let captures = regex_captures(constraint.pattern, value?)?
-    if ! full_match(captures, (value?).len()) { return Ok({matched: false, values: []}) }
+    return Ok({matched: false, values: []}) unless full_match(captures, (value?).len())
   }
   match rule.pattern {
     PatternName(pattern) => regex_captures(pattern, event.device_name.bytes())?
     PatternEnvValue(name, pattern) => {
       let value = event.env.get(name)
-      if value is Err(_) { return Ok({matched: false, values: []}) }
+      return Ok({matched: false, values: []}) when value is Err(_)
       regex_captures(pattern, value?)?
     }
     PatternMajorMinor(major, minor_start, minor_end) => {
@@ -457,8 +469,8 @@ pure build_alias(pattern: Str, device_name: Bytes, captures: Captures) -> Bytes 
   output
 }
 
-proc handle_event(paths: Paths, rules: List[Rule], event: Event) [fs, process, env, error, time, io, net] -> Result[Unit] {
-  if event.action == .DeviceOther { return Ok() }
+proc handle_event(paths: Paths, rules: List[Rule], event: Event) [fs, process, env, error, time, io, net] {
+  return when event.action == .DeviceOther
   let next_sequence = sequence_next(paths, event.env)?
   let result = handle_event_rules(paths, rules, event)
   if let next = next_sequence {
@@ -469,13 +481,13 @@ proc handle_event(paths: Paths, rules: List[Rule], event: Event) [fs, process, e
 
 proc sequence_next(paths: Paths, event_env: Map[Str, Bytes]) [fs, time, error] -> Result[Int?] {
   let sequence_result = event_env.get("SEQNUM")
-  if sequence_result is Err(_) { return Ok(null) }
+  return Ok(null) when sequence_result is Err(_)
   let sequence_bytes = sequence_result?
-  let sequence_text = sequence_bytes.utf8()?
-  if fs.stat(paths.seq_file) is Err(_) { return Ok(null) }
+  let sequence_text = sequence_bytes as Str
+  return Ok(null) when fs.stat(paths.seq_file) is Err(_)
   if ! decimal_digits(sequence_text) { return Err(failure(f"invalid SEQNUM '{sequence_text}'")) }
   let expected_result = sequence_text.parse_uint()
-  if expected_result is Err(_) { return Err(failure(f"invalid SEQNUM '{sequence_text}'")) }
+  return Err(failure(f"invalid SEQNUM '{sequence_text}'")) when expected_result is Err(_)
   let expected = expected_result?
   let deadline = monotonic.deadline_after(monotonic.now()?, 2000)
   loop {
@@ -484,110 +496,110 @@ proc sequence_next(paths: Paths, event_env: Map[Str, Bytes]) [fs, time, error] -
         let text = paths.seq_file.read_text()?
         let current = text.trim()
         if current.is_empty() {
-          paths.seq_file.write(bytes.from_text(f"{expected}"))?
+          paths.seq_file.write(bytes.from_text(f"{expected}"))
           return Ok(expected + 1)
         }
         let seen = current.parse_uint() ?? expected
-        if seen >= expected { return Ok(expected + 1) }
+        return Ok(expected + 1) when seen >= expected
       }
     }
-    if monotonic.expired(deadline, monotonic.now()?) { return Ok(expected + 1) }
+    return Ok(expected + 1) when monotonic.expired(deadline, monotonic.now()?)
     time.sleep(32ms)
   }
 }
 
-proc handle_event_rules(paths: Paths, rules: List[Rule], event: Event) [fs, process, env, error, time, io, net] -> Result[Unit] {
+proc handle_event_rules(paths: Paths, rules: List[Rule], event: Event) [fs, process, env, error, time, io, net] {
   var matched = false
   for rule in rules {
     let captures = rule_matches(rule, event)?
-    if ! captures.matched { continue }
+    continue unless captures.matched
     matched = true
-    apply_rule(paths, event, rule, captures)?
-    if ! rule.keep_matching { break }
+    apply_rule(paths, event, rule, captures)
+    break unless rule.keep_matching
   }
   if ! matched {
-    let fallback: Rule = {keep_matching: false, env_matches: [], pattern: .PatternName(".*"), uid: 0, gid: 0, mode: 0o660, alias: .AliasNone, command: null}
-    apply_rule(paths, event, fallback, {matched: false, values: []})?
+    let fallback: Rule = Rule(keep_matching: false, env_matches: [], pattern: .PatternName(".*"), uid: 0, gid: 0, mode: 0o660, alias: .AliasNone, command: null)
+    apply_rule(paths, event, fallback, {matched: false, values: []})
   }
-  if event.action == .DeviceAdd { maybe_load_firmware(paths, event)? }
+  if event.action == .DeviceAdd { maybe_load_firmware(paths, event) }
   Ok()
 }
 
-proc apply_rule(paths: Paths, event: Event, rule: Rule, captures: Captures) [fs, process, env, error, io, time] -> Result[Unit] {
+proc apply_rule(paths: Paths, event: Event, rule: Rule, captures: Captures) [fs, process, env, error, io, time] {
   let resolved = resolve_node(rule, event.device_name.bytes(), captures)?
   if event.action == .DeviceAdd and ! resolved.suppressed {
     if let kind = event.kind {
       if let major = event.major {
         if let minor = event.minor {
-          create_device(paths, resolved.name, {kind: kind, major: major, minor: minor, mode: rule.mode, uid: rule.uid, gid: rule.gid})?
-          if resolved.create_link { create_device_link(paths, event.device_name.bytes(), resolved.name)? }
+          create_device(paths, resolved.name, {kind: kind, major: major, minor: minor, mode: rule.mode, uid: rule.uid, gid: rule.gid})
+          if resolved.create_link { create_device_link(paths, event.device_name.bytes(), resolved.name) }
         }
       }
     }
   } else if event.action == .DeviceRemove and ! resolved.suppressed {
-    if resolved.create_link { remove_node(paths, event.device_name.bytes())? }
-    remove_node(paths, resolved.name)?
+    if resolved.create_link { remove_node(paths, event.device_name.bytes()) }
+    remove_node(paths, resolved.name)
   }
   if let command = rule.command {
     let run_command_now = command.trigger == .CommandAny or (command.trigger == .CommandOnAdd and event.action == .DeviceAdd) or (command.trigger == .CommandOnRemove and event.action == .DeviceRemove)
-    if run_command_now { run_rule_command(command, event.env, resolved.name)? }
+    if run_command_now { run_rule_command(command, event.env, resolved.name) }
   }
   Ok()
 }
 
-proc create_device(paths: Paths, name: Bytes, spec: DeviceSpec) [fs, error] -> Result[Unit] {
+proc create_device(paths: Paths, name: Bytes, spec: DeviceSpec) [fs, error] {
   let target = path_join(paths.dev_root, name)?
-  ensure_parent(target)?
+  ensure_parent(target)
   if paths.plain_files {
     let marker = if spec.kind == .BlockDevice { b"b" } else { b"c" }
-    target.write(bytes.concat([marker, bytes.from_text(f" {spec.major}:{spec.minor}\n")]))?
+    target.write(bytes.concat([marker, bytes.from_text(f" {spec.major}:{spec.minor}\n")]))
   } else {
     let kind = if spec.kind == .BlockDevice { "block" } else { "char" }
     if let Err(problem) = fs.mknod(target, kind, spec.mode, major: spec.major, minor: spec.minor) {
-      if problem.errno != 17 { return Err(error.failure(f"creating {target.display()}: {problem.message}")) }
+      guard problem.errno == 17 else { return Err(error.failure(f"creating {target}: {problem.message}")) }
     }
   }
-  target.chmod(spec.mode)?
-  fs.set_owner(target, uid: spec.uid, gid: spec.gid)?
+  target.chmod(spec.mode)
+  fs.set_owner(target, uid: spec.uid, gid: spec.gid)
   Ok()
 }
 
-proc create_device_link(paths: Paths, device_name: Bytes, node_name: Bytes) [fs, error] -> Result[Unit] {
+proc create_device_link(paths: Paths, device_name: Bytes, node_name: Bytes) [fs, error] {
   let link_path = path_join(paths.dev_root, device_name)?
-  ensure_parent(link_path)?
-  remove_existing(link_path)?
-  link_path.symlink(to: Path.parse_bytes(node_name)?)
+  ensure_parent(link_path)
+  remove_existing(link_path)
+  link_path.symlink(to: node_name as Path)
 }
 
-proc remove_node(paths: Paths, name: Bytes) [fs, error] -> Result[Unit] {
+proc remove_node(paths: Paths, name: Bytes) [fs, error] {
   remove_existing(path_join(paths.dev_root, name)?)
 }
 
-proc ensure_parent(target: Path) [fs, error] -> Result[Unit] {
+proc ensure_parent(target: Path) [fs, error] {
   ensure_directory(target.parent())
 }
 
 proc ensure_directory(directory: Path) [fs, error] -> Result[Unit] {
   if let Ok(stat) = fs.stat(directory, follow_symlinks: true) {
-    if stat.kind != "dir" { return Err(failure(f"creating {directory.display()}: path is not a directory")) }
-    return Ok()
+    guard stat.kind == "dir" else { return Err(failure(f"creating {directory}: path is not a directory")) }
+    return
   }
   let parent = directory.parent()
-  if parent == directory { return Err(failure(f"creating {directory.display()}: no parent directory")) }
-  ensure_directory(parent)?
+  if parent == directory { return Err(failure(f"creating {directory}: no parent directory")) }
+  ensure_directory(parent)
   let inherited = fs.stat(parent, follow_symlinks: true)?.mode.bit_and(0o2000)
   let root = fs.open_root(parent)?
-  defer root.close()
   let components = directory.components()
   let leaf = components[-1].require(RelPath)?
   let mode = 0o755.clear_bits(fs.umask()?).bit_or(inherited)
-  match root.mkdir(leaf, mode: mode) {
+  match root.mkdir(leaf, mode:) {
     Ok(_) => Ok(),
     Err(problem) => {
       return Err(problem) when problem.errno != 17
-      match fs.stat(directory, follow_symlinks: true) {
-        Ok(stat) => if stat.kind == "dir" { Ok() } else { Err(problem) }
-        Err(_) => Err(problem)
+      if let Ok(stat) = fs.stat(directory, follow_symlinks: true) {
+        if stat.kind == "dir" { Ok() } else { Err(problem) }
+      } else {
+        Err(problem)
       }
     }
   }
@@ -596,34 +608,34 @@ proc ensure_directory(directory: Path) [fs, error] -> Result[Unit] {
 proc remove_existing(target: Path) [fs, error] -> Result[Unit] {
   match fs.stat(target, follow_symlinks: false) {
     Ok(stat) => {
-      if stat.kind == "dir" { return Err(failure(f"refusing to remove directory {target.display()}")) }
+      return Err(failure(f"refusing to remove directory {target}")) when stat.kind == "dir"
       target.unlink()
     }
     Err(problem) => if problem.errno == 2 { Ok() } else { Err(problem) }
   }
 }
 
-proc run_rule_command(command: CommandRule, event_env: Map[Str, Bytes], node_name: Bytes) [fs, process, env, error] -> Result[Unit] {
+proc run_rule_command(command: CommandRule, event_env: Map[Str, Bytes], node_name: Bytes) [fs, process, env, error] {
   let environment = event_env.set("MDEV", node_name)
-  let words = [p"/bin/sh", p"-c", p"umask 000; exec /bin/sh -c \"$1\" sh", p"mdev", Path.parse_bytes(bytes.from_text(command.command))?]
+  let words = [p"/bin/sh", p"-c", p"umask 000; exec /bin/sh -c \"$1\" sh", p"mdev", command.command as Path]
   let status = process.run(process.command_argv(p"/bin/sh", words, env: environment))?
-  if ! status.exited_with(0) { return Err(failure(f"command failed: {command.command}")) }
+  return Err(failure(f"command failed: {command.command}")) unless status.exited_with(0)
   Ok()
 }
 
-proc write_fd_all(fd: Int, data: Bytes) [process, net, error] -> Result[Unit] {
+proc write_fd_all(fd: Int, data: Bytes) [process, net, error] {
   var offset = 0
   while offset < data.len() {
     let written = unix.write_fd(fd, data[offset..])?
-    if written == 0 { return Err(failure("writing device firmware returned zero bytes")) }
+    return Err(failure("writing device firmware returned zero bytes")) when written == 0
     offset += written
   }
   Ok()
 }
 
-proc maybe_load_firmware(paths: Paths, event: Event) [fs, process, env, error, time, net] -> Result[Unit] {
+proc maybe_load_firmware(paths: Paths, event: Event) [fs, process, env, error, time, net] {
   let firmware_name_result = event.env.get("FIRMWARE")
-  if firmware_name_result is Err(_) { return Ok() }
+  return when firmware_name_result is Err(_)
   let firmware_name = firmware_name_result?
   let firmware_path = path_join(paths.firmware_root, firmware_name)?
   let loading_path = path_join(event.sysfs_path, b"loading")?
@@ -633,17 +645,17 @@ proc maybe_load_firmware(paths: Paths, event: Event) [fs, process, env, error, t
   let loading_fd = unix.open_fd(loading_path, write: true)?
   defer unix.close_fd(loading_fd)
   let firmware_fd = unix.open_fd(firmware_path)
-  var firmware: Bytes? = null
+  var firmware = null
   if let Ok(fd) = firmware_fd {
     defer unix.close_fd(fd)
     firmware = read_firmware(fd)?
   }
   if let data = firmware {
-    write_fd_all(loading_fd, b"1")?
-    data_path.write(data)?
-    write_fd_all(loading_fd, b"0")?
+    write_fd_all(loading_fd, b"1")
+    data_path.write(data)
+    write_fd_all(loading_fd, b"0")
   } else {
-    write_fd_all(loading_fd, b"-1")?
+    write_fd_all(loading_fd, b"-1")
   }
   Ok()
 }
@@ -652,13 +664,13 @@ proc read_firmware(fd: Int) [process, net, error] -> Result[Bytes] {
   var data: Bytes = b""
   loop {
     let chunk = unix.read_fd(fd, 65536)?
-    if chunk.is_empty() { break }
+    break when chunk.is_empty()
     data = bytes.concat([data, chunk])
   }
   Ok(data)
 }
 
-proc run_scan(paths: Paths, rules: List[Rule]) [fs, process, env, error, time, io, net] -> Result[Unit] {
+proc run_scan(paths: Paths, rules: List[Rule]) [fs, process, env, error, time, io, net] {
   let root = path_join(paths.sysfs_root, b"dev")?
   var pending: List[Path] = [root]
   var visited: Map[Path, Bool] = {}
@@ -667,31 +679,31 @@ proc run_scan(paths: Paths, rules: List[Rule]) [fs, process, env, error, time, i
     let directory = pending[last]
     pending = pending[0..last]
     let identity = directory.resolve() ?? directory
-    if visited.get(identity) is Ok(_) { continue }
+    continue when visited.get(identity) is Ok(_)
     visited = visited.set(identity, true)
     let children = fs.children(directory, stat: false, ordered: false)
     if let Err(problem) = children {
-      if problem.errno == 2 { continue }
-      return Err(error.failure(f"reading {directory.display()}: {problem.message}"))
+      continue when problem.errno == 2
+      return Err(error.failure(f"reading {directory}: {problem.message}"))
     }
     for entry in children? {
       let entry_path = entry.path
       let metadata_result = fs.stat(entry_path, follow_symlinks: true)
-      if metadata_result is Err(_) { continue }
+      continue when metadata_result is Err(_)
       if metadata_result?.kind == "dir" {
         pending += [entry_path]
         continue
       }
       continue when entry.name != "dev"
       let event = event_from_scan_path(paths, entry_path.parent())?
-      handle_event(paths, rules, event)?
+      handle_event(paths, rules, event)
     }
   }
   Ok()
 }
 
 proc main(...argv: List[Str]) [fs, process, env, error, io, time, net] -> Int {
-  if system.uname()?.sysname != "Linux" {
+  guard system.uname()?.sysname == "Linux" else {
     eprint "mdev: mdev is only available on Linux"
     return 1
   }
@@ -703,23 +715,23 @@ proc main(...argv: List[Str]) [fs, process, env, error, io, time, net] -> Int {
 
 proc run_mdev(argv: List[Str]) [fs, process, env, error, io, time, net] -> Result[Int] {
   if argv.len() == 1 and argv[0] == DAEMON_WORKER_ARG {
-    mdev_daemon_worker(true)?
+    mdev_daemon_worker(true)
     return Ok(0)
   }
   let options = parse_options(argv)?
   let paths = load_paths()?
   if options.daemon {
     if options.foreground {
-      mdev_daemon_worker(false)?
+      mdev_daemon_worker(false)
       return Ok(0)
     }
     return start_daemon_worker()
   }
   let rules = read_rules(paths.conf)?
-  if options.scan { run_scan(paths, rules)?; return Ok(0) }
+  if options.scan { run_scan(paths, rules); return Ok(0) }
   let inherited = inherited_environment()?
   let event = event_from_environment(paths, inherited)?
-  handle_event(paths, rules, event)?
+  handle_event(paths, rules, event)
   Ok(0)
 }
 
@@ -731,35 +743,35 @@ proc start_daemon_worker() [process, error] -> Result[Int] {
   status?.shell_code() ?? Ok(0)
 }
 
-proc mdev_daemon_worker(detached: Bool) [fs, process, env, error, io, time, net] -> Result[Unit] {
+proc mdev_daemon_worker(detached: Bool) [fs, process, env, error, io, time, net] {
   let signals = ["HUP", "INT", "TERM"]
-  unix.signal_setup(signals)?
-  var ready_fd: Int? = null
+  unix.signal_setup(signals)
+  var ready_fd = null
   var ready_open = true
   if detached {
     let notification_text = env.get("NOTIFY_FD")?
-    let notification_number = notification_text.parse_uint()?
+    let notification_number = notification_text as UInt
     let descriptor = unix.duplicate_fd(notification_number)?
     ready_fd = descriptor
     defer { if ready_open { let _ = unix.close_fd(descriptor) } }
-    unix.close_fd(notification_number)?
+    unix.close_fd(notification_number)
   }
   let paths = load_paths()?
   var rules = read_rules(paths.conf)?
   let socket = open_uevent_socket()?
   defer unix.close_fd(socket)
-  run_scan(paths, rules)?
+  run_scan(paths, rules)
   if let descriptor = ready_fd {
     let _ = process.new_session()?
     let root = p"/"
     cd (root) {
-      write_fd_all(descriptor, b"R")?
-      unix.close_fd(descriptor)?
+      write_fd_all(descriptor, b"R")
+      unix.close_fd(descriptor)
       ready_open = false
-      daemon_loop(socket, paths, rules)?
+      daemon_loop(socket, paths, rules)
     }
   } else {
-    daemon_loop(socket, paths, rules)?
+    daemon_loop(socket, paths, rules)
   }
   Ok()
 }
@@ -771,17 +783,17 @@ proc open_uevent_socket() [process, net, error] -> Result[Int] {
   Ok(socket)
 }
 
-proc daemon_loop(socket: Int, paths: Paths, rules: List[Rule]) [fs, process, env, error, io, time, net] -> Result[Unit] {
+proc daemon_loop(socket: Int, paths: Paths, rules: List[Rule]) [fs, process, env, error, io, time, net] {
   var current_rules = rules
   loop {
     let pending = unix.take_signals()?
-    if "TERM" in pending or "INT" in pending { return Ok() }
+    return when "TERM" in pending or "INT" in pending
     if "HUP" in pending { current_rules = reload_rules(paths, current_rules)? }
     let readable = unix.poll_fd(socket, ["readable"], timeout_ms: 100)?
     let pending_after_poll = unix.take_signals()?
-    if "TERM" in pending_after_poll or "INT" in pending_after_poll { return Ok() }
+    return when "TERM" in pending_after_poll or "INT" in pending_after_poll
     if "HUP" in pending_after_poll { current_rules = reload_rules(paths, current_rules)? }
-    if "readable" in readable { receive_daemon_event(socket, paths, current_rules)? }
+    if "readable" in readable { receive_daemon_event(socket, paths, current_rules) }
   }
 }
 
@@ -789,46 +801,46 @@ proc reload_rules(paths: Paths, current: List[Rule]) [fs, io, error] -> Result[L
   match read_rules(paths.conf) {
     Ok(updated) => Ok(updated)
     Err(problem) => {
-      report_daemon_error(f"mdev: reload: {problem.message}")?
+      report_daemon_error(f"mdev: reload: {problem.message}")
       Ok(current)
     }
   }
 }
 
-proc report_daemon_error(message: Str) [io, error] -> Result[Unit] {
+proc report_daemon_error(message: Str) [io, error] {
   eprint $message
-  io.flush_stderr()?
+  io.flush_stderr()
   Ok()
 }
 
-proc receive_daemon_event(socket: Int, paths: Paths, rules: List[Rule]) [fs, process, env, error, io, time, net] -> Result[Unit] {
+proc receive_daemon_event(socket: Int, paths: Paths, rules: List[Rule]) [fs, process, env, error, io, time, net] {
   let constants = linux.net_constants()
   let message_result = linux.recvfrom(socket, UEVENT_BUFFER_SIZE, constants.MSG_DONTWAIT.bit_or(constants.MSG_TRUNC))
   if let Err(problem) = message_result {
     if problem.errno == 105 {
-      report_daemon_error("mdev: netlink receive buffer overflow; uevents may have been missed")?
-      return Ok()
+      report_daemon_error("mdev: netlink receive buffer overflow; uevents may have been missed")
+      return
     }
-    if problem.errno == 11 { return Ok() }
+    return when problem.errno == 11
     return Err(problem)
   }
   let message = message_result?
   if message.flags.bit_and(constants.MSG_TRUNC) != 0 {
-    report_daemon_error(f"mdev: truncated uevent message: more than {UEVENT_BUFFER_SIZE} bytes exceeds {UEVENT_BUFFER_SIZE} byte buffer")?
-    return Ok()
+    report_daemon_error(f"mdev: truncated uevent message: more than {UEVENT_BUFFER_SIZE} bytes exceeds {UEVENT_BUFFER_SIZE} byte buffer")
+    return
   }
   let values = parse_uevent_message(message.data)
   if values.get("ACTION") is Err(_) or values.get("DEVPATH") is Err(_) {
-    report_daemon_error("mdev: ignoring malformed uevent")?
-    return Ok()
+    report_daemon_error("mdev: ignoring malformed uevent")
+    return
   }
   let event = event_from_environment(paths, values)
   if let Err(problem) = event {
-    report_daemon_error(f"mdev: event: {problem.message}")?
-    return Ok()
+    report_daemon_error(f"mdev: event: {problem.message}")
+    return
   }
   if let Err(problem) = handle_event(paths, rules, event?) {
-    report_daemon_error(f"mdev: event: {problem.message}")?
+    report_daemon_error(f"mdev: event: {problem.message}")
   }
   Ok()
 }
@@ -860,7 +872,7 @@ pure parse_uevent_message(message: Bytes) -> Map[Str, Bytes] {
 
 pure find_byte(input: Bytes, needle: Int) -> Int? {
   for index in range(input.len()) {
-    if input.byte_at(index) == needle { return index }
+    return index when input.byte_at(index) == needle
   }
   null
 }
@@ -868,7 +880,7 @@ pure find_byte(input: Bytes, needle: Int) -> Int? {
 proc inherited_environment() [env, error] -> Result[Map[Str, Bytes]] {
   var values: Map[Str, Bytes] = {}
   for entry in env.entries()? {
-    let name = entry.name.utf8()?
+    let name = entry.name as Str
     values = values.set(name, entry.value)
   }
   Ok(values)

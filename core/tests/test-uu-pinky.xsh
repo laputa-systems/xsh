@@ -1,5 +1,6 @@
 ##! Transcribed from the uutils coreutils integration tests for pinky.
 
+use support.requires
 use support.uu
 
 type Account = {name: Str, gecos: Str, directory: Str, shell: Str}
@@ -130,6 +131,7 @@ test test_uu_pinky_long_format_wo_user { |ctx|
 
 # origin: uutils test_pinky::test_lookup
 test test_uu_pinky_lookup { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("utmp record decoding is only available on Linux"); return }
   let s = uu.scene(ctx)?
   let expected = short_fields("")? |> stable_fields(_)
   let r = uu.invoke(s, "pinky", ["--lookup"])?
@@ -139,6 +141,7 @@ test test_uu_pinky_lookup { |ctx|
 
 # origin: uutils test_pinky::test_no_flag
 test test_uu_pinky_no_flag { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("utmp record decoding is only available on Linux"); return }
   let s = uu.scene(ctx)?
   let expected = short_fields("")? |> stable_fields(_)
   let r = uu.invoke(s, "pinky", [])?
@@ -148,6 +151,7 @@ test test_uu_pinky_no_flag { |ctx|
 
 # origin: uutils test_pinky::test_short_format_i
 test test_uu_pinky_short_format_i { |ctx|
+  requires.linux_kernel("macOS does not provide the Linux utmp reader")
   let s = uu.scene(ctx)?
   let expected = short_fields("-i")?
   let r = uu.invoke(s, "pinky", ["-i"])?
@@ -157,6 +161,7 @@ test test_uu_pinky_short_format_i { |ctx|
 
 # origin: uutils test_pinky::test_short_format_q
 test test_uu_pinky_short_format_q { |ctx|
+  requires.linux_kernel("macOS does not provide the Linux utmp reader")
   let s = uu.scene(ctx)?
   let expected = short_fields("-q")? |> stable_fields(_)
   let r = uu.invoke(s, "pinky", ["-q"])?

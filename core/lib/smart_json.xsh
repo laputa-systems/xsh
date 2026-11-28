@@ -34,7 +34,7 @@ pure indent(depth: Int) -> Str {
 ## Renders a value with two-space indentation: one element or member per line,
 ## `[]` and `{}` for empty containers. `compact` writes one line without
 ## whitespace instead.
-export pure render(value: Any, compact: Bool = false, depth: Int = 0) -> Str {
+export pure render(value: Any, compact = false, depth = 0) -> Str {
   return render_compact(value) when compact
   render_indented(value, depth)
 }

@@ -170,7 +170,7 @@ impl Checker {
             );
         }
         if base_ty == Type::Any {
-            self.reject_dynamic_use("a method receiver", None, arena.arena.expr(base).span);
+            self.reject_dynamic_use("a method receiver", None, arena.arena.expr_span(base));
             for arg in args {
                 self.check_call_arg_arena(arena, source, &arg.kind, None);
             }
@@ -457,6 +457,21 @@ impl Checker {
                 self.schema_expectation_for_expr(arena, base),
             );
         }
+        if base_ty == Type::SqliteDb {
+            return self.check_registered_method_arena(
+                arena,
+                source,
+                call_source.clone(),
+                MethodReceiver::SqliteDb,
+                name,
+                args,
+                span,
+                &base_ty,
+                DiagnosticCode::CheckUnknownMethod,
+                expected,
+                self.schema_expectation_for_expr(arena, base),
+            );
+        }
         if base_ty == Type::FsRoot {
             return self.check_registered_method_arena(
                 arena,
@@ -520,7 +535,7 @@ impl Checker {
         for arg in args {
             self.check_call_arg_arena(arena, source, &arg.kind, None);
         }
-        if self.reject_unnarrowed_union(&base_ty, &format!("calling `{name}`"), span) {
+        if matches!(base_ty, Type::Union(_)) && self.reject_unnarrowed_union(&base_ty, &format!("calling `{name}`"), span) {
             return Type::Unknown;
         }
         let diagnostic = if let Type::Optional(inner) = &base_ty {
@@ -622,9 +637,9 @@ impl Checker {
             && overloads.len() > 1
             && retained_overloads
             && let HostCallSource::Expression(call) = call_source.clone()
-            && let crate::syntax::arena::ArenaExprKind::Call { callee, .. } = arena.arena.expr(call).kind
+            && let crate::syntax::arena::ArenaExprKind::Call { callee, .. } = arena.arena.expr_kind(call)
             && let crate::syntax::arena::ArenaExprKind::Field { base, .. }
-                | crate::syntax::arena::ArenaExprKind::NullSafeField { base, .. } = arena.arena.expr(callee).kind
+                | crate::syntax::arena::ArenaExprKind::NullSafeField { base, .. } = arena.arena.expr_kind(callee)
         {
             return self.check_inferred_host_method(arena, source, call_source, base, receiver_ty.clone(), Some(receiver), name, args, span, expected);
         }

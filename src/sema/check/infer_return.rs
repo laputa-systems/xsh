@@ -39,26 +39,88 @@ impl ReturnDeclaration {
     fn kind(&self) -> Option<CallableKind> { self.function.map(|(_, kind)| kind) }
 }
 
+#[derive(Default)]
+pub(super) struct RecordShorthandIndex {
+    by_source: rustc_hash::FxHashMap<crate::source::SourceId, Vec<ExprId>>,
+}
+
+impl RecordShorthandIndex {
+    pub(super) fn build(program: &ArenaProgram) -> Self {
+        let mut by_source = rustc_hash::FxHashMap::<crate::source::SourceId, Vec<ExprId>>::default();
+        for id in program.arena.source_rows().record_expr_ids() {
+            let ArenaExprKind::Record(fields) = program.arena.expr_kind(id) else {
+                continue;
+            };
+            for field in program.arena.record_fields(fields) {
+                if let ArenaRecordFieldKind::Shorthand { span, .. } = &field.kind {
+                    let ids = by_source.entry(program.arena.span(*span).source_id).or_default();
+                    if ids.last() != Some(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+        Self { by_source }
+    }
+
+    fn records_in(&self, view: &CheckBundleView<'_>) -> Vec<ExprId> {
+        if view.all_sources {
+            return self.by_source.values().flatten().copied().collect();
+        }
+        view.source_ids
+            .iter()
+            .filter_map(|source| self.by_source.get(source))
+            .flatten()
+            .copied()
+            .collect()
+    }
+}
+
+type SourceReferences = std::sync::Arc<[(Span, Name, Option<ExprId>)]>;
+
 #[derive(Clone, Default)]
 pub(super) struct ReturnInferenceIndex {
-    references: Vec<(Span, Name, Option<ExprId>)>,
+    references: BTreeMap<crate::source::SourceId, SourceReferences>,
 }
 
 impl ReturnInferenceIndex {
-    pub(super) fn merge_owner(&mut self, other: &Self) {
-        self.references.extend(other.references.iter().copied());
-        self.references.sort_unstable();
-        self.references.dedup();
+    pub(super) fn merge_owners<'a>(&mut self, others: impl IntoIterator<Item = &'a Self>) {
+        for other in others {
+            for (&source, references) in &other.references {
+                match self.references.entry(source) {
+                    std::collections::btree_map::Entry::Vacant(entry) => { entry.insert(std::sync::Arc::clone(references)); }
+                    std::collections::btree_map::Entry::Occupied(mut entry) => {
+                        if std::sync::Arc::ptr_eq(entry.get(), references) || entry.get()[..] == references[..] { continue; }
+                        let mut merged = entry.get().iter().chain(references.iter()).copied().collect::<Vec<_>>();
+                        merged.sort();
+                        merged.dedup();
+                        entry.insert(merged.into());
+                    }
+                }
+            }
+        }
+    }
+
+    fn references_in(&self, source: crate::source::SourceId) -> &[(Span, Name, Option<ExprId>)] {
+        self.references.get(&source).map_or(&[], |references| references)
+    }
+
+    #[cfg(test)]
+    fn flattened(&self) -> Vec<(Span, Name, Option<ExprId>)> {
+        self.references.values().flat_map(|references| references.iter().copied()).collect()
     }
 
     pub(super) fn collect(view: &CheckBundleView<'_>) -> Self {
+        Self::collect_with(view, &RecordShorthandIndex::build(view.program))
+    }
+
+    pub(super) fn collect_with(view: &CheckBundleView<'_>, records: &RecordShorthandIndex) -> Self {
         let program = view.program;
         let expressions = view.expr_ids();
         let statements = view.stmt_ids();
-        let rows = program.arena.source_rows();
         let mut references = Vec::new();
-        let mut reference_exprs = expressions.clone();
-        reference_exprs.extend(rows.record_expr_ids());
+        let mut reference_exprs = expressions;
+        reference_exprs.extend(records.records_in(view));
         reference_exprs.sort_unstable();
         reference_exprs.dedup();
         for id in reference_exprs {
@@ -71,7 +133,10 @@ impl ReturnInferenceIndex {
             if let ArenaExprKind::Record(fields) = expr.kind {
                 for field in program.arena.record_fields(fields) {
                     if let ArenaRecordFieldKind::Shorthand { name, span } = &field.kind {
-                        references.push((program.arena.span(*span), *name, None));
+                        let span = program.arena.span(*span);
+                        if view.contains_source(span.source_id) {
+                            references.push((span, *name, None));
+                        }
                     }
                 }
             }
@@ -83,7 +148,11 @@ impl ReturnInferenceIndex {
             }
         }
         references.sort_unstable_by_key(|(span, _, _)| (span.source_id, span.start()));
-        Self { references }
+        let mut grouped = BTreeMap::new();
+        for chunk in references.chunk_by(|left, right| left.0.source_id == right.0.source_id) {
+            grouped.insert(chunk[0].0.source_id, SourceReferences::from(chunk));
+        }
+        Self { references: grouped }
     }
 }
 
@@ -108,7 +177,7 @@ impl Checker {
         let program = view.program;
         let mut declarations = Vec::new();
         for &statement in statements {
-            let statement = match program.arena.stmt(statement).kind {
+            let statement = match program.arena.stmt_kind(statement) {
                 ArenaStmtKind::Export(inner) => inner,
                 _ => statement,
             };
@@ -162,7 +231,7 @@ impl Checker {
         }).collect::<BTreeMap<_, _>>();
         let mut binding_indices = BTreeMap::new();
         for (index, declaration) in declarations.iter().enumerate() {
-            let target = match program.arena.stmt(declaration.statement).kind {
+            let target = match program.arena.stmt_kind(declaration.statement) {
                 ArenaStmtKind::Let { target, .. } | ArenaStmtKind::Const { target, .. } | ArenaStmtKind::Var { target, .. } | ArenaStmtKind::Guard { target, .. } => target,
                 _ => continue,
             };
@@ -180,7 +249,7 @@ impl Checker {
                 }
             }
         }
-        let index = match &self.return_inference_index {
+        let reference_index = match &self.return_inference_index {
             Some(index) => index.clone(),
             None => {
                 let index = std::sync::Arc::new(ReturnInferenceIndex::collect(view));
@@ -188,10 +257,9 @@ impl Checker {
                 index
             }
         };
-        let references = &index.references;
         let mut edges = vec![Vec::new(); declarations.len()];
         for (index, decl) in declarations.iter().enumerate() {
-            let dependency_span = match program.arena.stmt(decl.statement).kind {
+            let dependency_span = match program.arena.stmt_kind(decl.statement) {
                 ArenaStmtKind::Let { initializer, .. }
                 | ArenaStmtKind::Const { initializer, .. }
                 | ArenaStmtKind::Var { initializer, .. } => {
@@ -199,14 +267,10 @@ impl Checker {
                 }
                 _ => decl.span,
             };
-            let start = references.partition_point(|(span, _, _)| {
-                (span.source_id, span.start())
-                    < (dependency_span.source_id, dependency_span.start())
-            });
+            let references = reference_index.references_in(dependency_span.source_id);
+            let start = references.partition_point(|(span, _, _)| span.start() < dependency_span.start());
             for &(span, name, expression) in &references[start..] {
-                if span.source_id != dependency_span.source_id
-                    || span.start() >= dependency_span.end()
-                {
+                if span.start() >= dependency_span.end() {
                     break;
                 }
                 if span.end() > dependency_span.end() {
@@ -231,7 +295,7 @@ impl Checker {
         // Imports provide checked signatures and immutable module values to
         // inferred bodies even when their use statement follows a definition.
         for &id in statements {
-            if let ArenaStmtKind::Use(use_id) = program.arena.stmt(id).kind {
+            if let ArenaStmtKind::Use(use_id) = program.arena.stmt_kind(id) {
                 let use_stmt = program.arena.use_stmt(use_id);
                 self.check_use_arena(
                     program,
@@ -239,7 +303,7 @@ impl Checker {
                     use_stmt.alias,
                     use_stmt.resolved.as_deref(),
                     use_stmt.searched_candidates.as_deref(),
-                    program.arena.stmt(id).span,
+                    program.arena.stmt_span(id),
                 );
             }
         }
@@ -251,7 +315,7 @@ impl Checker {
             for &index in &component {
                 let decl = &declarations[index];
                 let Some(id) = decl.definition() else {
-                    let kind = program.arena.stmt(decl.statement).kind;
+                    let kind = program.arena.stmt_kind(decl.statement);
                     if let ArenaStmtKind::Guard { target, ty, initializer, else_block } = kind {
                         let before = self.annotation_facts.len();
                         let reported = self.diagnostics.len();
@@ -802,6 +866,9 @@ impl Checker {
             }
         };
         let mut inferred = None;
+        for candidate in &candidates {
+            if !candidate.origin.return_applications().contains(&None) { self.stream_origin_inputs.transfers().decide_root(&candidate.origin); }
+        }
         let forwards_applications = candidates.iter().any(|candidate| !candidate.origin.return_applications().contains(&None));
         for candidate in candidates {
             let applications = candidate.origin.return_applications();
@@ -870,6 +937,7 @@ impl Checker {
         let mut applications = Vec::new();
         for candidate in candidates {
             let sources = candidate.origin.return_applications();
+            if !sources.contains(&None) { self.stream_origin_inputs.transfers().decide_root(&candidate.origin); }
             if sources.contains(&None) {
                 values.push(candidate.ty.clone());
             } else {
@@ -968,7 +1036,7 @@ pub(super) fn proc_may_return_value(
     program: &ArenaProgram,
     def: &crate::syntax::arena::ArenaFunctionDef,
 ) -> bool {
-    let tail_value = program.arena.stmt_ids(program.arena.block(def.body).statements).last().is_some_and(|tail| matches!(program.arena.stmt(program.arena.core_stmt_id(tail)).kind,
+    let tail_value = program.arena.stmt_ids(program.arena.block(def.body).statements).last().is_some_and(|tail| matches!(program.arena.stmt_kind(program.arena.core_stmt_id(tail)),
         ArenaStmtKind::Expr(_) | ArenaStmtKind::TailBareIdent(_) | ArenaStmtKind::Match { .. } | ArenaStmtKind::If { else_block: Some(_), .. }));
     let body = program.arena.span(program.arena.block(def.body).span);
     tail_value
@@ -1158,6 +1226,107 @@ mod tests {
             let declaration = checked.checked_declarations.functions.values().find(|declaration| declaration.name == name).unwrap();
             assert_eq!(checked.function_return_types.get(&declaration.body), Some(&expected), "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod shorthand_index_tests {
+    use super::*;
+    use crate::source::SourceId;
+    use crate::syntax::arena::ArenaProgramBuilder;
+    use crate::syntax::parser::Parser;
+
+    fn whole_arena_references(view: &CheckBundleView<'_>) -> Vec<(Span, Name, Option<ExprId>)> {
+        let program = view.program;
+        let mut references = Vec::new();
+        let mut reference_exprs = view.expr_ids();
+        reference_exprs.extend(program.arena.source_rows().record_expr_ids());
+        reference_exprs.sort_unstable();
+        reference_exprs.dedup();
+        for id in reference_exprs {
+            let expr = program.arena.expr(id);
+            if view.contains_source(expr.span.source_id)
+                && let ArenaExprKind::Ident(name) = expr.kind
+            {
+                references.push((expr.span, name, Some(id)));
+            }
+            if let ArenaExprKind::Record(fields) = expr.kind {
+                for field in program.arena.record_fields(fields) {
+                    if let ArenaRecordFieldKind::Shorthand { name, span } = &field.kind {
+                        let span = program.arena.span(*span);
+                        if view.contains_source(span.source_id) {
+                            references.push((span, *name, None));
+                        }
+                    }
+                }
+            }
+        }
+        for statement_id in view.stmt_ids() {
+            let stmt = program.arena.stmt(statement_id);
+            if let ArenaStmtKind::TailBareIdent(name) = stmt.kind {
+                references.push((stmt.span, name, None));
+            }
+        }
+        references.sort_unstable_by_key(|(span, _, _)| (span.source_id, span.start()));
+        references
+    }
+
+    #[test]
+    fn views_read_the_same_references_as_a_scan_of_every_record_in_the_arena() {
+        let mut builder = ArenaProgramBuilder::with_token_capacity(256);
+        let texts = [
+            (0, "use first
+use second
+let name = 1
+let row = {name, other: name}
+name
+"),
+            (1, "export pure left(n: Int) { let row = {n}; row }
+export pure again(m: Int) { {m, m} }
+"),
+            (2, "export pure right(k: Int) { let pair = {k, other: k}; pair }
+export const plain = {value: 1}
+"),
+            (3, "export pure shared(q: Int) { {q} }
+"),
+        ];
+        let parsed = texts
+            .iter()
+            .map(|&(id, text)| {
+                let parsed = Parser::parse_source_into_arena_builder(SourceId::new(id), text, &mut builder);
+                assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+                parsed
+            })
+            .collect::<Vec<_>>();
+        for (name, parsed) in [("first", &parsed[1]), ("second", &parsed[2]), ("third", &parsed[3])] {
+            let symbol = builder.symbol_owner().intern(name);
+            builder.push_arena_module(name.to_string(), symbol, parsed.source_id(), parsed.statements);
+        }
+        let program = builder.finish_with_statements(parsed[0].statements);
+        let _symbol_owner = program.symbol_owner().enter();
+        let index = RecordShorthandIndex::build(&program);
+        let mut views = vec![
+            CheckBundleView::whole_program(&program),
+            CheckBundleView::for_module(&program, parsed[0].statements, None, Some(SourceId::new(0))),
+        ];
+        for module in &program.modules {
+            views.push(CheckBundleView::for_module_owner(&program, module, None, module.source_id));
+        }
+        for view in &views {
+            let expected = whole_arena_references(view);
+            assert!(!expected.is_empty());
+            assert_eq!(
+                ReturnInferenceIndex::collect_with(view, &index).flattened(),
+                expected
+            );
+            assert_eq!(ReturnInferenceIndex::collect(view).flattened(), expected);
+        }
+        let shorthand_sources = views
+            .iter()
+            .skip(2)
+            .map(|view| index.records_in(view).len())
+            .collect::<Vec<_>>();
+        assert_eq!(shorthand_sources, vec![2, 1, 1], "each module reads only its own records");
     }
 }
 

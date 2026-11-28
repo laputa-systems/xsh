@@ -134,6 +134,9 @@ pure counted(session: client.Session, key: Str) -> Int {
 }
 
 test test_renewal_is_unicast_at_t1_then_rebinding_is_broadcast_at_t2_then_the_lease_expires { |ctx|
+  # Simulating 40,000 seconds of lease takes about 2 s alone; in a full
+  # native run on a 10-core Mac it took 115-121 s against the default 120 s.
+  test.timeout(ctx, 600s)
   let h = harness(ctx, "lifecycle")?
   let rules = [
     script.always("discover", [offer_with(20)]),
@@ -389,7 +392,14 @@ test test_a_foreign_resolver_file_is_reported_and_never_replaced { |ctx|
 
 test test_dhcpc_rejects_seconds_that_cannot_fit_in_milliseconds { |ctx|
   let source = fp"{ctx.core_dir}/dhcpc.xsh".read_text()?
-  let result = test.run_script(ctx, source, ["eth0", "--once", "--seconds", "9223372036854776"], {XSH_MODULE_PATH: ctx.core_dir}, b"", "dhcpc")?
-  assert result.status == 3, result.stderr
-  assert "--seconds is too large" in result.stderr, result.stderr
+  test.expect(
+    ctx,
+    source,
+    status: 3,
+    stderr: ["--seconds is too large"],
+    args: ["eth0", "--once", "--seconds", "9223372036854776"],
+    env: {XSH_MODULE_PATH: ctx.core_dir},
+    stdin: b"",
+    name: "dhcpc",
+  )?
 }

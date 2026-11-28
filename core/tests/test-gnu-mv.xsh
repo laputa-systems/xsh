@@ -25,6 +25,7 @@ proc linked(left: Path, right: Path) [fs, error] -> Bool {
 
 # origin: gnu mv/atomic.log
 test test_gnu_mv_atomic_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no Linux strace utility"); return }
   let s = uu.scene(ctx)?
   uu.symlink(s, "t1", "s1")
   uu.symlink(s, "t2", "s2")
@@ -37,6 +38,7 @@ test test_gnu_mv_atomic_log { |ctx|
 
 # origin: gnu mv/atomic2.log
 test test_gnu_mv_atomic2_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no Linux strace utility"); return }
   let s = uu.scene(ctx)?
   uu.touch(s, "a")
   uu.touch(s, "b")
@@ -71,6 +73,7 @@ test test_gnu_mv_backup_dir_log { |ctx|
 
 # origin: gnu mv/backup-is-src.log
 test test_gnu_mv_backup_is_src_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no /dev/shm tmpfs"); return }
   let s = uu.scene(ctx)?
   let remote = other_fs(s)?
   defer remote.remove()
@@ -170,6 +173,7 @@ test test_gnu_mv_hard_2_log { |ctx|
 
 # origin: gnu mv/hard-3.log
 test test_gnu_mv_hard_3_log { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses the permission checks in this test") }
   let s = uu.scene(ctx)?
   for name in ["x", "dst/x"] { uu.mkdir(s, name) }
   uu.touch(s, "dst/x/b")
@@ -199,6 +203,7 @@ test test_gnu_mv_hard_4_log { |ctx|
 
 # origin: gnu mv/hard-link-1.log
 test test_gnu_mv_hard_link_1_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no /dev/shm tmpfs"); return }
   let s = uu.scene(ctx)?
   let remote = other_fs(s)?
   defer remote.remove()
@@ -280,6 +285,7 @@ test test_gnu_mv_i_link_no_log { |ctx|
 
 # origin: gnu mv/into-self-2.log
 test test_gnu_mv_into_self_2_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no /dev/shm tmpfs"); return }
   let s = uu.scene(ctx)?
   let remote = other_fs(s)?
   defer remote.remove()
@@ -326,20 +332,23 @@ test test_gnu_mv_into_self_log { |ctx|
 
 # origin: gnu mv/leak-fd.log
 test test_gnu_mv_leak_fd_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no /dev/shm tmpfs"); return }
   test.timeout(ctx, 600s)
   let s = uu.scene(ctx)?
   let remote = other_fs(s)?
   defer remote.remove()
-  let letters = "a b c d e f g h i j k l m n o p q r s t u v w x y z".split(" ")
-  let alphabet = [@[f"{i}" for i in range(10)], @letters, @[f"_{letter.upper()}" for letter in letters]]
-  var names = []
-  for prefix in alphabet {
-    names = [@names, prefix, @[f"{prefix}{suffix}" for suffix in alphabet]]
-  }
+  let names = [f"d{i}" for i in range(100)]
   uu.write(s, ".dirs", f"{names.join("\n")}\n")
   for name in names { uu.mkdir(s, name); uu.touch(s, f"{name}/f") }
   assert uu.file_exists(s, f"{names[-1]}/f")?
-  uu.succeeds(uu.invoke(s, "mv", (names |> sort).extend([remote.display()]), timeout: 300s)?)
+  let words = uu.argv(s, "mv", [fp"{word}" for word in (names |> sort).extend([remote.display()])])?
+  let out = uu.at(s, ".out")
+  let err = uu.at(s, ".err")
+  let argv = [p"sh", p"-c", p"ulimit -n 32; exec \"$@\"", p"sh", @words]
+  let plan = process.command_argv(p"sh", argv, s.root, {}, b"", out, err, timeout: 300s)
+  assert process.run(plan)?.exit_code()? == 0, err.read_text()?
+  out.remove()
+  err.remove()
   assert ! uu.exists(s, f"{names[-1]}/f/f")?
   uu.remove(s, ".dirs")
   assert (fs.files(s.root, hidden: true) |> count()) == 0
@@ -388,6 +397,7 @@ test test_gnu_mv_mv_n_log { |ctx|
 
 # origin: gnu mv/mv-special-1.log
 test test_gnu_mv_mv_special_1_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no /dev/shm tmpfs"); return }
   let s = uu.scene(ctx)?
   let remote = other_fs(s)?
   defer remote.remove()
@@ -430,6 +440,7 @@ test test_gnu_mv_mv_special_1_log { |ctx|
 
 # origin: gnu mv/no-copy.log
 test test_gnu_mv_no_copy_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no /dev/shm tmpfs"); return }
   let s = uu.scene(ctx)?
   let remote = other_fs(s)?
   defer remote.remove()
@@ -454,6 +465,8 @@ test test_gnu_mv_no_target_dir_log { |ctx|
 
 # origin: gnu mv/part-fail.log
 test test_gnu_mv_part_fail_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no /dev/shm tmpfs"); return }
+  if unix.id()?.euid == 0 { test.skip("root bypasses the permission checks in this test") }
   let s = uu.scene(ctx)?
   let remote = other_fs(s)?
   defer remote.remove()
@@ -469,6 +482,7 @@ test test_gnu_mv_part_fail_log { |ctx|
 
 # origin: gnu mv/part-hardlink-symlink.log
 test test_gnu_mv_part_hardlink_symlink_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no /dev/shm tmpfs"); return }
   let s = uu.scene(ctx)?
   let remote = other_fs(s)?
   defer remote.remove()
@@ -505,6 +519,7 @@ test test_gnu_mv_part_hardlink_symlink_log { |ctx|
 
 # origin: gnu mv/part-hardlink.log
 test test_gnu_mv_part_hardlink_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no /dev/shm tmpfs"); return }
   let s = uu.scene(ctx)?
   let remote = other_fs(s)?
   defer remote.remove()
@@ -521,6 +536,7 @@ test test_gnu_mv_part_hardlink_log { |ctx|
 
 # origin: gnu mv/part-rename.log
 test test_gnu_mv_part_rename_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no /dev/shm tmpfs"); return }
   let s = uu.scene(ctx)?
   let remote = other_fs(s)?
   defer remote.remove()
@@ -544,6 +560,7 @@ test test_gnu_mv_part_rename_log { |ctx|
 
 # origin: gnu mv/partition-perm.log
 test test_gnu_mv_partition_perm_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no /dev/shm tmpfs"); return }
   let s = uu.scene(ctx)?
   let remote = other_fs(s)?
   defer remote.remove()
@@ -557,6 +574,7 @@ test test_gnu_mv_partition_perm_log { |ctx|
 
 # origin: gnu mv/perm-1.log
 test test_gnu_mv_perm_1_log { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses the permission checks in this test") }
   let s = uu.scene(ctx)?
   uu.mkdir(s, "no-write/dir")
   uu.set_mode(s, "no-write", 0o555)
@@ -601,6 +619,7 @@ test test_gnu_mv_symlink_onto_hardlink_log { |ctx|
 
 # origin: gnu mv/to-symlink.log
 test test_gnu_mv_to_symlink_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no /dev/shm tmpfs"); return }
   let s = uu.scene(ctx)?
   let remote = other_fs(s)?
   defer remote.remove()
@@ -622,7 +641,7 @@ test test_gnu_mv_trailing_slash_log { |ctx|
       for name in ["d", "e"] { uu.remove(s, name) }
       uu.mkdir(s, "d")
       let base = if util == "cp" { ["-r"] } else { [] }
-      uu.succeeds(uu.invoke(s, util, base.extend(option).extend(["d", "e/"]))?)
+      uu.succeeds(uu.invoke(s, util, [@base, @option, "d", "e/"])?)
       assert uu.exists(s, "d")? == (util == "cp")
       assert uu.dir_exists(s, "e")?
     }

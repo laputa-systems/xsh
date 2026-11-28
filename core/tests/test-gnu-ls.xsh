@@ -1,3 +1,4 @@
+use support.requires
 use support.uu
 
 pure has_bytes(data: Bytes, needle: Bytes) -> Bool {
@@ -208,6 +209,7 @@ test test_gnu_ls_time_style_diag_log { |ctx|
 
 # origin: gnu ls/non-utf8-hidden.log
 test test_gnu_ls_non_utf8_hidden_log { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   uu.mkdir(s, "d")
   uu.write(s, "d/visible", "content\n")
@@ -226,6 +228,13 @@ test test_gnu_ls_non_utf8_hidden_log { |ctx|
 
 # C name ordering must use filesystem bytes even when lossy UTF-8 keys collide.
 test test_gnu_ls_c_byte_order_sorts_invalid_utf8_names { |ctx|
+  let utf8_probe_dir = test.temp_dir(ctx, name: "utf8-probe")?
+  let utf8_probe = bytes.concat([utf8_probe_dir.bytes(), b"/probe-\xff"]) as Path
+  if let Err(failure) = utf8_probe.write(b"") {
+    assert (failure.errno ?? 0) in [84, 92], failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
   let s = uu.scene(ctx)?
   uu.at_bytes(s, b"aa\xfe")?.write(b"")
   uu.at_bytes(s, b"aa\xff")?.write(b"")
@@ -292,6 +301,7 @@ test test_gnu_ls_size_align_log { |ctx|
 
 # origin: gnu ls/selinux-segfault.log
 test test_gnu_ls_selinux_segfault_log { |ctx|
+  requires.host_path(p"/proc/sys", "the fixture requires Linux procfs /proc/sys")
   let s = uu.scene(ctx)?
   uu.succeeds(uu.invoke(s, "ls", ["-l", "/proc/sys"])?)
   uu.mkdir(s, "sedir")
@@ -300,14 +310,31 @@ test test_gnu_ls_selinux_segfault_log { |ctx|
   uu.succeeds(uu.invoke(s, "ls", ["-Z", "."])?)
 }
 
+proc dtype_kinds(dir: Path) [fs, error] -> Result[List[Str], Error] {
+  Ok([entry.kind for entry in fs.children(dir, stat: false)?])
+}
+
 # origin: gnu ls/stat-dtype.log
 test test_gnu_ls_stat_dtype_log { |ctx|
   let s = uu.scene(ctx)?
   uu.mkdir(s, "c/d")
+  let expected_kind = fs.stat(uu.at(s, "c/d"))?.kind
   uu.set_mode(s, "c", 0o644)
   defer { uu.set_mode(s, "c", 0o755) }
+  let entries = dtype_kinds(uu.at(s, "c"))
+  if let Ok(children) = entries {
+    if children.len() != 1 or children[0] != expected_kind {
+      test.skip("directory entry types unavailable")
+      return
+    }
+  } else {
+    test.skip("directory entry types unavailable")
+    return
+  }
+
   let probe = uu.invoke(s, "ls", ["-p", "c"])?
-  if bytes.concat([probe.stdout, probe.stderr]) != b"d/\n" { test.skip("directory entry types unavailable") }
+  uu.succeeds(probe)
+  uu.stdout_only(probe, "d/\n")
   uu.mkdir(s, "d")
   uu.symlink(s, "/", "d/s")
   uu.set_mode(s, "d", 0o600)
@@ -589,12 +616,14 @@ test test_gnu_ls_abmon_align_log { |ctx|
       let r = uu.invoke(s, "ls", ["-lgG"].extend(names), vars: {LC_ALL: locale, TIME_STYLE: f"+{format}"})?
       let months = [bytes.from_text(line)[15..line.byte_len() - 6].utf8()?.replace(" ", with: ".") for line in r.stdout.utf8()?.lines()]
       assert months.len() == 12
-      let widths = collect {
-        for month in months {
-          let width = uu.invoke(s, "wc", ["-L"], stdin: bytes.from_text(month + "\n"), vars: {LC_ALL: locale})?
-          yield width.stdout.utf8()?.trim()
-        }
-      }
+      let width_files = [f"width-{i}" for i in range(months.len())]
+      for i in range(months.len()) { uu.write(s, width_files[i], months[i] + "\n") }
+      let measured = uu.invoke(s, "wc", ["-L"].extend(width_files), vars: {LC_ALL: locale})?
+      uu.succeeds(measured)
+      let lines = measured.stdout.utf8()?.lines()
+      assert lines.len() == 13
+      let widths = [lines[i].words()[0] for i in range(months.len())]
+      for i in range(months.len()) { assert lines[i].words()[1] == width_files[i] }
       assert widths.to_set().len() == 1
       assert months.to_set().len() == 12
     }
@@ -808,6 +837,7 @@ proc traced_stats(s: uu.Scene, args: List[Str], colors: Str, name: Str) [fs, pro
 
 # origin: gnu ls/stat-free-color.log
 test test_gnu_ls_stat_free_color_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no Linux strace utility"); return }
   let s = uu.scene(ctx)?
   let colors = "rs=0:di=01;34:ln=01;36:pi=40;33:so=01;35:do=01;35:bd=40;33;01:cd=40;33;01:or=00:su=00:sg=00:ca=00:tw=00:ow=00:st=00:ex=00:mh=00:"
   uu.mkdir(s, "d")

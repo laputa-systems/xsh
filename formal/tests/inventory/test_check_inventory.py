@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import subprocess
+import tempfile
 import sys
 import unittest
 from pathlib import Path
@@ -120,10 +122,10 @@ class InventoryCheckerTests(unittest.TestCase):
             {root["id"] for root in coverage["fragment_roots"]},
             result["fragment_roots"],
         )
-        self.assertEqual(1227, len(result["fragment_roots"]))
-        self.assertEqual({"artifact.integer-arithmetic-locals", "artifact.integer-calls-conditional", "artifact.integer-assignments", "artifact.boolean-comparison-control", "artifact.checked-facts", "artifact.scoped-checked-facts", "artifact.result-construction-control", "artifact.result-propagation-control", "artifact.integer-let-calls", "artifact.integer-computed-let-calls", "artifact.integer-several-let-calls"}, result["artifact_certificates"])
+        self.assertEqual(1312, len(result["fragment_roots"]))
+        self.assertEqual({"artifact.integer-arithmetic-locals", "artifact.integer-calls-conditional", "artifact.integer-assignments", "artifact.boolean-comparison-control", "artifact.checked-facts", "artifact.scoped-checked-facts", "artifact.result-construction-control", "artifact.result-propagation-control", "artifact.integer-let-calls", "artifact.integer-computed-let-calls", "artifact.integer-several-let-calls", "artifact.integer-record-local-ir", "artifact.integer-record-local-pair", "artifact.raw-ir-structure", "artifact.raw-ir-features"}, result["artifact_certificates"])
         self.assertEqual(77, len(result["obligations"]))
-        self.assertEqual([], result["closed_obligations"])
+        self.assertEqual(["BASE-NUM", "EFF-LATTICE", "VAL-ERASE", "VAL-PRESERVE", "VAL-REQUIRE", "VAL-STORE", "VAL-UNION", "VAL-WIDEN"], result["closed_obligations"])
         self.assertEqual("frozen-post-consolidation", coverage["source_state"])
         self.assertEqual(
             self.git_object(f"{coverage['source_identity']['commit']}^{{tree}}"),
@@ -184,7 +186,11 @@ class InventoryCheckerTests(unittest.TestCase):
             certificate["module"] for certificate in coverage["artifact_certificates"]
         }
         root_ids = CHECKER.validate_fragment_roots(
-            roots, module_sources, reachable, certified_modules
+            roots,
+            module_sources,
+            reachable,
+            certified_modules,
+            CHECKER.closed_obligation_modules(coverage),
         )
         self.assertEqual(len(roots), len(root_ids))
         integer_ops_roots = {
@@ -522,27 +528,19 @@ class InventoryCheckerTests(unittest.TestCase):
                 "fragment.Xsh.IR.Raw.readWords_success_length",
                 "fragment.Xsh.IR.Raw.readPayload_success_length_and_bounds",
                 "fragment.Xsh.IR.Raw.out_of_bounds_payload_read_is_rejected",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.decode_success_respects_tag_payload_schema",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.successful_words_row_payload_has_length_and_bounds",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.unaligned_tables_are_rejected",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.aligned_row_index_and_reference_metadata_errors_are_rejected",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.out_of_range_reference_is_rejected",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.out_of_bounds_payload_start_is_rejected",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.payload_range_past_table_end_is_rejected",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.unknown_tag_is_rejected",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.singleton_tag_with_wrong_payload_length_is_rejected",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.immediate_tag_with_nonzero_payload_length_is_rejected",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.valid_singleton_payload_is_accepted",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.immediate_payload_guard_mutation_is_detected",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.FiniteSchema.finite_schema_decode_encode",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.FiniteSchema.finite_schema_success_has_declared_width",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.FiniteSchema.finite_schema_acceptance_iff",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.FiniteSchema.finite_schema_unknown_ordinal_rejected",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.FiniteSchema.finite_schema_payload_width_mismatch_rejected",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.FiniteSchema.finite_schema_reserved_ordinal_rejected",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.FiniteSchema.finite_schema_out_of_range_ordinal_rejected",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.FiniteSchema.finite_schema_accepts_declared_sample_row",
-                "fragment.Xsh.IR.Raw.DecoderSoundness.FiniteSchema.finite_schema_rejects_wrong_width_mutation_accepts",
+                "fragment.Xsh.IR.Raw.decode_encode",
+                "fragment.Xsh.IR.Raw.document_decode_iff",
+                "fragment.Xsh.IR.Raw.decoded_document_is_canonical",
+                "fragment.Xsh.IR.Raw.fitFuel_iff",
+                "fragment.Xsh.IR.Raw.entryAt_mono",
+                "fragment.Xsh.IR.Raw.fitFuel_mono",
+                "fragment.Xsh.IR.Raw.verify_iff",
+                "fragment.Xsh.IR.Raw.structuralWF_iff_wellFormed",
+                "fragment.Xsh.IR.Raw.verify_iff_wellFormed",
+                "fragment.Xsh.IR.Raw.verify_rawSchema_iff",
+                "fragment.Xsh.IR.Raw.verifyCodes_iff",
+                "fragment.Xsh.IR.Raw.budget_suffices",
+                "fragment.Xsh.IR.Raw.rawSchema_budget_suffices",
             },
             raw_roots,
         )
@@ -831,7 +829,11 @@ class InventoryCheckerTests(unittest.TestCase):
             obligation for obligation in coverage["universal_theorems"]
             if obligation["id"] == "VAL-WIDEN"
         )
-        self.assertEqual("planned", widen_obligation["status"])
+        self.assertEqual("closed", widen_obligation["status"])
+        self.assertEqual("Xsh.Validation.Core.Widen", widen_obligation["module"])
+        self.assertEqual(
+            "Xsh.Validation.Core.Widen.validated_widening", widen_obligation["declaration"]
+        )
         nonempty_filtering_roots = {
             root["declaration"] for root in roots
             if root["module"] == "Xsh.Validation.NonEmptyFiltering"
@@ -955,6 +957,16 @@ class InventoryCheckerTests(unittest.TestCase):
         with self.assertRaisesRegex(CHECKER.InventoryError, "missing fragment roots"):
             CHECKER.validate_coverage(ROOT, coverage)
 
+    def test_a_closed_obligation_module_needs_its_closed_row(self) -> None:
+        coverage = CHECKER.load_json(ROOT / "formal/coverage.json")
+        for entry in coverage["universal_theorems"]:
+            if entry["id"] == "VAL-ERASE":
+                entry["status"] = "planned"
+                del entry["module"]
+                del entry["declaration"]
+        with self.assertRaisesRegex(CHECKER.InventoryError, "missing fragment roots"):
+            CHECKER.validate_coverage(ROOT, coverage)
+
     def test_duplicate_fragment_root_fails(self) -> None:
         coverage = CHECKER.load_json(ROOT / "formal/coverage.json")
         coverage["fragment_roots"].append(coverage["fragment_roots"][0].copy())
@@ -972,7 +984,8 @@ class InventoryCheckerTests(unittest.TestCase):
         sources = CHECKER.lean_module_sources(ROOT / "formal")
         reachable = CHECKER.reachable_lean_modules(sources)
         certified = {row["module"] for row in coverage["artifact_certificates"]}
-        CHECKER.validate_fragment_roots(coverage["fragment_roots"], sources, reachable, certified)
+        closed = CHECKER.closed_obligation_modules(coverage)
+        CHECKER.validate_fragment_roots(coverage["fragment_roots"], sources, reachable, certified, closed)
         row = coverage["fragment_roots"][0]
         source = sources[row["module"]].read_text(encoding="utf-8")
         forged = "Xsh.InventoryForged.root"
@@ -1025,8 +1038,9 @@ class InventoryCheckerTests(unittest.TestCase):
 
     def test_fragment_cannot_close_a_full_obligation(self) -> None:
         coverage = CHECKER.load_json(ROOT / "formal/coverage.json")
-        coverage["universal_theorems"][0]["proof_root_id"] = coverage["fragment_roots"][0]["id"]
-        coverage["universal_theorems"][0]["status"] = "proved"
+        planned = next(row for row in coverage["universal_theorems"] if row["status"] == "planned")
+        planned["proof_root_id"] = coverage["fragment_roots"][0]["id"]
+        planned["status"] = "proved"
         with self.assertRaisesRegex(CHECKER.InventoryError, "cannot close theorem obligation"):
             CHECKER.validate_coverage(ROOT, coverage)
 
@@ -1440,6 +1454,26 @@ class InventoryCheckerTests(unittest.TestCase):
             77, len(self.validate_closed(plan, obligations, module_sources, reachable))
         )
 
+    def test_block_commented_import_does_not_make_closed_root_reachable(self) -> None:
+        plan, obligations, module_sources, _ = self.closed_obligation_context()
+        with tempfile.TemporaryDirectory(dir=ROOT / ".work/tmp") as directory:
+            root = Path(directory) / "Xsh.lean"
+            module_sources["Xsh"] = root
+            for source in (
+                "/-\nimport Xsh.Fixture\n-/\n",
+                "/- outer\n/- inner -/\nimport Xsh.Fixture\n-/\n",
+            ):
+                with self.subTest(source=source):
+                    root.write_text(source)
+                    reachable = CHECKER.reachable_lean_modules(module_sources)
+                    self.assertEqual({"Xsh"}, reachable)
+                    with self.assertRaisesRegex(CHECKER.InventoryError, "unreachable from Xsh"):
+                        self.validate_closed(plan, obligations, module_sources, reachable)
+            root.write_text("/- ignored -/\nimport Xsh.Fixture -- active\n")
+            reachable = CHECKER.reachable_lean_modules(module_sources)
+            self.assertEqual({"Xsh", "Xsh.Fixture"}, reachable)
+            self.assertEqual(77, len(self.validate_closed(plan, obligations, module_sources, reachable)))
+
     def test_closed_obligation_with_missing_root_fails(self) -> None:
         plan, obligations, module_sources, reachable = self.closed_obligation_context()
         obligations[0]["declaration"] = "Xsh.Fixture.not_a_theorem"
@@ -1800,6 +1834,166 @@ class InventoryCheckerTests(unittest.TestCase):
                 (ROOT / "xsh-lean.md").read_text(), obligations + [obligations[0]]
             )
 
+
+    def implementation_inputs(self) -> tuple[list[dict[str, object]], list[object], dict[str, Path]]:
+        coverage = CHECKER.load_json(ROOT / "formal/coverage.json")
+        return (
+            coverage["implementation_proofs"],
+            coverage["universal_theorems"],
+            CHECKER.lean_module_sources(ROOT / "formal"),
+        )
+
+    def implementation_copy(self, directory: str) -> Path:
+        copy = Path(directory)
+        shutil.copytree(ROOT / "formal", copy / "formal")
+        shutil.copytree(
+            ROOT / "dev/verify/aeneas",
+            copy / "dev/verify/aeneas",
+            ignore=shutil.ignore_patterns(".lake"),
+        )
+        for name in ("src/arith.rs", "src/duration.rs", "src/syntax/node.rs"):
+            (copy / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, copy / name)
+        return copy
+
+    def assert_copy_is_stale(self, relative: str, original: str, replacement: str) -> None:
+        proofs, obligations, _ = self.implementation_inputs()
+        with tempfile.TemporaryDirectory() as directory:
+            copy = self.implementation_copy(directory)
+            modules = CHECKER.lean_module_sources(copy / "formal")
+            self.assertEqual(
+                2, len(CHECKER.validate_implementation_proofs(copy, proofs, obligations, modules))
+            )
+            path = copy / relative
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual(1, text.count(original))
+            path.write_text(text.replace(original, replacement), encoding="utf-8")
+            with self.assertRaisesRegex(
+                CHECKER.InventoryError, f"stale implementation proof .*{relative} changed"
+            ):
+                CHECKER.validate_implementation_proofs(copy, proofs, obligations, modules)
+
+    def test_changed_formal_specification_makes_an_implementation_proof_stale(self) -> None:
+        self.assert_copy_is_stale(
+            "formal/Xsh/Core/Arith.lean", "  | .rem, a, b => a.tmod b", "  | .rem, a, b => a.emod b"
+        )
+
+    def test_changed_harness_specification_makes_an_implementation_proof_stale(self) -> None:
+        self.assert_copy_is_stale(
+            "dev/verify/aeneas/lean/XshImpl/ArithSpec.lean",
+            "  (intOp? op).map fun op => Xsh.Core.Arith.checked op left right",
+            "  none",
+        )
+
+    def test_proof_sources_must_cover_the_harness_and_its_formal_imports(self) -> None:
+        proofs, obligations, modules = self.implementation_inputs()
+        proofs[0]["proof_sources"] = [
+            item for item in proofs[0]["proof_sources"] if item["path"] != "formal/Xsh/Values/Scalars.lean"
+        ]
+        with self.assertRaisesRegex(CHECKER.InventoryError, "proof sources differ .*Scalars.lean"):
+            CHECKER.validate_implementation_proofs(ROOT, proofs, obligations, modules)
+
+    def test_reproduction_cannot_depend_on_the_disposable_work_tree(self) -> None:
+        proofs, obligations, modules = self.implementation_inputs()
+        proofs[0]["reproduction"][1]["command"] = [".work/bin/lean-slot", "dev/verify/aeneas/check.sh"]
+        with self.assertRaisesRegex(CHECKER.InventoryError, "disposable .work tree"):
+            CHECKER.validate_implementation_proofs(ROOT, proofs, obligations, modules)
+
+    def test_implementation_proofs_match_live_sources_and_pins(self) -> None:
+        proofs, obligations, modules = self.implementation_inputs()
+        self.assertEqual(
+            ["impl.arith.checked_int_binary", "impl.duration.checked_duration_binary"],
+            CHECKER.validate_implementation_proofs(ROOT, proofs, obligations, modules),
+        )
+
+    def test_changed_source_makes_an_implementation_proof_stale(self) -> None:
+        proofs, obligations, modules = self.implementation_inputs()
+        proofs[0]["sources"][0]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(CHECKER.InventoryError, "stale implementation proof .*src/arith.rs changed"):
+            CHECKER.validate_implementation_proofs(ROOT, proofs, obligations, modules)
+
+    def test_changed_translation_makes_an_implementation_proof_stale(self) -> None:
+        proofs, obligations, modules = self.implementation_inputs()
+        proofs[1]["translation"]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(CHECKER.InventoryError, "stale implementation proof .*XshArithSlice.lean changed"):
+            CHECKER.validate_implementation_proofs(ROOT, proofs, obligations, modules)
+
+    def test_changed_toolchain_makes_an_implementation_proof_stale(self) -> None:
+        for key, value, message in (
+            ("charon", "0.1.316 (0000000)", "does not pin"),
+            ("extraction_rust", "nightly-2026-11-09", "does not pin"),
+            ("lean", "4.36.0", "is not leanprover/lean4:v4.36.0"),
+            ("mathlib", "0" * 40, "manifest pins mathlib"),
+        ):
+            with self.subTest(key=key):
+                proofs, obligations, modules = self.implementation_inputs()
+                proofs[0]["toolchain"][key] = value
+                with self.assertRaisesRegex(CHECKER.InventoryError, message):
+                    CHECKER.validate_implementation_proofs(ROOT, proofs, obligations, modules)
+
+    def test_changed_library_source_makes_an_implementation_proof_stale(self) -> None:
+        for key, value, message in (
+            ("aeneas_library_repository", "https://github.com/AeneasVerif/aeneas.git", "does not require aeneas"),
+            ("aeneas_library", "5a392f4b80a4d0d05abc240eb2a7fa70622a9a35", "manifest pins aeneas"),
+        ):
+            with self.subTest(key=key):
+                proofs, obligations, modules = self.implementation_inputs()
+                proofs[0]["toolchain"][key] = value
+                with self.assertRaisesRegex(CHECKER.InventoryError, message):
+                    CHECKER.validate_implementation_proofs(ROOT, proofs, obligations, modules)
+
+    def test_implementation_copy_must_be_the_verbatim_declaration(self) -> None:
+        proofs, obligations, modules = self.implementation_inputs()
+        proofs[0]["copies"][0]["declaration"] = "pub enum UnaryOp {"
+        with self.assertRaisesRegex(CHECKER.InventoryError, "is not the verbatim"):
+            CHECKER.validate_implementation_proofs(ROOT, proofs, obligations, modules)
+
+    def test_stale_implementation_proof_skips_identity_checks(self) -> None:
+        proofs, obligations, modules = self.implementation_inputs()
+        proofs[0]["status"] = "stale"
+        proofs[0]["sources"][0]["sha256"] = "0" * 64
+        proofs[0]["toolchain"]["charon"] = "unpinned"
+        self.assertEqual(2, len(CHECKER.validate_implementation_proofs(ROOT, proofs, obligations, modules)))
+
+    def test_implementation_proof_cannot_attach_to_a_closed_obligation(self) -> None:
+        proofs, obligations, modules = self.implementation_inputs()
+        proofs[0]["obligation"] = "BASE-NUM"
+        with self.assertRaisesRegex(CHECKER.InventoryError, "must name a planned obligation"):
+            CHECKER.validate_implementation_proofs(ROOT, proofs, obligations, modules)
+
+    def test_implementation_proof_names_live_theorems_and_formal_specifications(self) -> None:
+        for field, value, message in (
+            ("negative_controls", ["XshImpl.Controls.absent_control"], "names no theorem"),
+            ("theorem", "XshImpl.Arith.absent_refinement", "names no theorem"),
+            ("specification", ["XshImpl.Arith.decode"], "is not a formal definition"),
+        ):
+            with self.subTest(field=field):
+                proofs, obligations, modules = self.implementation_inputs()
+                proofs[0]["proof"][field] = value
+                with self.assertRaisesRegex(CHECKER.InventoryError, message):
+                    CHECKER.validate_implementation_proofs(ROOT, proofs, obligations, modules)
+
+    def test_implementation_translation_must_define_the_subject(self) -> None:
+        proofs, obligations, modules = self.implementation_inputs()
+        proofs[0]["translation"]["definition"] = "xsh_arith_slice.arith.absent"
+        with self.assertRaisesRegex(CHECKER.InventoryError, "translation does not define"):
+            CHECKER.validate_implementation_proofs(ROOT, proofs, obligations, modules)
+
+    def test_implementation_proof_keeps_its_own_evidence_class(self) -> None:
+        proofs, obligations, modules = self.implementation_inputs()
+        proofs[0]["evidence_class"] = "SPEC_PROVED"
+        with self.assertRaisesRegex(CHECKER.InventoryError, "must use EXTRACTED_REFINEMENT"):
+            CHECKER.validate_implementation_proofs(ROOT, proofs, obligations, modules)
+
+    def test_coverage_requires_schema_four_and_the_extracted_refinement_class(self) -> None:
+        coverage = CHECKER.load_json(ROOT / "formal/coverage.json")
+        coverage["schema"] = 3
+        with self.assertRaisesRegex(CHECKER.InventoryError, "unsupported coverage schema"):
+            CHECKER.validate_coverage(ROOT, coverage)
+        coverage = CHECKER.load_json(ROOT / "formal/coverage.json")
+        coverage["evidence_classes"] = coverage["evidence_classes"][:4]
+        with self.assertRaisesRegex(CHECKER.InventoryError, "five campaign evidence classes"):
+            CHECKER.validate_coverage(ROOT, coverage)
 
 if __name__ == "__main__":
     unittest.main()

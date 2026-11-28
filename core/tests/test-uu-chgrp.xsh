@@ -1,5 +1,6 @@
 ##! Transcribed ownership tests from the uutils coreutils integration suite.
 
+use support.requires
 use support.uu
 
 # Keep captures in the private scene while reproducing a child working at root.
@@ -92,42 +93,43 @@ test test_uu_chgrp_preserve_root { |ctx|
 # origin: uutils test_chgrp::test_preserve_root_symlink
 test test_uu_chgrp_preserve_root_symlink { |ctx|
   let s = uu.scene(ctx)?
+  let group_name = if system.uname()?.sysname == "Linux" { p"/etc/group".read_lines()?[0].split(":")[0] } else { "0" }
   uu.symlink(s, "/", "test_chgrp_symlink2root")
-  let r0 = uu.invoke(s, "chgrp", ["--preserve-root", "-HR", "bin", "test_chgrp_symlink2root"], timeout: 5s)?
+  let r0 = uu.invoke(s, "chgrp", ["--preserve-root", "-HR", group_name, "test_chgrp_symlink2root"], timeout: 5s)?
   uu.fails(r0)
   uu.stderr_is(r0, "chgrp: it is dangerous to operate recursively on 'test_chgrp_symlink2root' (same as '/')\nchgrp: use --no-preserve-root to override this failsafe\n")
   uu.remove(s, "test_chgrp_symlink2root")
   uu.symlink(s, "//", "test_chgrp_symlink2root")
-  let r1 = uu.invoke(s, "chgrp", ["--preserve-root", "-HR", "bin", "test_chgrp_symlink2root"], timeout: 5s)?
+  let r1 = uu.invoke(s, "chgrp", ["--preserve-root", "-HR", group_name, "test_chgrp_symlink2root"], timeout: 5s)?
   uu.fails(r1)
   uu.stderr_is(r1, "chgrp: it is dangerous to operate recursively on 'test_chgrp_symlink2root' (same as '/')\nchgrp: use --no-preserve-root to override this failsafe\n")
   uu.remove(s, "test_chgrp_symlink2root")
   uu.symlink(s, "///", "test_chgrp_symlink2root")
-  let r2 = uu.invoke(s, "chgrp", ["--preserve-root", "-HR", "bin", "test_chgrp_symlink2root"], timeout: 5s)?
+  let r2 = uu.invoke(s, "chgrp", ["--preserve-root", "-HR", group_name, "test_chgrp_symlink2root"], timeout: 5s)?
   uu.fails(r2)
   uu.stderr_is(r2, "chgrp: it is dangerous to operate recursively on 'test_chgrp_symlink2root' (same as '/')\nchgrp: use --no-preserve-root to override this failsafe\n")
   uu.remove(s, "test_chgrp_symlink2root")
   uu.symlink(s, "////dev//../../../../", "test_chgrp_symlink2root")
-  let r3 = uu.invoke(s, "chgrp", ["--preserve-root", "-HR", "bin", "test_chgrp_symlink2root"], timeout: 5s)?
+  let r3 = uu.invoke(s, "chgrp", ["--preserve-root", "-HR", group_name, "test_chgrp_symlink2root"], timeout: 5s)?
   uu.fails(r3)
   uu.stderr_is(r3, "chgrp: it is dangerous to operate recursively on 'test_chgrp_symlink2root' (same as '/')\nchgrp: use --no-preserve-root to override this failsafe\n")
   uu.remove(s, "test_chgrp_symlink2root")
   uu.symlink(s, uu.at(s, "..//../../..//../..//../../../../../../../../").display(), "test_chgrp_symlink2root")
-  let r4 = uu.invoke(s, "chgrp", ["--preserve-root", "-HR", "bin", "test_chgrp_symlink2root"], timeout: 5s)?
+  let r4 = uu.invoke(s, "chgrp", ["--preserve-root", "-HR", group_name, "test_chgrp_symlink2root"], timeout: 5s)?
   uu.fails(r4)
   uu.stderr_is(r4, "chgrp: it is dangerous to operate recursively on 'test_chgrp_symlink2root' (same as '/')\nchgrp: use --no-preserve-root to override this failsafe\n")
   uu.remove(s, "test_chgrp_symlink2root")
   uu.symlink(s, uu.at(s, ".//../../../../../../..//../../../../../../../").display(), "test_chgrp_symlink2root")
-  let r5 = uu.invoke(s, "chgrp", ["--preserve-root", "-HR", "bin", "test_chgrp_symlink2root"], timeout: 5s)?
+  let r5 = uu.invoke(s, "chgrp", ["--preserve-root", "-HR", group_name, "test_chgrp_symlink2root"], timeout: 5s)?
   uu.fails(r5)
   uu.stderr_is(r5, "chgrp: it is dangerous to operate recursively on 'test_chgrp_symlink2root' (same as '/')\nchgrp: use --no-preserve-root to override this failsafe\n")
   uu.remove(s, "test_chgrp_symlink2root")
   uu.symlink(s, "///dev", "test_chgrp_symlink2root")
-  let r6 = uu.invoke(s, "chgrp", ["--preserve-root", "-HR", "bin", ".//test_chgrp_symlink2root/..//..//../../"], timeout: 5s)?
+  let r6 = uu.invoke(s, "chgrp", ["--preserve-root", "-HR", group_name, ".//test_chgrp_symlink2root/..//..//../../"], timeout: 5s)?
   uu.fails(r6)
   uu.stderr_is(r6, "chgrp: it is dangerous to operate recursively on './/test_chgrp_symlink2root/..//..//../../' (same as '/')\nchgrp: use --no-preserve-root to override this failsafe\n")
   uu.symlink(s, "/", "__root__")
-  let r7 = uu.invoke(s, "chgrp", ["--preserve-root", "-R", "bin", "__root__/."], timeout: 5s)?
+  let r7 = uu.invoke(s, "chgrp", ["--preserve-root", "-R", group_name, "__root__/."], timeout: 5s)?
   uu.fails(r7)
   uu.stderr_is(r7, "chgrp: it is dangerous to operate recursively on '__root__/.' (same as '/')\nchgrp: use --no-preserve-root to override this failsafe\n")
 }
@@ -156,10 +158,12 @@ test test_uu_chgrp_preserve_root_symlink_cwd_root { |ctx|
 test test_uu_chgrp_reference { |ctx|
   let s = uu.scene(ctx)?
   if unix.id()?.egid == 0 { test.skip("requires a non-root effective group") }
-  let r = uu.invoke(s, "chgrp", ["-v", "--reference=/etc/passwd", "/etc"])?
+  let target = if system.uname()?.sysname == "Linux" { "/etc" } else { "restricted" }
+  if target == "restricted" { uu.touch(s, target) }
+  let r = uu.invoke(s, "chgrp", ["-v", "--reference=/etc/passwd", target])?
   uu.fails(r)
-  uu.stderr_contains(r, "chgrp: changing group of '/etc': Operation not permitted\n")
-  uu.stdout_contains(r, "failed to change group of '/etc' from ")
+  uu.stderr_contains(r, f"chgrp: changing group of '{target}': Operation not permitted\n")
+  uu.stdout_contains(r, f"failed to change group of '{target}' from ")
 
 }
 
@@ -193,6 +197,7 @@ test test_uu_chgrp_reference_last { |ctx|
 
 # origin: uutils test_chgrp::test_big_p
 test test_uu_chgrp_big_p { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no Linux /proc/self descriptor tree"); return }
   let s = uu.scene(ctx)?
   if unix.id()?.egid == 0 { test.skip("requires a non-root effective group") }
   let r = uu.invoke(s, "chgrp", ["-RP", "bin", "/proc/self/cwd"])?
@@ -203,6 +208,7 @@ test test_uu_chgrp_big_p { |ctx|
 
 # origin: uutils test_chgrp::test_big_h
 test test_uu_chgrp_big_h { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no Linux /proc/self descriptor tree"); return }
   let s = uu.scene(ctx)?
   if unix.id()?.egid == 0 { test.skip("requires a non-root effective group") }
   let r = uu.invoke(s, "chgrp", ["-RH", "bin", "/proc/self/fd"])?
@@ -248,7 +254,11 @@ test test_uu_chgrp_verbosity_messages { |ctx|
 test test_uu_chgrp_chgrp_non_utf8_paths { |ctx|
   let s = uu.scene(ctx)?
   let filename = uu.at_bytes(s, b"\xff\xfe")?
-  filename.write(b"test content")
+  let written = filename.write(b"test content")
+  if let Err(failure) = written {
+    if system.uname()?.sysname == "Darwin" and failure.errno == 92 { test.skip("filesystem rejects non-UTF-8 names with EILSEQ"); return }
+  }
+  written?
   let gid = unix.id()?.egid
   let r = uu.invoke_paths(s, "chgrp", [fp"{gid}", b"\xff\xfe" as Path])?
   uu.succeeds(r)
@@ -267,6 +277,7 @@ test test_uu_chgrp_chgrp_recursive_on_file { |ctx|
 
 # origin: uutils test_chgrp::test_chgrp_exit_code_not_being_overwritten_by_last_file
 test test_uu_chgrp_chgrp_exit_code_not_being_overwritten_by_last_file { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = uu.scene(ctx)?
   uu.mkdir(s, "dir")
   uu.mkdir(s, "dir/a")
@@ -283,6 +294,7 @@ test test_uu_chgrp_chgrp_exit_code_not_being_overwritten_by_last_file { |ctx|
 
 # origin: uutils test_chgrp::verbose_missing_file_write_error_is_reported_not_panic
 test test_uu_chgrp_verbose_missing_file_write_error_is_reported_not_panic { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   let gid = unix.id()?.egid
   let r = uu.invoke(s, "chgrp", ["--verbose", f"{gid}", "does-not-exist"], stdout: p"/dev/full")?

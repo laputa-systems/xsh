@@ -3,12 +3,12 @@
 ##! The layout follows fdu: a reversed title strip, two panes that are side by
 ##! side or stacked, a status strip that leads with the entry count, and a
 ##! centered modal for help and filtering.
+use core.lib.fdu_delete as delete
+use core.lib.fdu_model as model
+use tui
 use tui_browser as browser
 use tui_colors as colors
 use tui_surface
-use tui
-use core.lib.fdu_model as model
-use core.lib.fdu_delete as delete
 
 ## Selects which size a row reports.
 export enum SizeMode { Allocated, Apparent }
@@ -86,28 +86,20 @@ export pure matches_filter(node: model.Node, filter: Str) -> Bool {
 ## Returns the rows of one directory that pass the filter.
 export pure visible_rows(tree: model.Tree, directory: Int, filter: Str, sort: SortMode, size: SizeMode) -> List[Int] {
   let rows = list_rows(tree, directory, sort, size)
-  if filter == "" {
-    return rows
-  }
+  return rows when filter == ""
   [id for id in rows if matches_filter(tree.nodes[id], filter)]
 }
 
 ## Returns the marked directory that already covers `id`, if any.
 export pure covering_mark(view: View) -> Int? {
-  if view.current in view.browser.marked_set {
-    return view.current
-  }
+  return view.current when view.current in view.browser.marked_set
   model.marked_ancestor(view.tree, view.current, view.browser.marked_set)
 }
 
 pure percent_column(node: model.Node, mode: SizeMode, total: Int) -> Str {
-  if node.state == model.Mount or node.state == model.Alias {
-    return "       "
-  }
+  return "       " when node.state == .Mount or node.state == .Alias
   let value = size_of(node, mode)
-  if total == 0 {
-    return "  0.0% "
-  }
+  return "  0.0% " when total == 0
   let tenths = (value * 1000 + total / 2) / total
   let whole = tenths / 10
   let fraction = tenths % 10
@@ -120,7 +112,7 @@ pure bar_column(node: model.Node, mode: SizeMode, total: Int, cells: Int) -> Str
   return "" when cells == 0
   let value = size_of(node, mode)
   var filled = 0
-  if node.state != model.Mount and node.state != model.Alias and total != 0 and value != 0 {
+  if node.state != .Mount and node.state != .Alias and total != 0 and value != 0 {
     let rounded = (value * cells + total / 2) / total
     filled = if rounded < 1 { 1 } else if rounded > cells { cells } else { rounded }
   }
@@ -143,14 +135,14 @@ pure state_size(node: model.Node, mode: SizeMode) -> Str {
   match node.state {
     model.Mount => "mount"
     model.Alias => "alias"
-    model.Incomplete | model.Stale => f"~{tui_surface.format_size(size_of(node, mode))}"
+    model.Incomplete | .Stale => f"~{tui_surface.format_size(size_of(node, mode))}"
     else => tui_surface.format_size(size_of(node, mode))
   }
 }
 
 pure kind_suffix(node: model.Node) -> Str {
   match node.kind {
-    model.Directory | model.Root => "/"
+    model.Directory | .Root => "/"
     model.Symlink => "@"
     else => ""
   }
@@ -158,7 +150,7 @@ pure kind_suffix(node: model.Node) -> Str {
 
 pure entry_kind(node: model.Node) -> colors.EntryKind {
   match node.kind {
-    model.Directory | model.Root => colors.Directory
+    model.Directory | .Root => colors.Directory
     model.Symlink => colors.Symlink
     model.File => colors.Regular
     model.Other => colors.Other
@@ -168,12 +160,10 @@ pure entry_kind(node: model.Node) -> colors.EntryKind {
 ## Returns a row's base style from marks, states, and LS_COLORS.
 export pure row_style(view: View, id: Int) -> colors.Style {
   let node = view.tree.nodes[id]
-  if id in view.browser.marked_set {
-    return colors.RED
-  }
+  return colors.RED when id in view.browser.marked_set
   match node.state {
-    model.Incomplete | model.Stale => colors.YELLOW
-    model.Mount | model.Alias => colors.RED
+    model.Incomplete | .Stale => colors.YELLOW
+    model.Mount | .Alias => colors.RED
     else => colors.style_for(view.colors, node.name, entry_kind(node))
   }
 }
@@ -184,9 +174,7 @@ pure padded(value: Str, width: Int) -> Str {
 
 pure right(value: Str, width: Int) -> Str {
   let used = tui.cell_width(value)
-  if used >= width {
-    return value
-  }
+  return value when used >= width
   tui_surface.repeated(" ", width - used) + value
 }
 
@@ -276,7 +264,7 @@ export proc render(view: View, columns: Int, rows: Int, now: Int) -> Result[Rend
     let marked = render_marked(screen, parts[1], {...view, browser: normalized}, marked_top, now)
     screen = marked.screen
     marked_top = marked.top
-  } else if normalized.focus == browser.Marked {
+  } else if normalized.focus == .Marked {
     let marked = render_marked(screen, pane_area, {...view, browser: normalized}, marked_top, now)
     screen = marked.screen
     marked_top = marked.top
@@ -316,9 +304,7 @@ export proc render(view: View, columns: Int, rows: Int, now: Int) -> Result[Rend
 }
 
 pure percent_text(value: Int, total: Int) -> Str {
-  if total == 0 {
-    return "0.0"
-  }
+  return "0.0" when total == 0
   let tenths = (value * 1000 + total / 2) / total
   f"{tenths / 10}.{tenths % 10}"
 }
@@ -342,7 +328,7 @@ pure quoted(text: Str) -> Str {
 }
 
 pure render_browser(screen: tui_surface.CellScreen, area: tui_surface.Rect, view: View, initial_top: Int, now: Int) -> PaneFrame {
-  let focused = view.browser.focus == browser.Browser
+  let focused = view.browser.focus == .Browser
   let node = view.tree.nodes[view.current]
   let total = size_of(node, view.size_mode)
   let relative = model.relative_display(view.tree, view.current)
@@ -372,9 +358,7 @@ pure render_rows(
   now: Int,
 ) -> PaneFrame {
   var current = screen
-  if area.height == 0 {
-    return {screen: current, top: start}
-  }
+  return {screen: current, top: start} when area.height == 0
   let width = area.width
   let show_percent = width >= 52
   let bar_cells = if width >= 63 { BAR_CELLS_WIDE } else if width >= 58 { BAR_CELLS_NARROW } else { 0 }
@@ -382,9 +366,7 @@ pure render_rows(
   let covered = covering_mark(view)
   for offset in range(area.height) {
     let index = start + offset
-    if index >= view.rows.len() {
-      break
-    }
+    break when index >= view.rows.len()
     let id = view.rows[index]
     let node = view.tree.nodes[id]
     let mark = if id in view.browser.marked_set { "[x]" } else if covered != null { "[=]" } else { "   " }
@@ -392,7 +374,7 @@ pure render_rows(
     let size_text = state_size(node, view.size_mode)
     let percent = if show_percent { percent_column(node, view.size_mode, directory_total) } else { "" }
     let bar = bar_column(node, view.size_mode, directory_total, bar_cells)
-    let link = if node.nlink > 1 and node.kind != model.Directory and node.kind != model.Root { "*" } else { " " }
+    let link = if node.nlink > 1 and node.kind != .Directory and node.kind != .Root { "*" } else { " " }
     let age = tui_surface.format_age(node.modified, now)
     let suffix = kind_suffix(node)
     let prefix = f"{mark} {marker}{right(size_text, SIZE_COLUMN_WIDTH)} {percent}{bar}{link}{right(age, AGE_COLUMN_WIDTH)} "
@@ -408,7 +390,7 @@ pure render_rows(
 }
 
 pure render_marked(screen: tui_surface.CellScreen, area: tui_surface.Rect, view: View, initial_top: Int, now: Int) -> PaneFrame {
-  let focused = view.browser.focus == browser.Marked
+  let focused = view.browser.focus == .Marked
   var total = 0
   for id in view.browser.marks {
     total += size_of(view.tree.nodes[id], view.size_mode)
@@ -428,9 +410,7 @@ pure render_marked(screen: tui_surface.CellScreen, area: tui_surface.Rect, view:
     let lines = ["Nothing is marked.", "d marks the selected entry."]
     var current = bordered.screen
     for index in range(lines.len()) {
-      if index >= bordered.inner.height {
-        break
-      }
+      break when index >= bordered.inner.height
       current = apply_rect(
         current,
         {x: bordered.inner.x, y: bordered.inner.y + index, width: bordered.inner.width, height: 1},
@@ -445,9 +425,7 @@ pure render_marked(screen: tui_surface.CellScreen, area: tui_surface.Rect, view:
   let width = bordered.inner.width
   for offset in range(bordered.inner.height) {
     let index = window.start + offset
-    if index >= view.browser.marks.len() {
-      break
-    }
+    break when index >= view.browser.marks.len()
     let id = view.browser.marks[index]
     let node = view.tree.nodes[id]
     let marker = state_marker(node.state)

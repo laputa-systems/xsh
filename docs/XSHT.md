@@ -212,6 +212,41 @@ rechecked; a fix is declined if it adds checker diagnostics or drops comments.
 that command. `xsht lint --list` prints the catalog used by the generated
 [lint reference](reference/lints.md).
 
+`lint.unused-callable` reports an unexported callable that no bundle entry
+reaches. A `proc main` or `cli main` is an entry in every module, including one
+the bundle imports, because the same file may also run as a script; native
+tests are entries only in the entry script.
+
+`lint.unused-const` reports a private top-level constant that is never read.
+Exported constants are part of the module interface and are not reported by this rule.
+
+`lint.unused-export` is the workspace counterpart: it reports an exported
+declaration that no module in the discovered workspace references. It resolves
+module aliases from `use ... as ...` and `namespace.Name` references in values,
+types, signatures, enum variants and error families, and it follows re-export
+chains, so a reference from another module's exported binding keeps its target
+live. Same-named exports in different modules stay distinct because every
+reference resolves through the importing module's alias to exactly one module.
+An export that only test modules use, or that only its own module uses, is
+reported separately as a note when the rule is selected with
+`--only lint.unused-export`; a default run reports only exports that nothing
+references. `[dead-code] public-api` declares modules whose exports are a
+published interface consumed outside the project, as glob patterns relative to
+the configuration directory; the rule reports nothing in them. This repository
+declares `stdlib/**/*.xsh` and `core/lib/**/*.xsh` that way. A module named by a
+literal `module.load(p"PATH")` path is reached at run time, so its exports are
+not reported either; a computed path cannot be recognized and should be
+declared with `public-api`. A proc named `main` is invoked by the runner, so it
+is an entry rather than an import, and a `--fix` run leaves the workspace
+analysis to the next ordinary lint because its rewrites can change which
+modules reference an export. A module that exports every required entry of a
+`module { ... }` contract is treated as implementing it, and only that module's
+exports named by the contract are dynamic interface names; a module that does
+not implement the contract is reported normally. A contract with no required
+entry cannot identify an implementer and is ignored. An unresolved import
+exempts only the members reached through its alias, such as `alias.name`,
+because that is the reference the rule cannot follow.
+
 `lint.prefer-inferred-proc-return` remains opt-in. A private return annotation
 can make a helper's result easier to read even when inference preserves its
 type. The rule proves equality of checked facts before offering a deletion.
@@ -245,12 +280,32 @@ diagnostics remain compiler diagnostics; they are not reported as missing IDs.
 Invalid unselected modules do not block an exact set. Selected declarations in
 the same source module share one prepared program.
 
+`--cov` reports statement-derived line and trace-derived API coverage; `--cov-json PATH` writes
+its structured report. `api_hits` counts distinct test IDs in `tests` and
+trace events in `events`. Each `source_coverage` entry has `denominator_basis`
+(`ast` or fallback `lines`), `executable_line_numbers`, and `line_tests`, an
+object mapping line numbers to test IDs. `branches` lists source byte offsets,
+the starting line, kind and an `arms` object of execution counts, including
+zero counts for untaken outcomes. `total_branch_arms` and `covered_branch_arms`
+count possible and taken outcomes for the file. `source_totals_by_basis` keeps the two
+denominators separate. Source `category` is `root` or `outside_root`;
+`unavailable_sources` lists unreadable observed sources and their known hits.
+`test_collection` maps selected IDs to `complete`, `incomplete`, or `missing`;
+these statuses describe the traces the harness can observe. Totals are lower
+bounds when a selected trace is incomplete or missing. A nested child
+killed before it writes its trace cannot currently be detected.
+
+Fused scanner loops report their entire source span as executed once per fused node run.
+Branch points within that span are reported as `fused`, neither taken nor not
+taken; `fused_branch_points` counts them separately from covered branch arms.
+
 `--events-jsonl PATH` creates a new file and refuses existing files or symlinks.
 It cannot combine with `--list`. Each newline-terminated schema-1 object has
 `schema`, `run_id`, and `event`. The stream contains:
 
-- `run_started` with the sorted `selected` ID array.
-- `case_started` with `case_id` when a test is admitted.
+- `run_started` with the sorted `selected` ID array and integer `workers` count.
+- `case_started` with `case_id`, zero-based `worker`, and integer
+  `start_offset_ns` since the run started when a test is admitted.
 - `case_finished` with `case_id`, `outcome`, `reason`, and integer `duration_ns`.
   Outcomes are `passed`, `failed`, `skipped`, `timed_out`, `cancelled`, or
   `not_executed`. A reason is null for success, or an object with `kind` and
@@ -317,3 +372,43 @@ bindings, and a metavariable in a binding position matches any loop binding.
 source text. Its `--dry-run` prints proposed replacements without writing
 files. It does not format; run `xsht fmt` afterwards. See
 [Architecture](ARCHITECTURE.md) for AST and CST invariants.
+
+## Profile a script
+
+Run `xsht profile --json profile.json --folded profile.folded script.xsh -- arg`
+to collect call attribution. The command prints sites ordered by exclusive time
+and preserves the script's output. `--json` writes a report in the
+`xsht-profile/1` format. `--folded` writes stack paths and exclusive nanoseconds. The JSON also includes `critical_path`, a largest-inclusive-child walk of the main-thread stack paths, ending at the critical worker when it reaches a parallel stage. Worker frame paths are not separated by worker, so the walk stops there.
+
+`stages` reports each observed parallel stage's executions, items, workers, per-worker item counts and timings, critical time, busy-time imbalance, parent setup, spawn and wait, and buffered result count. Parent setup runs from after the input-size pass to scope entry; spawn runs through the last worker spawn; wait covers the rest of the scope. Times are nanoseconds. Repeated executions sum counts and worker timings; critical time is the maximum. Worker setup starts at thread entry; per-worker slot cloning is included in parent spawn. `buffered_bytes` and `input_bytes` sum per-item structural retained-size estimates, and `buffered_item_max_bytes` is the largest result estimate. Repeated executions sum the totals and take the maximum item size. Each item walk counts shared Arc payloads once, but sharing across items is counted separately. Strings and byte views count their entire backing payload; vectors count capacity, maps and sets count entry storage and nested values, and scalars count zero. The estimate excludes allocator metadata, B-tree node overhead, Arc headers, and opaque resource internals; it is not allocator-exact or RSS. `worker_alloc_peak_bytes` is the maximum thread-local allocation pressure for each worker slot across executions, not RSS or a concurrent live total. Cross-thread frees debit the freeing thread, not the allocating site. `unobserved` lists remaining gaps. Parallel worker timings overlap and must not be added to parent time.
+The report's `complete` field is false when attribution was dropped. Parallel
+worker wall times are overlapping regions; the parent records its wait as blocked.
+
+Run `xsht profile --compare base.json new.json --threshold 10` to compare sites.
+The default threshold is 10 percent. A matched site's exclusive time is marked
+regressed only when its increase exceeds both the threshold and ten times the
+larger calibration cost times the larger call count. Added and removed sites are
+listed. The command exits 1 for regressions and 0 otherwise; `--json PATH` also
+writes the comparison.
+
+A site identifies a function definition and call span, or a host call span.
+The report records calls, inclusive and exclusive wall nanoseconds, blocked
+nanoseconds, allocation count, allocation bytes, and caller-to-callee edges.
+Allocation totals include allocations in nested calls. Inclusive time includes
+blocked time and nested calls. Blocked time includes waits in nested calls.
+Dynamic module loads name the canonical path relative to the working directory when
+possible. Their `module-prepare` and `module-init` children measure preparation
+and top-level execution; cached loads omit the corresponding child. Preparation
+has `parse`, `check`, and `lower` phase children; remaining preparation work is
+exclusive time on the parent. The calibration value estimates the cost of a
+profiling enter or exit hook.
+
+Blocked time counts waits made by the evaluator, including sleep, child waits,
+network waits, and process-stream reads. A streamed process lifetime is an
+overlapping opaque region: the evaluator may run consumer code while the
+process exists. The lifetime is never subtracted from exclusive time.
+
+Parallel worker attribution is not collected in this version. Each parallel
+stage increments `completeness.dropped`; treat a nonzero value as incomplete.
+Spawned-child opaque intervals end when the evaluator takes the handle for a
+wait or cleanup, so they describe observed overlap rather than exact exit time.

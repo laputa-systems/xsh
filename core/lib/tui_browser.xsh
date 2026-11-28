@@ -124,12 +124,8 @@ export pure cursor_index(state: State, entries: List[Int]) -> Int? {
 
 ## Keeps the cursor on a listed row after the row set changes.
 export pure reconcile(state: State, entries: List[Int]) -> State {
-  if entries.is_empty() {
-    return {...state, cursor: null}
-  }
-  if cursor_index(state, entries) == null {
-    return {...state, cursor: entries[0]}
-  }
+  return {...state, cursor: null} when entries.is_empty()
+  return {...state, cursor: entries[0]} when cursor_index(state, entries) == null
   state
 }
 
@@ -140,22 +136,17 @@ export pure select(state: State, entries: List[Int], id: Int) -> State {
 }
 
 pure extend_range(state: State, entries: List[Int]) -> State {
-  if state.range_anchor == null or state.cursor == null {
-    return state
-  }
-  let anchor = state.range_anchor ?? 0
-  let target = state.cursor ?? 0
-  var anchor_at: Int? = null
-  var target_at: Int? = null
+  return state when state.range_anchor == null or state.cursor == null
+  let {range_anchor: anchor, cursor: target, ..} = state
+  var anchor_at = null
+  var target_at = null
   for index in range(entries.len()) {
     if entries[index] == anchor { anchor_at = index }
     if entries[index] == target { target_at = index }
   }
-  if anchor_at == null or target_at == null {
-    return state
-  }
-  let first = anchor_at ?? 0
-  let last = target_at ?? 0
+  return state when anchor_at == null or target_at == null
+  let first = anchor_at
+  let last = target_at
   let start = if first < last { first } else { last }
   let stop = if first < last { last } else { first }
   var marks = state.marks
@@ -224,9 +215,7 @@ export pure toggle_mark(state: State, entries: List[Int]) -> State {
 
 ## Starts or ends range mode; starting marks the cursor row as the anchor.
 export pure toggle_range(state: State) -> State {
-  if state.range_mode {
-    return {...state, range_mode: false, range_anchor: null}
-  }
+  return {...state, range_mode: false, range_anchor: null} when state.range_mode
   guard let cursor = state.cursor else {
     return state
   }
@@ -257,9 +246,7 @@ export pure clear_marks(state: State) -> State {
 ## Removes the marked-pane cursor's mark and clamps the pane cursor.
 export pure unmark_at_cursor(state: State) -> State {
   let at = state.marked_cursor ?? 0
-  if at < 0 or at >= state.marks.len() {
-    return state
-  }
+  return state when at < 0 or at >= state.marks.len()
   let remaining: List[Int] = collect {
     for index in range(state.marks.len()) {
       yield state.marks[index] when index != at
@@ -288,8 +275,8 @@ export pure marker(marked: Bool, covered: Bool) -> Str {
 ## Maps the browser keys shared by file and object browsers to intents.
 export pure browse_intent(key: input.Key) -> Intent? {
   match key {
-    input.Up | input.Text("k") => MoveUp
-    input.Down | input.Text("j") => MoveDown
+    input.Up | .Text("k") => MoveUp
+    input.Down | .Text("j") => MoveDown
     input.PageUp => PageUp
     input.PageDown => PageDown
     input.Home => Home

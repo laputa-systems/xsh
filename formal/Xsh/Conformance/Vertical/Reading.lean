@@ -13,14 +13,168 @@ structure StateLE (s F : LoweringState) : Prop where
   extra : s.extra <+: F.extra
   ops : s.ops <+: F.ops
   blocks : s.blocks <+: F.blocks
+  strings : s.rows.any (fun row => row.tag == .exprRecord) = true → s.strings <+: F.strings
+  names : s.rows.any (fun row => row.tag == .exprRecord) = true → s.names <+: F.names
 
 theorem StateLE.refl (s : LoweringState) : StateLE s s :=
-  ⟨List.prefix_refl _, List.prefix_refl _, List.prefix_refl _, List.prefix_refl _⟩
+  ⟨List.prefix_refl _, List.prefix_refl _, List.prefix_refl _, List.prefix_refl _,
+    fun _ => List.prefix_refl _, fun _ => List.prefix_refl _⟩
 
 theorem StateLE.trans {a b c : LoweringState} (ab : StateLE a b) (bc : StateLE b c) :
-    StateLE a c :=
-  ⟨ab.rows.trans bc.rows, ab.extra.trans bc.extra, ab.ops.trans bc.ops,
-    ab.blocks.trans bc.blocks⟩
+    StateLE a c := by
+  refine ⟨ab.rows.trans bc.rows, ab.extra.trans bc.extra, ab.ops.trans bc.ops,
+    ab.blocks.trans bc.blocks, ?_, ?_⟩
+  all_goals
+    intro hasRecord
+    have later : b.rows.any (fun row => row.tag == .exprRecord) = true := by
+      obtain ⟨row, member, tagged⟩ := List.any_eq_true.mp hasRecord
+      exact List.any_eq_true.mpr ⟨row, ab.rows.subset member, tagged⟩
+    first | exact (ab.strings hasRecord).trans (bc.strings later)
+          | exact (ab.names hasRecord).trans (bc.names later)
+
+theorem intern_name_grows {name : String} {s s' : LoweringState} {word : Word32}
+    (run : Lower.internName name s = some (word, s')) :
+    s.names <+: s'.names ∧ s'.strings = s.strings ∧ s'.rows = s.rows ∧
+      s'.extra = s.extra ∧ s'.ops = s.ops ∧ s'.blocks = s.blocks ∧
+      s'.functions = s.functions ∧ s'.callable = s.callable := by
+  unfold Lower.internName at run
+  cases found : s.names.findIdx? (· == name) with
+  | some index =>
+    simp only [found] at run
+    cases decoded : Word32.decode? (index + 1) with
+    | none => simp [decoded] at run
+    | some w =>
+      simp only [decoded, Option.map_some, Option.some.injEq, Prod.mk.injEq] at run
+      obtain ⟨rfl, rfl⟩ := run
+      exact ⟨List.prefix_refl _, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | none =>
+    simp only [found] at run
+    cases decoded : Word32.decode? (s.names.length + 1) with
+    | none => simp [decoded] at run
+    | some w =>
+      simp only [decoded, Option.map_some, Option.some.injEq, Prod.mk.injEq] at run
+      obtain ⟨rfl, rfl⟩ := run
+      exact ⟨List.prefix_append _ _, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem intern_string_grows {name : String} {s s' : LoweringState} {word : Word32}
+    (run : Lower.internString name s = some (word, s')) :
+    s.strings <+: s'.strings ∧ s'.names = s.names ∧ s'.rows = s.rows ∧
+      s'.extra = s.extra ∧ s'.ops = s.ops ∧ s'.blocks = s.blocks ∧
+      s'.functions = s.functions ∧ s'.callable = s.callable := by
+  unfold Lower.internString at run
+  cases found : s.strings.findIdx? (· == name) with
+  | some index =>
+    simp only [found] at run
+    cases decoded : Word32.decode? (index + 1) with
+    | none => simp [decoded] at run
+    | some w =>
+      simp only [decoded, Option.map_some, Option.some.injEq, Prod.mk.injEq] at run
+      obtain ⟨rfl, rfl⟩ := run
+      exact ⟨List.prefix_refl _, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | none =>
+    simp only [found] at run
+    cases decoded : Word32.decode? (s.strings.length + 1) with
+    | none => simp [decoded] at run
+    | some w =>
+      simp only [decoded, Option.map_some, Option.some.injEq, Prod.mk.injEq] at run
+      obtain ⟨rfl, rfl⟩ := run
+      exact ⟨List.prefix_append _ _, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem intern_name_resolves {name : String} {s s' : LoweringState} {word : Word32}
+    (run : Lower.internName name s = some (word, s')) :
+    word.val ≠ 0 ∧ s'.names[word.val - 1]? = some name := by
+  unfold Lower.internName at run
+  cases found : s.names.findIdx? (· == name) with
+  | some index =>
+    simp only [found] at run
+    cases decoded : Word32.decode? (index + 1) with
+    | none => simp [decoded] at run
+    | some w =>
+      simp only [decoded, Option.map_some, Option.some.injEq, Prod.mk.injEq] at run
+      obtain ⟨rfl, rfl⟩ := run
+      have value : w.val = index + 1 := by
+        unfold Word32.decode? at decoded
+        split at decoded
+        · cases decoded; rfl
+        · simp at decoded
+      have ⟨within, same, _⟩ := List.findIdx?_eq_some_iff_getElem.mp found
+      refine ⟨by omega, ?_⟩
+      rw [value, Nat.add_sub_cancel, List.getElem?_eq_getElem within]
+      simpa using same
+  | none =>
+    simp only [found] at run
+    cases decoded : Word32.decode? (s.names.length + 1) with
+    | none => simp [decoded] at run
+    | some w =>
+      simp only [decoded, Option.map_some, Option.some.injEq, Prod.mk.injEq] at run
+      obtain ⟨rfl, rfl⟩ := run
+      have value : w.val = s.names.length + 1 := by
+        unfold Word32.decode? at decoded
+        split at decoded
+        · cases decoded; rfl
+        · simp at decoded
+      refine ⟨by omega, ?_⟩
+      simp [value]
+
+theorem intern_string_resolves {name : String} {s s' : LoweringState} {word : Word32}
+    (run : Lower.internString name s = some (word, s')) :
+    word.val ≠ 0 ∧ s'.strings[word.val - 1]? = some name := by
+  unfold Lower.internString at run
+  cases found : s.strings.findIdx? (· == name) with
+  | some index =>
+    simp only [found] at run
+    cases decoded : Word32.decode? (index + 1) with
+    | none => simp [decoded] at run
+    | some w =>
+      simp only [decoded, Option.map_some, Option.some.injEq, Prod.mk.injEq] at run
+      obtain ⟨rfl, rfl⟩ := run
+      have value : w.val = index + 1 := by
+        unfold Word32.decode? at decoded
+        split at decoded
+        · cases decoded; rfl
+        · simp at decoded
+      have ⟨within, same, _⟩ := List.findIdx?_eq_some_iff_getElem.mp found
+      refine ⟨by omega, ?_⟩
+      rw [value, Nat.add_sub_cancel, List.getElem?_eq_getElem within]
+      simpa using same
+  | none =>
+    simp only [found] at run
+    cases decoded : Word32.decode? (s.strings.length + 1) with
+    | none => simp [decoded] at run
+    | some w =>
+      simp only [decoded, Option.map_some, Option.some.injEq, Prod.mk.injEq] at run
+      obtain ⟨rfl, rfl⟩ := run
+      have value : w.val = s.strings.length + 1 := by
+        unfold Word32.decode? at decoded
+        split at decoded
+        · cases decoded; rfl
+        · simp at decoded
+      refine ⟨by omega, ?_⟩
+      simp [value]
+
+theorem record_row_mono {s F : LoweringState} (le : StateLE s F)
+    (present : s.rows.any (fun row => row.tag == .exprRecord) = true) :
+    F.rows.any (fun row => row.tag == .exprRecord) = true := by
+  obtain ⟨row, member, tagged⟩ := List.any_eq_true.mp present
+  exact List.any_eq_true.mpr ⟨row, le.rows.subset member, tagged⟩
+
+theorem string_mono {s F : LoweringState} (le : StateLE s F)
+    (present : s.rows.any (fun row => row.tag == .exprRecord) = true)
+    {index : Nat} {name : String} (found : s.strings[index]? = some name) :
+    F.strings[index]? = some name := by
+  obtain ⟨more, same⟩ := le.strings present
+  have within := (List.getElem?_eq_some_iff.mp found).1
+  rw [← same, List.getElem?_append_left within]
+  exact found
+
+theorem name_mono {s F : LoweringState} (le : StateLE s F)
+    (present : s.rows.any (fun row => row.tag == .exprRecord) = true)
+    {index : Nat} {name : String} (found : s.names[index]? = some name) :
+    F.names[index]? = some name := by
+  obtain ⟨more, same⟩ := le.names present
+  have within := (List.getElem?_eq_some_iff.mp found).1
+  rw [← same, List.getElem?_append_left within]
+  exact found
 
 def LoweringState.tables (s : LoweringState) : Tables :=
   ⟨(s.rows.map fun row => row.tag.word).toArray,
@@ -28,7 +182,7 @@ def LoweringState.tables (s : LoweringState) : Tables :=
 
 def LoweringState.context (s : LoweringState) (callees : List (Option Callee)) :
     MeaningContext :=
-  ⟨s.tables, s.ops, s.blocks, callees⟩
+  ⟨s.tables, s.ops, s.blocks, callees, s.strings, s.names⟩
 
 @[simp] theorem context_tables (s : LoweringState) (callees : List (Option Callee)) :
     (s.context callees).tables = s.tables := rfl
@@ -187,6 +341,30 @@ theorem reads_param {F : LoweringState} {callees : List (Option Callee)} {row sl
   | succ fuel =>
     simp [expression?, readInstruction_of_rowAt at_]
 
+theorem reads_field {F : LoweringState} {callees : List (Option Callee)}
+    {row base label span slot : Word32} {name : String}
+    (at_ : F.RowAt row.val .exprField [base, label, span])
+    (before : base.val < row.val) (named : label.val ≠ 0)
+    (baseAt : F.RowAt base.val .exprParam [slot])
+    (found : F.strings[label.val - 1]? = some name) :
+    Reads F callees row (.fieldRead (NameId.mk slot) name) := by
+  intro fuel above
+  cases fuel with
+  | zero => omega
+  | succ fuel =>
+    have nonzero : label ≠ 0 := fun h => named (by simp [h])
+    simp [expression?, readInstruction_of_rowAt at_, before, nonzero,
+      readInstruction_of_rowAt baseAt, LoweringState.context, found]
+
+theorem body_record_return {context : MeaningContext} {binding returned slot value annotation : Word32}
+    {record : RecordLocal} {expression : BaseExpr}
+    (bindingAt : readInstruction? context.tables binding = some (.stmtLet, [slot, value, annotation]))
+    (noPropagation : propagationOf? context binding = none)
+    (recordRead : recordLocalOf? context binding = some record)
+    (returnRead : returnExpression? context returned = some expression) :
+    body? context [binding, returned] = some ([], none, none, expression, some record) := by
+  simp [body?, bodyStep, bindingAt, noPropagation, recordRead, returnRead]
+
 theorem reads_binary {F : LoweringState} {callees : List (Option Callee)}
     {row op left right span : Word32} {operation : FragmentOp} {first second : BaseExpr}
     (at_ : F.RowAt row.val .exprBinary [op, left, right, span])
@@ -288,8 +466,8 @@ theorem int_reads_slot {F : LoweringState} {callees : List (Option Callee)} {row
     simp [intExpression?, readInstruction_of_rowAt at_]
 
 theorem int_reads_binary {F : LoweringState} {callees : List (Option Callee)}
-    {row op left right : Word32} {operation : FragmentOp} {first second : BaseExpr}
-    (at_ : F.RowAt row.val .intBinary [op, left, right])
+    {row op left right span : Word32} {operation : FragmentOp} {first second : BaseExpr}
+    (at_ : F.RowAt row.val .intBinary [op, left, right, span])
     (leftBefore : left.val < row.val) (rightBefore : right.val < row.val)
     (pooled : F.ops[op.val]? = some operation) (arithmetic : operation.isComparison = false)
     (readsLeft : IntReads F callees left first) (readsRight : IntReads F callees right second) :

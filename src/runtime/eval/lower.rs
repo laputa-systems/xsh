@@ -31,7 +31,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::lowered_ops::{
-    lowered_binary_op, lowered_value_matches,
+    checked_int_binary, lowered_binary_op, lowered_value_matches,
 };
 use super::{
     DeferKind, CheckedPatternField, CheckedPatternVariantKey, CheckedPatternVariantKind,
@@ -73,6 +73,21 @@ pub(super) struct SlotScope {
 enum PhysicalReadContract<'a> {
     Stored(&'a Type),
     OptionalPayload(&'a Type),
+}
+
+enum LoweredContract<'t> {
+    Storage(&'t Type),
+    Checked(std::borrow::Cow<'t, Type>),
+}
+
+impl LoweredContract<'_> {
+    fn ty(&self) -> &Type {
+        match self { Self::Storage(ty) => ty, Self::Checked(ty) => ty }
+    }
+
+    fn into_type(self) -> Type {
+        match self { Self::Storage(ty) => ty.clone(), Self::Checked(ty) => ty.into_owned() }
+    }
 }
 
 pub(super) fn only_optional_read_narrowing(stored: &Type, checked: &Type) -> bool {
@@ -244,6 +259,7 @@ mod control;
 mod names;
 mod patterns;
 mod pipeline;
+mod reachable_imports;
 mod scalar;
 mod types;
 mod values;
@@ -624,6 +640,8 @@ pub(in crate::runtime::eval) fn probe_compact_lower_constructed_bodies_in_scope(
         stdlib_linkage: StdlibLowerLinkage::Local,
         function_defs: Rc::new(RefCell::new(None)),
         scratch: Rc::new(RefCell::new(BuildScratch { producer_demand: Some(super::ProducerDemand::Absent), ..BuildScratch::default() })),
+        global_bindings: None,
+        pass_memo: Default::default(),
     };
     probe.probe_program();
     probe.output
@@ -645,6 +663,7 @@ pub(in crate::runtime::eval) enum StdlibLowerLinkage {
 pub(in crate::runtime::eval) struct CompactRootScope<'a> {
     root_statements: ArenaRange,
     modules: Vec<&'a ArenaUserModule>,
+    unreachable_functions: Rc<FxHashSet<FunctionDefId>>,
 }
 
 impl<'a> CompactRootScope<'a> {
@@ -652,6 +671,7 @@ impl<'a> CompactRootScope<'a> {
         Self {
             root_statements: program.statements,
             modules: program.modules.iter().collect(),
+            unreachable_functions: Rc::default(),
         }
     }
 
@@ -659,7 +679,17 @@ impl<'a> CompactRootScope<'a> {
         Self {
             root_statements: view.root_statements(),
             modules: view.modules().collect(),
+            unreachable_functions: Rc::default(),
         }
+    }
+
+    pub(in crate::runtime::eval) fn reachable_from_root(mut self, program: &ArenaProgram, bodies: &CompactBodyFacts, sources: &SourceMap) -> Self {
+        self.unreachable_functions = Rc::new(reachable_imports::unreachable_import_functions(program, bodies, &self, sources));
+        self
+    }
+
+    fn reaches_function(&self, definition: FunctionDefId) -> bool {
+        !self.unreachable_functions.contains(&definition)
     }
 
     pub(in crate::runtime::eval) fn root_statements(&self) -> ArenaRange {
@@ -673,13 +703,13 @@ impl<'a> CompactRootScope<'a> {
         let mut source_ids = program
             .arena
             .stmt_ids(self.root_statements)
-            .map(|id| program.arena.stmt(id).span.source_id)
+            .map(|id| program.arena.stmt_span(id).source_id)
             .collect::<FxHashSet<_>>();
         for module in &self.modules {
             source_ids.extend(
                 program
                     .module_statements(module)
-                    .map(|id| program.arena.stmt(id).span.source_id),
+                    .map(|id| program.arena.stmt_span(id).source_id),
             );
         }
         source_ids
@@ -735,6 +765,7 @@ pub(super) fn lower_compact_function_units_into(
     // cursor per module produces every function's prefix in a single pass. A
     // fresh scan per function would make preparation quadratic in a module's
     // size.
+    let global_bindings = global_bindings_by_namespace(declarations, index.defs.iter().map(|function| function.namespace));
     let mut recorder = CompactLowerConstructProbe {
         program,
         scope: Rc::clone(&scope),
@@ -751,8 +782,11 @@ pub(super) fn lower_compact_function_units_into(
         stdlib_linkage,
         function_defs: Rc::clone(&function_defs),
         scratch: Rc::new(RefCell::new(BuildScratch { producer_demand: Some(producer_demand), ..BuildScratch::default() })),
+        global_bindings: None,
+        pass_memo: Default::default(),
     };
     let mut prefixes: FxHashMap<Option<Name>, CompactTopLevelPrefix> = FxHashMap::default();
+    let mut scratch = Rc::new(RefCell::new(BuildScratch { producer_demand: Some(producer_demand), ..BuildScratch::default() }));
     for function in index.defs.iter().copied() {
         recorder.current_namespace = function.namespace;
         let prefix = prefixes
@@ -782,7 +816,9 @@ pub(super) fn lower_compact_function_units_into(
             last_blocker_detail: None,
             stdlib_linkage,
             function_defs: Rc::clone(&function_defs),
-            scratch: Rc::new(RefCell::new(BuildScratch { producer_demand: Some(producer_demand), ..BuildScratch::default() })),
+            scratch: Rc::clone(&scratch),
+            global_bindings: Some(&global_bindings),
+            pass_memo: Default::default(),
         };
         let (scc_member_count, scc_group) = index.scc_metadata(&function);
         let unit = probe.lower_function_unit(
@@ -792,8 +828,99 @@ pub(super) fn lower_compact_function_units_into(
             scc_group,
         );
         emit(unit)?;
+        drop(probe);
+        if let Some(scratch) = Rc::get_mut(&mut scratch) {
+            clear_function_scratch(scratch.get_mut());
+        } else {
+            scratch = Rc::new(RefCell::new(BuildScratch { producer_demand: Some(producer_demand), ..BuildScratch::default() }));
+        }
     }
     Ok(())
+}
+
+fn clear_function_scratch(scratch: &mut BuildScratch) {
+    let BuildScratch {
+        producer_demand: _,
+        read_type_facts: _,
+        prepared_schemas,
+        prepared_constants,
+        expressions,
+        expression_spans,
+        checked_expr_types,
+        checked_call_targets,
+        call_instantiations,
+        scheme_callable_calls,
+        scheme_application_calls,
+        scheme_application_returns,
+        scheme_completion_sources,
+        scheme_noncompleting,
+        scheme_constructors,
+        scheme_operations,
+        scheme_methods,
+        scheme_wrappers,
+        checked_call_result_types,
+        registered_calls,
+        non_int_binary_expressions,
+        int_record_slot_field_reads,
+        int_list_slot_index_reads,
+        statements,
+        statement_spans,
+        resource_transfers,
+        patterns,
+        checked_pattern_variants,
+        ints,
+        bools,
+        bool_spans,
+        top_statements,
+        scheme_guards: super::SchemeGuardBuildFacts { expressions: guard_expressions, statements: guard_statements, sites: guard_sites },
+    } = scratch;
+    prepared_schemas.clear();
+    prepared_constants.clear();
+    expressions.clear();
+    expression_spans.clear();
+    checked_expr_types.clear();
+    checked_call_targets.clear();
+    call_instantiations.clear();
+    scheme_callable_calls.clear();
+    scheme_application_calls.clear();
+    scheme_application_returns.clear();
+    scheme_completion_sources.clear();
+    scheme_noncompleting.clear();
+    scheme_constructors.clear();
+    scheme_operations.clear();
+    scheme_methods.clear();
+    scheme_wrappers.clear();
+    checked_call_result_types.clear();
+    registered_calls.clear();
+    non_int_binary_expressions.clear();
+    int_record_slot_field_reads.clear();
+    int_list_slot_index_reads.clear();
+    statements.clear();
+    statement_spans.clear();
+    resource_transfers.clear();
+    patterns.clear();
+    checked_pattern_variants.clear();
+    ints.clear();
+    bools.clear();
+    bool_spans.clear();
+    top_statements.clear();
+    guard_expressions.clear();
+    guard_statements.clear();
+    guard_sites.clear();
+}
+
+type GlobalBindingIndex<'a> = FxHashMap<Option<Name>, Vec<(&'a BindingId, &'a crate::sema::check::BindingDeclaration)>>;
+
+fn global_bindings_by_namespace<'a>(declarations: &'a CompactDeclOutput, namespaces: impl IntoIterator<Item = Option<Name>>) -> GlobalBindingIndex<'a> {
+    let mut global_bindings: GlobalBindingIndex<'a> = namespaces.into_iter().map(|namespace| (namespace, Vec::new())).collect();
+    for (id, declaration) in &declarations.bodies.resolved_bindings.declarations {
+        if *id == BindingId::args() {
+            for bindings in global_bindings.values_mut() { bindings.push((id, declaration)); }
+        } else if declaration.global {
+            if let Some(bindings) = global_bindings.get_mut(&declaration.namespace) { bindings.push((id, declaration)); }
+        }
+    }
+    global_bindings
 }
 
 pub(super) fn lower_compact_top_level_program_with_probe(
@@ -807,6 +934,8 @@ pub(super) fn lower_compact_top_level_program_with_probe(
     producer_demand: super::ProducerDemand,
 ) -> (ProgramBuild, CompactLowerConstructProbeOutput) {
     let scope = Rc::new(scope.clone());
+    let namespaces = std::iter::once(None).chain(scope.modules.iter().map(|module| Some(module.name)));
+    let global_bindings = global_bindings_by_namespace(declarations, namespaces);
     let mut probe = CompactLowerConstructProbe {
         program,
         scope: Rc::clone(&scope),
@@ -832,6 +961,8 @@ pub(super) fn lower_compact_top_level_program_with_probe(
         stdlib_linkage: StdlibLowerLinkage::Local,
         function_defs: Rc::new(RefCell::new(None)),
         scratch: Rc::new(RefCell::new(BuildScratch { producer_demand: Some(producer_demand), ..BuildScratch::default() })),
+        global_bindings: Some(&global_bindings),
+        pass_memo: Default::default(),
     };
     let root = program.arena.stmt_ids(scope.root_statements).collect::<Vec<_>>();
     let lowered = probe.lower_program_statements(&root);
@@ -871,6 +1002,8 @@ fn compact_top_level_known(
         stdlib_linkage: StdlibLowerLinkage::Local,
         function_defs: Rc::new(RefCell::new(None)),
         scratch: Rc::new(RefCell::new(BuildScratch::default())),
+        global_bindings: None,
+        pass_memo: Default::default(),
     };
     probe.collect_top_level_known(&statements)
 }
@@ -906,6 +1039,8 @@ fn compact_function_top_level_known(
         stdlib_linkage: StdlibLowerLinkage::Local,
         function_defs: Rc::new(RefCell::new(None)),
         scratch: Rc::new(RefCell::new(BuildScratch::default())),
+        global_bindings: None,
+        pass_memo: Default::default(),
     };
     let mut prefix = CompactTopLevelPrefix::for_namespace(program, scope, declarations, namespace);
     prefix.advance_to_recording(&probe, function_id);
@@ -971,7 +1106,7 @@ fn compact_stmt_contains_function_def(
     stmt: StmtId,
     function_id: FunctionDefId,
 ) -> bool {
-    match program.arena.stmt(stmt).kind {
+    match program.arena.stmt_kind(stmt) {
         ArenaStmtKind::Export(inner) => {
             compact_stmt_contains_function_def(program, inner, function_id)
         }
@@ -991,6 +1126,7 @@ fn compact_stmt_contains_function_def(
 struct CompactFunctionIndex {
     defs: Vec<CompactFunctionDef>,
     index_of: FxHashMap<LoweredFunctionKey, usize>,
+    call_edges: Vec<Vec<usize>>,
     /// `[pure, proc]` component metadata keyed by function.
     scc: [FxHashMap<LoweredFunctionKey, (usize, Option<usize>)>; 2],
 }
@@ -1003,14 +1139,31 @@ impl CompactFunctionIndex {
             .enumerate()
             .map(|(index, function)| (function.key, index))
             .collect::<FxHashMap<_, _>>();
+        let call_edges = defs
+            .iter()
+            .map(|function| compact_function_call_edges(program, function.id, function.namespace, &index_of))
+            .collect::<Vec<_>>();
+        let distinct_keys = (index_of.len() == defs.len()).then_some(call_edges.as_slice());
         let scc = [
-            compact_scc_groups(program, &defs, true),
-            compact_scc_groups(program, &defs, false),
+            compact_scc_groups(program, &defs, distinct_keys, true),
+            compact_scc_groups(program, &defs, distinct_keys, false),
         ];
         Self {
             defs,
             index_of,
+            call_edges,
             scc,
+        }
+    }
+
+    fn call_edges(&self, program: &ArenaProgram, function: &CompactFunctionDef) -> std::borrow::Cow<'_, [usize]> {
+        let indexed = self.index_of.get(&function.key).copied().filter(|&index| {
+            let definition = &self.defs[index];
+            definition.id == function.id && definition.namespace == function.namespace
+        });
+        match indexed {
+            Some(index) => std::borrow::Cow::Borrowed(self.call_edges[index].as_slice()),
+            None => std::borrow::Cow::Owned(compact_function_call_edges(program, function.id, function.namespace, &self.index_of)),
         }
     }
 
@@ -1057,23 +1210,37 @@ impl CompactFunctionIndex {
 fn compact_scc_groups(
     program: &ArenaProgram,
     defs: &[CompactFunctionDef],
+    distinct_key_call_edges: Option<&[Vec<usize>]>,
     pure: bool,
 ) -> FxHashMap<LoweredFunctionKey, (usize, Option<usize>)> {
-    let selected = defs
-        .iter()
-        .filter(|candidate| (candidate.kind != CallableKind::Proc) == pure)
+    let members = (0..defs.len())
+        .filter(|&index| (defs[index].kind != CallableKind::Proc) == pure)
         .collect::<Vec<_>>();
-    let index_of = selected
-        .iter()
-        .enumerate()
-        .map(|(index, function)| (function.key, index))
-        .collect::<FxHashMap<_, _>>();
-    let adjacency = selected
-        .iter()
-        .map(|function| {
-            compact_function_call_edges(program, function.id, function.namespace, &index_of)
-        })
-        .collect::<Vec<_>>();
+    let adjacency = match distinct_key_call_edges {
+        Some(call_edges) => {
+            let mut member_position = vec![None; defs.len()];
+            for (position, &index) in members.iter().enumerate() {
+                member_position[index] = Some(position);
+            }
+            members
+                .iter()
+                .map(|&index| call_edges[index].iter().filter_map(|&callee| member_position[callee]).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        }
+        None => {
+            let index_of = members
+                .iter()
+                .enumerate()
+                .map(|(position, &index)| (defs[index].key, position))
+                .collect::<FxHashMap<_, _>>();
+            members
+                .iter()
+                .map(|&index| {
+                    compact_function_call_edges(program, defs[index].id, defs[index].namespace, &index_of)
+                })
+                .collect::<Vec<_>>()
+        }
+    };
     let mut groups = FxHashMap::default();
     for (group, scc) in compact_tarjan_sccs(adjacency).into_iter().enumerate() {
         let metadata = if scc.len() > 1 {
@@ -1082,7 +1249,7 @@ fn compact_scc_groups(
             (1, None)
         };
         for member in scc {
-            groups.insert(selected[member].key, metadata);
+            groups.insert(defs[members[member]].key, metadata);
         }
     }
     groups
@@ -1122,15 +1289,11 @@ fn compact_function_dependency_keys(
     program: &ArenaProgram,
     function: &CompactFunctionDef,
 ) -> Vec<LoweredFunctionKey> {
-    compact_function_call_edges(
-        program,
-        function.id,
-        function.namespace,
-        &functions.index_of,
-    )
-    .into_iter()
-    .map(|index| functions.defs[index].key)
-    .collect()
+    functions
+        .call_edges(program, function)
+        .iter()
+        .map(|&index| functions.defs[index].key)
+        .collect()
 }
 
 fn compact_collect_block_call_edges(
@@ -1180,7 +1343,7 @@ fn compact_collect_stmt_call_edges(
     edges: &mut Vec<usize>,
 ) {
     if !matches!(
-        program.arena.stmt(id).kind,
+        program.arena.stmt_kind(id),
         ArenaStmtKind::Export(_)
             | ArenaStmtKind::Sugar { .. }
             | ArenaStmtKind::Let { .. }
@@ -1205,7 +1368,7 @@ fn compact_collect_stmt_call_edges(
         return;
     }
     if matches!(
-        program.arena.stmt(id).kind,
+        program.arena.stmt_kind(id),
         ArenaStmtKind::Let {
             initializer: ArenaExprOrRun::Run(_),
             ..
@@ -1246,14 +1409,14 @@ fn compact_collect_expr_call_edges(
     index_of: &FxHashMap<LoweredFunctionKey, usize>,
     edges: &mut Vec<usize>,
 ) {
-    if let ArenaExprKind::Call { callee, .. } = program.arena.expr(id).kind
-        && let ArenaExprKind::Ident(name) = program.arena.expr(callee).kind
+    if let ArenaExprKind::Call { callee, .. } = program.arena.expr_kind(id)
+        && let ArenaExprKind::Ident(name) = program.arena.expr_kind(callee)
         && let Some(index) = index_of.get(&compact_function_key(namespace, name))
     {
         edges.push(*index);
     }
     if matches!(
-        program.arena.expr(id).kind,
+        program.arena.expr_kind(id),
         ArenaExprKind::Pipeline { .. }
             | ArenaExprKind::StructuredPipeline { .. }
             | ArenaExprKind::Run(_)
@@ -1356,6 +1519,7 @@ fn compact_function_defs(
             );
         }
     }
+    functions.retain(|function| scope.reaches_function(function.id));
     functions
 }
 
@@ -1377,7 +1541,25 @@ pub(super) fn compact_function_selection(
         function.key
     }).collect();
     if producer_demand == super::ProducerDemand::Absent {
-        let proof_operations = super::ProducerDemand::checked_result_constructors(program, declarations)
+        let mut reachable_statements = program
+            .arena
+            .stmt_ids(scope.root_statements)
+            .chain(scope.modules.iter().flat_map(|module| program.module_statements(module)
+                .filter(|&statement| reachable_imports::module_function_definition(program, statement)
+                    .is_none_or(|definition| scope.reaches_function(definition)))))
+            .map(|statement| program.arena.stmt_span(statement))
+            .collect::<Vec<_>>();
+        reachable_statements.sort_unstable();
+        let reaches_operation = |operation: Span| {
+            let following = reachable_statements.partition_point(|statement| {
+                (statement.source_id, statement.start()) <= (operation.source_id, operation.start())
+            });
+            following.checked_sub(1).is_some_and(|index| {
+                let statement = reachable_statements[index];
+                statement.source_id == operation.source_id && operation.start() < statement.end()
+            })
+        };
+        let mut proof_operations = super::ProducerDemand::checked_result_constructors(program, declarations)
             .chain(super::ProducerDemand::native_producer_calls(program, declarations))
             .chain(super::ProducerDemand::erased_callable_calls(program, declarations))
             .chain(super::ProducerDemand::typed_callable_calls(program, declarations))
@@ -1385,16 +1567,8 @@ pub(super) fn compact_function_selection(
             .chain(super::ProducerDemand::condition_operations(program, declarations))
             .chain(super::ProducerDemand::body_producer_operations(program, declarations))
             .chain(super::ProducerDemand::environment_path_operations(program, declarations))
-            .chain(super::ProducerDemand::process_operations(program, declarations))
-            .collect::<std::collections::BTreeSet<_>>();
-        let contains_proof_operation = |statement| {
-            let span = program.arena.stmt(statement).span;
-            proof_operations.range(Span::at(span.source_id, span.start())..Span::at(span.source_id, span.end()))
-                .next().is_some()
-        };
-        if program.arena.stmt_ids(scope.root_statements).any(contains_proof_operation)
-            || scope.modules.iter().any(|module| program.module_statements(module).any(contains_proof_operation))
-        {
+            .chain(super::ProducerDemand::process_operations(program, declarations));
+        if proof_operations.any(reaches_operation) {
             producer_demand = super::ProducerDemand::Needed;
         }
     }
@@ -1408,7 +1582,7 @@ fn collect_compact_function_def(
     exported: bool,
     functions: &mut Vec<CompactFunctionDef>,
 ) {
-    match program.arena.stmt(id).kind {
+    match program.arena.stmt_kind(id) {
         ArenaStmtKind::Export(inner) => {
             collect_compact_function_def(program, inner, namespace, true, functions);
         }
@@ -1420,7 +1594,7 @@ fn collect_compact_function_def(
                 kind: CallableKind::Pure,
                 exported,
                 namespace,
-                definition_span: program.arena.stmt(id).span,
+                definition_span: program.arena.stmt_span(id),
             });
         }
         ArenaStmtKind::ProcDef(def) | ArenaStmtKind::CliMain(def) => {
@@ -1431,7 +1605,7 @@ fn collect_compact_function_def(
                 kind: CallableKind::Proc,
                 exported,
                 namespace,
-                definition_span: program.arena.stmt(id).span,
+                definition_span: program.arena.stmt_span(id),
             });
         }
         ArenaStmtKind::StreamDef(def) => {
@@ -1442,7 +1616,7 @@ fn collect_compact_function_def(
                 kind: CallableKind::Stream,
                 exported,
                 namespace,
-                definition_span: program.arena.stmt(id).span,
+                definition_span: program.arena.stmt_span(id),
             });
         }
         _ => {}
@@ -1471,6 +1645,16 @@ struct CompactLowerConstructProbe<'a, 'defs> {
     /// rebuilding it per function makes preparation quadratic in program size.
     function_defs: Rc<RefCell<Option<Rc<CompactFunctionIndex>>>>,
     scratch: Rc<RefCell<BuildScratch>>,
+    global_bindings: Option<&'a FxHashMap<Option<Name>, Vec<(&'a BindingId, &'a crate::sema::check::BindingDeclaration)>>>,
+    pass_memo: Rc<RefCell<LoweringPassMemo>>,
+}
+
+#[derive(Default)]
+struct LoweringPassMemo {
+    module_exports: FxHashMap<String, Option<Vec<LoweredModuleExport>>>,
+    imported_module_owners: FxHashMap<(Option<Name>, Name), Option<Name>>,
+    module_top_level_known: FxHashMap<Name, FxHashMap<Name, LoweredTopLevelBinding>>,
+    script_arguments: Option<Type>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1664,7 +1848,7 @@ fn compact_stmt_kind_label(kind: ArenaStmtKind) -> &'static str {
 }
 
 fn compact_stmt_blocker_label(program: &ArenaProgram, stmt: StmtId) -> String {
-    match program.arena.stmt(stmt).kind {
+    match program.arena.stmt_kind(stmt) {
         ArenaStmtKind::Sugar { expansion, .. } => compact_stmt_blocker_label(program, expansion),
         ArenaStmtKind::Command(command) => {
             format!(
@@ -1809,17 +1993,17 @@ fn concrete_checked_fact(ty: &Type) -> bool {
 }
 
 fn compact_call_blocker_index(program: &ArenaProgram, callee: ExprId) -> usize {
-    match program.arena.expr(callee).kind {
+    match program.arena.expr_kind(callee) {
         ArenaExprKind::Ident(_) => 0,
         ArenaExprKind::Field { base, .. } => {
-            if matches!(program.arena.expr(base).kind, ArenaExprKind::Ident(_)) {
+            if matches!(program.arena.expr_kind(base), ArenaExprKind::Ident(_)) {
                 1
             } else {
                 2
             }
         }
         ArenaExprKind::NullSafeField { base, .. } => {
-            if matches!(program.arena.expr(base).kind, ArenaExprKind::Ident(_)) {
+            if matches!(program.arena.expr_kind(base), ArenaExprKind::Ident(_)) {
                 3
             } else {
                 4
@@ -1830,13 +2014,13 @@ fn compact_call_blocker_index(program: &ArenaProgram, callee: ExprId) -> usize {
 }
 
 fn compact_call_blocker_label(program: &ArenaProgram, callee: ExprId) -> Option<String> {
-    match program.arena.expr(callee).kind {
+    match program.arena.expr_kind(callee) {
         ArenaExprKind::Ident(name) => Some(name.as_str().to_string()),
-        ArenaExprKind::Field { base, name } => match program.arena.expr(base).kind {
+        ArenaExprKind::Field { base, name } => match program.arena.expr_kind(base) {
             ArenaExprKind::Ident(module) => Some(format!("{}.{}", module.as_str(), name.as_str())),
             _ => Some(format!("<field>.{}", name.as_str())),
         },
-        ArenaExprKind::NullSafeField { base, name } => match program.arena.expr(base).kind {
+        ArenaExprKind::NullSafeField { base, name } => match program.arena.expr_kind(base) {
             ArenaExprKind::Ident(module) => Some(format!("{}?.{}", module.as_str(), name.as_str())),
             _ => Some(format!("<null-safe-field>.{}", name.as_str())),
         },
@@ -1864,7 +2048,7 @@ fn record_compact_call_blocker_span(
     };
     let samples = samples.entry(label).or_default();
     if samples.len() < 8 {
-        samples.push(program.arena.expr(callee).span);
+        samples.push(program.arena.expr_span(callee));
     }
 }
 
@@ -1876,12 +2060,12 @@ fn record_compact_stmt_blocker_span(
     let label = compact_stmt_blocker_label(program, stmt);
     let samples = samples.entry(label).or_default();
     if samples.len() < 8 {
-        samples.push(program.arena.stmt(stmt).span);
+        samples.push(program.arena.stmt_span(stmt));
     }
 }
 
 fn compact_error_family_name(program: &ArenaProgram, id: ExprId) -> Option<Name> {
-    match program.arena.expr(id).kind {
+    match program.arena.expr_kind(id) {
         ArenaExprKind::Ident(name) => Some(name),
         ArenaExprKind::Field { base, name } => {
             let base = compact_error_family_name(program, base)?;
@@ -1898,9 +2082,9 @@ enum CompactErrorFamilyKey {
 }
 
 fn compact_error_family_key(program: &ArenaProgram, id: ExprId) -> Option<CompactErrorFamilyKey> {
-    match program.arena.expr(id).kind {
+    match program.arena.expr_kind(id) {
         ArenaExprKind::Ident(name) => Some(CompactErrorFamilyKey::Local(name)),
-        ArenaExprKind::Field { base, name } => match program.arena.expr(base).kind {
+        ArenaExprKind::Field { base, name } => match program.arena.expr_kind(base) {
             ArenaExprKind::Ident(namespace) => Some(CompactErrorFamilyKey::Qualified(
                 QualifiedName::new(namespace, name),
             )),
@@ -1936,9 +2120,9 @@ fn compact_error_family_info(
 }
 
 fn compact_expr_call_blocker_callee(program: &ArenaProgram, expr: ExprId) -> Option<ExprId> {
-    match program.arena.expr(expr).kind {
+    match program.arena.expr_kind(expr) {
         ArenaExprKind::Call { callee, .. } => Some(callee),
-        ArenaExprKind::Try(inner) => match program.arena.expr(inner).kind {
+        ArenaExprKind::Try(inner) => match program.arena.expr_kind(inner) {
             ArenaExprKind::Call { callee, .. } => Some(callee),
             _ => None,
         },
@@ -2016,6 +2200,7 @@ fn compact_module_exports_for_use(
     _namespace: Name,
     qualified_schemes: &BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>>,
     resolved_bindings: &crate::sema::check::ResolvedBindings,
+    scope: &CompactRootScope<'_>,
 ) -> Option<Vec<LoweredModuleExport>> {
     let module = program
         .modules
@@ -2024,10 +2209,10 @@ fn compact_module_exports_for_use(
     let function_namespace = module.name;
     let mut exports = Vec::new();
     for stmt in program.module_statements(module) {
-        let ArenaStmtKind::Export(inner) = program.arena.stmt(stmt).kind else {
+        let ArenaStmtKind::Export(inner) = program.arena.stmt_kind(stmt) else {
             continue;
         };
-        match program.arena.stmt(inner).kind {
+        match program.arena.stmt_kind(inner) {
             ArenaStmtKind::Let { target, .. }
             | ArenaStmtKind::Const { target, .. }
             | ArenaStmtKind::Var { target, .. } => {
@@ -2054,9 +2239,10 @@ fn compact_module_exports_for_use(
                 });
             }
             ArenaStmtKind::ProcDef(def) | ArenaStmtKind::PureDef(def) | ArenaStmtKind::StreamDef(def) => {
+                if !scope.reaches_function(def) { continue; }
                 let name = program.arena.function_def(def).name;
                 let function_name = QualifiedName::new(function_namespace, name);
-                let kind = match program.arena.stmt(inner).kind {
+                let kind = match program.arena.stmt_kind(inner) {
                     ArenaStmtKind::ProcDef(_) => CallableKind::Proc,
                     ArenaStmtKind::PureDef(_) => CallableKind::Pure,
                     ArenaStmtKind::StreamDef(_) => CallableKind::Stream,
@@ -2207,7 +2393,7 @@ fn compact_body_tail_stmt_kind(program: &ArenaProgram, block: BlockId) -> usize 
         .stmt_ids(program.arena.block(block).statements)
         .last()
         .map(|stmt| {
-            compact_stmt_kind_index(program.arena.stmt(program.arena.core_stmt_id(stmt)).kind)
+            compact_stmt_kind_index(program.arena.stmt_kind(program.arena.core_stmt_id(stmt)))
         })
         .unwrap_or(COMPACT_STMT_KIND_COUNT - 1)
 }
@@ -2217,7 +2403,7 @@ fn compact_body_tail_call_blocker_callee(program: &ArenaProgram, block: BlockId)
         .arena
         .stmt_ids(program.arena.block(block).statements)
         .last()?;
-    match program.arena.stmt(program.arena.core_stmt_id(stmt)).kind {
+    match program.arena.stmt_kind(program.arena.core_stmt_id(stmt)) {
         ArenaStmtKind::Return(Some(ArenaExprOrRun::Expr(expr))) | ArenaStmtKind::Expr(expr) => {
             compact_expr_call_blocker_callee(program, expr)
         }
@@ -2245,7 +2431,7 @@ fn compact_body_tail_command_blocker(
         .arena
         .stmt_ids(program.arena.block(block).statements)
         .last()?;
-    match program.arena.stmt(program.arena.core_stmt_id(stmt)).kind {
+    match program.arena.stmt_kind(program.arena.core_stmt_id(stmt)) {
         ArenaStmtKind::Command(command) => Some(command),
         _ => None,
     }
@@ -2359,13 +2545,18 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     fn script_arguments_type(&self) -> Type {
-        script_arguments_type(self.program, &self.scope, self.declarations)
+        if let Some(ty) = &self.pass_memo.borrow().script_arguments { return ty.clone(); }
+        let ty = script_arguments_type(self.program, &self.scope, self.declarations);
+        self.pass_memo.borrow_mut().script_arguments = Some(ty.clone());
+        ty
     }
 
     fn append_immutable_top_level_captures(&self, slots: &mut SlotScope, reads: Option<&std::collections::BTreeSet<BindingId>>, within: Span) -> LoweredTopLevelSlots {
-        let mut bindings = self.bodies.resolved_bindings.declarations.iter()
+        let indexed = self.global_bindings.and_then(|bindings| bindings.get(&self.current_namespace));
+        let mut bindings = indexed.into_iter().flatten().copied()
+            .chain(indexed.is_none().then(|| self.bodies.resolved_bindings.declarations.iter()).into_iter().flatten())
             .filter(|(id, declaration)| {
-                reads.is_none_or(|reads| reads.contains(id)) && (**id == BindingId::args() || (declaration.global && declaration.namespace == self.current_namespace))
+                (**id == BindingId::args() || (declaration.global && declaration.namespace == self.current_namespace)) && reads.is_none_or(|reads| reads.contains(id))
                     && slots.resolve_binding(**id).is_none()
                     && !self.declarations.prepared_constants.binding_values.contains_key(id)
             })
@@ -2452,7 +2643,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     fn probe_function_stmt(&mut self, id: StmtId, exported: bool) {
-        match self.program.arena.stmt(id).kind {
+        match self.program.arena.stmt_kind(id) {
             ArenaStmtKind::Export(inner) => self.probe_function_stmt(inner, true),
             ArenaStmtKind::PureDef(def) => {
                 self.output.functions += 1;
@@ -2479,7 +2670,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     kind: CallableKind::Pure,
                     exported,
                     namespace: self.current_namespace,
-                    definition_span: self.program.arena.stmt(id).span,
+                    definition_span: self.program.arena.stmt_span(id),
                 };
                 let definitions = self.function_index();
                 let dependencies =
@@ -2521,7 +2712,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     kind: CallableKind::Proc,
                     exported,
                     namespace: self.current_namespace,
-                    definition_span: self.program.arena.stmt(id).span,
+                    definition_span: self.program.arena.stmt_span(id),
                 };
                 let definitions = self.function_index();
                 let dependencies =
@@ -2816,7 +3007,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             let default = if let Some(expr) = param.default {
                 let (Some(expected), Some(kind)) = (expected.as_ref(), checked_kind) else {
                     self.last_blocker_detail = Some((
-                        self.program.arena.expr(expr).span,
+                        self.program.arena.expr_span(expr),
                         "generic parameter defaults require a ground type".to_string(),
                     ));
                     return Err(CompactFunctionBlocker::ParamDefault);
@@ -2871,7 +3062,22 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         for _ in &params {
             slots.reserve("parameter");
         }
-        let captures = self.append_immutable_top_level_captures(&mut slots, scheme_body_facts.as_ref().map(|facts| facts.read_bindings()), self.program.arena.span(self.program.arena.block(def.body).span));
+        let ground_reads = scheme_body_facts.is_none().then(|| {
+            let reads = &self.bodies.binding_reads;
+            let mut bindings = reads.read_within(body_span).collect::<std::collections::BTreeSet<_>>();
+            bindings.insert(BindingId::args());
+            for param in self.program.arena.params(def.params) {
+                if let Some(default) = param.default {
+                    bindings.extend(reads.read_within(self.program.arena.expr_span(default)));
+                }
+            }
+            bindings
+        });
+        let captures = self.append_immutable_top_level_captures(
+            &mut slots,
+            scheme_body_facts.as_ref().map(|facts| facts.read_bindings()).or(ground_reads.as_ref()),
+            body_span,
+        );
         let blockers_before = self.output.blocker_events;
         let mut default_prefix = Vec::new();
         let mut scheme_default_types = BTreeMap::new();
@@ -2888,7 +3094,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     value,
                     kind,
                     check,
-                    span: self.program.arena.expr(expr).span
+                    span: self.program.arena.expr_span(expr)
                 }
             ));
         }
@@ -2936,10 +3142,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             && self.program.arena.stmt_ids(self.program.arena.block(def.body).statements)
                 .last()
                 .map(|tail| self.program.arena.core_stmt_id(tail))
-                .is_some_and(|tail| match self.program.arena.stmt(tail).kind {
+                .is_some_and(|tail| match self.program.arena.stmt_kind(tail) {
                     ArenaStmtKind::Expr(expression) => self.checked_expr_type(expression).is_some_and(|ty| ty.is_result_unit()),
                     ArenaStmtKind::TailBareIdent(name) => self.bodies.resolved_bindings
-                        .at(self.program.arena.stmt(tail).span, name)
+                        .at(self.program.arena.stmt_span(tail), name)
                         .and_then(|binding| slots.binding_type(binding))
                         .is_some_and(Type::is_result_unit),
                     _ => false,
@@ -2950,8 +3156,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let tail_is_call = self.program.arena.stmt_ids(self.program.arena.block(def.body).statements)
             .last()
             .map(|tail| self.program.arena.core_stmt_id(tail))
-            .is_some_and(|tail| matches!(self.program.arena.stmt(tail).kind,
-                ArenaStmtKind::Expr(expression) if matches!(self.program.arena.expr(expression).kind, ArenaExprKind::Call { .. })));
+            .is_some_and(|tail| matches!(self.program.arena.stmt_kind(tail),
+                ArenaStmtKind::Expr(expression) if matches!(self.program.arena.expr_kind(expression), ArenaExprKind::Call { .. })));
         let forwards_result_unit = if result_unit_tail && (owner_excludes_error || !tail_is_call) && let Some(&tail) = body.last() {
             let row = self.scratch.borrow().statements[tail.index()].clone();
             if let BuildStmtRow::Expr { value, .. } = row {
@@ -3150,7 +3356,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return Some((vec![returned], lowered_types, BTreeMap::new()));
         }
         let (&tail, prefix) = statements.split_last()?;
-        if facts.scheme().kind() == CallableKind::Proc && matches!(self.program.arena.stmt(tail).kind, ArenaStmtKind::Exit(_)) {
+        if facts.scheme().kind() == CallableKind::Proc && matches!(self.program.arena.stmt_kind(tail), ArenaStmtKind::Exit(_)) {
             let mut body = Vec::new();
             for &statement in &statements {
                 self.lower_scheme_statement(statement, slots, current_function, facts, &mut visited, &mut lowered_types, &mut body)?;
@@ -3159,7 +3365,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return Some((body, lowered_types, BTreeMap::new()));
         }
         if facts.scheme().kind() == crate::sema::types::CallableKind::Proc
-            && (matches!(self.program.arena.stmt(tail).kind, ArenaStmtKind::If { .. } | ArenaStmtKind::Match { .. })
+            && (matches!(self.program.arena.stmt_kind(tail), ArenaStmtKind::If { .. } | ArenaStmtKind::Match { .. })
                 || self.is_proc_return_completion(tail, facts))
         {
             let mut tail_types = BTreeMap::new();
@@ -3174,16 +3380,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let mut tail_types = BTreeMap::new();
         let mut value = self.lower_scheme_tail_value(tail, slots, current_function, facts, &mut visited, &mut lowered_types, &mut body)?;
         let source = value;
-        let source_expression = match self.program.arena.stmt(tail).kind {
+        let source_expression = match self.program.arena.stmt_kind(tail) {
             ArenaStmtKind::Expr(expression) | ArenaStmtKind::Return(Some(ArenaExprOrRun::Expr(expression))) => Some(expression),
             _ => None,
         };
-        let (return_span, transfer_site) = if matches!(self.program.arena.stmt(tail).kind, ArenaStmtKind::Return(_)) {
-            (self.program.arena.stmt(tail).span, ResourceTransferSite::Return(tail))
+        let (return_span, transfer_site) = if matches!(self.program.arena.stmt_kind(tail), ArenaStmtKind::Return(_)) {
+            (self.program.arena.stmt_span(tail), ResourceTransferSite::Return(tail))
         } else { (self.program.arena.span(block_data.span), ResourceTransferSite::BlockValue(block)) };
         let return_site = facts.proc_return_site(return_span);
         if return_site.is_none() { value = self.lift_scheme_return_value(value, facts, &mut lowered_types)?; }
-        let tail_type = if matches!(self.program.arena.stmt(tail).kind, ArenaStmtKind::TailBareIdent(_)) {
+        let tail_type = if matches!(self.program.arena.stmt_kind(tail), ArenaStmtKind::TailBareIdent(_)) {
             lowered_types.get(&value).cloned()
         } else { None };
         if visited.len() != facts.expression_types().len() + facts.constructor_producers().len() + facts.noncompleting_expressions().len()
@@ -3234,19 +3440,19 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             self.lower_scheme_statement(statement, slots, current_function, facts, visited, lowered_types, &mut body)?;
         }
         if self.is_proc_return_completion(tail, facts) {
-            let ArenaStmtKind::Return(Some(ArenaExprOrRun::Expr(expression))) = self.program.arena.stmt(tail).kind else { return None; };
+            let ArenaStmtKind::Return(Some(ArenaExprOrRun::Expr(expression))) = self.program.arena.stmt_kind(tail) else { return None; };
             body.extend(self.lower_scheme_return_completion_expression(expression, slots, current_function, facts, visited, lowered_types, tail_types, ResourceTransferSite::Return(tail))?);
             return Some(body);
         }
-        if matches!(self.program.arena.stmt(tail).kind, ArenaStmtKind::Exit(_)) {
+        if matches!(self.program.arena.stmt_kind(tail), ArenaStmtKind::Exit(_)) {
             self.lower_scheme_statement(tail, slots, current_function, facts, visited, lowered_types, &mut body)?;
             return Some(body);
         }
-        let completion = match self.program.arena.stmt(tail).kind {
+        let completion = match self.program.arena.stmt_kind(tail) {
             ArenaStmtKind::If { branches, else_block: Some(else_block) } => {
                 let mut lowered = Vec::new();
                 let branches = self.program.arena.if_branches(branches).to_vec();
-                let has_pattern = branches.iter().any(|branch| matches!(self.program.arena.expr(branch.condition).kind, ArenaExprKind::PatternCondition { .. }));
+                let has_pattern = branches.iter().any(|branch| matches!(self.program.arena.expr_kind(branch.condition), ArenaExprKind::PatternCondition { .. }));
                 for branch in branches {
                     let saved = slots.enter();
                     let (condition, captures) = self.lower_scheme_branch_condition(branch.condition, slots, current_function, facts, visited, lowered_types)?;
@@ -3258,7 +3464,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let else_body = self.lower_scheme_completion_block(else_block, slots, current_function, facts, visited, lowered_types, tail_types, transfer)?;
                 slots.exit(saved);
                 if has_pattern {
-                    push_build_row!(self, stmt, BuildStmtRow::PatternIf { branches: lowered, else_body: Some(else_body), span: self.program.arena.stmt(tail).span })
+                    push_build_row!(self, stmt, BuildStmtRow::PatternIf { branches: lowered, else_body: Some(else_body), span: self.program.arena.stmt_span(tail) })
                 } else {
                     let branches = lowered.into_iter().map(|(condition, body, _)| (condition, body)).collect();
                     push_build_row!(self, stmt, BuildStmtRow::If { branches, else_body: Some(else_body) })
@@ -3280,24 +3486,25 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     cleanup_lowered_pattern_slots(slots, cleanup);
                     lowered.push((pattern, guard, arm_body));
                 }
-                push_build_row!(self, stmt, BuildStmtRow::Match { value: subject, arms: lowered, span: self.program.arena.stmt(tail).span })
+                push_build_row!(self, stmt, BuildStmtRow::Match { value: subject, arms: lowered, span: self.program.arena.stmt_span(tail) })
             }
             _ => {
                 let value = self.lower_scheme_tail_value(tail, slots, current_function, facts, visited, lowered_types, &mut body)?;
-                let source_expression = match self.program.arena.stmt(tail).kind {
+                let source_expression = match self.program.arena.stmt_kind(tail) {
                     ArenaStmtKind::Expr(expression) | ArenaStmtKind::Return(Some(ArenaExprOrRun::Expr(expression))) => Some(expression),
                     _ => None,
                 };
-                let (span, transfer_site) = if matches!(self.program.arena.stmt(tail).kind, ArenaStmtKind::Return(_)) {
-                    (self.program.arena.stmt(tail).span, ResourceTransferSite::Return(tail))
+                let (span, transfer_site) = if matches!(self.program.arena.stmt_kind(tail), ArenaStmtKind::Return(_)) {
+                    (self.program.arena.stmt_span(tail), ResourceTransferSite::Return(tail))
                 } else { (self.program.arena.span(block_data.span), ResourceTransferSite::BlockValue(block)) };
                 let (returned, value) = self.lower_scheme_completion_return(value, span, transfer.unwrap_or(transfer_site), source_expression, facts, lowered_types)?;
-                if matches!(self.program.arena.stmt(tail).kind, ArenaStmtKind::TailBareIdent(_)) {
+                if matches!(self.program.arena.stmt_kind(tail), ArenaStmtKind::TailBareIdent(_)) {
                     tail_types.insert(returned, lowered_types.get(&value)?.clone());
                 }
                 returned
             }
         };
+        self.scratch.borrow_mut().statement_spans[completion.index()] = Some(self.program.arena.stmt_span(tail));
         body.push(completion);
         Some(body)
     }
@@ -3305,8 +3512,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     fn is_proc_return_completion(&self, statement: StmtId, facts: &SchemeBodyFacts) -> bool {
         facts.scheme().kind() == crate::sema::types::CallableKind::Proc
             && self.bodies.statement_positions.get(&statement) == Some(&crate::sema::check::StatementPosition::Statement)
-            && matches!(self.program.arena.stmt(statement).kind, ArenaStmtKind::Return(Some(ArenaExprOrRun::Expr(expression)))
-                if matches!(self.program.arena.expr(expression).kind, ArenaExprKind::If { .. } | ArenaExprKind::Match { .. })
+            && matches!(self.program.arena.stmt_kind(statement), ArenaStmtKind::Return(Some(ArenaExprOrRun::Expr(expression)))
+                if matches!(self.program.arena.expr_kind(expression), ArenaExprKind::If { .. } | ArenaExprKind::Match { .. })
                     && !facts.expression_types().contains_key(&expression))
     }
 
@@ -3322,7 +3529,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             ArenaExprKind::If { branches, else_value } if !facts.expression_types().contains_key(&expression) => {
                 let mut lowered = Vec::new();
                 let branches = self.program.arena.if_expr_branches(branches).to_vec();
-                let has_pattern = branches.iter().any(|branch| matches!(self.program.arena.expr(branch.condition).kind, ArenaExprKind::PatternCondition { .. }));
+                let has_pattern = branches.iter().any(|branch| matches!(self.program.arena.expr_kind(branch.condition), ArenaExprKind::PatternCondition { .. }));
                 for branch in branches {
                     let saved = slots.enter();
                     let (condition, captures) = self.lower_scheme_branch_condition(branch.condition, slots, current_function, facts, visited, lowered_types)?;
@@ -3424,7 +3631,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         &self, source_type: &SchemeType, source_expression: Option<ExprId>,
     ) -> Option<SchemeCompletionSourceForm> {
         let constructor = source_expression.and_then(|expression| {
-            self.bodies.checked_control_flow.result_constructors.get(&self.program.arena.expr(expression).span).copied()
+            self.bodies.checked_control_flow.result_constructors.get(&self.program.arena.expr_span(expression)).copied()
         });
         let result_source = scheme_completion_source_is_result(source_type);
         match constructor {
@@ -3470,7 +3677,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let start = { let scratch = self.scratch.borrow(); (scratch.expressions.len(), scratch.statements.len()) };
         let result = self.lower_scheme_tail_value_inner(statement, slots, current_function, facts, visited, lowered_types, body);
         if result.is_none() && self.last_blocker_detail.is_none() {
-            self.last_blocker_detail = Some((self.program.arena.stmt(statement).span, "generic tail value could not be lowered".to_string()));
+            self.last_blocker_detail = Some((self.program.arena.stmt_span(statement), "generic tail value could not be lowered".to_string()));
         }
         self.record_scheme_guard_rows(facts.guard_scopes().statements.get(&statement).copied(), start);
         result
@@ -3481,7 +3688,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         facts: &SchemeBodyFacts, visited: &mut FxHashSet<ExprId>,
         lowered_types: &mut BTreeMap<BuildExprId, SchemeType>, body: &mut Vec<BuildStmtId>,
     ) -> Option<BuildExprId> {
-        match self.program.arena.stmt(statement).kind {
+        match self.program.arena.stmt_kind(statement) {
             ArenaStmtKind::Return(None) if facts.scheme().kind() == CallableKind::Proc => {
                 let value = push_build_row!(self, expr, BuildExprRow::Unit);
                 lowered_types.insert(value, SchemeType::Ground(Type::Unit));
@@ -3508,7 +3715,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 Some(value)
             }
             ArenaStmtKind::Command(_) | ArenaStmtKind::Exit(_)
-                if matches!(self.program.arena.stmt(statement).kind, ArenaStmtKind::Exit(_))
+                if matches!(self.program.arena.stmt_kind(statement), ArenaStmtKind::Exit(_))
                     || self.bodies.statement_positions.get(&statement) == Some(&crate::sema::check::StatementPosition::Statement) => {
                 self.lower_scheme_statement(statement, slots, current_function, facts, visited, lowered_types, body)?;
                 let value = push_build_row!(self, expr, BuildExprRow::Unit);
@@ -3533,7 +3740,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let ty = facts.tail_types().get(&statement)?.clone();
                 let mut values = Vec::new();
                 let branches = self.program.arena.if_branches(branches).to_vec();
-                let has_pattern = branches.iter().any(|branch| matches!(self.program.arena.expr(branch.condition).kind, ArenaExprKind::PatternCondition { .. }));
+                let has_pattern = branches.iter().any(|branch| matches!(self.program.arena.expr_kind(branch.condition), ArenaExprKind::PatternCondition { .. }));
                 for branch in branches {
                     let saved = slots.enter();
                     let (condition, captures) = self.lower_scheme_branch_condition(branch.condition, slots, current_function, facts, visited, lowered_types)?;
@@ -3542,7 +3749,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     values.push((condition, value, captures));
                 }
                 let else_value = self.lower_scheme_branch_value_block(else_block, &ty, slots, current_function, facts, visited, lowered_types)?;
-                let span = self.program.arena.stmt(statement).span;
+                let span = self.program.arena.stmt_span(statement);
                 let value = if has_pattern {
                     push_build_row!(self, expr, BuildExprRow::PatternIf { branches: values, else_value, span })
                 } else {
@@ -3570,7 +3777,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     cleanup_lowered_pattern_slots(slots, cleanup);
                     lowered_arms.push((pattern, guard, value));
                 }
-                let value = push_build_row!(self, expr, BuildExprRow::MatchExpr { value: subject, arms: lowered_arms, span: self.program.arena.stmt(statement).span });
+                let value = push_build_row!(self, expr, BuildExprRow::MatchExpr { value: subject, arms: lowered_arms, span: self.program.arena.stmt_span(statement) });
                 lowered_types.insert(value, join);
                 Some(value)
             }
@@ -3603,12 +3810,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         facts: &SchemeBodyFacts, visited: &mut FxHashSet<ExprId>,
         lowered_types: &mut BTreeMap<BuildExprId, SchemeType>,
     ) -> Option<(BuildExprId, Vec<usize>)> {
-        let ArenaExprKind::PatternCondition { value, arms } = self.program.arena.expr(expression).kind else { return None };
+        let ArenaExprKind::PatternCondition { value, arms } = self.program.arena.expr_kind(expression) else { return None };
         if facts.expression_types().get(&expression)?.closed_ground_type() != Some(Type::Bool) { let _ = self.block_scheme_lowering_expr(expression); return None; }
         let arms = self.program.arena.match_expr_arms(arms).to_vec();
         if arms.len() != 2 || !matches!(self.program.arena.pattern(arms[1].pattern).kind, ArenaPatternKind::Wildcard) { let _ = self.block_scheme_lowering_expr(expression); return None; }
         for (position, arm) in arms.iter().enumerate() {
-            if arm.guard.is_some() || !matches!(self.program.arena.expr(arm.value).kind, ArenaExprKind::Bool(value) if value == (position == 0)) { let _ = self.block_scheme_lowering_expr(expression); return None; }
+            if arm.guard.is_some() || !matches!(self.program.arena.expr_kind(arm.value), ArenaExprKind::Bool(value) if value == (position == 0)) { let _ = self.block_scheme_lowering_expr(expression); return None; }
             self.consume_scheme_pattern(arm.pattern, facts, visited)?;
             if let Some(ty) = facts.expression_types().get(&arm.value)
                 && (ty.closed_ground_type() != Some(Type::Bool) || !visited.insert(arm.value))
@@ -3635,7 +3842,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         facts: &SchemeBodyFacts, visited: &mut FxHashSet<ExprId>,
         lowered_types: &mut BTreeMap<BuildExprId, SchemeType>,
     ) -> Option<(BuildExprId, Vec<usize>)> {
-        if matches!(self.program.arena.expr(expression).kind, ArenaExprKind::PatternCondition { .. }) {
+        if matches!(self.program.arena.expr_kind(expression), ArenaExprKind::PatternCondition { .. }) {
             if !visited.insert(expression) { let _ = self.block_scheme_lowering_expr(expression); return None; }
             self.lower_scheme_pattern_condition(expression, slots, current_function, facts, visited, lowered_types)
         } else {
@@ -3650,7 +3857,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     ) -> Option<BuildExprId> {
         let block_data = self.program.arena.block(block);
         let statements = self.program.arena.stmt_ids(block_data.statements).map(|statement| self.program.arena.core_stmt_id(statement)).collect::<Vec<_>>();
-        let diverges = statements.last().is_some_and(|tail| matches!(self.program.arena.stmt(*tail).kind, ArenaStmtKind::Return(Some(ArenaExprOrRun::Expr(_))) | ArenaStmtKind::Exit(_) | ArenaStmtKind::Break { .. } | ArenaStmtKind::Continue));
+        let diverges = statements.last().is_some_and(|tail| matches!(self.program.arena.stmt_kind(*tail), ArenaStmtKind::Return(Some(ArenaExprOrRun::Expr(_))) | ArenaStmtKind::Exit(_) | ArenaStmtKind::Break { .. } | ArenaStmtKind::Continue));
         if !diverges { return self.lower_scheme_value_block(block, slots, current_function, facts, visited, lowered_types); }
         let saved = slots.enter();
         let mut body = Vec::new();
@@ -3740,9 +3947,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         lowered_types: &mut BTreeMap<BuildExprId, SchemeType>, body: &mut Vec<BuildStmtId>,
     ) -> Option<()> {
         let start = { let scratch = self.scratch.borrow(); (scratch.expressions.len(), scratch.statements.len()) };
+        let body_start = body.len();
         let result = self.lower_scheme_statement_inner(statement, slots, current_function, facts, visited, lowered_types, body);
+        if result.is_some() && body.len() > body_start && let Some(lowered) = body.last() {
+            self.scratch.borrow_mut().statement_spans[lowered.index()] = Some(self.program.arena.stmt_span(statement));
+        }
         if result.is_none() && self.last_blocker_detail.is_none() {
-            self.last_blocker_detail = Some((self.program.arena.stmt(statement).span, "generic statement could not be lowered".to_string()));
+            self.last_blocker_detail = Some((self.program.arena.stmt_span(statement), "generic statement could not be lowered".to_string()));
         }
         self.record_scheme_guard_rows(facts.guard_scopes().statements.get(&statement).copied(), start);
         result
@@ -3808,9 +4019,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                     SchemeType::Ground(ty) => matches!(ty.unvalidated(), Type::Map(key, _) if **key == Type::UInt),
                                     _ => false,
                                 };
-                                if uint_key || facts.map_key_site(self.program.arena.expr(index).span).is_some() {
+                                if uint_key || facts.map_key_site(self.program.arena.expr_span(index)).is_some() {
                                     let key_type = lowered_types.get(&value)?.clone();
-                                    value = self.lower_scheme_map_key(value, self.program.arena.expr(index).span, facts);
+                                    value = self.lower_scheme_map_key(value, self.program.arena.expr_span(index), facts);
                                     let checked_type = if uint_key { SchemeType::Ground(Type::UInt) } else { key_type };
                                     self.record_scheme_storage_elaboration(value, &checked_type, lowered_types);
                                 }
@@ -3861,7 +4072,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     }
                 }
                 ArenaStmtKind::Expr(expression) => {
-                    let value = if let ArenaExprKind::ValueBlock(block) = self.program.arena.expr(expression).kind {
+                    let value = if let ArenaExprKind::ValueBlock(block) = self.program.arena.expr_kind(expression) {
                         if !visited.insert(expression) { return None; }
                         let mut statements = self.lower_scheme_statement_block(block, slots, current_function, facts, visited, lowered_types)?;
                         let unit = push_build_row!(self, expr, BuildExprRow::Unit);
@@ -3874,7 +4085,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     BuildStmtRow::Expr { value, span: node.span }
                 }
                 ArenaStmtKind::Assert { condition, message } => {
-                    let span = self.program.arena.expr(condition).span;
+                    let span = self.program.arena.expr_span(condition);
                     let value = self.lower_scheme_lazy_expression(condition, slots, current_function, facts, visited, lowered_types)?;
                     let message = match message {
                         Some(message) => Some(self.lower_scheme_lazy_expression(message, slots, current_function, facts, visited, lowered_types)?),
@@ -3950,7 +4161,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 ArenaStmtKind::If { branches, else_block } => {
                     let mut lowered = Vec::new();
                     let branches = self.program.arena.if_branches(branches).to_vec();
-                    let has_pattern = branches.iter().any(|branch| matches!(self.program.arena.expr(branch.condition).kind, ArenaExprKind::PatternCondition { .. }));
+                    let has_pattern = branches.iter().any(|branch| matches!(self.program.arena.expr_kind(branch.condition), ArenaExprKind::PatternCondition { .. }));
                     for branch in branches {
                         let saved = slots.enter();
                         let (condition, captures) = self.lower_scheme_branch_condition(branch.condition, slots, current_function, facts, visited, lowered_types)?;
@@ -4090,15 +4301,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             body.push(push_build_row!(self, stmt, BuildStmtRow::LetRecord { source: value, target: LoweredCompTarget::Discard, span: node.span }));
             return Some(());
         }
-        let binding = self.declaration_binding(self.program.arena.stmt(statement).span, name)?;
-        let ty = self.declarations.local_binding_types.get(&self.program.arena.stmt(statement).span).cloned();
+        let binding = self.declaration_binding(self.program.arena.stmt_span(statement), name)?;
+        let ty = self.declarations.local_binding_types.get(&self.program.arena.stmt_span(statement)).cloned();
         let actual = lowered_types.get(&value)?;
         let kind = lowered_scheme_physical_type(actual);
         let retained_assignment = annotation.is_some() && kind.is_none()
             && ty.as_ref().is_some_and(|expected| !expected.has_unsigned_constraint()
                 && matches!(initializer, ArenaExprOrRun::Expr(expression) if facts.optional_assignment_matches(expression, actual, &SchemeType::Ground(expected.clone()))));
         let checked = if retained_assignment { value } else {
-            self.lower_binding_storage_value(annotation, ty.as_ref(), kind, value, self.program.arena.stmt(statement).span)?
+            self.lower_binding_storage_value(annotation, ty.as_ref(), kind, value, self.program.arena.stmt_span(statement))?
         };
         if checked != value {
             let stored = SchemeType::Ground(ty.clone()?);
@@ -4210,13 +4421,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         facts: &SchemeBodyFacts, visited: &mut FxHashSet<ExprId>,
         lowered_types: &mut BTreeMap<BuildExprId, SchemeType>,
     ) -> Option<BuildExprId> {
-        if let ArenaExprKind::ValueBlock(block) = self.program.arena.expr(expression).kind {
+        if let ArenaExprKind::ValueBlock(block) = self.program.arena.expr_kind(expression) {
             if !visited.insert(expression) { return None; }
             let mut body = self.lower_scheme_statement_block(block, slots, current_function, facts, visited, lowered_types)?;
             let unit = push_build_row!(self, expr, BuildExprRow::Unit);
             lowered_types.insert(unit, SchemeType::Ground(Type::Unit));
             body.push(push_build_row!(self, stmt, BuildStmtRow::Value { value: unit }));
-            let value = push_build_row!(self, expr, BuildExprRow::ValueBlock { body, span: self.program.arena.expr(expression).span });
+            let value = push_build_row!(self, expr, BuildExprRow::ValueBlock { body, span: self.program.arena.expr_span(expression) });
             lowered_types.insert(value, facts.expression_types().get(&expression)?.clone());
             return Some(value);
         }
@@ -4224,14 +4435,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let value = self.lower_scheme_lazy_expression(expression, slots, current_function, facts, visited, lowered_types);
         slots.deferred_propagation = outer;
         let value = value?;
-        if !matches!(self.program.arena.expr(expression).kind, ArenaExprKind::Try(_)) {
+        if !matches!(self.program.arena.expr_kind(expression), ArenaExprKind::Try(_)) {
             let success = match lowered_types.get(&value)? {
                 SchemeType::Result(ok, _) => Some((**ok).clone()),
                 SchemeType::Ground(Type::Result(ok, _)) => Some(SchemeType::Ground((**ok).clone())),
                 _ => None,
             };
             if let Some(success) = success {
-                let value = push_build_row!(self, expr, BuildExprRow::Try { value, span: self.program.arena.expr(expression).span });
+                let value = push_build_row!(self, expr, BuildExprRow::Try { value, span: self.program.arena.expr_span(expression) });
                 lowered_types.insert(value, success);
                 return Some(value);
             }
@@ -4251,7 +4462,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let tail = push_build_row!(self, stmt, BuildStmtRow::Value { value });
         if ty.may_hold_resource() { self.scratch.borrow_mut().mark_resource_transfer(tail); }
         body.push(tail);
-        let value = push_build_row!(self, expr, BuildExprRow::ValueBlock { body, span: self.program.arena.expr(expression).span });
+        let value = push_build_row!(self, expr, BuildExprRow::ValueBlock { body, span: self.program.arena.expr_span(expression) });
         self.record_scheme_guard_rows(facts.guard_scopes().expressions.get(&expression).copied(), start);
         lowered_types.insert(value, ty);
         Some(value)
@@ -4324,7 +4535,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         current_function: Name, facts: &SchemeBodyFacts, visited: &mut FxHashSet<ExprId>,
         lowered_types: &mut BTreeMap<BuildExprId, SchemeType>, body: &mut Vec<BuildStmtId>,
     ) -> Option<BuildExprId> {
-        let span = self.program.arena.expr(expression).span;
+        let span = self.program.arena.expr_span(expression);
         let expected_type = facts.expression_types().get(&expression)?;
         let ground_schema = construction.schema.closed_ground_type();
         if expected_type != &construction.schema && (ground_schema.is_none() || expected_type.closed_ground_type() != ground_schema) {
@@ -4463,8 +4674,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
 
     fn key_validation_span(&self, source: ArgumentValueSource, fallback: Span) -> Span {
         match source {
-            ArgumentValueSource::Expression(value) | ArgumentValueSource::PositionalSplice(value) => self.program.arena.expr(value).span,
-            ArgumentValueSource::RecordField { record, .. } => self.program.arena.expr(record).span,
+            ArgumentValueSource::Expression(value) | ArgumentValueSource::PositionalSplice(value) => self.program.arena.expr_span(value),
+            ArgumentValueSource::RecordField { record, .. } => self.program.arena.expr_span(record),
             ArgumentValueSource::CheckedType => fallback,
         }
     }
@@ -4588,7 +4799,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             SchemeType::Ground(Type::Result(ok, _)) => (SchemeType::Ground(*ok), false),
             _ => return self.block_scheme_lowering_expr(expression),
         };
-        let span = self.program.arena.expr(expression).span;
+        let span = self.program.arena.expr_span(expression);
         let slot = slots.reserve("guarded generic receiver");
         let bound = push_build_row!(self, expr, BuildExprRow::Param(slot));
         lowered_types.insert(bound, present_type.clone());
@@ -4713,7 +4924,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         slots: &mut SlotScope, current_function: Name, facts: &SchemeBodyFacts,
         visited: &mut FxHashSet<ExprId>, lowered_types: &mut BTreeMap<BuildExprId, SchemeType>,
     ) -> Option<BuildExprId> {
-        let span = self.program.arena.expr(expression).span;
+        let span = self.program.arena.expr_span(expression);
             let stages = self.program.arena.stream_stages(stages).to_vec();
             let source_type = facts.expression_types().get(&input)?;
             let mut item_type = Some(if let Some(stage) = stages.first().filter(|stage| stage.kind.is_adapter()) {
@@ -4866,12 +5077,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     ) -> Option<BuildExprId> {
         let start = { let scratch = self.scratch.borrow(); (scratch.expressions.len(), scratch.statements.len()) };
         let result = self.lower_scheme_expression_inner(expression, slots, current_function, facts, visited, lowered_types, body);
+        if let Some(lowered) = result {
+            self.scratch.borrow_mut().expression_spans[lowered.index()] = Some(self.program.arena.expr_span(expression));
+        }
         if result.is_none() && self.last_blocker_detail.is_none() {
-            self.last_blocker_detail = Some((self.program.arena.expr(expression).span, "generic expression could not be lowered".to_string()));
+            self.last_blocker_detail = Some((self.program.arena.expr_span(expression), "generic expression could not be lowered".to_string()));
         }
         self.record_scheme_guard_rows(facts.guard_scopes().expressions.get(&expression).copied(), start);
         if let Some(lowered) = result
-            && !matches!(self.program.arena.expr(expression).kind, ArenaExprKind::PatternCondition { .. })
+            && !matches!(self.program.arena.expr_kind(expression), ArenaExprKind::PatternCondition { .. })
             && let Some(sites) = facts.guard_scopes().sites.get(&expression) {
             self.scratch.borrow_mut().scheme_guards.sites.entry(lowered.index()).or_default().extend(sites.iter().copied().filter(|site| !matches!(site, crate::sema::guarded_requirements::GuardBodySite::Output(_))));
         }
@@ -4893,7 +5107,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             let operand = self.lower_scheme_expression(expression, slots, current_function, facts, visited, lowered_types, body);
             slots.propagated_condition = outer;
             let operand = operand?;
-            let value = push_build_row!(self, expr, BuildExprRow::Try { value: operand, span: self.program.arena.expr(expression).span });
+            let value = push_build_row!(self, expr, BuildExprRow::Try { value: operand, span: self.program.arena.expr_span(expression) });
             lowered_types.insert(value, SchemeType::Ground(Type::Bool));
             return Some(value);
         }
@@ -4906,11 +5120,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if !slots.guarded_postfixes.contains(&expression) && facts.wrapper_site(expression).is_none_or(|ordinal| {
             requirements.wrappers.get(ordinal as usize).is_some_and(|requirement| matches!(requirement.kind, crate::sema::wrapper_operation::WrapperRequirementKind::KeyValidation { .. }))
         }) {
-            let base = match self.program.arena.expr(expression).kind {
+            let base = match self.program.arena.expr_kind(expression) {
                 ArenaExprKind::NullSafeField { base, .. }
                 | ArenaExprKind::Index { base, guarded: true, .. }
                 | ArenaExprKind::Slice { base, guarded: true, .. } => Some(base),
-                ArenaExprKind::Call { callee, .. } => match self.program.arena.expr(callee).kind {
+                ArenaExprKind::Call { callee, .. } => match self.program.arena.expr_kind(callee) {
                     ArenaExprKind::NullSafeField { base, .. } => Some(base),
                     _ => None,
                 },
@@ -4921,7 +5135,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if !visited.insert(expression) { return self.block_scheme_lowering_expr(expression); }
         if let Some(&kind) = facts.constructor_producers().get(&expression) {
             use crate::sema::schemes::NonmaterialConstructor;
-            let lowered = match (kind, self.program.arena.expr(expression).kind) {
+            let lowered = match (kind, self.program.arena.expr_kind(expression)) {
                 (NonmaterialConstructor::EmptyList, ArenaExprKind::List(elements)) if elements.is_empty() => push_build_row!(self, expr, BuildExprRow::List(Vec::new())),
                 (NonmaterialConstructor::EmptyMap, ArenaExprKind::Call { .. }) => push_build_row!(self, expr, BuildExprRow::EmptyMap),
                 (NonmaterialConstructor::Record, ArenaExprKind::Record(fields)) => {
@@ -4964,12 +5178,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return Some(lowered);
         }
         if facts.noncompleting_expressions().contains(&expression) {
-            let value = match self.program.arena.expr(expression).kind {
+            let value = match self.program.arena.expr_kind(expression) {
                 ArenaExprKind::StructuredPipeline { input, stages } => {
                     self.lower_scheme_pipeline(expression, input, stages, slots, current_function, facts, visited, lowered_types)?
                 }
                 ArenaExprKind::ResourceScope { bindings, block, .. } => {
-                    let span = self.program.arena.expr(expression).span;
+                    let span = self.program.arena.expr_span(expression);
                     let mut domain = control::ScopeLoweringDomain::Generalized { facts, visited, types: lowered_types };
                     let scope = self.lower_resource_scope_in_domain(expression, bindings, block, span, slots, Some(current_function), None, &mut domain)?;
                     let statement = push_build_row!(self, stmt, BuildStmtRow::Expr { value: scope, span });
@@ -5001,9 +5215,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             let value = self.lower_expr(expression, slots, Some(current_function), None)?;
             return Some(self.publish_scheme_expression(value, ty, slots, lowered_types, body));
         }
-        let span = self.program.arena.expr(expression).span;
+        let span = self.program.arena.expr_span(expression);
         let mut registered = None;
-        let lowered = match self.program.arena.expr(expression).kind {
+        let lowered = match self.program.arena.expr_kind(expression) {
             ArenaExprKind::Capture(block) => {
                 let body = self.lower_scheme_tail_block(block, slots, current_function, facts, visited, lowered_types)?;
                 push_build_row!(self, expr, BuildExprRow::Capture { body, span })
@@ -5092,7 +5306,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaExprKind::EnvPathList => push_build_row!(self, expr, BuildExprRow::ModuleCall { call_plan: None, op: RuntimeOp::EnvPathList, args: Vec::new(), span }),
             ArenaExprKind::Field { base, name } if name == "PATH"
-                && matches!(self.program.arena.expr(base).kind, ArenaExprKind::Ident(module) if module == "env")
+                && matches!(self.program.arena.expr_kind(base), ArenaExprKind::Ident(module) if module == "env")
                 && ty.closed_ground_type() == Some(Type::EnvPathList) => {
                 if facts.expression_types().contains_key(&base) { visited.insert(base); }
                 push_build_row!(self, expr, BuildExprRow::ModuleCall { call_plan: None, op: RuntimeOp::EnvPathList, args: Vec::new(), span })
@@ -5130,7 +5344,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             ArenaExprKind::Field { base, name }
                 if self.expression_binding(base).and_then(|binding| self.bodies.resolved_bindings.declarations.get(&binding))
                     .is_some_and(|declaration| matches!(declaration.kind, BindingKind::Module(_)))
-                    && matches!(self.program.arena.expr(base).kind, ArenaExprKind::Ident(module)
+                    && matches!(self.program.arena.expr_kind(base), ArenaExprKind::Ident(module)
                         if self.compact_qualified_tag_variant_arity(module, name) == Some(0)) => {
                 self.lower_expr(expression, slots, Some(current_function), None)?
             }
@@ -5165,7 +5379,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaExprKind::Index { base, index, .. } => {
                 let source_base = base;
-                let key_span = self.program.arena.expr(index).span;
+                let key_span = self.program.arena.expr_span(index);
                 let base = self.lower_scheme_expression(base, slots, current_function, facts, visited, lowered_types, body)?;
                 if slots.guarded_postfixes.contains(&expression) {
                     let mut source = lowered_types.get(&base)?;
@@ -5185,18 +5399,18 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 if let Some(ordinal) = facts.operation_site(expression)
                     && let crate::sema::sealed_operation::SealedOperation::Index { syntax: crate::sema::sealed_operation::IndexSyntax::NegativeLiteral(distance), .. } = requirements.operations.get(ordinal as usize)?
                 {
-                    let ArenaExprKind::Unary { op: UnaryOp::Neg, expr } = self.program.arena.expr(index).kind else { return self.block_scheme_lowering_expr(expression) };
+                    let ArenaExprKind::Unary { op: UnaryOp::Neg, expr } = self.program.arena.expr_kind(index) else { return self.block_scheme_lowering_expr(expression) };
                     if !facts.expression_types().contains_key(&index) || !facts.expression_types().contains_key(&expr) || !visited.insert(index) || !visited.insert(expr) { return self.block_scheme_lowering_expr(expression); }
                     push_build_row!(self, expr, BuildExprRow::Index { base, index: super::IndexOperand::NegativeLiteral(super::EndDistance::new(distance.get())?), span, key_span })
                 } else if let Some(distance) = self.bodies.from_end_indexes.get(&expression).copied().and_then(super::EndDistance::new) {
-                    let ArenaExprKind::Unary { op: UnaryOp::Neg, expr } = self.program.arena.expr(index).kind else { return self.block_scheme_lowering_expr(expression) };
+                    let ArenaExprKind::Unary { op: UnaryOp::Neg, expr } = self.program.arena.expr_kind(index) else { return self.block_scheme_lowering_expr(expression) };
                     if !facts.expression_types().contains_key(&index) || !facts.expression_types().contains_key(&expr) || !visited.insert(index) || !visited.insert(expr) { return self.block_scheme_lowering_expr(expression); }
                     push_build_row!(self, expr, BuildExprRow::IndexFromEnd { base, distance, span })
                 } else {
                     let uint_key = lowered_types.get(&base).and_then(SchemeType::closed_ground_type).is_some_and(|ty| crate::sema::builtin_templates::registered_uint_map_key(Some(ty.unvalidated())));
                     let mut lowered_index = self.lower_scheme_expression(index, slots, current_function, facts, visited, lowered_types, body)?;
                     if uint_key && facts.operation_site(expression).is_none() {
-                        lowered_index = self.lower_scheme_registered_argument(lowered_index, &crate::sema::schemes::RegisteredArgumentCheck::UIntMapKey, self.program.arena.expr(index).span, slots, facts, lowered_types, body);
+                        lowered_index = self.lower_scheme_registered_argument(lowered_index, &crate::sema::schemes::RegisteredArgumentCheck::UIntMapKey, self.program.arena.expr_span(index), slots, facts, lowered_types, body);
                     }
                     let index = lowered_index;
                     push_build_row!(self, expr, BuildExprRow::Index { base, index: super::IndexOperand::Ordinary(index), span, key_span })
@@ -5262,8 +5476,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
             }
             ArenaExprKind::Binary { op: BinaryOp::ResultFallback, left, right }
-                if matches!(self.program.arena.expr(right).kind, ArenaExprKind::ValueBlock(_)) => {
-                let ArenaExprKind::ValueBlock(block) = self.program.arena.expr(right).kind else { unreachable!() };
+                if matches!(self.program.arena.expr_kind(right), ArenaExprKind::ValueBlock(_)) => {
+                let ArenaExprKind::ValueBlock(block) = self.program.arena.expr_kind(right) else { unreachable!() };
                 let (ok, error) = match facts.expression_types().get(&left)? {
                     SchemeType::Result(ok, error) => ((**ok).clone(), (**error).clone()),
                     SchemeType::Ground(Type::Result(ok, error)) => (SchemeType::Ground((**ok).clone()), SchemeType::Ground((**error).clone())),
@@ -5291,13 +5505,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let error_pattern = push_build_row!(self, pattern, BuildPatternRow::ResultErr { slot: Some(error_slot), unit_only: false });
                 push_build_row!(self, expr, BuildExprRow::MatchExpr { value: left, arms: vec![(success_pattern, None, success), (error_pattern, None, handler)], span })
             }
-            ArenaExprKind::Binary { op: BinaryOp::ResultFallback, left, right } if facts.wrapper_site(expression).is_some() && !matches!(self.program.arena.expr(right).kind, ArenaExprKind::ValueBlock(_)) => {
+            ArenaExprKind::Binary { op: BinaryOp::ResultFallback, left, right } if facts.wrapper_site(expression).is_some() && !matches!(self.program.arena.expr_kind(right), ArenaExprKind::ValueBlock(_)) => {
                 let left = self.lower_scheme_expression(left, slots, current_function, facts, visited, lowered_types, body)?;
                 let right = self.lower_scheme_lazy_expression(right, slots, current_function, facts, visited, lowered_types)?;
                 push_build_row!(self, expr, BuildExprRow::ResultFallback { left, right })
             }
             ArenaExprKind::Binary { op: BinaryOp::ResultFallback, left, right }
-                if !matches!(self.program.arena.expr(right).kind, ArenaExprKind::ValueBlock(_))
+                if !matches!(self.program.arena.expr_kind(right), ArenaExprKind::ValueBlock(_))
                     && self.bodies.proven_nonnull_fallback_receivers.contains(&left) => {
                 let left = self.lower_scheme_expression(left, slots, current_function, facts, visited, lowered_types, body)?;
                 let right = self.lower_scheme_lazy_expression(right, slots, current_function, facts, visited, lowered_types)?;
@@ -5305,7 +5519,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 lowered_types.insert(unreachable, SchemeType::Ground(Type::Bool));
                 push_build_row!(self, expr, BuildExprRow::IfExpr { branches: vec![(unreachable, right)], else_value: left, span })
             }
-            ArenaExprKind::Binary { op: BinaryOp::ResultFallback, left, right } if !matches!(self.program.arena.expr(right).kind, ArenaExprKind::ValueBlock(_)) => {
+            ArenaExprKind::Binary { op: BinaryOp::ResultFallback, left, right } if !matches!(self.program.arena.expr_kind(right), ArenaExprKind::ValueBlock(_)) => {
                 let source = facts.expression_types().get(&left)?.closed_ground_type()?;
                 let projection = crate::sema::wrapper_operation::fallback_projection(&source, crate::sema::wrapper_operation::FallbackKind::Value).ok()?;
                 let left = self.lower_scheme_expression(left, slots, current_function, facts, visited, lowered_types, body)?;
@@ -5336,7 +5550,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     Some(ordinal) if matches!(requirements.operations.get(ordinal as usize)?, crate::sema::sealed_operation::SealedOperation::Membership { .. }) => Some(ordinal),
                     _ => None,
                 };
-                let left_span = self.program.arena.expr(left).span;
+                let left_span = self.program.arena.expr_span(left);
                 let left = self.lower_scheme_expression(left, slots, current_function, facts, visited, lowered_types, body)?;
                 let left = if let Some(ordinal) = membership_operation {
                     let checked = push_build_row!(self, expr, BuildExprRow::CheckedValue { value: left, check: LoweredValueCheck::MembershipKey(ordinal), span: left_span });
@@ -5376,13 +5590,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     lowered.push(match part {
                         ArenaFmtPart::Text(text) => super::LoweredFmtPart::Text(Arc::from(self.text_value(&text)?)),
                         ArenaFmtPart::Expr(value, spec) => {
-                            let span = self.program.arena.expr(value).span;
+                            let span = self.program.arena.expr_span(value);
                             let value = self.lower_scheme_lazy_expression(value, slots, current_function, facts, visited, lowered_types)?;
                             super::LoweredFmtPart::Expr(value, span, spec)
                         }
                     });
                 }
-                match self.program.arena.expr(expression).kind {
+                match self.program.arena.expr_kind(expression) {
                     ArenaExprKind::PathFmtString(_) => push_build_row!(self, expr, BuildExprRow::PathFmtString { parts: lowered, span }),
                     _ => push_build_row!(self, expr, BuildExprRow::FmtString(lowered)),
                 }
@@ -5392,7 +5606,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let mut splice = false;
                 for item in self.program.arena.list_elements(items).collect::<Vec<_>>() {
                     splice |= item.splice_span.is_some();
-                    let span = item.splice_span.map(|span| self.program.arena.span(span)).unwrap_or(self.program.arena.expr(item.value).span);
+                    let span = item.splice_span.map(|span| self.program.arena.span(span)).unwrap_or(self.program.arena.expr_span(item.value));
                     values.push((item.splice_span.is_some(), self.lower_scheme_expression(item.value, slots, current_function, facts, visited, lowered_types, body)?, span));
                 }
                 if splice { push_build_row!(self, expr, BuildExprRow::ListBuild(values)) }
@@ -5431,7 +5645,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     for field in fields {
                         let (key, value, entry_span) = match field.kind {
                             ArenaRecordFieldKind::Computed { key, value, span } => {
-                                let key_span = self.program.arena.expr(key).span;
+                                let key_span = self.program.arena.expr_span(key);
                                 let mut key = self.lower_scheme_expression(key, slots, current_function, facts, visited, lowered_types, body)?;
                                 if key_type == Type::UInt { key = self.lower_scheme_registered_argument(key, &crate::sema::schemes::RegisteredArgumentCheck::UIntMapKey, key_span, slots, facts, lowered_types, body); }
                                 (Some(key), self.lower_scheme_expression(value, slots, current_function, facts, visited, lowered_types, body)?, self.program.arena.span(span))
@@ -5490,7 +5704,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             ArenaExprKind::MapComp { key, value, qualifiers } => {
                 let saved = slots.enter();
                 let qualifiers = self.lower_scheme_comp_qualifiers(qualifiers, slots, current_function, facts, visited, lowered_types)?;
-                let key_span = self.program.arena.expr(key).span;
+                let key_span = self.program.arena.expr_span(key);
                 let mut key = self.lower_scheme_lazy_expression(key, slots, current_function, facts, visited, lowered_types)?;
                 if match &ty {
                     SchemeType::Map(key, _) => key.closed_ground_type() == Some(Type::UInt),
@@ -5507,7 +5721,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             ArenaExprKind::If { branches, else_value } => {
                 let mut values = Vec::new();
                 let branches = self.program.arena.if_expr_branches(branches).to_vec();
-                let has_pattern = branches.iter().any(|branch| matches!(self.program.arena.expr(branch.condition).kind, ArenaExprKind::PatternCondition { .. }));
+                let has_pattern = branches.iter().any(|branch| matches!(self.program.arena.expr_kind(branch.condition), ArenaExprKind::PatternCondition { .. }));
                 for branch in branches {
                     let saved = slots.enter();
                     let (condition, captures) = self.lower_scheme_branch_condition(branch.condition, slots, current_function, facts, visited, lowered_types)?;
@@ -5567,8 +5781,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaExprKind::Call { callee, args } => {
                 if self.bodies.checked_control_flow.builtin_calls.get(&span) == Some(&crate::sema::check::CheckedBuiltinCall::ErrorFail) {
-                    let ArenaExprKind::Field { base, name } = self.program.arena.expr(callee).kind else { return self.block_scheme_lowering_expr(expression) };
-                    if name != "fail" || !matches!(self.program.arena.expr(base).kind, ArenaExprKind::Ident(module) if module == "error") {
+                    let ArenaExprKind::Field { base, name } = self.program.arena.expr_kind(callee) else { return self.block_scheme_lowering_expr(expression) };
+                    if name != "fail" || !matches!(self.program.arena.expr_kind(base), ArenaExprKind::Ident(module) if module == "error") {
                         return self.block_scheme_lowering_expr(expression);
                     }
                     let arguments = self.lower_scheme_call_arguments(expression, args, None, slots, current_function, facts, visited, lowered_types, body)?;
@@ -5581,8 +5795,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     return Some(self.publish_scheme_expression(value, ty, slots, lowered_types, body));
                 }
                 if self.bodies.checked_control_flow.builtin_calls.get(&span) == Some(&crate::sema::check::CheckedBuiltinCall::ErrorFailure) {
-                    let ArenaExprKind::Field { base, name } = self.program.arena.expr(callee).kind else { return self.block_scheme_lowering_expr(expression) };
-                    if name != "failure" || !matches!(self.program.arena.expr(base).kind, ArenaExprKind::Ident(module) if module == "error") {
+                    let ArenaExprKind::Field { base, name } = self.program.arena.expr_kind(callee) else { return self.block_scheme_lowering_expr(expression) };
+                    if name != "failure" || !matches!(self.program.arena.expr_kind(base), ArenaExprKind::Ident(module) if module == "error") {
                         return self.block_scheme_lowering_expr(expression);
                     }
                     let arguments = self.lower_scheme_call_arguments(expression, args, None, slots, current_function, facts, visited, lowered_types, body)?;
@@ -5601,7 +5815,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
                 if let Some(kind @ (crate::sema::check::CheckedBuiltinCall::Path | crate::sema::check::CheckedBuiltinCall::Environment)) = self.bodies.checked_control_flow.builtin_calls.get(&span).copied() {
                     let expected_name = match kind { crate::sema::check::CheckedBuiltinCall::Path => "Path", _ => "env" };
-                    if !matches!(self.program.arena.expr(callee).kind, ArenaExprKind::Ident(name) if name == expected_name) { return self.block_scheme_lowering_expr(expression); }
+                    if !matches!(self.program.arena.expr_kind(callee), ArenaExprKind::Ident(name) if name == expected_name) { return self.block_scheme_lowering_expr(expression); }
                     let arguments = self.program.arena.call_args(args).to_vec();
                     let [argument] = arguments.as_slice() else { return self.block_scheme_lowering_expr(expression) };
                     let ArenaCallArgKind::Positional(input) = argument.kind else { return self.block_scheme_lowering_expr(expression) };
@@ -5612,9 +5826,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     };
                     return Some(self.publish_scheme_expression(value, ty, slots, lowered_types, body));
                 }
-                if let ArenaExprKind::Field { base, name } = self.program.arena.expr(callee).kind
+                if let ArenaExprKind::Field { base, name } = self.program.arena.expr_kind(callee)
                     && name == "from"
-                    && matches!(self.program.arena.expr(base).kind, ArenaExprKind::Ident(module) if module == "set")
+                    && matches!(self.program.arena.expr_kind(base), ArenaExprKind::Ident(module) if module == "set")
                     && !self.bodies.resolved_bindings.expressions.contains_key(&base)
                 {
                     let arguments = self.program.arena.call_args(args).to_vec();
@@ -5626,8 +5840,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     return Some(self.publish_scheme_expression(value, ty, slots, lowered_types, body));
                 }
                 if self.bodies.checked_control_flow.builtin_calls.get(&span) == Some(&crate::sema::check::CheckedBuiltinCall::PathParseBytes) {
-                    let ArenaExprKind::Field { base, name } = self.program.arena.expr(callee).kind else { return self.block_scheme_lowering_expr(expression) };
-                    if !matches!(self.program.arena.expr(base).kind, ArenaExprKind::Ident(module) if module == "Path") || name != "parse_bytes" { return self.block_scheme_lowering_expr(expression); }
+                    let ArenaExprKind::Field { base, name } = self.program.arena.expr_kind(callee) else { return self.block_scheme_lowering_expr(expression) };
+                    if !matches!(self.program.arena.expr_kind(base), ArenaExprKind::Ident(module) if module == "Path") || name != "parse_bytes" { return self.block_scheme_lowering_expr(expression); }
                     let arguments = self.program.arena.call_args(args).to_vec();
                     let [argument] = arguments.as_slice() else { return self.block_scheme_lowering_expr(expression) };
                     let ArenaCallArgKind::Positional(input) = argument.kind else { return self.block_scheme_lowering_expr(expression) };
@@ -5637,7 +5851,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     return Some(self.publish_scheme_expression(value, ty, slots, lowered_types, body));
                 }
                 if self.bodies.checked_control_flow.builtin_calls.get(&span) == Some(&crate::sema::check::CheckedBuiltinCall::Range) {
-                    if !matches!(self.program.arena.expr(callee).kind, ArenaExprKind::Ident(name) if name == "range") { return self.block_scheme_lowering_expr(expression); }
+                    if !matches!(self.program.arena.expr_kind(callee), ArenaExprKind::Ident(name) if name == "range") { return self.block_scheme_lowering_expr(expression); }
                     let mut bounds = Vec::new();
                     for argument in self.program.arena.call_args(args).to_vec() {
                         let ArenaCallArgKind::Positional(value) = argument.kind else { return self.block_scheme_lowering_expr(expression) };
@@ -5685,7 +5899,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
                 if let Some(target) = self.bodies.selected_function_calls.get(&expression).copied() {
                     if facts.expression_types().contains_key(&callee) { visited.insert(callee); }
-                    if let ArenaExprKind::Field { base, name } = self.program.arena.expr(callee).kind
+                    if let ArenaExprKind::Field { base, name } = self.program.arena.expr_kind(callee)
                         && facts.expression_types().contains_key(&base)
                     {
                         let binding = self.expression_binding(base)?;
@@ -5721,7 +5935,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     return Some(self.publish_scheme_expression(lowered, ty, slots, lowered_types, body));
                 }
                 if let Some(callable) = self.bodies.typed_callable_calls.get(&expression).cloned() {
-                    if !matches!(self.program.arena.expr(callee).kind, ArenaExprKind::Field { .. }) { return self.block_scheme_lowering_expr(expression); }
+                    if !matches!(self.program.arena.expr_kind(callee), ArenaExprKind::Field { .. }) { return self.block_scheme_lowering_expr(expression); }
                     let expected = Type::Callable(Arc::clone(&callable));
                     if facts.expression_types().get(&callee)?.closed_ground_type().as_ref() != Some(&expected) {
                         return self.block_scheme_lowering_expr(expression);
@@ -5751,7 +5965,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     let Some(requirement) = requirements.methods.get(ordinal as usize) else {
                         return self.block_scheme_lowering_expr(expression);
                     };
-                    let ArenaExprKind::Field { base, name } = self.program.arena.expr(callee).kind else {
+                    let ArenaExprKind::Field { base, name } = self.program.arena.expr_kind(callee) else {
                         return self.block_scheme_lowering_expr(expression);
                     };
                     if let crate::sema::schemes::MethodRequirementKind::Function(function) = requirement.kind {
@@ -5813,7 +6027,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
                 let plan = facts.registered_calls().get(&expression).cloned();
                 let receiver = if plan.as_ref().is_some_and(|plan| plan.receiver.is_some()) {
-                    let (ArenaExprKind::Field { base, .. } | ArenaExprKind::NullSafeField { base, .. }) = self.program.arena.expr(callee).kind else { return self.block_scheme_lowering_expr(expression) };
+                    let (ArenaExprKind::Field { base, .. } | ArenaExprKind::NullSafeField { base, .. }) = self.program.arena.expr_kind(callee) else { return self.block_scheme_lowering_expr(expression) };
                     Some(self.lower_scheme_expression(base, slots, current_function, facts, visited, lowered_types, body)?)
                 } else { None };
                 if facts.expression_types().contains_key(&callee) { visited.insert(callee); }
@@ -5885,7 +6099,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             span,
                         };
                         push_build_row!(self, expr, BuildExprRow::ProcessCommandArgv(Box::new(command)))
-                    } else if let (Some(receiver), Some(crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::FsRoot)) = (receiver, plan.receiver)
+                    } else if let (Some(receiver), Some(crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::SqliteDb)) = (receiver, plan.receiver)
                         && !plan.signature.pure
                         && plan.signature.effects.contains(&crate::syntax::node::Effect::Fs)
                     {
@@ -5894,8 +6108,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         if !super::Evaluator::lowered_module_op_executable(plan.signature.op)
                             || !matches!((plan.receiver, receiver_type.closed_ground_type().as_ref().map(Type::unvalidated)),
                                 (Some(crate::modules::MethodReceiver::Path), Some(Type::Path))
-                                | (Some(crate::modules::MethodReceiver::FsRoot), Some(Type::FsRoot)))
-                            || !matches!(self.program.arena.expr(callee).kind, ArenaExprKind::Field { name: selected, .. } | ArenaExprKind::NullSafeField { name: selected, .. } if selected.as_str().as_str() == plan.name.as_ref())
+                                | (Some(crate::modules::MethodReceiver::FsRoot), Some(Type::FsRoot))
+                                | (Some(crate::modules::MethodReceiver::SqliteDb), Some(Type::SqliteDb)))
+                            || !matches!(self.program.arena.expr_kind(callee), ArenaExprKind::Field { name: selected, .. } | ArenaExprKind::NullSafeField { name: selected, .. } if selected.as_str().as_str() == plan.name.as_ref())
                             || !crate::sema::builtin_templates::verify_registered_call(&plan, Some(receiver_type), &arguments, &ty, &|name| self.declarations.wire_enums.mappings.contains_key(&name))
                         { return self.block_scheme_lowering_expr(expression); }
                         ordered.insert(0, Some(receiver));
@@ -5915,7 +6130,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             ArenaExprKind::GlobStr(..) | ArenaExprKind::Binary { .. } | ArenaExprKind::Pipeline { .. } => return self.block_scheme_lowering_expr(expression),
         };
         if let Some(plan) = registered { self.scratch.borrow_mut().registered_calls[lowered.index()] = Some(plan); }
-        if matches!(self.program.arena.expr(expression).kind, ArenaExprKind::Field { .. } | ArenaExprKind::Index { .. } | ArenaExprKind::Slice { .. } | ArenaExprKind::Record(_))
+        if matches!(self.program.arena.expr_kind(expression), ArenaExprKind::Field { .. } | ArenaExprKind::Index { .. } | ArenaExprKind::Slice { .. } | ArenaExprKind::Record(_))
             && let Some(ordinal) = facts.operation_site(expression)
             && self.scratch.borrow_mut().scheme_operations.insert(lowered.index(), ordinal).is_some()
         { return self.block_scheme_lowering_expr(expression); }
@@ -5942,7 +6157,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if let Some(source) = plan.source.closed_ground_type()
             && !self.scratch.borrow_mut().record_checked_expr_type(lowered, source) { return None; }
         let destination = plan.destination.clone();
-        let span = self.program.arena.expr(expression).span;
+        let span = self.program.arena.expr_span(expression);
         let checked = push_build_row!(self, expr, BuildExprRow::CheckedValue { value: lowered, check: LoweredValueCheck::Materialization(Arc::from(plan)), span });
         if let Some(destination) = destination.closed_ground_type()
             && !self.scratch.borrow_mut().record_checked_expr_type(checked, destination) { return None; }
@@ -5968,7 +6183,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
 
     fn block_scheme_lowering_expr(&mut self, expression: ExprId) -> Option<BuildExprId> {
         self.last_blocker_detail = Some((
-            self.program.arena.expr(expression).span,
+            self.program.arena.expr_span(expression),
             "generic expression is outside the supported parameter projection path".to_string(),
         ));
         None
@@ -5978,7 +6193,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if let ArenaStmtKind::Export(inner)
         | ArenaStmtKind::Sugar {
             expansion: inner, ..
-        } = self.program.arena.stmt(id).kind
+        } = self.program.arena.stmt_kind(id)
         {
             self.record_top_level_blocker_detail(inner, blocker);
             return;
@@ -5990,12 +6205,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .entry(label)
             .or_default();
         if samples.len() < 8 {
-            samples.push(self.program.arena.stmt(id).span);
+            samples.push(self.program.arena.stmt_span(id));
         }
-        let kind = self.program.arena.stmt(id).kind;
+        let kind = self.program.arena.stmt_kind(id);
         let index = compact_stmt_kind_index(kind);
         self.output.top_level_blocker_stmt_kinds[index] += 1;
-        match self.program.arena.stmt(id).kind {
+        match self.program.arena.stmt_kind(id) {
             ArenaStmtKind::Let {
                 ty,
                 initializer: ArenaExprOrRun::Expr(value),
@@ -6017,7 +6232,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         self.output.top_level_binding_type_annotation_tags
                             [compact_type_expr_tag_index(tag)] += 1;
                     } else {
-                        let kind = self.program.arena.expr(value).kind;
+                        let kind = self.program.arena.expr_kind(value);
                         self.output.top_level_binding_type_expr_kinds
                             [compact_expr_kind_index(kind)] += 1;
                     }
@@ -6032,7 +6247,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     }
                 }
                 CompactTopLevelBlocker::BindingExpression => {
-                    let kind = self.program.arena.expr(value).kind;
+                    let kind = self.program.arena.expr_kind(value);
                     self.output.top_level_binding_expression_expr_kinds
                         [compact_expr_kind_index(kind)] += 1;
                     if let Some(callee) = compact_expr_call_blocker_callee(self.program, value) {
@@ -6048,7 +6263,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 _ => {}
             },
             ArenaStmtKind::Expr(value) if matches!(blocker, CompactTopLevelBlocker::Expression) => {
-                let kind = self.program.arena.expr(value).kind;
+                let kind = self.program.arena.expr_kind(value);
                 self.output.top_level_expression_expr_kinds[compact_expr_kind_index(kind)] += 1;
                 if let Some(callee) = compact_expr_call_blocker_callee(self.program, value) {
                     self.output.top_level_expression_call_blockers
@@ -6071,7 +6286,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     fn top_level_blocker_kind(&self, id: StmtId) -> CompactTopLevelBlocker {
-        match self.program.arena.stmt(id).kind {
+        match self.program.arena.stmt_kind(id) {
             ArenaStmtKind::Export(inner)
             | ArenaStmtKind::Sugar {
                 expansion: inner, ..
@@ -6135,7 +6350,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         id: StmtId,
         known: &FxHashMap<Name, LoweredTopLevelBinding>,
     ) -> Option<BuildTopStmtId> {
-        match self.program.arena.stmt(id).kind {
+        match self.program.arena.stmt_kind(id) {
             ArenaStmtKind::Export(inner)
             | ArenaStmtKind::Sugar {
                 expansion: inner, ..
@@ -6145,18 +6360,36 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let key = use_stmt.resolved.clone()?;
                 let path = self.program.arena.names(use_stmt.path).collect::<Vec<_>>();
                 let namespace = compact_use_import_namespace(self.program, use_id)?;
-                let exports = compact_module_exports_for_use(
-                    self.program,
-                    key.as_ref(),
-                    namespace,
-                    self.qualified_schemes,
-                    &self.bodies.resolved_bindings,
-                )?;
+                let exports = self.pass_memo.borrow_mut().module_exports.entry(key.to_string()).or_insert_with(|| {
+                    compact_module_exports_for_use(
+                        self.program,
+                        key.as_ref(),
+                        namespace,
+                        self.qualified_schemes,
+                        &self.bodies.resolved_bindings,
+                        &self.scope,
+                    )
+                }).clone()?;
                 let checked_type =
                     self.checked_import_module_type(id, namespace, key.as_ref());
                 let module = self.scope.module_with_key(key.as_ref())?;
                 let module_statement_ids =
                     self.program.module_statements(module).collect::<Vec<_>>();
+                let cached_known = self.pass_memo.borrow().module_top_level_known.get(&module.name).cloned();
+                let top_level_known = cached_known.unwrap_or_else(|| {
+                    let known = compact_top_level_known(
+                        self.program,
+                        &self.scope,
+                        self.declarations,
+                        self.qualified_schemes,
+                        self.source,
+                        self.sources,
+                        Some(module.name),
+                        self.functions,
+                    );
+                    self.pass_memo.borrow_mut().module_top_level_known.insert(module.name, known.clone());
+                    known
+                });
                 let module_lowered = {
                     let mut probe = CompactLowerConstructProbe {
                         program: self.program,
@@ -6168,21 +6401,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         sources: self.sources,
                         current_namespace: Some(module.name),
                         functions: self.functions,
-                        top_level_known: compact_top_level_known(
-                            self.program,
-                            &self.scope,
-                            self.declarations,
-                            self.qualified_schemes,
-                            self.source,
-                            self.sources,
-                            Some(module.name),
-                            self.functions,
-                        ),
+                        top_level_known,
                         output: CompactLowerConstructProbeOutput::default(),
                         last_blocker_detail: None,
                         stdlib_linkage: StdlibLowerLinkage::Local,
                         function_defs: Rc::new(RefCell::new(None)),
                         scratch: self.scratch.clone(),
+                        global_bindings: self.global_bindings,
+                        pass_memo: Rc::clone(&self.pass_memo),
                     };
                     probe.lower_program_statements(&module_statement_ids)
                 };
@@ -6190,7 +6416,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     .into_iter()
                     .zip(module_lowered.statements)
                     .filter_map(|(stmt, lowered)| {
-                        Some((self.program.arena.stmt(stmt).span, lowered?))
+                        Some((self.program.arena.stmt_span(stmt), lowered?))
                     })
                     .collect();
                 Some(self.lowered_top_level_stmt(BuildTopKind::Use {
@@ -6201,11 +6427,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         exports,
                         checked_type,
                         binding_identity: self.binding_identity_at(
-                            self.program.arena.stmt(id).span,
+                            self.program.arena.stmt_span(id),
                             namespace,
                         ),
                         module_statements,
-                        span: self.program.arena.stmt(id).span,
+                        span: self.program.arena.stmt_span(id),
                     },
                     known,
                     SlotScope::default(),
@@ -6239,7 +6465,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         ty,
                         checked.as_ref(),
                         value,
-                        self.program.arena.stmt(id).span,
+                        self.program.arena.stmt_span(id),
                         &mut slots,
                         None,
                         None,
@@ -6259,7 +6485,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 checked,
                                 binding_identity: Some(identity),
                                 mutable: matches!(
-                                    self.program.arena.stmt(id).kind,
+                                    self.program.arena.stmt_kind(id),
                                     ArenaStmtKind::Var { .. }
                                 ),
                                 slot: true,
@@ -6288,10 +6514,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             binding_identities,
                             target,
                             mutable: matches!(
-                                self.program.arena.stmt(id).kind,
+                                self.program.arena.stmt_kind(id),
                                 ArenaStmtKind::Var { .. }
                             ),
-                            span: self.program.arena.stmt(id).span,
+                            span: self.program.arena.stmt_span(id),
                         },
                         &output_known,
                         slots,
@@ -6304,7 +6530,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     return Some(self.lowered_top_level_stmt(BuildTopKind::Discard {
                             value,
                             span: match initializer {
-                                ArenaExprOrRun::Expr(value) => self.program.arena.expr(value).span,
+                                ArenaExprOrRun::Expr(value) => self.program.arena.expr_span(value),
                                 ArenaExprOrRun::Run(_) => unreachable!("expr initializer matched"),
                             },
                         },
@@ -6342,7 +6568,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         Some(ty) => self.checked_unsigned_value(
                             value,
                             &ty,
-                            self.program.arena.stmt(id).span,
+                            self.program.arena.stmt_span(id),
                         ),
                         None => value,
                     }
@@ -6356,12 +6582,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         annotation: checked_annotation,
                         binding_identity: self.binding_identity_for_simple_target(id),
                         mutable: matches!(
-                            self.program.arena.stmt(id).kind,
+                            self.program.arena.stmt_kind(id),
                             ArenaStmtKind::Var { .. }
                         ),
                         value,
                         value_span: match initializer {
-                            ArenaExprOrRun::Expr(value) => self.program.arena.expr(value).span,
+                            ArenaExprOrRun::Expr(value) => self.program.arena.expr_span(value),
                             ArenaExprOrRun::Run(_) => unreachable!("expr initializer matched"),
                         },
                     },
@@ -6425,7 +6651,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         annotation,
                         binding_identity: self.binding_identity_for_simple_target(id),
                         mutable: matches!(
-                            self.program.arena.stmt(id).kind,
+                            self.program.arena.stmt_kind(id),
                             ArenaStmtKind::Var { .. }
                         ),
                         value,
@@ -6475,7 +6701,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         self.lower_run_binding_value(run, &mut slots, None, None)?
                     }
                 };
-                let span = self.program.arena.stmt(id).span;
+                let span = self.program.arena.stmt_span(id);
                 let binding_identity = self
                     .bodies
                     .resolved_bindings
@@ -6495,7 +6721,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             ArenaStmtKind::Guard { target, .. } => {
                 let mut slots = self.top_level_slots(id, known);
                 let outer = slots.indices.clone();
-                let span = self.program.arena.stmt(id).span;
+                let span = self.program.arena.stmt_span(id);
                 let guard = self.lower_stmt_with_blocker_guard(id, &mut slots, None, None)?;
                 let fields = slots
                     .indices
@@ -6566,6 +6792,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let lowered = self
                     .lower_print_stmt(command, &mut slots, None, None)
                     .or_else(|| self.lower_run_stmt(command, &mut slots, None, None))?;
+                self.scratch.borrow_mut().statement_spans[lowered.index()] = Some(self.program.arena.stmt_span(id));
                 Some(self.lowered_top_level_stmt(BuildTopKind::Stmt(lowered),
                     known,
                     slots,
@@ -6579,7 +6806,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaStmtKind::Exit(status) => {
                 let mut slots = self.top_level_slots(id, known);
-                let span = self.program.arena.stmt(id).span;
+                let span = self.program.arena.stmt_span(id);
                 let value = self.lower_exit(status, span, &mut slots, None, None)?;
                 let kind = BuildTopKind::Expr(value);
                 Some(self.lowered_top_level_stmt(kind, known, slots))
@@ -6589,7 +6816,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let value = self.lower_deferred_expr(value, &mut slots, None, None)?;
                 Some(self.lowered_top_level_stmt(BuildTopKind::Defer {
                         value,
-                        span: self.program.arena.stmt(id).span,
+                        span: self.program.arena.stmt_span(id),
                         on_error: trigger == DeferTrigger::Error,
                     },
                     known,
@@ -6601,7 +6828,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let value = self.lower_run_binding_value(run, &mut slots, None, None)?;
                 Some(self.lowered_top_level_stmt(BuildTopKind::Defer {
                         value,
-                        span: self.program.arena.stmt(id).span,
+                        span: self.program.arena.stmt_span(id),
                         on_error: trigger == DeferTrigger::Error,
                     },
                     known,
@@ -6634,7 +6861,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         body,
                         slots: hook_slots,
                         slot_count,
-                        span: self.program.arena.stmt(id).span,
+                        span: self.program.arena.stmt_span(id),
                     },
                     known,
                     slot_scope,
@@ -6660,8 +6887,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         id: StmtId,
         known: &mut FxHashMap<Name, LoweredTopLevelBinding>,
     ) {
-        let stmt = self.program.arena.stmt(id);
-        match stmt.kind {
+        let kind = self.program.arena.stmt_kind(id);
+        match kind {
             // `export let X = …` inside a module makes `X` a module-scope binding
             // that the module's functions may capture; record the inner binding.
             ArenaStmtKind::Export(inner) => self.record_top_level_binding(inner, known),
@@ -6683,7 +6910,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             resolved.as_ref(),
                         ),
                         binding_identity: self.binding_identity_at(
-                            self.program.arena.stmt(id).span,
+                            self.program.arena.stmt_span(id),
                             namespace,
                         ),
                         mutable: false,
@@ -6706,7 +6933,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 ty,
                 initializer,
             } => {
-                let mutable = matches!(stmt.kind, ArenaStmtKind::Var { .. });
+                let mutable = matches!(kind, ArenaStmtKind::Var { .. });
                 if let (ArenaBindingTargetKind::Record { .. }, ArenaExprOrRun::Expr(value)) =
                     (&self.program.arena.binding_target(target).kind, initializer)
                 {
@@ -6790,7 +7017,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let bindings = &self.bodies.resolved_bindings;
         let binding = bindings
             .declaration_sites
-            .get(&(self.program.arena.stmt(statement).span, namespace))?;
+            .get(&(self.program.arena.stmt_span(statement), namespace))?;
         let declaration = bindings.declarations.get(binding)?;
         if declaration.namespace != self.current_namespace
             || !declaration.global
@@ -6864,7 +7091,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         &self,
         statement: StmtId,
     ) -> Option<LoweredBindingIdentity> {
-        let target = match self.program.arena.stmt(statement).kind {
+        let target = match self.program.arena.stmt_kind(statement) {
             ArenaStmtKind::Let { target, .. }
             | ArenaStmtKind::Const { target, .. }
             | ArenaStmtKind::Var { target, .. } => target,
@@ -6913,7 +7140,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         ty: Option<TypeExprId>,
         mutable: bool,
     ) -> LoweredTopLevelBinding {
-        let target = match self.program.arena.stmt(id).kind {
+        let target = match self.program.arena.stmt_kind(id) {
             ArenaStmtKind::Let { target, .. }
             | ArenaStmtKind::Const { target, .. }
             | ArenaStmtKind::Var { target, .. } => Some(target),
@@ -6941,7 +7168,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let checked = self
             .declarations
             .local_binding_types
-            .get(&self.program.arena.stmt(id).span);
+            .get(&self.program.arena.stmt_span(id));
         LoweredTopLevelBinding {
             kind: checked
                 .and_then(lowered_checked_type)
@@ -6955,7 +7182,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
 
     #[cfg(all(test, debug_assertions))]
     fn note_checked_type_fact_mismatch(&self, id: StmtId, ty: TypeExprId) {
-        let span = self.program.arena.stmt(id).span;
+        let span = self.program.arena.stmt_span(id);
         let kind = lowered_arena_type(ty, self.declarations, self.current_namespace);
         if let Some(annotated) =
             checked_type_annotation(self.declarations, self.current_namespace, ty)
@@ -6990,7 +7217,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     ) -> Option<BuildStmtId> {
         let blockers_before = self.output.blocker_events;
         match self.lower_stmt(id, slots, current_function, item_slot) {
-            Some(stmt) => Some(stmt),
+            Some(stmt) => {
+                self.scratch.borrow_mut().statement_spans[stmt.index()] =
+                    Some(self.program.arena.stmt_span(id));
+                Some(stmt)
+            },
             None => {
                 if self.output.blocker_events == blockers_before {
                     self.record_lower_stmt_blocker(id);
@@ -7009,10 +7240,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         current_function: Option<Name>,
         item_slot: Option<usize>,
     ) -> Option<BuildStmtId> {
-        if let ArenaStmtKind::Sugar { expansion, .. } = self.program.arena.stmt(id).kind {
+        if let ArenaStmtKind::Sugar { expansion, .. } = self.program.arena.stmt_kind(id) {
             return self.lower_stmt(expansion, slots, current_function, item_slot);
         }
-        let statement_kind = self.program.arena.stmt(id).kind;
+        let statement_kind = self.program.arena.stmt_kind(id);
         let transfer_site = if self.program.arena.stmt_is_synthetic(id) {
             None
         } else {
@@ -7060,7 +7291,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         ty,
                         checked.as_ref(),
                         value,
-                        self.program.arena.stmt(id).span,
+                        self.program.arena.stmt_span(id),
                         slots,
                         current_function,
                         item_slot,
@@ -7072,7 +7303,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         BuildStmtRow::LetRecord {
                             source,
                             target,
-                            span: self.program.arena.stmt(id).span,
+                            span: self.program.arena.stmt_span(id),
                         }
                     ));
                 }
@@ -7084,7 +7315,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         BuildStmtRow::LetRecord {
                             source: self.lower_expr(value, slots, current_function, item_slot)?,
                             target: LoweredCompTarget::Discard,
-                            span: self.program.arena.stmt(id).span,
+                            span: self.program.arena.stmt_span(id),
                         }
                     ));
                 }
@@ -7095,7 +7326,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let binding_ty = self
                     .declarations
                     .local_binding_types
-                    .get(&self.program.arena.stmt(id).span)
+                    .get(&self.program.arena.stmt_span(id))
                     .cloned()
                     .or_else(|| self.lower_binding_checked_type(ty, value));
                 if let Some(ty) = ty
@@ -7106,7 +7337,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
                 let annotation = match ty {
                     Some(ty) => Some(self.canonical_checked_type_annotation(ty)?),
-                    None if matches!(self.program.arena.stmt(id).kind, ArenaStmtKind::Var { .. }) => binding_ty.as_ref()
+                    None if matches!(self.program.arena.stmt_kind(id), ArenaStmtKind::Var { .. }) => binding_ty.as_ref()
                         .filter(|ty| matches!(ty, Type::List(item) if !matches!(item.as_ref(), Type::Any))
                             && ty.contains_any() && !ty.contains_inference() && !ty.contains_recovery()
                             && !ty.contains_builtin_parameter())
@@ -7120,7 +7351,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         ty,
                         binding_ty.as_ref(),
                         value,
-                        self.program.arena.stmt(id).span,
+                        self.program.arena.stmt_span(id),
                         slots,
                         current_function,
                         item_slot,
@@ -7187,7 +7418,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 item_slot,
                             )?,
                             target: LoweredCompTarget::Discard,
-                            span: self.program.arena.stmt(id).span,
+                            span: self.program.arena.stmt_span(id),
                         }
                     ));
                 }
@@ -7205,7 +7436,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     None => {
                         self.declarations
                             .local_binding_types
-                            .get(&self.program.arena.stmt(id).span)
+                            .get(&self.program.arena.stmt_span(id))
                             .cloned()
                     }
                 };
@@ -7228,10 +7459,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaStmtKind::Assign { target, op, value } => {
                 let root_name = self.assign_target_root_name(target)?;
-                let binding = self.bodies.resolved_bindings.at(self.program.arena.stmt(id).span, root_name)?;
+                let binding = self.bodies.resolved_bindings.at(self.program.arena.stmt_span(id), root_name)?;
                 let slot = slots.resolve_binding(binding)?;
                 let check = self
-                    .assign_target_checked_type(target, self.program.arena.stmt(id).span, slots)
+                    .assign_target_checked_type(target, self.program.arena.stmt_span(id), slots)
                     .filter(Type::has_unsigned_constraint)
                     .map(|ty| LoweredTypeCheck {
                         name: Arc::from(ty.to_string()),
@@ -7253,7 +7484,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     }
                 };
                 if check.is_some() {
-                    let span = self.program.arena.stmt(id).span;
+                    let span = self.program.arena.stmt_span(id);
                     Some(match self.program.arena.assign_target(target).kind {
                         ArenaAssignTargetKind::Name(_) => push_build_row!(
                             self,
@@ -7268,7 +7499,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         ),
                         _ => {
                             let path =
-                                self.lower_assign_path(target, self.program.arena.stmt(id).span, slots, current_function, item_slot)?;
+                                self.lower_assign_path(target, self.program.arena.stmt_span(id), slots, current_function, item_slot)?;
                             push_build_row!(
                                 self,
                                 stmt,
@@ -7305,7 +7536,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                     slot,
                                     op,
                                     value,
-                                    span: self.program.arena.stmt(id).span,
+                                    span: self.program.arena.stmt_span(id),
                                 }
                             ))
                         } else {
@@ -7317,22 +7548,41 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                     op,
                                     value,
                                     check: None,
-                                    span: self.program.arena.stmt(id).span,
+                                    span: self.program.arena.stmt_span(id),
                                 }
                             ))
                         }
                     }
-                    ArenaAssignTargetKind::Name(_) => Some(push_build_row!(
-                        self,
-                        stmt,
-                        BuildStmtRow::Assign {
-                            slot,
-                            op,
-                            value,
-                            check: None,
-                            span: self.program.arena.stmt(id).span,
+                    ArenaAssignTargetKind::Name(_) => {
+                        if value_is_int
+                            && matches!(self.assign_target_checked_type(target, self.program.arena.stmt_span(id), slots), Some(Type::Int))
+                            && let Some(value) = self.lower_int_expr_candidate(&value)
+                            && !self.lowered_int_expr_needs_type_context(&value)
+                        {
+                            Some(push_build_row!(
+                                self,
+                                stmt,
+                                BuildStmtRow::AssignInt {
+                                    slot,
+                                    op,
+                                    value,
+                                    span: self.program.arena.stmt_span(id),
+                                }
+                            ))
+                        } else {
+                            Some(push_build_row!(
+                                self,
+                                stmt,
+                                BuildStmtRow::Assign {
+                                    slot,
+                                    op,
+                                    value,
+                                    check: None,
+                                    span: self.program.arena.stmt_span(id),
+                                }
+                            ))
                         }
-                    )),
+                    },
                     ArenaAssignTargetKind::Field { base, name }
                         if matches!(
                             self.program.arena.assign_target(base).kind,
@@ -7351,7 +7601,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                     field: Arc::<str>::from(name.as_str().as_str()),
                                     op,
                                     value,
-                                    span: self.program.arena.stmt(id).span,
+                                    span: self.program.arena.stmt_span(id),
                                 }
                             ))
                         } else {
@@ -7363,14 +7613,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                     field: Arc::<str>::from(name.as_str().as_str()),
                                     op,
                                     value,
-                                    span: self.program.arena.stmt(id).span,
+                                    span: self.program.arena.stmt_span(id),
                                 }
                             ))
                         }
                     }
                     _ => {
                         let path =
-                            self.lower_assign_path(target, self.program.arena.stmt(id).span, slots, current_function, item_slot)?;
+                            self.lower_assign_path(target, self.program.arena.stmt_span(id), slots, current_function, item_slot)?;
                         Some(push_build_row!(
                             self,
                             stmt,
@@ -7380,7 +7630,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 op,
                                 value,
                                 check: None,
-                                span: self.program.arena.stmt(id).span,
+                                span: self.program.arena.stmt_span(id),
                             }
                         ))
                     }
@@ -7394,7 +7644,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let branches = self.program.arena.if_branches(branches).to_vec();
                 let has_pattern = branches.iter().any(|branch| {
                     matches!(
-                        self.program.arena.expr(branch.condition).kind,
+                        self.program.arena.expr_kind(branch.condition),
                         ArenaExprKind::PatternCondition { .. }
                     )
                 });
@@ -7425,7 +7675,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         BuildStmtRow::PatternIf {
                             branches: lowered,
                             else_body,
-                            span: self.program.arena.stmt(id).span
+                            span: self.program.arena.stmt_span(id)
                         }
                     ));
                 }
@@ -7458,7 +7708,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaStmtKind::While { condition, block } => {
                 let has_pattern = matches!(
-                    self.program.arena.expr(condition).kind,
+                    self.program.arena.expr_kind(condition),
                     ArenaExprKind::PatternCondition { .. }
                 );
                 let saved = slots.enter();
@@ -7480,7 +7730,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             condition,
                             body,
                             captures,
-                            span: self.program.arena.stmt(id).span
+                            span: self.program.arena.stmt_span(id)
                         }
                     ));
                 }
@@ -7524,7 +7774,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             target,
                             iter,
                             body,
-                            span: self.program.arena.stmt(id).span,
+                            span: self.program.arena.stmt_span(id),
                         }
                     ));
                 }
@@ -7538,7 +7788,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             stmt,
                             BuildStmtRow::Expr {
                                 value: push_build_row!(self, expr, BuildExprRow::Unit),
-                                span: self.program.arena.stmt(id).span,
+                                span: self.program.arena.stmt_span(id),
                             }
                         ));
                     }
@@ -7546,11 +7796,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 // Recognize `for line in <text>.lines()` and lower it to the
                 // streaming ForStrLines node (avoids materializing the line list).
                 let str_lines_base = if let ArenaExprKind::Call { callee, args } =
-                    self.program.arena.expr(iter).kind
+                    self.program.arena.expr_kind(iter)
                 {
                     if self.program.arena.call_args(args).is_empty() {
                         if let ArenaExprKind::Field { base, name } =
-                            self.program.arena.expr(callee).kind
+                            self.program.arena.expr_kind(callee)
                         {
                             (name.as_str() == "lines").then_some(base)
                         } else {
@@ -7587,14 +7837,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let slot = if name.as_str() == "_" {
                     slots.reserve("for discard")
                 } else {
-                    slots.declare_source(self.bodies.resolved_bindings.target(target)?, name, item_ty)
+                    slots.declare_source(self.bodies.resolved_bindings.target(target)?, name, item_ty.clone())
                 };
                 let body =
                     self.lower_block_in_current_scope(block, slots, current_function, Some(slot))?;
                 slots.exit(saved);
-                let span = self.program.arena.stmt(id).span;
+                let span = self.program.arena.stmt_span(id);
                 if str_lines_base.is_some() {
-                    let body = self.try_lower_scan_bytes(slot, &body, span).unwrap_or(body);
+                    let body = if item_ty == Some(Type::Bytes) {
+                        self.try_lower_scan_bytes(slot, &body, span, &slots.type_facts_by_slot(0)).unwrap_or(body)
+                    } else { body };
                     if let Some(scan) = self.try_lower_scan_lines(&text_or_iter, slot, &body, span)
                     {
                         Some(scan)
@@ -7627,7 +7879,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 if let Some(stmt) = self.lower_str_match_stmt(
                     value,
                     arms,
-                    self.program.arena.stmt(id).span,
+                    self.program.arena.stmt_span(id),
                     slots,
                     current_function,
                     item_slot,
@@ -7637,7 +7889,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 if let Some(stmt) = self.lower_tag_match_stmt(
                     value,
                     arms,
-                    self.program.arena.stmt(id).span,
+                    self.program.arena.stmt_span(id),
                     slots,
                     current_function,
                     item_slot,
@@ -7659,7 +7911,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 stmt,
                                 BuildStmtRow::Expr {
                                     value: push_build_row!(self, expr, BuildExprRow::Unit),
-                                    span: self.program.arena.stmt(id).span,
+                                    span: self.program.arena.stmt_span(id),
                                 }
                             ));
                         }
@@ -7683,7 +7935,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                     stmt,
                                     BuildStmtRow::Expr {
                                         value: push_build_row!(self, expr, BuildExprRow::Unit),
-                                        span: self.program.arena.stmt(id).span,
+                                        span: self.program.arena.stmt_span(id),
                                     }
                                 ));
                             }
@@ -7704,7 +7956,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     BuildStmtRow::Match {
                         value,
                         arms: lowered_arms,
-                        span: self.program.arena.stmt(id).span,
+                        span: self.program.arena.stmt_span(id),
                     }
                 ))
             }
@@ -7763,7 +8015,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         value,
                         else_param_slot,
                         else_body,
-                        span: self.program.arena.stmt(id).span,
+                        span: self.program.arena.stmt_span(id),
                         optional,
                     }
                 ))
@@ -7812,7 +8064,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 stmt,
                 BuildStmtRow::YieldDelegate {
                     value: self.lower_expr(value, slots, current_function, item_slot)?,
-                    span: self.program.arena.stmt(id).span,
+                    span: self.program.arena.stmt_span(id),
                 }
             )),
             ArenaStmtKind::Yield(ArenaExprOrRun::Expr(value)) => Some(push_build_row!(
@@ -7848,7 +8100,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 .lower_print_stmt(command, slots, current_function, item_slot)
                 .or_else(|| self.lower_run_stmt(command, slots, current_function, item_slot)),
             ArenaStmtKind::Assert { condition, message } => {
-                let span = self.program.arena.expr(condition).span;
+                let span = self.program.arena.expr_span(condition);
                 let value = self.lower_expr(condition, slots, current_function, item_slot)?;
                 let message = match message {
                     Some(message) => {
@@ -7867,7 +8119,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 ))
             }
             ArenaStmtKind::Expr(value) => {
-                let span = self.program.arena.stmt(id).span;
+                let span = self.program.arena.stmt_span(id);
                 let value = self.lower_expr(value, slots, current_function, item_slot)?;
                 Some(push_build_row!(
                     self,
@@ -7876,7 +8128,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 ))
             }
             ArenaStmtKind::Exit(status) => {
-                let span = self.program.arena.stmt(id).span;
+                let span = self.program.arena.stmt_span(id);
                 let value = self.lower_exit(status, span, slots, current_function, item_slot)?;
                 Some(push_build_row!(
                     self,
@@ -7908,7 +8160,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 ))
             }
             ArenaStmtKind::TailBareIdent(name) => {
-                let span = self.program.arena.stmt(id).span;
+                let span = self.program.arena.stmt_span(id);
                 let value = self.lower_bare_ident_stmt(id, name, slots)?;
                 Some(push_build_row!(
                     self,
@@ -7948,7 +8200,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     stmt,
                     BuildStmtRow::Expr {
                         value: push_build_row!(self, expr, BuildExprRow::Unit),
-                        span: self.program.arena.stmt(id).span,
+                        span: self.program.arena.stmt_span(id),
                     }
                 ))
             }
@@ -7957,8 +8209,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
 
     fn record_lower_stmt_blocker(&mut self, id: StmtId) -> Option<BuildStmtId> {
         let id = self.program.arena.core_stmt_id(id);
-        let kind = self.program.arena.stmt(id).kind;
-        let stmt_span = self.program.arena.stmt(id).span;
+        let kind = self.program.arena.stmt_kind(id);
+        let stmt_span = self.program.arena.stmt_span(id);
         self.output.statement_blockers[compact_stmt_kind_index(kind)] += 1;
         let label = compact_stmt_blocker_label(self.program, id);
         let keep_nested = self.last_blocker_detail.as_ref().is_some_and(|(span, _)| {
@@ -7983,7 +8235,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         site: ResourceTransferSite,
     ) -> Option<bool> {
         let Some(fact) = self.bodies.resource_transfer(site) else {
-            let span = self.program.arena.stmt(stmt).span;
+            let span = self.program.arena.stmt_span(stmt);
             self.record_lower_stmt_blocker(stmt);
             self.output.constructed_statements += 1;
             self.output.blocker_events += 1;
@@ -8005,6 +8257,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     ) -> Option<BuildExprId> {
         let previous_detail = self.last_blocker_detail.take();
         let result = self.lower_expr_attempt(id, slots, current_function, item_slot);
+        if let Some(lowered) = result {
+            self.scratch.borrow_mut().expression_spans[lowered.index()] =
+                Some(self.program.arena.expr_span(id));
+        }
         if result.is_some() && self.last_blocker_detail.is_none() {
             self.last_blocker_detail = previous_detail;
         }
@@ -8063,11 +8319,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let lowered = self.lower_expr(id, slots, current_function, item_slot)?;
         let demand = *self.scratch.borrow_mut().producer_demand.get_or_insert_with(|| super::ProducerDemand::for_declarations(self.program, self.declarations));
         if demand == super::ProducerDemand::Needed
-            && let Some(ty) = self.lowered_expression_contract(id, lowered, slots)
-            && (compact_checked_type_is_concrete(&ty) && !ty.contains_recovery())
-            && !self.scratch.borrow_mut().record_producer_context(lowered, self.canonicalize_checked_type(ty))
+            && let Some(ty) = self.concrete_lowered_expression_contract(id, lowered, slots)
         {
-            return None;
+            let ty = self.canonical_read_type(ty);
+            if !self.scratch.borrow_mut().record_producer_context(lowered, ty) { return None; }
         }
         Some(lowered)
     }
@@ -8076,12 +8331,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let demand = *self.scratch.borrow_mut().producer_demand.get_or_insert_with(|| super::ProducerDemand::for_declarations(self.program, self.declarations));
         if demand == super::ProducerDemand::Absent { return Some(()); }
         let guarded_call = matches!(
-            self.program.arena.expr(id).kind,
+            self.program.arena.expr_kind(id),
             ArenaExprKind::Call { callee, .. }
-                if matches!(self.program.arena.expr(callee).kind, ArenaExprKind::NullSafeField { .. })
+                if matches!(self.program.arena.expr_kind(callee), ArenaExprKind::NullSafeField { .. })
         );
-        let source = match self.program.arena.expr(id).kind {
-            ArenaExprKind::Call { callee, .. } => match self.program.arena.expr(callee).kind {
+        let source = match self.program.arena.expr_kind(id) {
+            ArenaExprKind::Call { callee, .. } => match self.program.arena.expr_kind(callee) {
                 ArenaExprKind::Field { base, .. } | ArenaExprKind::NullSafeField { base, .. } => Some(base),
                 _ => None,
             },
@@ -8105,8 +8360,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             BuildExprRow::ResultFallback { left, .. } => Some(*left),
             _ => None,
         };
-        if let Some(input) = input && let Some(ty) = self.lowered_expression_contract(source, input, slots) && (compact_checked_type_is_concrete(&ty) && !ty.contains_recovery()) {
-            let ty = self.canonicalize_checked_type(ty);
+        if let Some(input) = input && let Some(ty) = self.concrete_lowered_expression_contract(source, input, slots) {
+            let ty = self.canonical_read_type(ty);
             if !self.scratch.borrow_mut().record_producer_context(input, ty) { return None; }
         }
         Some(())
@@ -8114,7 +8369,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
 
     fn stored_expression_type<'t>(&self, id: ExprId, slots: &'t SlotScope) -> Option<&'t Type> {
         use super::indexed::full::{CallableAssignmentPathStep, FullDecoder};
-        match self.program.arena.expr(id).kind {
+        match self.program.arena.expr_kind(id) {
             ArenaExprKind::Ident(_) => slots.binding_type(self.expression_binding(id)?),
             ArenaExprKind::Field { base, name } => {
                 let root = self.stored_expression_type(base, slots)?;
@@ -8128,44 +8383,95 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         }
     }
 
-    fn storage_read_contract<'t>(&self, id: ExprId, slots: &'t SlotScope) -> Option<PhysicalReadContract<'t>> {
-        if !matches!(self.program.arena.expr(id).kind, ArenaExprKind::Ident(_) | ArenaExprKind::Field { .. }) { return None; }
+    fn storage_read_contract<'t>(&self, id: ExprId, slots: &'t SlotScope, checked: Option<&Type>) -> Option<PhysicalReadContract<'t>> {
+        if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Ident(_) | ArenaExprKind::Field { .. }) { return None; }
         let stored = self.stored_expression_type(id, slots)?;
-        let checked = self.canonicalize_checked_type(self.bodies.expr_types.get(&id)?.clone());
-        if checked == Type::Any || checked.contains_inference() || checked.contains_recovery() { return None; }
+        let checked = self.canonical_read_type_view(checked?);
+        let checked = checked.as_ref();
+        if *checked == Type::Any || self.read_type_has_inference_or_recovery(checked) { return None; }
         if let Type::Optional(payload) = stored
-            && payload.as_ref() == &checked
+            && payload.as_ref() == checked
         {
             return Some(if matches!(payload.as_ref(), Type::Record(_)) && payload.contains_typed_callable()
                 && !payload.contains_any() && !payload.contains_inference() && !payload.contains_recovery()
             { PhysicalReadContract::Stored(stored) } else { PhysicalReadContract::OptionalPayload(payload) });
         }
-        if stored.contains_inference() || stored.contains_recovery() || stored.contains_any()
-            || !only_optional_read_narrowing(stored, &checked)
-        { return None; }
+        let checked_storage = stored == checked;
+        if !checked_storage && self.read_type_has_inference_or_recovery(stored) { return None; }
+        if self.read_type_has_any(stored) || !(checked_storage || only_optional_read_narrowing(stored, checked)) { return None; }
         Some(PhysicalReadContract::Stored(stored))
     }
 
-    fn lowered_expression_contract(&self, id: ExprId, lowered: BuildExprId, slots: &SlotScope) -> Option<Type> {
-        if let Some(contract) = self.storage_read_contract(id, slots) {
+    fn read_type_has_inference_or_recovery(&self, ty: &Type) -> bool {
+        match self.shared_read_type_facts(ty) {
+            Some(facts) => facts.inference || facts.recovery,
+            None => ty.contains_inference() || ty.contains_recovery(),
+        }
+    }
+
+    fn read_type_has_any(&self, ty: &Type) -> bool {
+        match self.shared_read_type_facts(ty) {
+            Some(facts) => facts.any,
+            None => ty.contains_any(),
+        }
+    }
+
+    fn shared_read_type_facts(&self, ty: &Type) -> Option<super::ReadTypeFacts> {
+        let identity = match ty {
+            Type::Record(fields) => Arc::as_ptr(fields).cast::<()>() as usize,
+            Type::Module(module) => Arc::as_ptr(module).cast::<()>() as usize,
+            _ => return None,
+        };
+        if let Some((_, facts)) = self.scratch.borrow().read_type_facts.get(&identity) { return Some(*facts); }
+        let facts = super::ReadTypeFacts { inference: ty.contains_inference(), recovery: ty.contains_recovery(), any: ty.contains_any(), canonical: !Self::type_needs_canonicalization(ty) };
+        self.scratch.borrow_mut().read_type_facts.insert(identity, (ty.clone(), facts));
+        Some(facts)
+    }
+
+    fn canonical_read_type(&self, ty: Type) -> Type {
+        if self.shared_read_type_facts(&ty).is_some_and(|facts| facts.canonical) { return ty; }
+        self.canonicalize_checked_type(ty)
+    }
+
+    fn canonical_read_type_view<'t>(&self, ty: &'t Type) -> std::borrow::Cow<'t, Type> {
+        if self.shared_read_type_facts(ty).is_some_and(|facts| facts.canonical) { return std::borrow::Cow::Borrowed(ty); }
+        std::borrow::Cow::Owned(self.canonicalize_checked_type(ty.clone()))
+    }
+
+    fn concrete_lowered_expression_contract(&self, id: ExprId, lowered: BuildExprId, slots: &SlotScope) -> Option<Type> {
+        match self.lowered_expression_contract_source(id, lowered, slots, self.bodies.expr_types.get(&id))? {
+            LoweredContract::Storage(ty) => Some(ty.clone()),
+            LoweredContract::Checked(ty) => (compact_checked_type_is_concrete(&ty) && !ty.contains_recovery()).then(|| ty.into_owned()),
+        }
+    }
+
+    fn lowered_expression_contract_source<'t>(&self, id: ExprId, lowered: BuildExprId, slots: &'t SlotScope, checked: Option<&'t Type>) -> Option<LoweredContract<'t>> {
+        let storage_selects_contract = match self.scratch.borrow().expressions.get(lowered.index()) {
+            None | Some(BuildExprRow::CheckedValue { .. }) => true,
+            Some(BuildExprRow::Param(slot)) => self.source_slot(id, slots) == Some(*slot),
+            Some(BuildExprRow::Field { name, .. }) => matches!(self.program.arena.expr_kind(id), ArenaExprKind::Field { name: source, .. } if source.as_str() == *name),
+            Some(_) => false,
+        };
+        if storage_selects_contract && let Some(contract) = self.storage_read_contract(id, slots, checked) {
             let scratch = self.scratch.borrow();
             match (contract, scratch.expressions.get(lowered.index())?) {
-                (PhysicalReadContract::Stored(stored), BuildExprRow::Param(slot)) if self.source_slot(id, slots) == Some(*slot) => return Some(stored.clone()),
-                (PhysicalReadContract::Stored(stored), BuildExprRow::Field { name, .. })
-                    if matches!(self.program.arena.expr(id).kind, ArenaExprKind::Field { name: source, .. } if source.as_str() == *name) => return Some(stored.clone()),
+                (PhysicalReadContract::Stored(stored), BuildExprRow::Param(_) | BuildExprRow::Field { .. }) => return Some(LoweredContract::Storage(stored)),
                 (_, BuildExprRow::CheckedValue { check, .. }) => return match check {
-                    LoweredValueCheck::Ground(check) => Some(check.ty.clone()),
-                    LoweredValueCheck::Materialization(plan) => plan.destination.closed_ground_type(),
+                    LoweredValueCheck::Ground(check) => Some(LoweredContract::Checked(std::borrow::Cow::Owned(check.ty.clone()))),
+                    LoweredValueCheck::Materialization(plan) => plan.destination.closed_ground_type().map(|ty| LoweredContract::Checked(std::borrow::Cow::Owned(ty))),
                     LoweredValueCheck::RecordConstructor(_) | LoweredValueCheck::MembershipKey(_) | LoweredValueCheck::MapKey(_) | LoweredValueCheck::FatalUIntKey => None,
                 },
                 _ => {}
             }
         }
-        self.bodies.expr_types.get(&id).cloned()
+        checked.map(|ty| LoweredContract::Checked(std::borrow::Cow::Borrowed(ty)))
     }
 
     fn narrowed_optional_payload_check(&self, id: ExprId, slots: &SlotScope) -> Option<LoweredTypeCheck> {
-        let PhysicalReadContract::OptionalPayload(payload) = self.storage_read_contract(id, slots)? else { return None };
+        if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Ident(_) | ArenaExprKind::Field { .. })
+            || !matches!(self.stored_expression_type(id, slots)?, Type::Optional(_))
+        { return None; }
+        let PhysicalReadContract::OptionalPayload(payload) = self.storage_read_contract(id, slots, self.bodies.expr_types.get(&id))? else { return None };
         let ty = self.canonicalize_checked_type(payload.clone());
         Some(LoweredTypeCheck { name: Arc::from(ty.to_string()), ty, schema: None })
     }
@@ -8175,7 +8481,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     fn negates_float(&self, negation: ExprId, operand: ExprId) -> bool {
-        matches!(self.program.arena.expr(operand).kind, ArenaExprKind::Float(_))
+        matches!(self.program.arena.expr_kind(operand), ArenaExprKind::Float(_))
             || self.checked_expr_type(operand) == Some(Type::Float)
             || self.checked_expr_type(negation) == Some(Type::Float)
     }
@@ -8196,7 +8502,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             let source = self.canonicalize_checked_type(plan.source.closed_ground_type()?);
             let destination = self.canonicalize_checked_type(plan.destination.closed_ground_type()?);
             let check = LoweredValueCheck::Materialization(Arc::from(plan));
-            let checked = push_build_row!(self, expr, BuildExprRow::CheckedValue { value: lowered, check, span: self.program.arena.expr(id).span });
+            let checked = push_build_row!(self, expr, BuildExprRow::CheckedValue { value: lowered, check, span: self.program.arena.expr_span(id) });
             let mut scratch = self.scratch.borrow_mut();
             if !scratch.record_checked_expr_type(lowered, source)
                 || !scratch.record_checked_expr_type(checked, destination)
@@ -8207,7 +8513,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             let ty = self.canonicalize_checked_type(self.bodies.expr_types.get(&id)?.clone());
             let instantiation = self.checked_invocation(&crate::sema::schemes::InstantiationSite::value(id))?.clone();
             let check = LoweredTypeCheck { name: Arc::from(ty.to_string()), ty: ty.clone(), schema: None };
-            let checked = push_build_row!(self, expr, BuildExprRow::CheckedValue { value: lowered, check: LoweredValueCheck::Ground(check), span: self.program.arena.expr(id).span });
+            let checked = push_build_row!(self, expr, BuildExprRow::CheckedValue { value: lowered, check: LoweredValueCheck::Ground(check), span: self.program.arena.expr_span(id) });
             let mut scratch = self.scratch.borrow_mut();
             if !scratch.record_checked_expr_type(lowered, Type::SchemeCallable(relationship))
                 || !scratch.record_checked_expr_type(checked, ty)
@@ -8219,7 +8525,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if slots.guarded_postfixes.contains(&id) {
             return Some(lowered);
         }
-        let checked_uint_literal = self.bodies.expr_types.get(&id).is_some_and(|ty| {
+        let bodies: &'p CompactBodyFacts = self.bodies;
+        let checked = bodies.expr_types.get(&id);
+        let checked_uint_literal = checked.is_some_and(|ty| {
             ty == &Type::UInt
                 && matches!(
                     self.scratch.borrow().expressions.get(lowered.index()),
@@ -8227,16 +8535,17 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 )
         });
         let checked_result_constructor = self.bodies.checked_control_flow.result_constructors
-            .get(&self.program.arena.expr(id).span).copied();
-        let Some(ty) = self.lowered_expression_contract(id, lowered, slots) else {
+            .get(&self.program.arena.expr_span(id)).copied();
+        let Some(contract) = self.lowered_expression_contract_source(id, lowered, slots, checked) else {
             return Some(lowered);
         };
+        let ty = contract.ty();
         let capture_or_retry = matches!(
-            self.program.arena.expr(id).kind,
+            self.program.arena.expr_kind(id),
             ArenaExprKind::Capture(_) | ArenaExprKind::Retry { .. }
         );
-        if matches!(self.program.arena.expr(id).kind, ArenaExprKind::Retry { .. })
-            && let Type::Result(ok, error) = &ty
+        if matches!(self.program.arena.expr_kind(id), ArenaExprKind::Retry { .. })
+            && let Type::Result(ok, error) = ty
             && **ok == Type::Unknown
             && compact_checked_type_is_concrete(error) && !error.contains_recovery()
         {
@@ -8253,15 +8562,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         {
             return None;
         }
-        let Some(ty) = Some(ty)
-            .filter(|ty| {
-                ty.contains_typed_callable() || matches!(ty, Type::Stream(_) | Type::Result(_, _) | Type::Optional(_)) && super::stream_return_item(ty).is_some() || matches!(self.program.arena.expr(id).kind, ArenaExprKind::TempDirScope { .. }) && matches!(ty.unvalidated(), Type::Result(_, _)) || checked_uint_literal
-                    || checked_result_constructor.is_some() && !ty.contains_inference() && !ty.contains_recovery() && !ty.contains_any()
-            })
-        else {
+        let records_contract = ty.contains_typed_callable() || matches!(ty, Type::Stream(_) | Type::Result(_, _) | Type::Optional(_)) && super::stream_return_item(ty).is_some() || matches!(self.program.arena.expr_kind(id), ArenaExprKind::TempDirScope { .. }) && matches!(ty.unvalidated(), Type::Result(_, _)) || checked_uint_literal
+            || checked_result_constructor.is_some() && !ty.contains_inference() && !ty.contains_recovery() && !ty.contains_any();
+        if !records_contract {
             return Some(lowered);
-        };
-        let ty = self.canonicalize_checked_type(ty);
+        }
+        let ty = self.canonicalize_checked_type(contract.into_type());
         let contract_producer = if let Some(selected) = checked_result_constructor {
             let scratch = self.scratch.borrow();
             let mut producer = lowered;
@@ -8279,14 +8585,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 (crate::sema::check::CheckedResultConstructor::Ok, Some(BuildExprRow::Ok(_)))
                 | (crate::sema::check::CheckedResultConstructor::Err, Some(BuildExprRow::Err { .. })))
             {
-                self.last_blocker_detail = Some((self.program.arena.expr(id).span,
+                self.last_blocker_detail = Some((self.program.arena.expr_span(id),
                     "checked Result constructor has no matching physical producer".to_string()));
                 return None;
             }
             producer
         } else { lowered };
         let materialized_callable = self.bodies.call_instantiations.contains_key(&crate::sema::schemes::InstantiationSite::value(id))
-            && matches!(self.program.arena.expr(id).kind, ArenaExprKind::Ident(_));
+            && matches!(self.program.arena.expr_kind(id), ArenaExprKind::Ident(_));
         if ty.contains_typed_callable() && !materialized_callable {
             let parameter_slot = {
                 let scratch = self.scratch.borrow();
@@ -8310,7 +8616,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             });
             if checked_slot_type_conflicts {
                 self.last_blocker_detail = Some((
-                    self.program.arena.expr(id).span,
+                    self.program.arena.expr_span(id),
                     "checked callable expression conflicts with its lowered slot type".to_string(),
                 ));
                 return None;
@@ -8322,7 +8628,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .record_checked_expr_type(contract_producer, ty.clone());
         if !recorded {
             self.last_blocker_detail = Some((
-                self.program.arena.expr(id).span,
+                self.program.arena.expr_span(id),
                 "lowered expression identity has conflicting checked callable types".to_string(),
             ));
             return None;
@@ -8406,7 +8712,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 expr,
                 BuildExprRow::Try {
                     value: operand?,
-                    span: self.program.arena.expr(id).span
+                    span: self.program.arena.expr_span(id)
                 }
             ));
         }
@@ -8440,7 +8746,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return Some(*receiver);
         }
         if !slots.guarded_postfixes.contains(&id) {
-            let base = match self.program.arena.expr(id).kind {
+            let base = match self.program.arena.expr_kind(id) {
                 ArenaExprKind::NullSafeField { base, .. }
                 | ArenaExprKind::Index {
                     base,
@@ -8452,7 +8758,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     guarded: true,
                     ..
                 } => Some(base),
-                ArenaExprKind::Call { callee, .. } => match self.program.arena.expr(callee).kind {
+                ArenaExprKind::Call { callee, .. } => match self.program.arena.expr_kind(callee) {
                     ArenaExprKind::NullSafeField { base, .. } => Some(base),
                     _ => None,
                 },
@@ -8481,9 +8787,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
         }
         self.output.expressions += 1;
-        let span = self.program.arena.expr(id).span;
+        let span = self.program.arena.expr_span(id);
         let checked_creation = matches!(
-            self.program.arena.expr(id).kind,
+            self.program.arena.expr_kind(id),
             ArenaExprKind::List(_)
                 | ArenaExprKind::ListComp { .. }
                 | ArenaExprKind::MapComp { .. }
@@ -8499,7 +8805,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         .then(|| self.bodies.expr_types.get(&id).cloned())
         .flatten()
         .filter(Type::has_unsigned_constraint);
-        let lowered = match self.program.arena.expr(id).kind {
+        let lowered = match self.program.arena.expr_kind(id) {
             ArenaExprKind::Field { .. } | ArenaExprKind::Call { .. }
                 if self.bodies.inferred_variants.contains_key(&id) =>
             {
@@ -8648,7 +8954,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         let item_span = item
                             .splice_span
                             .map(|span| self.program.arena.span(span))
-                            .unwrap_or(self.program.arena.expr(item.value).span);
+                            .unwrap_or(self.program.arena.expr_span(item.value));
                         lowered.push((
                             item.splice_span.is_some(),
                             self.lower_expr(item.value, slots, current_function, item_slot)?,
@@ -8700,7 +9006,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let saved = slots.enter();
                 let qualifiers =
                     self.lower_comp_qualifiers(qualifiers, slots, current_function, item_slot)?;
-                let key_span = self.program.arena.expr(key).span;
+                let key_span = self.program.arena.expr_span(key);
                 let key = self.lower_expr(key, slots, current_function, item_slot)?;
                 let key = if matches!(self.bodies.expr_types.get(&id), Some(Type::Map(key_ty, _)) if **key_ty == Type::UInt)
                 {
@@ -8766,7 +9072,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let lowered_input = self.lower_expr(input, slots, current_function, item_slot)?;
                 let lowered_input =
                     if matches!(self.bodies.expr_types.get(&input), Some(Type::Set(_))) {
-                        let input_span = self.program.arena.expr(input).span;
+                        let input_span = self.program.arena.expr_span(input);
                         self.set_as_list(lowered_input, input_span)
                     } else {
                         lowered_input
@@ -8849,9 +9155,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             ArenaExprKind::Binary { op, left, right } if lowered_binary_op(op) => {
                 let uint_key = matches!(op, BinaryOp::In | BinaryOp::NotIn)
                     && matches!(self.checked_expr_type(right), Some(Type::Map(key, _)) if *key == Type::UInt);
-                let lowered_left = self.lower_expr(left, slots, current_function, item_slot)?;
+                let lowered_left = self.lower_producer_input_expr(left, slots, current_function, item_slot)?;
                 let lowered_left = if uint_key {
-                    self.require_ground_uint_key(lowered_left, self.program.arena.expr(left).span, slots)
+                    self.require_ground_uint_key(lowered_left, self.program.arena.expr_span(left), slots)
                 } else {
                     lowered_left
                 };
@@ -8875,7 +9181,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     BuildExprRow::Binary {
                         op,
                         left: lowered_left,
-                        right: self.lower_expr(right, slots, current_function, item_slot)?,
+                        right: self.lower_producer_input_expr(right, slots, current_function, item_slot)?,
                         span,
                     }
                 );
@@ -8904,7 +9210,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     .bodies
                     .proven_nonnull_fallback_receivers
                     .contains(&left);
-                if let ArenaExprKind::ValueBlock(block) = self.program.arena.expr(right).kind {
+                if let ArenaExprKind::ValueBlock(block) = self.program.arena.expr_kind(right) {
                     // A handler without `|name|` reads the error as its item `.`.
                     let parameter = match self
                         .program
@@ -9031,7 +9337,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let branches = self.program.arena.if_expr_branches(branches).to_vec();
                 let has_pattern = branches.iter().any(|branch| {
                     matches!(
-                        self.program.arena.expr(branch.condition).kind,
+                        self.program.arena.expr_kind(branch.condition),
                         ArenaExprKind::PatternCondition { .. }
                     )
                 });
@@ -9133,7 +9439,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 if let Some(env_expr) = self.lower_env_field(base, name, span) {
                     return Some(env_expr);
                 }
-                if let ArenaExprKind::Ident(module) = self.program.arena.expr(base).kind
+                if let ArenaExprKind::Ident(module) = self.program.arena.expr_kind(base)
                     && self.compact_qualified_tag_variant_arity(module, name) == Some(0)
                 {
                     self.record_tag_pattern_schema(Name::intern(format!("{module}.{name}")))?;
@@ -9215,7 +9521,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
                 let lowered_index = self.lower_expr(index, slots, current_function, item_slot)?;
                 let lowered_index = if uint_key {
-                    self.require_ground_uint_key(lowered_index, self.program.arena.expr(index).span, slots)
+                    self.require_ground_uint_key(lowered_index, self.program.arena.expr_span(index), slots)
                 } else {
                     lowered_index
                 };
@@ -9226,7 +9532,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         base: lowered_base,
                         index: super::IndexOperand::Ordinary(lowered_index),
                         span,
-                        key_span: self.program.arena.expr(index).span,
+                        key_span: self.program.arena.expr_span(index),
                     }
                 );
                 let slot_base = matches!(
@@ -9271,7 +9577,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
             )),
             ArenaExprKind::Try(expr) => {
-                if let ArenaExprKind::Call { args, .. } = self.program.arena.expr(expr).kind
+                if let ArenaExprKind::Call { args, .. } = self.program.arena.expr_kind(expr)
                     && self.program.arena.call_args(args).iter().any(|arg| {
                         matches!(
                             arg.kind,
@@ -9471,15 +9777,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 })
             }
             None => {
-                let kind = self.program.arena.expr(id).kind;
+                let kind = self.program.arena.expr_kind(id);
                 let blocker_label = compact_expr_kind_label(kind.clone());
                 let blocker_index = compact_expr_kind_index(kind);
                 let mut blocker_detail = (
-                    self.program.arena.expr(id).span,
+                    self.program.arena.expr_span(id),
                     format!("expression `{blocker_label}`"),
                 );
                 if blocker_index == 22
-                    && let ArenaExprKind::Call { callee, .. } = self.program.arena.expr(id).kind
+                    && let ArenaExprKind::Call { callee, .. } = self.program.arena.expr_kind(id)
                 {
                     self.output.call_blockers[compact_call_blocker_index(self.program, callee)] +=
                         1;
@@ -9495,7 +9801,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     );
                     if let Some(label) = compact_call_blocker_label(self.program, callee) {
                         blocker_detail = (
-                            self.program.arena.expr(callee).span,
+                            self.program.arena.expr_span(callee),
                             format!("call `{label}`"),
                         );
                     }
@@ -9568,6 +9874,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     .collect::<BTreeMap<_, _>>()
                     .into(),
             ),
+            Type::Module(module) if !module.values().any(Self::module_export_needs_canonicalization) => Type::Module(module),
             Type::Module(module) => Type::Module(Arc::new(crate::sema::types::ModuleType {
                 exports: module
                     .exports
@@ -9603,6 +9910,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     .map(|member| self.canonicalize_checked_type(member))
                     .collect(),
             ),
+            Type::Callable(signature)
+                if !signature.sig.params.iter().any(|parameter| Self::type_needs_canonicalization(&parameter.ty))
+                    && !Self::type_needs_canonicalization(&signature.sig.return_ty) => Type::Callable(signature),
             Type::Callable(signature) => {
                 let mut callable = (*signature).clone();
                 callable.sig = self.canonicalize_checked_callable(callable.sig);
@@ -9616,6 +9926,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 .expect("canonicalized validated type keeps its base shape"),
             )),
             other => other,
+        }
+    }
+
+    fn module_export_needs_canonicalization(export: &ModuleExportType) -> bool {
+        match export {
+            ModuleExportType::Value { ty, .. } => Self::type_needs_canonicalization(ty),
+            ModuleExportType::Callable { sig, .. } => sig.params.iter().any(|parameter| Self::type_needs_canonicalization(&parameter.ty))
+                || Self::type_needs_canonicalization(&sig.return_ty),
+            ModuleExportType::GenericCallable { .. } => false,
         }
     }
 
@@ -9658,7 +9977,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             let slot = slots.reserve("top-level layout");
             slots.indices.insert(name, slot);
         }
-        for (&id, declaration) in &bindings.declarations {
+        let indexed = self.global_bindings.and_then(|bindings| bindings.get(&self.current_namespace));
+        let declarations = indexed.into_iter().flatten().copied()
+            .chain(indexed.is_none().then(|| bindings.declarations.iter()).into_iter().flatten());
+        for (&id, declaration) in declarations {
             if id != BindingId::args()
                 && (!declaration.global || declaration.namespace != self.current_namespace)
             {
@@ -9718,16 +10040,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
 }
 
 fn construct_top_level_stmt_is_skippable(program: &ArenaProgram, id: StmtId) -> bool {
-    if construct_is_main_at_args_call(program, id) {
-        return true;
-    }
-    match program.arena.stmt(id).kind {
+    match program.arena.stmt_kind(id) {
         ArenaStmtKind::Export(inner)
         | ArenaStmtKind::Sugar {
             expansion: inner, ..
         } => construct_top_level_stmt_is_skippable(program, inner),
         ArenaStmtKind::Use(use_id) => construct_use_stmt_is_skippable(program, use_id),
-        ArenaStmtKind::Expr(expr) if construct_expr_is_reveal_type_call(program, expr) => true,
+        ArenaStmtKind::Expr(expr) if construct_is_main_at_args_expr(program, expr) || construct_expr_is_reveal_type_call(program, expr) => true,
         ArenaStmtKind::TypeDef(_)
         | ArenaStmtKind::ErrorDef(_)
         | ArenaStmtKind::ProcDef(_)
@@ -9775,24 +10094,17 @@ fn construct_use_stmt_is_skippable(
 }
 
 fn construct_expr_is_reveal_type_call(program: &ArenaProgram, expr: ExprId) -> bool {
-    let ArenaExprKind::Call { callee, .. } = program.arena.expr(expr).kind else {
+    let ArenaExprKind::Call { callee, .. } = program.arena.expr_kind(expr) else {
         return false;
     };
-    matches!(program.arena.expr(callee).kind, ArenaExprKind::Ident(name) if name == "reveal_type")
-}
-
-fn construct_is_main_at_args_call(program: &ArenaProgram, id: StmtId) -> bool {
-    match program.arena.stmt(id).kind {
-        ArenaStmtKind::Expr(expr) => construct_is_main_at_args_expr(program, expr),
-        _ => false,
-    }
+    matches!(program.arena.expr_kind(callee), ArenaExprKind::Ident(name) if name == "reveal_type")
 }
 
 fn construct_is_main_at_args_expr(program: &ArenaProgram, id: ExprId) -> bool {
-    match program.arena.expr(id).kind {
+    match program.arena.expr_kind(id) {
         ArenaExprKind::Try(inner) => construct_is_main_at_args_expr(program, inner),
         ArenaExprKind::Call { callee, args } => {
-            matches!(program.arena.expr(callee).kind, ArenaExprKind::Ident(name) if name == Name::intern("main"))
+            matches!(program.arena.expr_kind(callee), ArenaExprKind::Ident(name) if name == Name::intern("main"))
                 && matches!(
                     program.arena.call_args(args),
                     [arg] if construct_is_args_call_arg(program, arg)
@@ -9806,14 +10118,14 @@ fn construct_is_args_call_arg(program: &ArenaProgram, arg: &ArenaCallArg) -> boo
     let ArenaCallArgKind::Splice { value, .. } = arg.kind else {
         return false;
     };
-    matches!(program.arena.expr(value).kind, ArenaExprKind::Ident(name) if name == Name::intern("args"))
+    matches!(program.arena.expr_kind(value), ArenaExprKind::Ident(name) if name == Name::intern("args"))
 }
 
 fn is_env_module_expr(
     arena: &crate::syntax::arena::AstArena,
     expr: crate::syntax::arena::ExprId,
 ) -> bool {
-    match arena.expr(expr).kind {
+    match arena.expr_kind(expr) {
         ArenaExprKind::Ident(name) => name == "env",
         ArenaExprKind::Field { base, .. } => is_env_module_expr(arena, base),
         _ => false,
@@ -9907,7 +10219,7 @@ pub(super) fn take_shared<T: Clone>(shared: Arc<T>) -> T {
     Arc::try_unwrap(shared).unwrap_or_else(|still_shared| (*still_shared).clone())
 }
 
-pub(super) fn lowered_sum_records(mut acc: LoweredValue, val: LoweredValue) -> LoweredValue {
+pub(super) fn lowered_sum_records(mut acc: LoweredValue, val: LoweredValue, span: Span) -> Result<LoweredValue, RuntimeError> {
     match (&mut acc, val) {
         (LoweredValue::Record(acc_map), LoweredValue::Record(val_map)) => {
             let acc_map = Arc::make_mut(acc_map);
@@ -9917,7 +10229,8 @@ pub(super) fn lowered_sum_records(mut acc: LoweredValue, val: LoweredValue) -> L
                         *acc_value = lowered_sum_values(
                             std::mem::replace(acc_value, LoweredValue::Unit),
                             value,
-                        );
+                            span,
+                        )?;
                     }
                     None => {
                         acc_map.insert(key, value);
@@ -9933,7 +10246,8 @@ pub(super) fn lowered_sum_records(mut acc: LoweredValue, val: LoweredValue) -> L
                         *acc_value = lowered_sum_values(
                             std::mem::replace(acc_value, LoweredValue::Unit),
                             value,
-                        );
+                            span,
+                        )?;
                     }
                     None => {
                         lowered_record_vec_insert(acc_map, key, value);
@@ -9950,7 +10264,8 @@ pub(super) fn lowered_sum_records(mut acc: LoweredValue, val: LoweredValue) -> L
                         *acc_value = lowered_sum_values(
                             std::mem::replace(acc_value, LoweredValue::Unit),
                             value,
-                        );
+                            span,
+                        )?;
                     }
                     None => {
                         acc_map.insert(Arc::<str>::from(key_text.as_str()), value);
@@ -9966,7 +10281,8 @@ pub(super) fn lowered_sum_records(mut acc: LoweredValue, val: LoweredValue) -> L
                         *acc_value = lowered_sum_values(
                             std::mem::replace(acc_value, LoweredValue::Unit),
                             value,
-                        );
+                            span,
+                        )?;
                     }
                     None => {
                         lowered_record_vec_insert(acc_map, Name::intern(key.as_ref()), value);
@@ -9976,12 +10292,12 @@ pub(super) fn lowered_sum_records(mut acc: LoweredValue, val: LoweredValue) -> L
         }
         _ => {}
     }
-    acc
+    Ok(acc)
 }
 
-pub(super) fn lowered_sum_values(acc: LoweredValue, val: LoweredValue) -> LoweredValue {
-    match (acc, val) {
-        (LoweredValue::Int(a), LoweredValue::Int(b)) => LoweredValue::Int(a + b),
+pub(super) fn lowered_sum_values(acc: LoweredValue, val: LoweredValue, span: Span) -> Result<LoweredValue, RuntimeError> {
+    Ok(match (acc, val) {
+        (LoweredValue::Int(a), LoweredValue::Int(b)) => LoweredValue::Int(checked_int_binary(BinaryOp::Add, a, b, span)?),
         (LoweredValue::Float(a), LoweredValue::Float(b)) => {
             LoweredValue::Float(crate::runtime::value::FloatValue::new(a.0 + b.0))
         }
@@ -10011,7 +10327,8 @@ pub(super) fn lowered_sum_values(acc: LoweredValue, val: LoweredValue) -> Lowere
                         *acc_value = lowered_sum_values(
                             std::mem::replace(acc_value, LoweredValue::Unit),
                             value,
-                        );
+                            span,
+                        )?;
                     }
                     None => {
                         acc_map.insert(key, value);
@@ -10023,10 +10340,10 @@ pub(super) fn lowered_sum_values(acc: LoweredValue, val: LoweredValue) -> Lowere
         (acc @ LoweredValue::RecordVec(_), val @ LoweredValue::RecordVec(_))
         | (acc @ LoweredValue::Record(_), val @ LoweredValue::RecordVec(_))
         | (acc @ LoweredValue::RecordVec(_), val @ LoweredValue::Record(_)) => {
-            lowered_sum_records(acc, val)
+            lowered_sum_records(acc, val, span)?
         }
         (acc, _) => acc,
-    }
+    })
 }
 
 pub(super) fn lowered_tag_key(value: &LoweredValue) -> Option<&str> {
@@ -10175,7 +10492,7 @@ mod checked_constructor_fact_tests {
                 .map(crate::syntax::arena::ExprId::from_index)
                 .filter(|&id| {
                     self.sources
-                        .span_text(self.parsed.arena.arena.expr(id).span)
+                        .span_text(self.parsed.arena.arena.expr_span(id))
                         .is_some_and(|text| text.contains(fragment))
                 })
                 .collect::<Vec<_>>();
@@ -10242,6 +10559,31 @@ mod checked_constructor_fact_tests {
             let errors = checked.diagnostics.iter().filter(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error).collect::<Vec<_>>();
             assert_eq!(errors.len(), 1, "{source}\n{errors:?}");
             assert_eq!(errors[0].code, Some(code), "{source}\n{errors:?}");
+        }
+    }
+
+    #[test]
+    fn named_record_constructor_evaluates_fields_in_source_order() {
+        use crate::runtime::eval::{Evaluator, LoweredFunctionKey, CallableKind};
+        use crate::runtime::value::Value;
+        use crate::symbol::Name;
+        use std::sync::Arc;
+        let checked = CheckedSource::new("constructor-order.xsh", r#"
+type Row = {value: Int, offset: Int}
+proc marked(value: Int) [io] -> Int { print $value; value }
+proc make() [io] -> Row { Row(offset: marked(1), value: marked(2)) }
+"#, Vec::new());
+        let program = Arc::new(super::super::FullBuilder::build_compact(&checked.parsed.arena, &checked.declarations, &checked.source, Arc::new(checked.sources.clone()), checked.source_id).unwrap());
+        let key = program.symbol_owner().with_current(|| LoweredFunctionKey::Name(Name::intern("make")));
+        for force_frames in [false, true] {
+            let mut evaluator = Evaluator::new_with_sources(Vec::new(), checked.sources.clone());
+            evaluator.force_frames = force_frames;
+            evaluator.indexed_program = Some(Arc::clone(&program));
+            let result = evaluator.call_indexed_direct(key, CallableKind::Proc, &[], crate::source::Span::at(checked.source_id, 0)).unwrap().unwrap();
+            let Value::Record(record) = result else { panic!("constructor must return a record") };
+            assert_eq!(record.get("value"), Some(&Value::Int(2)));
+            assert_eq!(record.get("offset"), Some(&Value::Int(1)));
+            assert_eq!(evaluator.stdout, b"1\n2\n");
         }
     }
 
@@ -10324,13 +10666,13 @@ pure explicitly_checked(value: Int) -> Result[UInt] { value.require(UInt) }
             .map(crate::syntax::arena::ExprId::from_index)
             .find(|&id| {
                 matches!(
-                    parsed.arena.arena.expr(id).kind,
+                    parsed.arena.arena.expr_kind(id),
                     ArenaExprKind::Call { .. }
                 )
             })
             .expect("constructor call");
         let statement = parsed.arena.statement_ids().last().expect("binding");
-        let statement_span = parsed.arena.arena.stmt(statement).span;
+        let statement_span = parsed.arena.arena.stmt_span(statement);
         let mut declarations = crate::sema::check::Checker::check_compact_declarations(
             &parsed.arena,
             &sources,
@@ -10429,7 +10771,7 @@ pure explicitly_checked(value: Int) -> Result[UInt] { value.require(UInt) }
         let built = checked.build(&checked.declarations);
         assert!(built.is_ok(), "{built:?}");
         let constructor = |text| checked.declarations.bodies.error_constructors.keys().copied()
-            .find(|&call| checked.sources.span_text(checked.parsed.arena.arena.expr(call).span) == Some(text)).unwrap();
+            .find(|&call| checked.sources.span_text(checked.parsed.arena.arena.expr_span(call)) == Some(text)).unwrap();
         let call = constructor("Failure.Rejected(message:)");
         let other = constructor("Other.Rejected(message:)");
         let mut missing = checked.declarations.clone();
@@ -10459,7 +10801,7 @@ pure explicitly_checked(value: Int) -> Result[UInt] { value.require(UInt) }
         let built = checked.build(&checked.declarations);
         assert!(built.is_ok(), "{built:?}");
         let constructor = |text| checked.declarations.bodies.error_constructors.keys().copied()
-            .find(|&call| checked.sources.span_text(checked.parsed.arena.arena.expr(call).span) == Some(text)).unwrap();
+            .find(|&call| checked.sources.span_text(checked.parsed.arena.arena.expr_span(call)) == Some(text)).unwrap();
         let call = constructor("left.Failure.Rejected(message:)");
         let other = constructor("right.Failure.Rejected(message:)");
         assert_ne!(checked.declarations.bodies.expr_types[&call], checked.declarations.bodies.expr_types[&other]);
@@ -10683,7 +11025,7 @@ pure explicitly_checked(value: Int) -> Result[UInt] { value.require(UInt) }
             .filter(|&id| {
                 checked
                     .sources
-                    .span_text(checked.parsed.arena.arena.expr(id).span)
+                    .span_text(checked.parsed.arena.arena.expr_span(id))
                     .is_some_and(|text| text == "increment")
             })
             .collect::<Vec<_>>();
@@ -10724,7 +11066,7 @@ pure explicitly_checked(value: Int) -> Result[UInt] { value.require(UInt) }
             .filter(|&id| {
                 checked
                     .sources
-                    .span_text(checked.parsed.arena.arena.expr(id).span)
+                    .span_text(checked.parsed.arena.arena.expr_span(id))
                     .is_some_and(|text| text == "m.increment")
             })
             .collect::<Vec<_>>();
@@ -10893,7 +11235,7 @@ pure explicitly_checked(value: Int) -> Result[UInt] { value.require(UInt) }
         let checked = CheckedSource::new("generic-rest-calls.xsh", source, Vec::new());
         let argument_slots = |fragment: &str| {
             let call = checked.expression_containing(fragment);
-            let span = checked.parsed.arena.arena.expr(call).span;
+            let span = checked.parsed.arena.arena.expr_span(call);
             checked
                 .declarations
                 .bodies
@@ -10926,7 +11268,7 @@ pure explicitly_checked(value: Int) -> Result[UInt] { value.require(UInt) }
         let valid_build = checked.build(&checked.declarations);
         assert!(valid_build.is_ok(), "{valid_build:?}");
         let call = checked.expression_containing("head(prefix: 7, @tail)");
-        let crate::syntax::arena::ArenaExprKind::Call { args: call_args, .. } = checked.parsed.arena.arena.expr(call).kind else {
+        let crate::syntax::arena::ArenaExprKind::Call { args: call_args, .. } = checked.parsed.arena.arena.expr_kind(call) else {
             panic!("the fixture expression is a call")
         };
         let splice_span = checked
@@ -10942,7 +11284,7 @@ pure explicitly_checked(value: Int) -> Result[UInt] { value.require(UInt) }
                 _ => None,
             })
             .expect("the fixture call contains a positional splice");
-        let span = checked.parsed.arena.arena.expr(call).span;
+        let span = checked.parsed.arena.arena.expr_span(call);
         let mut declarations = checked.declarations.clone();
         let argument_slots = &mut declarations
             .bodies
@@ -10971,7 +11313,7 @@ pure explicitly_checked(value: Int) -> Result[UInt] { value.require(UInt) }
             .arena
             .arena
             .stmt_ids(scope.root_statements())
-            .find_map(|statement| match checked.parsed.arena.arena.stmt(statement).kind {
+            .find_map(|statement| match checked.parsed.arena.arena.stmt_kind(statement) {
                 crate::syntax::arena::ArenaStmtKind::PureDef(function)
                     if checked
                         .parsed
@@ -11003,6 +11345,8 @@ pure explicitly_checked(value: Int) -> Result[UInt] { value.require(UInt) }
             stdlib_linkage: super::StdlibLowerLinkage::Local,
             function_defs: std::rc::Rc::new(std::cell::RefCell::new(None)),
             scratch: std::rc::Rc::new(std::cell::RefCell::new(super::BuildScratch::default())),
+            global_bindings: None,
+            pass_memo: Default::default(),
         };
         checked.parsed.arena.symbol_owner().with_current(|| {
             assert!(probe.lower_function_with_blocker(caller, crate::sema::types::CallableKind::Pure).is_err());

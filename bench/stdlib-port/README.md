@@ -4,51 +4,24 @@
 workload scripts. It checks exit status, output, and persistent filesystem
 effects before measuring; each workload interleaves fresh reference and
 candidate processes. The JSON report retains raw samples, binary and fixture
-hashes, parity results, and the budget decision. Historical reports are kept
-beside the runner; their measurements apply only to their recorded binaries,
-fixtures, and host.
+hashes, parity results, and the budget decision.
 
 The gate allows a candidate-minus-reference increase of at most
 `max(5% of reference, 1 ms)` for cold-start workloads and
 `max(10% of reference, 2 ms)` for end-to-end workloads. The runner exits
-nonzero when a workload fails its budget or parity check. Before timing, require
+1 for a regression or parity failure, and 2 for an inconclusive result without
+failures. Before timing, require
 `perf-gate-ready` to exit 0. Run `perf-gate-ready -1` immediately afterward and
-discard results if it fails. A busy host defers the timing gate. The runner
-reports median absolute deviations but does not use them in its budget decision.
-Treat a result as a regression only when it exceeds the observed spread.
+discard results if it fails. A busy host defers the timing gate. The paired-round verdict uses combined median absolute deviation and requires at
+least five rounds; see [Benchmarking](../../docs/TESTING.md#benchmarking) for
+the rule.
 
 ## Historical reports
 
-These checked-in JSON reports retain the measurements for their recorded
-binaries and fixtures. The complete paired B0 (`37e1502ec928fb0bd1194f056e4f21c8e621d80b`)
-and B1 (`d0bbc6e74fa2d48e90e174bb6a5f0f4281c0bea2`) runs are
-[macOS B0](results-paired-b0.json), [macOS B1](results-paired-b1.json),
-[Linux B0](results-paired-linux-b0.json), and
-[Linux B1](results-paired-linux-b1.json). Later campaign reports retain their
-original identifiers:
-
-- B01 tooling: [accepted report](results-b01-tooling.json).
-- B02 native CLI: [macOS](results-b02-native-cli-macos-b0.json) and
-  [Linux](results-b02-native-cli-linux-b0.json).
-- B03 native dispositions: [report](results-b03-native-disposition.json).
-- B04 cost shapes: [report](results-b04-cost-shapes.json).
-- B05 cold workloads: [report](results-b05-cold.json).
-- B07 Linux modules: [native B0](results-linux-modules-native-b0.json),
-  [partial B0 stream cursor](results-linux-modules-partial-b0-stream-cursor.json),
-  and [full B0 stream cursor](results-linux-modules-full-b0-stream-cursor.json).
-- B11 cumulative results: [Linux](results-b11-cumulative-linux.json) and
-  [macOS](results-b11-cumulative-macos-final.json); copied-product reports:
-  [Linux](results-b11-copied-linux.json) and
-  [macOS](results-b11-copied-macos.json); Linux text results:
-  [prechange](results-b11-linux-text-prechange.json) and
-  [native](results-b11-linux-text-native.json), plus
-  [text wrapping](results-b11-text-wrap.json).
-
-Targeted text reports remain in [wrap](results-text-wrap-fastpath.json),
-[padding](results-text-pad-seed.json), and
-[small formatting](results-fmt-small-bytes.json) results.
-These JSON files are historical measurements; results apply only to their
-recorded binaries, fixtures, and host.
+The port campaign's paired B0/B1 reports and the B01–B11 follow-up reports
+are no longer checked in. They measured binaries and hosts that no longer
+exist; read them with `git show 49ef544c0:bench/stdlib-port/results-paired-b0.json`
+and `git ls-tree 49ef544c0 bench/stdlib-port/`.
 
 ## Host run
 
@@ -66,17 +39,20 @@ cargo build --release -p xsh --bin xsh
 python3 -B bench/stdlib-port/run.py \
   --reference "$PWD/.work/target/stdlib-reference/release/xsh" \
   --candidate "$PWD/target/release/xsh" \
-  --rounds 3 --out .work/tmp/stdlib-port-host.json
+  --rounds 5 --out .work/tmp/stdlib-port-host.json
 ```
 
 The command assumes the repository root as its working directory. The runner
 executes workloads from `bench/stdlib-port`, so relative inputs resolve there.
-Binary paths must be absolute.
-Three rounds are the usual comparison; `json_lines_batch` takes ten samples per
+Binary paths must be absolute. `--workload NAME` selects a frozen script and
+`--samples N` overrides its samples per round. `--observe` retains budget
+results but exits on parity failures only; use it for exploratory short runs
+whose timings cannot establish a budget decision.
+At least five rounds are required for a verdict; `json_lines_batch` takes ten samples per
 round because each process is long-running. Other sample counts are fixed by
 `WORKLOADS` in `run.py`. Results report medians of round medians. The
-`failed`, `parity_failed`, and `skipped` fields distinguish budget failures,
-behavior mismatches, and workloads not run.
+`failed`, `inconclusive`, `parity_failed`, and `skipped` fields distinguish
+regressions, unresolved results, behavior mismatches, and workloads not run.
 
 ## Linux run
 
@@ -89,7 +65,7 @@ The runner's `--linux` route is pinned to `linux/arm64` and
 python3 -B bench/stdlib-port/run.py \
   --reference /absolute/path/to/reference/release/xsh \
   --candidate /absolute/path/to/candidate/release/xsh \
-  --rounds 3 --linux --out .work/tmp/stdlib-port-linux.json
+  --rounds 5 --linux --out .work/tmp/stdlib-port-linux.json
 ```
 
 `XSH_TEST_IMAGE` selects the Docker image; it defaults to `xsh-test`. Linux
@@ -122,7 +98,7 @@ run() {
     -e TMPDIR=/work/.work/tmp \
     -e XSH_OS_RELEASE_SCENARIO="$scenario" xsh-test \
     sh -c "$setup; cargo test --profile verification \
-      --target aarch64-unknown-linux-musl --features linux-priv-tests \
+      --target aarch64-unknown-linux-musl \
       --test integration stdlib_port::os_release_entry_reads_the_fixed_paths \
       -- --exact"
 }

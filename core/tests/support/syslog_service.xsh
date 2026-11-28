@@ -10,7 +10,7 @@ export type Prepared = {command: Command, layout: Layout, ready: Int, inheritabl
 
 ## Creates the directories of a run. The socket directory is private and 0755.
 export proc layout(ctx: TestContext, name: Str) [fs, error] -> Result[Layout, Error] {
-  let root = test.temp_dir(ctx, name: name)?
+  let root = test.temp_dir(ctx, name:)?
   let dev = fp"{root}/dev"
   let state = fp"{root}/state"
   dev.mkdir()
@@ -42,21 +42,21 @@ pure xsh_command(ctx: TestContext, lay: Layout, wrapper: Str, extra: List[Str], 
 
 ## Builds the command for the service under `wrapper`, a shell prefix such as
 ## `ulimit -n 40`, with extra arguments, and opens the readiness FIFO.
-export proc prepare(ctx: TestContext, lay: Layout, wrapper: Str = "", extra: List[Str] = [], stderr_file: Path? = null) [fs, process, net, time, error] -> Result[Prepared, Error] {
+export proc prepare(ctx: TestContext, lay: Layout, wrapper = "", extra: List[Str] = [], stderr_file: Path? = null) [fs, process, net, time, error] -> Result[Prepared, Error] {
   let fifo = fp"{lay.root}/ready.fifo"
-  fifo.remove(missing_ok: true)
+  fifo.remove()
   fs.mkfifo(fifo, 0o600)
   let reader = unix.open_fd(fifo, nonblock: true)?
   let writer = unix.open_fd(fifo, write: true, nonblock: true)?
   let inheritable = unix.duplicate_fd(writer, min_fd: 100)?
-  unix.dup_fd(inheritable, inheritable)?
-  unix.close_fd(writer)?
+  unix.dup_fd(inheritable, inheritable)
+  unix.close_fd(writer)
   Ok({command: xsh_command(ctx, lay, wrapper, extra, inheritable, stderr_file ?? lay.log), layout: lay, ready: reader, inheritable: inheritable})
 }
 
 ## Drops the parent's copy of the readiness descriptor once the child is spawned.
 export proc attach(prepared: Prepared) [process, error] {
-  unix.close_fd(prepared.inheritable)?
+  unix.close_fd(prepared.inheritable)
 }
 
 ## Waits until the readiness byte arrives, then checks that the socket is already
@@ -70,7 +70,7 @@ export proc await_ready(prepared: Prepared) [fs, net, process, error] {
 
 ## Closes the readiness reader.
 export proc finish(prepared: Prepared) [process, error] {
-  unix.close_fd(prepared.ready)?
+  unix.close_fd(prepared.ready)
 }
 
 ## The log text so far.
@@ -80,16 +80,16 @@ export proc log_text(lay: Layout) [fs, error] -> Result[Str, Error] {
 
 ## Lines of the log that start with the given prefix.
 export proc lines_with(lay: Layout, prefix: Str) [fs, error] -> Result[List[Str], Error] {
-  Ok([line for line in lay.log.read_text()?.lines() if line.starts_with(prefix)])
+  Ok([line for line in lay.log.read_lines()? if line.starts_with(prefix)])
 }
 
 ## Waits until the log holds at least `count` lines containing the text.
 export proc await_containing(lay: Layout, needle: Str, count: Int) [fs, time, error] -> Result[List[Str], Error] {
   let deadline = time.now() + 30000
   while time.now() < deadline {
-    let found = [line for line in lay.log.read_text()?.lines() if needle in line]
-    if found.len() >= count { return Ok(found) }
-    time.sleep(20ms)?
+    let found = [line for line in lay.log.read_lines()? if needle in line]
+    return Ok(found) when found.len() >= count
+    time.sleep(20ms)
   }
   Err(error.failure(f"the log never reached {count} lines containing {needle}"))
 }
@@ -98,9 +98,9 @@ export proc await_containing(lay: Layout, needle: Str, count: Int) [fs, time, er
 export proc await_containing_in(file: Path, needle: Str, count: Int) [fs, time, error] -> Result[List[Str], Error] {
   let deadline = time.now() + 30000
   while time.now() < deadline {
-    let found = [line for line in file.read_text()?.lines() if needle in line]
-    if found.len() >= count { return Ok(found) }
-    time.sleep(20ms)?
+    let found = [line for line in file.read_lines()? if needle in line]
+    return Ok(found) when found.len() >= count
+    time.sleep(20ms)
   }
   Err(error.failure(f"{file} never reached {count} lines containing {needle}"))
 }
@@ -110,8 +110,8 @@ export proc await_lines(lay: Layout, prefix: Str, count: Int) [fs, time, error] 
   let deadline = time.now() + 30000
   while time.now() < deadline {
     let found = lines_with(lay, prefix)?
-    if found.len() >= count { return Ok(found) }
-    time.sleep(20ms)?
+    return Ok(found) when found.len() >= count
+    time.sleep(20ms)
   }
   Err(error.failure(f"the log never reached {count} lines starting with {prefix}"))
 }
@@ -119,9 +119,9 @@ export proc await_lines(lay: Layout, prefix: Str, count: Int) [fs, time, error] 
 ## The pid in the latest start event of the log.
 export proc reported_pid(lay: Layout) [fs, time, error] -> Result[Int, Error] {
   let starts = await_lines(lay, "event=start", 1)?
-  let start = starts[starts.len() - 1]
+  let start = starts[-1]
   let field = rx"pid=([0-9]+)".captures(start)
-  Ok(field[1].parse_int()?)
+  Ok(field[1] as Int)
 }
 
 ## Sends one datagram to the socket from a fresh sender socket. The socket is
@@ -156,7 +156,7 @@ export proc send_with(ctx: TestContext, lay: Layout, scenario: Str, args: List[S
   let command = sender_command(ctx, lay.root, [scenario, lay.socket.display()].extend(args), stdin)
   let status = process.run(command)?
   assert status.exited_with(0), "the sender failed"
-  Ok(json.decode(fp"{lay.root}/sender.out".read_text()?)?.require(Sent)?)
+  Ok(json.decode(fp"{lay.root}/sender.out".read_text()?)?.require()?)
 }
 
 ## Open descriptors of a process.
@@ -167,6 +167,6 @@ export proc open_descriptors(pid: Int) [fs, error] -> Result[Int, Error] {
 ## One `name=value` counter from an event line.
 export proc counter(line: Str, name: Str) [error] -> Result[Int, Error] {
   let found = regex.compile(f"(?:^| ){name}=([0-9]+)")?.captures(line)
-  if found.is_empty() { return Err(error.failure(f"{name} is missing from {line}")) }
-  Ok(found[1].parse_int()?)
+  return Err(error.failure(f"{name} is missing from {line}")) when found.is_empty()
+  Ok(found[1] as Int)
 }

@@ -1209,9 +1209,9 @@ impl ArenaProgram {
             .find_map(|(entry, span)| (*entry == statement).then_some(*span))
     }
 
-    pub(crate) fn attach_doc_comments(&mut self, source_id: SourceId, source: &str) {
+    pub(crate) fn attach_doc_comments(&mut self, source_id: SourceId, source: &str, tokens: &TokenTable) {
         let statements = self.statement_ids().collect::<Vec<_>>();
-        self.docs = doc_comments_for_statements(&self.arena, source_id, source, &statements);
+        self.docs = doc_comments_for_statements(&self.arena, source_id, source, &statements, tokens);
     }
 
     fn attach_doc_comments_from_spans(&mut self, source: &str) {
@@ -1221,7 +1221,8 @@ impl ArenaProgram {
             .map(|statement| self.arena.stmt(statement).span.source_id)
             .or(self.arena.span_source_id)
             .unwrap_or(SourceId::new(0));
-        self.attach_doc_comments(source_id, source);
+        let tokens = Lexer::new(source_id, source).lex_compact().token_table;
+        self.attach_doc_comments(source_id, source, &tokens);
     }
 }
 
@@ -1230,16 +1231,12 @@ fn doc_comments_for_statements(
     source_id: SourceId,
     source: &str,
     statements: &[StmtId],
+    tokens: &TokenTable,
 ) -> ArenaDocComments {
     let first_statement = statements
         .first()
         .map(|statement| arena.stmt(*statement).span);
-    // Doc comments are source trivia, not text that merely happens to begin
-    // with `##`. In particular, formatter output may contain triple-quoted
-    // strings whose decoded value has Markdown headings on their own lines.
-    // Reuse the lexer so those string contents cannot become documentation.
-    let token_table = Lexer::new(source_id, source).lex_compact().token_table;
-    let blocks = doc_comment_blocks(source, source_id, &token_table);
+    let blocks = doc_comment_blocks(source, source_id, tokens);
     let module = module_doc_comment(source, first_statement, &blocks);
     let exports = statements
         .iter()
@@ -1495,6 +1492,17 @@ pub struct ArenaProgramBuilder<'a> {
     internal_source_depth: usize,
 }
 
+impl ArenaProgramBuilder<'static> {
+    pub(crate) fn resume(program: ArenaProgram) -> Self {
+        let mut builder = Self::with_token_capacity_and_symbols(0, program.symbols);
+        builder.lowerer.arena = program.arena;
+        builder.modules = program.modules;
+        builder.docs = program.docs;
+        builder.paren_groups = program.paren_groups;
+        builder
+    }
+}
+
 impl<'a> ArenaProgramBuilder<'a> {
     pub fn with_token_capacity(tokens: usize) -> Self {
         Self::with_token_capacity_and_symbols(tokens, crate::symbol::SymbolOwner::new())
@@ -1633,15 +1641,15 @@ impl<'a> ArenaProgramBuilder<'a> {
     }
 
     pub fn expr_kind(&self, id: ExprId) -> ArenaExprKind {
-        self.lowerer.arena.expr(id).kind
+        self.lowerer.arena.expr_kind(id)
     }
 
     pub fn expr_span(&self, id: ExprId) -> Span {
-        self.lowerer.arena.expr(id).span
+        self.lowerer.arena.expr_span(id)
     }
 
     pub fn stmt_span(&self, id: StmtId) -> Span {
-        self.lowerer.arena.stmt(id).span
+        self.lowerer.arena.stmt_span(id)
     }
 
     pub fn root_statement_count(&self) -> usize {
@@ -1674,9 +1682,19 @@ impl<'a> ArenaProgramBuilder<'a> {
         if self.internal_source_depth > 0 {
             return;
         }
+        let tokens = Lexer::new(source_id, source).lex_compact().token_table;
+        self.attach_doc_comments_with_tokens(source_id, source, statements, &tokens);
+    }
+
+    pub(crate) fn attach_doc_comments_with_tokens(
+        &mut self, source_id: SourceId, source: &str, statements: ArenaRange, tokens: &TokenTable,
+    ) {
+        if self.internal_source_depth > 0 {
+            return;
+        }
         let statement_ids = self.lowerer.arena.stmt_ids(statements).collect::<Vec<_>>();
         let docs =
-            doc_comments_for_statements(&self.lowerer.arena, source_id, source, &statement_ids);
+            doc_comments_for_statements(&self.lowerer.arena, source_id, source, &statement_ids, tokens);
         if let Some(module) = docs.module {
             self.docs.module_ranges.push((statements, module));
         }
@@ -1711,19 +1729,21 @@ impl<'a> ArenaProgramBuilder<'a> {
         self.lowerer.arena.use_stmts[use_id.index()].searched_candidates = Some(paths);
     }
 
-    pub fn push_arena_module(&mut self, key: String, name: Name, statements: ArenaRange) {
+    pub fn push_arena_module(&mut self, key: String, name: Name, source_id: SourceId, statements: ArenaRange) {
         self.modules.push(ArenaUserModule {
             key,
             name,
+            source_id,
             statements,
             internal: false,
         });
     }
 
-    pub fn push_internal_arena_module(&mut self, key: String, name: Name, statements: ArenaRange) {
+    pub fn push_internal_arena_module(&mut self, key: String, name: Name, source_id: SourceId, statements: ArenaRange) {
         self.modules.push(ArenaUserModule {
             key,
             name,
+            source_id,
             statements,
             internal: true,
         });
@@ -5538,18 +5558,18 @@ impl AstArena {
     }
 
     pub fn stmt(&self, id: StmtId) -> ArenaStmt {
-        let index = id.index();
         ArenaStmt {
             kind: self.stmt_kind(id),
-            span: self.inline_span(
-                self.stmt_spans.get(index),
-                index,
-                &self.stmt_span_source_overrides,
-            ),
+            span: self.stmt_span(id),
         }
     }
 
-    fn stmt_kind(&self, id: StmtId) -> ArenaStmtKind {
+    pub fn stmt_span(&self, id: StmtId) -> Span {
+        let index = id.index();
+        self.inline_span(self.stmt_spans.get(index), index, &self.stmt_span_source_overrides)
+    }
+
+    pub fn stmt_kind(&self, id: StmtId) -> ArenaStmtKind {
         let tag = self.stmt_tags[id.index()];
         let data = self.stmt_data[id.index()];
         match tag {
@@ -5723,18 +5743,18 @@ impl AstArena {
     }
 
     pub fn expr(&self, id: ExprId) -> ArenaExpr {
-        let index = id.index();
         ArenaExpr {
             kind: self.expr_kind(id),
-            span: self.inline_span(
-                self.expr_spans.get(index),
-                index,
-                &self.expr_span_source_overrides,
-            ),
+            span: self.expr_span(id),
         }
     }
 
-    fn expr_kind(&self, id: ExprId) -> ArenaExprKind {
+    pub fn expr_span(&self, id: ExprId) -> Span {
+        let index = id.index();
+        self.inline_span(self.expr_spans.get(index), index, &self.expr_span_source_overrides)
+    }
+
+    pub fn expr_kind(&self, id: ExprId) -> ArenaExprKind {
         let tag = self.expr_tags[id.index()];
         let data = self.expr_data[id.index()];
         match tag {
@@ -6862,6 +6882,7 @@ fn effect_from_code(code: u32) -> Effect {
 pub struct ArenaUserModule {
     pub key: String,
     pub name: Name,
+    pub source_id: SourceId,
     pub statements: ArenaRange,
     /// Whether this is an embedded standard-library implementation module
     /// rather than a user source module. Internal modules are reachable only

@@ -39,12 +39,12 @@ impl Checker {
 
     /// Whether `expr` is `.Name` or `.Name(...)` naming a variant here.
     pub(super) fn is_inferred_variant_expr(&self, arena: &ArenaProgram, expr: ExprId) -> bool {
-        let member = match arena.arena.expr(expr).kind {
+        let member = match arena.arena.expr_kind(expr) {
             ArenaExprKind::Call { callee, .. } => callee,
             _ => expr,
         };
-        matches!(arena.arena.expr(member).kind, ArenaExprKind::Field { base, .. }
-            if matches!(arena.arena.expr(base).kind, ArenaExprKind::Item))
+        matches!(arena.arena.expr_kind(member), ArenaExprKind::Field { base, .. }
+            if matches!(arena.arena.expr_kind(base), ArenaExprKind::Item))
             && !self.item_shorthand_in_scope()
     }
 
@@ -60,12 +60,12 @@ impl Checker {
         let ArenaExprKind::Field { base, name } = expr.kind else {
             return;
         };
-        let ArenaExprKind::Ident(namespace) = arena.arena.expr(base).kind else {
+        let ArenaExprKind::Ident(namespace) = arena.arena.expr_kind(base) else {
             return;
         };
         let Some(info) = self
             .tag_variants
-            .get(&Name::intern(format!("{namespace}.{name}")))
+            .get(&Name::dotted(namespace, name))
         else {
             return;
         };
@@ -346,7 +346,7 @@ impl Checker {
                     (spelling.contains('.'), spelling.to_string())
                 });
                 let constructor = *spellings.first()?;
-                let resolved = match (arg, constructor.as_str().split_once('.')) {
+                let resolved = match (arg, constructor.as_str().rsplit_once('.')) {
                     (Some(arg), _) => ArenaPatternKind::Constructor {
                         name: constructor,
                         arg,

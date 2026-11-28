@@ -13,6 +13,22 @@ while ! marker.exists()? and ready_tries < 300 {
 
 type FakeChildEvent = {pid: Int, status: Status}
 
+const crashed_leader_script = r"""unix.pid1_setup(["TERM", "INT"], subreaper: true, allow_non_pid1: true)
+let leader = unix.spawn_process_group(process.command_argv("demo", ["demo"]))?
+let event = unix.wait_pid1_event()?
+assert event.children[0].pid == leader.pid
+let _ = unix.shutdown_process_groups([leader.pid], 200ms, kill_timeout: 100ms)?
+let replacement = unix.spawn_process_group(process.command_argv("demo", ["demo"]))?
+print $replacement.pid
+"""
+
+const crashed_leader_replay = """pid1_setup ?signals=TERM,INT ?allow_non_pid1=true
+spawn_process_group ?pid=1000 ?command=demo
+wait_pid1_event event_kind=child pid=1000 status_kind=exit status_code=137
+pid1_shutdown ?groups=1000
+spawn_process_group ?pid=1001
+"""
+
 test test_unix_fake_covers_module_surface { |ctx|
   let root = test.temp_dir(ctx, name: "unix")?
   let log = fp"{root}/unix.jsonl"
@@ -106,10 +122,7 @@ test test_unix_spawn_process_group_new_session_leads_its_own_session { |ctx|
     return
   }
   let script = r"""proc session_and_group(pid: Int) [process, error] -> Result[List[Int], Error] {
-  for entry in process.list()? {
-    if entry.pid == pid { return [entry.session ?? 0, entry.pgrp ?? 0] }
-  }
-  [0, 0]
+  [process.session_id(pid)?, process.group_id(pid)?]
 }
 let sleeper = process.command_argv("sleep", ["sleep", "30"])
 let leader = unix.spawn_process_group(sleeper, new_session: true)?
@@ -123,11 +136,14 @@ let member_ids = session_and_group(member.pid)?
 assert member_ids[1] == member.pid
 assert member_ids[0] == session_and_group(own)?[0]
 """
-  let result = test.run_script(ctx, script)?
-  assert result.success, result.stderr
+  test.expect(ctx, script, status: 0)?
 }
 
 test test_unix_shutdown_process_groups_preserves_other_exits_and_escalates_stubborn_groups { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("reaping an orphaned grandchild requires the Linux child subreaper facility")
+    return
+  }
   guard process_groups_are_supported() else {
     test.skip("unix process groups need Linux or macOS")
     return
@@ -179,29 +195,13 @@ test test_unix_fake_rejects_unknown_settings { |ctx|
   test.error_kind(test.unix_fake(ctx, {log: true}), "test-unix-fake")
 }
 
-const crashed_leader_script = r"""unix.pid1_setup(["TERM", "INT"], subreaper: true, allow_non_pid1: true)
-let leader = unix.spawn_process_group(process.command_argv("demo", ["demo"]))?
-let event = unix.wait_pid1_event()?
-assert event.children[0].pid == leader.pid
-let _ = unix.shutdown_process_groups([leader.pid], 200ms, kill_timeout: 100ms)?
-let replacement = unix.spawn_process_group(process.command_argv("demo", ["demo"]))?
-print $replacement.pid
-"""
-
-const crashed_leader_replay = """pid1_setup ?signals=TERM,INT ?allow_non_pid1=true
-spawn_process_group ?pid=1000 ?command=demo
-wait_pid1_event event_kind=child pid=1000 status_kind=exit status_code=137
-pid1_shutdown ?groups=1000
-spawn_process_group ?pid=1001
-"""
-
 type ReplayRun = {success: Bool, stdout: Str, stderr: Str}
 
 proc run_replay(ctx: TestContext, name: Str, replay: Str, script: Str) [fs, process, error] -> Result[ReplayRun] {
-  let root = test.temp_dir(ctx, name: name)?
+  let root = test.temp_dir(ctx, name:)?
   let file = fp"{root}/replay.txt"
   file.write(replay)
-  test.unix_fake(ctx, {replay: file})?
+  test.unix_fake(ctx, {replay: file})
   let result = test.run_script(ctx, script)?
   {success: result.success, stdout: result.stdout, stderr: result.stderr}
 }

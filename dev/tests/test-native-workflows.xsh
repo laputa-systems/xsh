@@ -36,8 +36,8 @@ p"{log}".write(f"{{unix.id()?.euid}}|{{unix.id()?.egid}}|{{home}}|{{temp}}|{{cac
     ...fixtures.linux_context(fixture_root, "verification")?,
     target_dir: target_dir,
   }
-  let host_uid = env.get("HOST_UID")?.trim() as Int
-  let host_gid = env.get("HOST_GID")?.trim() as Int
+  let host_uid = 10001
+  let host_gid = 10002
   let scratch = fp"{work_root}/tmp/native-tests-{host_uid}-{host_gid}"
   let home = fp"{scratch}/home"
   let temp = fp"{scratch}/tmp"
@@ -68,8 +68,8 @@ test test_linux_root_native_tests_fail_when_setpriv_is_unavailable_or_identity_i
 
   let fixture_root = test.temp_dir(ctx, name: "native-root-errors")?
   let workflow_context = fixtures.linux_context(fixture_root, "verification")?
-  let host_uid = env.get("HOST_UID")?.trim()
-  let host_gid = env.get("HOST_GID")?.trim()
+  let host_uid = "10001"
+  let host_gid = "10002"
   env ({HOST_UID: "", HOST_GID: ""}) {
     match test_workflows.native(workflow_context, test_workflows.Verification, []) {
       Ok(_) => test.fail("root native tests accepted a missing host identity")
@@ -128,7 +128,7 @@ test test_linux_root_native_tests_fail_when_setpriv_is_unavailable_or_identity_i
 }
 
 test test_linux_nonroot_native_tests_keep_the_callers_environment { |ctx|
-  if system.uname()?.sysname != "Linux" {
+  guard system.uname()?.sysname == "Linux" else {
     test.skip("requires Linux")
     return
   }
@@ -136,8 +136,8 @@ test test_linux_nonroot_native_tests_keep_the_callers_environment { |ctx|
   let parent_root = test.temp_dir(ctx, name: "native-nonroot-identity")?
   let as_root = unix.id()?.euid == 0
   if as_root {
-    ctx.temp_root.chmod(0o755)?
-    parent_root.chmod(0o777)?
+    ctx.temp_root.chmod(0o755)
+    parent_root.chmod(0o777)
   }
   let fixture_root = fp"{parent_root}/fixture"
   let result = fp"{parent_root}/result"
@@ -170,7 +170,7 @@ env ({{HOST_UID: "", HOST_GID: "", HOME: home_value, TMPDIR: temp_value, XDG_CAC
 }}
 let expected = f"{{unix.id()?.euid}}|{{home}}|{{temp}}|{{cache}}|test|--exact|native-workflow-contract"
 p"{result}".write(if log.read_text()? == expected {{ "same" }} else {{ log.read_text()? }})?
-""")?
+""")
   let prefix = if as_root { ["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups"] } else { [] }
   let module_path = f"{repository}/dev/tests:{repository}/dev"
   let scenario = run.capture --text env XSH_MODULE_PATH=$module_path @prefix ${ctx.xsh_bin} $script
@@ -211,4 +211,35 @@ p"{log}".write(f"{{unix.id()?.euid}}|{{env.get("HOME")?}}|{{env.get("TMPDIR")?}}
   }
 
   assert log.read_text()? == f"{identity.euid}|{home}|{temp}|test|--exact|native-workflow-contract"
+}
+
+test test_linux_root_caller_uses_a_private_unprivileged_test_home { |ctx|
+  if system.uname()?.sysname != "Linux" or unix.id()?.euid != 0 {
+    test.skip("requires a root Linux test process")
+    return
+  }
+  let fixture_root = test.temp_dir(ctx, name: "native-root-caller")?
+  fixture_root.chmod(0o777)
+  let target_dir = fp"{fixture_root}/target"
+  target_dir.mkdir()
+  let product_dir = fp"{target_dir}/x86_64-unknown-linux-musl/verification"
+  product_dir.parent().mkdir()
+  product_dir.mkdir()
+  let log = fp"{fixture_root}/observed"
+  fp"{product_dir}/xsht".write(
+    f"""#!{ctx.xsh_bin}
+use unix
+let home = env.get("HOME")?
+fp"{{home}}/probe".write("writable")?
+p"{log}".write(f"{{unix.id()?.euid}}|{{home}}")?
+""",
+    mode: 0o755,
+  )
+  let workflow_context = {...fixtures.linux_context(fixture_root, "verification")?, target_dir: target_dir}
+  env ({HOST_UID: "1000", HOST_GID: "1000", XSH_ROOT_NATIVE_TESTS: "1"}) {
+    test_workflows.native(workflow_context, test_workflows.Verification, [])
+  }
+  let observed = log.read_text()?
+  assert observed.starts_with("1000|")
+  assert fixture_root.display() not in observed
 }

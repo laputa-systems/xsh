@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::exec::ExecStatus;
+
 use oxish_proto::{ProtoError, crypto::CryptoError};
 
 /// Whether a request may have reached the server.
@@ -9,6 +11,18 @@ pub enum Certainty {
     NotSubmitted,
     /// The request may have reached the server; retrying is unsafe.
     Submitted,
+}
+
+/// Evidence that the remote command stopped after cancellation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteStop {
+    /// The server reported the command's exit; its earlier effects remain unknown.
+    Acknowledged {
+        /// The server-reported exit status or signal.
+        status: ExecStatus,
+    },
+    /// No exit report arrived within the cancellation grace period.
+    Unacknowledged,
 }
 
 /// A failure to establish or use an SSH connection.
@@ -94,6 +108,11 @@ pub enum Error {
         /// The underlying failure.
         detail: String,
     },
+    /// A failure that occurred after a request may have reached the server.
+    AfterSubmission {
+        /// The original failure.
+        cause: Box<Error>,
+    },
     /// The peer violated the SSH protocol.
     Protocol {
         /// Why the protocol state was rejected.
@@ -108,6 +127,8 @@ pub enum Error {
     Cancelled {
         /// Whether the request may have reached the server.
         certainty: Certainty,
+        /// Whether the server reported the remote command stopped.
+        remote: RemoteStop,
     },
     /// An environment variable name or value cannot be sent.
     InvalidEnvironment {
@@ -164,6 +185,7 @@ impl fmt::Display for Error {
             Self::Submitted { detail } => {
                 write!(formatter, "SSH transport failed after submission: {detail}")
             }
+            Self::AfterSubmission { cause } => write!(formatter, "{cause}"),
             Self::Protocol { detail } => write!(formatter, "SSH protocol error: {detail}"),
             Self::Timeout {
                 certainty: Certainty::NotSubmitted,
@@ -172,10 +194,10 @@ impl fmt::Display for Error {
                 certainty: Certainty::Submitted,
             } => write!(formatter, "SSH operation timed out after submission"),
             Self::Cancelled {
-                certainty: Certainty::NotSubmitted,
+                certainty: Certainty::NotSubmitted, ..
             } => write!(formatter, "SSH operation cancelled before submission"),
             Self::Cancelled {
-                certainty: Certainty::Submitted,
+                certainty: Certainty::Submitted, ..
             } => write!(formatter, "SSH operation cancelled after submission"),
             Self::InvalidEnvironment { detail } => write!(formatter, "invalid environment: {detail}"),
             Self::Rejected { request } => write!(formatter, "server rejected the {request} request"),
@@ -193,7 +215,14 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::AfterSubmission { cause } => Some(cause.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
@@ -223,8 +252,8 @@ impl Error {
     /// Whether the failed request may have reached the server.
     pub fn certainty(&self) -> Certainty {
         match self {
-            Self::Submitted { .. } | Self::OutputLimit { .. } => Certainty::Submitted,
-            Self::Timeout { certainty } | Self::Cancelled { certainty } => *certainty,
+            Self::Submitted { .. } | Self::AfterSubmission { .. } | Self::OutputLimit { .. } => Certainty::Submitted,
+            Self::Timeout { certainty } | Self::Cancelled { certainty, .. } => *certainty,
             _ => Certainty::NotSubmitted,
         }
     }
@@ -232,15 +261,14 @@ impl Error {
     pub(crate) fn after_submission(self) -> Self {
         match self {
             Self::Submitted { .. }
+            | Self::AfterSubmission { .. }
             | Self::OutputLimit { .. }
             | Self::Timeout { .. }
             | Self::Cancelled { .. }
             | Self::Rejected { .. }
             | Self::Unusable => self,
             Self::NotSubmitted { detail } => Self::Submitted { detail },
-            other => Self::Submitted {
-                detail: other.to_string(),
-            },
+            other => Self::AfterSubmission { cause: Box::new(other) },
         }
     }
 }

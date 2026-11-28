@@ -1,3 +1,5 @@
+use support.requires
+
 test test_rm_force_recursive { |ctx|
   let root = test.temp_dir(ctx, name: "rm")?
   let dir = fp"{root}/dir"
@@ -8,6 +10,13 @@ test test_rm_force_recursive { |ctx|
 }
 
 test test_rm_accepts_non_utf8_operands { |ctx|
+  let utf8_probe_dir = test.temp_dir(ctx, name: "utf8-probe")?
+  let utf8_probe = bytes.concat([utf8_probe_dir.bytes(), b"/probe-\xff"]) as Path
+  if let Err(failure) = utf8_probe.write(b"") {
+    assert (failure.errno ?? 0) in [84, 92], failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
   let root = test.temp_dir(ctx, name: "rm-raw-path")?
   let file = bytes.concat([root.bytes(), b"/file\xff"]) as Path
   file.write("remove")
@@ -180,6 +189,7 @@ test test_rm_posix_operands_do_not_override_interactive_mode { |ctx|
 }
 
 test test_rm_relative_names_and_stdout_failure { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let root = test.temp_dir(ctx, name: "rm-output")?
   let directory = fp"{root}/directory"
   directory.mkdir()
@@ -276,12 +286,15 @@ test test_rm_unreadable_empty_directory_and_first_failure { |ctx|
 # path to the bottom exists.
 test test_rm_recursive_removes_hierarchy_deeper_than_path_max { |ctx|
   let base = test.temp_dir(ctx, name: "rm-deep")?
-  let levels = ["a" for _ in range(1000)]
+  # Each step must fit the host's PATH_MAX (1024 bytes on Darwin, 4096 on Linux) while
+  # the whole chain exceeds it. Darwin's filesystem work grows with depth, so it gets a shallower chain.
+  let darwin = system.uname()?.sysname == "Darwin"
+  let levels = ["a" for _ in range(if darwin { 400 } else { 1000 })]
   let chain = fp"{levels.join("/")}".require(RelPath)?
   var top = fs.open_root(base)?
   top.mkdir(p"deep")
   var floor = top.open_root(p"deep")?
-  for _ in range(5) {
+  for _ in range(if darwin { 3 } else { 5 }) {
     floor.mkdir(chain, parents: true)
     floor = floor.open_root(chain)?
   }

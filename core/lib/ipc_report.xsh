@@ -1,4 +1,5 @@
 ##! Validates lsipc options, resolves source-backed columns and renders report rows.
+use core.lib.scols_escape as scols
 
 ## Reports lsipc usage errors, invalid values, empty columns or excess columns.
 export error OptionError = Invalid(detail: Str) | Usage(detail: Str) | EmptyColumn | TooManyColumns
@@ -55,10 +56,10 @@ export type Selection = {
 }
 
 ## Holds one rendered field and whether the source supplied its value.
-export type Cell = {text: Str, present: Bool}
+export type Cell = {text: Bytes, present: Bool}
 
 ## Holds one System V semaphore element's observable status.
-export type Element = {number: Int, value: Int, waiting_for_increase: Int, waiting_for_zero: Int, pid: Int, command: Str}
+export type Element = {number: Int, value: Int, waiting_for_increase: Int, waiting_for_zero: Int, pid: Int, command: Bytes}
 
 ## Holds the source resource, selected cells and semaphore element rows.
 export type Row = {resource: Str, cells: List[Cell], elements: List[Element]}
@@ -100,53 +101,64 @@ const LONG_OPTIONS = [
   "bytes", "creator", "export", "global", "help", "id", "json", "list", "name", "newline", "noheadings", "notruncate", "numeric-perms", "output", "posix-mqueues", "posix-semaphores", "posix-shmems", "queues", "raw", "semaphores", "shmems", "time", "time-format", "version", "shell",
 ]
 
+const SHORT_OPTIONS = [
+  {code: "b", name: "bytes"},
+  {code: "c", name: "creator"},
+  {code: "e", name: "export"},
+  {code: "g", name: "global"},
+  {code: "h", name: "help"},
+  {code: "i", name: "id"},
+  {code: "J", name: "json"},
+  {code: "l", name: "list"},
+  {code: "m", name: "shmems"},
+  {code: "M", name: "posix-shmems"},
+  {code: "n", name: "newline"},
+  {code: "N", name: "name"},
+  {code: "o", name: "output"},
+  {code: "P", name: "numeric-perms"},
+  {code: "Q", name: "posix-mqueues"},
+  {code: "q", name: "queues"},
+  {code: "r", name: "raw"},
+  {code: "S", name: "posix-semaphores"},
+  {code: "s", name: "semaphores"},
+  {code: "t", name: "time"},
+  {code: "V", name: "version"},
+  {code: "y", name: "shell"},
+]
+
 pure hex_byte(byte: Int) -> Str {
   f"\\x{HEX.byte_slice(byte / 16, length: 1)}{HEX.byte_slice(byte % 16, length: 1)}"
 }
 
-pure escape_cell(text: Str) -> Str {
-  let data = bytes.from_text(text)
-  var out = ""
-  var start = 0
-  for index in range(data.len()) {
-    let byte = data.byte_at(index) ?? 0
-    if byte < 32 or byte == 127 {
-      out += text.byte_slice(start, length: index - start)
-      out += hex_byte(byte)
-      start = index + 1
+pure escape_json_bytes(data: Bytes) -> Bytes {
+  let chunks: List[Bytes] = collect {
+    for index in range(data.len()) {
+      let byte = data.byte_at(index) ?? 0
+      if byte < 32 or byte == 34 or byte == 92 {
+        let escaped = if byte == 34 {
+          "\\\""
+        } else if byte == 92 {
+          "\\\\"
+        } else if byte == 8 {
+          "\\b"
+        } else if byte == 12 {
+          "\\f"
+        } else if byte == 10 {
+          "\\n"
+        } else if byte == 13 {
+          "\\r"
+        } else if byte == 9 {
+          "\\t"
+        } else {
+          f"\\u00{hex_byte(byte).byte_slice(2)}"
+        }
+        yield bytes.from_text(escaped)
+      } else {
+        yield data[index..index + 1]
+      }
     }
   }
-  out + text.byte_slice(start)
-}
-
-pure escape_json(text: Str) -> Str {
-  let data = bytes.from_text(text)
-  var out = ""
-  var start = 0
-  for index in range(data.len()) {
-    let byte = data.byte_at(index) ?? 0
-    if byte < 32 or byte == 34 or byte == 92 {
-      out += text.byte_slice(start, length: index - start)
-      out += if byte == 34 { "\\\"" } else if byte == 92 { "\\\\" } else if byte == 8 { "\\b" } else if byte == 12 { "\\f" } else if byte == 10 { "\\n" } else if byte == 13 { "\\r" } else if byte == 9 { "\\t" } else { f"\\u00{hex_byte(byte).byte_slice(2)}" }
-      start = index + 1
-    }
-  }
-  out + text.byte_slice(start)
-}
-
-pure escape_export(text: Str) -> Str {
-  let data = bytes.from_text(text)
-  var out = ""
-  var start = 0
-  for index in range(data.len()) {
-    let byte = data.byte_at(index) ?? 0
-    if byte < 32 or byte == 34 or byte == 92 or byte == 127 {
-      out += text.byte_slice(start, length: index - start)
-      out += hex_byte(byte)
-      start = index + 1
-    }
-  }
-  out + text.byte_slice(start)
+  bytes.concat(chunks)
 }
 
 pure shell_column(column: Str) -> Str {
@@ -155,7 +167,7 @@ pure shell_column(column: Str) -> Str {
   for index in range(data.len()) {
     let byte = data.byte_at(index) ?? 0
     let accepted = (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122) or (byte >= 48 and byte <= 57) or byte == 95
-    out += if accepted { column.byte_slice(index, length: 1) } else { "_" }
+    out += if accepted { column.byte_slice(index, length: 1) } else if byte == 37 { "_PCT" } else { "_" }
   }
   let first = out.byte_at(0) ?? 0
   if out.is_empty() or (first >= 48 and first <= 57) { out = "_" + out }
@@ -163,66 +175,123 @@ pure shell_column(column: Str) -> Str {
 }
 
 pure heading(selection: Selection, column: Str) -> Str {
-  if selection.shell { return shell_column(column) }
+  return shell_column(column) when selection.shell
   column
 }
 
 pure pretty_label(column: Str) -> Str {
   for entry in PRETTY_COLUMNS {
-    if entry.column == column { return entry.label }
+    return entry.label when entry.column == column
   }
   column
+}
+
+pure display_width(value: Str) -> Int {
+  var measured = ""
+  var first = true
+  var leading_zero = false
+  for character in value {
+    if first and tui.cell_width("x" + character) == 1 { leading_zero = true }
+    first = false
+    if character not in ["\u{600}", "\u{601}", "\u{602}", "\u{603}", "\u{604}", "\u{605}", "\u{61c}", "\u{6dd}", "\u{200c}", "\u{200d}", "\u{200e}", "\u{200f}", "\u{202a}", "\u{202b}", "\u{202c}", "\u{202d}", "\u{202e}", "\u{2060}", "\u{2061}", "\u{2062}", "\u{2063}", "\u{2064}", "\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}", "\u{206a}", "\u{206b}", "\u{206c}", "\u{206d}", "\u{206e}", "\u{206f}", "\u{feff}"] { measured += character }
+  }
+  var extra = 0
+  for character in measured { if character in ["\u{ad}", "\u{2065}"] { extra += 1 } }
+  tui.cell_width(measured) + extra - (if leading_zero and !measured.is_empty() { 1 } else { 0 })
 }
 
 pure truncate_cells(text: Str, width: Int) -> Str {
   var out = ""
   var used = 0
   for character in text {
-    let cells = tui.cell_width(character)
-    if used + cells > width { break }
+    let cells = display_width(character)
+    break when used + cells > width
     out += character
     used += cells
   }
   out
 }
 
-pure render_table(selection: Selection, rows: List[Row], output_width: Int) -> Str {
-  return "" when rows.is_empty()
-  var widths: List[Int] = [if selection.noheadings { 0 } else { tui.cell_width(heading(selection, column)) } for column in selection.columns]
+pure pad_left_cells(value: Str, width: Int) -> Str {
+  tui.left_pad("", width - display_width(value)) + value
+}
+
+pure pad_right_cells(value: Str, width: Int) -> Str {
+  value + tui.right_pad("", width - display_width(value))
+}
+
+pure render_table(selection: Selection, rows: List[Row], output_width: Int, byte_locale: Bool) -> Bytes {
+  return b"" when rows.is_empty()
+  var widths: List[Int] = [if selection.noheadings { 0 } else { display_width(column) } for column in selection.columns]
   for row in rows {
     for index in range(selection.columns.len()) {
-      let shown = tui.cell_width(escape_cell(row.cells[index].text))
+      let shown = display_width(scols.safe_table_text(row.cells[index].text, false, byte_locale))
       if shown > widths[index] { widths[index] = shown }
     }
   }
-  if !selection.notruncate and output_width > 0 {
+  var wrap_status = false
+  if output_width > 0 {
     var total_width = 0
     for index in range(widths.len()) {
       total_width += widths[index]
       if index + 1 < widths.len() { total_width += 1 }
     }
     if total_width > output_width {
-      let reduction = total_width - output_width
-      for index in range(selection.columns.len()) {
-        if selection.columns[index] == "COMMAND" {
-          let minimum = if selection.noheadings { 0 } else { tui.cell_width(heading(selection, selection.columns[index])) }
-          widths[index] = if widths[index] - minimum > reduction { widths[index] - reduction } else { minimum }
-          break
+      if selection.noheadings {
+        for index in range(selection.columns.len()) {
+          if selection.columns[index] == "STATUS" and widths[index] > 1 {
+            total_width -= widths[index] - 1
+            widths[index] = 1
+            wrap_status = true
+          }
+        }
+      }
+      var reduction = total_width - output_width
+      let command_count = (selection.columns |> where . == "COMMAND").len()
+      if !selection.notruncate and command_count > 1 {
+        while reduction > 0 {
+          var changed = false
+          var first_command = true
+          for reverse_index in range(selection.columns.len()) {
+            let index = selection.columns.len() - reverse_index - 1
+            if selection.columns[index] == "COMMAND" {
+              let minimum = if selection.noheadings { 1 } else { heading(selection, selection.columns[index]) |> display_width(_) }
+              let available = widths[index] - minimum
+              let wanted = if first_command { 3 } else { 1 }
+              let change = if available < wanted { available } else if reduction < wanted { reduction } else { wanted }
+              if change > 0 { widths[index] -= change; reduction -= change; changed = true }
+              first_command = false
+              break when reduction <= 0
+            }
+          }
+          break unless changed
+        }
+      } else {
+        for reverse_index in range(selection.columns.len()) {
+          let index = selection.columns.len() - reverse_index - 1
+          if !selection.notruncate and selection.columns[index] == "COMMAND" {
+            let minimum = if selection.noheadings { 1 } else { heading(selection, selection.columns[index]) |> display_width(_) }
+            let available = widths[index] - minimum
+            let change = if available < reduction { available } else { reduction }
+            if change > 0 { widths[index] -= change; reduction -= change }
+            break when reduction <= 0
+          }
         }
       }
     }
   }
   var out = ""
+  var chunks = []
   if !selection.noheadings and selection.output_mode != "pretty" {
     let labels: List[Str] = collect {
       for index in range(selection.columns.len()) {
         let label = heading(selection, selection.columns[index])
         if selection.columns[index] in RIGHT_COLUMNS {
-          yield tui.left_pad(label, widths[index])
+          yield pad_left_cells(label, widths[index])
         } else if index == selection.columns.len() - 1 {
           yield label
         } else {
-          yield tui.right_pad(label, widths[index])
+          yield pad_right_cells(label, widths[index])
         }
       }
     }
@@ -234,7 +303,9 @@ pure render_table(selection: Selection, rows: List[Row], output_width: Int) -> S
         let cell = row.cells[index]
         if cell.present {
           let label = pretty_label(selection.columns[index])
-          out += f"{label}:{tui.right_pad("", 35 - label.count_chars())}{tui.right_pad(cell.text, 36)}\n"
+          out += f"{label}:{tui.right_pad("", 35 - label.count_chars())}"
+          chunks += [bytes.from_text(out), cell.text]
+          out = tui.right_pad("", 36 - cell.text.len()) + "\n"
         }
       }
       if !row.elements.is_empty() {
@@ -242,37 +313,52 @@ pure render_table(selection: Selection, rows: List[Row], output_width: Int) -> S
         let names = ["SEMNUM", "VALUE", "NCOUNT", "ZCOUNT", "PID", "COMMAND"]
         var element_widths: List[Int] = [name.count_chars() for name in names]
         for element in row.elements {
-          let values = [f"{element.number}", f"{element.value}", f"{element.waiting_for_increase}", f"{element.waiting_for_zero}", f"{element.pid}", element.command]
+          let values = [f"{element.number}", f"{element.value}", f"{element.waiting_for_increase}", f"{element.waiting_for_zero}", f"{element.pid}", scols.safe_table_text(element.command, false, byte_locale)]
           for index in range(names.len()) {
-            if values[index].count_chars() > element_widths[index] { element_widths[index] = values[index].count_chars() }
+            if display_width(values[index]) > element_widths[index] { element_widths[index] = display_width(values[index]) }
           }
         }
         out += [tui.left_pad(names[index], element_widths[index]) for index in range(names.len())].join(" ") + "\n"
         for element in row.elements {
-          let values = [f"{element.number}", f"{element.value}", f"{element.waiting_for_increase}", f"{element.waiting_for_zero}", f"{element.pid}", element.command]
-          out += [tui.left_pad(values[index], element_widths[index]) for index in range(names.len())].join(" ") + "\n"
+          let values = [f"{element.number}", f"{element.value}", f"{element.waiting_for_increase}", f"{element.waiting_for_zero}", f"{element.pid}", scols.safe_table_text(element.command, false, byte_locale)]
+          out += [if index == names.len() - 1 and values[index].is_empty() { "" } else { pad_left_cells(values[index], element_widths[index]) } for index in range(names.len())].join(" ") + "\n"
         }
       }
-      continue
+      break
     }
     let values: List[Str] = collect {
       for index in range(selection.columns.len()) {
-        let escaped = escape_cell(row.cells[index].text)
-        let shown = if !selection.notruncate and selection.columns[index] == "COMMAND" and tui.cell_width(escaped) > widths[index] { truncate_cells(escaped, widths[index]) } else { escaped }
+        let escaped = scols.safe_table_text(row.cells[index].text, false, byte_locale)
+        let shown = if !selection.notruncate and selection.columns[index] == "COMMAND" and display_width(escaped) > widths[index] { truncate_cells(escaped, widths[index]) } else { escaped }
         if index + 1 == selection.columns.len() and shown.is_empty() {
           yield ""
         } else if selection.columns[index] in RIGHT_COLUMNS {
-          yield tui.left_pad(shown, widths[index])
+          yield pad_left_cells(shown, widths[index])
         } else if index == selection.columns.len() - 1 {
           yield shown
         } else {
-          yield tui.right_pad(shown, widths[index])
+          yield pad_right_cells(shown, widths[index])
         }
       }
     }
-    out += values.join(" ") + "\n"
+    if wrap_status {
+      var line = ""
+      var indent = 0
+      for index in range(values.len()) {
+        if index > 0 { line += " " }
+        line += values[index]
+        indent += widths[index] + 1
+        if selection.columns[index] == "STATUS" and !row.cells[index].text.is_empty() and index + 1 < values.len() {
+          line += "\n" + tui.right_pad("", indent - 1)
+        }
+      }
+      out += line + "\n"
+    } else {
+      out += values.join(" ") + "\n"
+    }
   }
-  out
+  chunks += [bytes.from_text(out)]
+  bytes.concat(chunks)
 }
 
 pure render_raw(selection: Selection, rows: List[Row]) -> Str {
@@ -282,7 +368,7 @@ pure render_raw(selection: Selection, rows: List[Row]) -> Str {
     out += [heading(selection, column) for column in selection.columns].join(" ") + "\n"
   }
   for row in rows {
-    out += [escape_cell(cell.text).replace(" ", with: "\\x20") for cell in row.cells].join(" ") + "\n"
+    out += [scols.raw_table_text(cell.text).utf8() ?? "" for cell in row.cells].join(" ") + "\n"
   }
   out
 }
@@ -294,7 +380,7 @@ pure render_export(selection: Selection, rows: List[Row]) -> Str {
     let entries: List[Str] = collect {
       for index in range(selection.columns.len()) {
         let column = heading(selection, selection.columns[index])
-        let value = escape_export(row.cells[index].text)
+        let value = scols.pairs_text(row.cells[index].text)
         yield f"{column}=\"{value}\""
       }
     }
@@ -303,7 +389,7 @@ pure render_export(selection: Selection, rows: List[Row]) -> Str {
   out
 }
 
-pure render_json(selection: Selection, rows: List[Row]) -> Str {
+pure render_json(selection: Selection, rows: List[Row], mode: Str) -> Bytes {
   let resource = if "semaphores" in selection.resources and (rows.is_empty() or rows[-1].resource != "posix_semaphores") {
     "semaphores"
   } else if !rows.is_empty() {
@@ -312,30 +398,64 @@ pure render_json(selection: Selection, rows: List[Row]) -> Str {
     ""
   }
   let table = if selection.global { "ipclimits" } else if resource == "queues" { "messages" } else if resource == "posix_mqueues" { "posix-messages" } else if resource == "shmems" { "sharedmemory" } else if resource == "posix_shmems" { "posix-sharedmemory" } else if resource == "semaphores" { "semaphores" } else if resource == "posix_semaphores" { "posix-semaphores" } else { "" }
-  var out = f"{{\n   \"{table}\": [\n"
-  for row_index in range(rows.len()) {
-    let row = rows[row_index]
-    out += if row_index == 0 { "      {\n" } else { "{\n" }
-    for index in range(selection.columns.len()) {
-      let cell = row.cells[index]
-      let value = if !cell.present { "null" } else { f"\"{escape_json(cell.text)}\"" }
-      let comma = if index == selection.columns.len() - 1 { "" } else { "," }
-      out += f"         \"{heading(selection, selection.columns[index]).lower()}\": {value}{comma}\n"
+  if mode in ["compact", "lines"] {
+    var compact_rows = []
+    for row in rows {
+      let fields: List[Bytes] = collect {
+        for index in range(selection.columns.len()) {
+          let cell = row.cells[index]
+          let value = if !cell.present { b"null" } else { bytes.concat([b"\"", escape_json_bytes(cell.text), b"\""]) }
+          yield bytes.concat([bytes.from_text(f"\"{heading(selection, selection.columns[index]).lower()}\":"), value])
+        }
+      }
+      var parts: List[Bytes] = [b"{"]
+      for index in range(fields.len()) {
+        if index > 0 { parts += [b","] }
+        parts += [fields[index]]
+      }
+      parts += [b"}"]
+      compact_rows += [bytes.concat(parts)]
     }
-    let suffix = if row_index == rows.len() - 1 { "      }\n" } else { "      }," }
-    out += suffix
+    let parts: List[Bytes] = collect {
+      yield bytes.from_text(f"{{\"{table}\":[\n") when mode == "compact"
+      for index in range(compact_rows.len()) {
+        yield if mode == "compact" { b",\n" } else { b"\n" } when index > 0
+        yield compact_rows[index]
+      }
+      yield b"\n" unless compact_rows.is_empty()
+      yield b"]}\n" when mode == "compact"
+    }
+    return bytes.concat(parts)
   }
-  if rows.is_empty() { out += "\n" }
-  out + "   ]\n}\n"
+  var out = f"{{\n   \"{table}\": [\n"
+  let chunks: List[Bytes] = collect {
+    for row_index in range(rows.len()) {
+      let row = rows[row_index]
+      out += if row_index == 0 { "      {\n" } else { "{\n" }
+      for index in range(selection.columns.len()) {
+        let cell = row.cells[index]
+        let value = if !cell.present { b"null" } else { bytes.concat([b"\"", escape_json_bytes(cell.text), b"\""]) }
+        let comma = if index == selection.columns.len() - 1 { "" } else { "," }
+        out += f"         \"{heading(selection, selection.columns[index]).lower()}\": "
+        yield @[bytes.from_text(out), value]
+        out = comma + "\n"
+      }
+      let suffix = if row_index == rows.len() - 1 { "      }\n" } else { "      }," }
+      out += suffix
+    }
+    if rows.is_empty() { out += "\n" }
+    yield bytes.from_text(out + "   ]\n}\n")
+  }
+  bytes.concat(chunks)
 }
 
 ## Renders rows in the selected lsipc output mode.
-export pure render(selection: Selection, rows: List[Row], output_width: Int) -> Str {
+export pure render(selection: Selection, rows: List[Row], output_width: Int, byte_locale: Bool, json_mode: Str) -> Bytes {
   match selection.output_mode {
-    "json" => render_json(selection, rows)
-    "export" | "newline" => render_export(selection, rows)
-    "raw" => render_raw(selection, rows)
-    else => render_table(selection, rows, output_width)
+    "json" => render_json(selection, rows, json_mode)
+    "export" | "newline" => bytes.from_text(render_export(selection, rows))
+    "raw" => bytes.from_text(render_raw(selection, rows))
+    else => render_table(selection, rows, output_width, byte_locale)
   }
 }
 
@@ -365,7 +485,7 @@ pure parse_id(value: Str?) -> Result[Int?, OptionError] {
     var out_of_range = false
     while offset < data.len() {
       let byte = data.byte_at(offset) ?? 0
-      if byte < 48 or byte > 57 { break }
+      break when byte < 48 or byte > 57
       digits += 1
       let digit = byte - 48
       if number > (limit - digit) / 10 {
@@ -396,41 +516,16 @@ pure option_name(argument: Str) -> Str? {
   if matching.len() == 1 { matching[0] } else { null }
 }
 
-const SHORT_OPTIONS = [
-  {code: "b", name: "bytes"},
-  {code: "c", name: "creator"},
-  {code: "e", name: "export"},
-  {code: "g", name: "global"},
-  {code: "h", name: "help"},
-  {code: "i", name: "id"},
-  {code: "J", name: "json"},
-  {code: "l", name: "list"},
-  {code: "m", name: "shmems"},
-  {code: "M", name: "posix-shmems"},
-  {code: "n", name: "newline"},
-  {code: "N", name: "name"},
-  {code: "o", name: "output"},
-  {code: "P", name: "numeric-perms"},
-  {code: "Q", name: "posix-mqueues"},
-  {code: "q", name: "queues"},
-  {code: "r", name: "raw"},
-  {code: "S", name: "posix-semaphores"},
-  {code: "s", name: "semaphores"},
-  {code: "t", name: "time"},
-  {code: "V", name: "version"},
-  {code: "y", name: "shell"},
-]
-
 pure option_code(name: Str) -> Str? {
   for option in SHORT_OPTIONS {
-    if option.name == name { return option.code }
+    return option.code when option.name == name
   }
   null
 }
 
 pure short_option_name(code: Str) -> Str {
   for option in SHORT_OPTIONS {
-    if option.code == code { return option.name }
+    return option.name when option.code == code
   }
   ""
 }
@@ -466,40 +561,38 @@ pure option_display(code: Str) -> Str {
 }
 
 pure id_columns(selection: Selection, resource_order: List[Str]) -> List[Str] {
-  if selection.global and !selection.explicit_resources {
-    return GLOBAL_COLUMNS
-  }
-  var columns: List[Str] = []
+  return GLOBAL_COLUMNS when selection.global and ! selection.explicit_resources
+  var columns = []
   for resource in resource_order {
     for mode in RESOURCE_OPTIONS {
       if mode.name == resource {
-        columns = columns.extend(mode.columns)
+        columns += mode.columns
       }
     }
   }
-  if selection.global { columns = columns.extend(GLOBAL_COLUMNS) }
+  if selection.global { columns += GLOBAL_COLUMNS }
   if selection.creator {
-    columns = columns.extend(["CUID", "CGID"])
+    columns += ["CUID", "CGID"]
     if "posix_mqueues" not in selection.resources and "posix_shmems" not in selection.resources and "posix_semaphores" not in selection.resources {
-      columns = columns.extend(["UID", "GID"])
+      columns += ["UID", "GID"]
     }
   }
   if selection.time {
-    if "queues" in selection.resources { columns = columns.extend(["SEND", "RECV", "CTIME"]) }
+    if "queues" in selection.resources { columns += ["SEND", "RECV", "CTIME"] }
     if "shmems" in selection.resources {
       let command_last = !columns.is_empty() and columns[-1] == "COMMAND"
       if command_last { columns = columns[0..columns.len() - 1] }
-      columns = columns.extend(["ATTACH", "DETACH"])
-      if command_last { columns = columns.extend(["COMMAND"]) }
+      columns += ["ATTACH", "DETACH"]
+      if command_last { columns += ["COMMAND"] }
     }
-    if "semaphores" in selection.resources { columns = columns.extend(["OTIME", "CTIME"]) }
+    if "semaphores" in selection.resources { columns += ["OTIME", "CTIME"] }
   }
   columns
 }
 
 pure allowed_column(column: Str, selection: Selection, resource: Str?) -> Bool {
   return true when column in GENERIC_COLUMNS
-  if selection.global { return column in GLOBAL_COLUMNS }
+  return column in GLOBAL_COLUMNS when selection.global
   return false when !selection.explicit_resources
   return true when resource == "posix_mqueues" and column in ["NAME", "MTIME"]
   return true when resource == "posix_shmems" and column in ["NAME", "MTIME"]
@@ -515,7 +608,7 @@ pure ascii_upper(text: Str) -> Str? {
   var out = ""
   for index in range(data.len()) {
     let byte = data.byte_at(index) ?? 0
-    if byte >= 128 { return null }
+    return null when byte >= 128
     out += if byte >= 97 and byte <= 122 { "ABCDEFGHIJKLMNOPQRSTUVWXYZ".byte_slice(byte - 97, length: 1) } else { text.byte_slice(index, length: 1) }
   }
   out
@@ -524,26 +617,22 @@ pure ascii_upper(text: Str) -> Str? {
 pure output_columns(raw: Str, selection: Selection, resource: Str?) -> Result[List[Str], OptionError] {
   let append = raw.starts_with("+")
   let body = if append { raw.byte_slice(1) } else { raw }
-  if body.is_empty() { return Err(OptionError.EmptyColumn()) }
+  return Err(OptionError.EmptyColumn()) when body.is_empty()
   let names = body.split(",")
   var columns: List[Str] = if append { selection.columns } else { [] }
   for index in range(names.len()) {
     let source = if index + 2 == names.len() and body.ends_with(",") { names[index] + "," } else { names[index] }
-    if columns.len() >= ALL_COLUMNS.len() * 2 {
-      return Err(OptionError.TooManyColumns())
-    }
-    if source.is_empty() {
-      return Err(OptionError.EmptyColumn())
-    }
+    return Err(OptionError.TooManyColumns()) when columns.len() >= ALL_COLUMNS.len() * 2
+    return Err(OptionError.EmptyColumn()) when source.is_empty()
     let remaining = names[index..].join(",")
-    var column: Str? = null
+    var column = null
     if let normalized = ascii_upper(source) {
       for candidate in ALL_COLUMNS {
         if candidate == normalized { column = candidate; break }
       }
     }
     if let selected = column {
-      if !allowed_column(selected, selection, resource) {
+      guard allowed_column(selected, selection, resource) else {
         return Err(OptionError.Invalid(detail: f"column {remaining} does not apply to the specified IPC"))
       }
       columns += [selected]
@@ -555,19 +644,44 @@ pure output_columns(raw: Str, selection: Selection, resource: Str?) -> Result[Li
 }
 
 pure option_names(argv: List[Str], permute: Bool) -> List[Str] {
-  var names: List[Str] = []
+  var index = 0
+  let names: List[Str] = collect {
+    while index < argv.len() {
+      let argument = argv[index]
+      break when argument == "--"
+      if let name = option_name(argument) {
+        yield name
+        if name in ARGUMENT_OPTIONS and argument.find("=") == null { index += 1 }
+      } else if argument.starts_with("-") and argument != "-" {
+        let shorts = argument.byte_slice(1)
+        for offset in range(shorts.byte_len()) {
+          let name = short_option_name(shorts.byte_slice(offset, length: 1))
+          yield name
+          if name in ARGUMENT_OPTIONS {
+            if offset + 1 == shorts.byte_len() { index += 1 }
+            break
+          }
+        }
+      } else if !permute {
+        break
+      }
+      index += 1
+    }
+  }
+  names
+}
+
+pure has_terminator(argv: List[Str], permute: Bool) -> Bool {
   var index = 0
   while index < argv.len() {
     let argument = argv[index]
-    if argument == "--" { break }
+    return true when argument == "--"
     if let name = option_name(argument) {
-      names += [name]
       if name in ARGUMENT_OPTIONS and argument.find("=") == null { index += 1 }
     } else if argument.starts_with("-") and argument != "-" {
       let shorts = argument.byte_slice(1)
       for offset in range(shorts.byte_len()) {
         let name = short_option_name(shorts.byte_slice(offset, length: 1))
-        names += [name]
         if name in ARGUMENT_OPTIONS {
           if offset + 1 == shorts.byte_len() { index += 1 }
           break
@@ -578,7 +692,7 @@ pure option_names(argv: List[Str], permute: Bool) -> List[Str] {
     }
     index += 1
   }
-  names
+  false
 }
 
 pure select(options: Options, argv: List[Str], permute: Bool) -> Result[Selection, OptionError] {
@@ -589,13 +703,13 @@ pure select(options: Options, argv: List[Str], permute: Bool) -> Result[Selectio
   }
   let id = parse_id(options.id)?
   let parsed_names = option_names(argv, permute)
-  var resource_order: List[Str] = []
-  for name in parsed_names {
-    for mode in RESOURCE_OPTIONS {
-      if mode.option == name.replace("-", with: "_") { resource_order += [mode.name] }
-    }
-  }
-  var resources: List[Str] = []
+  var resource_order = [
+    mode.name
+    for name in parsed_names
+    for mode in RESOURCE_OPTIONS
+    if mode.option == name.replace("-", with: "_")
+  ]
+  var resources = []
   for mode in RESOURCE_OPTIONS {
     let selected = match mode.option {
       "shmems" => options.shmems
@@ -626,14 +740,14 @@ pure select(options: Options, argv: List[Str], permute: Bool) -> Result[Selectio
   if pretty { output_mode = "pretty" }
   var time_format = if pretty { "full" } else { "short" }
   if let explicit_time_format = options.time_format { time_format = explicit_time_format }
-  var selection: Selection = {
-    resources: resources,
-    explicit_resources: explicit_resources,
-    global: global,
-    id: id,
+  var selection: Selection = Selection(
+    resources:,
+    explicit_resources:,
+    global:,
+    id:,
     name: options.name,
-    output_mode: output_mode,
-    output_mode_explicit: output_mode_explicit,
+    output_mode:,
+    output_mode_explicit:,
     columns: [],
     explicit_columns: options.output != null,
     noheadings: options.noheadings,
@@ -643,10 +757,11 @@ pure select(options: Options, argv: List[Str], permute: Bool) -> Result[Selectio
     numeric_perms: options.numeric_perms,
     creator: options.creator,
     time: options.time,
-    time_format: time_format,
-  }
+    time_format:,
+  )
   selection = {...selection, columns: id_columns(selection, resource_order)}
-  let last_has_argument = !parsed_names.is_empty() and parsed_names[-1] in ARGUMENT_OPTIONS
+  let last_has_argument = !has_terminator(argv, permute) and !parsed_names.is_empty() and parsed_names[-1] in ARGUMENT_OPTIONS
+  if pretty and !options.creator and !options.time and !last_has_argument and options.output != null and options.output.starts_with("+") { selection = {...selection, columns: ALL_COLUMNS} }
   let output_resource: Str? = if resource_order.is_empty() { null } else { resource_order[-1] }
   let columns = if let output = options.output {
     output_columns(output, selection, output_resource)?
@@ -662,10 +777,11 @@ pure select(options: Options, argv: List[Str], permute: Bool) -> Result[Selectio
 ## Validates option ordering, exclusivity, identifier values and time formats.
 export pure validate_cli_options(argv: List[Str], permute: Bool) -> Result[Unit, OptionError] {
   var first: List[Str?] = [null, null, null, null]
+  var default_columns = 0
   var index = 0
   while index < argv.len() {
     let argument = argv[index]
-    if argument == "--" { break }
+    break when argument == "--"
     if argument.starts_with("--") and option_name(argument) == null {
       let body = argument.byte_slice(2)
       let typed = body.split("=")[0]
@@ -674,16 +790,22 @@ export pure validate_cli_options(argv: List[Str], permute: Bool) -> Result[Unit,
       return Err(OptionError.Usage(detail: f"unrecognized option: {body}"))
     }
     if let name = option_name(argument) {
+      for mode in RESOURCE_OPTIONS {
+        if mode.option == name.replace("-", with: "_") {
+          default_columns += mode.columns.len()
+          if default_columns > 74 { return Err(OptionError.Invalid(detail: "too many columns specified, the limit is 73 columns")) }
+        }
+      }
       let has_value = argument.find("=") != null
       let requires_value = name in ARGUMENT_OPTIONS
       if has_value and !requires_value { return Err(OptionError.Usage(detail: f"option does not take an argument: {name}")) }
       if requires_value and !has_value and index + 1 >= argv.len() { return Err(OptionError.Usage(detail: f"option requires an argument: {name}")) }
-      if name == "help" or name == "version" { break }
+      break when name == "help" or name == "version"
       if let code = option_code(name) {
         let group_index = conflict_group(code)
         if group_index >= 0 {
           if let previous = first[group_index] {
-            if previous != code {
+            guard previous == code else {
               return Err(OptionError.Invalid(detail: f"options {option_display(previous)} and {option_display(code)} cannot be combined"))
             }
           }
@@ -710,18 +832,25 @@ export pure validate_cli_options(argv: List[Str], permute: Bool) -> Result[Unit,
       var offset = 0
       var stop_options = false
       while offset < shorts.byte_len() {
-        let code = shorts.byte_slice(offset, length: 1)
+        var code = ""
+        for character in shorts.byte_slice(offset) { code = character; break }
         if code in ["h", "V"] {
           stop_options = true
           break
         }
         let name = short_option_name(code)
+        for mode in RESOURCE_OPTIONS {
+          if mode.option == name.replace("-", with: "_") {
+            default_columns += mode.columns.len()
+            if default_columns > 74 { return Err(OptionError.Invalid(detail: "too many columns specified, the limit is 73 columns")) }
+          }
+        }
         if name.is_empty() { return Err(OptionError.Usage(detail: f"unrecognized option: {code}")) }
         if let mapped = option_code(name) {
           let group_index = conflict_group(mapped)
           if group_index >= 0 {
             if let previous = first[group_index] {
-              if previous != mapped {
+              guard previous == mapped else {
                 return Err(OptionError.Invalid(detail: f"options {option_display(previous)} and {option_display(mapped)} cannot be combined"))
               }
             }
@@ -736,13 +865,13 @@ export pure validate_cli_options(argv: List[Str], permute: Bool) -> Result[Unit,
           }
           break
         }
-        offset += 1
+        offset += code.byte_len()
       }
-      if stop_options { break }
+      break when stop_options
       index += 1
       continue
     }
-    if !permute { break }
+    break unless permute
     index += 1
   }
   Ok()
@@ -750,6 +879,6 @@ export pure validate_cli_options(argv: List[Str], permute: Bool) -> Result[Unit,
 
 ## Resolves parsed options into the resource, column and output selection.
 export pure resolve(options: Options, argv: List[Str], permute: Bool) -> Result[Selection, OptionError] {
-  validate_cli_options(argv, permute)?
+  validate_cli_options(argv, permute)
   select(options, argv, permute)
 }

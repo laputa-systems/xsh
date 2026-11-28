@@ -475,7 +475,7 @@ test test_fs_root_and_children_preserve_non_utf8_name { |ctx|
 }
 
 test test_fs_root_atomic_interruption_keeps_old_file_and_contains_partial_write { |ctx|
-  if system.uname()?.sysname != "Linux" {
+  guard system.uname()?.sysname == "Linux" else {
     test.skip("SIGXFSZ resource-limit behavior is required")
     return
   }
@@ -486,7 +486,6 @@ test test_fs_root_atomic_interruption_keeps_old_file_and_contains_partial_write 
   outside_sentinel.write("outside")
 
   let root = fs.open_root(root_dir)?
-  defer root.close()
   root.write(p"state", "old")
 
   let child = test.run_script(
@@ -504,7 +503,7 @@ root.write_atomic(p"state", bytes.zero(8192)?)
   assert root.read_text(p"state")? == "old"
   let leftovers = [entry for entry in root.children(p".")?.children if entry != p"state"]
   assert leftovers.len() == 1
-  let partial_path = leftovers[0].require(RelPath)?
+  let partial_path = leftovers[0]
   let partial = root.stat(partial_path)?
   assert partial.kind == "file" and partial.size == 4096
   assert outside_sentinel.read_text()? == "outside"
@@ -519,7 +518,6 @@ test test_fs_root_atomic_publication_keeps_hardlinks_and_confines_symlinks { |ct
   outside_secret.write("outside")
 
   let root = fs.open_root(root_dir)?
-  defer root.close()
   root.write(p"linked", "old")
   fs.link(fp"{root_dir}/linked", outside_link)
   let original = root.stat(p"linked")?
@@ -555,7 +553,6 @@ test test_fs_root_atomic_permission_failure_keeps_existing_file { |ctx|
 
   let root_dir = test.temp_dir(ctx, name: "fs-root-atomic-permission")?
   let root = fs.open_root(root_dir)?
-  defer root.close()
   root.mkdir(p"restricted")
   root.write(p"restricted/state", "old")
   defer { root.chmod(p"restricted", 0o700) }

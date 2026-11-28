@@ -379,6 +379,7 @@ diagnostic_codes! {
         CheckOperatorType = "check.operator-type", error, "Reject an operator or compound assignment applied to operand types it does not support";
         CheckOptionalMethod = "check.optional-method", error, "Reject a method call on a nullable receiver or result without a `?.` hop";
         CheckOrphanDocComment = "check.orphan-doc-comment", error, "Reject a doc comment that does not precede an export or serve as the module `##!` doc";
+        CheckParMapCapturedWrite = "check.par-map-captured-write", error, "Reject an assignment in a `par-map` callback to a binding declared outside the callback";
         CheckPatternAlternativeBinding = "check.pattern-alternative-binding", error, "Reject pattern alternatives that bind different names or types";
         CheckPatternArity = "check.pattern-arity", error, "Reject a constructor or tag pattern with the wrong number of payload arguments";
         CheckPatternBinding = "check.pattern-binding", error, "Reject a duplicate name bound within a single pattern";
@@ -646,6 +647,8 @@ diagnostic_codes! {
         LintStringlyTypedMatch = "lint.stringly-typed-match", warning, "Suggest a tag union type for a match with three or more string-literal arms";
         LintUnsortedImports = "lint.unsorted-imports", warning, "Sort a contiguous import block by module path and alias";
         LintUnusedCallable = "lint.unused-callable", warning, "Flag an unexported callable not reachable from a bundle entry point";
+        LintUnusedConst = "lint.unused-const", warning, "Flag a private constant that is never read";
+        LintUnusedExport = "lint.unused-export", warning, "Flag an exported declaration no module references; note one only tests or its own module use";
         LintUnusedLocal = "lint.unused-local", warning, "Flag a local variable that is never read";
         LintUnusedType = "lint.unused-type", warning, "Flag a type declaration that is never referenced";
         LintPreferInferredProcReturn = "lint.prefer-inferred-proc-return", warning, "Drop a private proc return type when it is inferred exactly";

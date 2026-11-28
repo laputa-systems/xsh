@@ -1,5 +1,6 @@
 ##! Native ports of the uutils who integration tests.
 
+use support.requires
 use support.uu
 
 proc default_utmp() [process, error] -> Result[List[UnixUtmp], Error] {
@@ -44,6 +45,10 @@ proc boot_stdout() [fs, process, time, error] -> Result[Str, Error] {
 
 # origin: uutils test_who::test_arg1_arg2
 test test_uu_who_arg1_arg2 { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("who needs Linux utmp support")
+    return
+  }
   let s = uu.scene(ctx)?
   let r = uu.invoke(s, "who", ["am", "i"])?
   uu.succeeds(r)
@@ -52,6 +57,10 @@ test test_uu_who_arg1_arg2 { |ctx|
 
 # origin: uutils test_who::test_boot
 test test_uu_who_boot { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("who needs Linux utmp support")
+    return
+  }
   let s = uu.scene(ctx)?
   for option in ["-b", "--boot", "--b"] {
     let expected = boot_stdout()?
@@ -63,6 +72,10 @@ test test_uu_who_boot { |ctx|
 
 # origin: uutils test_who::test_dead
 test test_uu_who_dead { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("who needs Linux utmp support")
+    return
+  }
   let s = uu.scene(ctx)?
   for option in ["-d", "--dead", "--de"] {
     let expected = empty_selector("dead_process")?
@@ -80,6 +93,10 @@ test test_uu_who_invalid_arg { |ctx|
 
 # origin: uutils test_who::test_login
 test test_uu_who_login { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("who needs Linux utmp support")
+    return
+  }
   let s = uu.scene(ctx)?
   for option in ["-l", "--login", "--log"] {
     let expected = empty_selector("login_process")?
@@ -91,6 +108,10 @@ test test_uu_who_login { |ctx|
 
 # origin: uutils test_who::test_m
 test test_uu_who_m { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("who needs Linux utmp support")
+    return
+  }
   let s = uu.scene(ctx)?
   let r = uu.invoke(s, "who", ["-m"])?
   uu.succeeds(r)
@@ -99,6 +120,7 @@ test test_uu_who_m { |ctx|
 
 # origin: uutils test_who::test_process
 test test_uu_who_process { |ctx|
+  requires.linux_kernel("utmp record decoding is Linux-only")
   let s = uu.scene(ctx)?
   for option in ["-p", "--process", "--p"] {
     let expected = empty_selector("init_process")?
@@ -110,6 +132,7 @@ test test_uu_who_process { |ctx|
 
 # origin: uutils test_who::test_runlevel
 test test_uu_who_runlevel { |ctx|
+  requires.linux_kernel("utmp record decoding is Linux-only")
   let s = uu.scene(ctx)?
   for option in ["-r", "--runlevel", "--r"] {
     let expected = empty_selector("run_level")?
@@ -121,6 +144,7 @@ test test_uu_who_runlevel { |ctx|
 
 # origin: uutils test_who::test_time
 test test_uu_who_time { |ctx|
+  requires.linux_kernel("utmp record decoding is Linux-only")
   let s = uu.scene(ctx)?
   for option in ["-t", "--time", "--t"] {
     let expected = empty_selector("new_time")?

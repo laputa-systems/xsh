@@ -8,7 +8,7 @@ use crate::loader::{
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
 use crate::runtime::eval::Evaluator;
 use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes};
-use crate::runtime::process::path_bytes;
+use crate::runtime::process::{cancellation_requested_signal, path_bytes};
 use crate::sema::check::{CheckOptions, Checker, byte_argument_main};
 use crate::source::SourceMap;
 
@@ -55,13 +55,17 @@ pub(crate) struct RuntimeAllocationPhases {
 
 impl PreparedRun {
     fn run(self) -> RunAttempt {
+        self.run_observed(None)
+    }
+
+    fn run_observed(self, execution: Option<PhaseDurationSlot<'_>>) -> RunAttempt {
         let route_witness = self.route_witness;
         let route_witness_sink = route_witness
             .as_ref()
             .map(crate::runtime::eval::route_witness::ChildCapture::sink);
-        let output = self
-            .evaluator
-            .eval_installed_compact_indexed_only(self.plan);
+        let evaluator = self.evaluator;
+        let plan = self.plan;
+        let output = observe_phase_time(execution, || evaluator.eval_installed_compact_indexed_only(plan));
         let output = match output {
             Ok(output) => output,
             Err(evaluator) => {
@@ -144,13 +148,42 @@ pub fn on_preparation_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
         return work();
     }
     std::thread::scope(|scope| {
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .stack_size(UNOPTIMIZED_STACK_BYTES)
             .spawn_scoped(scope, work)
-            .expect("spawn the preparation thread")
-            .join()
-            .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            .expect("spawn the preparation thread");
+        // The worker started with these signals unblocked; blocking them here
+        // makes the kernel interrupt the worker's blocking calls instead.
+        let _routed = CancellationSignalsBlocked::on_this_thread();
+        worker.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload))
     })
+}
+
+struct CancellationSignalsBlocked(libc::sigset_t);
+
+impl CancellationSignalsBlocked {
+    fn on_this_thread() -> Self {
+        // SAFETY: both sets are initialized before use and the mask only
+        // changes for the calling thread.
+        unsafe {
+            let mut blocked: libc::sigset_t = std::mem::zeroed();
+            let mut previous: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut blocked);
+            libc::sigaddset(&mut blocked, libc::SIGINT);
+            libc::sigaddset(&mut blocked, libc::SIGTERM);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &blocked, &mut previous);
+            Self(previous)
+        }
+    }
+}
+
+impl Drop for CancellationSignalsBlocked {
+    fn drop(&mut self) {
+        // SAFETY: restores the mask saved by `on_this_thread` on the same thread.
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut());
+        }
+    }
 }
 
 pub fn run_script(options: RunOptions) -> ScriptOutput {
@@ -231,6 +264,7 @@ pub(crate) fn run_script_with_allocation_stats(
     options: RunOptions,
 ) -> (ScriptOutput, RuntimeAllocationPhases) {
     let mut phase_times = RuntimePhaseTimes::default();
+    let run_start = PhaseClockReading::now();
     crate::symbol::reserve_dynamic_symbols(MEASURED_RUN_SYMBOL_RESERVE);
     mem_track::begin_stage();
     let preparation_start = PhaseClockReading::now();
@@ -243,10 +277,16 @@ pub(crate) fn run_script_with_allocation_stats(
     mem_track::begin_worker_collection();
     mem_track::begin_stage();
     let output = match prepared {
-        Ok(Ok(prepared)) => observe_phase_time(
-            Some(phase_times.slot(|times| &mut times.execution_finish_exclusive)),
-            || finish_run_attempt(&options, prepared.run()),
-        ),
+        Ok(Ok(prepared)) => {
+            let mut execution = RuntimePhaseTimes::default();
+            let output = observe_phase_time(
+                Some(phase_times.slot(|times| &mut times.execution_finish_exclusive)),
+                || finish_run_attempt(&options, prepared.run_observed(Some(execution.slot(|times| &mut times.execution_exclusive)))),
+            );
+            phase_times.wall_time_ns.execution_exclusive = execution.wall_time_ns.execution_exclusive;
+            phase_times.cpu_time_ns.execution_exclusive = execution.cpu_time_ns.execution_exclusive;
+            output
+        }
         Ok(Err(attempt)) => observe_phase_time(
             Some(phase_times.slot(|times| &mut times.diagnostic_finish_exclusive)),
             || finish_run_attempt(&options, attempt),
@@ -258,6 +298,9 @@ pub(crate) fn run_script_with_allocation_stats(
     };
     let controller = mem_track::end_stage();
     let worker_stages = mem_track::end_worker_collection();
+    let run = run_start.elapsed(PhaseClockReading::now());
+    phase_times.wall_time_ns.run_inclusive = run.wall_ns;
+    phase_times.cpu_time_ns.run_inclusive = run.cpu_ns;
 
     (
         output,
@@ -477,7 +520,13 @@ fn try_prepare_program_observed(
             Ok(context) => context,
             Err(message) => return Ok(Err(route_witness_error_attempt(message))),
         };
-    let bytes = fs::read(&options.script)?;
+    let Some(bytes) = read_script_source(Path::new(&options.script))? else {
+        return Ok(Err(RunAttempt::Output(ScriptOutput {
+            status: 3,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        })));
+    };
     let route_witness = match route_witness_context
         .map(|context| context.validate_source(&bytes))
         .transpose()
@@ -489,6 +538,33 @@ fn try_prepare_program_observed(
     };
     let entry_source = entry_source_from_bytes(&options.script, bytes);
     Ok(prepare_entry_source(options, entry_source, route_witness, phase_times))
+}
+
+/// Reads the script, or returns `None` when SIGINT or SIGTERM arrives first.
+/// A FIFO source can block in `open` or `read` until its writer acts, and the
+/// standard library retries an interrupted call, which would lose the signal.
+fn read_script_source(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    use rustix::fs::{Mode, OFlags};
+    use rustix::io::Errno;
+    let file = loop {
+        match rustix::fs::open(path, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()) {
+            Ok(file) => break file,
+            Err(Errno::INTR) if cancellation_requested_signal().is_some() => return Ok(None),
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let mut bytes = Vec::new();
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        match rustix::io::read(&file, &mut chunk) {
+            Ok(0) => return Ok(Some(bytes)),
+            Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+            Err(Errno::INTR) if cancellation_requested_signal().is_some() => return Ok(None),
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 fn route_witness_error_attempt(message: String) -> RunAttempt {
@@ -595,6 +671,7 @@ fn prepare_entry_source(
         .or_else(|| std::env::var_os(XSH_COVERAGE_TRACE_DIR).map(PathBuf::from));
     if let Some(dir) = &coverage_trace_dir {
         evaluator = evaluator.with_tracing();
+        evaluator = evaluator.with_coverage();
         evaluator =
             evaluator.with_env_var(XSH_COVERAGE_TRACE_DIR.as_bytes().to_vec(), path_bytes(dir));
     }
@@ -758,6 +835,13 @@ fn render_coverage_trace_jsonl(events: &[TraceEvent], sources: &SourceMap) -> St
             JsonValue::from(event.kind.as_str()),
         )];
 
+        if let crate::trace::TracePayload::Coverage { count, outcome } = &event.payload {
+            fields.push(("count".to_string(), JsonValue::from(*count)));
+            if let Some(outcome) = outcome {
+                fields.push(("outcome".to_string(), JsonValue::from(outcome.clone())));
+            }
+        }
+
         if let Some(api_id) = &event.api_id {
             fields.push((
                 "api_id".to_string(),
@@ -889,6 +973,14 @@ mod tests {
                 assert_eq!(times.declaration_publication_exclusive.is_some(), status == 0);
                 assert_eq!(times.lower_verify_install_exclusive.is_some(), status == 0);
                 assert_eq!(times.execution_finish_exclusive.is_some(), status == 0);
+                assert_eq!(times.execution_exclusive.is_some(), status == 0);
+                if let (Some(outer), Some(execution)) = (times.execution_finish_exclusive, times.execution_exclusive) {
+                    assert!(execution <= outer);
+                }
+                let top_level = times.preparation_inclusive
+                    + times.execution_finish_exclusive.unwrap_or(0)
+                    + times.diagnostic_finish_exclusive.unwrap_or(0);
+                assert!(top_level <= times.run_inclusive);
                 assert_eq!(times.diagnostic_finish_exclusive.is_some(), status != 0);
             }
             fs::remove_dir_all(path.parent().expect("temporary script parent"))

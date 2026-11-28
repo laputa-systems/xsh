@@ -3830,20 +3830,29 @@ test namespace_borrow {
             (format!("{module}export let number = 7\n"), "pure observed(payload) { {payload, leaked: helpers.number} }"),
             (format!("{module}export let resource: FsRoot? = null\n"), "pure observed(payload) { let action = helpers.format; {payload, rows: [\"kept\"] |> map(action)} }"),
             (module.replace("let prefix", "var prefix"), "pure observed(payload) { let action = helpers.format; {payload, rows: [\"kept\"] |> map(action)} }"),
-            (module.replace("let prefix", "let root = fs.tempdir()?\nlet prefix"), "pure observed(payload) { let action = helpers.format; {payload, rows: [\"kept\"] |> map(action)} }"),
             (module.replace("pure render", "proc render").replace("(value: Str) -> Str { prefix + value }", "(value: Str) [env] -> Str { let _ = env.get(\"HOME\"); prefix + value }"), "pure observed(payload) { let action = helpers.format; {payload, rows: [\"kept\"] |> map(action)} }"),
             (module.to_owned(), "let copied = helpers\npure observed(payload) { let action = copied.format; {payload, rows: [\"kept\"] |> map(action)} }"),
             (module.to_owned(), "pure observed(action: Any, payload) { [payload] |> map(action) }"),
             (module.to_owned(), "pure identity(value) { value }\nvar action = identity\nlet number: Int = action(7)\nlet word: Str = action(\"kept\")"),
         ] {
-            std::fs::write(modules.path().join("helpers.xsh"), module).unwrap();
+            std::fs::write(modules.path().join("helpers.xsh"), &module).unwrap();
             let source = format!("use helpers\n{source}\n");
             let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only("rejected-imported-pipeline-alias.xsh", crate::loader::entry_source_from_text("rejected-imported-pipeline-alias.xsh", source.clone()), vec![modules.path().to_path_buf()]);
             assert!(parsed.diagnostics.is_empty(), "{source}\n{:?}", parsed.diagnostics);
             let source_id = parsed.arena.source_text_source_id().unwrap();
             let checked = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
             if checked.diagnostics.iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error) { continue; }
-            assert!(FullBuilder::build_compact(&parsed.arena, &checked, &source, Arc::new(sources), source_id).is_err(), "{source}");
+            assert!(FullBuilder::build_compact(&parsed.arena, &checked, &source, Arc::new(sources), source_id).is_err(), "{module}\n{source}");
+        }
+        let source = "use helpers\npure observed(payload) { let action = helpers.format; {payload, rows: [\"kept\"] |> map(action)} }\n".to_owned();
+        {
+            let module = module.replace("let prefix", "let root = fs.tempdir()?\nlet prefix");
+            std::fs::write(modules.path().join("helpers.xsh"), &module).unwrap();
+            let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only("accepted-imported-pipeline-alias.xsh", crate::loader::entry_source_from_text("accepted-imported-pipeline-alias.xsh", source.clone()), vec![modules.path().to_path_buf()]);
+            assert!(parsed.diagnostics.is_empty(), "{source}\n{:?}", parsed.diagnostics);
+            let source_id = parsed.arena.source_text_source_id().unwrap();
+            let checked = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+            assert!(FullBuilder::build_compact(&parsed.arena, &checked, &source, Arc::new(sources), source_id).is_ok(), "a projection whose callable reads no resource binding is accepted:\n{module}\n{source}");
         }
     }
 
@@ -4689,7 +4698,7 @@ let parent_absolute: Path = parent_transform(p"/a/b", 7)
 
     #[test]
     fn deferred_conversion_authenticates_its_operation_and_operand() {
-        let program = prepare("pure length(value: Bytes) -> Int { value.len() }\npure decode(value, marker, wrong: Str) -> Result[Str] { let text = value[0..1] as Str; let _ = length(value); let _ = marker; let _ = wrong; text }\nlet result = decode(b\"hello\", 1, \"wrong\")");
+        let program = prepare("pure length(value: Bytes) -> Bool { value.is_empty() }\npure decode(value, marker, wrong: Str) -> Result[Str] { let text = value[0..1] as Str; let _ = length(value); let _ = marker; let _ = wrong; text }\nlet result = decode(b\"hello\", 1, \"wrong\")");
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "decode").unwrap();
         let length = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "length").unwrap();
         let cold = || { let mut changed = program.clone(); changed.store.in_place.take(); changed };
@@ -4705,7 +4714,7 @@ let parent_absolute: Path = parent_transform(p"/a/b", 7)
         wrong_operand.store.extra[words.start] = 2;
         assert!(FullVerifier::verify(&wrong_operand).is_err());
         let length_decoder = decoder_for_function(&program.store, length).unwrap();
-        let length_method = program.store.function_instruction_range(length).unwrap().find(|instruction| matches!(length_decoder.expression_view(*instruction), Ok(schema::ExprView::Method { name: "len", .. }))).unwrap();
+        let length_method = program.store.function_instruction_range(length).unwrap().find(|instruction| matches!(length_decoder.expression_view(*instruction), Ok(schema::ExprView::Method { name: "is_empty", .. }))).unwrap();
         let mut wrong_operation = cold();
         let method_words = wrong_operation.store.data[method].range().bounds(wrong_operation.store.extra.len()).unwrap();
         let length_words = program.store.data[length_method].range().bounds(program.store.extra.len()).unwrap();

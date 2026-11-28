@@ -1,3 +1,5 @@
+use support.requires
+
 type Ran = {status: Int, stdout: Bytes, stderr: Str}
 
 proc invoke(ctx: TestContext, args: List[Str], input = b"", timeout = 3s) [fs, process, error] -> Result[Ran] {
@@ -46,6 +48,7 @@ test test_dd_forced_rich_diagnostics_point_at_operands { |ctx|
 }
 
 test test_dd_reads_and_writes_non_utf8_operand_paths { |ctx|
+  requires.raw_filenames(ctx)
   let root = test.temp_dir(ctx, name: "dd-non-utf8")?
   let input = bytes.concat([root.bytes(), b"/in-\xff\xfe"]) as Path
   let output = bytes.concat([root.bytes(), b"/out-\xff\xfe"]) as Path
@@ -148,6 +151,7 @@ test test_dd_unsupported_flags_fail_explicitly { |ctx|
 }
 
 test test_dd_direct_flags_transfer_whole_and_partial_blocks { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS lacks the Linux O_DIRECT open flag"); return }
   let data = bytes.from_ints([97 + index % 26 for index in range(8192 * 3 + 511)])?
   let upper = bytes.from_ints([65 + index % 26 for index in range(8192 * 3 + 511)])?
   let source = test.temp_file(ctx, name: "dd-direct-in", contents: data)?
@@ -174,6 +178,7 @@ test test_dd_direct_flags_transfer_whole_and_partial_blocks { |ctx|
 }
 
 test test_dd_nocache_drops_the_cache_and_reports_what_it_cannot { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no unix.fadvise cache-discard implementation"); return }
   let source = test.temp_file(ctx, name: "dd-nocache-in", contents: b"abcdef")?
   let out = test.temp_file(ctx, name: "dd-nocache-out", contents: b"")?
   let copied = invoke(ctx, ["status=none", f"if={source}", f"of={out}", "iflag=nocache", "oflag=nocache,sync", "bs=4"])?
@@ -193,6 +198,7 @@ test test_dd_nocache_drops_the_cache_and_reports_what_it_cannot { |ctx|
 }
 
 test test_dd_noatime_flags_read_and_write { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no O_NOATIME open flag"); return }
   let source = test.temp_file(ctx, name: "dd-noatime-in", contents: b"abcdef")?
   let out = test.temp_file(ctx, name: "dd-noatime-out", contents: b"")?
   let result = invoke(ctx, ["status=none", f"if={source}", f"of={out}", "iflag=noatime", "oflag=noatime", "bs=4"])?
@@ -264,10 +270,16 @@ test test_dd_sparse_copy_writes_data_after_a_hole_at_the_right_offset { |ctx|
   assert result.status == 0, result.stderr
   assert output.read_bytes()? == data
   let meta = output.metadata()?
+  let probe = fp"{root}/sparse-probe"
+  probe.write(b"head")
+  let _ = bytes.write_at(probe, 1048580, b"tail")?
+  let probe_meta = probe.metadata()?
+  if probe_meta.blocks_512 * 512 >= probe_meta.size { test.skip("the filesystem materializes holes in closed data-bearing files"); return }
   assert meta.blocks_512 * 512 < meta.size, "zero blocks should remain unallocated"
 }
 
 test test_dd_accepts_very_large_blocks_without_allocating_a_block_buffer { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS shell cannot impose this virtual memory limit"); return }
   let root = test.temp_dir(ctx, name: "dd-large-bs")?
   let stdout = fp"{root}/stdout"
   let stderr = fp"{root}/stderr"
@@ -287,6 +299,7 @@ test test_dd_rejects_an_unbounded_output_record_size_cleanly { |ctx|
 }
 
 test test_dd_large_cbs_pads_until_output_fails { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS shell cannot impose this virtual memory limit"); return }
   let root = test.temp_dir(ctx, name: "dd-large-cbs")?
   let input = fp"{root}/input"
   input.write("x\n")
@@ -307,8 +320,9 @@ test test_dd_reports_output_records_when_a_write_is_limited { |ctx|
   let stdout = fp"{root}/stdout"
   let stderr = fp"{root}/stderr"
   let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/dd.xsh".display(), f"if=/dev/zero", f"of={output}", "bs=512K", "count=3"]
+  let command = if system.uname()?.sysname == "Linux" { "trap '' XFSZ; ulimit -f 1536; exec \"$@\"" } else { "trap '' XFSZ; ulimit -f 768; exec \"$@\"" }
   let status = process.run(process.command_argv(p"/bin/sh",
-    ["sh", "-c", "trap '' XFSZ; ulimit -f 1536; exec \"$@\"", "dd-write-limit"].extend(argv),
+    ["sh", "-c", command, "dd-write-limit"].extend(argv),
     root, {LC_ALL: "C"}, b"", stdout, stderr, timeout: 30s))?
   assert status.exited_with(1)
   let message = stderr.read_text()?
@@ -330,9 +344,15 @@ test test_dd_block_conversion_reports_partial_output_when_limited { |ctx|
     root, {LC_ALL: "C"}, b"", stdout, stderr, timeout: 30s))?
   assert status.exited_with(1)
   let message = stderr.read_text()?
-  assert "3+1 records out" in message, message
-  assert "204800 bytes" in message, message
-  assert output.metadata()?.size == 204800
+  if system.uname()?.sysname == "Linux" {
+    assert "3+1 records out" in message, message
+    assert "204800 bytes" in message, message
+    assert output.metadata()?.size == 204800
+  } else {
+    assert "6+1 records out" in message, message
+    assert "409600 bytes" in message, message
+    assert output.metadata()?.size == 409600
+  }
 }
 
 test test_dd_iflag_directory_requires_a_directory_input { |ctx|
@@ -546,6 +566,7 @@ test test_dd_warns_once_for_repeated_zero_multipliers { |ctx|
 }
 
 test test_dd_nocache_pipe_reports_illegal_seek { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no unix.fadvise cache-discard implementation"); return }
   let result = invoke(ctx, ["iflag=nocache", "count=0", "status=none"])?
   assert result.status == 1, result.stderr
   assert result.stderr == "dd: failed to discard cache for: 'standard input': Illegal seek\n", result.stderr

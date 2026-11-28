@@ -166,27 +166,34 @@ fn checker_publication_options_preserve_repository_diagnostics() {
         CheckOptions::for_execution(),
         CheckOptions::for_check_cli(),
     ];
-    for path in sources {
-        let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-        let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
-        let diagnostic_sets = options.map(|options| {
-            parsed.arena.symbol_owner().with_current(|| {
-                let checked = Checker::check_arena_with_options(&parsed.arena, &source, options);
-                let mut diagnostics = parsed.diagnostics.clone();
-                diagnostics.extend(checked.diagnostics);
-                diagnostics
-            })
-        });
-        for diagnostics in &diagnostic_sets[1..] {
-            assert_eq!(
-                diagnostics,
-                &diagnostic_sets[0],
-                "checker publication options changed diagnostics for {}",
-                path.display()
-            );
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(8) {
+            scope.spawn(|| {
+                while let Some(path) = sources.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let source = std::fs::read_to_string(path)
+                        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+                    let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+                    let diagnostic_sets = options.map(|options| {
+                        parsed.arena.symbol_owner().with_current(|| {
+                            let checked = Checker::check_arena_with_options(&parsed.arena, &source, options);
+                            let mut diagnostics = parsed.diagnostics.clone();
+                            diagnostics.extend(checked.diagnostics);
+                            diagnostics
+                        })
+                    });
+                    for diagnostics in &diagnostic_sets[1..] {
+                        assert_eq!(
+                            diagnostics,
+                            &diagnostic_sets[0],
+                            "checker publication options changed diagnostics for {}",
+                            path.display()
+                        );
+                    }
+                }
+            });
         }
-    }
+    });
 }
 
 #[test]
@@ -967,10 +974,11 @@ fn doc_only_module_does_not_attribute_orphan_docs_to_another_source() {
     builder.push_arena_module(
         "helper".to_string(),
         helper_name,
+        helper.source_id(),
         helper.statements,
     );
     let proof_name = builder.symbol_owner().with_current(|| Name::intern("proof"));
-    builder.push_arena_module("proof".to_string(), proof_name, proof.statements);
+    builder.push_arena_module("proof".to_string(), proof_name, proof.source_id(), proof.statements);
     for statement in builder.statement_ids(main.statements) {
         let Some((use_id, path, _)) = builder.use_stmt_for_statement(statement) else {
             continue;
@@ -1978,7 +1986,7 @@ fn canonical_stream_stage_facts_distinguish_equal_spans_in_modules() {
             fragment.diagnostics
         );
         let name = builder.symbol_owner().with_current(|| Name::intern(name));
-        builder.push_arena_module(name.to_string(), name, fragment.statements);
+        builder.push_arena_module(name.to_string(), name, fragment.source_id(), fragment.statements);
     }
     for (statement, key) in builder
         .statement_ids(entry.statements)

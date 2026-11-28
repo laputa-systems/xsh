@@ -1,6 +1,6 @@
 use crate::xsht::api::{ApiDetails, ApiFormat, ApiOptions};
 use crate::xsht::cli::{
-    AnnotationPolicy, AnnotationSelection, CliOutput, StageTimings, TraceFormat, TraceOptions,
+    AnnotationPolicy, AnnotationSelection, CliOutput, StageTimings, TraceFormat, TraceOptions, ProfileOptions, profile_script,
     api_command, ast_script, check_paths_timed, compare_paths_timed, desugar_script, format_files, grep_scripts,
     highlight_script, lint_files_timed, refactor_scripts, trace_script,
 };
@@ -84,6 +84,7 @@ pub fn main() -> ExitCode {
         Ok(Command::Highlight { script }) => finish_command(|| highlight_script(&script)),
         Ok(Command::Desugar { script }) => finish_command(|| desugar_script(&script)),
         Ok(Command::Trace { options }) => finish_command(|| trace_script(options)),
+        Ok(Command::Profile { options }) => finish_command(|| profile_script(options)),
         Ok(Command::Api { options }) => finish_command(|| api_command(&options)),
         Ok(Command::Test { options }) => finish_command(|| test_scripts(options)),
         Ok(Command::Grep { pattern, files }) => finish_command(|| grep_scripts(&pattern, &files)),
@@ -149,6 +150,7 @@ enum Command {
     Trace {
         options: TraceOptions,
     },
+    Profile { options: ProfileOptions },
     Api {
         options: ApiOptions,
     },
@@ -192,6 +194,7 @@ fn parse_tool(args: Vec<String>) -> Result<Command, String> {
         "highlight" => parse_highlight(&args[1..]),
         "desugar" => parse_desugar(&args[1..]),
         "trace" => parse_trace(&args[1..]),
+        "profile" => parse_profile(&args[1..]),
         "api" => parse_api(&args[1..]),
         "ir-tags" => parse_ir_tags(&args[1..]),
         "test" => parse_test(&args[1..]),
@@ -578,6 +581,43 @@ fn parse_api_details(value: &str) -> Result<ApiDetails, String> {
     }
 }
 
+fn parse_profile(args: &[String]) -> Result<Command, String> {
+    let mut reordered = args.to_vec();
+    let mut scan = args.iter();
+    let mut comparing = false;
+    while let Some(arg) = scan.next() {
+        if arg == "--compare" { comparing = true; break; }
+        if !arg.starts_with('-') { break; }
+        if arg == "--json" || arg == "--folded" || arg == "--threshold" { scan.next(); }
+    }
+    if comparing {
+        let mut options = Vec::new();
+        let mut positional = Vec::new();
+        let mut iter = args.iter();
+        while let Some(arg) = iter.next() {
+            if arg == "--threshold" || arg == "--json" {
+                options.push(arg.clone());
+                options.push(iter.next().ok_or_else(|| format!("`{arg}` requires a value"))?.clone());
+            } else if arg.starts_with('-') { options.push(arg.clone()); } else { positional.push(arg.clone()); }
+        }
+        options.extend(positional);
+        reordered = options;
+    }
+    parse_command("profile", &reordered, |parsed| {
+        let json = parsed.value("--json").map(str::to_string);
+        if parsed.flag("--compare") {
+            if parsed.positionals.len() != 2 || parsed.value("--folded").is_some() { return Err("`xsht profile --compare` requires BASE.json NEW.json and does not accept --folded".into()); }
+            let threshold = parsed.value("--threshold").unwrap_or("10").parse::<f64>().map_err(|_| "`--threshold` must be a nonnegative percentage".to_string())?;
+            if !threshold.is_finite() || threshold < 0.0 { return Err("`--threshold` must be a nonnegative percentage".into()); }
+            return Ok(Command::Profile { options: ProfileOptions { script: String::new(), args: Vec::new(), json, folded: None, compare: Some((parsed.positionals[0].clone(), parsed.positionals[1].clone(), threshold)) } });
+        }
+        if parsed.value("--threshold").is_some() { return Err("`--threshold` requires `--compare`".into()); }
+        let Some((script, args)) = parsed.positionals.split_first() else { return Err("`xsht profile` requires SCRIPT".to_string()); };
+        let args = match args { [separator, rest @ ..] if separator == "--" => rest, all => all };
+        Ok(Command::Profile { options: ProfileOptions { script: script.clone(), args: args.to_vec(), json, folded: parsed.value("--folded").map(str::to_string), compare: None } })
+    })
+}
+
 fn parse_trace(args: &[String]) -> Result<Command, String> {
     parse_command("trace", args, |parsed| {
         let format = match parsed.value("--trace-format") {
@@ -593,6 +633,13 @@ fn parse_trace(args: &[String]) -> Result<Command, String> {
             Some(value) => match value.parse::<usize>() {
                 Ok(n) if n > 0 => n,
                 _ => return Err("`--trace-top-syscalls` must be a positive integer".to_string()),
+            },
+        };
+        let limit = match parsed.value("--trace-limit") {
+            None => 1_000_000,
+            Some(value) => match value.parse::<usize>() {
+                Ok(n) if n > 0 => n,
+                _ => return Err("`--trace-limit` must be a positive integer".to_string()),
             },
         };
         let Some((script, script_args)) = parsed.positionals.split_first() else {
@@ -611,6 +658,7 @@ fn parse_trace(args: &[String]) -> Result<Command, String> {
                 file: parsed.value("--trace-file").map(str::to_string),
                 syscalls: parsed.flag("--syscalls"),
                 top_syscalls,
+                limit,
             },
         })
     })
@@ -857,7 +905,7 @@ mod tests {
             .copied()
             .filter(|code| code.family() != DiagnosticFamily::Lint && code.fixable())
             .collect::<Vec<_>>();
-        assert_eq!(lint_codes.len(), 143);
+        assert_eq!(lint_codes.len(), 145);
         assert_eq!(aliases.len(), 9);
         assert!(aliases.iter().all(|code| code.lint_selectable()));
 

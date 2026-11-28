@@ -1,3 +1,4 @@
+use crate::runtime::eval::CoverageOutcome;
 #[cfg(test)]
 use super::DeferKind;
 use super::cleanup_policy::{CleanupFailures, Disposition, cleanup_disposition, failure_is_recorded, forced, next_due_defer};
@@ -58,7 +59,7 @@ use crate::runtime::eval::{
     LoweredCompQualifier, LoweredCompTarget, LoweredFmtPart,
     LoweredRecordEntry, LoweredRunEnv, LoweredRunOption,
     LoweredRunPipelineSegment, LoweredRunTailOperand, ScanCheck,
-    visit_retained_lowered_value, visit_retained_lowered_values,
+    coverage_count, visit_retained_lowered_value, visit_retained_lowered_values,
 };
 use crate::runtime::eval::lowered_ops::lowered_record_update_batch;
 use crate::runtime::eval::lowered_run::validate_parameter_default;
@@ -421,694 +422,7 @@ fn expr_if_branches<'e>(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::runtime::eval::route_witness::{RouteWitnessRoute, RouteWitnessSink};
-    use crate::runtime::value::{ScriptStream, ScriptStreamState, ScriptStreamStep, Value};
-    use crate::source::SourceMap;
-    use crate::syntax::parser::Parser;
 
-    fn full_program(source: &str) -> (Arc<FullProgram>, crate::source::SourceId) {
-        let mut sources = SourceMap::new();
-        let source_id = sources.add_file("explicit-frame-test.xsh", source);
-        let parsed = Parser::parse_source_arena_only(source_id, source);
-        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        let checked = crate::sema::check::Checker::check_arena_with_sources_and_options(
-            &parsed.arena,
-            &sources,
-            source_id,
-            crate::sema::check::CheckOptions {
-                reveal_types: true,
-                embedded_bodies: true,
-                ..crate::sema::check::CheckOptions::default()
-            },
-        );
-        let declarations =
-            crate::sema::check::Checker::compact_declarations(&parsed.arena, checked);
-        assert!(
-            declarations.diagnostics.is_empty(),
-            "{:?}",
-            declarations.diagnostics
-        );
-        let program = crate::runtime::eval::FullBuilder::build_compact(
-            &parsed.arena,
-            &declarations,
-            source,
-            Arc::new(sources),
-            source_id,
-        )
-        .unwrap();
-        (Arc::new(program), source_id)
-    }
-
-    fn function_instruction(
-        program: &FullProgram,
-        execution: &FullExecution<'_>,
-        tag: FullTag,
-    ) -> u32 {
-        let matches = (0..program.instruction_count())
-            .filter_map(|instruction| {
-                let actual = execution.instruction_id(instruction as u32).ok()?.0;
-                (actual == tag).then_some(instruction as u32)
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(matches.len(), 1, "expected one {tag:?} instruction");
-        matches[0]
-    }
-
-    struct FailingScopeStream(&'static str);
-
-    impl ScriptStream for FailingScopeStream {
-        fn finished(&self) -> bool { false }
-
-        fn poll(&mut self, _evaluator: &mut Evaluator, _span: Span) -> Result<ScriptStreamStep, RuntimeError> {
-            Ok(ScriptStreamStep::Finished)
-        }
-
-        fn validate_item(&self, _value: &Value, _span: Span) -> Result<(), RuntimeError> { Ok(()) }
-
-        fn visit_retained_values(&self, _visitor: &mut dyn for<'a> FnMut(crate::runtime::eval::RetainedValueRef<'a>)) {}
-
-        fn delegated_finished(&mut self) {}
-
-        fn take_delegated(&mut self) -> (Option<ScriptStreamState>, Vec<u64>, Option<crate::runtime::eval::ScopedProducerContext>) {
-            (None, Vec::new(), None)
-        }
-
-        fn cancel(&mut self, _evaluator: &mut Evaluator, _span: Span) -> Result<(), RuntimeError> {
-            Err(RuntimeError::new(self.0, self.0))
-        }
-    }
-
-    #[test]
-    fn call_scope_cleanup_reports_later_host_scope_failure() {
-        crate::runtime::eval::run_eval(|| {
-            let (program, source_id) = full_program("proc parent() {}\n");
-            program.symbol_owner().with_current(|| {
-                let span = Span::new(source_id, 0, 0);
-                let mut evaluator = Evaluator::new(Vec::new());
-                evaluator.indexed_program = Some(Arc::clone(&program));
-                let mut frames = ExplicitFrames::new(&mut evaluator, &program);
-                frames.push_call(LoweredFunctionKey::Name(Name::intern("parent")), CallableKind::Proc, Vec::new(), span, None).unwrap();
-                let mut outer = StreamValue::from_script(ScriptStreamState::new(FailingScopeStream("outer")));
-                frames.evaluator.register_returned_stream(&mut outer, span).unwrap();
-                let block_scope = frames.evaluator.enter_owned_host_scope();
-                frames.calls[0].block_scopes.push(block_scope);
-                let mut inner = StreamValue::from_script(ScriptStreamState::new(FailingScopeStream("inner")));
-                frames.evaluator.register_returned_stream(&mut inner, span).unwrap();
-
-                let error = cleanup_call_scopes(frames.evaluator, &mut frames.calls[0]).unwrap_err();
-                assert_eq!(error.kind, "inner");
-                let stderr = String::from_utf8_lossy(&frames.evaluator.stderr);
-                assert!(stderr.contains("cleanup error [outer]"), "{stderr:?}");
-            });
-        });
-    }
-
-    #[test]
-    fn forced_cleanup_failure_overrides_earlier_failure() {
-        crate::runtime::eval::run_eval(|| {
-            let (program, source_id) = full_program("proc parent() { defer { let _ = 1 } }\n");
-            program.symbol_owner().with_current(|| {
-                let parent = Name::intern("parent");
-                let span = Span::new(source_id, 0, 0);
-                let mut evaluator = Evaluator::new(Vec::new());
-                evaluator.indexed_program = Some(Arc::clone(&program));
-                let mut frames = ExplicitFrames::new(&mut evaluator, &program);
-                frames.push_call(LoweredFunctionKey::Name(parent), CallableKind::Proc, Vec::new(), span, None).unwrap();
-                let execution = program.function_view(LoweredFunctionKey::Name(parent), CallableKind::Proc).unwrap().unwrap().execution().unwrap();
-                let instruction = function_instruction(&program, &execution, FullTag::StmtDefer);
-                let (tag, payload) = execution.instruction_id(instruction).unwrap();
-                let StmtView::Defer { value, .. } = StmtView::decode(&execution, tag, payload).unwrap() else { unreachable!() };
-                let group = Box::new(CleanupGroup {
-                    defers: vec![RegisteredDefer::new(value.raw(), DeferKind::Always)],
-                    next_defer: 0,
-                    leaves_with_error: false,
-                    failures: CleanupFailures::default(),
-                    primary_error: None,
-                    primary_traceback: None,
-                    released: None,
-                    cleanup_contexts: Vec::new(),
-                    call_span: span,
-                    resume: CleanupGroupResume::Call(StmtFlow::None),
-                });
-                frames.record_cleanup_action_failure(group, RuntimeError::new("first", "first"), None);
-                let Some(FrameWork::CleanupGroup(group)) = frames.calls[0].work.pop() else { unreachable!() };
-                frames.evaluator.deliver_test_cancel(crate::runtime::eval::TestCancelRequest::Force, span).unwrap();
-                frames.record_cleanup_action_failure(group, RuntimeError::abort(143, true).with_span(span), None);
-                let Some(FrameWork::CleanupGroup(group)) = frames.calls[0].work.pop() else { unreachable!() };
-                let result = frames.finish_cleanup_group(0, *group);
-                assert!(matches!(result, Err(error) if error.abort.is_some_and(|signal| signal.force)), "forced cleanup must surface");
-            });
-        });
-    }
-
-    #[test]
-    fn forced_discard_keeps_child_captures_and_skips_parent_defers() {
-        crate::runtime::eval::run_eval(|| {
-            let source = r#"var checks = 0
-proc child() { checks = 1 }
-proc parent() {
-  defer { checks = 99 }
-  child()
-}
-"#;
-            let (program, source_id) = full_program(source);
-            program.symbol_owner().with_current(|| {
-                let checks = Name::intern("checks");
-                let child = Name::intern("child");
-                let parent = Name::intern("parent");
-                let span = Span::new(source_id, 0, 0);
-                let mut evaluator = Evaluator::new(Vec::new());
-                evaluator.indexed_program = Some(Arc::clone(&program));
-                for index in 0..program.driver_step_count().unwrap() {
-                    evaluator
-                        .eval_indexed_driver_step(index, span)
-                        .expect("verified driver step has a direct executor")
-                        .expect("declared capture initializes");
-                }
-                let mut frames = ExplicitFrames::new(&mut evaluator, &program);
-                frames
-                    .push_call(
-                        LoweredFunctionKey::Name(parent),
-                        CallableKind::Proc,
-                        Vec::new(),
-                        span,
-                        None,
-                    )
-                    .expect("parent frame starts");
-
-                let parent_execution = program
-                    .function_view(
-                        LoweredFunctionKey::Name(parent),
-                        CallableKind::Proc,
-                    )
-                    .unwrap()
-                    .expect("parent function exists")
-                    .execution()
-                    .unwrap();
-                let defer_instruction =
-                    function_instruction(&program, &parent_execution, FullTag::StmtDefer);
-                let (tag, payload) = parent_execution
-                    .instruction_id(defer_instruction)
-                    .unwrap();
-                let StmtView::Defer { value, .. } =
-                    StmtView::decode(&parent_execution, tag, payload).unwrap()
-                else {
-                    unreachable!()
-                };
-                frames.calls[0]
-                    .defers
-                    .push(RegisteredDefer::new(value.raw(), DeferKind::Always));
-
-                frames
-                    .push_call(
-                        LoweredFunctionKey::Name(child),
-                        CallableKind::Proc,
-                        Vec::new(),
-                        span,
-                        None,
-                    )
-                    .expect("child frame starts");
-                let child_header = ExplicitFrames::function_header(
-                    &program,
-                    LoweredFunctionKey::Name(child),
-                    CallableKind::Proc,
-                    span,
-                )
-                .unwrap();
-                let child_capture = child_header
-                    .captures
-                    .iter()
-                    .find(|capture| capture.name == checks)
-                    .expect("child captures checks")
-                    .slot;
-                frames.calls[1].slots[child_capture] = LoweredValue::Int(1);
-
-                frames
-                    .evaluator
-                    .deliver_test_cancel(
-                        crate::runtime::eval::TestCancelRequest::Force,
-                        span,
-                    )
-                    .expect("forced cancellation is delivered");
-                assert!(frames.evaluator.shutting_down());
-                frames.begin_error_unwind(RuntimeError::abort(143, true).with_span(span));
-
-                let result = frames.result.take().expect("force abort completes the machine");
-                assert!(matches!(
-                    result,
-                    Err(error) if error.abort.is_some_and(|signal| signal.force)
-                ));
-                assert!(frames.calls.is_empty());
-                assert_eq!(frames.evaluator.lookup(checks).unwrap().value, Value::Int(1));
-            });
-        });
-    }
-
-    #[test]
-    fn empty_map_witnesses_capture_the_selected_dispatch_route() {
-        crate::runtime::eval::run_eval(|| {
-            let source = "pure empty() -> Map[Str, Int] { let value: Map[Str, Int] = {}; return value }\n";
-            let (program, source_id) = full_program(source);
-            let function = program
-                .symbol_owner()
-                .with_current(|| Name::intern("empty"));
-            let view = program
-                .function_view(
-                    LoweredFunctionKey::Name(function),
-                    CallableKind::Pure,
-                )
-                .unwrap()
-                .expect("empty map function is present");
-            let execution = view.execution().unwrap();
-            let instruction = function_instruction(&program, &execution, FullTag::ExprEmptyMap);
-            let span = Span::new(source_id, 0, 0);
-
-            for (forced, expected_route, expected_mode) in [
-                (
-                    false,
-                    RouteWitnessRoute::ExplicitFrameApply,
-                    RouteWitnessMode::Normal,
-                ),
-                (
-                    true,
-                    RouteWitnessRoute::GenericOperandApply,
-                    RouteWitnessMode::Forced,
-                ),
-            ] {
-                let sink = RouteWitnessSink::default();
-                let mut evaluator = Evaluator::new(Vec::new());
-                evaluator.indexed_program = Some(Arc::clone(&program));
-                evaluator.force_frames = forced;
-                evaluator.install_route_witness_sink(sink.clone());
-                let mut slots = vec![LoweredValue::Unit; view.slot_count()];
-
-                let result = evaluator
-                    .eval_indexed_expr(&execution, instruction, &mut slots, span)
-                    .expect("empty map evaluation succeeds");
-                assert!(matches!(
-                    result,
-                    ControlFlow::Continue(LoweredValue::Map(ref value)) if value.is_empty()
-                ));
-                assert!(evaluator.stdout.is_empty());
-                assert!(evaluator.stderr.is_empty());
-
-                let records = sink.take_records();
-                assert_eq!(records.len(), 1);
-                assert_eq!(records[0].tag.name, "ExprEmptyMap");
-                assert_eq!(records[0].tag.ordinal, FullTag::ExprEmptyMap as u32);
-                assert_eq!(records[0].route, expected_route);
-                assert_eq!(records[0].mode, expected_mode);
-                assert_eq!(records[0].route.name(), expected_route.name());
-                assert_eq!(records[0].mode.name(), expected_mode.name());
-            }
-        });
-    }
-
-    #[test]
-    fn forced_frames_run_an_expression_loop() {
-        crate::runtime::eval::run_eval(|| {
-            let source = "proc recursive_only() -> Int { return loop { break 0 } }\n";
-            let mut sources = SourceMap::new();
-            let source_id = sources.add_file("frame-scheduler.xsh", source);
-            let parsed = Parser::parse_source_arena_only(source_id, source);
-            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-            let function = parsed
-                .arena
-                .symbol_owner()
-                .with_current(|| Name::intern("recursive_only"));
-            let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
-            assert!(evaluator.prepare_compact_indexed_only(&parsed.arena, source_id).is_some());
-            evaluator.force_frames = true;
-            let value = evaluator
-                .call_indexed_direct(
-                    LoweredFunctionKey::Name(function),
-                    CallableKind::Proc,
-                    &[],
-                    Span::new(source_id, 0, 0),
-                )
-                .expect("prepared recursive procedure")
-                .expect("forced frames run expression loops");
-            assert!(matches!(value, Value::Int(0)));
-        });
-    }
-
-    #[test]
-    fn complete_pipeline_decode_preserves_the_stage_count() {
-        crate::runtime::eval::run_eval(|| {
-            let source = "pure pipeline() -> List[Int] { return [1] |> map { |item| item } |> sort |> map { |item| item } |> collect() }\n";
-            let (program, source_id) = full_program(source);
-            let function = program.symbol_owner().with_current(|| {
-                program
-                    .function_view(
-                        LoweredFunctionKey::Name(Name::intern("pipeline")),
-                        CallableKind::Pure,
-                    )
-                    .unwrap()
-                    .expect("pipeline function is present")
-            });
-            let execution = function.execution().unwrap();
-            let instruction = function_instruction(&program, &execution, FullTag::ExprPipeline);
-            let span = Span::new(source_id, 0, 0);
-            let (_, _, stages) = indexed_value_pipeline_input(&execution, instruction, span)
-                .unwrap();
-
-            assert_eq!(stages.len(), 4);
-        });
-    }
-
-    struct RetainedFrameStream(ProducerFrameState);
-
-    impl ScriptStream for RetainedFrameStream {
-        fn finished(&self) -> bool { false }
-
-        fn poll(
-            &mut self,
-            _evaluator: &mut Evaluator,
-            _span: Span,
-        ) -> Result<ScriptStreamStep, RuntimeError> {
-            Ok(ScriptStreamStep::Finished)
-        }
-
-        fn validate_item(&self, _value: &Value, _span: Span) -> Result<(), RuntimeError> {
-            Ok(())
-        }
-
-        fn visit_retained_values(
-            &self,
-            visitor: &mut dyn for<'a> FnMut(crate::runtime::eval::RetainedValueRef<'a>),
-        ) {
-            self.0.visit_retained_values(visitor);
-        }
-
-        fn delegated_finished(&mut self) {}
-
-        fn take_delegated(
-            &mut self,
-        ) -> (
-            Option<ScriptStreamState>,
-            Vec<u64>,
-            Option<crate::runtime::eval::ScopedProducerContext>,
-        ) {
-            (None, Vec::new(), None)
-        }
-
-        fn cancel(&mut self, _evaluator: &mut Evaluator, _span: Span) -> Result<(), RuntimeError> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn continuation_retained_root_transfers_with_its_producer() {
-        crate::runtime::eval::run_eval(|| {
-            let mut evaluator = Evaluator::new(Vec::new());
-            let root_scope = evaluator.current_scope_id();
-            let child_scope = evaluator.enter_owned_host_scope();
-            let temp = tempfile::tempdir().unwrap();
-            let root_id = evaluator.push_fs_capability(crate::runtime::eval::FsCapability::Root(
-                Box::new(super::super::super::FsRootHandle::TempDir(
-                        crate::modules::fs::TempRoot::adopt(temp).unwrap(),
-                    )),
-            ));
-            let apply_temp = tempfile::tempdir().unwrap();
-            let apply_root_id =
-                evaluator.push_fs_capability(crate::runtime::eval::FsCapability::Root(Box::new(
-                    super::super::super::FsRootHandle::TempDir(
-                        crate::modules::fs::TempRoot::adopt(apply_temp).unwrap(),
-                    ),
-                )));
-            let mut sources = SourceMap::new();
-            let source_id = sources.add_file("retained-frame.xsh", "");
-            let span = Span::new(source_id, 0, 0);
-            let retained_root = LoweredValue::FsRoot(crate::runtime::value::FsRootValue {
-                id: root_id,
-                owner: Arc::clone(&evaluator.resource_owner),
-            });
-            let apply_retained_root =
-                LoweredValue::FsRoot(crate::runtime::value::FsRootValue {
-                    id: apply_root_id,
-                    owner: Arc::clone(&evaluator.resource_owner),
-                });
-            let frame = ProducerFrameState {
-                applications: PreparedInvocationBindings::default(),
-                work: vec![
-                    FrameWork::Expr {
-                        instruction: 0,
-                        span,
-                        next: FrameContinuation::BinaryRight {
-                            op: BinaryOp::Add,
-                            left: retained_root.clone(),
-                            span,
-                            next: Box::new(FrameContinuation::Discard(span)),
-                        },
-                    },
-                    FrameWork::Expr {
-                        instruction: 0,
-                        span,
-                        next: FrameContinuation::ApplyOperands {
-                            instruction: 0,
-                            tag: FullTag::ExprRange,
-                            position: 1,
-                            tag_position: None,
-                            error_field_position: None,
-                            values: vec![super::super::FrameApplyValue::Value(apply_retained_root)],
-                            span,
-                            next: Box::new(FrameContinuation::Discard(span)),
-                        },
-                    },
-                ],
-                slots: Vec::new(),
-                slot_scopes: Vec::new(),
-                defers: Vec::new(),
-                block_scopes: Vec::new(),
-                block_defer_offsets: Vec::new(),
-                scope_id: child_scope,
-            };
-            let state = ScriptStreamState::new(RetainedFrameStream(frame));
-            let mut stream = StreamValue::from_script(state);
-            evaluator.register_returned_stream(&mut stream, span).unwrap();
-
-            evaluator.transfer_owned_host_resources_in_stream(&stream, root_scope);
-
-            assert_eq!(
-                evaluator.fs_capabilities[0].as_ref().unwrap().owner_scope,
-                root_scope
-            );
-            assert_eq!(
-                evaluator.fs_capabilities[1].as_ref().unwrap().owner_scope,
-                root_scope
-            );
-            evaluator.exit_owned_host_scope(child_scope).unwrap();
-        });
-    }
-
-    #[test]
-    fn continuation_transfers_materialized_fold_root_with_its_producer() {
-        crate::runtime::eval::run_eval(|| {
-            let source = "pure folded() -> Int { [1] |> fold(0) { |acc, item| acc + item } }\n";
-            let (program, source_id) = full_program(source);
-            let function = program
-                .symbol_owner()
-                .with_current(|| Name::intern("folded"));
-            let function_view = program
-                .function_view(LoweredFunctionKey::Name(function), CallableKind::Pure)
-                .unwrap()
-                .expect("folded function is present");
-            let execution = function_view.execution().unwrap();
-            let pipeline_instruction =
-                function_instruction(&program, &execution, FullTag::ExprPipeline);
-            let span = Span::new(source_id, 0, 0);
-            let (_, span, stages) = super::super::serial_pipeline::indexed_value_pipeline_input(
-                &execution,
-                pipeline_instruction,
-                span,
-            )
-            .unwrap();
-            assert_eq!(stages.len(), 1);
-
-            let mut evaluator = Evaluator::new(Vec::new());
-            let root_scope = evaluator.current_scope_id();
-            let child_scope = evaluator.enter_owned_host_scope();
-            let stage_temp = tempfile::tempdir().unwrap();
-            let stage_root_id = evaluator.push_fs_capability(
-                crate::runtime::eval::FsCapability::Root(Box::new(
-                    super::super::super::FsRootHandle::TempDir(
-                        crate::modules::fs::TempRoot::adopt(stage_temp).unwrap(),
-                    ),
-                )),
-            );
-            let continuation_temp = tempfile::tempdir().unwrap();
-            let continuation_root_id = evaluator.push_fs_capability(
-                crate::runtime::eval::FsCapability::Root(Box::new(
-                    super::super::super::FsRootHandle::TempDir(
-                        crate::modules::fs::TempRoot::adopt(continuation_temp).unwrap(),
-                    ),
-                )),
-            );
-            let stage_value = LoweredValue::FsRoot(crate::runtime::value::FsRootValue {
-                id: stage_root_id,
-                owner: Arc::clone(&evaluator.resource_owner),
-            });
-            let continuation_value = LoweredValue::FsRoot(crate::runtime::value::FsRootValue {
-                id: continuation_root_id,
-                owner: Arc::clone(&evaluator.resource_owner),
-            });
-
-            let mut pipeline = IndexedStageEngine::new_frame(
-                LoweredValue::List(vec![LoweredValue::Int(1)]),
-                stages,
-                span,
-            )
-            .unwrap();
-            let mut slots = vec![LoweredValue::Unit; function_view.slot_count()];
-            assert!(matches!(
-                pipeline.next_frame(&mut evaluator, &execution, &mut slots),
-                Ok(IndexedStageStep::Expr(_))
-            ));
-            pipeline.resume(ControlFlow::Continue(stage_value));
-            assert!(matches!(
-                pipeline.next_frame(&mut evaluator, &execution, &mut slots),
-                Ok(IndexedStageStep::Block(_))
-            ));
-            // The callback receives a copy in its local slots; isolate the
-            // accumulator's suspended retention path from that ordinary copy.
-            slots.fill(LoweredValue::Unit);
-
-            let frame = ProducerFrameState {
-                applications: PreparedInvocationBindings::default(),
-                work: vec![FrameWork::StageValue {
-                    pipeline: Box::new(pipeline),
-                    span,
-                    next: FrameContinuation::BinaryRight {
-                        op: BinaryOp::Add,
-                        left: continuation_value,
-                        span,
-                        next: Box::new(FrameContinuation::Discard(span)),
-                    },
-                }],
-                slots,
-                slot_scopes: Vec::new(),
-                defers: Vec::new(),
-                block_scopes: Vec::new(),
-                block_defer_offsets: Vec::new(),
-                scope_id: child_scope,
-            };
-            let state = ScriptStreamState::new(RetainedFrameStream(frame));
-            let mut stream = StreamValue::from_script(state);
-            evaluator.register_returned_stream(&mut stream, span).unwrap();
-
-            evaluator.transfer_owned_host_resources_in_stream(&stream, root_scope);
-
-            for root_id in [stage_root_id, continuation_root_id] {
-                assert_eq!(
-                    evaluator.fs_capabilities[root_id as usize - 1]
-                        .as_ref()
-                        .unwrap()
-                        .owner_scope,
-                    root_scope
-                );
-            }
-            evaluator.exit_owned_host_scope(child_scope).unwrap();
-            assert!(evaluator.fs_capabilities[stage_root_id as usize - 1].is_some());
-            assert!(evaluator.fs_capabilities[continuation_root_id as usize - 1].is_some());
-        });
-    }
-
-    #[test]
-    fn range_start_type_error_precedes_later_operand_effects() {
-        crate::runtime::eval::run_eval(|| {
-            let source = r#"
-proc later(divisor: Int) [] -> Int {
-  print "later"
-  1 / divisor
-}
-proc range_case(start: Int, divisor: Int) [] -> Any {
-  range(start, later(divisor))
-}
-"#;
-            let (program, source_id) = full_program(source);
-            let function = program
-                .symbol_owner()
-                .with_current(|| Name::intern("range_case"));
-            let function_view = program
-                .function_view(LoweredFunctionKey::Name(function), CallableKind::Proc)
-                .unwrap()
-                .expect("range_case function is present");
-            let execution = function_view.execution().unwrap();
-            let range_instruction = function_instruction(&program, &execution, FullTag::ExprRange);
-            let span = Span::new(source_id, 0, 0);
-            let mut evaluator = Evaluator::new(Vec::new());
-            evaluator.indexed_program = Some(Arc::clone(&program));
-            let mut slots = vec![LoweredValue::Unit; function_view.slot_count()];
-            slots[0] = LoweredValue::Str(Arc::from("bad start"));
-            slots[1] = LoweredValue::Int(0);
-
-            let error = evaluator
-                .eval_indexed_expr_with_frames(
-                    &execution,
-                    range_instruction,
-                    &mut slots,
-                    span,
-                )
-                .expect_err("invalid start bound fails before the later call");
-
-            assert_eq!(error.kind, "type-error");
-            assert!(error.message.contains("range start expected Int, found Str"));
-            assert!(evaluator.stdout.is_empty(), "later operand ran: {:?}", evaluator.stdout);
-        });
-    }
-
-    // Native scripts terminate on a runtime fault. Reusing that same evaluator
-    // after the fault is a host lifecycle that only the library caller can test.
-    #[test]
-    fn nested_machine_depth_is_restored_after_an_execution_error() {
-        crate::runtime::eval::run_eval(|| {
-            let source = r#"proc descend(n: Int) -> Int {
-  let values = [n] |> map { |item|
-    let next = item + 1
-    descend(next)
-  }
-  values[0]
-}
-pure increment(n: Int) -> Int { n + 1 }
-"#;
-            let mut sources = SourceMap::new();
-            let source_id = sources.add_file("nested-machine-depth.xsh", source);
-            let parsed = Parser::parse_source_arena_only(source_id, source);
-            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-            let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
-            assert!(evaluator.prepare_compact_indexed_only(&parsed.arena, source_id).is_some());
-            let (descend, increment) = parsed.arena.symbol_owner().with_current(|| {
-                (Name::intern("descend"), Name::intern("increment"))
-            });
-            let span = Span::new(source_id, 0, 0);
-            let error = evaluator
-                .call_indexed_direct(
-                    LoweredFunctionKey::Name(descend),
-                    CallableKind::Proc,
-                    &[Value::Int(0)],
-                    span,
-                )
-                .expect("prepared recursive function")
-                .expect_err("nested machines have a bounded depth");
-            assert_eq!(error.kind, "stack-overflow");
-            assert_eq!(evaluator.frame_machine_depth.load(Ordering::Relaxed), 0);
-            let result = evaluator
-                .call_indexed_direct(
-                    LoweredFunctionKey::Name(increment),
-                    CallableKind::Pure,
-                    &[Value::Int(41)],
-                    span,
-                )
-                .expect("prepared ordinary function")
-                .expect("the failed call leaves the evaluator reusable");
-            assert_eq!(result, Value::Int(42));
-            assert_eq!(evaluator.frame_machine_depth.load(Ordering::Relaxed), 0);
-        });
-    }
-}
 
 enum FrameValue {
     Value(LoweredValue),
@@ -1914,6 +1228,257 @@ fn process_run_operands<'e>(
     }
 }
 
+struct MethodArgState {
+        instruction: u32,
+        position: MethodArgumentPosition,
+        receiver: LoweredValue,
+        values: Vec<LoweredValue>,
+        span: Span,
+        tail: Box<MethodArgTail>,
+    }
+
+struct MethodArgTail {
+        name: Arc<str>,
+        consume: Option<usize>,
+        next: FrameContinuation,
+    }
+
+struct RecordUpdateItemsState {
+        instruction: u32,
+        position: RecordUpdatePosition,
+        path: Vec<Name>,
+        field_span: Span,
+        base: LoweredValue,
+        values: Vec<(Vec<Name>, LoweredValue, Span)>,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct DynamicArgumentsState {
+        callee: LoweredValue,
+        instruction: u32,
+        position: CallArgumentPosition,
+        mode: CallArgumentMode,
+        values: Vec<LoweredValue>,
+        group_ends: Vec<usize>,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct ApplyOperandsState {
+        instruction: u32,
+        tag: FullTag,
+        position: usize,
+        tag_position: Option<ListPosition<BuildExprId>>,
+        error_field_position: Option<ListPosition<(Arc<str>, BuildExprId)>>,
+        values: Vec<super::FrameApplyValue>,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct CodecSchemaInputState { op: RuntimeOp, format: LoweredValue, check: LoweredTypeCheck, span: Span, next: Box<FrameContinuation> }
+
+struct ListCompIterState {
+        state: Box<ListCompState>,
+        active: CompIteratorState,
+        next: Box<FrameContinuation>,
+    }
+
+struct CallArgumentsState {
+        function: LoweredFunctionKey,
+        kind: CallableKind,
+        external: bool,
+        instruction: u32,
+        position: CallArgumentPosition,
+        mode: CallArgumentMode,
+        values: Vec<LoweredValue>,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct MatchExprGuardState {
+        instruction: u32,
+        arms: MatchExprPosition,
+        value: LoweredValue,
+        body: u32,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct ModuleArgumentsState {
+        op: super::RuntimeOp,
+        call_plan: Option<Arc<crate::runtime::eval::call_plan::ModuleCallPlan>>,
+        instruction: u32,
+        position: ModuleArgumentPosition,
+        values: Vec<Option<LoweredValue>>,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct MethodReceiverState {
+        instruction: u32,
+        position: MethodArgumentPosition,
+        name: Arc<str>,
+        span: Span,
+        // The slot this call's result overwrites, when the call is the value of
+        // a plain assignment to the same slot the receiver is read from. The
+        // call may then take the value out of that slot instead of copying it.
+        consume: Option<usize>,
+        next: Box<FrameContinuation>,
+    }
+
+struct MatchGuardState {
+        instruction: u32,
+        position: StatementMatchPosition,
+        body: u32,
+        value: LoweredValue,
+        span: Span,
+    }
+
+struct DynamicCalleeState {
+        instruction: u32,
+        position: CallArgumentPosition,
+        values: Vec<LoweredValue>,
+        typed_kind: Option<CallableKind>,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct UtilsCacheResultState {
+        key: super::super::module_utils::UtilsCacheKey,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct AssertionMessageState {
+        failure: super::AssertionFailure,
+        span: Span,
+    }
+
+struct AttachErrCauseState {
+        error: crate::runtime::value::Value,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct CodecSchemaFormatState { op: RuntimeOp, input: u32, check: LoweredTypeCheck, span: Span, next: Box<FrameContinuation> }
+
+struct CheckedValueState {
+        instruction: u32,
+        check: super::IndexedValueCheck,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct AssignState {
+        slot: usize,
+        op: AssignOp,
+        singleton: bool,
+        check: Option<LoweredTypeCheck>,
+        span: Span,
+        transfers_resource: bool,
+    }
+
+struct ParameterDefaultState {
+        slot: usize,
+        kind: LoweredType,
+        check: Option<LoweredTypeCheck>,
+        span: Span,
+    }
+
+struct StatementIfState {
+        instruction: u32,
+        position: StatementIfPosition,
+        body: u32,
+        else_body: Option<u32>,
+        span: Span,
+    }
+
+struct RequireState {
+        check: LoweredTypeCheck,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct IndexValueState {
+        base: LoweredValue,
+        check: PreparedIndexKeyCheck,
+        span: Span,
+        key_span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct IfExprState {
+        instruction: u32,
+        position: IfExprPosition,
+        current_body: u32,
+        else_value: u32,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct PatternIfState {
+        instruction: u32,
+        position: StatementPatternIfPosition,
+        body: u32,
+        else_body: Option<u32>,
+        span: Span,
+    }
+
+struct CoverageBoolLeftState {
+        op: BinaryOp,
+        left_span: Option<Span>,
+        right: u32,
+        right_span: Option<Span>,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct AssertionComparisonRightState {
+        state: Box<FrameAssertionState>,
+        instruction: u32,
+        op: BinaryOp,
+        left: LoweredValue,
+        span: Span,
+    }
+
+struct ExprPatternIfState {
+        instruction: u32,
+        position: ExprPatternIfPosition,
+        span: Span,
+        next: Box<FrameContinuation>,
+        step: ExprPatternIfStep,
+    }
+
+struct MatchExprValueState {
+        instruction: u32,
+        arms: MatchExprPosition,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct RecordUpdateBaseState {
+        instruction: u32,
+        position: RecordUpdatePosition,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct BinaryRightState {
+        op: BinaryOp,
+        left: LoweredValue,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
+struct FieldState {
+        instruction: u32,
+        mode: Option<crate::sema::wrapper_operation::WrapperMode>,
+        name: String,
+        span: Span,
+        next: Box<FrameContinuation>,
+    }
+
 enum FrameContinuation {
     SchemeCallable {
         instruction: u32,
@@ -1938,20 +1503,8 @@ enum FrameContinuation {
         target: Box<LoweredCompTarget>,
         span: Span,
     },
-    ParameterDefault {
-        slot: usize,
-        kind: LoweredType,
-        check: Option<LoweredTypeCheck>,
-        span: Span,
-    },
-    Assign {
-        slot: usize,
-        op: AssignOp,
-        singleton: bool,
-        check: Option<LoweredTypeCheck>,
-        span: Span,
-        transfers_resource: bool,
-    },
+    ParameterDefault(Box<ParameterDefaultState>),
+    Assign(AssignState),
     AssignSelector(Box<AssignPathState>),
     AssignPath(Box<AssignPathState>),
     Return { transfers_resource: bool, application: Option<crate::runtime::eval::indexed::full::PreparedProcReturn> },
@@ -1970,13 +1523,7 @@ enum FrameContinuation {
     CleanupAction,
     PrintArgument(Box<FramePrintState>),
     Discard(Span),
-    Field {
-        instruction: u32,
-        mode: Option<crate::sema::wrapper_operation::WrapperMode>,
-        name: String,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
+    Field(Box<FieldState>),
     IndexBase {
         instruction: u32,
         check: PreparedIndexKeyCheck,
@@ -1984,59 +1531,33 @@ enum FrameContinuation {
         key_span: Span,
         next: Box<FrameContinuation>,
     },
-    IndexValue {
-        base: LoweredValue,
-        check: PreparedIndexKeyCheck,
-        span: Span,
-        key_span: Span,
-        next: Box<FrameContinuation>,
-    },
+    IndexValue(Box<IndexValueState>),
     IndexLiteral {
         mode: crate::runtime::eval::indexed::full::PreparedIndexLiteral,
         span: Span,
         key_span: Span,
         next: Box<FrameContinuation>,
     },
-    ModuleArguments {
-        op: super::RuntimeOp,
-        call_plan: Option<Arc<crate::runtime::eval::call_plan::ModuleCallPlan>>,
-        instruction: u32,
-        position: ModuleArgumentPosition,
-        values: Vec<Option<LoweredValue>>,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
-    UtilsCacheResult {
-        key: super::super::module_utils::UtilsCacheKey,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
+    ModuleArguments(Box<ModuleArgumentsState>),
+    UtilsCacheResult(Box<UtilsCacheResultState>),
     BinaryLeft {
         op: BinaryOp,
         right: u32,
         span: Span,
         next: Box<FrameContinuation>,
     },
-    BinaryRight {
-        op: BinaryOp,
-        left: LoweredValue,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
+    BinaryRight(BinaryRightState),
     BoolBinaryRight {
         next: Box<FrameContinuation>,
         span: Span,
     },
-    ApplyOperands {
-        instruction: u32,
-        tag: FullTag,
-        position: usize,
-        tag_position: Option<ListPosition<BuildExprId>>,
-        error_field_position: Option<ListPosition<(Arc<str>, BuildExprId)>>,
-        values: Vec<super::FrameApplyValue>,
+    CoverageBoolLeft(Box<CoverageBoolLeftState>),
+    CoverageBoolRight {
+        operand_span: Option<Span>,
         span: Span,
         next: Box<FrameContinuation>,
     },
+    ApplyOperands(Box<ApplyOperandsState>),
     ProcessRun {
         state: Box<ProcessExecutionState>,
         next: Box<FrameContinuation>,
@@ -2075,51 +1596,17 @@ enum FrameContinuation {
         right: u32,
         span: Span,
     },
-    AssertionComparisonRight {
-        state: Box<FrameAssertionState>,
-        instruction: u32,
-        op: BinaryOp,
-        left: LoweredValue,
-        span: Span,
-    },
-    AssertionMessage {
-        failure: super::AssertionFailure,
-        span: Span,
-    },
-    IfExpr {
-        instruction: u32,
-        position: IfExprPosition,
-        current_body: u32,
-        else_value: u32,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
-    StatementIf {
-        instruction: u32,
-        position: StatementIfPosition,
-        body: u32,
-        else_body: Option<u32>,
-        span: Span,
-    },
+    AssertionComparisonRight(Box<AssertionComparisonRightState>),
+    AssertionMessage(Box<AssertionMessageState>),
+    IfExpr(Box<IfExprState>),
+    StatementIf(Box<StatementIfState>),
     StatementStrTagMatch {
         instruction: u32,
         span: Span,
     },
-    PatternIf {
-        instruction: u32,
-        position: StatementPatternIfPosition,
-        body: u32,
-        else_body: Option<u32>,
-        span: Span,
-    },
+    PatternIf(Box<PatternIfState>),
     /// Reborrow branch descriptors from the original instruction as evaluation advances.
-    ExprPatternIf {
-        instruction: u32,
-        position: ExprPatternIfPosition,
-        span: Span,
-        next: Box<FrameContinuation>,
-        step: ExprPatternIfStep,
-    },
+    ExprPatternIf(Box<ExprPatternIfState>),
     StrTagMatch {
         instruction: u32,
         span: Span,
@@ -2161,27 +1648,9 @@ enum FrameContinuation {
         position: StatementMatchPosition,
         span: Span,
     },
-    MatchGuard {
-        instruction: u32,
-        position: StatementMatchPosition,
-        body: u32,
-        value: LoweredValue,
-        span: Span,
-    },
-    MatchExprValue {
-        instruction: u32,
-        arms: MatchExprPosition,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
-    MatchExprGuard {
-        instruction: u32,
-        arms: MatchExprPosition,
-        value: LoweredValue,
-        body: u32,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
+    MatchGuard(Box<MatchGuardState>),
+    MatchExprValue(Box<MatchExprValueState>),
+    MatchExprGuard(Box<MatchExprGuardState>),
     BreakLoop { transfers_resource: bool },
     RetryDelay(Box<RetryFrameState>, Box<FrameContinuation>),
     Yield {
@@ -2192,35 +1661,9 @@ enum FrameContinuation {
         span: Span,
         transfers_resource: bool,
     },
-    DynamicCallee {
-        instruction: u32,
-        position: CallArgumentPosition,
-        values: Vec<LoweredValue>,
-        typed_kind: Option<CallableKind>,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
-    DynamicArguments {
-        callee: LoweredValue,
-        instruction: u32,
-        position: CallArgumentPosition,
-        mode: CallArgumentMode,
-        values: Vec<LoweredValue>,
-        group_ends: Vec<usize>,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
-    CallArguments {
-        function: LoweredFunctionKey,
-        kind: CallableKind,
-        external: bool,
-        instruction: u32,
-        position: CallArgumentPosition,
-        mode: CallArgumentMode,
-        values: Vec<LoweredValue>,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
+    DynamicCallee(Box<DynamicCalleeState>),
+    DynamicArguments(Box<DynamicArgumentsState>),
+    CallArguments(Box<CallArgumentsState>),
     WrapOk(Box<FrameContinuation>),
     ProcCallResult(Box<FrameContinuation>),
     WrapErr {
@@ -2228,49 +1671,17 @@ enum FrameContinuation {
         span: Span,
         next: Box<FrameContinuation>,
     },
-    AttachErrCause {
-        error: crate::runtime::value::Value,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
+    AttachErrCause(Box<AttachErrCauseState>),
     Try {
         span: Span,
         next: Box<FrameContinuation>,
     },
-    CheckedValue {
-        instruction: u32,
-        check: super::IndexedValueCheck,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
-    CodecSchemaFormat { op: RuntimeOp, input: u32, check: LoweredTypeCheck, span: Span, next: Box<FrameContinuation> },
-    CodecSchemaInput { op: RuntimeOp, format: LoweredValue, check: LoweredTypeCheck, span: Span, next: Box<FrameContinuation> },
-    Require {
-        check: LoweredTypeCheck,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
-    MethodReceiver {
-        instruction: u32,
-        position: MethodArgumentPosition,
-        name: Arc<str>,
-        span: Span,
-        // The slot this call's result overwrites, when the call is the value of
-        // a plain assignment to the same slot the receiver is read from. The
-        // call may then take the value out of that slot instead of copying it.
-        consume: Option<usize>,
-        next: Box<FrameContinuation>,
-    },
-    MethodArg {
-        instruction: u32,
-        position: MethodArgumentPosition,
-        name: Arc<str>,
-        receiver: LoweredValue,
-        consume: Option<usize>,
-        values: Vec<LoweredValue>,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
+    CheckedValue(Box<CheckedValueState>),
+    CodecSchemaFormat(Box<CodecSchemaFormatState>),
+    CodecSchemaInput(Box<CodecSchemaInputState>),
+    Require(RequireState),
+    MethodReceiver(MethodReceiverState),
+    MethodArg(MethodArgState),
     FmtValue {
         state: Box<FmtState>,
         span: Span,
@@ -2291,31 +1702,13 @@ enum FrameContinuation {
         state: Box<MapLiteralState>,
         next: Box<FrameContinuation>,
     },
-    RecordUpdateBase {
-        instruction: u32,
-        position: RecordUpdatePosition,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
-    RecordUpdateItems {
-        instruction: u32,
-        position: RecordUpdatePosition,
-        path: Vec<Name>,
-        field_span: Span,
-        base: LoweredValue,
-        values: Vec<(Vec<Name>, LoweredValue, Span)>,
-        span: Span,
-        next: Box<FrameContinuation>,
-    },
+    RecordUpdateBase(Box<RecordUpdateBaseState>),
+    RecordUpdateItems(Box<RecordUpdateItemsState>),
     RecordItems {
         state: Box<RecordItemsState>,
         next: Box<FrameContinuation>,
     },
-    ListCompIter {
-        state: Box<ListCompState>,
-        active: CompIteratorState,
-        next: Box<FrameContinuation>,
-    },
+    ListCompIter(Box<ListCompIterState>),
     ListCompCondition {
         state: Box<ListCompState>,
         span: Span,
@@ -2342,16 +1735,16 @@ impl FrameContinuation {
             C::GuardInput { .. }
             | C::Store(_)
             | C::StoreTarget { .. }
-            | C::ParameterDefault { .. }
-            | C::Assign { .. }
+            | C::ParameterDefault(_)
+            | C::Assign(_)
             | C::AssignSelector(_)
             | C::AssignPath(_)
             | C::Return { .. }
             | C::BlockValue { .. }
             | C::Discard(_)
-            | C::StatementIf { .. }
+            | C::StatementIf(_)
             | C::StatementStrTagMatch { .. }
-            | C::PatternIf { .. }
+            | C::PatternIf(_)
             | C::PatternWhile { .. }
             | C::ForItems { .. }
             | C::ForPipelineInput { .. }
@@ -2366,7 +1759,7 @@ impl FrameContinuation {
     | C::CleanupAction
             | C::PrintArgument(_)
             | C::StatementRun { .. } => {}
-            C::ExprPatternIf { next, .. } => next.visit_retained_values(visitor),
+            C::ExprPatternIf(state) => state.next.visit_retained_values(visitor),
             C::RetryDelay(state, next) => {
                 state.visit_retained_values(visitor);
                 next.visit_retained_values(visitor);
@@ -2377,87 +1770,91 @@ impl FrameContinuation {
             C::AssertionValue(state) | C::AssertionComparisonLeft { state, .. } => {
                 state.visit_retained_values(visitor);
             }
-            C::AssertionComparisonRight { state, left, .. } => {
+            C::AssertionComparisonRight(boxed) => { let AssertionComparisonRightState { state, left, .. } = &**boxed; {
                 state.visit_retained_values(visitor);
                 visit_retained_lowered_value(left, visitor);
-            }
-            C::AssertionMessage { failure, .. } => match failure {
+            } }
+            C::AssertionMessage(boxed) => { let AssertionMessageState { failure, .. } = &**boxed; match failure {
                 super::AssertionFailure::Operands(left, right) => {
                     visit_retained_lowered_value(left, visitor);
                     visit_retained_lowered_value(right, visitor);
                 }
                 super::AssertionFailure::Reached(_) | super::AssertionFailure::False => {}
-            },
+            } },
+            C::Field(state) => state.next.visit_retained_values(visitor),
+            C::CoverageBoolLeft(state) => state.next.visit_retained_values(visitor),
+            C::IfExpr(state) => state.next.visit_retained_values(visitor),
+            C::MatchExprValue(state) => state.next.visit_retained_values(visitor),
+            C::DynamicCallee(state) => state.next.visit_retained_values(visitor),
+            C::CheckedValue(state) => state.next.visit_retained_values(visitor),
+            C::CodecSchemaFormat(state) => state.next.visit_retained_values(visitor),
+            C::CodecSchemaInput(state) => state.next.visit_retained_values(visitor),
+            C::Require(state) => state.next.visit_retained_values(visitor),
+            C::MethodReceiver(state) => state.next.visit_retained_values(visitor),
+            C::RecordUpdateBase(state) => state.next.visit_retained_values(visitor),
+            C::UtilsCacheResult(state) => state.next.visit_retained_values(visitor),
             C::ErrorContextEntry { next, .. }
             | C::ContextScopeEntry { next, .. }
-            | C::Field { next, .. }
             | C::IndexBase { next, .. }
             | C::IndexLiteral { next, .. }
             | C::BinaryLeft { next, .. }
             | C::BoolBinaryRight { next, .. }
-            | C::IfExpr { next, .. }
-            | C::MatchExprValue { next, .. }
+            | C::CoverageBoolRight { next, .. }
             | C::StrTagMatch { next, .. }
-            | C::DynamicCallee { next, .. }
             | C::WrapOk(next)
             | C::ProcCallResult(next)
             | C::WrapErr { next, .. }
             | C::Try { next, .. }
-            | C::CheckedValue { next, .. }
             | C::StreamContract { next, .. }
             | C::SchemeCallable { next, .. }
-            | C::CodecSchemaFormat { next, .. } | C::CodecSchemaInput { next, .. } | C::Require { next, .. }
-            | C::MethodReceiver { next, .. }
             | C::FmtValue { next, .. }
-            | C::ResultFallback { next, .. }
-            | C::RecordUpdateBase { next, .. }
-            | C::UtilsCacheResult { next, .. } => next.visit_retained_values(visitor),
-            C::ApplyOperands { values, next, .. } => {
+            | C::ResultFallback { next, .. } => next.visit_retained_values(visitor),
+            C::ApplyOperands(boxed) => { let ApplyOperandsState { values, next, .. } = &**boxed; {
                 for value in values {
                     if let super::FrameApplyValue::Value(value) = value {
                         visit_retained_lowered_value(value, visitor);
                     }
                 }
                 next.visit_retained_values(visitor);
-            }
+            } }
             C::ProcessRun { next, .. }
             | C::SpawnCommand { next, .. }
             | C::Wait { next, .. } => next.visit_retained_values(visitor),
-            C::BinaryRight { left, next, .. } => {
+            C::BinaryRight(state) => { let BinaryRightState { left, next, .. } = state; {
                 visit_retained_lowered_value(left, visitor);
                 next.visit_retained_values(visitor);
-            }
-            C::IndexValue { base, next, .. } => {
+            } }
+            C::IndexValue(boxed) => { let IndexValueState { base, next, .. } = &**boxed; {
                 visit_retained_lowered_value(base, visitor);
                 next.visit_retained_values(visitor);
-            }
-            C::ModuleArguments { values, next, .. } => {
+            } }
+            C::ModuleArguments(boxed) => { let ModuleArgumentsState { values, next, .. } = &**boxed; {
                 visit_retained_lowered_values(values.iter().flatten(), visitor);
                 next.visit_retained_values(visitor);
-            }
-            C::MatchGuard { value, .. } => visit_retained_lowered_value(value, visitor),
-            C::MatchExprGuard { value, next, .. } => {
+            } }
+            C::MatchGuard(boxed) => { let MatchGuardState { value, .. } = &**boxed; visit_retained_lowered_value(value, visitor) },
+            C::MatchExprGuard(boxed) => { let MatchExprGuardState { value, next, .. } = &**boxed; {
                 visit_retained_lowered_value(value, visitor);
                 next.visit_retained_values(visitor);
-            }
-            C::DynamicArguments { callee, values, next, .. } => {
+            } }
+            C::DynamicArguments(boxed) => { let DynamicArgumentsState { callee, values, next, .. } = &**boxed; {
                 visit_retained_lowered_value(callee, visitor);
                 visit_retained_lowered_values(values, visitor);
                 next.visit_retained_values(visitor);
-            }
-            C::CallArguments { values, next, .. } => {
+            } }
+            C::CallArguments(boxed) => { let CallArgumentsState { values, next, .. } = &**boxed; {
                 visit_retained_lowered_values(values, visitor);
                 next.visit_retained_values(visitor);
-            }
-            C::AttachErrCause { error, next, .. } => {
+            } }
+            C::AttachErrCause(boxed) => { let AttachErrCauseState { error, next, .. } = &**boxed; {
                 visit_retained_runtime(error, visitor);
                 next.visit_retained_values(visitor);
-            }
-            C::MethodArg { receiver, values, next, .. } => {
+            } }
+            C::MethodArg(state) => { let MethodArgState { receiver, values, tail, .. } = state; {
                 visit_retained_lowered_value(receiver, visitor);
                 visit_retained_lowered_values(values, visitor);
-                next.visit_retained_values(visitor);
-            }
+                tail.next.visit_retained_values(visitor);
+            } }
             C::ListItems { state, next } => {
                 visit_retained_lowered_values(&state.values, visitor);
                 next.visit_retained_values(visitor);
@@ -2466,11 +1863,11 @@ impl FrameContinuation {
                 visit_retained_lowered_values(state.fields.values(), visitor);
                 next.visit_retained_values(visitor);
             }
-            C::RecordUpdateItems { base, values, next, .. } => {
+            C::RecordUpdateItems(boxed) => { let RecordUpdateItemsState { base, values, next, .. } = &**boxed; {
                 visit_retained_lowered_value(base, visitor);
                 visit_retained_lowered_values(values.iter().map(|(_, value, _)| value), visitor);
                 next.visit_retained_values(visitor);
-            }
+            } }
             C::RecordItems { state, next } => {
                 visit_retained_lowered_values(
                     state.fields.iter().map(|(_, value)| value),
@@ -2478,8 +1875,11 @@ impl FrameContinuation {
                 );
                 next.visit_retained_values(visitor);
             }
-            C::ListCompIter { state, next, .. }
-            | C::ListCompCondition { state, next, .. }
+            C::ListCompIter(boxed) => {
+                boxed.state.visit_retained_values(visitor);
+                boxed.next.visit_retained_values(visitor);
+            }
+            C::ListCompCondition { state, next, .. }
             | C::ListCompKey { state, next }
             | C::ListCompValue { state, next, .. } => {
                 state.visit_retained_values(visitor);
@@ -2643,6 +2043,35 @@ impl DiscardState {
     }
 }
 
+struct WorkValueState {
+        value: FrameValue,
+        next: FrameContinuation,
+    }
+
+struct WorkExprState {
+        instruction: u32,
+        span: Span,
+        next: FrameContinuation,
+    }
+
+struct WorkStageValueState {
+        pipeline: Box<IndexedStageEngine>,
+        span: Span,
+        next: FrameContinuation,
+    }
+
+struct WorkForStreamState {
+        target: Box<LoweredCompTarget>,
+        stream: StreamValue,
+        body: u32,
+        span: Span,
+    }
+
+struct WorkExpressionBoundaryState {
+    policy: ExpressionBoundaryPolicy,
+    next: FrameContinuation,
+}
+
 enum FrameWork {
     ClearSlots(Vec<usize>),
     GuardFailureEnd(Span),
@@ -2651,26 +2080,16 @@ enum FrameWork {
     Discard(Box<DiscardState>),
     // A lexical expression retains its destination across producer suspension.
     // Its statement scope owns defers; this boundary consumes only the body value.
-    ExpressionBoundary {
-        policy: ExpressionBoundaryPolicy,
-        next: FrameContinuation,
-    },
+    ExpressionBoundary(Box<WorkExpressionBoundaryState>),
     CompCleanup(CompStreams),
     Statements {
         cursor: StatementCursor,
         complete_call: bool,
         scope_id: Option<u64>,
     },
-    Expr {
-        instruction: u32,
-        span: Span,
-        next: FrameContinuation,
-    },
+    Expr(WorkExprState),
     Assertion(Box<FrameAssertionState>),
-    Value {
-        value: FrameValue,
-        next: FrameContinuation,
-    },
+    Value(WorkValueState),
     ForScalars {
         target: Box<LoweredCompTarget>,
         cursor: LoweredScalarCursor,
@@ -2692,23 +2111,14 @@ enum FrameWork {
     },
     /// A loop over a script producer: each step pulls one item and re-arms
     /// itself, so the loop never holds the whole stream.
-    ForStream {
-        target: Box<LoweredCompTarget>,
-        stream: StreamValue,
-        body: u32,
-        span: Span,
-    },
+    ForStream(WorkForStreamState),
     ForPipeline {
         slot: usize,
         pipeline: Box<IndexedSerialPipeline>,
         body: u32,
         span: Span,
     },
-    StageValue {
-        pipeline: Box<IndexedStageEngine>,
-        span: Span,
-        next: FrameContinuation,
-    },
+    StageValue(Box<WorkStageValueState>),
     ForStrLines {
         slot: usize,
         text: LoweredValue,
@@ -2741,10 +2151,7 @@ impl FrameWork {
     fn is_context_scope(&self) -> bool {
         matches!(
             self,
-            Self::ExpressionBoundary {
-                policy: ExpressionBoundaryPolicy::Scope(_),
-                ..
-            }
+            Self::ExpressionBoundary(state) if matches!(state.policy, ExpressionBoundaryPolicy::Scope(_))
         )
     }
 }
@@ -2840,7 +2247,7 @@ pub(super) struct CallFrame<'p> {
     pub(super) defers: Vec<RegisteredDefer>,
     pub(super) block_scopes: Vec<u64>,
     block_defer_offsets: Vec<usize>,
-    return_to: Option<FrameContinuation>,
+    return_to: Option<Box<FrameContinuation>>,
 }
 
 enum ProducerSuspension {
@@ -2870,6 +2277,7 @@ pub(super) struct ExplicitFrames<'a, 'p> {
     /// boundary enters a frame, lowered where one is seen to leave, and
     /// corrected by any collection that finds fewer.
     open_context_boundaries: usize,
+    pipeline_frame_bound: usize,
 }
 
 struct ResolvedCall<'p> {
@@ -2886,10 +2294,7 @@ fn context_boundaries(work: &[FrameWork]) -> usize {
         .filter(|work| {
             matches!(
                 work,
-                FrameWork::ExpressionBoundary {
-                    policy: ExpressionBoundaryPolicy::Context(_),
-                    ..
-                }
+                FrameWork::ExpressionBoundary(state) if matches!(state.policy, ExpressionBoundaryPolicy::Context(_))
             )
         })
         .count()
@@ -2990,13 +2395,13 @@ impl Evaluator {
         slots: &mut [LoweredValue],
         span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
-        let work = FrameWork::Expr {
+        let work = FrameWork::Expr(WorkExprState {
             instruction,
             span,
             next: FrameContinuation::BlockValue {
                 transfers_resource: false,
             },
-        };
+        });
         Ok(
             match self.eval_indexed_work_with_frames(execution, work, false, slots, span)? {
                 StmtFlow::Value(value) => ControlFlow::Continue(value),
@@ -3031,8 +2436,10 @@ impl Evaluator {
         let mut work = self.frame_scratch.take_work();
         work.push(first);
         let open_context_boundaries = context_boundaries(&work);
+        let pipeline_frame_bound = usize::from(work.iter().any(|work| matches!(work, FrameWork::ForPipeline { .. } | FrameWork::StageValue(_))));
         let mut frames = ExplicitFrames::new(self, &program);
         frames.open_context_boundaries = open_context_boundaries;
+        frames.pipeline_frame_bound = pipeline_frame_bound;
         frames.calls.push(CallFrame {
             owner: FrameOwner::Block {
                 owns_scope,
@@ -3070,6 +2477,15 @@ fn context_assignment_escape(span: Span) -> RuntimeError {
 }
 
 /// The slot a receiver instruction reads, when it reads exactly one.
+/// Typed integer and boolean bindings evaluate only typed operands, which read
+/// slots and never scopes, so they need no published script bindings.
+fn statement_reads_only_slots(tag: FullTag) -> bool {
+    matches!(
+        tag,
+        FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtAssignInt | FullTag::StmtAssignBool
+    )
+}
+
 fn indexed_slot_read(
     execution: &FullExecution<'_>,
     instruction: u32,
@@ -3150,20 +2566,21 @@ fn call_argument_at(
         .transpose()
         .map_err(|error| indexed_error(error, span))?;
     let position = args.position();
-    Ok(argument.map(|argument| {
-        let operand = match argument {
-            CallArgView::Default(slot) => CallArgumentOperand::Default(slot),
-            CallArgView::Single(instruction) => CallArgumentOperand::Expression {
-                instruction: instruction.raw(),
-                mode: CallArgumentMode::Single,
-            },
-            CallArgView::Splice(instruction) => CallArgumentOperand::Expression {
-                instruction: instruction.raw(),
-                mode: CallArgumentMode::Splice,
-            },
-        };
-        (operand, position)
-    }))
+    Ok(argument.map(|argument| (call_argument_operand(argument), position)))
+}
+
+fn call_argument_operand(argument: CallArgView<'_>) -> CallArgumentOperand {
+    match argument {
+        CallArgView::Default(slot) => CallArgumentOperand::Default(slot),
+        CallArgView::Single(instruction) => CallArgumentOperand::Expression {
+            instruction: instruction.raw(),
+            mode: CallArgumentMode::Single,
+        },
+        CallArgView::Splice(instruction) => CallArgumentOperand::Expression {
+            instruction: instruction.raw(),
+            mode: CallArgumentMode::Splice,
+        },
+    }
 }
 
 fn indexed_method_arguments<'e>(
@@ -3280,6 +2697,8 @@ pub(super) enum ProducerStep {
 pub(in crate::runtime::eval) struct FrameScratch {
     work: Vec<Vec<FrameWork>>,
     slot_scopes: Vec<Vec<u64>>,
+    continuations: Vec<Box<FrameContinuation>>,
+    empty_applications: PreparedInvocationBindings,
     /// A frame's block scopes and their defer offsets, taken when the frame
     /// opens its first block.
     block_stacks: Vec<(Vec<u64>, Vec<usize>)>,
@@ -3287,6 +2706,23 @@ pub(in crate::runtime::eval) struct FrameScratch {
 
 impl FrameScratch {
     const POOL_CAP: usize = 32;
+
+    fn take_continuation(&mut self, next: FrameContinuation) -> Box<FrameContinuation> {
+        if let Some(mut storage) = self.continuations.pop() {
+            *storage = next;
+            storage
+        } else {
+            Box::new(next)
+        }
+    }
+
+    fn recycle_continuation(&mut self, mut storage: Box<FrameContinuation>, span: Span) -> FrameContinuation {
+        let next = std::mem::replace(&mut *storage, FrameContinuation::Discard(span));
+        if self.continuations.len() < Self::POOL_CAP {
+            self.continuations.push(storage);
+        }
+        next
+    }
 
     fn take_work(&mut self) -> Vec<FrameWork> {
         self.work.pop().unwrap_or_default()
@@ -3411,15 +2847,16 @@ impl ProducerFrameState {
                 | FrameWork::CleanupBoundary(_) => {}
                 FrameWork::CleanupGroup(group) => group.visit_retained_values(visitor),
                 FrameWork::Discard(state) => state.visit_retained_values(visitor),
-                FrameWork::ExpressionBoundary { policy, next } => {
+                FrameWork::ExpressionBoundary(state) => {
+                    let WorkExpressionBoundaryState { policy, next } = &**state;
                     if let ExpressionBoundaryPolicy::Retry(state) = policy {
                         state.visit_retained_values(visitor);
                     }
                     next.visit_retained_values(visitor);
                 }
-                FrameWork::Expr { next, .. } => {
+                FrameWork::Expr(state) => { let WorkExprState { next, .. } = state; {
                     next.visit_retained_values(visitor);
-                }
+                } }
                 FrameWork::CompCleanup(streams) => {
                     for stream in streams
                         .lock()
@@ -3441,32 +2878,32 @@ impl ProducerFrameState {
                     }
                 }
                 FrameWork::Assertion(state) => state.visit_retained_values(visitor),
-                FrameWork::Value { value, next } => {
+                FrameWork::Value(state) => { let WorkValueState { value, next } = state; {
                     match value {
                         FrameValue::Value(value) | FrameValue::Break(value) => {
                             visit_retained_lowered_value(value, visitor);
                         }
                     }
                     next.visit_retained_values(visitor);
-                }
+                } }
                 FrameWork::ForMap { cursor, .. } => cursor.visit_retained_values(visitor),
                 FrameWork::ForItems { items, .. } => {
                     visit_retained_lowered_values(items, visitor);
                 }
-                FrameWork::ForStream { stream, .. } => {
+                FrameWork::ForStream(state) => { let WorkForStreamState { stream, .. } = state; {
                     visitor(crate::runtime::eval::RetainedValueRef::Stream(stream));
-                }
+                } }
                 FrameWork::ForPipeline { pipeline, .. } => {
                     pipeline.visit_retained_values(visitor);
                 }
-                FrameWork::StageValue {
+                FrameWork::StageValue(boxed) => { let WorkStageValueState {
                     pipeline,
                     next,
                     ..
-                } => {
+                } = &**boxed; {
                     pipeline.visit_retained_values(visitor);
                     next.visit_retained_values(visitor);
-                }
+                } }
                 FrameWork::ForStrLines { text, .. } => {
                     visit_retained_lowered_value(text, visitor);
                 }
@@ -3512,7 +2949,7 @@ impl<'p> CallFrame<'p> {
                 FrameWork::Statements {
                     scope_id: Some(_),
                     ..
-                } | FrameWork::ExpressionBoundary { .. }
+                } | FrameWork::ExpressionBoundary(_)
             )
         });
         for work in &mut self.work {
@@ -3601,6 +3038,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             suspended: None,
             block_flow: None,
             open_context_boundaries: 0,
+            pipeline_frame_bound: 0,
         }
     }
 
@@ -3636,6 +3074,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     pub(super) fn run_producer(&mut self, call: CallFrame<'p>) -> ProducerStep {
         // A resumed producer brings the boundaries it was suspended inside.
         self.open_context_boundaries += context_boundaries(&call.work);
+        if call.work.iter().any(|work| matches!(work, FrameWork::ForPipeline { .. } | FrameWork::StageValue(_))) {
+            self.pipeline_frame_bound = self.pipeline_frame_bound.max(self.calls.len() + 1);
+        }
         self.calls.push(call);
         while self.result.is_none() && self.suspended.is_none() {
             let index = self
@@ -3682,6 +3123,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
 
         let trace_name = if state.stderr { "eprint" } else { "print" };
+        self.evaluator.profile_enter(crate::runtime::eval::SiteKind::Core, None, Some(state.span));
         self.evaluator.trace_enter(
             TraceKind::CoreCall,
             Some(state.span),
@@ -3697,6 +3139,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         } else {
             self.evaluator.write_stdout_line(&state.line);
         }
+        self.evaluator.profile_exit();
         self.evaluator.trace_exit(
             TraceKind::CoreResult,
             Some(state.span),
@@ -4008,12 +3451,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if !stage_error_was_wrapped && error.abort.is_none() && self.pending_error.is_none() {
             // A block callback leaves statement and function frames above the
             // pipeline continuation while an item error unwinds.
-            let stage_item = self.calls.iter().rev().find_map(|call| {
+            let stage_item = self.calls[..self.calls.len().min(self.pipeline_frame_bound)].iter().rev().find_map(|call| {
                 call.work.iter().rev().find_map(|work| match work {
                     FrameWork::ForPipeline { pipeline, .. } => pipeline
                         .pending_map_error_item()
                         .map(|item_index| ("map", item_index)),
-                    FrameWork::StageValue { pipeline, .. } => pipeline.pending_item_error(),
+                    FrameWork::StageValue(boxed) => boxed.pipeline.pending_item_error(),
                     _ => None,
                 })
             });
@@ -4050,11 +3493,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.calls[index].work.iter().rposition(|work| {
             matches!(
                 work,
-                FrameWork::ExpressionBoundary {
-                    policy: ExpressionBoundaryPolicy::Capture { .. }
-                        | ExpressionBoundaryPolicy::Retry(_),
-                    ..
-                }
+                FrameWork::ExpressionBoundary(state) if matches!(state.policy, ExpressionBoundaryPolicy::Capture { .. } | ExpressionBoundaryPolicy::Retry(_))
             )
         })
     }
@@ -4139,10 +3578,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .iter()
             .rev()
             .filter_map(|work| match work {
-                FrameWork::ExpressionBoundary {
-                    policy: ExpressionBoundaryPolicy::Context(context),
-                    ..
-                } => Some(context.clone()),
+                FrameWork::ExpressionBoundary(state) => match &state.policy { ExpressionBoundaryPolicy::Context(context) => Some(context.clone()), _ => None },
                 _ => None,
             })
             .collect();
@@ -4165,12 +3601,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.calls[index].work.iter().rposition(|work| {
             matches!(
                 work,
-                FrameWork::ExpressionBoundary {
-                    policy: ExpressionBoundaryPolicy::Scope(super::ContextScopeRestore::Within {
-                        id: scope,
-                    }),
-                    ..
-                } if *scope == id
+                FrameWork::ExpressionBoundary(state) if matches!(&state.policy, ExpressionBoundaryPolicy::Scope(super::ContextScopeRestore::Within { id: scope }) if *scope == id)
             )
         })
     }
@@ -4290,10 +3721,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             let _ = self.evaluator.exit_owned_host_scope(scope_id);
                         }
                     }
-                    FrameWork::ExpressionBoundary {
-                        policy: ExpressionBoundaryPolicy::Scope(restore),
-                        ..
-                    } => self.evaluator.restore_indexed_context_scope(restore),
+                    FrameWork::ExpressionBoundary(state) if matches!(state.policy, ExpressionBoundaryPolicy::Scope(_)) => {
+                        if let ExpressionBoundaryPolicy::Scope(restore) = state.policy {
+                            self.evaluator.restore_indexed_context_scope(restore);
+                        }
+                    }
                     FrameWork::CleanupBoundary(guard) => {
                         self.restore_cleanup_action_guard(guard);
                     }
@@ -4314,6 +3746,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 CallableKind::Proc => TraceKind::ProcExit,
                 CallableKind::Stream => TraceKind::StreamExit,
             };
+            if matches!(kind, CallableKind::Proc | CallableKind::Pure) { self.evaluator.profile_exit(); }
             let name = function.display_name();
             self.evaluator.trace_exit_with_definition(
                 exit_kind,
@@ -4327,10 +3760,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             {
                 self.evaluator.report_cleanup_error(&error, call.call_span);
             }
-            if let Some(FrameContinuation::UtilsCacheResult { span, .. }) =
-                call.return_to.as_ref()
+            if let Some(FrameContinuation::UtilsCacheResult(state)) =
+                call.return_to.as_deref()
             {
-                self.evaluator.trace_lowered_utils_cache_result(*span);
+                self.evaluator.trace_lowered_utils_cache_result(state.span);
             }
         }
         self.evaluator.prune_binding_values();
@@ -4352,7 +3785,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .map(|view| view.index())
         {
             return Ok(ResolvedCall {
-                applications: PreparedInvocationBindings::default(),
+                applications: self.evaluator.frame_scratch.empty_applications.clone(),
                 program: caller,
                 function,
                 kind,
@@ -4379,7 +3812,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         .with_span(span)
                 })?;
             return Ok(ResolvedCall {
-                applications: PreparedInvocationBindings::default(),
+                applications: self.evaluator.frame_scratch.empty_applications.clone(),
                 program: ProgramOwner::Shared(Arc::clone(&dynamic.program)),
                 function: dynamic.function,
                 kind: dynamic.kind,
@@ -4410,7 +3843,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             crate::runtime::eval::PreparedCallableState::Instance(bindings) => bindings.clone(),
             crate::runtime::eval::PreparedCallableState::SchemeValue(relationship) => {
                 instance.program.validate_scheme_callable_target(*relationship, target, kind).map_err(|error| indexed_error(error, span))?;
-                PreparedInvocationBindings::default()
+                self.evaluator.frame_scratch.empty_applications.clone()
             }
         };
         Ok(ResolvedCall {
@@ -4435,7 +3868,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 .map(|view| view.index())
             {
                 return Ok(ResolvedCall {
-                applications: PreparedInvocationBindings::default(),
+                applications: self.evaluator.frame_scratch.empty_applications.clone(),
                     program: caller,
                     function,
                     kind,
@@ -4460,7 +3893,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     .with_span(span)
             })?;
         Ok(ResolvedCall {
-            applications: PreparedInvocationBindings::default(),
+            applications: self.evaluator.frame_scratch.empty_applications.clone(),
             program: ProgramOwner::Shared(Arc::clone(&dynamic.program)),
             function: dynamic.function,
             kind: dynamic.kind,
@@ -4532,9 +3965,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
         }
         let mut resolved = self.resolve_active_call(index, function, kind, true, span)?;
-        resolved.applications = self.calls[index].execution.program()
-            .invocation_applications(instruction, resolved.index, &self.calls[index].applications)
-            .map_err(|error| indexed_error(error, span))?;
+        let program = self.calls[index].execution.program();
+        if program.has_invocation(instruction) {
+            resolved.applications = program
+                .invocation_applications(instruction, resolved.index, &self.calls[index].applications)
+                .map_err(|error| indexed_error(error, span))?;
+        }
         self.push_resolved_target(index, resolved, values, span, next)
     }
 
@@ -4658,16 +4094,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 index,
                 argument,
                 span,
-                FrameContinuation::MethodArg {
+                FrameContinuation::MethodArg(MethodArgState {
                     instruction,
                     position,
-                    name,
                     receiver,
-                    consume,
                     values,
                     span,
-                    next: Box::new(next),
-                },
+                    tail: Box::new(MethodArgTail { name, consume, next }),
+                }),
             );
         } else {
             let receiver =
@@ -4744,6 +4178,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return Ok(InlineOperand::Pending);
         }
         let call = &mut self.calls[index];
+        if in_place && tag == FullTag::ExprParam {
+            if self.evaluator.indexed_root_publication_pending() {
+                self.evaluator.sync_indexed_root_slots(&mut call.slots, span)?;
+            }
+            if let Some(slot) = indexed_slot_read(&call.execution, instruction, span)?
+                && let Some(LoweredValue::Int(value)) = call.slots.get(slot)
+            {
+                return Ok(InlineOperand::Value(LoweredValue::Int(*value)));
+            }
+        }
         if in_place {
             return match self.evaluator.eval_indexed_expr(
                 &call.execution,
@@ -4768,6 +4212,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         index: usize,
         instruction: u32,
         mut position: CallArgumentPosition,
+        mut first: Option<CallArgumentOperand>,
         function: LoweredFunctionKey,
         kind: CallableKind,
         external: bool,
@@ -4775,12 +4220,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
-        while let Some((argument, next_position)) = call_argument_at(
-            &self.calls[index].execution,
-            instruction,
-            position,
-            span,
-        )? {
+        loop {
+            let (argument, next_position) = if let Some(argument) = first.take() {
+                (argument, position)
+            } else if !position.is_exhausted() {
+                let Some(argument) = call_argument_at(
+                    &self.calls[index].execution, instruction, position, span,
+                )? else { break };
+                argument
+            } else {
+                break;
+            };
             match argument {
                 CallArgumentOperand::Default(slot) => {
                     values.push(self.argument_default_for_active(
@@ -4798,7 +4248,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 self.push_value(
                                     index,
                                     FrameValue::Value(value),
-                                    FrameContinuation::CallArguments {
+                                    FrameContinuation::CallArguments(Box::new(CallArgumentsState {
                                         function,
                                         kind,
                                         external,
@@ -4808,7 +4258,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                         values,
                                         span,
                                         next: Box::new(next),
-                                    },
+                                    })),
                                 );
                                 return Ok(());
                             }
@@ -4823,7 +4273,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         index,
                         argument,
                         span,
-                        FrameContinuation::CallArguments {
+                        FrameContinuation::CallArguments(Box::new(CallArgumentsState {
                             function,
                             kind,
                             external,
@@ -4833,7 +4283,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             values,
                             span,
                             next: Box::new(next),
-                        },
+                        })),
                     );
                     return Ok(());
                 }
@@ -4881,7 +4331,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         index,
                         argument,
                         span,
-                        FrameContinuation::DynamicArguments {
+                        FrameContinuation::DynamicArguments(Box::new(DynamicArgumentsState {
                             callee,
                             instruction,
                             position: next_position,
@@ -4890,7 +4340,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             group_ends,
                             span,
                             next: Box::new(next),
-                        },
+                        })),
                     );
                     return Ok(());
                 }
@@ -5107,6 +4557,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .map_err(|error| indexed_error(error, call_span))?;
         // Tracing is off unless a tool turned it on, and rendering a function's
         // display name allocates; only do it when an event will use it.
+        if matches!(kind, CallableKind::Proc | CallableKind::Pure) {
+            let kind = match kind { CallableKind::Proc => crate::runtime::eval::SiteKind::Proc, _ => crate::runtime::eval::SiteKind::Pure };
+            if let Some(profile) = &mut self.evaluator.profile {
+                let text = execution.sources().span_text(definition_span).unwrap_or("");
+                let declared = text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|word| !word.is_empty()).take_while(|word| matches!(*word, "export" | "pure" | "proc" | "stream" | "optional")).any(|word| matches!(word, "pure" | "proc" | "stream"));
+                let function_name = declared.then(|| {
+                    let name = match function { LoweredFunctionKey::Name(name) => name, LoweredFunctionKey::Qualified(name) => name.member };
+                    name
+                });
+                profile.enter(crate::runtime::eval::SiteKey { kind, definition: Some(definition_span), call_site: Some(call_span), module: None, function_name });
+            }
+        }
         if self.evaluator.trace_enabled {
             let name = function.display_name();
             self.evaluator.trace_enter_with_definition(
@@ -5132,7 +4594,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .take_slot_scopes(slots.len(), scope_id);
         let binding_namespace_lease = self
             .evaluator
-            .retain_binding_namespace(execution.program().binding_namespace());
+            .retain_call_binding_namespace(execution.program().binding_namespace());
         self.calls.push(CallFrame {
             owner: FrameOwner::Function(function, kind),
             producer: false,
@@ -5140,7 +4602,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             scope_id,
             execution,
             applications,
-            _binding_namespace_lease: Some(binding_namespace_lease),
+            _binding_namespace_lease: binding_namespace_lease,
             _symbol_owner: symbol_owner,
             slots: FrameSlots::Owned(slots),
             slot_scopes,
@@ -5158,7 +4620,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             defers: Vec::new(),
             block_scopes: Vec::new(),
             block_defer_offsets: Vec::new(),
-            return_to,
+            return_to: return_to.map(|next| self.evaluator.frame_scratch.take_continuation(next)),
         });
         Ok(())
     }
@@ -5176,6 +4638,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         ) {
             return self.step_cleanup_group(index);
         }
+        if matches!(self.calls[index].work.last(), Some(FrameWork::ForStream(_))) {
+            return self.step_for_stream(index);
+        }
         let work = self.calls[index].work.pop().expect("indexed frame work");
         match work {
             FrameWork::ClearSlots(slots) => {
@@ -5187,10 +4652,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             FrameWork::CleanupGroup(_) | FrameWork::CleanupBoundary(_) | FrameWork::Discard(_) => {
                 unreachable!("cleanup and discard work is stepped in place")
             }
+            FrameWork::ForStream(_) => unreachable!("stream loop work is stepped in place"),
             FrameWork::GuardFailureEnd(span) => {
                 Err(RuntimeError::new("guard", "guard else block must diverge").with_span(span))
             }
-            FrameWork::ExpressionBoundary { policy, next } => {
+            FrameWork::ExpressionBoundary(state) => {
+                let WorkExpressionBoundaryState { policy, next } = *state;
                 if matches!(policy, ExpressionBoundaryPolicy::Context(_)) {
                     self.open_context_boundaries = self.open_context_boundaries.saturating_sub(1);
                 }
@@ -5227,13 +4694,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             FrameWork::CompCleanup(streams) => self.cleanup_comp_streams(index, streams),
             FrameWork::Statements { .. } => unreachable!("statement lists step in place"),
-            FrameWork::Expr {
+            FrameWork::Expr(state) => { let WorkExprState {
                 instruction,
                 span,
                 next,
-            } => self.eval_expr(index, instruction, span, next),
+            } = state; self.eval_expr(index, instruction, span, next) },
             FrameWork::Assertion(state) => self.step_assertion(index, state),
-            FrameWork::Value { value, next } => self.continue_value(index, value, next),
+            FrameWork::Value(state) => { let WorkValueState { value, next } = state; self.continue_value(index, value, next) },
             FrameWork::ForMap {
                 target,
                 mut cursor,
@@ -5244,7 +4711,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 if self.evaluator.shutting_down() {
                     return Ok(());
                 }
-                if let Some(item) = cursor.next() {
+                let item = cursor.next();
+                if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", item.is_some()); }
+                if let Some(item) = item {
                     bind_lowered_comp_target(&target, item, &mut self.calls[index].slots, span)?;
                     self.calls[index].work.push(FrameWork::ForMap {
                         target,
@@ -5266,7 +4735,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 if self.evaluator.shutting_down() {
                     return Ok(());
                 }
-                if let Some(item) = cursor.next() {
+                let item = cursor.next();
+                if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", item.is_some()); }
+                if let Some(item) = item {
                     bind_lowered_comp_target(&target, item, &mut self.calls[index].slots, span)?;
                     self.calls[index].work.push(FrameWork::ForScalars {
                         target,
@@ -5285,23 +4756,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 body,
                 span,
             } => self.step_for_items(index, target, items, item_index, body, span),
-            FrameWork::ForStream {
-                target,
-                stream,
-                body,
-                span,
-            } => self.step_for_stream(index, target, stream, body, span),
             FrameWork::ForPipeline {
                 slot,
                 pipeline,
                 body,
                 span,
             } => self.step_for_pipeline(index, slot, pipeline, body, span),
-            FrameWork::StageValue {
+            FrameWork::StageValue(boxed) => { let WorkStageValueState {
                 pipeline,
                 span,
                 next,
-            } => self.step_stage_value(index, pipeline, span, next),
+            } = *boxed; self.step_stage_value(index, pipeline, span, next) },
             FrameWork::ForStrLines {
                 slot,
                 text,
@@ -5433,8 +4898,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         // bindings between them, as the statements' own reads expect.
         if let FrameOwner::Block { .. } = self.calls[index].owner {
             let call = &mut self.calls[index];
-            self.evaluator
-                .sync_indexed_root_slots(&mut call.slots, call.call_span)?;
+            let (tag, _) = indexed_value(call.execution.instruction_id(statement), call.call_span)?;
+            if !statement_reads_only_slots(tag) || self.evaluator.indexed_root_publication_pending() {
+                self.evaluator
+                    .sync_indexed_root_slots(&mut call.slots, call.call_span)?;
+            }
         }
         self.eval_statement(index, statement)
     }
@@ -5616,6 +5084,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     }
 
     fn eval_statement(&mut self, index: usize, instruction: u32) -> Result<(), RuntimeError> {
+        if self.evaluator.coverage.is_some()
+            && let Some(span) = self.calls[index].execution.statement_span(instruction)
+        {
+            self.evaluator.coverage_hit(self.calls[index].execution.sources(), span, None);
+        }
         self.evaluator.pending_traceback = None;
         let execution = self.calls[index].execution.thread_local();
         let transfers_resource = execution.transfers_resource(instruction);
@@ -5708,12 +5181,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         index,
                         value.raw(),
                         value_span,
-                        FrameContinuation::ParameterDefault {
+                        FrameContinuation::ParameterDefault(Box::new(ParameterDefaultState {
                             slot,
                             kind,
                             check,
                             span: value_span,
-                        },
+                        })),
                     );
                 }
                 Ok(())
@@ -5804,14 +5277,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     value,
                     value_span,
-                    FrameContinuation::Assign {
+                    FrameContinuation::Assign(AssignState {
                         slot,
                         op,
                         singleton,
                         check,
                         span: value_span,
                         transfers_resource,
-                    },
+                    }),
                 );
                 Ok(())
             }
@@ -5883,14 +5356,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     value.raw(),
                     value_span,
-                    FrameContinuation::Assign {
+                    FrameContinuation::Assign(AssignState {
                         slot,
                         op,
                         singleton: false,
                         check: None,
                         span: value_span,
                         transfers_resource,
-                    },
+                    }),
                 );
                 Ok(())
             }
@@ -5899,14 +5372,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     value.raw(),
                     span,
-                    FrameContinuation::Assign {
+                    FrameContinuation::Assign(AssignState {
                         slot,
                         op: AssignOp::Set,
                         singleton: false,
                         check: None,
                         span,
                         transfers_resource,
-                    },
+                    }),
                 );
                 Ok(())
             }
@@ -6036,13 +5509,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 });
                 Ok(())
             }
-            StmtView::ScanLines {
-                text_slot,
-                line_slot,
-                checks,
-                span: scan_span,
-            } => self.step_scan_lines(index, text_slot, line_slot, checks, scan_span),
-            StmtView::ScanBytes { config } => self.step_scan_bytes(index, config),
+            StmtView::ScanLines { text_slot, line_slot, checks, span: scan_span } => {
+                if self.evaluator.coverage.is_some() && let Some(span) = execution.statement_span(instruction) {
+                    self.evaluator.coverage_hit(execution.sources(), span, Some(CoverageOutcome::FusedSpan));
+                }
+                self.step_scan_lines(index, text_slot, line_slot, checks, scan_span)
+            }
+            StmtView::ScanBytes { config } => {
+                if self.evaluator.coverage.is_some() && let Some(span) = execution.statement_span(instruction) {
+                    self.evaluator.coverage_hit(execution.sources(), span, Some(CoverageOutcome::FusedSpan));
+                }
+                self.step_scan_bytes(index, config)
+            }
             StmtView::For {
                 slot,
                 iter,
@@ -6240,16 +5718,91 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 index,
                 condition,
                 span,
-                FrameContinuation::StatementIf {
+                FrameContinuation::StatementIf(Box::new(StatementIfState {
                     instruction,
                     position,
                     body,
                     else_body,
                     span,
-                },
+                })),
             );
-        } else if let Some(body) = else_body {
-            self.push_statement_block(index, body, span)?;
+        } else {
+            if self.evaluator.coverage.is_some() { self.cover_statement_if(index, instruction, else_body, span)?; }
+            if let Some(body) = else_body {
+                self.push_statement_block(index, body, span)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn cover_statement_if(&mut self, index: usize, instruction: u32, selected: Option<u32>, span: Span) -> Result<(), RuntimeError> {
+        let Some(coverage) = self.evaluator.coverage.as_ref() else { return Ok(()); };
+        let execution = &self.calls[index].execution;
+        let Some(source_span) = execution.statement_span(instruction) else { return Ok(()); };
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        match StmtView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))? {
+            StmtView::If { branches, else_body } => {
+                for (ordinal, branch) in branches.enumerate() {
+                    let (_, body) = branch.map_err(|error| indexed_error(error, span))?;
+                    coverage_count(coverage, execution.sources(), source_span, Some(CoverageOutcome::IfArm(ordinal)), u64::from(selected == Some(body.block_id())));
+                }
+                coverage_count(coverage, execution.sources(), source_span, Some(CoverageOutcome::IfElse), u64::from(selected == else_body.map(|body| body.block_id())));
+            }
+            StmtView::IfBool { branches, else_body } => {
+                for (ordinal, branch) in branches.enumerate() {
+                    let (_, body) = branch.map_err(|error| indexed_error(error, span))?;
+                    coverage_count(coverage, execution.sources(), source_span, Some(CoverageOutcome::IfArm(ordinal)), u64::from(selected == Some(body.block_id())));
+                }
+                coverage_count(coverage, execution.sources(), source_span, Some(CoverageOutcome::IfElse), u64::from(selected == else_body.map(|body| body.block_id())));
+            }
+            StmtView::PatternIf { branches, else_body, .. } => {
+                for (ordinal, branch) in branches.enumerate() {
+                    let (_, body, _) = branch.map_err(|error| indexed_error(error, span))?;
+                    coverage_count(coverage, execution.sources(), source_span, Some(CoverageOutcome::IfArm(ordinal)), u64::from(selected == Some(body.block_id())));
+                }
+                coverage_count(coverage, execution.sources(), source_span, Some(CoverageOutcome::IfElse), u64::from(selected == else_body.map(|body| body.block_id())));
+            }
+            _ => unreachable!("if branch coverage requires an if statement"),
+        }
+        Ok(())
+    }
+
+    fn coverage_bool_left(&self, index: usize, op: BinaryOp, left: u32, right: u32, span: Span, next: FrameContinuation) -> FrameContinuation {
+        let execution = &self.calls[index].execution;
+        let left_span = execution.statement_span(left);
+        let right_span = execution.statement_span(right);
+        if let Some(coverage) = &self.evaluator.coverage {
+            for source_span in [left_span, right_span].into_iter().flatten() {
+                for outcome in [CoverageOutcome::Bool(false), CoverageOutcome::Bool(true)] {
+                    coverage_count(coverage, execution.sources(), source_span, Some(outcome), 0);
+                }
+            }
+        }
+        FrameContinuation::CoverageBoolLeft(Box::new(CoverageBoolLeftState { op, left_span, right, right_span, span, next: Box::new(next) }))
+    }
+
+    fn cover_statement_match(&self, index: usize, instruction: u32, selected: u32, span: Span) -> Result<(), RuntimeError> {
+        let Some(coverage) = &self.evaluator.coverage else { return Ok(()); };
+        let execution = &self.calls[index].execution;
+        let source_span = execution.statement_span(instruction).unwrap_or(span);
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        match StmtView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))? {
+            StmtView::Match { arms, .. } => {
+                for (ordinal, arm) in arms.enumerate() {
+                    let (_, _, body) = arm.map_err(|error| indexed_error(error, span))?;
+                    coverage_count(coverage, execution.sources(), source_span, Some(CoverageOutcome::MatchArm(ordinal)), u64::from(body.block_id() == selected));
+                }
+            }
+            StmtView::StrMatch { arms, fallback, .. } | StmtView::TagMatch { arms, fallback, .. } => {
+                for arm in arms {
+                    let (key, body) = arm.map_err(|error| indexed_error(error, span))?;
+                    coverage_count(coverage, execution.sources(), source_span, Some(CoverageOutcome::MatchKey(std::borrow::Cow::Borrowed(key))), u64::from(body.block_id() == selected));
+                }
+                if let Some(body) = fallback {
+                    coverage_count(coverage, execution.sources(), source_span, Some(CoverageOutcome::MatchFallback), u64::from(body.block_id() == selected));
+                }
+            }
+            _ => unreachable!("match branch coverage requires a match statement"),
         }
         Ok(())
     }
@@ -6294,7 +5847,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.declare_target(index, &target);
         if let LoweredCompTarget::Slot(slot) = target
             && let Some((input, pipeline_span, stages)) =
-                indexed_for_pipeline_input(execution, iter, span)?
+                indexed_for_pipeline_input(execution, iter, span, self.evaluator.coverage.is_some())?
         {
             self.push_expr(
                 index,
@@ -6336,7 +5889,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 index,
                 first.id,
                 first.span,
-                FrameContinuation::ApplyOperands {
+                FrameContinuation::ApplyOperands(Box::new(ApplyOperandsState {
                     instruction,
                     tag,
                     position: 0,
@@ -6345,7 +5898,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     values: Vec::new(),
                     span: first.span,
                     next: Box::new(next),
-                },
+                })),
             );
         } else {
             let execution = self.calls[index].execution.thread_local();
@@ -6504,6 +6057,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     execution,
                     instruction,
                     span,
+                    self.evaluator.coverage.is_some(),
                 )?;
                 self.push_expr(
                     index,
@@ -6523,10 +6077,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("value-block tag has a value-block view")
                 };
-                self.calls[index].work.push(FrameWork::ExpressionBoundary {
+                self.calls[index].work.push(FrameWork::ExpressionBoundary(Box::new(WorkExpressionBoundaryState {
                     policy: ExpressionBoundaryPolicy::Value,
                     next,
-                });
+                })));
                 self.push_statement_block(index, body.block_id(), span)?;
             }
             ExprViewKind::Loop => {
@@ -6593,10 +6147,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     .execution
                     .expression_has_generic_error_result(instruction, &self.calls[index].applications)
                     .map_err(|error| indexed_error(error, span))?;
-                self.calls[index].work.push(FrameWork::ExpressionBoundary {
+                self.calls[index].work.push(FrameWork::ExpressionBoundary(Box::new(WorkExpressionBoundaryState {
                     policy: ExpressionBoundaryPolicy::Capture { normalize_error_payload },
                     next,
-                });
+                })));
                 self.push_statement_block(index, body.block_id(), span)?;
             }
             ExprViewKind::ContextScope => {
@@ -6654,16 +6208,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("binary tag has a binary view")
                 };
+                let continuation = if self.evaluator.coverage.is_some() && matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    self.coverage_bool_left(index, op, left.raw(), right.raw(), value_span, next)
+                } else {
+                    FrameContinuation::BinaryLeft { op, right: right.raw(), span: value_span, next: self.evaluator.frame_scratch.take_continuation(next) }
+                };
                 self.push_expr(
                     index,
                     left.raw(),
                     value_span,
-                    FrameContinuation::BinaryLeft {
-                        op,
-                        right: right.raw(),
-                        span: value_span,
-                        next: Box::new(next),
-                    },
+                    continuation,
                 );
             }
             ExprViewKind::IfExpr => {
@@ -6697,12 +6251,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     value,
                     value_span,
-                    FrameContinuation::MatchExprValue {
+                    FrameContinuation::MatchExprValue(Box::new(MatchExprValueState {
                         instruction,
                         arms: arms.position(),
                         span: value_span,
                         next: Box::new(next),
-                    },
+                    })),
                 );
             }
             ExprViewKind::PatternIf => {
@@ -6819,12 +6373,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     base,
                     update_span,
-                    FrameContinuation::RecordUpdateBase {
+                    FrameContinuation::RecordUpdateBase(Box::new(RecordUpdateBaseState {
                         instruction,
                         position: updates.position(),
                         span: update_span,
                         next: Box::new(next),
-                    },
+                    })),
                 );
             }
             ExprViewKind::Record => {
@@ -7029,18 +6583,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     value.raw(),
                     value_span,
-                    FrameContinuation::CheckedValue {
+                    FrameContinuation::CheckedValue(Box::new(CheckedValueState {
                         instruction,
                         check,
                         span: value_span,
                         next: Box::new(next),
-                    },
+                    })),
                 );
             }
             ExprViewKind::CodecSchema => {
                 let super::ExprView::CodecSchema { op, format, input, check, span } = super::ExprView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))? else { unreachable!() };
                 let check = super::indexed_type_check(check, span)?;
-                self.push_expr(index, format.raw(), span, FrameContinuation::CodecSchemaFormat { op, input: input.raw(), check, span, next: Box::new(next) });
+                self.push_expr(index, format.raw(), span, FrameContinuation::CodecSchemaFormat(Box::new(CodecSchemaFormatState { op, input: input.raw(), check, span, next: Box::new(next) })));
             }
             ExprViewKind::Require => {
                 let super::ExprView::Require {
@@ -7058,11 +6612,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     value.raw(),
                     value_span,
-                    FrameContinuation::Require {
+                    FrameContinuation::Require(RequireState {
                         check,
                         span: value_span,
                         next: Box::new(next),
-                    },
+                    }),
                 );
             }
             ExprViewKind::Method => {
@@ -7086,20 +6640,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 // taken out of the slot rather than copied. Anything else — a
                 // nested call, a different destination — keeps the plain copy.
                 let consume = match &next {
-                    FrameContinuation::Assign {
-                        slot, op, check, ..
-                    } if *op == AssignOp::Set
-                        && check.is_none()
+                    FrameContinuation::Assign(state) if state.op == AssignOp::Set
+                        && state.check.is_none()
                         && !self
                             .evaluator
-                            .indexed_root_binds(&self.calls[index].slots, *slot)
+                            .indexed_root_binds(&self.calls[index].slots, state.slot)
                         && indexed_slot_read(
                             execution,
                             receiver,
                             value_span,
-                        )? == Some(*slot) =>
+                        )? == Some(state.slot) =>
                     {
-                        Some(*slot)
+                        Some(state.slot)
                     }
                     _ => None,
                 };
@@ -7107,14 +6659,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     receiver,
                     value_span,
-                    FrameContinuation::MethodReceiver {
+                    FrameContinuation::MethodReceiver(MethodReceiverState {
                         instruction,
                         position,
                         name,
                         span: value_span,
                         consume,
                         next: Box::new(next),
-                    },
+                    }),
                 );
             }
             ExprViewKind::DynamicCall | ExprViewKind::TypedCall => {
@@ -7143,14 +6695,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     callee,
                     value_span,
-                    FrameContinuation::DynamicCallee {
+                    FrameContinuation::DynamicCallee(Box::new(DynamicCalleeState {
                         instruction,
                         position,
                         values: Vec::with_capacity(capacity),
                         typed_kind,
                         span: value_span,
                         next: Box::new(next),
-                    },
+                    })),
                 );
             }
             ExprViewKind::Field => {
@@ -7185,13 +6737,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     base,
                     value_span,
-                    FrameContinuation::Field {
+                    FrameContinuation::Field(Box::new(FieldState {
                         instruction,
                         mode,
                         name,
                         span: value_span,
                         next: Box::new(next),
-                    },
+                    })),
                 );
             }
             ExprViewKind::Index => {
@@ -7278,16 +6830,22 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let capacity = args.len();
                 args.preflight()
                     .map_err(|error| indexed_error(error, value_span))?;
+                let first = args.next().transpose()
+                    .map_err(|error| indexed_error(error, value_span))?
+                    .map(call_argument_operand);
                 let position = args.position();
                 let kind = self.external_kind(index, qualified, span)?;
+                let mut values = self.evaluator.take_lowered_slots(0);
+                values.reserve(capacity);
                 self.push_static_arguments(
                     index,
                     instruction,
                     position,
+                    first,
                     LoweredFunctionKey::Qualified(qualified),
                     kind,
                     true,
-                    Vec::with_capacity(capacity),
+                    values,
                     value_span,
                     next,
                 )?;
@@ -7317,15 +6875,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 };
                 args.preflight()
                     .map_err(|error| indexed_error(error, value_span))?;
+                let first = args.next().transpose()
+                    .map_err(|error| indexed_error(error, value_span))?
+                    .map(call_argument_operand);
                 let position = args.position();
+                let values = self.evaluator.take_lowered_slots(0);
                 self.push_static_arguments(
                     index,
                     instruction,
                     position,
+                    first,
                     function,
                     kind,
                     false,
-                    Vec::new(),
+                    values,
                     value_span,
                     next,
                 )?;
@@ -7390,6 +6953,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let execution = self.calls[index].execution.thread_local();
         while let Some(item) = state.work.pop() {
             match item {
+                super::AssertionWork::CoverageOperand(span) => {
+                    self.evaluator.coverage_decision(execution.sources(), span, "bool", state.passed);
+                }
                 super::AssertionWork::Left { op, right } => {
                     if (op == BinaryOp::And && !state.passed)
                         || (op == BinaryOp::Or && state.passed)
@@ -7408,6 +6974,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             op,
                             left_failure: state.reached.take(),
                         });
+                        if self.evaluator.coverage.is_some() && let Some(span) = execution.statement_span(right) {
+                            state.work.push(super::AssertionWork::CoverageOperand(span));
+                        }
                         state.work.push(super::AssertionWork::Expr(right));
                     }
                 }
@@ -7451,6 +7020,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 op,
                                 right: right.raw(),
                             });
+                            if self.evaluator.coverage.is_some() && let Some(span) = execution.statement_span(left.raw()) {
+                                state.work.push(super::AssertionWork::CoverageOperand(span));
+                            }
                             state
                                 .work
                                 .push(super::AssertionWork::Expr(left.raw()));
@@ -7497,10 +7069,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 index,
                 message,
                 state.span,
-                FrameContinuation::AssertionMessage {
+                FrameContinuation::AssertionMessage(Box::new(AssertionMessageState {
                     failure,
                     span: state.span,
-                },
+                })),
             );
             Ok(())
         } else {
@@ -7534,7 +7106,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
         enum FrameOperation {
-            Binary(BinaryOp, u32, u32), IntByteAt(usize, u32, Option<u32>, Span),
+            // The operator's span blames a failing operation.
+            Binary(BinaryOp, u32, u32, Span), IntByteAt(usize, u32, Option<u32>, Span),
             BoolNot(u32),
         }
 
@@ -7548,8 +7121,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 | IntView::StrCountLinesSlot { .. }
                 | IntView::FieldSlot { .. }
                 | IntView::ListIndexSlot { .. } => None,
-                IntView::Binary { op, left, right } => {
-                    Some(FrameOperation::Binary(op, left.raw(), right.raw()))
+                IntView::Binary { op, left, right, span: op_span } => {
+                    Some(FrameOperation::Binary(op, left.raw(), right.raw(), op_span))
                 }
                 IntView::StrByteAtSlot {
                     slot,
@@ -7581,10 +7154,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     } else {
                         BinaryOp::Or
                     };
-                    Some(FrameOperation::Binary(op, left.raw(), right.raw()))
+                    Some(FrameOperation::Binary(op, left.raw(), right.raw(), span))
                 }
                 BoolView::IntCompare { op, left, right } => {
-                    Some(FrameOperation::Binary(op, left.raw(), right.raw()))
+                    Some(FrameOperation::Binary(op, left.raw(), right.raw(), span))
                 }
             },
             InstructionKind::Expr | InstructionKind::Stmt => {
@@ -7593,17 +7166,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         };
 
         match operation {
-            Some(FrameOperation::Binary(op, left, right)) => {
+            Some(FrameOperation::Binary(op, left, right, op_span)) => {
+                let continuation = if self.evaluator.coverage.is_some() && matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    self.coverage_bool_left(index, op, left, right, op_span, next)
+                } else {
+                    FrameContinuation::BinaryLeft { op, right, span: op_span, next: self.evaluator.frame_scratch.take_continuation(next) }
+                };
                 self.push_expr(
                     index,
                     left,
                     span,
-                    FrameContinuation::BinaryLeft {
-                        op,
-                        right,
-                        span,
-                        next: Box::new(next),
-                    },
+                    continuation,
                 );
             }
             Some(FrameOperation::IntByteAt(slot, index_expr, default, value_span)) => {
@@ -7687,7 +7260,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             };
         }
         match next {
-            FrameContinuation::Field { instruction, mode, name, span, next } => match value {
+            FrameContinuation::Field(state) => { let FieldState { instruction, mode, name, span, next } = *state; match value {
                 FrameValue::Value(base) => {
                     let base = match mode {
                         Some(crate::sema::wrapper_operation::WrapperMode::Optional) if matches!(base, LoweredValue::Null) => {
@@ -7712,7 +7285,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     self.push_value(index, FrameValue::Value(value), *next);
                 }
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
-            },
+            } },
             FrameContinuation::IndexBase {
                 instruction,
                 check,
@@ -7724,7 +7297,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     instruction,
                     span,
-                    FrameContinuation::IndexValue { base, check, span, key_span, next },
+                    FrameContinuation::IndexValue(Box::new(IndexValueState { base, check, span, key_span, next })),
                 ),
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
             },
@@ -7741,13 +7314,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             self.push_value(index, FrameValue::Value(value), *next);
                         }
                         crate::runtime::eval::indexed::full::PreparedIndexLiteral::MapKey { key, check } => {
-                            self.push_value(index, FrameValue::Value(LoweredValue::Int(key)), FrameContinuation::IndexValue { base, check, span, key_span, next });
+                            self.push_value(index, FrameValue::Value(LoweredValue::Int(key)), FrameContinuation::IndexValue(Box::new(IndexValueState { base, check, span, key_span, next })));
                         }
                     }
                 }
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
             },
-            FrameContinuation::IndexValue { base, check, span, key_span, next } => match value {
+            FrameContinuation::IndexValue(state) => { let IndexValueState { base, check, span, key_span, next } = *state; match value {
                 FrameValue::Value(value) => {
                     if check == PreparedIndexKeyCheck::FatalUInt {
                         let value = super::fatal_uint_key(self.evaluator, value, key_span)?;
@@ -7755,7 +7328,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         self.push_value(index, FrameValue::Value(value), *next);
                     } else if check == PreparedIndexKeyCheck::UInt && !crate::runtime::eval::type_view::value_matches_runtime_type(crate::runtime::eval::ValueView::Lowered(&value), &crate::sema::types::Type::UInt) {
                         let value = crate::runtime::eval::require::require_value(self.evaluator, value, &LoweredTypeCheck { ty: crate::sema::types::Type::UInt, name: Arc::from("UInt"), schema: None }, key_span);
-                        let next = FrameContinuation::IndexValue { base, check: PreparedIndexKeyCheck::Ordinary, span, key_span, next };
+                        let next = FrameContinuation::IndexValue(Box::new(IndexValueState { base, check: PreparedIndexKeyCheck::Ordinary, span, key_span, next }));
                         self.push_value(index, FrameValue::Value(value), FrameContinuation::Try { span: key_span, next: Box::new(next) });
                     } else {
                         let value = super::lowered_index_value(base, value, span)?;
@@ -7763,8 +7336,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     }
                 }
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
-            },
-            FrameContinuation::ModuleArguments {
+            } },
+            FrameContinuation::ModuleArguments(state) => { let ModuleArgumentsState {
                 op,
                 call_plan,
                 instruction,
@@ -7772,7 +7345,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 mut values,
                 span,
                 next,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(value) => {
                     values.push(Some(value));
                     self.step_module_arguments(
@@ -7787,8 +7360,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     )?;
                 }
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
-            },
-            FrameContinuation::UtilsCacheResult { key, span, next } => {
+            } },
+            FrameContinuation::UtilsCacheResult(state) => { let UtilsCacheResultState { key, span, next } = *state; {
                 let value = match value {
                     FrameValue::Value(value) => {
                         let result = self
@@ -7803,7 +7376,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     }
                 };
                 self.push_value(index, value, *next);
-            }
+            } }
             FrameContinuation::GuardInput {
                 target,
                 else_param_slot,
@@ -7861,12 +7434,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     .with_span(span));
                 }
             },
-            FrameContinuation::ParameterDefault {
+            FrameContinuation::ParameterDefault(state) => { let ParameterDefaultState {
                 slot,
                 kind,
                 check,
                 span,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(value) => {
                     validate_parameter_default(&value, kind, check.as_ref(), span)?;
                     self.calls[index].slots[slot] = value;
@@ -7875,7 +7448,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
+            } },
             FrameContinuation::Store(slot) => match value {
                 FrameValue::Value(value) => {
                     self.calls[index].slots[slot] = value;
@@ -7893,14 +7466,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
             },
-            FrameContinuation::Assign {
+            FrameContinuation::Assign(state) => { let AssignState {
                 slot,
                 op,
                 singleton,
                 check,
                 span,
                 transfers_resource,
-            } => match value {
+            } = state; match value {
                 FrameValue::Value(value) => {
                     self.check_context_assignment(index, slot, &value, span)?;
                     let owner_scope = self.calls[index].slot_scope(slot);
@@ -7943,7 +7516,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
+            } },
             FrameContinuation::AssignSelector(mut state) => match value {
                 FrameValue::Value(value) => {
                     state
@@ -8061,10 +7634,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Value(value) => {
                     match self.evaluator.enter_indexed_context_scope(kind, value, span) {
                         Ok(restore) => {
-                            self.calls[index].work.push(FrameWork::ExpressionBoundary {
+                            self.calls[index].work.push(FrameWork::ExpressionBoundary(Box::new(WorkExpressionBoundaryState {
                                 policy: ExpressionBoundaryPolicy::Scope(restore),
                                 next: *next,
-                            });
+                            })));
                             self.push_statement_block(index, body, span)?;
                         }
                         Err(error) => self.push_value(
@@ -8088,10 +7661,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         span: Some(span),
                     };
                     self.open_context_boundaries += 1;
-                    self.calls[index].work.push(FrameWork::ExpressionBoundary {
+                    self.calls[index].work.push(FrameWork::ExpressionBoundary(Box::new(WorkExpressionBoundaryState {
                         policy: ExpressionBoundaryPolicy::Context(context),
                         next: *next,
-                    });
+                    })));
                     self.push_statement_block(index, body, span)?;
                 }
                 FrameValue::Break(value) => {
@@ -8119,7 +7692,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Value(left) if op == BinaryOp::And || op == BinaryOp::Or => {
                     let left = lowered_condition_bool(left, span)?;
                     if (op == BinaryOp::And && !left) || (op == BinaryOp::Or && left) {
-                        self.push_value(index, FrameValue::Value(LoweredValue::Bool(left)), *next);
+                        let next = self.evaluator.frame_scratch.recycle_continuation(next, span);
+                        self.push_value(index, FrameValue::Value(LoweredValue::Bool(left)), next);
                     } else {
                         self.push_expr(
                             index,
@@ -8133,43 +7707,63 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     right,
                     span,
-                    FrameContinuation::BinaryRight {
+                    FrameContinuation::BinaryRight(BinaryRightState {
                         op,
                         left,
                         span,
                         next,
-                    },
+                    }),
                 ),
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
             },
-            FrameContinuation::BinaryRight {
+            FrameContinuation::BinaryRight(state) => { let BinaryRightState {
                 op,
                 left,
                 span,
                 next,
-            } => match value {
-                FrameValue::Value(right) => self.push_value(
-                    index,
-                    FrameValue::Value(lowered_binary_value(op, left, right, span)?),
-                    *next,
-                ),
+            } = state; match value {
+                FrameValue::Value(right) => {
+                    let value = lowered_binary_value(op, left, right, span)?;
+                    let next = self.evaluator.frame_scratch.recycle_continuation(next, span);
+                    self.push_value(index, FrameValue::Value(value), next);
+                }
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
+            } },
             FrameContinuation::BoolBinaryRight { next, span } => match value {
-                FrameValue::Value(value) => self.push_value(
-                    index,
-                    FrameValue::Value(LoweredValue::Bool(lowered_condition_bool(value, span)?)),
-                    *next,
-                ),
+                FrameValue::Value(value) => {
+                    let value = lowered_condition_bool(value, span)?;
+                    let next = self.evaluator.frame_scratch.recycle_continuation(next, span);
+                    self.push_value(index, FrameValue::Value(LoweredValue::Bool(value)), next);
+                }
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
             },
-            FrameContinuation::ApplyOperands {
+            FrameContinuation::CoverageBoolLeft(state) => { let CoverageBoolLeftState { op, left_span, right, right_span, span, next } = *state; match value {
+                FrameValue::Value(value) => {
+                    let value = lowered_condition_bool(value, span)?;
+                    if let Some(source_span) = left_span { self.evaluator.coverage_decision(self.calls[index].execution.sources(), source_span, "bool", value); }
+                    if (op == BinaryOp::And && !value) || (op == BinaryOp::Or && value) {
+                        self.push_value(index, FrameValue::Value(LoweredValue::Bool(value)), *next);
+                    } else {
+                        self.push_expr(index, right, span, FrameContinuation::CoverageBoolRight { operand_span: right_span, span, next });
+                    }
+                }
+                FrameValue::Break(value) => return self.complete_call(index, StmtFlow::Propagate(value)),
+            } },
+            FrameContinuation::CoverageBoolRight { operand_span, span, next } => match value {
+                FrameValue::Value(value) => {
+                    let value = lowered_condition_bool(value, span)?;
+                    if let Some(source_span) = operand_span { self.evaluator.coverage_decision(self.calls[index].execution.sources(), source_span, "bool", value); }
+                    self.push_value(index, FrameValue::Value(LoweredValue::Bool(value)), *next);
+                }
+                FrameValue::Break(value) => return self.complete_call(index, StmtFlow::Propagate(value)),
+            },
+            FrameContinuation::ApplyOperands(state) => { let ApplyOperandsState {
                 instruction,
                 tag,
                 position,
@@ -8178,7 +7772,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 mut values,
                 span,
                 next,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(value) => {
                     match (tag, position) {
                         (FullTag::ExprRange, 0) => {
@@ -8224,7 +7818,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             index,
                             child.id,
                             child.span,
-                            FrameContinuation::ApplyOperands {
+                            FrameContinuation::ApplyOperands(Box::new(ApplyOperandsState {
                                 instruction,
                                 tag,
                                 position: position + 1,
@@ -8233,7 +7827,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 values,
                                 span: child.span,
                                 next,
-                            },
+                            })),
                         );
                     } else {
                         let evaluator = &mut self.evaluator;
@@ -8252,7 +7846,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     self.push_value(index, FrameValue::Break(value), *next);
                 }
-            },
+            } },
             FrameContinuation::ProcessRun { state, next } => match value {
                 FrameValue::Value(value) => {
                     self.continue_process_run(index, state, value, *next)?;
@@ -8459,25 +8053,25 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     right,
                     span,
-                    FrameContinuation::AssertionComparisonRight {
+                    FrameContinuation::AssertionComparisonRight(Box::new(AssertionComparisonRightState {
                         state,
                         instruction,
                         op,
                         left,
                         span,
-                    },
+                    })),
                 ),
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
             },
-            FrameContinuation::AssertionComparisonRight {
+            FrameContinuation::AssertionComparisonRight(state) => { let AssertionComparisonRightState {
                 mut state,
                 instruction,
                 op,
                 left,
                 span,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(right) => {
                     let passed = crate::runtime::eval::lowered_ops::lowered_assertion_comparison(
                         op, &left, &right, span,
@@ -8499,8 +8093,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
-            FrameContinuation::AssertionMessage { failure, span } => match value {
+            } },
+            FrameContinuation::AssertionMessage(state) => { let AssertionMessageState { failure, span } = *state; match value {
                 FrameValue::Value(LoweredValue::Str(text)) => self.finish_assertion_failure(
                     index,
                     failure,
@@ -8523,17 +8117,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
-            FrameContinuation::IfExpr {
+            } },
+            FrameContinuation::IfExpr(state) => { let IfExprState {
                 instruction,
                 position,
                 current_body,
                 else_value,
                 span,
                 next,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(value) => {
                     if lowered_condition_bool(value, span)? {
+                        if self.evaluator.coverage.is_some() {
+                            self.evaluator.cover_expression_selection(&self.calls[index].execution, instruction, current_body, span)?;
+                        }
                         self.push_expr(index, current_body, span, *next);
                     } else {
                         self.if_expr_condition_step(
@@ -8549,16 +8146,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
-            FrameContinuation::StatementIf {
+            } },
+            FrameContinuation::StatementIf(state) => { let StatementIfState {
                 instruction,
                 position,
                 body,
                 else_body,
                 span,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(value) => {
                     if lowered_condition_bool(value, span)? {
+                        if self.evaluator.coverage.is_some() { self.cover_statement_if(index, instruction, Some(body), span)?; }
                         self.push_statement_block(index, body, span)?;
                     } else {
                         let (branch, position) = statement_if_branch(
@@ -8572,35 +8170,39 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 index,
                                 condition,
                                 span,
-                                FrameContinuation::StatementIf {
+                                FrameContinuation::StatementIf(Box::new(StatementIfState {
                                     instruction,
                                     position,
                                     body,
                                     else_body,
                                     span,
-                                },
+                                })),
                             );
-                        } else if let Some(body) = else_body {
-                            self.push_statement_block(index, body, span)?;
+                        } else {
+                            if self.evaluator.coverage.is_some() { self.cover_statement_if(index, instruction, else_body, span)?; }
+                            if let Some(body) = else_body {
+                                self.push_statement_block(index, body, span)?;
+                            }
                         }
                     }
                 }
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
-            FrameContinuation::PatternIf {
+            } },
+            FrameContinuation::PatternIf(state) => { let PatternIfState {
                 instruction,
                 position,
                 body,
                 else_body,
                 span,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
                 FrameValue::Value(value) => {
                     if lowered_condition_bool(value, span)? {
+                        if self.evaluator.coverage.is_some() { self.cover_statement_if(index, instruction, Some(body), span)?; }
                         self.push_statement_block(index, body, span)?;
                     } else {
                         self.close_pattern_scope(index)?;
@@ -8613,14 +8215,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         )?;
                     }
                 }
-            },
-            FrameContinuation::ExprPatternIf {
+            } },
+            FrameContinuation::ExprPatternIf(state) => { let ExprPatternIfState {
                 instruction,
                 position,
                 span,
                 next,
                 step,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
@@ -8637,13 +8239,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 index,
                                 body,
                                 span,
-                                FrameContinuation::ExprPatternIf {
+                                FrameContinuation::ExprPatternIf(Box::new(ExprPatternIfState {
                                     instruction,
                                     position,
                                     span,
                                     next,
                                     step: ExprPatternIfStep::ExpressionValue,
-                                },
+                                })),
                             );
                         } else {
                             self.close_pattern_scope(index)?;
@@ -8670,10 +8272,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         self.push_value(index, FrameValue::Value(value), *next);
                     }
                 },
-            },
+            } },
             FrameContinuation::PatternWhile { body, span } => match value {
                 FrameValue::Value(value) => {
-                    if lowered_condition_bool(value, span)? {
+                    let passed = lowered_condition_bool(value, span)?;
+                    if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", passed); }
+                    if passed {
                         self.push_statement_block(index, body, span)?;
                     } else {
                         self.close_pattern_scope(index)?;
@@ -8701,12 +8305,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         LoweredValue::Stream(stream)
                             if stream.source.is_some() || stream.script().is_some() =>
                         {
-                            self.calls[index].work.push(FrameWork::ForStream {
+                            self.calls[index].work.push(FrameWork::ForStream(WorkForStreamState {
                                 target,
                                 stream: *stream,
                                 body,
                                 span,
-                            });
+                            }));
                             return Ok(());
                         }
                         value => value,
@@ -8763,6 +8367,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     )?;
                     match pipeline {
                         ControlFlow::Continue(pipeline) => {
+                            self.pipeline_frame_bound = self.pipeline_frame_bound.max(index + 1);
                             self.calls[index].work.push(FrameWork::ForPipeline {
                                 slot,
                                 pipeline: Box::new(pipeline),
@@ -8784,11 +8389,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     let pipeline = IndexedStageEngine::new_frame(
                         input, *stages, span,
                     )?;
-                    self.calls[index].work.push(FrameWork::StageValue {
+                    self.pipeline_frame_bound = self.pipeline_frame_bound.max(index + 1);
+                    self.calls[index].work.push(FrameWork::StageValue(Box::new(WorkStageValueState {
                         pipeline: Box::new(pipeline),
                         span,
                         next: *next,
-                    });
+                    })));
                 }
                 FrameValue::Break(value) => {
                     self.push_value(index, FrameValue::Break(value), *next);
@@ -8833,7 +8439,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 span,
             } => match value {
                 FrameValue::Value(value) => {
-                    if lowered_condition_bool(value, span)? {
+                    let passed = lowered_condition_bool(value, span)?;
+                    if self.evaluator.coverage.is_some()
+                        && let Some(source_span) = self.calls[index].execution.statement_span(condition)
+                    {
+                        self.evaluator.coverage_decision(self.calls[index].execution.sources(), source_span, "loop", passed);
+                    }
+                    if passed {
                         self.calls[index].work.push(FrameWork::While {
                             condition,
                             body,
@@ -8872,21 +8484,23 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         lowered_tag_key(&value)
                     };
                     let body = indexed_str_tag_statement_match_arm(view, key, span)?;
+                    if self.evaluator.coverage.is_some() { self.cover_statement_match(index, instruction, body, span)?; }
                     self.push_statement_block(index, body, span)?;
                 }
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
             },
-            FrameContinuation::MatchGuard {
+            FrameContinuation::MatchGuard(state) => { let MatchGuardState {
                 instruction,
                 position,
                 body,
                 value: match_value,
                 span,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(value) => {
                     if lowered_condition_bool(value, span)? {
+                        if self.evaluator.coverage.is_some() { self.cover_statement_match(index, instruction, body, span)?; }
                         self.push_statement_block(index, body, span)?;
                     } else {
                         self.select_match_arm(
@@ -8901,13 +8515,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
-            FrameContinuation::MatchExprValue {
+            } },
+            FrameContinuation::MatchExprValue(state) => { let MatchExprValueState {
                 instruction,
                 arms,
                 next,
                 span,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(value) => {
                     // A `match` on an `Err` handles it: whatever an arm
                     // produces, even an equal error, is not the failure the
@@ -8920,7 +8534,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
+            } },
             FrameContinuation::StrTagMatch {
                 instruction,
                 span,
@@ -8939,22 +8553,28 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         lowered_tag_key(&value)
                     };
                     let arm = indexed_str_tag_match_arm(view, key, span)?;
+                    if self.evaluator.coverage.is_some() {
+                        self.evaluator.cover_expression_selection(&self.calls[index].execution, instruction, arm, span)?;
+                    }
                     self.push_expr(index, arm, span, *next);
                 }
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
             },
-            FrameContinuation::MatchExprGuard {
+            FrameContinuation::MatchExprGuard(state) => { let MatchExprGuardState {
                 instruction,
                 arms,
                 value: match_value,
                 body,
                 span,
                 next,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(value) => {
                     if matches!(value, LoweredValue::Bool(true)) {
+                        if self.evaluator.coverage.is_some() {
+                            self.evaluator.cover_expression_selection(&self.calls[index].execution, instruction, body, span)?;
+                        }
                         self.push_expr(index, body, span, *next);
                     } else {
                         self.select_expr_match_arm(
@@ -8970,7 +8590,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
+            } },
             FrameContinuation::BreakLoop { transfers_resource } => match value {
                 FrameValue::Value(value) => {
                     return self.break_loop(index, Some(value), transfers_resource);
@@ -8998,14 +8618,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
             },
-            FrameContinuation::DynamicCallee {
+            FrameContinuation::DynamicCallee(state) => { let DynamicCalleeState {
                 instruction,
                 position,
                 values,
                 typed_kind,
                 span,
                 next,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(callee) => {
                     if let Some(kind) = typed_kind {
                         super::indexed_typed_callee_kind(&callee, kind, span)?;
@@ -9025,8 +8645,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
-            FrameContinuation::DynamicArguments {
+            } },
+            FrameContinuation::DynamicArguments(state) => { let DynamicArgumentsState {
                 callee,
                 instruction,
                 position,
@@ -9035,7 +8655,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 mut group_ends,
                 span,
                 next,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(value) => {
                     append_call_argument(&mut values, mode.runtime_kind(), value, span)?;
                     group_ends.push(values.len());
@@ -9053,8 +8673,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
-            FrameContinuation::CallArguments {
+            } },
+            FrameContinuation::CallArguments(state) => { let CallArgumentsState {
                 function,
                 kind,
                 external,
@@ -9064,13 +8684,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 mut values,
                 span,
                 next,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(value) => {
                     append_call_argument(&mut values, mode.runtime_kind(), value, span)?;
                     self.push_static_arguments(
                         index,
                         instruction,
                         position,
+                        None,
                         function,
                         kind,
                         external,
@@ -9082,7 +8703,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
+            } },
             FrameContinuation::WrapOk(next) => match value {
                 FrameValue::Value(value) => self.push_value(
                     index,
@@ -9111,7 +8732,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             index,
                             cause,
                             span,
-                            FrameContinuation::AttachErrCause { error, span, next },
+                            FrameContinuation::AttachErrCause(Box::new(AttachErrCauseState { error, span, next })),
                         );
                     } else {
                         self.push_value(
@@ -9125,7 +8746,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
             },
-            FrameContinuation::AttachErrCause { error, span, next } => match value {
+            FrameContinuation::AttachErrCause(state) => { let AttachErrCauseState { error, span, next } = *state; match value {
                 FrameValue::Value(cause) => self.push_value(
                     index,
                     FrameValue::Value(lowered_err_with_cause(error, Some(cause), span)?),
@@ -9134,9 +8755,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
+            } },
             FrameContinuation::Try { span, next } => match value {
                 FrameValue::Value(value) => {
+                    if self.evaluator.coverage.is_some() { self.evaluator.coverage_try(self.calls[index].execution.sources(), span, &value); }
                     match self.evaluator.indexed_question_value(value, span)? {
                         Ok(value) => self.push_value(index, FrameValue::Value(value), *next),
                         Err(value) => {
@@ -9167,7 +8789,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
             },
-            FrameContinuation::CheckedValue { instruction, check, span, next } => match value {
+            FrameContinuation::CheckedValue(state) => { let CheckedValueState { instruction, check, span, next } = *state; match value {
                 FrameValue::Value(value) => {
                     match super::finish_checked_value(self.evaluator, &self.calls[index].execution, &self.calls[index].applications, instruction, &check, value, span)? {
                         super::CheckedValueOutcome::Value(value) => self.push_value(index, FrameValue::Value(value), *next),
@@ -9175,19 +8797,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     }
                 }
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
-            },
-            FrameContinuation::CodecSchemaFormat { op, input, check, span, next } => match value {
-                FrameValue::Value(format) => self.push_expr(index, input, span, FrameContinuation::CodecSchemaInput { op, format, check, span, next }),
+            } },
+            FrameContinuation::CodecSchemaFormat(state) => { let CodecSchemaFormatState { op, input, check, span, next } = *state; match value {
+                FrameValue::Value(format) => self.push_expr(index, input, span, FrameContinuation::CodecSchemaInput(Box::new(CodecSchemaInputState { op, format, check, span, next }))),
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
-            },
-            FrameContinuation::CodecSchemaInput { op, format, check, span, next } => match value {
+            } },
+            FrameContinuation::CodecSchemaInput(state) => { let CodecSchemaInputState { op, format, check, span, next } = *state; match value {
                 FrameValue::Value(input) => {
                     let value = self.evaluator.eval_lowered_codec_schema(op, format, input, &check, span)?;
                     self.push_value(index, FrameValue::Value(value), *next);
                 }
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
-            },
-            FrameContinuation::Require { check, span, next } => match value {
+            } },
+            FrameContinuation::Require(state) => { let RequireState { check, span, next } = state; match value {
                 FrameValue::Value(value) => {
                     let value = super::super::super::require::require_value(
                         self.evaluator,
@@ -9198,8 +8820,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     self.push_value(index, FrameValue::Value(value), *next);
                 }
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
-            },
-            FrameContinuation::MethodReceiver {
+            } },
+            FrameContinuation::MethodReceiver(state) => { let MethodReceiverState {
                 instruction,
                 position,
                 name,
@@ -9207,7 +8829,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 consume,
                 next,
                 ..
-            } => match value {
+            } = state; match value {
                 FrameValue::Value(receiver) => {
                     self.push_method_arguments(
                         index,
@@ -9224,17 +8846,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
-            FrameContinuation::MethodArg {
+            } },
+            FrameContinuation::MethodArg(state) => { let MethodArgState {
                 instruction,
                 position,
-                name,
                 receiver,
-                consume,
                 mut values,
                 span,
-                next,
-            } => match value {
+                tail,
+            } = state; let MethodArgTail { name, consume, next } = *tail; match value {
                 FrameValue::Value(value) => {
                     values.push(value);
                     self.push_method_arguments(
@@ -9246,13 +8866,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         consume,
                         values,
                         span,
-                        *next,
+                        next,
                     )?;
                 }
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
+            } },
             FrameContinuation::FmtValue {
                 mut state,
                 span,
@@ -9347,12 +8967,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
             },
-            FrameContinuation::RecordUpdateBase {
+            FrameContinuation::RecordUpdateBase(state) => { let RecordUpdateBaseState {
                 instruction,
                 position,
                 span,
                 next,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(base) => {
                     if let Some((path, operand, field_span, position)) = record_update_at(
                         &self.calls[index].execution,
@@ -9364,7 +8984,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             index,
                             operand,
                             field_span,
-                            FrameContinuation::RecordUpdateItems {
+                            FrameContinuation::RecordUpdateItems(Box::new(RecordUpdateItemsState {
                                 instruction,
                                 position,
                                 path,
@@ -9373,7 +8993,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 values: Vec::new(),
                                 span,
                                 next,
-                            },
+                            })),
                         );
                     } else {
                         self.push_value(index, FrameValue::Value(base), *next);
@@ -9382,8 +9002,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
-            FrameContinuation::RecordUpdateItems {
+            } },
+            FrameContinuation::RecordUpdateItems(state) => { let RecordUpdateItemsState {
                 instruction,
                 position,
                 path,
@@ -9392,7 +9012,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 mut values,
                 span,
                 next,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(value) => {
                     values.push((path, value, field_span));
                     if let Some((path, operand, field_span, position)) = record_update_at(
@@ -9405,7 +9025,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             index,
                             operand,
                             field_span,
-                            FrameContinuation::RecordUpdateItems {
+                            FrameContinuation::RecordUpdateItems(Box::new(RecordUpdateItemsState {
                                 instruction,
                                 position,
                                 path,
@@ -9414,7 +9034,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 values,
                                 span,
                                 next,
-                            },
+                            })),
                         );
                     } else {
                         self.push_value(
@@ -9427,7 +9047,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
+            } },
             FrameContinuation::RecordItems { mut state, next } => match value {
                 FrameValue::Value(value) => {
                     let mut entries = indexed_record_literal_view_at(
@@ -9464,11 +9084,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
             },
-            FrameContinuation::ListCompIter {
+            FrameContinuation::ListCompIter(state) => { let ListCompIterState {
                 mut state,
                 active,
                 next,
-            } => match value {
+            } = *state; match value {
                 FrameValue::Value(value @ LoweredValue::ResultErr(_)) => {
                     let Err(value) = self.evaluator.indexed_question_value(value, active.span)? else {
                         unreachable!("a Result error retains its propagation");
@@ -9539,7 +9159,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameValue::Break(value) => {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
-            },
+            } },
             FrameContinuation::ListCompCondition { state, span, next } => match value {
                 FrameValue::Value(value) => {
                     if lowered_condition_bool(value, span)? {
@@ -9730,14 +9350,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .rposition(|work| {
                 matches!(
                     work,
-                    FrameWork::ExpressionBoundary {
-                        policy: ExpressionBoundaryPolicy::Value
-                            | ExpressionBoundaryPolicy::Context(_)
-                            | ExpressionBoundaryPolicy::Capture { .. }
-                            | ExpressionBoundaryPolicy::Retry(_)
-                            | ExpressionBoundaryPolicy::Scope(_),
-                        ..
-                    }
+                    FrameWork::ExpressionBoundary(_)
                 )
             })
         else {
@@ -9752,10 +9365,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         };
         if matches!(
             &self.calls[index].work[boundary],
-            FrameWork::ExpressionBoundary {
-                policy: ExpressionBoundaryPolicy::Scope(_),
-                ..
-            }
+            FrameWork::ExpressionBoundary(state) if matches!(state.policy, ExpressionBoundaryPolicy::Scope(_))
         ) && Evaluator::context_scope_value_escapes(&value)
         {
             return Err(RuntimeError::new(
@@ -9876,10 +9486,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 .iter()
                 .rev()
                 .filter_map(|work| match work {
-                    FrameWork::ExpressionBoundary {
-                        policy: ExpressionBoundaryPolicy::Context(context),
-                        ..
-                    } => Some(context.clone()),
+                    FrameWork::ExpressionBoundary(state) => match &state.policy { ExpressionBoundaryPolicy::Context(context) => Some(context.clone()), _ => None },
                     _ => None,
                 })
                 .collect::<Vec<_>>();
@@ -9900,10 +9507,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .iter()
             .rev()
             .filter_map(|work| match work {
-                FrameWork::ExpressionBoundary {
-                    policy: ExpressionBoundaryPolicy::Context(context),
-                    ..
-                } => Some(context.clone()),
+                FrameWork::ExpressionBoundary(state) => match &state.policy { ExpressionBoundaryPolicy::Context(context) => Some(context.clone()), _ => None },
                 _ => None,
             })
             .collect();
@@ -10039,11 +9643,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     iter.raw(),
                     span,
-                    FrameContinuation::ListCompIter {
+                    FrameContinuation::ListCompIter(Box::new(ListCompIterState {
                         state,
                         active,
                         next,
-                    },
+                    })),
                 );
             }
             Some(CompQualifierView::If { condition, span }) => self.push_expr(
@@ -10215,7 +9819,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     argument,
                     span,
-                    FrameContinuation::ModuleArguments {
+                    FrameContinuation::ModuleArguments(Box::new(ModuleArgumentsState {
                         op,
                         call_plan,
                         instruction,
@@ -10223,7 +9827,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         values,
                         span,
                         next: Box::new(next),
-                    },
+                    })),
                 );
                 return Ok(());
             }
@@ -10301,11 +9905,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             resolved,
             call_values,
             span,
-            FrameContinuation::UtilsCacheResult {
+            FrameContinuation::UtilsCacheResult(Box::new(UtilsCacheResultState {
                 key,
                 span,
                 next: Box::new(next),
-            },
+            })),
         )?;
         Ok(None)
     }
@@ -10612,10 +10216,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let mut active = Vec::with_capacity(expected);
         'calls: for call in &self.calls {
             for work in &call.work {
-                if let FrameWork::ExpressionBoundary {
-                    policy: ExpressionBoundaryPolicy::Context(context),
-                    ..
-                } = work
+                if let FrameWork::ExpressionBoundary(state) = work
+                    && let ExpressionBoundaryPolicy::Context(context) = &state.policy
                 {
                     active.push(context.clone());
                     if active.len() == expected {
@@ -10955,6 +10557,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 CallableKind::Proc => TraceKind::ProcExit,
                 CallableKind::Stream => TraceKind::StreamExit,
             };
+            if matches!(kind, CallableKind::Proc | CallableKind::Pure) { self.evaluator.profile_exit(); }
             if self.evaluator.trace_enabled {
                 let name = function.display_name();
                 self.evaluator.trace_exit_with_definition(
@@ -10972,6 +10575,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             let value = capture_checked_error(error)?;
             match call.return_to {
                 Some(next) => {
+                    let next = self.evaluator.frame_scratch.recycle_continuation(next, call.call_span);
                     let parent = self.calls.len() - 1;
                     self.refresh_caller_bindings(parent, call.call_span)?;
                     self.push_value(parent, FrameValue::Value(value), next);
@@ -10980,10 +10584,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             return Ok(());
         }
-        if let Some(FrameContinuation::UtilsCacheResult { span, .. }) =
-            call.return_to.as_ref()
+        if let Some(FrameContinuation::UtilsCacheResult(state)) =
+            call.return_to.as_deref()
         {
-            self.evaluator.trace_lowered_utils_cache_result(*span);
+            self.evaluator.trace_lowered_utils_cache_result(state.span);
         }
         if is_function && let Some(error) = self.pending_error.as_mut() {
             error.scope_cleanup = false;
@@ -11101,6 +10705,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 CallableKind::Stream => TraceKind::StreamExit,
         };
         self.evaluator.call_stack.pop();
+        if matches!(kind, CallableKind::Proc | CallableKind::Pure) { self.evaluator.profile_exit(); }
         if self.evaluator.trace_enabled {
             let name = function.display_name();
             self.evaluator.trace_exit(
@@ -11128,7 +10733,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         };
         drop(call._binding_namespace_lease.take());
         self.evaluator.prune_binding_values();
-        match (call.return_to, value) {
+        let return_to = call.return_to.map(|next| self.evaluator.frame_scratch.recycle_continuation(next, call.call_span));
+        match (return_to, value) {
             (Some(next), Ok(value)) => {
                 let parent = self.calls.len() - 1;
                 self.refresh_caller_bindings(parent, call.call_span)?;
@@ -11137,8 +10743,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             (Some(next), Err(error)) => {
                 let parent = self.calls.len() - 1;
                 self.refresh_caller_bindings(parent, call.call_span)?;
-                if let FrameContinuation::UtilsCacheResult { span, .. } = next {
-                    self.evaluator.trace_lowered_utils_cache_result(span);
+                if let FrameContinuation::UtilsCacheResult(state) = next {
+                    self.evaluator.trace_lowered_utils_cache_result(state.span);
                 }
                 self.begin_error_unwind(error);
             }
@@ -11234,15 +10840,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     guard,
                     span,
-                    FrameContinuation::MatchGuard {
+                    FrameContinuation::MatchGuard(Box::new(MatchGuardState {
                         instruction,
                         position,
                         body,
                         value,
                         span,
-                    },
+                    })),
                 );
             } else {
+                if self.evaluator.coverage.is_some() { self.cover_statement_match(index, instruction, body, span)?; }
                 self.push_statement_block(index, body, span)?;
             }
             return Ok(());
@@ -11260,9 +10867,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
     ) -> Result<(), RuntimeError> {
         self.evaluator.service_pending_signal(span)?;
-        if self.evaluator.shutting_down() || item_index == items.len() {
+        if self.evaluator.shutting_down() {
             return Ok(());
         }
+        if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", item_index != items.len()); }
+        if item_index == items.len() { return Ok(()); }
         bind_lowered_comp_target(
             &target,
             items[item_index].clone(),
@@ -11290,6 +10899,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
     ) -> Result<(), RuntimeError> {
         if let Some((bytes, _, end)) = lowered_bytes_parts(&text) {
+            if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", cursor < end); }
             if cursor >= end {
                 return Ok(());
             }
@@ -11324,6 +10934,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     .with_span(span),
             );
         };
+        if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", cursor < end); }
         if cursor >= end {
             return Ok(());
         }
@@ -11445,21 +11056,21 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .as_ref()
             .expect("retry schedule was just built")
             .max_attempts();
-        self.start_retry_attempt(index, state, next)
+        self.start_retry_attempt(index, state, *next)
     }
 
     fn start_retry_attempt(
         &mut self,
         index: usize,
         state: Box<RetryFrameState>,
-        next: Box<FrameContinuation>,
+        next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
         let body = state.body;
         let span = state.span;
-        self.calls[index].work.push(FrameWork::ExpressionBoundary {
+        self.calls[index].work.push(FrameWork::ExpressionBoundary(Box::new(WorkExpressionBoundaryState {
             policy: ExpressionBoundaryPolicy::Retry(state),
-            next: *next,
-        });
+            next,
+        })));
         self.push_statement_block(index, body, span)
     }
 
@@ -11483,7 +11094,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let value = match value {
             LoweredValue::ResultOk(value) => *value,
             LoweredValue::ResultErr(error) => {
-                return self.fail_retry_attempt(index, state, *error, traceback, Box::new(next));
+                return self.fail_retry_attempt(index, state, *error, traceback, next);
             }
             value => value,
         };
@@ -11511,7 +11122,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         mut state: Box<RetryFrameState>,
         error: Value,
         traceback: Option<Traceback>,
-        next: Box<FrameContinuation>,
+        next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
         let error_value = LoweredValue::Error(Box::new(error));
         let selected = match state.pattern {
@@ -11578,7 +11189,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &mut self,
         index: usize,
         mut state: Box<RetryFrameState>,
-        next: Box<FrameContinuation>,
+        next: FrameContinuation,
     ) {
         let error = state
             .last_error
@@ -11588,7 +11199,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.push_value(
             index,
             FrameValue::Value(LoweredValue::ResultErr(Box::new(error))),
-            *next,
+            next,
         );
     }
 
@@ -11601,7 +11212,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 FrameWork::ForScalars { .. }
                     | FrameWork::ForMap { .. }
                     | FrameWork::ForItems { .. }
-                    | FrameWork::ForStream { .. }
+                    | FrameWork::ForStream(_)
                     | FrameWork::ForPipeline { .. }
                     | FrameWork::ForStrLines { .. }
                     | FrameWork::While { .. }
@@ -11659,10 +11270,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     _ => None,
                 };
                 if let Some(next) = completion {
-                    self.calls[index].work[loop_index] = FrameWork::Value {
+                    self.calls[index].work[loop_index] = FrameWork::Value(WorkValueState {
                         value: FrameValue::Value(value.unwrap_or(LoweredValue::Unit)),
                         next: *next,
-                    };
+                    });
                     self.discard_work_from(index, loop_index + 1)
                 } else {
                     self.discard_work_from(index, loop_index)
@@ -11690,48 +11301,81 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
     }
 
-    fn step_for_stream(
-        &mut self,
-        index: usize,
-        target: Box<LoweredCompTarget>,
-        mut stream: StreamValue,
-        body: u32,
-        span: Span,
-    ) -> Result<(), RuntimeError> {
-        self.evaluator.service_pending_signal(span)?;
+    fn pop_for_stream(&mut self, index: usize) -> WorkForStreamState {
+        match self.calls[index].work.pop() {
+            Some(FrameWork::ForStream(state)) => state,
+            _ => unreachable!("stream loop work is on top"),
+        }
+    }
+
+    fn step_for_stream(&mut self, index: usize) -> Result<(), RuntimeError> {
+        let span = match self.calls[index].work.last() {
+            Some(FrameWork::ForStream(state)) => state.span,
+            _ => unreachable!("stream loop work is on top"),
+        };
+        if let Err(error) = self.evaluator.service_pending_signal(span) {
+            self.pop_for_stream(index);
+            return Err(error);
+        }
         if self.evaluator.shutting_down() {
-            self.cancel_stream_with_bindings(index, &mut stream, span)?;
+            let mut state = self.pop_for_stream(index);
+            self.cancel_stream_with_bindings(index, &mut state.stream, span)?;
             return Ok(());
         }
-        self.publish_caller_bindings(index, span)?;
-        let next = self.evaluator.stream_next(&mut stream, span);
-        self.refresh_caller_bindings(index, span)?;
-        let Some(value) = next? else {
+        let publish = match self.calls[index].work.last() {
+            Some(FrameWork::ForStream(state)) => {
+                self.evaluator.stream_pull_observes_bindings(&state.stream)
+            }
+            _ => unreachable!("stream loop work is on top"),
+        };
+        if publish && let Err(error) = self.publish_caller_bindings(index, span) {
+            self.pop_for_stream(index);
+            return Err(error);
+        }
+        let next = match self.calls[index].work.last_mut() {
+            Some(FrameWork::ForStream(state)) => self.evaluator.stream_next(&mut state.stream, span),
+            _ => unreachable!("stream loop work is on top"),
+        };
+        if publish && let Err(error) = self.refresh_caller_bindings(index, span) {
+            self.pop_for_stream(index);
+            return Err(error);
+        }
+        let next = match next {
+            Ok(next) => next,
+            Err(error) => {
+                self.pop_for_stream(index);
+                return Err(error);
+            }
+        };
+        if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", next.is_some()); }
+        let Some(value) = next else {
+            self.pop_for_stream(index);
             return Ok(());
         };
         let Some(item) = lowered_value_from_runtime_any(&value) else {
+            self.pop_for_stream(index);
             return Err(RuntimeError::new(
                 "type-error",
                 format!("stream produced unsupported {}", value.type_name()),
             )
             .with_span(span));
         };
-        if let Err(error) =
-            bind_lowered_comp_target(&target, item, &mut self.calls[index].slots, span)
-        {
-            self.cancel_stream_with_bindings(index, &mut stream, span)?;
+        let call = &mut self.calls[index];
+        let (bound, body) = match call.work.last() {
+            Some(FrameWork::ForStream(state)) => (
+                bind_lowered_comp_target(&state.target, item, &mut call.slots, span),
+                state.body,
+            ),
+            _ => unreachable!("stream loop work is on top"),
+        };
+        if let Err(error) = bound {
+            let mut state = self.pop_for_stream(index);
+            self.cancel_stream_with_bindings(index, &mut state.stream, span)?;
             return Err(error);
         }
-        // Re-arm before running the body, so a `continue` reaches the next item
-        // and a `break` discards this item and stops the producer.
-        self.calls[index].work.push(FrameWork::ForStream {
-            target,
-            stream,
-            body,
-            span,
-        });
-        self.push_statement_block(index, body, span)?;
-        Ok(())
+        // The loop work stays below the body, so a `continue` reaches the
+        // next item and a `break` discards this item and stops the producer.
+        self.push_statement_block(index, body, span)
     }
 
     fn step_for_pipeline(
@@ -11767,6 +11411,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.refresh_caller_bindings(index, span)?;
         match pulled {
             Ok(IndexedSerialStep::Item(Some(item))) => {
+                if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", true); }
                 self.calls[index].slots[slot] = item;
                 self.calls[index].work.push(FrameWork::ForPipeline {
                     slot,
@@ -11777,6 +11422,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.push_statement_block(index, body, span)
             }
             Ok(IndexedSerialStep::Item(None)) => {
+                if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", false); }
                 self.with_caller_bindings(index, span, |evaluator| {
                     pipeline.finish(evaluator, None)
                 })
@@ -11868,20 +11514,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Ok(())
             }
             Ok(IndexedStageStep::Expr(expression)) => {
-                self.calls[index].work.push(FrameWork::StageValue {
+                self.calls[index].work.push(FrameWork::StageValue(Box::new(WorkStageValueState {
                     pipeline,
                     span,
                     next,
-                });
+                })));
                 self.push_expr(index, expression, span, FrameContinuation::StageResult);
                 Ok(())
             }
             Ok(IndexedStageStep::Block(block)) => {
-                self.calls[index].work.push(FrameWork::StageValue {
+                self.calls[index].work.push(FrameWork::StageValue(Box::new(WorkStageValueState {
                     pipeline,
                     span,
                     next,
-                });
+                })));
                 self.push_statement_block(index, block, span)
             }
             Ok(IndexedStageStep::Break(value)) => {
@@ -11919,7 +11565,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     ) {
         match self.calls[index].work.last_mut() {
             Some(FrameWork::ForPipeline { pipeline, .. }) => pipeline.resume(result),
-            Some(FrameWork::StageValue { pipeline, .. }) => pipeline.resume(result),
+            Some(FrameWork::StageValue(state)) => state.pipeline.resume(result),
             _ => unreachable!("stage expression continuation follows its frame work"),
         }
     }
@@ -11961,16 +11607,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     guard,
                     span,
-                    FrameContinuation::MatchExprGuard {
+                    FrameContinuation::MatchExprGuard(Box::new(MatchExprGuardState {
                         instruction,
                         arms,
                         value,
                         body,
                         span,
                         next: Box::new(next),
-                    },
+                    })),
                 );
             } else {
+                if self.evaluator.coverage.is_some() {
+                    self.evaluator.cover_expression_selection(&self.calls[index].execution, instruction, body, span)?;
+                }
                 self.push_expr(index, body, span, next);
             }
             return Ok(());
@@ -12092,17 +11741,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     }
 
     fn push_expr(&mut self, index: usize, instruction: u32, span: Span, next: FrameContinuation) {
-        self.calls[index].work.push(FrameWork::Expr {
+        self.calls[index].work.push(FrameWork::Expr(WorkExprState {
             instruction,
             span,
             next,
-        });
+        }));
     }
 
     fn push_value(&mut self, index: usize, value: FrameValue, next: FrameContinuation) {
         self.calls[index]
             .work
-            .push(FrameWork::Value { value, next });
+            .push(FrameWork::Value(WorkValueState { value, next }));
     }
 
     /// Opens the owned scope of one pattern condition and its body: the
@@ -12191,13 +11840,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             index,
             condition,
             span,
-            FrameContinuation::ExprPatternIf {
+            FrameContinuation::ExprPatternIf(Box::new(ExprPatternIfState {
                 instruction,
                 position,
                 span,
                 next,
                 step: ExprPatternIfStep::Condition,
-            },
+            })),
         );
         Ok(())
     }
@@ -12238,16 +11887,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 index,
                 condition,
                 span,
-                FrameContinuation::IfExpr {
+                FrameContinuation::IfExpr(Box::new(IfExprState {
                     instruction,
                     position,
                     current_body,
                     else_value,
                     span,
                     next,
-                },
+                })),
             );
         } else {
+            if self.evaluator.coverage.is_some() {
+                self.evaluator.cover_expression_selection(&self.calls[index].execution, instruction, else_value, span)?;
+            }
             self.push_expr(index, else_value, span, *next);
         }
         Ok(())
@@ -12279,16 +11931,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 index,
                 condition,
                 span,
-                FrameContinuation::IfExpr {
+                FrameContinuation::IfExpr(Box::new(IfExprState {
                     instruction,
                     position,
                     current_body,
                     else_value,
                     span,
                     next,
-                },
+                })),
             );
         } else {
+            if self.evaluator.coverage.is_some() {
+                self.evaluator.cover_expression_selection(&self.calls[index].execution, instruction, else_value, span)?;
+            }
             self.push_expr(index, else_value, span, *next);
         }
         Ok(())
@@ -12337,6 +11992,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             span,
         )?;
         let Some((condition, body, captures)) = branch else {
+            if self.evaluator.coverage.is_some() { self.cover_statement_if(index, instruction, else_body, span)?; }
             return match else_body {
                 Some(body) => self.push_statement_block(index, body, span),
                 None => Ok(()),
@@ -12347,13 +12003,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             index,
             condition,
             span,
-            FrameContinuation::PatternIf {
+            FrameContinuation::PatternIf(Box::new(PatternIfState {
                 instruction,
                 position,
                 body,
                 else_body,
                 span,
-            },
+            })),
         );
         Ok(())
     }
@@ -12565,10 +12221,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 self.calls[index].work.push(FrameWork::Discard(Box::new(state)));
             }
-            FrameWork::ExpressionBoundary {
-                policy: ExpressionBoundaryPolicy::Context(context),
-                ..
-            } => {
+            FrameWork::ExpressionBoundary(boxed) if matches!(boxed.policy, ExpressionBoundaryPolicy::Context(_)) => {
+                let ExpressionBoundaryPolicy::Context(context) = boxed.policy else { unreachable!() };
                 self.open_context_boundaries = self.open_context_boundaries.saturating_sub(1);
                 self.evaluator.cleanup_error_contexts.pop();
                 if let Some(error) = state.primary_error.take() {
@@ -12588,10 +12242,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 self.calls[index].work.push(FrameWork::Discard(Box::new(state)));
             }
-            FrameWork::ExpressionBoundary {
-                policy: ExpressionBoundaryPolicy::Scope(restore),
-                ..
-            } => {
+            FrameWork::ExpressionBoundary(boxed) if matches!(boxed.policy, ExpressionBoundaryPolicy::Scope(_)) => {
+                let ExpressionBoundaryPolicy::Scope(restore) = boxed.policy else { unreachable!() };
                 state.context_scopes = state.context_scopes.saturating_sub(1);
                 self.evaluator.restore_indexed_context_scope(restore);
                 self.calls[index].work.push(FrameWork::Discard(Box::new(state)));
@@ -12653,9 +12305,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     disposition,
                 )?;
             }
-            FrameWork::ForStream {
+            FrameWork::ForStream(work) => { let WorkForStreamState {
                 mut stream, span, ..
-            } => {
+            } = work; {
                 self.calls[index].work.push(FrameWork::Discard(Box::new(state)));
                 if let Err(error) = self.cancel_stream_with_bindings(index, &mut stream, span) {
                     if error.abort.as_ref().is_some_and(|signal| signal.force) {
@@ -12668,7 +12320,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     self.record_discard_error(&mut state, error, traceback);
                     self.calls[index].work.push(FrameWork::Discard(state));
                 }
-            }
+            } }
             FrameWork::ForPipeline {
                 mut pipeline, span, ..
             } => {
@@ -12693,9 +12345,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     self.calls[index].work.push(FrameWork::Discard(state));
                 }
             }
-            FrameWork::StageValue {
+            FrameWork::StageValue(boxed) => { let WorkStageValueState {
                 mut pipeline, span, ..
-            } => {
+            } = *boxed; {
                 let pending = state
                     .primary_error
                     .as_ref()
@@ -12716,7 +12368,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     self.record_discard_error(&mut state, error, traceback);
                     self.calls[index].work.push(FrameWork::Discard(state));
                 }
-            }
+            } }
             FrameWork::CleanupBoundary(guard) => {
                 let cleanup_contexts = self.restore_cleanup_action_guard(guard);
                 if let Some(FrameWork::CleanupGroup(group)) = self.calls[index].work.last_mut() {
@@ -12781,11 +12433,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             DiscardResume::ExpressionValue { boundary, value } => {
                 debug_assert_eq!(self.calls[index].work.len(), boundary + 1);
-                let Some(FrameWork::ExpressionBoundary { policy, next }) =
+                let Some(FrameWork::ExpressionBoundary(boxed)) =
                     self.calls[index].work.pop()
                 else {
                     unreachable!("expression discard retains its boundary");
                 };
+                let WorkExpressionBoundaryState { policy, next } = *boxed;
                 let value = match policy {
                     ExpressionBoundaryPolicy::Capture { .. } => {
                         LoweredValue::ResultOk(Box::new(value))
@@ -12809,11 +12462,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 contexts,
             } => {
                 debug_assert_eq!(self.calls[index].work.len(), boundary + 1);
-                let Some(FrameWork::ExpressionBoundary { policy, next }) =
+                let Some(FrameWork::ExpressionBoundary(boxed)) =
                     self.calls[index].work.pop()
                 else {
                     unreachable!("captured propagation retains its boundary");
                 };
+                let WorkExpressionBoundaryState { policy, next } = *boxed;
                 let StmtFlow::Propagate(value) = flow else {
                     unreachable!("captured propagation retains an error flow");
                 };
@@ -12853,7 +12507,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         retry,
                         error,
                         traceback,
-                        Box::new(next),
+                        next,
                     );
                 }
                 self.evaluator.pending_traceback = None;
@@ -12958,11 +12612,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         self.record_cleanup_action_failure(group, error, traceback);
                         return Ok(());
                     }
-                    let Some(FrameWork::ExpressionBoundary { policy, next }) =
+                    let Some(FrameWork::ExpressionBoundary(boxed)) =
                         self.calls[index].work.pop()
                     else {
                         unreachable!("error discard retains its expression boundary");
                     };
+                    let WorkExpressionBoundaryState { policy, next } = *boxed;
                     let error = self.pending_error.take().expect("checked indexed frame failure");
                     let value = match policy {
                         ExpressionBoundaryPolicy::Scope(
@@ -13059,5 +12714,767 @@ fn update_context_traceback(evaluator: &mut Evaluator, value: &LoweredValue) {
             _ => return,
         };
         traceback.error = crate::trace::TraceError::from_value(error);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::eval::route_witness::{RouteWitnessRoute, RouteWitnessSink};
+    use crate::runtime::value::{ScriptStream, ScriptStreamState, ScriptStreamStep, Value};
+    use crate::source::SourceMap;
+    use crate::syntax::parser::Parser;
+
+    #[test]
+    fn frame_continuation_size() {
+        assert!(std::mem::size_of::<FrameContinuation>() <= 112);
+    }
+
+    #[test]
+    fn frame_work_size() {
+        assert!(std::mem::size_of::<FrameWork>() <= 152);
+    }
+
+    #[test]
+    fn call_frame_size() {
+        assert!(std::mem::size_of::<CallFrame<'_>>() <= 320);
+    }
+
+    #[test]
+    fn nested_calls_keep_argument_positions_and_defaults() {
+        crate::runtime::eval::run_eval(|| {
+            let source = "pure zero() -> Int { 5 }\npure pair(a: Int, b: Int = 7) -> Int { a * 10 + b }\npure main() -> Int { pair(pair(zero()), pair(1, 2)) }\n";
+            let mut sources = SourceMap::new();
+            let source_id = sources.add_file("call-arguments.xsh", source);
+            let parsed = Parser::parse_source_arena_only(source_id, source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let function = parsed.arena.symbol_owner().with_current(|| Name::intern("main"));
+            let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+            assert!(evaluator.prepare_compact_indexed_only(&parsed.arena, source_id).is_some());
+            evaluator.force_frames = true;
+            let value = evaluator.call_indexed_direct(
+                LoweredFunctionKey::Name(function), CallableKind::Pure, &[], Span::new(source_id, 0, 0),
+            ).expect("prepared call").expect("nested calls succeed");
+            assert!(matches!(value, Value::Int(582)));
+        });
+    }
+
+    #[test]
+    fn first_argument_preserves_following_call_arguments() {
+        crate::runtime::eval::run_eval(|| {
+            let source = "pure id(x: Int) -> Int { x }\npure digits(a: Int, b: Int, c: Int) -> Int { a * 100 + b * 10 + c }\npure main() -> Int { digits(id(1), id(2), id(3)) }\n";
+            let mut sources = SourceMap::new();
+            let source_id = sources.add_file("first-call-argument.xsh", source);
+            let parsed = Parser::parse_source_arena_only(source_id, source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let function = parsed.arena.symbol_owner().with_current(|| Name::intern("main"));
+            for forced in [false, true] {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources.clone());
+                assert!(evaluator.prepare_compact_indexed_only(&parsed.arena, source_id).is_some());
+                evaluator.force_frames = forced;
+                let value = evaluator.call_indexed_direct(
+                    LoweredFunctionKey::Name(function), CallableKind::Pure, &[], Span::new(source_id, 0, 0),
+                ).expect("prepared call").expect("arguments evaluate");
+                assert!(matches!(value, Value::Int(123)));
+            }
+        });
+    }
+
+    #[test]
+    fn scalar_call_argument_refreshes_mutated_root_binding() {
+        let source = "var value = 3\nproc advance() -> Int { value += 2; return value }\npure id(n: Int) -> Int { n }\nvar total = 0\nfor i in range(3) {\n  total += id(value)\n  value = advance()\n}\nprint f\"{total} {value}\"\n";
+        let mut sources = SourceMap::new();
+        let source_id = sources.add_file("scalar-call-root.xsh", source);
+        let parsed = Parser::parse_source_arena_only(source_id, source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+        let plan = evaluator.prepare_compact_indexed_only(&parsed.arena, source_id)
+            .expect("program prepares");
+        let output = evaluator.eval_installed_compact_indexed_only(plan)
+            .unwrap_or_else(|_| panic!("program runs"));
+        assert_eq!(output.status, 0);
+        assert_eq!(output.stdout, b"15 9\n");
+        assert!(output.stderr.is_empty());
+    }
+
+    fn full_program(source: &str) -> (Arc<FullProgram>, crate::source::SourceId) {
+        let mut sources = SourceMap::new();
+        let source_id = sources.add_file("explicit-frame-test.xsh", source);
+        let parsed = Parser::parse_source_arena_only(source_id, source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let checked = crate::sema::check::Checker::check_arena_with_sources_and_options(
+            &parsed.arena,
+            &sources,
+            source_id,
+            crate::sema::check::CheckOptions {
+                reveal_types: true,
+                embedded_bodies: true,
+                ..crate::sema::check::CheckOptions::default()
+            },
+        );
+        let declarations =
+            crate::sema::check::Checker::compact_declarations(&parsed.arena, checked);
+        assert!(
+            declarations.diagnostics.is_empty(),
+            "{:?}",
+            declarations.diagnostics
+        );
+        let program = crate::runtime::eval::FullBuilder::build_compact(
+            &parsed.arena,
+            &declarations,
+            source,
+            Arc::new(sources),
+            source_id,
+        )
+        .unwrap();
+        (Arc::new(program), source_id)
+    }
+
+    fn function_instruction(
+        program: &FullProgram,
+        execution: &FullExecution<'_>,
+        tag: FullTag,
+    ) -> u32 {
+        let matches = (0..program.instruction_count())
+            .filter_map(|instruction| {
+                let actual = execution.instruction_id(instruction as u32).ok()?.0;
+                (actual == tag).then_some(instruction as u32)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(matches.len(), 1, "expected one {tag:?} instruction");
+        matches[0]
+    }
+
+    struct FailingScopeStream(&'static str);
+
+    impl ScriptStream for FailingScopeStream {
+        fn finished(&self) -> bool { false }
+
+        fn poll(&mut self, _evaluator: &mut Evaluator, _span: Span) -> Result<ScriptStreamStep, RuntimeError> {
+            Ok(ScriptStreamStep::Finished)
+        }
+
+        fn validate_item(&self, _value: &Value, _span: Span) -> Result<(), RuntimeError> { Ok(()) }
+
+        fn visit_retained_values(&self, _visitor: &mut dyn for<'a> FnMut(crate::runtime::eval::RetainedValueRef<'a>)) {}
+
+        fn delegated_finished(&mut self) {}
+
+        fn take_delegated(&mut self) -> (Option<ScriptStreamState>, Vec<u64>, Option<crate::runtime::eval::ScopedProducerContext>) {
+            (None, Vec::new(), None)
+        }
+
+        fn cancel(&mut self, _evaluator: &mut Evaluator, _span: Span) -> Result<(), RuntimeError> {
+            Err(RuntimeError::new(self.0, self.0))
+        }
+    }
+
+    #[test]
+    fn call_scope_cleanup_reports_later_host_scope_failure() {
+        crate::runtime::eval::run_eval(|| {
+            let (program, source_id) = full_program("proc parent() {}\n");
+            program.symbol_owner().with_current(|| {
+                let span = Span::new(source_id, 0, 0);
+                let mut evaluator = Evaluator::new(Vec::new());
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                let mut frames = ExplicitFrames::new(&mut evaluator, &program);
+                frames.push_call(LoweredFunctionKey::Name(Name::intern("parent")), CallableKind::Proc, Vec::new(), span, None).unwrap();
+                let mut outer = StreamValue::from_script(ScriptStreamState::new(FailingScopeStream("outer")));
+                frames.evaluator.register_returned_stream(&mut outer, span).unwrap();
+                let block_scope = frames.evaluator.enter_owned_host_scope();
+                frames.calls[0].block_scopes.push(block_scope);
+                let mut inner = StreamValue::from_script(ScriptStreamState::new(FailingScopeStream("inner")));
+                frames.evaluator.register_returned_stream(&mut inner, span).unwrap();
+
+                let error = cleanup_call_scopes(frames.evaluator, &mut frames.calls[0]).unwrap_err();
+                assert_eq!(error.kind, "inner");
+                let stderr = String::from_utf8_lossy(&frames.evaluator.stderr);
+                assert!(stderr.contains("cleanup error [outer]"), "{stderr:?}");
+            });
+        });
+    }
+
+    #[test]
+    fn forced_cleanup_failure_overrides_earlier_failure() {
+        crate::runtime::eval::run_eval(|| {
+            let (program, source_id) = full_program("proc parent() { defer { let _ = 1 } }\n");
+            program.symbol_owner().with_current(|| {
+                let parent = Name::intern("parent");
+                let span = Span::new(source_id, 0, 0);
+                let mut evaluator = Evaluator::new(Vec::new());
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                let mut frames = ExplicitFrames::new(&mut evaluator, &program);
+                frames.push_call(LoweredFunctionKey::Name(parent), CallableKind::Proc, Vec::new(), span, None).unwrap();
+                let execution = program.function_view(LoweredFunctionKey::Name(parent), CallableKind::Proc).unwrap().unwrap().execution().unwrap();
+                let instruction = function_instruction(&program, &execution, FullTag::StmtDefer);
+                let (tag, payload) = execution.instruction_id(instruction).unwrap();
+                let StmtView::Defer { value, .. } = StmtView::decode(&execution, tag, payload).unwrap() else { unreachable!() };
+                let group = Box::new(CleanupGroup {
+                    defers: vec![RegisteredDefer::new(value.raw(), DeferKind::Always)],
+                    next_defer: 0,
+                    leaves_with_error: false,
+                    failures: CleanupFailures::default(),
+                    primary_error: None,
+                    primary_traceback: None,
+                    released: None,
+                    cleanup_contexts: Vec::new(),
+                    call_span: span,
+                    resume: CleanupGroupResume::Call(StmtFlow::None),
+                });
+                frames.record_cleanup_action_failure(group, RuntimeError::new("first", "first"), None);
+                let Some(FrameWork::CleanupGroup(group)) = frames.calls[0].work.pop() else { unreachable!() };
+                frames.evaluator.deliver_test_cancel(crate::runtime::eval::TestCancelRequest::Force, span).unwrap();
+                frames.record_cleanup_action_failure(group, RuntimeError::abort(143, true).with_span(span), None);
+                let Some(FrameWork::CleanupGroup(group)) = frames.calls[0].work.pop() else { unreachable!() };
+                let result = frames.finish_cleanup_group(0, *group);
+                assert!(matches!(result, Err(error) if error.abort.is_some_and(|signal| signal.force)), "forced cleanup must surface");
+            });
+        });
+    }
+
+    #[test]
+    fn forced_discard_keeps_child_captures_and_skips_parent_defers() {
+        crate::runtime::eval::run_eval(|| {
+            let source = r#"var checks = 0
+proc child() { checks = 1 }
+proc parent() {
+  defer { checks = 99 }
+  child()
+}
+"#;
+            let (program, source_id) = full_program(source);
+            program.symbol_owner().with_current(|| {
+                let checks = Name::intern("checks");
+                let child = Name::intern("child");
+                let parent = Name::intern("parent");
+                let span = Span::new(source_id, 0, 0);
+                let mut evaluator = Evaluator::new(Vec::new());
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                for index in 0..program.driver_step_count().unwrap() {
+                    evaluator
+                        .eval_indexed_driver_step(index, span)
+                        .expect("verified driver step has a direct executor")
+                        .expect("declared capture initializes");
+                }
+                let mut frames = ExplicitFrames::new(&mut evaluator, &program);
+                frames
+                    .push_call(
+                        LoweredFunctionKey::Name(parent),
+                        CallableKind::Proc,
+                        Vec::new(),
+                        span,
+                        None,
+                    )
+                    .expect("parent frame starts");
+
+                let parent_execution = program
+                    .function_view(
+                        LoweredFunctionKey::Name(parent),
+                        CallableKind::Proc,
+                    )
+                    .unwrap()
+                    .expect("parent function exists")
+                    .execution()
+                    .unwrap();
+                let defer_instruction =
+                    function_instruction(&program, &parent_execution, FullTag::StmtDefer);
+                let (tag, payload) = parent_execution
+                    .instruction_id(defer_instruction)
+                    .unwrap();
+                let StmtView::Defer { value, .. } =
+                    StmtView::decode(&parent_execution, tag, payload).unwrap()
+                else {
+                    unreachable!()
+                };
+                frames.calls[0]
+                    .defers
+                    .push(RegisteredDefer::new(value.raw(), DeferKind::Always));
+
+                frames
+                    .push_call(
+                        LoweredFunctionKey::Name(child),
+                        CallableKind::Proc,
+                        Vec::new(),
+                        span,
+                        None,
+                    )
+                    .expect("child frame starts");
+                let child_header = ExplicitFrames::function_header(
+                    &program,
+                    LoweredFunctionKey::Name(child),
+                    CallableKind::Proc,
+                    span,
+                )
+                .unwrap();
+                let child_capture = child_header
+                    .captures
+                    .iter()
+                    .find(|capture| capture.name == checks)
+                    .expect("child captures checks")
+                    .slot;
+                frames.calls[1].slots[child_capture] = LoweredValue::Int(1);
+
+                frames
+                    .evaluator
+                    .deliver_test_cancel(
+                        crate::runtime::eval::TestCancelRequest::Force,
+                        span,
+                    )
+                    .expect("forced cancellation is delivered");
+                assert!(frames.evaluator.shutting_down());
+                frames.begin_error_unwind(RuntimeError::abort(143, true).with_span(span));
+
+                let result = frames.result.take().expect("force abort completes the machine");
+                assert!(matches!(
+                    result,
+                    Err(error) if error.abort.is_some_and(|signal| signal.force)
+                ));
+                assert!(frames.calls.is_empty());
+                assert_eq!(frames.evaluator.lookup(checks).unwrap().value, Value::Int(1));
+            });
+        });
+    }
+
+    #[test]
+    fn empty_map_witnesses_capture_the_selected_dispatch_route() {
+        crate::runtime::eval::run_eval(|| {
+            let source = "pure empty() -> Map[Str, Int] { let value: Map[Str, Int] = {}; return value }\n";
+            let (program, source_id) = full_program(source);
+            let function = program
+                .symbol_owner()
+                .with_current(|| Name::intern("empty"));
+            let view = program
+                .function_view(
+                    LoweredFunctionKey::Name(function),
+                    CallableKind::Pure,
+                )
+                .unwrap()
+                .expect("empty map function is present");
+            let execution = view.execution().unwrap();
+            let instruction = function_instruction(&program, &execution, FullTag::ExprEmptyMap);
+            let span = Span::new(source_id, 0, 0);
+
+            for (forced, expected_route, expected_mode) in [
+                (
+                    false,
+                    RouteWitnessRoute::ExplicitFrameApply,
+                    RouteWitnessMode::Normal,
+                ),
+                (
+                    true,
+                    RouteWitnessRoute::GenericOperandApply,
+                    RouteWitnessMode::Forced,
+                ),
+            ] {
+                let sink = RouteWitnessSink::default();
+                let mut evaluator = Evaluator::new(Vec::new());
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                evaluator.force_frames = forced;
+                evaluator.install_route_witness_sink(sink.clone());
+                let mut slots = vec![LoweredValue::Unit; view.slot_count()];
+
+                let result = evaluator
+                    .eval_indexed_expr(&execution, instruction, &mut slots, span)
+                    .expect("empty map evaluation succeeds");
+                assert!(matches!(
+                    result,
+                    ControlFlow::Continue(LoweredValue::Map(ref value)) if value.is_empty()
+                ));
+                assert!(evaluator.stdout.is_empty());
+                assert!(evaluator.stderr.is_empty());
+
+                let records = sink.take_records();
+                assert_eq!(records.len(), 1);
+                assert_eq!(records[0].tag.name, "ExprEmptyMap");
+                assert_eq!(records[0].tag.ordinal, FullTag::ExprEmptyMap as u32);
+                assert_eq!(records[0].route, expected_route);
+                assert_eq!(records[0].mode, expected_mode);
+                assert_eq!(records[0].route.name(), expected_route.name());
+                assert_eq!(records[0].mode.name(), expected_mode.name());
+            }
+        });
+    }
+
+    #[test]
+    fn forced_frames_run_an_expression_loop() {
+        crate::runtime::eval::run_eval(|| {
+            let source = "proc recursive_only() -> Int { return loop { break 0 } }\n";
+            let mut sources = SourceMap::new();
+            let source_id = sources.add_file("frame-scheduler.xsh", source);
+            let parsed = Parser::parse_source_arena_only(source_id, source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let function = parsed
+                .arena
+                .symbol_owner()
+                .with_current(|| Name::intern("recursive_only"));
+            let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+            assert!(evaluator.prepare_compact_indexed_only(&parsed.arena, source_id).is_some());
+            evaluator.force_frames = true;
+            let value = evaluator
+                .call_indexed_direct(
+                    LoweredFunctionKey::Name(function),
+                    CallableKind::Proc,
+                    &[],
+                    Span::new(source_id, 0, 0),
+                )
+                .expect("prepared recursive procedure")
+                .expect("forced frames run expression loops");
+            assert!(matches!(value, Value::Int(0)));
+        });
+    }
+
+    #[test]
+    fn complete_pipeline_decode_preserves_the_stage_count() {
+        crate::runtime::eval::run_eval(|| {
+            let source = "pure pipeline() -> List[Int] { return [1] |> map { |item| item } |> sort |> map { |item| item } |> collect() }\n";
+            let (program, source_id) = full_program(source);
+            let function = program.symbol_owner().with_current(|| {
+                program
+                    .function_view(
+                        LoweredFunctionKey::Name(Name::intern("pipeline")),
+                        CallableKind::Pure,
+                    )
+                    .unwrap()
+                    .expect("pipeline function is present")
+            });
+            let execution = function.execution().unwrap();
+            let instruction = function_instruction(&program, &execution, FullTag::ExprPipeline);
+            let span = Span::new(source_id, 0, 0);
+            let (_, _, stages) = indexed_value_pipeline_input(&execution, instruction, span, false)
+                .unwrap();
+
+            assert_eq!(stages.len(), 4);
+        });
+    }
+
+    struct RetainedFrameStream(ProducerFrameState);
+
+    impl ScriptStream for RetainedFrameStream {
+        fn finished(&self) -> bool { false }
+
+        fn poll(
+            &mut self,
+            _evaluator: &mut Evaluator,
+            _span: Span,
+        ) -> Result<ScriptStreamStep, RuntimeError> {
+            Ok(ScriptStreamStep::Finished)
+        }
+
+        fn validate_item(&self, _value: &Value, _span: Span) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+
+        fn visit_retained_values(
+            &self,
+            visitor: &mut dyn for<'a> FnMut(crate::runtime::eval::RetainedValueRef<'a>),
+        ) {
+            self.0.visit_retained_values(visitor);
+        }
+
+        fn delegated_finished(&mut self) {}
+
+        fn take_delegated(
+            &mut self,
+        ) -> (
+            Option<ScriptStreamState>,
+            Vec<u64>,
+            Option<crate::runtime::eval::ScopedProducerContext>,
+        ) {
+            (None, Vec::new(), None)
+        }
+
+        fn cancel(&mut self, _evaluator: &mut Evaluator, _span: Span) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn continuation_retained_root_transfers_with_its_producer() {
+        crate::runtime::eval::run_eval(|| {
+            let mut evaluator = Evaluator::new(Vec::new());
+            let root_scope = evaluator.current_scope_id();
+            let child_scope = evaluator.enter_owned_host_scope();
+            let temp = tempfile::tempdir().unwrap();
+            let root_id = evaluator.push_fs_capability(crate::runtime::eval::FsCapability::Root(
+                Box::new(super::super::super::FsRootHandle::TempDir(
+                        crate::modules::fs::TempRoot::adopt(temp).unwrap(),
+                    )),
+            ));
+            let apply_temp = tempfile::tempdir().unwrap();
+            let apply_root_id =
+                evaluator.push_fs_capability(crate::runtime::eval::FsCapability::Root(Box::new(
+                    super::super::super::FsRootHandle::TempDir(
+                        crate::modules::fs::TempRoot::adopt(apply_temp).unwrap(),
+                    ),
+                )));
+            let mut sources = SourceMap::new();
+            let source_id = sources.add_file("retained-frame.xsh", "");
+            let span = Span::new(source_id, 0, 0);
+            let retained_root = LoweredValue::FsRoot(crate::runtime::value::FsRootValue {
+                id: root_id,
+                owner: Arc::clone(&evaluator.resource_owner),
+            });
+            let apply_retained_root =
+                LoweredValue::FsRoot(crate::runtime::value::FsRootValue {
+                    id: apply_root_id,
+                    owner: Arc::clone(&evaluator.resource_owner),
+                });
+            let frame = ProducerFrameState {
+                applications: PreparedInvocationBindings::default(),
+                work: vec![
+                    FrameWork::Expr(WorkExprState {
+                        instruction: 0,
+                        span,
+                        next: FrameContinuation::BinaryRight(BinaryRightState {
+                            op: BinaryOp::Add,
+                            left: retained_root.clone(),
+                            span,
+                            next: Box::new(FrameContinuation::Discard(span)),
+                        }),
+                    }),
+                    FrameWork::Expr(WorkExprState {
+                        instruction: 0,
+                        span,
+                        next: FrameContinuation::ApplyOperands(Box::new(ApplyOperandsState {
+                            instruction: 0,
+                            tag: FullTag::ExprRange,
+                            position: 1,
+                            tag_position: None,
+                            error_field_position: None,
+                            values: vec![super::super::FrameApplyValue::Value(apply_retained_root)],
+                            span,
+                            next: Box::new(FrameContinuation::Discard(span)),
+                        })),
+                    }),
+                ],
+                slots: Vec::new(),
+                slot_scopes: Vec::new(),
+                defers: Vec::new(),
+                block_scopes: Vec::new(),
+                block_defer_offsets: Vec::new(),
+                scope_id: child_scope,
+            };
+            let state = ScriptStreamState::new(RetainedFrameStream(frame));
+            let mut stream = StreamValue::from_script(state);
+            evaluator.register_returned_stream(&mut stream, span).unwrap();
+
+            evaluator.transfer_owned_host_resources_in_stream(&stream, root_scope);
+
+            assert_eq!(
+                evaluator.fs_capabilities[0].as_ref().unwrap().owner_scope,
+                root_scope
+            );
+            assert_eq!(
+                evaluator.fs_capabilities[1].as_ref().unwrap().owner_scope,
+                root_scope
+            );
+            evaluator.exit_owned_host_scope(child_scope).unwrap();
+        });
+    }
+
+    #[test]
+    fn continuation_transfers_materialized_fold_root_with_its_producer() {
+        crate::runtime::eval::run_eval(|| {
+            let source = "pure folded() -> Int { [1] |> fold(0) { |acc, item| acc + item } }\n";
+            let (program, source_id) = full_program(source);
+            let function = program
+                .symbol_owner()
+                .with_current(|| Name::intern("folded"));
+            let function_view = program
+                .function_view(LoweredFunctionKey::Name(function), CallableKind::Pure)
+                .unwrap()
+                .expect("folded function is present");
+            let execution = function_view.execution().unwrap();
+            let pipeline_instruction =
+                function_instruction(&program, &execution, FullTag::ExprPipeline);
+            let span = Span::new(source_id, 0, 0);
+            let (_, span, stages) = super::super::serial_pipeline::indexed_value_pipeline_input(
+                &execution,
+                pipeline_instruction,
+                span,
+                false,
+            )
+            .unwrap();
+            assert_eq!(stages.len(), 1);
+
+            let mut evaluator = Evaluator::new(Vec::new());
+            let root_scope = evaluator.current_scope_id();
+            let child_scope = evaluator.enter_owned_host_scope();
+            let stage_temp = tempfile::tempdir().unwrap();
+            let stage_root_id = evaluator.push_fs_capability(
+                crate::runtime::eval::FsCapability::Root(Box::new(
+                    super::super::super::FsRootHandle::TempDir(
+                        crate::modules::fs::TempRoot::adopt(stage_temp).unwrap(),
+                    ),
+                )),
+            );
+            let continuation_temp = tempfile::tempdir().unwrap();
+            let continuation_root_id = evaluator.push_fs_capability(
+                crate::runtime::eval::FsCapability::Root(Box::new(
+                    super::super::super::FsRootHandle::TempDir(
+                        crate::modules::fs::TempRoot::adopt(continuation_temp).unwrap(),
+                    ),
+                )),
+            );
+            let stage_value = LoweredValue::FsRoot(crate::runtime::value::FsRootValue {
+                id: stage_root_id,
+                owner: Arc::clone(&evaluator.resource_owner),
+            });
+            let continuation_value = LoweredValue::FsRoot(crate::runtime::value::FsRootValue {
+                id: continuation_root_id,
+                owner: Arc::clone(&evaluator.resource_owner),
+            });
+
+            let mut pipeline = IndexedStageEngine::new_frame(
+                LoweredValue::List(vec![LoweredValue::Int(1)]),
+                stages,
+                span,
+            )
+            .unwrap();
+            let mut slots = vec![LoweredValue::Unit; function_view.slot_count()];
+            assert!(matches!(
+                pipeline.next_frame(&mut evaluator, &execution, &mut slots),
+                Ok(IndexedStageStep::Expr(_))
+            ));
+            pipeline.resume(ControlFlow::Continue(stage_value));
+            assert!(matches!(
+                pipeline.next_frame(&mut evaluator, &execution, &mut slots),
+                Ok(IndexedStageStep::Block(_))
+            ));
+            // The callback receives a copy in its local slots; isolate the
+            // accumulator's suspended retention path from that ordinary copy.
+            slots.fill(LoweredValue::Unit);
+
+            let frame = ProducerFrameState {
+                applications: PreparedInvocationBindings::default(),
+                work: vec![FrameWork::StageValue(Box::new(WorkStageValueState {
+                    pipeline: Box::new(pipeline),
+                    span,
+                    next: FrameContinuation::BinaryRight(BinaryRightState {
+                        op: BinaryOp::Add,
+                        left: continuation_value,
+                        span,
+                        next: Box::new(FrameContinuation::Discard(span)),
+                    }),
+                }))],
+                slots,
+                slot_scopes: Vec::new(),
+                defers: Vec::new(),
+                block_scopes: Vec::new(),
+                block_defer_offsets: Vec::new(),
+                scope_id: child_scope,
+            };
+            let state = ScriptStreamState::new(RetainedFrameStream(frame));
+            let mut stream = StreamValue::from_script(state);
+            evaluator.register_returned_stream(&mut stream, span).unwrap();
+
+            evaluator.transfer_owned_host_resources_in_stream(&stream, root_scope);
+
+            for root_id in [stage_root_id, continuation_root_id] {
+                assert_eq!(
+                    evaluator.fs_capabilities[root_id as usize - 1]
+                        .as_ref()
+                        .unwrap()
+                        .owner_scope,
+                    root_scope
+                );
+            }
+            evaluator.exit_owned_host_scope(child_scope).unwrap();
+            assert!(evaluator.fs_capabilities[stage_root_id as usize - 1].is_some());
+            assert!(evaluator.fs_capabilities[continuation_root_id as usize - 1].is_some());
+        });
+    }
+
+    #[test]
+    fn range_start_type_error_precedes_later_operand_effects() {
+        crate::runtime::eval::run_eval(|| {
+            let source = r#"
+proc later(divisor: Int) [] -> Int {
+  print "later"
+  1 / divisor
+}
+proc range_case(start: Int, divisor: Int) [] -> Any {
+  range(start, later(divisor))
+}
+"#;
+            let (program, source_id) = full_program(source);
+            let function = program
+                .symbol_owner()
+                .with_current(|| Name::intern("range_case"));
+            let function_view = program
+                .function_view(LoweredFunctionKey::Name(function), CallableKind::Proc)
+                .unwrap()
+                .expect("range_case function is present");
+            let execution = function_view.execution().unwrap();
+            let range_instruction = function_instruction(&program, &execution, FullTag::ExprRange);
+            let span = Span::new(source_id, 0, 0);
+            let mut evaluator = Evaluator::new(Vec::new());
+            evaluator.indexed_program = Some(Arc::clone(&program));
+            let mut slots = vec![LoweredValue::Unit; function_view.slot_count()];
+            slots[0] = LoweredValue::Str(Arc::from("bad start"));
+            slots[1] = LoweredValue::Int(0);
+
+            let error = evaluator
+                .eval_indexed_expr_with_frames(
+                    &execution,
+                    range_instruction,
+                    &mut slots,
+                    span,
+                )
+                .expect_err("invalid start bound fails before the later call");
+
+            assert_eq!(error.kind, "type-error");
+            assert!(error.message.contains("range start expected Int, found Str"));
+            assert!(evaluator.stdout.is_empty(), "later operand ran: {:?}", evaluator.stdout);
+        });
+    }
+
+    // Native scripts terminate on a runtime fault. Reusing that same evaluator
+    // after the fault is a host lifecycle that only the library caller can test.
+    #[test]
+    fn nested_machine_depth_is_restored_after_an_execution_error() {
+        crate::runtime::eval::run_eval(|| {
+            let source = r#"proc descend(n: Int) -> Int {
+  let values = [n] |> map { |item|
+    let next = item + 1
+    descend(next)
+  }
+  values[0]
+}
+pure increment(n: Int) -> Int { n + 1 }
+"#;
+            let mut sources = SourceMap::new();
+            let source_id = sources.add_file("nested-machine-depth.xsh", source);
+            let parsed = Parser::parse_source_arena_only(source_id, source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+            assert!(evaluator.prepare_compact_indexed_only(&parsed.arena, source_id).is_some());
+            let (descend, increment) = parsed.arena.symbol_owner().with_current(|| {
+                (Name::intern("descend"), Name::intern("increment"))
+            });
+            let span = Span::new(source_id, 0, 0);
+            let error = evaluator
+                .call_indexed_direct(
+                    LoweredFunctionKey::Name(descend),
+                    CallableKind::Proc,
+                    &[Value::Int(0)],
+                    span,
+                )
+                .expect("prepared recursive function")
+                .expect_err("nested machines have a bounded depth");
+            assert_eq!(error.kind, "stack-overflow");
+            assert_eq!(evaluator.frame_machine_depth.load(Ordering::Relaxed), 0);
+            let result = evaluator
+                .call_indexed_direct(
+                    LoweredFunctionKey::Name(increment),
+                    CallableKind::Pure,
+                    &[Value::Int(41)],
+                    span,
+                )
+                .expect("prepared ordinary function")
+                .expect("the failed call leaves the evaluator reusable");
+            assert_eq!(result, Value::Int(42));
+            assert_eq!(evaluator.frame_machine_depth.load(Ordering::Relaxed), 0);
+        });
     }
 }

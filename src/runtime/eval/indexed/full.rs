@@ -180,6 +180,16 @@ macro_rules! lowered_value_schema {
             $($custom_tag = $custom_ordinal,)*
         }
 
+        #[cfg(test)]
+        impl FullValueTag {
+            pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<wire_shape::PayloadShape> {
+                match self {
+                    $(Self::$tag => vec![$(<$field_ty as wire_shape::PayloadWords>::shape()),*],)*
+                    $(Self::$custom_tag => <Self as wire_shape::CustomValueShape>::custom_payload_shape(self),)*
+                }
+            }
+        }
+
         impl FullCodec for LoweredValue {
             fn encode(
                 &self,
@@ -630,6 +640,36 @@ enum CheckedRecordFieldWriter {
 /// Shares bounded target lookup between checked references and module exports.
 struct FunctionSignatureIndex {
     functions: FxHashMap<(Option<Name>, Name), FunctionIdentitySignatures>,
+    builtin_methods: BuiltinMethodSignatures,
+}
+
+#[derive(Default)]
+struct BuiltinMethodSignatures {
+    by_name: RefCell<FxHashMap<Box<str>, Vec<(Type, Option<Vec<crate::modules::signature::ModuleFnSig>>)>>>,
+}
+
+impl BuiltinMethodSignatures {
+    fn signatures(
+        &self,
+        receiver_type: &Type,
+        name: &str,
+    ) -> Result<Option<Vec<crate::modules::signature::ModuleFnSig>>, IrVerifyError> {
+        if let Some(instantiated) = self
+            .by_name
+            .borrow()
+            .get(name)
+            .and_then(|receivers| receivers.iter().find(|(receiver, _)| receiver == receiver_type))
+        {
+            return Ok(instantiated.1.clone());
+        }
+        let signatures = FullDecoder::registered_method_signatures(receiver_type, name)?;
+        self.by_name
+            .borrow_mut()
+            .entry(name.into())
+            .or_default()
+            .push((receiver_type.clone(), signatures.clone()));
+        Ok(signatures)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -664,7 +704,7 @@ impl FunctionSignatureIndex {
                 | FunctionSignatureLookup::Ambiguous => FunctionSignatureLookup::Ambiguous,
             };
         }
-        Ok(Self { functions })
+        Ok(Self { functions, builtin_methods: BuiltinMethodSignatures::default() })
     }
 
     fn module_export(
@@ -1385,6 +1425,7 @@ impl FullStore {
 #[derive(Clone, Debug)]
 pub(in crate::runtime::eval) struct FullProgram {
     store: FullStore,
+    statement_spans: Arc<[Option<Span>]>,
     sources: Arc<SourceMap>,
     symbols: crate::symbol::SymbolOwner,
     binding_namespace: u64,
@@ -2521,6 +2562,12 @@ impl FullProgram {
         kind: CallableKind,
     ) -> bool {
         let _symbols = self.symbol_owner().enter();
+        if let Some(identities) = self
+            .identities
+            .get_or_init(|| self.resolve_identities().ok())
+        {
+            return identities.contains_key(&(key, kind));
+        }
         (0..self.store.functions.len()).any(|function_index| {
             self.function_identity(function_index)
                 .is_ok_and(|identity| identity == (key, kind))
@@ -2780,12 +2827,13 @@ impl FullProgram {
             .ok_or_else(|| IrVerifyError::new("driver root step range is invalid"))
     }
 
-    fn verify_driver(
-        &self,
+    fn verify_driver<'a>(
+        &'a self,
         owned_blocks: &FxHashMap<u32, usize>,
         in_place_marks: &mut [bool],
         function_signature_index: Arc<FunctionSignatureIndex>,
         producer_index: &mut verify_schemes::GroundProducerIndex,
+        tables: &'a VerificationTables<'a>,
     ) -> Result<(), IrVerifyError> {
         if self.store.driver_root == IR_NONE {
             if !self.store.driver_writers.is_empty() || !self.store.binding_identities.is_empty() {
@@ -2864,6 +2912,7 @@ impl FullProgram {
             in_place_marks,
             &function_signature_index,
             producer_index,
+            tables,
         )?;
         producer_index.set_binding_writers(&identity_writers)?;
         if program_states.iter().any(|state| *state != 2)
@@ -2940,8 +2989,8 @@ impl FullProgram {
         Ok(())
     }
 
-    fn verify_driver_program(
-        &self,
+    fn verify_driver_program<'a>(
+        &'a self,
         raw: u32,
         program_states: &mut [u8],
         step_states: &mut [u8],
@@ -2951,6 +3000,7 @@ impl FullProgram {
         in_place_marks: &mut [bool],
         function_signature_index: &Arc<FunctionSignatureIndex>,
         producer_index: &mut verify_schemes::GroundProducerIndex,
+        tables: &'a VerificationTables<'a>,
     ) -> Result<(), IrVerifyError> {
         let index = raw
             .checked_sub(1)
@@ -3002,6 +3052,7 @@ impl FullProgram {
                 &visible_bindings,
                 &registered_module_types,
                 producer_index,
+                tables,
             )?;
             if let Some((namespace, module_type)) = registered_import {
                 use std::collections::hash_map::Entry;
@@ -3038,8 +3089,8 @@ impl FullProgram {
         Ok(())
     }
 
-    fn verify_driver_step(
-        &self,
+    fn verify_driver_step<'a>(
+        &'a self,
         program_index: usize,
         step_index: usize,
         program_states: &mut [u8],
@@ -3053,6 +3104,7 @@ impl FullProgram {
         visible_bindings: &FxHashMap<u32, u32>,
         registered_module_types: &FxHashMap<Name, RegisteredModuleType>,
         producer_index: &mut verify_schemes::GroundProducerIndex,
+        tables: &'a VerificationTables<'a>,
     ) -> Result<Option<(Name, Option<TypeId>)>, IrVerifyError> {
         let step = self.store.driver_steps[step_index];
         if step.tag != FullDriverTag::Use && step.registered_module_type != IR_NONE {
@@ -3063,7 +3115,7 @@ impl FullProgram {
         let instruction_range = self.store.driver_instruction_range(step_index)?;
         let owner =
             driver_owner(step_index).map_err(|_| IrVerifyError::new("driver owner is invalid"))?;
-        let decoder = FullDecoder {
+        let mut decoder = FullDecoder {
             store: &self.store,
             owner,
             instruction_states: Some(RefCell::new(vec![0; instruction_range.len()])),
@@ -3080,12 +3132,14 @@ impl FullProgram {
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
+            decoded_views: DecodedViews::default(),
             function_signature_index: Some(function_signature_index.clone()),
             return_analysis: RefCell::default(),
             producer_demand: producer_index.demand(),
             prepared_constant_work: Cell::new(0),
             verified: false,
         };
+        tables.share(&mut decoder);
         let location_words = [step.location];
         let mut location = FullCursor::new(&location_words);
         Span::verify(&decoder, &mut location)?;
@@ -3199,6 +3253,7 @@ impl FullProgram {
                 in_place_marks,
                 function_signature_index,
                 producer_index,
+                tables,
             )?;
         }
         let mut registered_import = None;
@@ -3473,16 +3528,15 @@ impl FullProgram {
                 let schema::DriverPayloadView::LetRecord { target: output_target, .. } = view.decode_payload(&execution, view.payload()?)? else {
                     return Err(IrVerifyError::new("driver record output payload is invalid"));
                 };
-                let output_target = if matches!(output_target, decode::CompTargetView::Discard) {
-                    decoder.driver_guard_source(source)?.0
+                let mut output_slots = Vec::new();
+                if matches!(output_target, decode::CompTargetView::Discard) {
+                    decoder.comp_target_written_slots(decoder.driver_guard_source(source)?.0, &mut output_slots)?;
                 } else {
                     if !matches!(output_target, decode::CompTargetView::Record { .. }) {
                         return Err(IrVerifyError::new("driver record target is not a record destructuring"));
                     }
-                    output_target
-                };
-                let mut output_slots = Vec::new();
-                decoder.comp_target_written_slots(output_target, &mut output_slots)?;
+                    decoder.comp_target_written_slots(output_target, &mut output_slots)?;
+                }
                 output_slots.sort_unstable();
                 if output_slots != expected_by_slot.keys().copied().collect::<Vec<_>>() {
                     return Err(IrVerifyError::new("driver record target does not match its payload fields"));
@@ -4199,17 +4253,18 @@ struct FullCheckpoint {
 #[derive(Default)]
 pub(in crate::runtime::eval) struct FullBuilder {
     store: FullStore,
+    statement_spans: Vec<Option<Span>>,
     semantic: SemanticPoolBuilder,
     source_scheme_callables: Option<Arc<crate::sema::scheme_callable::SchemeCallableTable>>,
     scheme_callable_ids: BTreeMap<crate::sema::types::SchemeCallableId, u32>,
     pending_scheme_callable_values: Vec<Arc<crate::sema::scheme_callable::SchemeCallableRelationship>>,
     source_function_bodies: Vec<Span>,
     lowered_function_bodies: Vec<Span>,
-    strings: BTreeMap<String, IrStringId>,
-    bytes: BTreeMap<Vec<u8>, super::IrBytesId>,
-    locations: BTreeMap<(SourceId, u32, u32), IrLocationId>,
+    strings: FxHashMap<String, IrStringId>,
+    bytes: FxHashMap<Vec<u8>, super::IrBytesId>,
+    locations: FxHashMap<(SourceId, u32, u32), IrLocationId>,
     function_ids: BTreeMap<LoweredFunctionKey, IrFunctionId>,
-    binding_identity_ids: BTreeMap<BindingId, u32>,
+    binding_identity_ids: FxHashMap<BindingId, u32>,
     payload_pool: Vec<Vec<u32>>,
     function_definition_spans: Vec<Span>,
     current_owner: Option<u32>,
@@ -4352,7 +4407,7 @@ impl FullBuilder {
                 for field in fields {
                     full_fields.push(FullPatternFieldType {
                         name: field.name,
-                        type_id: self.intern_checked_type(&executable_type(&field.ty))?,
+                        type_id: self.intern_executable_type(&field.ty)?,
                     });
                 }
                 let schema = FullPatternVariantSchema {
@@ -4443,8 +4498,11 @@ impl FullBuilder {
         let headers = (0..self.store.functions.len())
             .map(|_| std::sync::OnceLock::new())
             .collect();
+        let mut statement_spans = self.statement_spans;
+        statement_spans.resize(self.store.tags.len(), None);
         let mut program = FullProgram {
             store: self.store,
+            statement_spans: statement_spans.into(),
             sources,
             symbols,
             binding_namespace: FullProgram::fresh_binding_namespace(),
@@ -4481,6 +4539,7 @@ impl FullBuilder {
 
     /// Build a program whose standard-library calls resolve to implementations
     /// a loading program already prepared.
+    #[cfg(test)]
     pub(in crate::runtime::eval) fn build_compact_external_stdlib(
         program: &ArenaProgram,
         declarations: &CompactDeclOutput,
@@ -4490,6 +4549,18 @@ impl FullBuilder {
         source_id: SourceId,
     ) -> Result<FullProgram, IrBuildError> {
         let scope = super::super::lower::CompactRootScope::whole_program(program);
+        Self::build_compact_external_stdlib_with_scope(program, declarations, module_graph, source, sources, source_id, &scope)
+    }
+
+    pub(in crate::runtime::eval) fn build_compact_external_stdlib_with_scope(
+        program: &ArenaProgram,
+        declarations: &CompactDeclOutput,
+        module_graph: &CompactModuleGraph,
+        source: &str,
+        sources: Arc<SourceMap>,
+        source_id: SourceId,
+        scope: &super::super::lower::CompactRootScope<'_>,
+    ) -> Result<FullProgram, IrBuildError> {
         Self::build_compact_with_scope_and_schemes(
             program,
             declarations,
@@ -4499,7 +4570,7 @@ impl FullBuilder {
             source_id,
             false,
             super::super::lower::StdlibLowerLinkage::External,
-            &scope,
+            scope,
         )
     }
 
@@ -4835,7 +4906,7 @@ impl FullBuilder {
                     None => match body.param_kinds[index] {
                         LoweredParamKind::Typed(kind) => {
                             Some(match &body.param_checks[index] {
-                                Some(check) => self.intern_checked_type(&executable_type(&check.ty))?,
+                                Some(check) => self.intern_executable_type(&check.ty)?,
                                 None => self.intern_lowered_type(kind)?,
                             })
                         }
@@ -4907,7 +4978,7 @@ impl FullBuilder {
                     .transpose()?
                     .unwrap_or(IR_NONE);
                 let type_id = match &capture.checked_type {
-                    Some(ty) => self.intern_checked_type(&executable_type(ty))?,
+                    Some(ty) => self.intern_executable_type(ty)?,
                     None => self.intern_lowered_type(capture.kind)?,
                 };
                 let use_location = capture.use_span
@@ -4929,7 +5000,7 @@ impl FullBuilder {
                 body.checked_return_type
                     .as_ref()
                     .map(|ty| {
-                        self.intern_checked_type(&executable_type(ty))
+                        self.intern_executable_type(ty)
                     })
                     .transpose()?
                     .map_or(IR_NONE, TypeId::raw)
@@ -4968,7 +5039,7 @@ impl FullBuilder {
                 FullCallableContract::Scheme(scheme)
             } else {
                 let return_type = if let Some(check) = &body.return_check {
-                    self.intern_checked_type(&executable_type(&check.ty))?
+                    self.intern_executable_type(&check.ty)?
                 } else if body
                     .checked_return_type
                     .as_ref()
@@ -5019,7 +5090,7 @@ impl FullBuilder {
             for ty in &body.slot_type_facts {
                 let raw = match ty {
                     None => IR_NONE,
-                    Some(ty) => self.intern_checked_type(&executable_type(ty))?
+                    Some(ty) => self.intern_executable_type(ty)?
                         .raw(),
                 };
                 self.store.slot_type_facts.push(raw);
@@ -5171,9 +5242,10 @@ impl FullBuilder {
             }
             statements.push((span, *lowered));
         }
+        let mut module_sources = FxHashMap::default();
         for (_, statement) in &statements {
             if let Some(statement) = statement {
-                self.validate_driver_imports(arena, *statement, allow_checker_only)?;
+                self.validate_driver_imports(arena, *statement, allow_checker_only, &mut module_sources)?;
             }
         }
         self.store.driver_root = self.encode_driver_program(
@@ -5203,6 +5275,7 @@ impl FullBuilder {
         arena: &ArenaProgram,
         statement: BuildTopStmtId,
         allow_checker_only: bool,
+        module_sources: &mut FxHashMap<usize, Rc<DriverImportSources>>,
     ) -> Result<(), IrBuildError> {
         let statement = self.build_top_stmt(statement)?;
         let BuildTopKind::Use {
@@ -5214,23 +5287,33 @@ impl FullBuilder {
         else {
             return Ok(());
         };
-        let module = arena
+        let module_index = arena
             .modules
             .iter()
-            .find(|module| module.key.as_str() == key.as_ref())
+            .position(|module| module.key.as_str() == key.as_ref())
             .ok_or_else(|| IrBuildError::format("driver_import_module", Some(*span), 0, 0))?;
+        let sources = Rc::clone(module_sources.entry(module_index).or_insert_with(|| {
+            let module = &arena.modules[module_index];
+            let mut spans = BTreeSet::new();
+            let mut required = Vec::new();
+            for source_statement in arena.module_statements(module) {
+                let source_span = arena.arena.stmt(source_statement).span;
+                spans.insert((source_span.source_id, source_span.start(), source_span.end()));
+                if !super::super::compact_top_level_stmt_is_skippable(
+                    arena,
+                    source_statement,
+                    allow_checker_only,
+                ) {
+                    required.push(source_span);
+                }
+            }
+            Rc::new(DriverImportSources { spans, required })
+        }));
         let lowered_spans = module_statements
             .iter()
             .map(|(span, _)| (span.source_id, span.start(), span.end()))
             .collect::<BTreeSet<_>>();
-        let source_spans = arena
-            .module_statements(module)
-            .map(|statement| {
-                let span = arena.arena.stmt(statement).span;
-                (span.source_id, span.start(), span.end())
-            })
-            .collect::<BTreeSet<_>>();
-        if lowered_spans.len() != module_statements.len() || !lowered_spans.is_subset(&source_spans)
+        if lowered_spans.len() != module_statements.len() || !lowered_spans.is_subset(&sources.spans)
         {
             return Err(IrBuildError::format(
                 "driver_import_statement",
@@ -5239,15 +5322,7 @@ impl FullBuilder {
                 0,
             ));
         }
-        for source_statement in arena.module_statements(module) {
-            if super::super::compact_top_level_stmt_is_skippable(
-                arena,
-                source_statement,
-                allow_checker_only,
-            ) {
-                continue;
-            }
-            let source_span = arena.arena.stmt(source_statement).span;
+        for &source_span in &sources.required {
             let key = (
                 source_span.source_id,
                 source_span.start(),
@@ -5263,7 +5338,7 @@ impl FullBuilder {
             }
         }
         for (_, module_statement) in module_statements {
-            self.validate_driver_imports(arena, *module_statement, allow_checker_only)?;
+            self.validate_driver_imports(arena, *module_statement, allow_checker_only, module_sources)?;
         }
         Ok(())
     }
@@ -5460,7 +5535,7 @@ impl FullBuilder {
                     .and_then(Option::as_ref)
                     .or(slot.checked_type.as_ref())
                     .map(|ty| {
-                        self.intern_checked_type(&executable_type(ty))
+                        self.intern_executable_type(ty)
                     })
                     .transpose()?
                     .map_or_else(|| self.intern_lowered_type(slot.kind), Ok)?;
@@ -5509,7 +5584,7 @@ impl FullBuilder {
                 else {
                     continue;
                 };
-                let type_id = self.intern_checked_type(&executable_type(ty))?;
+                let type_id = self.intern_executable_type(ty)?;
                 self.store.driver_slots.push(FullDriverSlot {
                     name: IR_NONE,
                     type_id,
@@ -5533,7 +5608,7 @@ impl FullBuilder {
                 key, alias, path, namespace, exports, checked_type, span, ..
             }) => {
                 registered_module_type = match checked_type {
-                    Some(ty @ Type::Module(_)) => self.intern_checked_type(&executable_type(ty))?
+                    Some(ty @ Type::Module(_)) => self.intern_executable_type(ty)?
                         .raw(),
                     Some(_) => {
                         return Err(IrBuildError::format(
@@ -5907,7 +5982,7 @@ impl FullBuilder {
     fn encode_validation(&mut self, check: &LoweredTypeCheck) -> Result<u32, IrBuildError> {
         let id = u32::try_from(self.store.validations.len())
             .map_err(|_| IrBuildError::format("validation_overflow", None, 0, 0))?;
-        let type_id = self.intern_checked_type(&executable_type(&check.ty))?;
+        let type_id = self.intern_executable_type(&check.ty)?;
         let name = self.intern_string(&check.name)?.raw();
         self.store
             .validations
@@ -6062,6 +6137,7 @@ impl FullBuilder {
     }
 
     fn rewind(&mut self, checkpoint: FullCheckpoint) {
+        self.statement_spans.truncate(checkpoint.tags);
         self.store.tags.truncate(checkpoint.tags);
         self.store.registered_calls.retain(|instruction, _| (*instruction as usize) < checkpoint.tags);
         self.store.resource_transfers.truncate(checkpoint.tags);
@@ -6209,6 +6285,11 @@ impl FullBuilder {
     }
 }
 
+struct DriverImportSources {
+    spans: BTreeSet<(SourceId, usize, usize)>,
+    required: Vec<Span>,
+}
+
 fn table_range(start: usize, end: usize) -> Result<IrRange, IrBuildError> {
     Ok(IrRange::new(
         u32::try_from(start).map_err(|_| IrBuildError::format("table_overflow", None, 0, 0))?,
@@ -6274,6 +6355,7 @@ pub(in crate::runtime::eval) fn lowered_type_to_type(ty: LoweredType) -> Option<
         LoweredType::FsRoot => Type::FsRoot,
         LoweredType::FsLock => Type::FsLock,
         LoweredType::SshSession => Type::SshSession,
+        LoweredType::SqliteDb => Type::SqliteDb,
         LoweredType::Stream => Type::Stream(Box::new(Type::Any)),
         LoweredType::Function(kind) => Type::Function(kind),
         LoweredType::SchemeCallable => return None,
@@ -6347,6 +6429,29 @@ fn executable_type(ty: &Type) -> Type {
     }
 }
 
+fn executable_type_rewrites(ty: &Type) -> bool {
+    match ty {
+        Type::Unknown | Type::Invalid => true,
+        Type::List(inner) | Type::Stream(inner) | Type::Optional(inner) => executable_type_rewrites(inner),
+        Type::Map(key, inner) | Type::Result(key, inner) => executable_type_rewrites(key) || executable_type_rewrites(inner),
+        Type::Union(members) => members.iter().any(executable_type_rewrites),
+        Type::Validated(validated) => executable_type_rewrites(validated.base()),
+        Type::Callable(callable) => executable_callable_type_rewrites(&callable.sig),
+        Type::Record(fields) => fields.values().any(executable_type_rewrites),
+        Type::Module(module) => module.iter().any(|(_, export)| match export {
+            ModuleExportType::Value { ty, .. } => executable_type_rewrites(ty),
+            ModuleExportType::Callable { sig, .. } => executable_callable_type_rewrites(sig),
+            ModuleExportType::GenericCallable { .. } => false,
+        }),
+        _ => false,
+    }
+}
+
+fn executable_callable_type_rewrites(signature: &CallableType) -> bool {
+    signature.params.iter().any(|param| executable_type_rewrites(&param.ty))
+        || executable_type_rewrites(&signature.return_ty)
+}
+
 fn executable_callable_type(signature: &CallableType) -> CallableType {
     CallableType {
         params: signature
@@ -6384,6 +6489,7 @@ pub(in crate::runtime::eval) fn lowered_type_for_type(ty: &Type) -> Option<Lower
         Type::FsRoot => LoweredType::FsRoot,
         Type::FsLock => LoweredType::FsLock,
         Type::SshSession => LoweredType::SshSession,
+        Type::SqliteDb => LoweredType::SqliteDb,
         Type::Stream(_) => LoweredType::Stream,
         Type::Set(_) => LoweredType::Set,
         Type::Function(kind) => LoweredType::Function(*kind),
@@ -6815,6 +6921,17 @@ pub(in crate::runtime::eval) struct FullExecution<'p> {
 }
 
 impl<'p> FullExecution<'p> {
+    pub(in crate::runtime::eval) fn sources(&self) -> &SourceMap {
+        &self.program().sources
+    }
+
+    pub(in crate::runtime::eval) fn shared_sources(&self) -> Arc<SourceMap> {
+        Arc::clone(&self.program().sources)
+    }
+
+    pub(in crate::runtime::eval) fn statement_span(&self, instruction: u32) -> Option<Span> {
+        self.program().statement_spans.get(instruction as usize).copied().flatten()
+    }
     pub(in crate::runtime::eval) fn expression_has_generic_error_result(
         &self, instruction: u32, invocation: &PreparedInvocationBindings,
     ) -> Result<bool, IrVerifyError> {
@@ -6947,7 +7064,7 @@ impl<'p> FullExecution<'p> {
 
     pub(in crate::runtime::eval) fn script_main_splice_parameters(&self, instruction: u32) -> Result<Option<Vec<Type>>, IrVerifyError> {
         let decoder = self.decoder();
-        let (function, mut args) = match decoder.expression_view(instruction as usize)? {
+        let (function, mut args) = match decoder.decode_expression_view(instruction as usize)? {
             schema::ExprView::Call { function, args, .. } => (function.id.index(), args),
             schema::ExprView::SelfCall { args, .. } if driver_owner_index(self.owner).is_none() =>
                 (IrFunctionId::from_raw(self.owner).ok_or_else(|| IrVerifyError::new("script entry caller is invalid"))?.index(), args),
@@ -7025,6 +7142,7 @@ impl<'p> FullExecution<'p> {
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
+            decoded_views: DecodedViews::default(),
             function_signature_index: None,
             return_analysis: RefCell::default(),
             producer_demand: crate::runtime::eval::ProducerDemand::Absent,
@@ -7422,11 +7540,98 @@ pub(in crate::runtime::eval) struct FullDecoder<'a> {
     /// writers the pass does not compare (read-modify-write forms, `With`
     /// captures, fail-closed scalar statements) never enter it.
     proven_callable_writers: RefCell<BTreeSet<usize>>,
+    decoded_views: DecodedViews<'a>,
     function_signature_index: Option<Arc<FunctionSignatureIndex>>,
     return_analysis: RefCell<Option<ReturnAnalysisSource>>,
     producer_demand: crate::runtime::eval::ProducerDemand,
     prepared_constant_work: Cell<usize>,
     verified: bool,
+}
+
+#[derive(Default)]
+struct DecodedViews<'a> {
+    tables: Option<&'a VerificationTables<'a>>,
+    owner: Option<&'a OwnerViews<'a>>,
+    expressions: RefCell<FxHashMap<usize, schema::ExprView<'a>>>,
+    statements: RefCell<FxHashMap<usize, schema::StmtView<'a>>>,
+    returning_statements: RefCell<FxHashMap<usize, bool>>,
+}
+
+enum ViewRef<'v, T> {
+    Shared(&'v T),
+    Owned(Box<T>),
+}
+
+impl<T: Clone> ViewRef<'_, T> {
+    fn into_owned(self) -> T {
+        match self {
+            Self::Shared(view) => view.clone(),
+            Self::Owned(view) => *view,
+        }
+    }
+}
+
+impl<T> std::ops::Deref for ViewRef<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        match self {
+            Self::Shared(view) => view,
+            Self::Owned(view) => view,
+        }
+    }
+}
+
+struct OwnerViews<'a> {
+    instruction_range: std::ops::Range<usize>,
+    slot_count: u32,
+    expressions: Box<[OnceCell<schema::ExprView<'a>>]>,
+    statements: Box<[OnceCell<schema::StmtView<'a>>]>,
+}
+
+pub(in crate::runtime::eval::indexed::full) struct VerificationTables<'a> {
+    store: &'a FullStore,
+    types: super::semantic::MaterializedTypes<'a>,
+    script_effect_rules: Box<[OnceCell<Option<crate::modules::signature::NativeEffectRule>>]>,
+    functions: Box<[OnceCell<OwnerViews<'a>>]>,
+    drivers: Box<[OnceCell<OwnerViews<'a>>]>,
+}
+
+impl<'a> VerificationTables<'a> {
+    fn new(store: &'a FullStore) -> Self {
+        Self {
+            store,
+            types: super::semantic::MaterializedTypes::new(&store.semantic),
+            script_effect_rules: std::iter::repeat_with(OnceCell::new).take(store.functions.len()).collect(),
+            functions: std::iter::repeat_with(OnceCell::new).take(store.functions.len()).collect(),
+            drivers: std::iter::repeat_with(OnceCell::new).take(store.driver_steps.len()).collect(),
+        }
+    }
+
+    fn share(&'a self, decoder: &mut FullDecoder<'a>) {
+        if !std::ptr::eq(self.store, decoder.store) { return; }
+        decoder.decoded_views.tables = Some(self);
+        decoder.decoded_views.owner = self.owner_views(decoder.owner, &decoder.instruction_range, decoder.slot_count, decoder.verified);
+    }
+
+    fn semantic_type(&self, id: TypeId) -> Result<Arc<Type>, IrVerifyError> {
+        self.types.to_type(id)
+    }
+
+    fn owner_views(&'a self, owner: u32, instruction_range: &std::ops::Range<usize>, slot_count: u32, verified: bool) -> Option<&'a OwnerViews<'a>> {
+        if verified { return None; }
+        let cell = match driver_owner_index(owner) {
+            Some(step) => self.drivers.get(step)?,
+            None => self.functions.get(IrFunctionId::from_raw(owner)?.index())?,
+        };
+        let views = cell.get_or_init(|| OwnerViews {
+            instruction_range: instruction_range.clone(),
+            slot_count,
+            expressions: std::iter::repeat_with(OnceCell::new).take(instruction_range.len()).collect(),
+            statements: std::iter::repeat_with(OnceCell::new).take(instruction_range.len()).collect(),
+        });
+        (views.instruction_range == *instruction_range && views.slot_count == slot_count).then_some(views)
+    }
 }
 
 enum CheckedBindingWriterType {
@@ -7491,10 +7696,64 @@ fn owned_block_counts(store: &FullStore) -> FxHashMap<u32, usize> {
 }
 
 impl<'a> FullDecoder<'a> {
-    fn expression_view<'e>(
-        &'e self,
+    fn semantic_type(&self, id: TypeId) -> Result<Type, IrVerifyError> {
+        match self.decoded_views.tables {
+            Some(tables) => tables.semantic_type(id).map(|ty| Type::clone(&ty)),
+            None => self.store.semantic.to_type(id),
+        }
+    }
+
+    fn expression_view_ref(
+        &self,
         instruction: usize,
-    ) -> Result<schema::ExprView<'e>, IrVerifyError> {
+    ) -> Result<ViewRef<'a, schema::ExprView<'a>>, IrVerifyError> {
+        if let Some(views) = self.decoded_views.owner
+            && let Some(cell) = instruction.checked_sub(views.instruction_range.start).and_then(|offset| views.expressions.get(offset))
+        {
+            if let Some(view) = cell.get() { return Ok(ViewRef::Shared(view)); }
+            let view = self.decode_expression_view(instruction)?;
+            return Ok(ViewRef::Shared(cell.get_or_init(|| view)));
+        }
+        self.expression_view(instruction).map(|view| ViewRef::Owned(Box::new(view)))
+    }
+
+    fn statement_view_ref(
+        &self,
+        instruction: usize,
+    ) -> Result<ViewRef<'a, schema::StmtView<'a>>, IrVerifyError> {
+        if let Some(views) = self.decoded_views.owner
+            && let Some(cell) = instruction.checked_sub(views.instruction_range.start).and_then(|offset| views.statements.get(offset))
+        {
+            if let Some(view) = cell.get() { return Ok(ViewRef::Shared(view)); }
+            let view = self.decode_statement_view(instruction)?;
+            return Ok(ViewRef::Shared(cell.get_or_init(|| view)));
+        }
+        self.statement_view(instruction).map(|view| ViewRef::Owned(Box::new(view)))
+    }
+
+    fn expression_view(
+        &self,
+        instruction: usize,
+    ) -> Result<schema::ExprView<'a>, IrVerifyError> {
+        if let Some(views) = self.decoded_views.owner
+            && let Some(cell) = instruction.checked_sub(views.instruction_range.start).and_then(|offset| views.expressions.get(offset))
+        {
+            if let Some(view) = cell.get() { return Ok(view.clone()); }
+            let view = self.decode_expression_view(instruction)?;
+            return Ok(cell.get_or_init(|| view).clone());
+        }
+        if let Some(view) = self.decoded_views.expressions.borrow().get(&instruction) {
+            return Ok(view.clone());
+        }
+        let view = self.decode_expression_view(instruction)?;
+        self.decoded_views.expressions.borrow_mut().insert(instruction, view.clone());
+        Ok(view)
+    }
+
+    fn decode_expression_view(
+        &self,
+        instruction: usize,
+    ) -> Result<schema::ExprView<'a>, IrVerifyError> {
         let tag = *self
             .store
             .tags
@@ -7534,10 +7793,29 @@ impl<'a> FullDecoder<'a> {
         Ok(signature)
     }
 
-    fn statement_view<'e>(
-        &'e self,
+    fn statement_view(
+        &self,
         instruction: usize,
-    ) -> Result<schema::StmtView<'e>, IrVerifyError> {
+    ) -> Result<schema::StmtView<'a>, IrVerifyError> {
+        if let Some(views) = self.decoded_views.owner
+            && let Some(cell) = instruction.checked_sub(views.instruction_range.start).and_then(|offset| views.statements.get(offset))
+        {
+            if let Some(view) = cell.get() { return Ok(view.clone()); }
+            let view = self.decode_statement_view(instruction)?;
+            return Ok(cell.get_or_init(|| view).clone());
+        }
+        if let Some(view) = self.decoded_views.statements.borrow().get(&instruction) {
+            return Ok(view.clone());
+        }
+        let view = self.decode_statement_view(instruction)?;
+        self.decoded_views.statements.borrow_mut().insert(instruction, view.clone());
+        Ok(view)
+    }
+
+    fn decode_statement_view(
+        &self,
+        instruction: usize,
+    ) -> Result<schema::StmtView<'a>, IrVerifyError> {
         let tag = *self
             .store
             .tags
@@ -7796,7 +8074,7 @@ impl<'a> FullDecoder<'a> {
     }
 
 
-    fn verify_typed_call_shape(&self, payload: FullCursor<'_>) -> Result<(), IrVerifyError> {
+    fn verify_typed_call_shape(&self, payload: FullCursor<'a>) -> Result<(), IrVerifyError> {
         let schema::ExprView::TypedCall {
             kind,
             signature,
@@ -7905,7 +8183,7 @@ impl<'a> FullDecoder<'a> {
                 // An optional binding can carry a record fact only after its
                 // null-narrowed branch has been checked independently.
                 let actual = self.derive_checked_field_type(callee)?;
-                if actual != self.store.semantic.to_type(signature)? {
+                if actual != self.semantic_type(signature)? {
                     return Err(IrVerifyError::new(reason));
                 }
                 self.store
@@ -7932,7 +8210,7 @@ impl<'a> FullDecoder<'a> {
                     .copied()
                     .ok_or_else(|| IrVerifyError::new("typed callee slot is missing"))?
                     as usize;
-                let expected = self.store.semantic.to_type(signature)?;
+                let expected = self.semantic_type(signature)?;
                 self.immutable_callable_matches_type(callee, slot, &expected)?;
                 return Ok(());
             }
@@ -8026,7 +8304,7 @@ impl<'a> FullDecoder<'a> {
                 else {
                     return Err(IrVerifyError::new(format!(
                         "typed callee field `{field}` is absent from checked receiver type {:?}",
-                        self.store.semantic.to_type(ty)?
+                        self.semantic_type(ty)?
                     )));
                 };
                 ty = field_type;
@@ -8104,7 +8382,7 @@ impl<'a> FullDecoder<'a> {
         if driver_owner_index(self.owner).is_some()
             && self.is_temporary_slot(slot, &mut |_| Ok(()))?
             && let Some(fact) = fact
-            && !checked_type_contains_typed_callable(&self.store.semantic.to_type(fact)?)
+            && !checked_type_contains_typed_callable(&self.semantic_type(fact)?)
         {
             return Ok(None);
         }
@@ -8168,7 +8446,7 @@ impl<'a> FullDecoder<'a> {
                     .get(capture.binding_identity as usize)
                     .ok_or_else(|| IrVerifyError::new("capture binding identity is invalid"))?;
                 if identity.flags & 1 != 0 {
-                    let capture_type = self.store.semantic.to_type(capture.type_id)?;
+                    let capture_type = self.semantic_type(capture.type_id)?;
                     if self.store.string(identity.name)? == "args"
                         && identity.owner == IR_NONE
                         && matches!(
@@ -8187,8 +8465,8 @@ impl<'a> FullDecoder<'a> {
                 )? else {
                     return Ok(None);
                 };
-                let actual_type = self.store.semantic.to_type(actual_type_id)?;
-                let capture_type = self.store.semantic.to_type(capture.type_id)?;
+                let actual_type = self.semantic_type(actual_type_id)?;
+                let capture_type = self.semantic_type(capture.type_id)?;
                 if lowered_type_from_type(&actual_type)?
                     != lowered_type_from_type(&capture_type)?
                     || (capture_type != actual_type
@@ -8246,7 +8524,7 @@ impl<'a> FullDecoder<'a> {
             return Ok(None);
         }
         if binding.flags & DRIVER_SLOT_TEMPORARY != 0 {
-            self.store.semantic.to_type(binding.type_id)?;
+            self.semantic_type(binding.type_id)?;
             return Ok(Some(binding.type_id));
         }
         if binding.flags & DRIVER_SLOT_MUTABLE != 0 || binding.binding_identity == IR_NONE {
@@ -8258,7 +8536,7 @@ impl<'a> FullDecoder<'a> {
             .get(binding.binding_identity as usize)
             .ok_or_else(|| IrVerifyError::new("driver slot binding identity is invalid"))?;
         if identity.flags & 1 != 0 {
-            let actual_type = self.store.semantic.to_type(binding.type_id)?;
+            let actual_type = self.semantic_type(binding.type_id)?;
             if self.store.string(identity.name)? == "args"
                 && identity.owner == IR_NONE
                 && matches!(
@@ -8334,7 +8612,7 @@ impl<'a> FullDecoder<'a> {
                         if actual != links[1].1 {
                             return Err(IrVerifyError::new("driver slot type differs from its defining binding writer"));
                         }
-                        (self.store.semantic.to_type(links[0].1)? == self.store.semantic.to_type(actual)?)
+                        (self.semantic_type(links[0].1)? == self.semantic_type(actual)?)
                             .then_some(links[0].1)
                     }
                     None => None,
@@ -8434,6 +8712,7 @@ impl<'a> FullDecoder<'a> {
             binding_identity_stack: OnceCell::from(Rc::clone(self.binding_identity_stack())),
             binding_identity_types: OnceCell::from(Rc::clone(self.binding_identity_types())),
             proven_callable_writers: RefCell::default(),
+            decoded_views: DecodedViews::default(),
             function_signature_index: self.function_signature_index.clone(),
             return_analysis: RefCell::default(),
             producer_demand: crate::runtime::eval::ProducerDemand::Absent,
@@ -8449,7 +8728,7 @@ impl<'a> FullDecoder<'a> {
                     FullCodec::decode(&decoder, &mut payload)?;
                 let annotation: Option<Type> = FullCodec::decode(&decoder, &mut payload)?;
                 if let Some(annotation) = annotation.as_ref() {
-                    let checked_type = self.store.semantic.to_type(expected_type_id)?;
+                    let checked_type = self.semantic_type(expected_type_id)?;
                     verify_driver_annotation(
                         annotation,
                         ty,
@@ -8502,7 +8781,7 @@ impl<'a> FullDecoder<'a> {
                 let Some(actual_type) = actual_type else {
                     return Ok(CheckedBindingWriterType::Resolved(None));
                 };
-                if self.store.semantic.to_type(expected_type_id)? == actual_type {
+                if self.semantic_type(expected_type_id)? == actual_type {
                     Ok(CheckedBindingWriterType::Resolved(Some(expected_type_id)))
                 } else {
                     Ok(CheckedBindingWriterType::Resolved(None))
@@ -8553,7 +8832,7 @@ impl<'a> FullDecoder<'a> {
         else {
             return Ok(None);
         };
-        if self.store.semantic.to_type(slot.type_id)? == actual_type {
+        if self.semantic_type(slot.type_id)? == actual_type {
             Ok(Some(slot.type_id))
         } else {
             Ok(None)
@@ -8588,7 +8867,7 @@ impl<'a> FullDecoder<'a> {
     fn checked_driver_record_output_types(
         &self,
         source: usize,
-        target: decode::CompTargetView<'a>,
+        target: decode::CompTargetView<'_>,
     ) -> Result<Option<BTreeMap<usize, Type>>, IrVerifyError> {
         if !matches!(&target, decode::CompTargetView::Discard) {
             return self.derive_checked_expression_type(source)?
@@ -8614,10 +8893,10 @@ impl<'a> FullDecoder<'a> {
         success_type.map(|success_type| Self::checked_target_slot_types(target, &success_type)).transpose()
     }
 
-    fn driver_guard_source<'e>(
-        &'e self,
+    fn driver_guard_source(
+        &self,
         source: usize,
-    ) -> Result<(decode::CompTargetView<'e>, usize, bool), IrVerifyError> {
+    ) -> Result<(decode::CompTargetView<'a>, usize, bool), IrVerifyError> {
         let schema::ExprView::ValueBlock { mut body, .. } = self.expression_view(source)? else {
             return Err(IrVerifyError::new("driver guard source is not a value block"));
         };
@@ -9309,38 +9588,38 @@ impl<'a> FullDecoder<'a> {
     ) -> Result<(bool, Option<(usize, usize)>, Option<(usize, LocalImmutableLetWriter)>), IrVerifyError> {
         let mut initializer = None;
         let mut scalar_writer = None;
-        match self.statement_view(instruction)? {
-            schema::StmtView::Let { slot, value, .. } => {
+        match &*self.statement_view_ref(instruction)? {
+            &schema::StmtView::Let { slot, value, .. } => {
                 charge(1)?; if visit(slot)? { return Ok((true, initializer, scalar_writer)); }
                 initializer = Some((slot, value.raw() as usize));
             }
-            schema::StmtView::LetInt { slot, .. } => {
+            &schema::StmtView::LetInt { slot, .. } => {
                 charge(1)?; if visit(slot)? { return Ok((true, initializer, scalar_writer)); }
                 scalar_writer = Some((slot, LocalImmutableLetWriter::Int));
             }
-            schema::StmtView::LetBool { slot, .. } => {
+            &schema::StmtView::LetBool { slot, .. } => {
                 charge(1)?; if visit(slot)? { return Ok((true, initializer, scalar_writer)); }
                 scalar_writer = Some((slot, LocalImmutableLetWriter::Bool));
             }
-            schema::StmtView::Assign { slot, .. }
-            | schema::StmtView::AssignInt { slot, .. }
-            | schema::StmtView::AssignBool { slot, .. }
-            | schema::StmtView::AssignField { slot, .. }
-            | schema::StmtView::AssignFieldInt { slot, .. }
-            | schema::StmtView::AssignPath { slot, .. }
-            | schema::StmtView::DefaultParameter { slot, .. }
-            | schema::StmtView::For { slot, .. }
-            | schema::StmtView::ForStrLines { slot, .. } => { charge(1)?; if visit(slot)? { return Ok((true, initializer, scalar_writer)); } },
+            &schema::StmtView::Assign { slot, .. }
+            | &schema::StmtView::AssignInt { slot, .. }
+            | &schema::StmtView::AssignBool { slot, .. }
+            | &schema::StmtView::AssignField { slot, .. }
+            | &schema::StmtView::AssignFieldInt { slot, .. }
+            | &schema::StmtView::AssignPath { slot, .. }
+            | &schema::StmtView::DefaultParameter { slot, .. }
+            | &schema::StmtView::For { slot, .. }
+            | &schema::StmtView::ForStrLines { slot, .. } => { charge(1)?; if visit(slot)? { return Ok((true, initializer, scalar_writer)); } },
             schema::StmtView::Guard {
                 target,
                 else_param_slot,
                 ..
             } => {
-                if self.visit_comp_target_written_slots(target, charge, visit)? { return Ok((true, initializer, scalar_writer)); }
-                if let Some(slot) = else_param_slot { charge(1)?; if visit(slot)? { return Ok((true, initializer, scalar_writer)); } }
+                if self.visit_comp_target_written_slots(target.clone(), charge, visit)? { return Ok((true, initializer, scalar_writer)); }
+                if let Some(slot) = *else_param_slot { charge(1)?; if visit(slot)? { return Ok((true, initializer, scalar_writer)); } }
             }
-            schema::StmtView::PatternIf { mut branches, .. } => {
-                for branch in &mut branches {
+            schema::StmtView::PatternIf { branches, .. } => {
+                for branch in &mut branches.clone() {
                     charge(1)?;
                     let (_, _, captures) = branch?;
                     for capture in captures {
@@ -9349,14 +9628,14 @@ impl<'a> FullDecoder<'a> {
                     }
                 }
             }
-            schema::StmtView::PatternWhile { mut captures, .. } => {
-                for capture in &mut captures {
+            schema::StmtView::PatternWhile { captures, .. } => {
+                for capture in &mut captures.clone() {
                     charge(1)?;
                     if visit(capture?)? { return Ok((true, initializer, scalar_writer)); }
                 }
             }
-            schema::StmtView::Match { mut arms, .. } => {
-                for arm in &mut arms {
+            schema::StmtView::Match { arms, .. } => {
+                for arm in &mut arms.clone() {
                     charge(1)?;
                     let (pattern, _, _) = arm?;
                     if self.visit_pattern_capture_slots(pattern.raw() as usize, charge, visit)? { return Ok((true, initializer, scalar_writer)); }
@@ -9364,11 +9643,11 @@ impl<'a> FullDecoder<'a> {
             }
             schema::StmtView::ForRecord { target, .. }
             | schema::StmtView::LetRecord { target, .. } => {
-                if self.visit_comp_target_written_slots(target, charge, visit)? { return Ok((true, initializer, scalar_writer)); }
+                if self.visit_comp_target_written_slots(target.clone(), charge, visit)? { return Ok((true, initializer, scalar_writer)); }
             }
-            schema::StmtView::ScanLines { line_slot, mut checks, .. } => {
-                charge(1)?; if visit(line_slot)? { return Ok((true, initializer, scalar_writer)); }
-                for check in &mut checks { charge(1)?; if visit(check?.counter_slot)? { return Ok((true, initializer, scalar_writer)); } }
+            schema::StmtView::ScanLines { line_slot, checks, .. } => {
+                charge(1)?; if visit(*line_slot)? { return Ok((true, initializer, scalar_writer)); }
+                for check in &mut checks.clone() { charge(1)?; if visit(check?.counter_slot)? { return Ok((true, initializer, scalar_writer)); } }
             }
             schema::StmtView::ScanBytes { config } => {
                 for slot in [config.block_depth_slot, config.code_seen_slot, config.comment_seen_slot,
@@ -9401,7 +9680,7 @@ impl<'a> FullDecoder<'a> {
             if binding.flags & (DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_DEFINITION) != 0 {
                 continue;
             }
-            let checked_type = self.store.semantic.to_type(binding.type_id)?;
+            let checked_type = self.semantic_type(binding.type_id)?;
             let Type::Module(module) = &checked_type else {
                 continue;
             };
@@ -9425,7 +9704,7 @@ impl<'a> FullDecoder<'a> {
                     ));
                 }
             };
-            if self.store.semantic.to_type(registered)? != checked_type || !module.exact {
+            if self.semantic_type(registered)? != checked_type || !module.exact {
                 return Err(IrVerifyError::new(
                     "driver module slot differs from its registered import result",
                 ));
@@ -9442,7 +9721,7 @@ impl<'a> FullDecoder<'a> {
         child: u32,
         identity_writers: &[Option<(usize, usize, u32)>],
     ) -> Result<(), IrVerifyError> {
-        let Type::Module(module) = self.store.semantic.to_type(module_type_id)? else {
+        let Type::Module(module) = self.semantic_type(module_type_id)? else {
             return Err(IrVerifyError::new(
                 "registered import result is not a module type",
             ));
@@ -9615,6 +9894,7 @@ impl<'a> FullDecoder<'a> {
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
+            decoded_views: DecodedViews::default(),
             function_signature_index: self.function_signature_index.clone(),
             return_analysis: RefCell::default(),
             producer_demand: crate::runtime::eval::ProducerDemand::Absent,
@@ -9797,7 +10077,7 @@ impl<'a> FullDecoder<'a> {
             .filter(|slot| slot.flags & DRIVER_SLOT_TEMPORARY != 0)
         {
             let writes = writers.get(&(slot.slot as usize));
-            let expected = self.store.semantic.to_type(slot.type_id)?;
+            let expected = self.semantic_type(slot.type_id)?;
             if !checked_type_contains_typed_callable(&expected) {
                 continue;
             }
@@ -9834,7 +10114,7 @@ impl<'a> FullDecoder<'a> {
                             "temporary module receiver has no checked source type",
                         )
                     })?;
-                if self.store.semantic.to_type(actual)? == expected {
+                if self.semantic_type(actual)? == expected {
                     Ok(())
                 } else {
                     Err(IrVerifyError::new(
@@ -10018,7 +10298,7 @@ impl<'a> FullDecoder<'a> {
         let Some(type_id) = self.expression_checked_type_id(instruction)? else {
             return Ok(false);
         };
-        Ok(self.store.semantic.to_type(type_id)?.is_result_unit())
+        Ok(self.semantic_type(type_id)?.is_result_unit())
     }
 
     fn expression_has_checked_result(&self, instruction: usize) -> Result<bool, IrVerifyError> {
@@ -10646,7 +10926,7 @@ impl<'a> FullDecoder<'a> {
     ) -> Result<(), IrVerifyError> {
         let actual_type = self
             .expression_checked_type_id(instruction)?
-            .map(|type_id| self.store.semantic.to_type(type_id))
+            .map(|type_id| self.semantic_type(type_id))
             .transpose()?;
         if let Some(actual) = &actual_type {
             let mut charge = |amount| match &self.producer_prefix {
@@ -10679,10 +10959,10 @@ impl<'a> FullDecoder<'a> {
         }
         if let schema::ExprView::Param(slot) = self.expression_view(instruction)? {
             let actual = if let Some(actual) = self.checked_expression_type_id(instruction)? {
-                Some(self.store.semantic.to_type(actual)?)
+                Some(self.semantic_type(actual)?)
             } else {
                 match self.checked_slot_type(slot) {
-                    Ok(Some(actual)) => Some(self.store.semantic.to_type(actual)?),
+                    Ok(Some(actual)) => Some(self.semantic_type(actual)?),
                     // Lowered immutable locals may lack a slot type fact even
                     // though their initializer has a structurally derivable type.
                     Ok(None) => self.derive_checked_expression_type(instruction)?,
@@ -10720,7 +11000,7 @@ impl<'a> FullDecoder<'a> {
             ));
         }
         if let Some(actual) = self.expression_checked_type_id(instruction)? {
-            let actual_type = self.store.semantic.to_type(actual)?;
+            let actual_type = self.semantic_type(actual)?;
             if actual_type == *expected || self.checked_type_fits(&actual_type, expected) {
                 return Ok(());
             }
@@ -10744,7 +11024,7 @@ impl<'a> FullDecoder<'a> {
                     && self.store.call_instantiations.binary_search_by_key(&(instruction as u32), |instance| instance.instruction).is_ok()
                 { return self.function_reference_matches_callable(instruction, expected); }
                 let actual = match self.checked_slot_type(slot) {
-                    Ok(Some(actual)) => Some(self.store.semantic.to_type(actual)?),
+                    Ok(Some(actual)) => Some(self.semantic_type(actual)?),
                     Ok(None) => None,
                     Err(error)
                         if error
@@ -10883,7 +11163,7 @@ impl<'a> FullDecoder<'a> {
                         "checked try producer is missing its result type",
                     ));
                 };
-                let actual = self.store.semantic.to_type(actual)?;
+                let actual = self.semantic_type(actual)?;
                 let ok = match actual {
                     Type::Result(ok, _) => *ok,
                     Type::Validated(validated) => match validated.base() {
@@ -10939,7 +11219,7 @@ impl<'a> FullDecoder<'a> {
                                 ));
                             };
                             let Type::Record(source_fields) =
-                                self.store.semantic.to_type(source_type)?
+                                self.semantic_type(source_type)?
                             else {
                                 return Err(IrVerifyError::new(
                                     "checked callable record spread has no field facts",
@@ -11366,7 +11646,7 @@ impl<'a> FullDecoder<'a> {
                         let schema = self.store.declared_pattern_variants.get(&key).ok_or_else(|| IrVerifyError::new("prepared tag producer has no declared variant layout"))?;
                         if value.fields.len() != schema.fields.len() { return Err(IrVerifyError::new("prepared tag producer disagrees with its declared field count")); }
                         for (index, (value, field)) in value.fields.iter().zip(&schema.fields).enumerate() {
-                            pending.push(Task::Value(value, Arc::new(self.store.semantic.to_type(field.type_id)?), evidence.tag_field(index)));
+                            pending.push(Task::Value(value, Arc::new(self.semantic_type(field.type_id)?), evidence.tag_field(index)));
                         }
                     }
                     _ => return Err(IrVerifyError::new("prepared producer value disagrees with its checked contract")),
@@ -11416,7 +11696,7 @@ impl<'a> FullDecoder<'a> {
 
     fn checked_index_result_type(&self, base: usize, index: Option<usize>) -> Result<Type, IrVerifyError> {
         let base_type = match self.expression_checked_type_id(base)? {
-            Some(base_type) => self.store.semantic.to_type(base_type)?,
+            Some(base_type) => self.semantic_type(base_type)?,
             None => self.derive_checked_expression_type(base)?.ok_or_else(|| {
                 IrVerifyError::new("callable index producer is missing its checked base type")
             })?,
@@ -11726,11 +12006,28 @@ impl<'a> FullDecoder<'a> {
         Ok((!signatures.is_empty()).then_some(signatures))
     }
 
+    fn method_signatures(
+        &self,
+        receiver_type: &Type,
+        name: &str,
+    ) -> Result<Option<Vec<crate::modules::signature::ModuleFnSig>>, IrVerifyError> {
+        match &self.function_signature_index {
+            Some(index) => index.builtin_methods.signatures(receiver_type, name),
+            None => Self::registered_method_signatures(receiver_type, name),
+        }
+    }
+
     fn registered_method_return_type(
         receiver_type: &Type,
         name: &str,
     ) -> Result<Option<Type>, IrVerifyError> {
-        let Some(signatures) = Self::registered_method_signatures(receiver_type, name)? else {
+        Self::registered_return_type(Self::registered_method_signatures(receiver_type, name)?)
+    }
+
+    fn registered_return_type(
+        signatures: Option<Vec<crate::modules::signature::ModuleFnSig>>,
+    ) -> Result<Option<Type>, IrVerifyError> {
+        let Some(signatures) = signatures else {
             return Ok(None);
         };
         let mut return_type = None;
@@ -11754,7 +12051,7 @@ impl<'a> FullDecoder<'a> {
         name: &str,
         args: &[usize],
     ) -> Result<(), IrVerifyError> {
-        let Some(signatures) = Self::registered_method_signatures(receiver_type, name)? else {
+        let Some(signatures) = self.method_signatures(receiver_type, name)? else {
             return Err(IrVerifyError::new(
                 "checked method has no exact parameter signature",
             ));
@@ -11819,7 +12116,7 @@ impl<'a> FullDecoder<'a> {
         name: &str,
         args: &[usize],
     ) -> Result<Option<Type>, IrVerifyError> {
-        let Some(registered) = Self::registered_method_return_type(receiver_type, name)? else {
+        let Some(registered) = Self::registered_return_type(self.method_signatures(receiver_type, name)?)? else {
             return Ok(None);
         };
         if name != "get" || args.len() != 1 {
@@ -12104,7 +12401,7 @@ impl<'a> FullDecoder<'a> {
                     }
                 }
                 if let Some(type_id) = self.checked_slot_type(slot)? {
-                    return self.store.semantic.to_type(type_id).map(Some);
+                    return self.semantic_type(type_id).map(Some);
                 }
                 if let Some(owner) = driver_owner_index(self.owner) {
                     let step = self.store.driver_steps.get(owner).ok_or_else(|| {
@@ -12620,7 +12917,7 @@ impl<'a> FullDecoder<'a> {
         stream_read: &mut dyn FnMut(usize, usize, &Type) -> Result<bool, IrVerifyError>,
     ) -> Result<(), IrVerifyError> {
         let constant_budget = RefCell::new(constant_budget);
-        let ty = self.store.semantic.to_type(fact.type_id)?;
+        let ty = self.semantic_type(fact.type_id)?;
         let view = self.expression_view(instruction)?;
         let generic_call_result = match &view {
             schema::ExprView::Call { function, .. }
@@ -12673,7 +12970,7 @@ impl<'a> FullDecoder<'a> {
             ));
         }
         let exact_type = |actual: TypeId| -> Result<(), IrVerifyError> {
-            if self.store.semantic.to_type(actual)? == ty {
+            if self.semantic_type(actual)? == ty {
                 Ok(())
             } else {
                 Err(IrVerifyError::new(
@@ -12683,7 +12980,7 @@ impl<'a> FullDecoder<'a> {
         };
         let require_child = |child: usize, expected: &Type| {
             if expected.contains_scheme_callable() && let Some(actual) = self.expression_checked_type_id(child)? {
-                let actual = self.store.semantic.to_type(actual)?;
+                let actual = self.semantic_type(actual)?;
                 let mut budget = constant_budget.borrow_mut();
                 let budget = budget.get_or_insert_with(|| verify_schemes::SchemeInstantiationBudget::for_prepared_constants(self.store, self.prepared_constant_work.get()));
                 if scheme_values::relationship_type_fits(self.store, &actual, expected, budget, 0)? { return Ok(()); }
@@ -12734,7 +13031,7 @@ impl<'a> FullDecoder<'a> {
                 if self.store.scheme_callable_calls.binary_search_by_key(&(instruction as u32), |site| site.instruction).is_ok() {
                     let source = self.checked_expression_type_id(value.raw() as usize)?
                         .ok_or_else(|| IrVerifyError::new("scheme callable value materialization has no source contract"))?;
-                    let source = self.store.semantic.to_type(source)?;
+                    let source = self.semantic_type(source)?;
                     if !matches!(ty, Type::Callable(_)) || !matches!(source, Type::SchemeCallable(_)) { return Err(IrVerifyError::new("scheme callable value materialization has invalid source or storage kind")); }
                     require_child(value.raw() as usize, &source)?;
                 } else {
@@ -12838,7 +13135,7 @@ impl<'a> FullDecoder<'a> {
                     }
                     Err(error) => return Err(error),
                 };
-                let actual_type = self.store.semantic.to_type(actual)?;
+                let actual_type = self.semantic_type(actual)?;
                 if actual_type == ty
                     || self.checked_declared_type_matches_narrowed_fact(
                         instruction,
@@ -13196,7 +13493,7 @@ impl<'a> FullDecoder<'a> {
                                 "checked try producer is missing its operand type",
                             ));
                         };
-                        self.store.semantic.to_type(value_type)?
+                        self.semantic_type(value_type)?
                     }
                 };
                 let result = match value_type {
@@ -13271,7 +13568,7 @@ impl<'a> FullDecoder<'a> {
                         "checked fallback producer is missing its left type",
                     ));
                 };
-                let left_type = self.store.semantic.to_type(left_type)?;
+                let left_type = self.semantic_type(left_type)?;
                 let fallback_type = match left_type {
                     Type::Optional(value) | Type::Result(value, _) => *value,
                     Type::Validated(value) => match value.base() {
@@ -13303,7 +13600,7 @@ impl<'a> FullDecoder<'a> {
                 };
                 let writers = self.checked_record_field_writers(&mut entries, |value| {
                     let source = self.expression_checked_type_id(value)?.ok_or_else(|| IrVerifyError::new("checked record spread is missing its type"))?;
-                    self.store.semantic.to_type(source).map(Arc::new)
+                    self.semantic_type(source).map(Arc::new)
                 })?;
                 for (name, expected) in fields.iter().filter(|(_, ty)| ty.contains_typed_callable()) {
                     match writers.get(name) {
@@ -13373,7 +13670,7 @@ impl<'a> FullDecoder<'a> {
                 match self.checked_value_block_result(&mut body)? {
                     CheckedValueBlockResult::Tail(value) => {
                         let actual = if let Some(type_id) = self.expression_checked_type_id(value)? {
-                            Some(self.store.semantic.to_type(type_id)?)
+                            Some(self.semantic_type(type_id)?)
                         } else {
                             self.derive_checked_expression_type(value)?
                         };
@@ -13466,7 +13763,7 @@ impl<'a> FullDecoder<'a> {
                                 "checked list splice is missing its type",
                             ));
                         };
-                        let actual = self.store.semantic.to_type(actual)?;
+                        let actual = self.semantic_type(actual)?;
                         let (actual_list, is_nonempty) = match &actual {
                             Type::Validated(validated)
                                 if validated.validation()
@@ -13677,7 +13974,7 @@ impl<'a> FullDecoder<'a> {
                 let node = self.store.scheme_type(fact.ty().ok_or_else(|| IrVerifyError::new("scoped callable initializer fact has no type"))?)?;
                 let actual = match node.tag {
                     schema::FullSchemeTypeTag::SchemeCallable => Some(Type::SchemeCallable(self.store.semantic.scheme_callable_id(node.first)?)),
-                    schema::FullSchemeTypeTag::Ground => Some(self.store.semantic.to_type(TypeId::from_raw(node.first).ok_or_else(|| IrVerifyError::new("scoped callable initializer ground type is invalid"))?)?),
+                    schema::FullSchemeTypeTag::Ground => Some(self.semantic_type(TypeId::from_raw(node.first).ok_or_else(|| IrVerifyError::new("scoped callable initializer ground type is invalid"))?)?),
                     _ => None,
                 };
                 if actual.as_ref() == Some(ty) { return Ok(true); }
@@ -13725,7 +14022,7 @@ impl<'a> FullDecoder<'a> {
         let Some(fact) = slot_type else {
             return Ok(());
         };
-        let fact_type = self.store.semantic.to_type(fact)?;
+        let fact_type = self.semantic_type(fact)?;
         if !fact_type.contains_typed_callable() {
             return Ok(());
         }
@@ -13734,7 +14031,7 @@ impl<'a> FullDecoder<'a> {
             return Ok(());
         }
         if let Some(initializer) = self.checked_expression_type_id(value)?
-            && self.store.semantic.to_type(initializer)? == fact_type
+            && self.semantic_type(initializer)? == fact_type
         {
             self.proven_callable_writers.borrow_mut().insert(slot);
             return Ok(());
@@ -13759,7 +14056,7 @@ impl<'a> FullDecoder<'a> {
         let Some(annotation) = annotation else {
             return Ok(());
         };
-        let annotation_type = self.store.semantic.to_type(annotation.id)?;
+        let annotation_type = self.semantic_type(annotation.id)?;
         let Some(slot_type) = self.slot_type_fact(slot)? else {
             if annotation_type == Type::Any {
                 return Ok(());
@@ -13768,7 +14065,7 @@ impl<'a> FullDecoder<'a> {
                 "annotated local has no checked slot type",
             ));
         };
-        if self.store.semantic.to_type(slot_type)? != annotation_type {
+        if self.semantic_type(slot_type)? != annotation_type {
             return Err(IrVerifyError::new(
                 "local slot type fact disagrees with its declaration annotation",
             ));
@@ -13798,7 +14095,7 @@ impl<'a> FullDecoder<'a> {
 
     fn checked_expression_type(&self, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
         let type_query = match self.expression_checked_type_id(instruction) {
-            Ok(Some(type_id)) => return self.store.semantic.to_type(type_id).map(Some),
+            Ok(Some(type_id)) => return self.semantic_type(type_id).map(Some),
             Ok(None) => None,
             Err(error)
                 if self.store.tags.get(instruction) != Some(&FullTag::ExprField) =>
@@ -14015,7 +14312,7 @@ impl<'a> FullDecoder<'a> {
     ) -> Result<Option<Type>, IrVerifyError> {
         charge(1)?;
         self.checked_binding_path_type_id(use_site, binding, charge)?
-            .map(|type_id| self.store.semantic.to_type(type_id))
+            .map(|type_id| self.semantic_type(type_id))
             .transpose()
     }
 
@@ -14034,7 +14331,7 @@ impl<'a> FullDecoder<'a> {
         charge(1)?;
             while let Some(payload_id) = self.store.semantic.optional_payload_type(type_id)? {
         charge(1)?;
-                let payload = self.store.semantic.to_type(payload_id)?;
+                let payload = self.semantic_type(payload_id)?;
                 charge(prefix.len())?;
                 let prefix_binding = (binding.0, prefix.clone());
                 let narrowed = match &self.producer_prefix {
@@ -15102,7 +15399,7 @@ impl<'a> FullDecoder<'a> {
                     let GuardedReadContract::OptionalPayload(expected_payload) = expected_payload else { unreachable!() };
                     let Some(slot_type) = self
                         .checked_slot_type(slot)?
-                        .map(|type_id| self.store.semantic.to_type(type_id))
+                        .map(|type_id| self.semantic_type(type_id))
                         .transpose()?
                     else {
                         return Ok(false);
@@ -15708,7 +16005,7 @@ impl<'a> FullDecoder<'a> {
                 loop {
                     let value = match crate::runtime::eval::lowered_run::indexed_run::indexed_frame_apply_child_id(
                         self.store.tags[parent], &mut view, position, Span::new(self.store.source_id, 0, 0),
-                    ).map_err(|error| IrVerifyError::new(error.message))? {
+                    ).map_err(|error| IrVerifyError::new(error.message.clone()))? {
                         IndexedFrameApplyChild::Expression(value) => value,
                         IndexedFrameApplyChild::Complete => break,
                         IndexedFrameApplyChild::Unsupported => return Err(IrVerifyError::new("checked guard path has no ordered operand proof")),
@@ -15909,7 +16206,7 @@ impl<'a> FullDecoder<'a> {
         if let Some(receiver_id) = receiver_id
             && let Some(field_id) = self.store.semantic.field_type(receiver_id, field)?
         {
-            return self.store.semantic.to_type(field_id);
+            return self.semantic_type(field_id);
         }
         match receiver {
             // A field the declared record lacks is readable only where a
@@ -16034,7 +16331,7 @@ impl<'a> FullDecoder<'a> {
             .fields
             .get(field)
             .ok_or_else(|| IrVerifyError::new("pattern variant field is outside its declaration"))?;
-        self.store.semantic.to_type(field.type_id).map(Some)
+        self.semantic_type(field.type_id).map(Some)
     }
 
     fn verify_callable_slot_writer_type(
@@ -16045,7 +16342,7 @@ impl<'a> FullDecoder<'a> {
         let Some(slot_type) = self.checked_slot_type(slot)? else {
             return Ok(());
         };
-        let slot_type = self.store.semantic.to_type(slot_type)?;
+        let slot_type = self.semantic_type(slot_type)?;
         if !slot_type.contains_typed_callable() {
             return Ok(());
         }
@@ -16093,7 +16390,7 @@ impl<'a> FullDecoder<'a> {
         path: &[CallableAssignmentPathStep],
     ) -> Result<Option<Type>, IrVerifyError> {
         let Some(root_type) = self.checked_slot_type(root_slot)? else { return Ok(None) };
-        let root_type = self.store.semantic.to_type(root_type)?;
+        let root_type = self.semantic_type(root_type)?;
         Self::assignment_target_from_type(&root_type, path, |_| Ok(())).map(|target| target.cloned())
     }
 
@@ -16569,7 +16866,7 @@ impl<'a> FullDecoder<'a> {
         for stage in &mut stages {
             for (slot, _) in Self::pipeline_stage_slots(&stage?) {
                 if let Some(ty) = self.checked_slot_type(slot)?
-                    && self.store.semantic.to_type(ty)?.contains_typed_callable()
+                    && self.semantic_type(ty)?.contains_typed_callable()
                 { callable_writer = true; break; }
             }
             if callable_writer { break; }
@@ -16611,8 +16908,12 @@ impl<'a> FullDecoder<'a> {
     fn verify_callable_slot_initializers(&self) -> Result<(), IrVerifyError> {
         for instruction in self.instruction_range.clone() {
             let instruction_kind = self.store.tags[instruction].kind();
-            if instruction_kind == schema::InstructionKind::Expr {
-                match self.expression_view(instruction)? {
+            let view = if instruction_kind == schema::InstructionKind::Expr { Some(self.expression_view_ref(instruction)?) } else { None };
+            if let Some(view) = view.filter(|view| matches!(&**view,
+                schema::ExprView::MatchExpr { .. } | schema::ExprView::PatternIf { .. } | schema::ExprView::ListPipeline { .. }
+                | schema::ExprView::ListComp { .. } | schema::ExprView::MapComp { .. }))
+            {
+                match view.into_owned() {
                     schema::ExprView::MatchExpr { value, mut arms, .. } => {
                         let mut subject_type =
                             self.checked_expression_type(value.raw() as usize)?;
@@ -16762,7 +17063,7 @@ impl<'a> FullDecoder<'a> {
                     self.verify_callable_slot_writer_type(text_slot, None)?;
                     let text_type = self
                         .checked_slot_type(text_slot)?
-                        .map(|type_id| self.store.semantic.to_type(type_id))
+                        .map(|type_id| self.semantic_type(type_id))
                         .transpose()?;
                     let line_type = text_type.and_then(|text_type| match text_type {
                         Type::Str => Some(Type::Str),
@@ -16840,8 +17141,8 @@ impl<'a> FullDecoder<'a> {
         if tag.kind() != schema::InstructionKind::Expr {
             return Ok(None);
         }
-        match self.expression_view(instruction)? {
-            schema::ExprView::Param(slot) => self.checked_slot_type(slot),
+        match &*self.expression_view_ref(instruction)? {
+            schema::ExprView::Param(slot) => self.checked_slot_type(*slot),
             schema::ExprView::Field { base, .. } => match self.derive_typed_callee_type(instruction) {
                 Ok(type_id) => Ok(Some(type_id)),
                 Err(error) => {
@@ -17288,8 +17589,8 @@ impl IndexedReturnAnalysis {
     fn build(decoder: &FullDecoder<'_>) -> Result<Self, IrVerifyError> {
         let range = decoder.instruction_range.clone();
         let node_count = range.len();
-        let mut children = vec![Vec::new(); node_count];
-        let mut child_reachability = vec![Vec::new(); node_count];
+        let mut parents = vec![None; node_count];
+        let mut child_offsets = vec![0usize; node_count + 1];
         let mut roots = Vec::new();
         let mut callback_loop_boundary_roots = rustc_hash::FxHashSet::default();
         #[cfg(test)]
@@ -17305,17 +17606,13 @@ impl IndexedReturnAnalysis {
             }
             let parent = decoder.instruction_parent_of(instruction)?;
             if let Some(parent) = parent {
-                let Some(parent_local) = parent.checked_sub(range.start) else {
+                let Some(parent_local) = parent.checked_sub(range.start).filter(|local| *local < node_count) else {
                     return Err(IrVerifyError::new(
                         "return-analysis parent is outside its instruction owner",
                     ));
                 };
-                let Some(siblings) = children.get_mut(parent_local) else {
-                    return Err(IrVerifyError::new(
-                        "return-analysis parent is outside its instruction owner",
-                    ));
-                };
-                siblings.push(instruction);
+                parents[instruction - range.start] = Some(parent_local);
+                child_offsets[parent_local + 1] += 1;
             } else {
                 roots.push(instruction);
             }
@@ -17328,14 +17625,27 @@ impl IndexedReturnAnalysis {
             }
         }
 
-        for (local, siblings) in children.iter().enumerate() {
+        for local in 0..node_count {
+            child_offsets[local + 1] += child_offsets[local];
+        }
+        let mut child_instructions = vec![0usize; child_offsets[node_count]];
+        let mut filled = child_offsets.clone();
+        for (local, parent) in parents.iter().enumerate() {
+            if let Some(parent) = *parent {
+                child_instructions[filled[parent]] = range.start + local;
+                filled[parent] += 1;
+            }
+        }
+        let children = |local: usize| &child_instructions[child_offsets[local]..child_offsets[local + 1]];
+        let mut child_reachability = Vec::with_capacity(child_instructions.len());
+        for local in 0..node_count {
             let instruction = range.start + local;
-            let (reachable, visits) = indexed_children_reachable_from_parent(
+            let visits = indexed_children_reachable_from_parent(
                 decoder,
                 instruction,
-                siblings,
+                children(local),
+                &mut child_reachability,
             )?;
-            child_reachability[local] = reachable;
             #[cfg(test)]
             {
                 reachability_visits += visits;
@@ -17348,6 +17658,38 @@ impl IndexedReturnAnalysis {
         let mut subtree_state = vec![0u8; node_count];
         let mut subtree_has_try = vec![false; node_count];
         let mut stack = Vec::new();
+        let children_precede_parents = parents.iter().enumerate().all(|(local, parent)| parent.is_none_or(|parent| parent > local));
+        if children_precede_parents {
+            for local in 0..node_count {
+                #[cfg(test)]
+                {
+                    node_visits += 1;
+                }
+                let instruction = range.start + local;
+                let tag = decoder.store.tags[instruction];
+                let mut has_uncaught_try =
+                    !matches!(tag, FullTag::ExprCapture | FullTag::ExprRetry)
+                        && tag == FullTag::ExprTry;
+                if !matches!(tag, FullTag::ExprCapture | FullTag::ExprRetry)
+                    && !has_uncaught_try
+                {
+                    let first = child_offsets[local];
+                    for (child_index, child) in children(local).iter().enumerate() {
+                        if child_reachability[first + child_index]
+                            && subtree_has_try[*child - range.start]
+                        {
+                            has_uncaught_try = true;
+                            break;
+                        }
+                    }
+                }
+                subtree_has_try[local] = has_uncaught_try;
+                subtree_state[local] = 2;
+                if has_uncaught_try {
+                    uncaught_try_roots.insert(instruction);
+                }
+            }
+        }
         for root in 0..node_count {
             if subtree_state[root] != 0 {
                 continue;
@@ -17373,8 +17715,8 @@ impl IndexedReturnAnalysis {
                     if !matches!(tag, FullTag::ExprCapture | FullTag::ExprRetry)
                         && !has_uncaught_try
                     {
-                        for (child_index, child) in children[local].iter().enumerate() {
-                            if child_reachability[local][child_index]
+                        for (child_index, child) in children(local).iter().enumerate() {
+                            if child_reachability[child_offsets[local] + child_index]
                                 && subtree_has_try[*child - range.start]
                             {
                                 has_uncaught_try = true;
@@ -17396,7 +17738,7 @@ impl IndexedReturnAnalysis {
                 }
                 *state = 1;
                 stack.push((local, true));
-                for child in children[local].iter().rev() {
+                for child in children(local).iter().rev() {
                     #[cfg(test)]
                     {
                         edge_visits += 1;
@@ -17461,15 +17803,15 @@ impl IndexedReturnAnalysis {
                 }
             }
 
-            for (child_index, child) in children[local].iter().enumerate().rev() {
+            for (child_index, child) in children(local).iter().enumerate().rev() {
                 #[cfg(test)]
                 {
                     edge_visits += 1;
                 }
                 let child = *child;
                 let child_reachable = reachable
-                    && child_reachability[local][child_index];
-                let next_loop = if callback_loop_boundary_roots.contains(&child) {
+                    && child_reachability[child_offsets[local] + child_index];
+                let next_loop = if !callback_loop_boundary_roots.is_empty() && callback_loop_boundary_roots.contains(&child) {
                     None
                 } else if matches!(
                     tag,
@@ -17995,7 +18337,7 @@ fn indexed_expr_can_complete_in(
     let child = |child_index: u32| {
         indexed_expr_can_complete_in(decoder, child_index as usize, depth + 1, IndexedCompletionContext::Value)
     };
-    let sequence = |children: Vec<u32>| -> Result<bool, IrVerifyError> {
+    let sequence = |children: SmallVec<[u32; 8]>| -> Result<bool, IrVerifyError> {
         for child_expr in children {
             if !child(child_expr)? {
                 return Ok(false);
@@ -18007,7 +18349,7 @@ fn indexed_expr_can_complete_in(
     if context == IndexedCompletionContext::PropagatedResult {
         match decoder.store.tags.get(instruction) {
             Some(FullTag::ExprErr) => {
-                let schema::ExprView::Err { .. } = decoder.expression_view(instruction)? else { unreachable!() };
+                let schema::ExprView::Err { .. } = &*decoder.expression_view_ref(instruction)? else { unreachable!() };
                 return Ok(false);
             }
             Some(FullTag::ExprMatch) => {
@@ -18020,7 +18362,16 @@ fn indexed_expr_can_complete_in(
         }
     }
 
-    Ok(match decoder.expression_view(instruction)? {
+    let view = decoder.expression_view_ref(instruction)?;
+    if matches!(&*view,
+        schema::ExprView::Param(_) | schema::ExprView::Str(_) | schema::ExprView::Int(_) | schema::ExprView::UInt(_)
+        | schema::ExprView::Bool(_) | schema::ExprView::Float(_) | schema::ExprView::Null | schema::ExprView::Unit
+        | schema::ExprView::Bytes(_) | schema::ExprView::Path(_) | schema::ExprView::Duration(_)
+        | schema::ExprView::PreparedRegex(_) | schema::ExprView::FunctionRef { .. } | schema::ExprView::EmptyMap)
+    {
+        return Ok(true);
+    }
+    Ok(match &*view {
         schema::ExprView::Binary {
             op,
             left,
@@ -18031,22 +18382,23 @@ fn indexed_expr_can_complete_in(
                 false
             } else if matches!(op, BinaryOp::And | BinaryOp::Or) {
                 match indexed_condition_bool_literal(decoder.store, left.raw())? {
-                    Some(false) if op == BinaryOp::And => true,
-                    Some(true) if op == BinaryOp::Or => true,
+                    Some(false) if *op == BinaryOp::And => true,
+                    Some(true) if *op == BinaryOp::Or => true,
                     Some(_) => child(right.raw())?,
                     None => true,
                 }
-            } else if op == BinaryOp::ResultFallback {
+            } else if *op == BinaryOp::ResultFallback {
                 true
             } else {
                 child(right.raw())?
             }
         }
         schema::ExprView::IfExpr {
-            mut branches,
+            branches,
             else_value,
             ..
         } => {
+            let mut branches = branches.clone();
             let mut can_reach_next = true;
             let mut can_complete = false;
             for branch in &mut branches {
@@ -18079,14 +18431,14 @@ fn indexed_expr_can_complete_in(
         schema::ExprView::PatternIf { .. } => true,
         schema::ExprView::MatchExpr {
             value,
-            mut arms,
+            arms,
             ..
         } => {
             if !child(value.raw())? {
                 false
             } else {
                 let mut can_complete = false;
-                for arm in &mut arms {
+                for arm in &mut arms.clone() {
                     let (_, guard, value) = arm?;
                     let guard_can_complete = match guard {
                         Some(guard) => child(guard.raw())?,
@@ -18113,7 +18465,7 @@ fn indexed_expr_can_complete_in(
                 false
             } else {
                 let mut can_complete = false;
-                for arm in arms {
+                for arm in arms.clone() {
                     let (_, value) = arm?;
                     can_complete |= child(value.raw())?;
                 }
@@ -18140,7 +18492,7 @@ fn indexed_expr_can_complete_in(
                 block,
                 Some(decoder),
             )?;
-            if matches!(decoder.expression_view(instruction)?, schema::ExprView::Capture { .. }) {
+            if matches!(&*view, schema::ExprView::Capture { .. }) {
                 !body_cannot_complete || indexed_block_may_propagate(decoder, block)?
             } else {
                 !body_cannot_complete
@@ -18160,19 +18512,20 @@ fn indexed_expr_can_complete_in(
             end,
             ..
         } => {
-            let mut children = vec![base.raw()];
+            let mut children = SmallVec::<[u32; 8]>::new();
+            children.push(base.raw());
             children.extend(start.map(|value| value.raw()));
             children.extend(end.map(|value| value.raw()));
             sequence(children)?
         }
         schema::ExprView::Method {
-            receiver, mut args, ..
+            receiver, args, ..
         } => {
             if !child(receiver.raw())? {
                 false
             } else {
                 let mut can_complete = true;
-                for arg in &mut args {
+                for arg in &mut args.clone() {
                     if !child(arg?.raw())? {
                         can_complete = false;
                         break;
@@ -18181,12 +18534,12 @@ fn indexed_expr_can_complete_in(
                 can_complete
             }
         }
-        schema::ExprView::Call { mut args, .. }
-        | schema::ExprView::DirectPureCall { mut args, .. }
-        | schema::ExprView::ExternalCall { mut args, .. }
-        | schema::ExprView::SelfCall { mut args, .. } => {
+        schema::ExprView::Call { args, .. }
+        | schema::ExprView::DirectPureCall { args, .. }
+        | schema::ExprView::ExternalCall { args, .. }
+        | schema::ExprView::SelfCall { args, .. } => {
             let mut can_complete = true;
-            for arg in &mut args {
+            for arg in &mut args.clone() {
                 match arg? {
                     decode::CallArgView::Single(value) | decode::CallArgView::Splice(value) => {
                         if !child(value.raw())? {
@@ -18201,19 +18554,19 @@ fn indexed_expr_can_complete_in(
         }
         schema::ExprView::TypedCall {
             callee,
-            mut args,
+            args,
             ..
         }
         | schema::ExprView::DynamicCall {
             callee,
-            mut args,
+            args,
             ..
         } => {
             if !child(callee.raw())? {
                 false
             } else {
                 let mut can_complete = true;
-                for arg in &mut args {
+                for arg in &mut args.clone() {
                     match arg? {
                         decode::CallArgView::Single(value) | decode::CallArgView::Splice(value) => {
                             if !child(value.raw())? {
@@ -18227,25 +18580,25 @@ fn indexed_expr_can_complete_in(
                 can_complete
             }
         }
-        schema::ExprView::List(mut values)
-        | schema::ExprView::Tag { fields: mut values, .. } => {
-            let mut children = Vec::new();
-            for value in &mut values {
+        schema::ExprView::List(values)
+        | schema::ExprView::Tag { fields: values, .. } => {
+            let mut children = SmallVec::<[u32; 8]>::new();
+            for value in &mut values.clone() {
                 children.push(value?.raw());
             }
             sequence(children)?
         }
-        schema::ExprView::ListBuild(mut values) => {
-            let mut children = Vec::new();
-            for value in &mut values {
+        schema::ExprView::ListBuild(values) => {
+            let mut children = SmallVec::<[u32; 8]>::new();
+            for value in &mut values.clone() {
                 let (_, value, _) = value?;
                 children.push(value.raw());
             }
             sequence(children)?
         }
-        schema::ExprView::MapLiteral(mut entries) => {
-            let mut children = Vec::new();
-            for entry in &mut entries {
+        schema::ExprView::MapLiteral(entries) => {
+            let mut children = SmallVec::<[u32; 8]>::new();
+            for entry in &mut entries.clone() {
                 let (key, value, _) = entry?;
                 children.extend(key.map(|value| value.raw()));
                 children.push(value.raw());
@@ -18254,28 +18607,28 @@ fn indexed_expr_can_complete_in(
         }
         schema::ExprView::ListComp {
             value,
-            mut qualifiers,
+            qualifiers,
             ..
         } => indexed_comprehension_can_complete(
             decoder,
             value.raw(),
-            &mut qualifiers,
+            &mut qualifiers.clone(),
             None,
         )?,
         schema::ExprView::MapComp {
             key,
             value,
-            mut qualifiers,
+            qualifiers,
             ..
         } => indexed_comprehension_can_complete(
             decoder,
             key.raw(),
-            &mut qualifiers,
+            &mut qualifiers.clone(),
             Some(value.raw()),
         )?,
-        schema::ExprView::Record(mut entries) => {
-            let mut children = Vec::new();
-            for entry in &mut entries {
+        schema::ExprView::Record(entries) => {
+            let mut children = SmallVec::<[u32; 8]>::new();
+            for entry in &mut entries.clone() {
                 match entry? {
                     decode::RecordEntryView::Field(_, value)
                     | decode::RecordEntryView::Spread(value) => children.push(value.raw()),
@@ -18286,10 +18639,10 @@ fn indexed_expr_can_complete_in(
         schema::ExprView::RecordUpdate { base, .. } => child(base.raw())?,
         schema::ExprView::ListPipeline {
             input,
-            mut stages,
+            stages,
             ..
         } => {
-            indexed_pipeline_can_complete(decoder, input.raw(), &mut stages)?
+            indexed_pipeline_can_complete(decoder, input.raw(), &mut stages.clone())?
         }
         schema::ExprView::Abort { .. } => false,
         _ => true,
@@ -18786,6 +19139,22 @@ fn indexed_stmt_can_return_with_decoder(
     instruction: usize,
     decoder: Option<&FullDecoder<'_>>,
 ) -> Result<bool, IrVerifyError> {
+    let Some(decoder) = decoder.filter(|decoder| std::ptr::eq(decoder.store, store)) else {
+        return indexed_stmt_can_return_in(store, instruction, decoder);
+    };
+    if let Some(&can_return) = decoder.decoded_views.returning_statements.borrow().get(&instruction) {
+        return Ok(can_return);
+    }
+    let can_return = indexed_stmt_can_return_in(store, instruction, Some(decoder))?;
+    decoder.decoded_views.returning_statements.borrow_mut().insert(instruction, can_return);
+    Ok(can_return)
+}
+
+fn indexed_stmt_can_return_in(
+    store: &FullStore,
+    instruction: usize,
+    decoder: Option<&FullDecoder<'_>>,
+) -> Result<bool, IrVerifyError> {
     let tag = store
         .tags
         .get(instruction)
@@ -19079,7 +19448,7 @@ fn indexed_stmt_operand_cannot_complete(
     let expression_cannot_complete = |expression: u32| {
         indexed_expr_can_complete(decoder, expression as usize, 0).map(|completes| !completes)
     };
-    Ok(match decoder.statement_view(instruction)? {
+    Ok(match &*decoder.statement_view_ref(instruction)? {
         schema::StmtView::Let { value, .. } => {
             expression_cannot_complete(value.raw())?
         }
@@ -19104,7 +19473,7 @@ fn indexed_stmt_operand_cannot_complete(
         }
         schema::StmtView::Print { args, .. } => {
             let mut cannot_complete = false;
-            for arg in args {
+            for arg in args.clone() {
                 if expression_cannot_complete(arg?.raw())? {
                     cannot_complete = true;
                     break;
@@ -19156,7 +19525,7 @@ fn indexed_loop_child_is_before_body(
     ) {
         return Ok(false);
     }
-    let child_is_source = match decoder.statement_view(loop_instruction)? {
+    let child_is_source = match &*decoder.statement_view_ref(loop_instruction)? {
         schema::StmtView::While { condition, .. }
         | schema::StmtView::PatternWhile { condition, .. } => condition.raw() as usize == child,
         schema::StmtView::For { iter, .. } | schema::StmtView::ForRecord { iter, .. } => {
@@ -19295,7 +19664,8 @@ fn indexed_children_reachable_from_parent(
     decoder: &FullDecoder<'_>,
     parent: usize,
     children: &[usize],
-) -> Result<(Vec<bool>, usize), IrVerifyError> {
+    reachability: &mut Vec<bool>,
+) -> Result<usize, IrVerifyError> {
     let tag = *decoder
         .store
         .tags
@@ -19397,16 +19767,12 @@ fn indexed_children_reachable_from_parent(
             _ => return Err(IrVerifyError::new("return-analysis else payload is invalid")),
         }
     } else {
-        return Ok((vec![true; children.len()], 0));
+        reachability.extend(std::iter::repeat_n(true, children.len()));
+        return Ok(0);
     }
     visits += children.len();
-    Ok((
-        children
-            .iter()
-            .map(|child| reachable.contains(child))
-            .collect(),
-        visits,
-    ))
+    reachability.extend(children.iter().map(|child| reachable.contains(child)));
+    Ok(visits)
 }
 
 impl FullVerifier {
@@ -19534,7 +19900,8 @@ impl FullVerifier {
     fn verify_with_contexts(program: &FullProgram, contexts: verify_schemes::ProducerContexts<'_>) -> Result<Vec<(u32, ExecutableOwner, Arc<Type>)>, IrVerifyError> {
         let _symbols = program.symbol_owner().enter();
         let store = &program.store;
-        let mut producer_index = verify_schemes::GroundProducerIndex::new(store)?;
+        let tables = VerificationTables::new(store);
+        let mut producer_index = verify_schemes::GroundProducerIndex::new_with_types(store, &tables.types)?;
         Self::verify_resource_transfer_sites(store)?;
         Self::verify_checked_call_target_coverage(store)?;
         let mut wire_types = rustc_hash::FxHashSet::default();
@@ -19599,7 +19966,7 @@ impl FullVerifier {
                         ));
                     }
                 }
-                store.semantic.to_type(field.type_id)?;
+                tables.semantic_type(field.type_id)?;
             }
         }
         if store.checked_pattern_variants.len() != store.declared_pattern_variants.len() {
@@ -19619,9 +19986,9 @@ impl FullVerifier {
                     "checked expression type rows are not strictly ordered expression facts",
                 ));
             }
-            let ty = store.semantic.to_type(fact.type_id)?;
+            let ty = &*tables.semantic_type(fact.type_id)?;
             if matches!(fact.purpose, FullCheckedExprPurpose::ProducerContext(_)) {
-                verify_schemes::ensure_producer_context_type(store.tags[instruction], &ty)?;
+                verify_schemes::ensure_producer_context_type(store.tags[instruction], ty)?;
                 previous_checked_expression = Some(instruction);
                 continue;
             }
@@ -19639,7 +20006,7 @@ impl FullVerifier {
                     ExecutableOwner::Driver(driver) => store.driver_instruction_range(driver)?,
                 };
                 if !range.contains(&instruction) { return Err(IrVerifyError::new("captured error contract belongs to another owner")); }
-                verify_schemes::ensure_closed_type(&ty)?;
+                verify_schemes::ensure_closed_type(ty)?;
                 previous_checked_expression = Some(instruction);
                 continue;
             }
@@ -19657,30 +20024,30 @@ impl FullVerifier {
                     matches!(function.contract, FullCallableContract::Scheme(_))
                 }) || store.scheme_callable_calls.binary_search_by_key(&fact.instruction, |call| call.instruction).is_ok();
             let checked_unsigned_integer_literal =
-                store.tags[instruction] == FullTag::ExprUInt && ty == Type::UInt;
+                store.tags[instruction] == FullTag::ExprUInt && *ty == Type::UInt;
             let checked_prepared_constant = store.tags[instruction] == FullTag::ExprPreparedConstant;
             let checked_capture_result = matches!(store.tags[instruction], FullTag::ExprCapture | FullTag::ExprRetry)
                 && matches!(ty, Type::Result(_, _));
             let checked_result_control_flow = matches!(store.tags[instruction], FullTag::ExprMatch | FullTag::ExprValueBlock)
                 && matches!(ty, Type::Result(_, _));
-            let checked_result_constructor = fact.authenticates_result_constructor(store.tags[instruction], &ty)?;
+            let checked_result_constructor = fact.authenticates_result_constructor(store.tags[instruction], ty)?;
             if checked_capture_result {
                 if fact.function_ref().is_some() {
                     return Err(IrVerifyError::new("capture or retry Result contract carries unrelated evidence"));
                 }
-                verify_schemes::ensure_closed_type(&ty)?;
+                verify_schemes::ensure_closed_type(ty)?;
             }
             if checked_result_control_flow {
                 if fact.function_ref().is_some() {
                     return Err(IrVerifyError::new("Result control-flow contract carries unrelated evidence"));
                 }
-                verify_schemes::ensure_closed_type(&ty)?;
+                verify_schemes::ensure_closed_type(ty)?;
             }
             if checked_prepared_constant {
                 if fact.function_ref().is_some() {
                     return Err(IrVerifyError::new("prepared constant fact carries unrelated contract evidence"));
                 }
-                verify_schemes::ensure_substitution_type(&ty)?;
+                verify_schemes::ensure_substitution_type(ty)?;
             }
             if (structured_error != (store.tags[instruction] == FullTag::ExprError))
                 && !(structured_error && generic_call_result)
@@ -19690,7 +20057,7 @@ impl FullVerifier {
                 ));
             }
             if !ty.contains_typed_callable()
-                && crate::runtime::eval::stream_return_item(&ty).is_none()
+                && crate::runtime::eval::stream_return_item(ty).is_none()
                 && !structured_error
                 && !generic_call_result
                 && !checked_unsigned_integer_literal
@@ -19815,8 +20182,8 @@ impl FullVerifier {
                     IrVerifyError::new("function checked return type id is invalid")
                 })?;
                 let signature_return = store.semantic.signature_return_type(signature)?;
-                let checked_return = store.semantic.to_type(ty)?;
-                let declared_return = store.semantic.to_type(signature_return)?;
+                let checked_return = tables.semantic_type(ty)?;
+                let declared_return = tables.semantic_type(signature_return)?;
                 if !checked_return.matches_expected(&declared_return) {
                     return Err(IrVerifyError::new(
                         "checked return type disagrees with the function signature",
@@ -19884,7 +20251,7 @@ impl FullVerifier {
                 let ty = TypeId::from_raw(*raw).ok_or_else(|| {
                     IrVerifyError::new("function slot type fact id is invalid")
                 })?;
-                store.semantic.to_type(ty)?;
+                tables.semantic_type(ty)?;
             }
             let signature_param_count = match function.contract {
                 FullCallableContract::Ground(signature) => {
@@ -19912,7 +20279,7 @@ impl FullVerifier {
                         let (name, type_id, flags) =
                             store.semantic.signature_param(signature, offset)?;
                         store.semantic.type_tag(type_id)?;
-                        let parameter_type = store.semantic.to_type(type_id)?;
+                        let parameter_type = tables.semantic_type(type_id)?;
                         let encoded_name = Name::intern(store.string(param.name)?);
                         let encoded_flags = u32::from(param.flags & 2 != 0)
                             | (u32::from(param.flags & 1 != 0) << 1);
@@ -19946,7 +20313,7 @@ impl FullVerifier {
                         if node.tag == schema::FullSchemeTypeTag::Ground {
                             let type_id = TypeId::from_raw(node.first)
                                 .ok_or_else(|| IrVerifyError::new("scheme ground parameter type is invalid"))?;
-                            let parameter_type = store.semantic.to_type(type_id)?;
+                            let parameter_type = tables.semantic_type(type_id)?;
                             verify_unsigned_parameter_runtime_validation(
                                 store,
                                 params.start + offset,
@@ -19977,13 +20344,13 @@ impl FullVerifier {
                     ));
                 }
                 if identity.flags & 1 != 0 {
-                    let capture_type = store.semantic.to_type(capture.type_id)?;
+                    let capture_type = tables.semantic_type(capture.type_id)?;
                     if capture_name != "args"
                         || identity.owner != IR_NONE
                         || capture.owner != IR_NONE
                         || capture.slot_and_flags & (1 << 31) != 0
                         || !matches!(
-                            &capture_type,
+                            capture_type.as_ref(),
                             Type::List(item) if matches!(item.as_ref(), Type::Str | Type::Bytes)
                         )
                     {
@@ -20006,7 +20373,7 @@ impl FullVerifier {
             let owner = IrFunctionId::new(index)
                 .map_err(|_| IrVerifyError::new("function id is invalid"))?
                 .raw();
-            let decoder = FullDecoder {
+            let mut decoder = FullDecoder {
                 store,
                 owner,
                 instruction_range: instructions.clone(),
@@ -20023,12 +20390,14 @@ impl FullVerifier {
                 binding_identity_stack: OnceCell::new(),
                 binding_identity_types: OnceCell::new(),
                 proven_callable_writers: RefCell::default(),
+                decoded_views: DecodedViews::default(),
                 function_signature_index: Some(function_signature_index.clone()),
                 return_analysis: RefCell::default(),
                 producer_demand: producer_index.demand(),
                 prepared_constant_work: Cell::new(0),
                 verified: false,
             };
+            tables.share(&mut decoder);
             let body_id = IrBlockId::from_raw(function.body)
                 .ok_or_else(|| IrVerifyError::new("function body block is invalid"))?;
             let body_block = store
@@ -20130,7 +20499,7 @@ impl FullVerifier {
             let return_is_stream = store.function_metadata[index].callable_kind == CallableKind::Stream
                 && match function.contract {
                     FullCallableContract::Ground(signature) => matches!(
-                        store.semantic.to_type(store.semantic.signature_return_type(signature)?)?,
+                        *tables.semantic_type(store.semantic.signature_return_type(signature)?)?,
                         Type::Stream(_)
                     ),
                     FullCallableContract::Scheme(id) => scheme_return_kind(store, store.scheme(id)?.return_type)? == LoweredReturnKind::Plain(LoweredType::Stream),
@@ -20392,6 +20761,7 @@ impl FullVerifier {
                 &mut in_place_marks,
                 Arc::clone(&function_signature_index),
                 &mut producer_index,
+                &tables,
             )?;
         }
         if previous_end != store.tags.len() {
@@ -20399,8 +20769,8 @@ impl FullVerifier {
                 "full IR contains instructions outside executable owner ranges",
             ));
         }
-        producer_index.verify_callable_facts(store)?;
-        let used_contexts = verify_schemes::verify(store, &producer_index, contexts, &function_signature_index)?;
+        producer_index.verify_callable_facts(store, &tables)?;
+        let used_contexts = verify_schemes::verify(store, &producer_index, contexts, &function_signature_index, &tables)?;
         let marks = store.in_place.get_or_init(|| in_place_marks.clone());
         if marks != &in_place_marks {
             return Err(IrVerifyError::new(
@@ -20860,7 +21230,7 @@ impl FullCodec for PathValue {
         input: &mut FullCursor<'_>,
     ) -> Result<Self, IrVerifyError> {
         PathValue::new(Vec::<u8>::decode(decoder, input)?)
-            .map_err(|error| IrVerifyError::new(error.message))
+            .map_err(|error| IrVerifyError::new(error.message.clone()))
     }
 }
 
@@ -20963,6 +21333,14 @@ macro_rules! impl_vec_codec {
     ($ty:ty, $flags:expr) => {
         impl decode::VectorElement for $ty {
             const BLOCK_FLAGS: u8 = $flags;
+        }
+
+        #[cfg(test)]
+        impl wire_shape::PayloadWords for Vec<$ty> {
+            fn shape() -> wire_shape::PayloadShape {
+                wire_shape::PayloadShape::Block($flags, Box::new(wire_shape::PayloadShape::Repeat(Box::new(
+                    <$ty as wire_shape::PayloadWords>::shape()))))
+            }
         }
 
         impl FullCodec for Vec<$ty> {
@@ -21442,7 +21820,7 @@ impl FullCodec for Type {
     ) -> Result<Self, IrVerifyError> {
         let id = TypeId::from_raw(input.raw()?)
             .ok_or_else(|| IrVerifyError::new("semantic type id is invalid"))?;
-        decoder.store.semantic.to_type(id)
+        decoder.semantic_type(id)
     }
 }
 
@@ -21790,6 +22168,7 @@ lowered_value_schema! {
         | Self::FsRoot(_)
         | Self::FsLock(_)
         | Self::SshSession(_)
+        | Self::SqliteDb(_)
         | Self::Stream(_)
         | Self::Callable(_)
         | Self::Error(_)
@@ -21869,6 +22248,7 @@ fn verify_node_metadata(
 
 
 trait SchemeBodyFactId: Copy {
+    fn source_span(self, _: &BuildScratch) -> Option<Span> { None }
     fn scheme_expression_type(self, builder: &FullBuilder) -> Option<SchemeType>;
     fn scheme_guard_scope(self, _: &BuildScratch) -> Option<crate::sema::guarded_requirements::GuardScopeId> { None }
     fn scheme_guard_sites(self, _: &BuildScratch) -> Vec<crate::sema::guarded_requirements::GuardBodySite> { Vec::new() }
@@ -21878,6 +22258,7 @@ trait SchemeBodyFactId: Copy {
 }
 
 impl SchemeBodyFactId for BuildExprId {
+    fn source_span(self, scratch: &BuildScratch) -> Option<Span> { scratch.expression_spans.get(self.index()).copied().flatten() }
     fn scheme_guard_scope(self, scratch: &BuildScratch) -> Option<crate::sema::guarded_requirements::GuardScopeId> { scratch.scheme_guards.expressions.get(&self.index()).copied() }
     fn scheme_guard_sites(self, scratch: &BuildScratch) -> Vec<crate::sema::guarded_requirements::GuardBodySite> { scratch.scheme_guards.sites.get(&self.index()).cloned().unwrap_or_default() }
 
@@ -21891,6 +22272,7 @@ impl SchemeBodyFactId for BuildExprId {
 }
 
 impl SchemeBodyFactId for BuildStmtId {
+    fn source_span(self, scratch: &BuildScratch) -> Option<Span> { scratch.statement_spans.get(self.index()).copied().flatten() }
     fn scheme_guard_scope(self, scratch: &BuildScratch) -> Option<crate::sema::guarded_requirements::GuardScopeId> { scratch.scheme_guards.statements.get(&self.index()).copied() }
 
     fn scheme_expression_type(self, _: &FullBuilder) -> Option<SchemeType> {
@@ -21925,7 +22307,11 @@ macro_rules! no_scheme_body_facts {
 
 no_scheme_body_facts!(BuildPatternId);
 no_scheme_body_facts!(BuildIntId);
-no_scheme_body_facts!(BuildBoolId);
+impl SchemeBodyFactId for BuildBoolId {
+    fn source_span(self, scratch: &BuildScratch) -> Option<Span> { scratch.bool_spans.get(self.index()).copied().flatten() }
+    fn scheme_expression_type(self, _: &FullBuilder) -> Option<SchemeType> { None }
+    fn scheme_tail_type(self, _: &FullBuilder) -> Option<SchemeType> { None }
+}
 
 fn emitted_build_instruction(
     output: &[u32],
@@ -22045,6 +22431,7 @@ macro_rules! impl_build_id_codec {
                 } else {
                     false
                 };
+                let source_span = (*self).source_span(&scratch);
                 let needs_instruction = checked_expr_type.is_some()
                     || transfers_resource
                     || application_return.is_some()
@@ -22070,6 +22457,18 @@ macro_rules! impl_build_id_codec {
                     builder.store.tags.len(),
                     needs_instruction,
                 )?;
+                let source_instruction = emitted_build_instruction(
+                    output,
+                    output_start,
+                    builder.store.tags.len(),
+                    source_span.is_some(),
+                )?;
+                if let (Some(instruction), Some(span)) = (source_instruction, source_span) {
+                    if builder.statement_spans.len() <= instruction {
+                        builder.statement_spans.resize(instruction + 1, None);
+                    }
+                    builder.statement_spans[instruction] = Some(span);
+                }
                 if let Some(instruction) = instruction {
                     builder.attach_value_materialization(instruction, scheme_guard_scope)?;
                     builder.attach_record_constructor(instruction)?;
@@ -22638,6 +23037,7 @@ fn stage_view_decoder(store: &FullStore) -> FullDecoder<'_> {
         binding_identity_stack: OnceCell::new(),
         binding_identity_types: OnceCell::new(),
         proven_callable_writers: RefCell::default(),
+        decoded_views: DecodedViews::default(),
         function_signature_index: None,
         return_analysis: RefCell::default(),
         producer_demand: crate::runtime::eval::ProducerDemand::Absent,
@@ -22860,6 +23260,18 @@ where
     view.assert_matches(expected, expectations);
 }
 
+#[cfg(test)]
+macro_rules! stage_payload_shape {
+    ($tag:ident; $($variant:ident $(($($tuple_ty:ty),*))? $({ $($field:ident: $field_ty:ty),* })?,)*) => {
+        match $tag {
+            $(FullStageTag::$variant => vec![
+                $($(<$tuple_ty as wire_shape::PayloadWords>::shape(),)*)?
+                $($(<$field_ty as wire_shape::PayloadWords>::shape(),)*)?
+            ],)*
+        }
+    };
+}
+
 macro_rules! pipeline_stage_schema {
     (
         @build
@@ -22912,6 +23324,13 @@ macro_rules! pipeline_stage_schema {
                 match self {
                     $($view_tag_arms)*
                 }
+            }
+        }
+
+        #[cfg(test)]
+        impl FullStageTag {
+            pub(in crate::runtime::eval) fn payload_shape(self) -> Vec<wire_shape::PayloadShape> {
+                stage_payload_shape!(self; $($variants)*)
             }
         }
 
@@ -25377,7 +25796,7 @@ assert observed_words == [Ok("row")]
         let model_name = builder
             .symbol_owner()
             .with_current(|| Name::intern("model"));
-        builder.push_arena_module("model".to_string(), model_name, model.statements);
+        builder.push_arena_module("model".to_string(), model_name, model.source_id(), model.statements);
         for statement in builder.statement_ids(entry.statements) {
             if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
                 builder.set_use_resolved(use_id, Arc::from("model"));
@@ -25525,7 +25944,7 @@ assert observed_words == [Ok("row")]
         let model_name = builder
             .symbol_owner()
             .with_current(|| Name::intern("model"));
-        builder.push_arena_module("model".to_string(), model_name, model.statements);
+        builder.push_arena_module("model".to_string(), model_name, model.source_id(), model.statements);
         for statement in builder.statement_ids(entry.statements) {
             if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
                 builder.set_use_resolved(use_id, Arc::from("model"));
@@ -25577,7 +25996,7 @@ assert observed_words == [Ok("row")]
         let model_name = builder
             .symbol_owner()
             .with_current(|| Name::intern("model"));
-        builder.push_arena_module("model".to_string(), model_name, model.statements);
+        builder.push_arena_module("model".to_string(), model_name, model.source_id(), model.statements);
         for statement in builder.statement_ids(entry.statements) {
             if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
                 builder.set_use_resolved(use_id, Arc::from("model"));
@@ -25624,7 +26043,7 @@ assert observed_words == [Ok("row")]
         let model_name = builder
             .symbol_owner()
             .with_current(|| Name::intern("model"));
-        builder.push_arena_module("model".to_string(), model_name, model.statements);
+        builder.push_arena_module("model".to_string(), model_name, model.source_id(), model.statements);
         for statement in builder.statement_ids(entry.statements) {
             if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
                 builder.set_use_resolved(use_id, Arc::from("model"));
@@ -25688,7 +26107,7 @@ assert observed_words == [Ok("row")]
         let model_name = builder
             .symbol_owner()
             .with_current(|| Name::intern("model"));
-        builder.push_arena_module("model".to_string(), model_name, model.statements);
+        builder.push_arena_module("model".to_string(), model_name, model.source_id(), model.statements);
         for statement in builder.statement_ids(entry.statements) {
             if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
                 builder.set_use_resolved(use_id, Arc::from("model"));
@@ -27539,7 +27958,7 @@ assert first([], [7])? == {key: "", text: "empty"}
             let program = fixture("unsigned-captured-writer.xsh", concat!(
                 "var checked: UInt = 1\n",
                 "proc read() [error] -> Result[UInt] { Ok(checked) }\n",
-                "proc write() [] -> Unit { var scratch: Int = 0; scratch = -1 }\n",
+                "proc write() [] -> Unit { var scratch: Int = 0; scratch = -1; let _ = checked }\n",
                 "assert read()? == 1\n",
             ));
             let write = scheme_fixture_root_function(&program, "write");
@@ -37326,6 +37745,7 @@ assert results == [4]
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
+            decoded_views: DecodedViews::default(),
             function_signature_index: Some(Arc::new(program.symbol_owner().with_current(|| {
                 FunctionSignatureIndex::build(&program.store)
                     .expect("fixture signatures are valid")
@@ -39192,7 +39612,7 @@ proc read(token, file: Path, spare: Str) [fs] {
                             let Value::Error(error) = *error else { panic!("unsigned key failure must retain its structured error") };
                             let span = error.span.unwrap();
                             assert_eq!(&source[span.range()], "row.key");
-                            observations.push((error.kind, error.message));
+                            observations.push((error.kind.clone(), error.message.clone()));
                         }
                     }
                     if input < 0 { assert_eq!(observations[0], observations[1]); }
@@ -39220,7 +39640,7 @@ proc read(token, file: Path, spare: Str) [fs] {
                         &[Value::Record(BTreeMap::from([(Arc::from("value"), Value::Int(0))]).into())],
                         Span::new(program.store.source_id, 0, 0),
                     ).unwrap().unwrap_err();
-                    errors.push((error.kind, error.message));
+                    errors.push((error.kind.clone(), error.message.clone()));
                     let after = evaluator.call_indexed_direct(
                         LoweredFunctionKey::Name(Name::intern("after")), CallableKind::Pure, &[],
                         Span::new(program.store.source_id, 0, 0),
@@ -39361,7 +39781,7 @@ proc read(token, file: Path, spare: Str) [fs] {
                                 assert_eq!(error.kind, failure);
                                 let failed_source = &source[error.span.unwrap().range()];
                                 if local { assert_eq!(failed_source, "let key: UInt = minus(row.key);"); }
-                                failures.push((error.kind, error.message, failed_source.to_string()));
+                                failures.push((error.kind.clone(), error.message.clone(), failed_source.to_string()));
                             }
                         }
                         if input == 0 { assert_eq!(failures[0], failures[1], "{return_type}"); }
@@ -39387,7 +39807,7 @@ proc read(token, file: Path, spare: Str) [fs] {
                     let error = evaluator.call_indexed_direct(LoweredFunctionKey::Name(Name::intern("invoke")), CallableKind::Pure, &[], Span::new(program.store.source_id, 0, 0)).unwrap().unwrap_err();
                     assert_eq!(error.kind, "schema");
                     assert_eq!(&source[error.span.unwrap().range()], "key(row.key)");
-                    failures.push((error.kind, error.message));
+                    failures.push((error.kind.clone(), error.message.clone()));
                 }
                 assert_eq!(failures[0], failures[1]);
             }
@@ -42215,6 +42635,7 @@ pure foreign(payload, count: Int) {
                 binding_identity_stack: OnceCell::new(),
                 binding_identity_types: OnceCell::new(),
                 proven_callable_writers: RefCell::default(),
+                decoded_views: DecodedViews::default(),
                 function_signature_index: None,
                 return_analysis: RefCell::default(),
                 producer_demand: crate::runtime::eval::ProducerDemand::Absent,
@@ -42282,6 +42703,7 @@ pure foreign(payload, count: Int) {
                 binding_identity_stack: OnceCell::new(),
                 binding_identity_types: OnceCell::new(),
                 proven_callable_writers: RefCell::default(),
+                decoded_views: DecodedViews::default(),
                 function_signature_index: None,
                 return_analysis: RefCell::default(),
                 producer_demand: crate::runtime::eval::ProducerDemand::Absent,
@@ -45374,6 +45796,33 @@ proc apply({parameters}) {effects} -> Int {{
     }
 
     #[test]
+    fn compound_byte_lookup_preserves_out_of_range_fallback() {
+        run_with_large_stack(|| {
+            let source = "pure byte(data: Bytes, index: Int) -> Int { var total = 10; total += data.byte_at(index) ?? 7; total }\n";
+            let program = Arc::new(fixture("compound-byte.xsh", source));
+            assert!(program.store.tags.contains(&FullTag::IntStrByteAtSlot));
+            let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
+            evaluator.indexed_program = Some(Arc::clone(&program));
+            for (data, index, expected) in [
+                (&b"\0\xff"[..], 0, 10),
+                (&b"\0\xff"[..], 1, 265),
+                (&b"\0\xff"[..], -1, 17),
+                (&b"\0\xff"[..], 2, 17),
+                (&b""[..], 0, 17),
+            ] {
+                let args = [Value::Bytes(data.to_vec()), Value::Int(index)];
+                let result = evaluator.call_indexed_direct(
+                    LoweredFunctionKey::Name(program_name(&program, "byte")),
+                    CallableKind::Pure,
+                    &args,
+                    Span::new(program.store.source_id, 0, 0),
+                ).expect("byte function exists");
+                assert_eq!(result.unwrap(), Value::Int(expected));
+            }
+        });
+    }
+
+    #[test]
     fn absence_lookups_execute_nullable_and_integer_slots_after_frontend_drop() {
         run_with_large_stack(|| {
             let source = "pure nullable(text: Str, position: Int) -> Int? { let byte = text.byte_at(position); byte }\npure sentinel(text: Str, position: Int) -> Int { let byte = text.byte_at(position) ?? -1; byte }\npure find(text: Str, position: Int) -> Int? { text.find(\":\", position) }\npure present() -> Int? { let entries: Map[Int?] = {present: null}; entries.get(\"present\") ?? 7 }\n";
@@ -46732,7 +47181,7 @@ assert stored_name(failed) == name(failed)
             assert!(root.diagnostics.is_empty(), "{:?}", root.diagnostics);
             assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
             let library_name = builder.symbol_owner().intern("lib");
-            builder.push_arena_module("lib".to_string(), library_name, module.statements);
+            builder.push_arena_module("lib".to_string(), library_name, module.source_id(), module.statements);
             for statement in builder.statement_ids(root.statements) {
                 if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
                     builder.set_use_resolved(use_id, Arc::from("lib"));
@@ -46821,7 +47270,7 @@ assert by_index(true) == true
             assert!(root.diagnostics.is_empty(), "{:?}", root.diagnostics);
             assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
             let library_name = builder.symbol_owner().intern("lib");
-            builder.push_arena_module("lib".to_string(), library_name, module.statements);
+            builder.push_arena_module("lib".to_string(), library_name, module.source_id(), module.statements);
             for statement in builder.statement_ids(root.statements) {
                 if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) { builder.set_use_resolved(use_id, Arc::from("lib")); }
             }
@@ -47721,11 +48170,11 @@ assert model[key] == 17
                             evaluator.indexed_program = Some(Arc::clone(&program));
                             let result = (0..program.driver_step_count().unwrap()).try_for_each(|step| evaluator.eval_indexed_driver_step(step, Span::at(source_id, 0)).unwrap().map(|_| ()));
                             outcomes.push(match result {
-                                Err(error) => Outcome::Failed(error.kind),
+                                Err(error) => Outcome::Failed(error.kind.clone()),
                                 Ok(()) => match evaluator.lookup("selected").unwrap().value.clone() {
                                     Value::Result(crate::runtime::value::ResultValue::Err(error)) if matches!(error.as_ref(), Value::Error(_)) => {
                                         let Value::Error(error) = *error else { unreachable!() };
-                                        Outcome::ErrorData(error.kind, error.message)
+                                        Outcome::ErrorData(error.kind.clone(), error.message.clone())
                                     }
                                     value => Outcome::Value(value),
                                 },
@@ -57281,6 +57730,7 @@ let rejected = captured(stopped)
 
         let program = FullProgram {
             store: builder.store,
+            statement_spans: Arc::from([]),
             sources: Arc::new(sources),
             symbols: crate::symbol::SymbolOwner::new(),
             binding_namespace: FullProgram::fresh_binding_namespace(),
@@ -58419,6 +58869,35 @@ assert text_probe("") == {equal: false, missing: true, size: 0}
 }
 
 #[cfg(test)]
+pub(in crate::runtime::eval) mod wire_shape {
+    #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+    pub(in crate::runtime::eval) enum WordRole {
+        Raw, Symbol, Slot, String, Bytes, Location, Type, LoweredType, Expr, Stmt, Int, Bool, Pattern, Stage, Value,
+        Function, Regex, Constant, ModulePlan, WireEnum, Schema, RuntimeOp, AssignOp, BinaryOp, RunKind, RedirectionKind,
+        BindingIdentity, ChildProgram, DeferKind, EndDistance, Materialization, SchemaExpectation, TextHole,
+    }
+
+    #[derive(Clone, Debug)]
+    pub(in crate::runtime::eval) enum PayloadShape {
+        Word(WordRole),
+        Fields(Vec<PayloadShape>),
+        Choice(Vec<(u32, PayloadShape)>),
+        Repeat(Box<PayloadShape>),
+        Block(u8, Box<PayloadShape>),
+        Named(&'static str, fn() -> PayloadShape),
+        TextPattern,
+    }
+
+    pub(in crate::runtime::eval) trait PayloadWords {
+        fn shape() -> PayloadShape;
+    }
+
+    pub(in crate::runtime::eval) trait CustomValueShape {
+        fn custom_payload_shape(self) -> Vec<PayloadShape>;
+    }
+}
+
+#[cfg(test)]
 mod formal_bridge;
 
 #[cfg(test)]
@@ -58426,6 +58905,9 @@ mod noncompletion_tests;
 
 #[cfg(test)]
 mod consumer_defect_tests;
+
+#[cfg(test)]
+mod arith_route_tests;
 
 #[cfg(test)]
 mod namespace_error_body_tests {

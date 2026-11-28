@@ -1,3 +1,4 @@
+use support.requires
 use support.uu
 
 proc copied(s: uu.Scene, args: List[Str], mask: Int? = null) [fs, process, env, error] {
@@ -207,6 +208,7 @@ test test_gnu_cp_cp_mv_backup_log { |ctx|
 
 # origin: gnu cp/debug.log
 test test_gnu_cp_debug_log { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   uu.touch(s, "file")
   let r = uu.invoke(s, "cp", ["--debug", "file", "file.cp"])?
@@ -282,9 +284,11 @@ test test_gnu_cp_existing_perm_dir_log { |ctx|
 test test_gnu_cp_file_perm_race_log { |ctx|
   let s = uu.scene(ctx)?
   uu.mkfifo(s, "fifo")
-  let r = wrapped(s, ["-p", "--copy-contents", "fifo", "fifo-copy"], r"""
+  let stat_format = if system.uname()?.sysname == "Linux" { "-c %A" } else { "-f %Sp" }
+  let body = r"""
 timeout 60 "$@" & worker=$!; trap 'kill "$worker" 2>/dev/null; wait "$worker" 2>/dev/null' EXIT; { until test -f fifo-copy; do printf 'foo\n'; done; stat -c %A fifo-copy > observed; printf 'foo\n'; } > fifo; wait "$worker"; result=$?; trap - EXIT; exit "$result"
-""", 0o022)?
+""".replace("-c %A", with: stat_format)
+  let r = wrapped(s, ["-p", "--copy-contents", "fifo", "fifo-copy"], body, 0o022)?
   uu.succeeds(r)
   let mode = uu.read_text(s, "observed")?
   assert regex.compile("^-...------")?.matches(mode), f"destination exposed mode {mode} before preservation"
@@ -599,6 +603,7 @@ test test_gnu_cp_preserve_slink_time_log { |ctx|
 
 # origin: gnu cp/proc-short-read.log
 test test_gnu_cp_proc_short_read_log { |ctx|
+  requires.host_path(p"/proc/cpuinfo", "the test requires Linux procfs /proc/cpuinfo")
   let s = uu.scene(ctx)?
   copied(s, ["/proc/cpuinfo", "1"])
   let reference = p"/proc/cpuinfo".read_text()?
@@ -610,6 +615,7 @@ test test_gnu_cp_proc_short_read_log { |ctx|
 
 # origin: gnu cp/proc-zero-len.log
 test test_gnu_cp_proc_zero_len_log { |ctx|
+  requires.host_path(p"/proc/cpuinfo", "the test requires Linux procfs /proc/cpuinfo")
   let s = uu.scene(ctx)?
   let reference = p"/proc/cpuinfo".read_bytes()?
   copied(s, ["/proc/cpuinfo", "exp"])
@@ -643,6 +649,7 @@ test test_gnu_cp_readonly_dir_log { |ctx|
 
 # origin: gnu cp/reflink-auto.log
 test test_gnu_cp_reflink_auto_log { |ctx|
+  requires.host_path(p"/dev/shm", "the cross-filesystem fixture needs a /dev/shm tmpfs")
   let s = uu.scene(ctx)?
   let other_root = fs.tempdir_in(p"/dev/shm")?
     let other = other_root.host_path()?
@@ -718,7 +725,7 @@ test test_gnu_cp_sparse_2_log { |ctx|
 test test_gnu_cp_sparse_extents_2_log { |ctx|
   let s = uu.scene(ctx)?
   let counts = [1, 2, 31, 100]
-  let blocks = [bytes.from_ints([index for _ in range(0, 1024)])? for index in range(1, counts[counts.len() - 1] + 1)]
+  let blocks = [bytes.from_ints([index for _ in range(0, 1024)])? for index in range(1, counts[-1] + 1)]
   for width in [2 * n + 1 for n in range(0, 11)] {
     for count in counts {
       uu.touch(s, "j1")
@@ -737,6 +744,7 @@ test test_gnu_cp_sparse_extents_2_log { |ctx|
 
 # origin: gnu cp/sparse-extents.log
 test test_gnu_cp_sparse_extents_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("the extent fixture requires Linux fallocate"); return }
   let s = uu.scene(ctx)?
   for sparse in ["always", "auto", "never"] {
     for allocation in [["-l", "4194304"], ["-l", "1048576", "-o", "4194304"], ["-l", "1"]] {
@@ -754,6 +762,7 @@ test test_gnu_cp_sparse_extents_log { |ctx|
 
 # origin: gnu cp/sparse-perf.log
 test test_gnu_cp_sparse_perf_log { |ctx|
+  requires.host_path(p"/dev/shm", "the cross-filesystem fixture needs a /dev/shm tmpfs")
   let s = uu.scene(ctx)?
   let other_root = fs.tempdir_in(p"/dev/shm")?
     let other = other_root.host_path()?

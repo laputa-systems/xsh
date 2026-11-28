@@ -57,7 +57,7 @@ print $pair.second
 }
 
 test test_record_constructor_reads_a_literal_map_field { |ctx|
-  let executed = test.run_script(
+  let executed = test.expect(
     ctx,
     r"""type Colors = {ind: Map[Str]}
 type Counts = {ok: Bool, by_name: Map[Int]}
@@ -67,8 +67,8 @@ print $colors.ind.len()
 print (colors.ind.get("ln") ?? "-")
 print $counts.by_name.keys().len()
 """,
+    status: 0,
   )?
-  assert executed.success, executed.stderr
   assert executed.stdout == "2\n01;36\n1\n"
 }
 

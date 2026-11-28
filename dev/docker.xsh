@@ -5,7 +5,7 @@ use stage_contract as contract
 use targets
 
 ## Host-side tool paths mounted read-only into the pinned Linux test container.
-export type HostLinkTools = {mold: Path, kache: Path}
+export type HostLinkTools = {mold: Path, kache: Path, kache_engine: Path}
 
 ## Docker could not identify the immutable image for gate execution.
 export error ImageError = InvalidIdentity(detail: Str) | Unavailable(raw_status: Int) | Cancelled(raw_status: Int)
@@ -27,22 +27,26 @@ proc host_link_tools(ctx: context.Context) [env, fs, error] -> Result[HostLinkTo
   } else {
     fp"{cargo_home}/bin/kache"
   }
+  let kache_engine = fp"{kache.parent()}/kache-engine"
   let linker_adapter = fp"{ctx.root}/dev/musl-linker.sh"
-  guard mold.exists() and kache.exists() and linker_adapter.exists() else {
-    return Err(stages.StageError.MissingTool(tool: "mold, kache, or dev/musl-linker.sh"))
+  return null unless mold.exists() and kache.exists() and kache_engine.exists()
+  guard linker_adapter.exists() else {
+    return Err(stages.StageError.MissingTool(tool: "dev/musl-linker.sh"))
   }
 
-  {mold: mold, kache: kache}
+  {mold: mold, kache: kache, kache_engine: kache_engine}
 }
 
-## Computes the Docker image name from the supported environment override.
-export proc image_name() [env, error] -> Result[Str, Error] {
-  let image = env.get_or("XSH_TEST_IMAGE", "xsh-test")?.trim()
-  if image == "" {
-    "xsh-test"
-  } else {
-    image
+## Resolve the pinned image and reject a Dockerfile changed since it was built.
+export proc image_name(ctx: context.Context) [env, fs, error] -> Result[Str, Error] {
+  let override_value = env.get_or("XSH_TEST_IMAGE", "")?.trim()
+  return override_value when override_value != ""
+  return "xsh-test" when env.get_or("XSH_TEST_IMAGE_BUILD", "0")?.trim() == "1"
+  let lock = fp"{ctx.root}/dev/images.lock".read_lines()?
+  guard lock.len() == 2 and hash.sha256(fp"{ctx.root}/Dockerfile.test")?.hex() == lock[1] else {
+    return Err(error.failure("stale image lock: run cargo dev image build, publish the layout, and repin dev/images.lock"))
   }
+  lock[0]
 }
 
 ## Computes the Docker platform while allowing the explicit environment override.
@@ -79,22 +83,26 @@ pure image_build(ctx: context.Context, image: Str, selected_platform: Str, extra
 }
 
 ## Builds or verifies the configured test image according to `XSH_TEST_IMAGE_BUILD`.
-export proc ensure_image(ctx: context.Context) [process, env, error, io] -> Result[Str, Error] {
-  let image = image_name()?
+export proc ensure_image(ctx: context.Context) [fs, process, env, error, io] -> Result[Str, Error] {
+  let image = image_name(ctx)?
   let selected_platform = platform(ctx)?
-  let build_image = env.get_or("XSH_TEST_IMAGE_BUILD", "1")?.trim()
+  let build_image = env.get_or("XSH_TEST_IMAGE_BUILD", "0")?.trim()
 
-  if build_image == "0" {
-    stages.execute(
-      stages.command(
-        "docker-image-inspect",
-        ctx.target.triple,
-        "docker",
-        ["docker", "image", "inspect", image],
-        ctx.root,
-        {},
-      ),
-    )
+  if build_image != "1" {
+    if env.get_or("XSH_TEST_IMAGE", "")?.trim() == "" {
+      stages.execute(stages.command("docker-image-pull", ctx.target.triple, "docker", ["docker", "pull", "--platform", selected_platform, image], ctx.root, {}))
+    } else {
+      stages.execute(
+        stages.command(
+          "docker-image-inspect",
+          ctx.target.triple,
+          "docker",
+          ["docker", "image", "inspect", image],
+          ctx.root,
+          {},
+        ),
+      )
+    }
   } else {
     stages.execute(image_build(ctx, image, selected_platform, []))
   }
@@ -104,17 +112,20 @@ export proc ensure_image(ctx: context.Context) [process, env, error, io] -> Resu
 
 pure valid_image_identity(identity: Str) -> Bool {
   return false when ! identity.starts_with("sha256:") or identity.byte_len() != 71
-  for digit in identity[7..].split("") {
+  for digit in identity[7..] {
     return false when digit not in "0123456789abcdef"
   }
   true
 }
 
-## Resolves the immutable ID of the test image. Unless XSH_TEST_IMAGE_BUILD is 0 the image is built first and its ID
+## Resolves the immutable ID of the test image. When XSH_TEST_IMAGE_BUILD is 1 the image is built first and its ID
 ## is read from the build, so a retag between the build and a lookup cannot change it.
 export proc resolve_image(ctx: context.Context) [fs, process, env, error, io] -> Result[Str, Error] {
-  let image = image_name()?
-  if env.get_or("XSH_TEST_IMAGE_BUILD", "1")?.trim() == "0" {
+  let image = image_name(ctx)?
+  if env.get_or("XSH_TEST_IMAGE_BUILD", "0")?.trim() != "1" {
+    if env.get_or("XSH_TEST_IMAGE", "")?.trim() == "" {
+      stages.execute(stages.command("docker-image-pull", ctx.target.triple, "docker", ["docker", "pull", "--platform", platform(ctx)?, image], ctx.root, {}))
+    }
     let inspection = run.capture --text docker image inspect --format "{{.Id}}" $image
     let raw = inspection.status.shell_code()?
     return Err(ImageError.Cancelled(raw_status: raw)) when raw == 130
@@ -174,7 +185,7 @@ export pure internal_argv(
   host_link_tools: HostLinkTools? = null,
   confinement: Confinement = Default,
   cidfile: Path? = null,
-  build_only: Bool = false,
+  build_only = false,
 ) -> Result[List[Str], Error] {
   let git_mount = if git_common_dir == null { [] } else { ["-v", f"{git_common_dir}:{git_common_dir}:ro"] }
   let lease_mount = if shared_lease_dir == null { [] } else { ["-v", f"{shared_lease_dir}:{shared_lease_dir}"] }
@@ -191,6 +202,8 @@ export pure internal_argv(
       f"{host_link_tools.mold}:/usr/local/bin/mold:ro",
       "-v",
       f"{host_link_tools.kache}:/usr/local/bin/kache:ro",
+      "-v",
+      f"{host_link_tools.kache_engine}:/usr/local/bin/kache-engine:ro",
     ]
   }
   guard ctx.target.triple == "x86_64-unknown-linux-musl" or ctx.target.triple == "aarch64-unknown-linux-musl" else {
@@ -216,10 +229,30 @@ export pure internal_argv(
   }
   let target_environment = ["-e", f"{target_flags_variable}={target_rustflags}"]
   let target_dir = internal_target_dir(ctx, operation)
+  let root_native = host_uid == 0 and linux_test_operation(operation)
+  let test_uid = if root_native { 1000 } else { host_uid }
+  let test_gid = if root_native { 1000 } else { host_gid }
+  # Root callers run native tests as uid 1000, so git must accept a checkout
+  # that root owns.
+  let root_native_environment = if root_native {
+    [
+      "-e",
+      "XSH_ROOT_NATIVE_TESTS=1",
+      "-e",
+      "GIT_CONFIG_COUNT=1",
+      "-e",
+      "GIT_CONFIG_KEY_0=safe.directory",
+      "-e",
+      "GIT_CONFIG_VALUE_0=/work",
+    ]
+  } else {
+    []
+  }
   # PID 1 must reap orphaned jobs after an interactive shell exits.
   var argv = ["docker", "run", "--rm", "--init", "--platform", selected_platform]
   if operation == "test-linux-split" or operation == "test-linux-ci-split" {
-    argv += ["--cpus=0.01", "--memory=1g", "--memory-swap=1g"]
+    argv += ["--memory=1g", "--memory-swap=1g", "-e", "PATH=/work/dev/tests/split-bin:/usr/local/bin:/root/.cargo/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/laputa/bin"]
+    if let file = cidfile { argv += ["-v", f"{file.parent()}:/split-control"] }
   }
 
   # Temporary test fixtures need executable scripts and metadata-only device
@@ -264,9 +297,10 @@ export pure internal_argv(
     "-e",
     "CARGO_BUILD_WARNINGS=deny",
     "-e",
-    f"HOST_UID={host_uid}",
+    f"HOST_UID={test_uid}",
     "-e",
-    f"HOST_GID={host_gid}",
+    f"HOST_GID={test_gid}",
+    @root_native_environment,
     @linker_mounts,
     @linker_environment,
     @target_environment,
@@ -285,11 +319,11 @@ proc internal_command(
   extra: List[Str],
   confinement: Confinement = Default,
   cidfile: Path? = null,
-  build_only: Bool = false,
+  build_only = false,
   pinned_image: Str? = null,
 ) [fs, process, env, error, io] -> Result[contract.CommandSpec, Error] {
   if linux_test_operation(operation) {
-    internal_target_dir(ctx, operation).mkdir(parents: true)?
+    internal_target_dir(ctx, operation).mkdir()
     stages.ensure_dir(fp"{ctx.root}/.work/tmp")
   }
   let image = pinned_image ?? (if gate_operation(operation) { resolve_image(ctx)? } else { ensure_image(ctx)? })
@@ -299,7 +333,7 @@ proc internal_command(
   let available_link_tools = host_link_tools(ctx)?
   var common_git = null
   let git_entry = fp"{ctx.root}/.git"
-  if gate_operation(operation) or (linux_test_operation(operation) and git_entry.exists()? and git_entry.is_file()?) {
+  if gate_operation(operation) or (linux_test_operation(operation) and git_entry.exists() and git_entry.is_file()) {
     cd (ctx.root) {
       let output = run.text python3 -B fp"{ctx.root}/dev/gate_source.py" --common-dir
       common_git = fp"{output.trim()}"
@@ -308,7 +342,7 @@ proc internal_command(
   var shared_lease_dir = null
   if common_git != null {
     let lease_dir = fp"{common_git.parent()}/.work/consolidation/infra"
-    lease_dir.mkdir(parents: true)?
+    lease_dir.mkdir()
     shared_lease_dir = lease_dir
   }
   let argv = internal_argv(
@@ -322,11 +356,11 @@ proc internal_command(
     stress_repeat,
     extra,
     git_common_dir: common_git,
-    shared_lease_dir: shared_lease_dir,
+    shared_lease_dir:,
     host_link_tools: available_link_tools,
-    confinement: confinement,
-    cidfile: cidfile,
-    build_only: build_only,
+    confinement:,
+    cidfile:,
+    build_only:,
   )?
   stages.command(
       f"docker-{operation}",
@@ -340,24 +374,35 @@ proc internal_command(
 
 ## Runs one container-internal lifecycle operation through the stage diagnostics.
 export proc run_internal(ctx: context.Context, operation: Str, privileged: Bool, extra: List[Str]) [fs, process, env, error, io] -> Result[Unit, Error] {
+  if operation in ["test-linux-split", "test-linux-ci-split"] {
+    let temp = fp"{ctx.root}/.work/tmp"
+    temp.mkdir()
+    let control = fs.tempdir_in(temp)?
+    let directory = control.host_path()?
+    let cidfile = fp"{directory}/container.cid"
+    let spec = internal_command(ctx, operation, privileged, extra, cidfile:)?
+    let wrapper = fp"{ctx.root}/dev/tests/split-docker.sh".display()
+    return stages.execute({...spec, executable: wrapper,
+      argv: [wrapper, cidfile.display(), directory.display(), @spec.argv]})
+  }
   stages.execute(internal_command(ctx, operation, privileged, extra)?)
 }
 
 ## Returns ownership of the mounted target tree, gate evidence, and consolidation metrics to the host user, then looks for a file that is still
 ## owned by anyone else. After a cancellation the hook repairs first and leaves a marker, because the deferred repair
 ## would run its chown as a child of a script that is already being cancelled; the deferred call skips on the marker.
-export proc repair_mounted_outputs(ctx: context.Context, after_cancellation: Bool = false) [fs, process, env, error, io] -> Result[Unit, Error] {
+export proc repair_mounted_outputs(ctx: context.Context, after_cancellation = false) [fs, process, env, error, io] -> Result[Unit, Error] {
   let uid = env.get_or("HOST_UID", "")?.trim()
   let gid = env.get_or("HOST_GID", "")?.trim()
 
   return when uid == "" or gid == ""
   let marker = fp"{ctx.root}/.work/tmp/ownership-repaired-{process.current_pid()?}"
-  if ! after_cancellation and marker.exists()? {
-    marker.remove(missing_ok: true)?
+  if ! after_cancellation and marker.exists() {
+    marker.remove()
     return
   }
-  let container_written = [fp"{ctx.root}/.work/gate", fp"{ctx.root}/.work/consolidation"]
-  let outputs = [ctx.target_dir.display()] + [output.display() for output in container_written if output.exists()?]
+  let container_written = [fp"{ctx.root}/.work/gate", fp"{ctx.root}/.work/consolidation", fp"{ctx.root}/.work/test-records"]
+  let outputs = [ctx.target_dir.display(), @[output.display() for output in container_written if output.exists()?]]
   stages.execute(
     stages.command("container-ownership-repair", ctx.target.triple, "chown", ["chown", "-R", f"{uid}:{gid}", @outputs], ctx.root, {}),
   )
@@ -366,7 +411,7 @@ export proc repair_mounted_outputs(ctx: context.Context, after_cancellation: Boo
   return Err(OwnershipError.Unrepaired(file: first, command: f"chown -R {uid}:{gid} {outputs.join(" ")}")) when first != ""
   if after_cancellation {
     stages.ensure_dir(fp"{ctx.root}/.work/tmp")
-    marker.write("repaired")?
+    marker.write("repaired")
   }
 }
 
@@ -382,7 +427,7 @@ proc ask_docker(ctx: context.Context, arguments: List[Str], timeout_ms: Int) [fs
     Ok(status) => DockerAnswer(ok: status.ok, timed_out: false, stderr: errors.read_text()?.trim())
     Err(cause) => match cause {
       ProcessError.Timeout {..} => DockerAnswer(ok: false, timed_out: true, stderr: "docker did not answer in time")
-      else => { return Err(cause) }
+      else => { Err(cause) }
     }
   }
 }
@@ -390,19 +435,19 @@ proc ask_docker(ctx: context.Context, arguments: List[Str], timeout_ms: Int) [fs
 ## Removes a container the gate started, by the ID its cidfile recorded, and verifies it is gone. A client that is
 ## cancelled can leave the container running; this never touches a container the gate did not start. Each docker
 ## call is bounded by query_timeout_ms, so a hung daemon makes the removal unverified instead of blocking.
-export proc remove_owned_container(ctx: context.Context, cidfile: Path, query_timeout_ms: Int = 10000) [fs, process, error, io, time] -> Result[Unit, Error] {
-  return when ! cidfile.exists()?
+export proc remove_owned_container(ctx: context.Context, cidfile: Path, query_timeout_ms = 10000) [fs, process, error, io, time] -> Result[Unit, Error] {
+  return when ! cidfile.exists()
   let id = cidfile.read_text()?.trim()
   return when id == ""
   guard id.byte_len() == 64 else { return Err(ContainerError.InvalidIdentity(detail: "the cidfile does not hold a container ID")) }
-  for digit in id.split("") {
+  for digit in id {
     return Err(ContainerError.InvalidIdentity(detail: "the cidfile does not hold a container ID")) when digit not in "0123456789abcdef"
   }
   var attempt = 0
   while attempt < 8 {
     let inspection = ask_docker(ctx, ["container", "inspect", "--format", "{{.Id}}", id], query_timeout_ms)?
     return when ! inspection.ok and "No such container" in inspection.stderr
-    return Err(ContainerError.Unverified(id: id, detail: inspection.stderr)) when ! inspection.ok
+    return Err(ContainerError.Unverified(id:, detail: inspection.stderr)) when ! inspection.ok
     if attempt == 0 {
       let removal = ask_docker(ctx, ["rm", "-f", id], query_timeout_ms)?
       print f"[docker-container-remove target={ctx.target.triple}] docker rm -f {id}"
@@ -411,16 +456,16 @@ export proc remove_owned_container(ctx: context.Context, cidfile: Path, query_ti
     time.sleep(250 * 1ms)
     attempt += 1
   }
-  Err(ContainerError.Survived(id: id))
+  Err(ContainerError.Survived(id:))
 }
 
-proc remove_registry(ctx: context.Context, registry: Path) [fs, process, error, io, time] -> Result[Unit, Error] {
-  return when ! registry.exists()?
+proc remove_registry(ctx: context.Context, registry: Path) [fs, process, error, io, time] {
+  return when ! registry.exists()
   var failure: Error? = null
   for entry in fs.children(registry)? {
     if entry.name.ends_with(".cid") {
       match remove_owned_container(ctx, entry.path) {
-        Ok(_) => entry.path.remove(missing_ok: true)?
+        Ok(_) => entry.path.remove()
         Err(cause) => {
           match cause {
             ContainerError.Unverified {id: id, detail: detail} => print f"container {id} removal is unverified ({detail}); remove it by hand with: docker rm -f {id}"
@@ -433,7 +478,7 @@ proc remove_registry(ctx: context.Context, registry: Path) [fs, process, error, 
     }
   }
   if let cause = failure { return Err(cause) }
-  registry.remove(missing_ok: true)?
+  registry.remove()
 }
 
 proc registry_prefix() [fs, error] -> Result[Str, Error] {
@@ -459,7 +504,7 @@ export proc remove_owned_containers(ctx: context.Context) [fs, process, error, i
 ## belongs to a process that started at another time.
 export proc sweep_stale_containers(ctx: context.Context) [fs, process, error, io, time] -> Result[Unit, Error] {
   let tmp = fp"{ctx.root}/.work/tmp"
-  return when ! tmp.exists()?
+  return when ! tmp.exists()
   let live = [f"{entry.pid}-{entry.start_time_ms}" for entry in process.list()?]
   let prefix = registry_prefix()?
   for entry in fs.children(tmp)? {
@@ -476,20 +521,27 @@ export proc sweep_stale_containers(ctx: context.Context) [fs, process, error, io
 ## cidfile in the run's registry. Whatever way the client ends, a container that is still present is removed and its
 ## removal verified. A cancellation hook removes the registered containers before the client can be killed.
 export proc run_internal_status(ctx: context.Context, operation: Str, privileged: Bool, extra: List[Str], confinement: Confinement = Default) [fs, process, env, error, io, time] -> Result[Status, Error] {
-  sweep_stale_containers(ctx)?
+  sweep_stale_containers(ctx)
   let image = if gate_operation(operation) { resolve_image(ctx)? } else { ensure_image(ctx)? }
   let steps = if gate_operation(operation) { [true, false] } else { [false] }
   var outcome: Result[Status, Error]? = null
   for build_only in steps {
     let registry = owned_container_dir(ctx)?
     let cidfile = fp"{registry}/{operation}-{time.monotonic()?}.cid"
-    let spec = internal_command(ctx, operation, privileged, extra, confinement: confinement, cidfile: cidfile, build_only: build_only, pinned_image: image)?
-    registry.mkdir(parents: true)?
+    let spec = internal_command(ctx, operation, privileged, extra, confinement:, cidfile:, build_only:, pinned_image: image)?
+    registry.mkdir()
     print f"[{spec.stage}{if build_only { "-build" } else { "" }} target={spec.target}] {spec.argv.join(" ")}"
-    let ran = try { process.run(process.command_argv(spec.executable, spec.argv, cwd: spec.cwd, env: spec.environment))? }
-    remove_owned_container(ctx, cidfile)?
-    cidfile.remove(missing_ok: true)?
-    registry.remove(missing_ok: true)? when (fs.children(registry)? |> count()) == 0
+    let is_split = operation in ["test-linux-split", "test-linux-ci-split"]
+    let executable = if is_split { fp"{ctx.root}/dev/tests/split-docker.sh".display() } else { spec.executable }
+    let argv = if is_split { [executable, cidfile.display(), registry.display(), @spec.argv] } else { spec.argv }
+    let ran = try { process.run(process.command_argv(executable, argv, cwd: spec.cwd, env: spec.environment))? }
+    remove_owned_container(ctx, cidfile)
+    cidfile.remove()
+    if is_split {
+      fp"{registry}/ready".remove()
+      fp"{registry}/go".remove()
+    }
+    registry.remove() when (fs.children(registry)? |> count()) == 0
     outcome = ran
     break when ! build_only
     match ran {

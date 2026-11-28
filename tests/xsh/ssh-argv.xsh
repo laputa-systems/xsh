@@ -61,12 +61,9 @@ proc expected(values: List[Str]) -> Str {
 }
 
 test ssh_command_strings_round_trip_hostile_arguments_through_a_posix_shell {
-  let fixture = match open_fixture("A") {
-    Ok(value) => value,
-    Err(_) => {
-      test.skip("fixture environment is absent")?
-      return
-    }
+  let fixture = open_fixture("A") ?? { |_|
+    test.skip("fixture environment is absent")
+    return
   }
   let options = {
     host: fixture.host,
@@ -81,17 +78,14 @@ test ssh_command_strings_round_trip_hostile_arguments_through_a_posix_shell {
   with session = ssh.connect(options)? {
     let result = ssh.exec(session, command, {})?
     assert result.exit_code == 0
-    assert result.stdout.utf8()? == expected(values)
+    assert result.stdout as Str == expected(values)
   }
 }
 
 test ssh_command_strings_with_nul_are_refused_before_submission {
-  let fixture = match open_fixture("A") {
-    Ok(value) => value,
-    Err(_) => {
-      test.skip("fixture environment is absent")?
-      return
-    }
+  let fixture = open_fixture("A") ?? { |_|
+    test.skip("fixture environment is absent")
+    return
   }
   let options = {
     host: fixture.host,
@@ -104,7 +98,7 @@ test ssh_command_strings_with_nul_are_refused_before_submission {
   with session = ssh.connect(options)? {
     match ssh.exec(session, "printf a\0b", {}) {
       Ok(_) => assert false, "NUL reached the server"
-      Err(SshError.Options {certainty, ..}) => assert certainty == .NotSubmitted
+      Err(.Options {certainty, ..}) => assert certainty == .NotSubmitted
       Err(other) => assert false, other.message
     }
     assert ssh.exec(session, "true", {})?.exit_code == 0

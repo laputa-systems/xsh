@@ -6,10 +6,187 @@ Run `cargo dev gate --full` for the full local integration gate and
 selection lives in `dev/gates.xsh`; profile and platform rules live in
 `dev/test_workflows.xsh` and `dev/targets.xsh`.
 
-Cargo resolves crates.io packages through the mycrates archive and h12tiny
-through the native mycrates registry, as configured in `.cargo/config.toml`.
+Cargo resolves crates.io packages, including h12tiny, through the mycrates archive
+and the owned async runtime through the native mycrates registry, as configured
+in `.cargo/config.toml` and the workspace patches.
 The archive contains pinned versions, so publish newly locked dependencies to
 the archive before relying on an updated `Cargo.lock`.
+
+## Performance baseline
+
+
+The B1 matrix below records XSH revision
+`5784eaec0fabf0f7ee7eba690dc73f7600bad652` on 2026-11-24, except where the
+Revision column names `e99cfcb8` (`e99cfcb8cf6787da585de70766eb821bfc34b2c5`,
+an earlier busy-host run). A dash means no timing or host observation was
+collected. Ranges are minimum–maximum wall times. The measured products are the
+`dist` profile (fat LTO, static musl) built in the pinned test image
+`sha256:fed05abfa97c947798fd88621278a2ecd9c7334a840ac638a2c7719b461bb0c6`.
+`perf-gate-ready` passed before every timed window. One other QEMU guest used
+about one core throughout; "quiet host" means readiness passed before and after
+the window.
+
+The core rows ran seven interleaved rounds over all fifteen cases after one
+warmup each, and every run matched its exact oracle. Their `cycles:u` ranges
+stay within 4% of the median. The `core-wc-small` wall range includes one 0.168
+s outlier. The comparative rows report the pooled XSH median and median
+absolute deviation over 90 samples on one CPU in the pinned overlay, with all
+seven parity checks passing. The other interpreters' medians are in each run's
+`result.json`. `tooling-check` runs six files, including three core tests,
+although the matrix describes three. Its 21 measured rounds follow five
+warmups. The frontend diagnostic selects two of the matrix's 52 generated
+workloads and has no timing distribution. The Laputa registry rows (B1b) ran on
+2026-11-24 at Laputa revision `f9b1245f52ba043219b8a06d331edc0561152d18` during
+the openorange cutover, so every timing is a busy-host observation. The
+scenario workloads run the Laputa seed's `xsh`, built from XSH
+`748dc69e5ebd8a46be9303e1614eb8e5a830b6cd`, inside the pinned package-tools
+image; `make-graph` runs the verification `xsht` at `b950a4c68`. Scenario
+ranges cover five measured rounds, every round passed its oracle, and every
+scenario median is within its 2026-11-20 anchor tolerance. The native Kbuild
+and pyramid tests used Laputa revision
+`300a59cd635f0570972d353f401380f7fc9ab08e` and exercise correctness, not a
+performance distribution.
+
+`tooling-check`'s 2026-11-20 anchor is 0.0407 s on this host, so the bench
+reports a regression. The cause is not the checker's work: five interleaved
+`perf stat` rounds of verification-profile `xsht check` over the six files,
+each binary on its own revision's tree, counted 208.5M instructions at the
+anchor `1b7402ff` and 209.1M at `5784eaec`. Their `cycles:u` ranges overlap
+(150.6M–156.3M and 148.2M–155.7M). The anchor stays unchanged until the wall
+gap has an explanation.
+
+| Family | Workload ID | Runner command | Revision | Median [range] | Oracle | Host | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| preparation and checking | frontend-inference | `python3 -B -m dev.performance.frontend_scenario --xsh XSH --xsht XSHT --scratch SCRATCH` | e99cfcb8 | — | pass, two selected workloads | busy host | inconclusive: 52-case timing not available |
+| preparation and checking | tooling-check | `cargo dev bench --workload tooling-check` | 5784eaec | 0.0699 [0.0588, 0.0814] s per six-file corpus | pass | quiet before; busy after (2.85 cores) | baseline; the anchor flags a wall-time regression that source does not explain (below) |
+| text and filesystem processing | core-wc-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-wc-SIZE` | 5784eaec | small 0.0533 [0.0518, 0.1680] s; medium 0.2302 [0.2216, 0.2344] s; large 2.9821 [2.9266, 3.0915] s | pass, every run | quiet host | baseline |
+| text and filesystem processing | core-sort-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-sort-SIZE` | 5784eaec | small 0.2715 [0.2664, 0.2864] s; medium 1.1492 [1.1266, 1.2342] s; large 8.5448 [8.5055, 8.7754] s | pass, every run | quiet host | baseline |
+| text and filesystem processing | core-awk-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-awk-SIZE` | 5784eaec | small 0.4791 [0.4686, 0.5229] s; medium 1.1628 [1.1513, 1.2195] s; large 6.8082 [6.6792, 6.9884] s | pass, every run | quiet host | baseline |
+| text and filesystem processing | core-traversal-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-traversal-SIZE` | 5784eaec | small 0.0161 [0.0152, 0.0210] s; medium 0.0186 [0.0163, 0.0196] s; large 0.0338 [0.0321, 0.0361] s | pass, every run | quiet host | baseline |
+| text and filesystem processing | consolidation-directory | `cargo dev bench --workload consolidation-directory` | 5784eaec | 9.305 ms (MAD 0.329) | pass, 7 parity checks | quiet host | baseline |
+| structured data | core-json-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-json-SIZE` | 5784eaec | small 0.0164 [0.0146, 0.0184] s; medium 0.0226 [0.0208, 0.0252] s; large 0.0729 [0.0693, 0.0761] s | pass, every run | quiet host | baseline |
+| structured data | consolidation-json | `cargo dev bench --workload consolidation-json` | 5784eaec | 7.522 ms (MAD 0.173) | pass, 7 parity checks | quiet host | baseline |
+| build orchestration | warm-rebuild | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=warm-rebuild` | seed 748dc69e | 1.51 [0.65, 2.43] s | pass, 5 rounds | busy host (21–32 cores) | inconclusive: host busy |
+| build orchestration | make-graph (registry) | Laputa `make bench XSH_ROOT=XSH TIER=change WORKLOADS=make-graph` | b950a4c6 | 2.02 s, one run | pass | busy host | inconclusive: host busy, one sample |
+| parallel work | kbuild-parallel-archive-analysis | `cargo dev gate --case laputa/kbuild/graph-cache --laputa-root LAPUTA` | e99cfcb8 | — | pass | busy host | inconclusive: correctness runner does not measure timing |
+| parallel work | make-graph (native) | `xsht test --jobs 1 --exact-id packages/linux/tests/pyramid.xsh::test_pyramid_kernel_graph_small --exact-id packages/linux/tests/pyramid.xsh::test_pyramid_kernel_graph_medium` | e99cfcb8 | — | pass | busy host | inconclusive: no repeated timing samples |
+| long-running services | xinit-service-start | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=xinit-service-start` | seed 748dc69e | 0.288 [0.218, 0.655] s | pass, 5 rounds | quiet before; busy after (32 cores) | inconclusive: host busy |
+| deployment boundaries | world-plan | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=world-plan` | seed 748dc69e | 4.22 [4.16, 4.71] s | pass, 5 rounds | quiet before; busy after (13 cores) | inconclusive: host busy |
+| deployment boundaries | mirror-publish | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=mirror-publish` | seed 748dc69e | 0.616 [0.575, 0.660] s | pass, 5 rounds | quiet host | inconclusive: spread exceeds the anchor tolerance |
+| deployment boundaries | root-compose | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=root-compose` | seed 748dc69e | 1.97 [1.79, 2.26] s | pass, 5 rounds | busy before (7–8.5 cores); quiet after | inconclusive: host busy |
+| deployment boundaries | profile-ready | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=profile-ready` | seed 748dc69e | 26.39 [23.69, 33.41] s | pass, 5 rounds | quiet before; busy after (2.8 cores) | inconclusive: host busy |
+
+`SIZE` is `small`, `medium`, or `large`. `XSH`, `XSHT`, `SCRATCH`, and
+`LAPUTA` are absolute paths to the relevant products or directories. The
+native pyramid command ran inside the pinned test image with Laputa mounted
+read-only and a writable scratch directory.
+
+On 2026-11-24, the [abstraction suite](../dev/performance/README.md#abstraction-costs)
+ran seven interleaved pairs on an AMD Ryzen 9 9950X x86_64 host with 32 logical
+CPUs, using this checkout's host verification binaries at base `db2bbf063`.
+This is a **busy-host indication**: a separate QEMU process was active.
+The table ranks B/A ratios of median instrumented execution wall time. Ranges
+are minimum and maximum over seven samples in seconds. Runtime statistics add
+observer overhead. The preparation ratios are especially sensitive to noise.
+No row has a cited cause, so every row remains unexplained.
+
+| Rank | Pair A → B | A execution median [range] s | B execution median [range] s | Execution B/A | Preparation B/A |
+|---:|---|---:|---:|---:|---:|
+| 1 | inline → helper | 0.2776 [0.2722, 0.2832] | 0.5241 [0.5138, 0.5595] | 1.888 | 1.162 |
+| 2 | scalar → record | 0.5584 [0.5491, 0.5925] | 0.8287 [0.8221, 0.8723] | 1.484 | 1.149 |
+| 3 | stage builtin → helper | 0.5571 [0.5312, 0.5838] | 0.8102 [0.7990, 0.8537] | 1.454 | 1.223 |
+| 4 | loop → pipeline | 0.3723 [0.3659, 0.3788] | 0.5240 [0.5141, 0.5508] | 1.407 | 1.045 |
+| 5 | direct → typed callable | 0.5288 [0.5203, 0.5585] | 0.6013 [0.5872, 0.6128] | 1.137 | 1.095 |
+| 6 | monomorphic → generic | 0.4122 [0.4056, 0.4296] | 0.4473 [0.4396, 0.4740] | 1.085 | 1.000 |
+| 7 | local → imported | 0.5225 [0.5137, 0.5417] | 0.5409 [0.5208, 0.5838] | 1.035 | 0.971 |
+| 8 | annotated → inferred | 0.3427 [0.3347, 0.3585] | 0.2616 [0.2571, 0.2679] | 0.763 | 1.063 |
+
+In the stage pair, uninstrumented process wall medians were 0.5392 s for the
+builtin and 0.8017 s for the helper. The result supports keeping SPEC 13.6's
+advice for this cheap string operation; it does not establish the cause or
+cover other stages and operations.
+
+On 2026-11-16 the owner approved the recommendation to count the passing
+canonical replay as the correctness gate and replace the timed consolidation
+stages with ordinary readiness-checked interleaved measurements. XSH-19 then
+retired the pinned consolidation tools. No everyday gate reads campaign
+receipts, baselines or source pins: the [structural ratchets](#structural-ratchets)
+and the [util-linux runtime products](../dev/util-linux/README.md#parity) use
+current inputs, and the campaign records are in Git history.
+
+The canonical replay at `9ed42ed4af9a9367ff5be65699cb05302dd39cc0` passed
+with 15,503 passed, 0 failed and 174 skipped. The diff from that commit to the
+measured base `12827bb0be864a42747ec82f60560fda1b8578cd` changes tests and
+documentation only, with no `src/` or `core/` changes.
+
+On the 32-core x86_64 host, the pinned Linux image built the base source with
+`release` O2, thin LTO and static musl. Each timing window passed
+`perf-gate-ready` before and `perf-gate-ready -1` afterward. `/usr/bin/time`
+measured user plus system CPU. The script interleaved startup batches and core
+checks. Ranges are the smallest and largest samples.
+
+| Workload | Samples | Median CPU | Range |
+|---|---:|---:|---:|
+| Trivial script `print 1`, per process | 15 batches of 50 | 1.0 ms | 0.8–1.0 ms |
+| `xsht check core` | 5 | 396.45 s | 361.77–427.43 s |
+
+The startup batch includes the shell loop. CPU values are rounded to 0.01 s per
+batch by `/usr/bin/time`. Startup runs a one-line `print 1` script file.
+
+The comparative suite passed all 35 parity cases and collected 3,780 samples
+in the pinned overlay. It reports wall time, including child processes, on one
+allowed CPU with warm filesystem caches. Each cell is pooled median (median
+absolute deviation), in milliseconds. Startup has 180 samples per interpreter;
+other workloads have 90. This is a workload record, not a language ranking.
+
+| Interpreter | Startup | Spawn | Pipeline | Directory | JSON |
+|---|---:|---:|---:|---:|---:|
+| `xsh` | 1.215 (0.026) | 17.314 (0.162) | 329.968 (3.407) | 10.708 (0.148) | 8.847 (0.044) |
+| `bash` | 0.582 (0.015) | 20.195 (0.253) | 18.894 (0.381) | 18.295 (0.612) | 14.902 (0.226) |
+| `dash` | 0.250 (0.005) | 12.368 (0.177) | 18.405 (0.127) | 13.079 (0.277) | 14.361 (0.086) |
+| `python` | 6.122 (0.037) | 29.829 (0.170) | 53.534 (0.519) | 21.405 (0.127) | 14.488 (0.263) |
+| `ysh` | 0.677 (0.010) | 19.314 (0.200) | 1017.329 (4.557) | 12.038 (0.381) | 12.299 (0.109) |
+| `elvish` | 1.312 (0.028) | 15.155 (0.156) | 1676.025 (5.252) | 45.317 (0.476) | 54.631 (0.482) |
+| `nushell` | 4.891 (0.061) | 40.528 (0.231) | 622.554 (4.135) | 55.324 (0.211) | 16.472 (0.087) |
+
+See [comparative workloads](../bench/consolidation/README.md) for fixtures,
+image preparation and the runner. The outer readiness checks
+bracketed the entire parity and timing run.
+
+To repeat the CPU measurements, build release binaries with the same feature
+set and target, then run the following from the repository root. Save each
+accepted line; discard a window when either readiness command fails. The loop
+alternates startup batches with five core checks.
+
+```sh
+export XSH_RELEASE="$PWD/.work/tmp/performance-target/x86_64-unknown-linux-musl/release"
+printf 'print 1\n' > .work/tmp/trivial.xsh
+for n in $(seq 0 14); do
+  perf-gate-ready || continue
+  /usr/bin/time -f 'startup %U %S' sh -c 'i=0; while [ "$i" -lt 50 ]; do "$1" "$2" >/dev/null || exit; i=$((i+1)); done' sh "$XSH_RELEASE/xsh" "$PWD/.work/tmp/trivial.xsh"
+  status=$?; perf-gate-ready -1; ready=$?
+  if [ "$status" -ne 0 ] || [ "$ready" -ne 0 ]; then echo 'discard startup sample'; fi
+  if [ $((n % 3)) -eq 0 ]; then
+    perf-gate-ready || continue
+    /usr/bin/time -f 'check %U %S' "$XSH_RELEASE/xsht" check core
+    status=$?; perf-gate-ready -1; ready=$?
+    if [ "$status" -ne 0 ] || [ "$ready" -ne 0 ]; then echo 'discard check sample'; fi
+  fi
+done
+```
+
+For later comparisons, interleave the baseline and candidate, use the same
+profile, target and workloads, and compare medians. A later change fails only
+when its regression exceeds the recorded spread. Repeat rejected windows until
+there are at least 15 startup batches and five core checks. Binary sizes are in
+[Release engineering](RELENG.md#size-record).
+
+Util-linux `resources --check` passed on `a51ad81f3` against a release
+baseline prepared from the base commit. Existing commands stayed within
+1.4 MiB of the baseline product's peak RSS. New cohort commands peaked at
+33–100 MiB against 11–16 MiB for the C reference under the same fixtures;
+these are reported, not limited. See
+[util-linux acceptance](../dev/util-linux/README.md) for the commands.
 
 ## Historical P0 loop measurements
 
@@ -42,7 +219,7 @@ disk-backed native test unless the Rust API must inspect or construct source.
 
 | Suite | Location |
 |---|---|
-| Native XSH | `test_roots` in `xsht-config.ini`: `tests/xsh`, `core/tests`, `dev/tests`, and `showcase/tests` |
+| Native XSH | `test_roots` in `xsht-config.ini`: `tests`, `core/tests`, `dev/tests`, and `showcase/tests` |
 | Root Rust tests | `tests/`, including the `integration` aggregate and separate host-boundary targets |
 | Tooling and syntax | `crates/xsht/tests/` |
 | Interactive | `crates/xshi/src/interactive/` and `crates/xshi/tests/` |
@@ -87,16 +264,17 @@ Compile area owns the remainder of the root library and integration harnesses:
 `test-core-unit` and `test-core-integration` skip only the prefixes that a
 focused area case runs. Some harnesses cannot be Change cases. The gate's Cargo
 adapter needs libtest's JSON listing and a nonempty selection, so the
-`harness = false` suites (`papaparse_test_suite`, the INI `corpus`,
-`toml_test_suite` and `yaml_test_suite`) and the libraries with no tests have
-none; run the suites with `cargo test -p PACKAGE --test NAME`. Three more
-stay with manual lanes: `core_compat_extra_privileged` and `linux_priv` need the
-privileged `cargo dev test linux` container, and `profile_parity` compares
+`harness = false` benchmark (`xshi`'s `bench`, which needs the `benchmark` and
+`laputa-asterinas` features) and the libraries with no tests have none. The
+codec conformance suites live with the `laputa-deser` crates. Three more
+stay with manual lanes: the root-only `core_compat_extra` modules and `linux_priv`
+are `#[ignore]`d outside the privileged `cargo dev test linux` container, which
+runs them with `--ignored` from the ordinary build, and `profile_parity` compares
 builds that exist only on aarch64 Linux and macOS. The `oxish-client` connect, exec,
 stream and agent harnesses and the native `tests/xsh/ssh-` tests need disposable
 OpenSSH servers: run them through `crates/oxish-client/fixture/ssh-fixture.sh exec
 COMMAND` (Docker, loopback only). The `authentication`, `descriptors`, `hostile`,
-`known_hosts` and `protocol` harnesses use a scripted peer but need `ssh-keygen`;
+`known_hosts`, `protocol` and `review_probes` harnesses use a scripted peer but need `ssh-keygen`;
 the `private_key_wipe` allocator probe also needs it. The gate image lacks
 `ssh-keygen`; run these harnesses with `cargo test -p oxish-client --test NAME` on
 a host with OpenSSH or through the fixture script. `xsh-archive`'s `interop`
@@ -106,6 +284,56 @@ harness needs the GNU tar and bsdtar oracle image built by
 test and the external-corpus tests that the XSHT runs skip by name are manual.
 `test-root-unit` is Linux-only because xsh-root's unit tests cover `openat2`;
 the macOS lane uses the security and mutation harnesses.
+Start `cargo dev test macos --ci` from a session that does not ignore SIGINT
+or SIGTERM (not under `nohup … &`): XSH keeps an inherited ignored signal, so
+the signal-cancellation tests then cannot cancel and leak their fixtures.
+
+### Native macOS qualification
+
+Run the native corpus on a macOS arm64 host with `cargo dev test xsh`, and the
+Rust lanes with `cargo dev test macos --ci`. Keep `TMPDIR` outside the
+checkout: `xsht` ignores files under `.work/`, so a temporary root inside the
+repository makes fixture files invisible to the lint and test tools. A
+detached run must restore default SIGINT, SIGTERM, SIGQUIT and SIGHUP before
+starting the suite, for the reason given above, and a launcher written in
+Python must also restore SIGPIPE and SIGXFSZ, which Python ignores: XSH passes
+an inherited ignored SIGPIPE on to every child, so writers then fail with
+EPIPE instead of dying by SIGPIPE.
+
+A test whose fixture needs a facility macOS lacks skips with the facility's
+name, through `core/tests/support/requires.xsh` or the
+`system.uname()?.sysname != "Linux"` idiom. Linux runs every such test.
+
+The latest complete run on m1-max (2026-11-19, `4704619ba`) ran 15,805
+tests: 14,479 passed, 1,320 skipped with named limitations, and 6 failed. The
+host was shared, with a load average above 20 throughout. The tty, sparse-copy,
+numfmt and sort cases were fixed or pass when rerun alone; rerun alone, the dhcp-client renewal
+and gates selection cases pass, since they timed out only under that load. The
+earlier run (`1278debe8`) had 105 failures. Their causes, and the fixes that
+removed them, were:
+
+- Darwin FIFOs live on socket buffers. `poll` and `kqueue` miss EOF after the
+  last writer closes, and a writer whose readers closed still polls writable.
+  `unix.poll_fd` and `unix.poll_fds` confirm both with `select`, `FIONREAD` and
+  a zero-length write (`src/modules/unix/poll.rs`).
+- Darwin keeps a signal that every thread blocks pending on the main thread,
+  so `xsh` evaluates scripts on the main thread there. It links that thread
+  with a 16 MiB stack.
+- `kill` on a process group that holds only a zombie returns `EPERM`, so
+  `timeout` sends `SIGCONT` first on Darwin. Child exit waits use kqueue
+  `EVFILT_PROC`.
+- Darwin's libc regex lacks the GNU BRE extensions musl provides. Non-musl
+  builds compile the vendored musl regex (`third_party/musl-regex`).
+- Without `/proc`, `unix.fd_info` and `unix.set_fd_flags` report and set
+  descriptor status flags and identity.
+- Darwin termios has its own control characters, speeds and disabled value
+  (`0xff`).
+- `F_PUNCHHOLE` makes sparse copies. APFS keeps a file's final partial block
+  as data.
+- A directory without search permission is listed from an independent open,
+  because `openat(fd, ".")` needs search permission.
+- APFS folds case and rejects names that are not UTF-8, and `PATH_MAX` is
+  1024. Tests name outputs and size deep trees accordingly.
 
 A focused case that passes stores a record under the checkout's `.work/gate/`,
 bound to the source digest and the product digests and modes the run used. The
@@ -124,13 +352,8 @@ source-bound record only after every step passes; until then status reports
 
 Only the sole `cargo dev gate --full` request enters comprehensive verification.
 The former `--batch` flag and `internal gate-batch` operation are removed.
-The canonical replay caller uses `internal gate-validate-full` before any Docker
-operation. This internal operation accepts no arguments and validates the live
-Full catalogue, dependencies, aliases and product closure without preparing or
-running them. It grants no Full execution authority. Replay rechecks source and
-bootstrap identity afterward; `internal gate-full` repeats closure validation
-inside the container before product preparation. Replay receipt names and their
-schema remain unchanged.
+`internal gate-full` validates the live Full catalogue, dependencies, aliases and
+product closure inside the container before product preparation.
 Aliases and prerequisites are resolved before commands start. A focused closure
 containing a manual case, a missing ID or a cycle fails with exit 2.
 Native-file IDs emitted by path plans replay with `--case ID`. Planning rejects
@@ -200,11 +423,9 @@ declared per-case limit and do not increase any automatic case's budget.
 
 Corpus-wide checks are Scenario cases, not part of the component Change contract.
 `native-core/tests` runs the whole core suite, about 9,800 native tests, within 3600
-seconds. `test-desugar-corpus` checks and runs every sugared native test file twice, once as
-written and once desugared, within 1800 seconds. `test-lint-format-corpus` formats and lints
-the repository corpus within 1800 seconds. Change selects `test-desugar` and
-`test-tooling` without them, and a Change request for a shared core path reports that no
-Change case owns it and lists `native-core/tests` as an available scenario. A Change request
+seconds. `test-lint-format-corpus` formats and lints the repository corpus within 1800
+seconds. Change selects `test-tooling` without it, and a Change request for a shared core
+path reports that no Change case owns it and lists `native-core/tests` as an available scenario. A Change request
 for `core/NAME.xsh` selects the `core/tests/test-NAME.xsh` module when it exists.
 The runner admits at most eight tests of one file at a time, so a module that needs more
 than 2,400 CPU-seconds cannot finish in 300 seconds. `core/tests/test-awk.xsh` (3,300
@@ -374,30 +595,36 @@ that spawn no binaries may use debug builds. Build only the packages needed.
 
 The Linux signal-storm test (`runtime::signal_storm` in the `integration`
 target) derives each run from a fixed seed: a scenario over process scopes,
-pipelines, `defer`/`errdefer`, live streams, a PTY redirection, or a signal
-hook; SIGINT/SIGTERM injection (optionally escalated by a second signal); and
+pipelines, `defer`/`errdefer`, live streams, a PTY redirection, a signal
+hook, or a loop of spawns and pipelines that signals interrupt mid-setup;
+SIGINT/SIGTERM injection (optionally escalated by a second signal); and
 an early-closed stdout. Seeds replay the plan, not the OS scheduling. The
 oracle checks bounded exit, no live process carrying the run's environment tag,
 one-time ordered cleanup, pipeline output, and an untouched bystander process.
 It treats death by an uncaught signal before the script is ready as
-non-cooperative. Terminal-mode restoration is covered separately, on Linux
-only, by the interactive storm in `crates/xshi/tests/cli.rs`
+non-cooperative. A companion case SIGKILLs the runner after its children start
+and requires that no cleanup ran and that the owned process groups are still
+running, as the SPEC states. Terminal-mode restoration is covered separately, on Linux
+and macOS, by the interactive storm in `crates/xshi/tests/cli.rs`
 (`terminal_storm::`): it starts the real `xshi` on a PTY that is the child's
 controlling terminal, waits for the shell's raw mode, and delivers a seeded
 SIGINT (escalated to SIGTERM, because the shell ignores SIGINT at the prompt),
 SIGTERM, or SIGHUP. After a bounded exit it
 compares the PTY's termios flags and VMIN/VTIME with the pre-start values, and
-it requires no live process carrying the run's tag and an untouched bystander.
+it requires no live stragglers and an untouched bystander. Linux identifies
+stragglers by the run's environment tag; macOS identifies non-zombie processes
+by their inherited, unique working directory.
 A companion case starts the shell with SIGHUP ignored and requires it to survive
 a SIGHUP in raw mode.
 That test needs `cargo test -p xshi --features laputa-asterinas`. A SIGHUP
 raised by closing the master is not observable this way, because the slave then
 answers `tcgetattr` with `EIO`, so the seeded SIGHUP is delivered directly.
-SIGKILL of the runner cannot restore a terminal and stays out of scope, and
-macOS is owner-deferred. `tests/xsh/process-failure-ownership.xsh` holds the
+SIGKILL of the runner cannot restore a terminal and stays out of scope. `tests/xsh/process-failure-ownership.xsh` holds the
 focused failed-spawn, early-exit, partial I/O, descriptor-inheritance and
-recycled-pid cases; the recycled-pid case needs unprivileged user and pid
-namespaces and skips without them.
+recycled-pid cases. They run on Linux and macOS: the inventories read
+`/proc` on Linux and `/dev/fd` and `pgrep -P` on macOS. The recycled-pid case
+needs Linux `ns_last_pid` in unprivileged user and pid namespaces and skips
+without them.
 
 Rust files such as `tests/grammar.rs` are modules of the `integration` target,
 not standalone Cargo test targets. For a pure grammar check, select
@@ -426,15 +653,39 @@ test modules. `cargo dev gate PATH...` applies that mapping. The Full gate runs
 one full native suite at a time and includes repository and documentation
 checks.
 
-Changes to the current metrics scanner, its attestation, or either current metric
-test module select both current metric modules. Canonical bootstrap and execution
-reject stale scanner or ratchet hashes before starting a build. Reproduce the
-frozen baseline report and item inventory before updating an active observer pin.
-The current scanner's `SourceScan.modules` records both `directory` and
-`path_directory` so external `#[path]` owners resolve children using Rust's
-physical-directory rules. Missing, ambiguous, and conflicting owner-sensitive
-module targets fail the scan.
-The existing native checks still validate the historical proof.
+### Structural ratchets
+
+`dev/source_metrics.xsh` measures structural metrics of the production roots
+`src` and `crates/xsht/src`: blanket `dead_code` scopes, instruction, pattern and
+stage schema variants, manual payload and optional raw reads, wide arena
+wildcards, and the type-mapping, type-predicate, lowering-resolver and nested
+machine-factory definitions. `dev/ratchets.json` records the current value of
+each. The Full gate's `batch-ratchets` step runs the check:
+
+```sh
+xsh dev/ratchets.xsh check --root "$PWD" --report .work/gate/ratchets.json
+```
+
+The check fails when a metric rises above its recorded value, when a metric
+falls below it, when the metric inventory differs from the baseline, or when
+the source breaks the stage-schema contract: exactly 46 generated stage variants
+in `src/runtime/eval/indexed/full.rs` and no lowering type resolver. Source line
+totals are reported and never enforced. `--report` keeps the measured report
+with the evidence location of every counted occurrence.
+
+A change that lowers a metric records the lower value in the same change:
+
+```sh
+xsh dev/ratchets.xsh update --root "$PWD"
+```
+
+`update` rewrites the baseline with the measured values and refuses a rise.
+Raising a value means editing `dev/ratchets.json` by hand and explaining the rise
+in review. Changes to the scanner, the command, the baseline or their native
+tests select `dev/tests/test-source-metrics.xsh` and `dev/tests/test-ratchets.xsh`.
+The scanner records both `directory` and `path_directory` for each module, so
+external `#[path]` owners resolve children by Rust's physical-directory rules.
+Missing, ambiguous and conflicting owner-sensitive module targets fail the scan.
 
 ## Building and release smoke
 
@@ -573,12 +824,27 @@ Python tar and zip, Info-ZIP and cpio archives; BusyBox tar, Python tar and
 cpio read archives made by XSH. These historical results do not qualify later
 source.
 
-Rooted extraction was cross-compiled for macOS but not run there. Root
-ownership application and device-node creation were not tested; FIFO creation
-was covered. CPIO hard-link sets are unsupported. TAR members with the GNU
+On macOS arm64 (m1-max, 2026-11-20) the `xsh-archive` extract, rooted,
+publication and interrupted suites, `xsh-root`'s security and mutation suites
+and `runtime::root_install` pass natively. That run found that a FIFO extracted
+with exact modes lost its group and other write bits to the umask, and the
+mode is now applied after creation as on Linux. Tree transfer (`xsh-root`'s
+`transfer` module and its journal) needs Linux and fails with `Unsupported`
+elsewhere. On Linux,
+root extraction applies non-zero uid and gid and creates character and block
+devices and FIFOs with their archived modes, including set-id bits; the device
+numbers, kinds, ownership and modes match GNU tar and bsdtar. Unprivileged
+extraction ignores ownership by default and reports refused ownership changes.
+CPIO hard-link sets are unsupported. TAR members with the GNU
 sparse type flag or `GNU.sparse.*` pax keys list as unsupported entries and
 extraction refuses them; XSH never extracts a sparse member as its compacted
 bytes.
+
+For the root reference fixture, create an empty writable directory and run
+`dev/reference/archive-root.sh DIRECTORY`. Run the `rooted` Rust tests as root
+in the pinned Linux image with `XSH_ARCHIVE_ROOT_FIXTURE` set to the mounted
+fixture directory. Run the unprivileged test as a non-root user as well. The
+fixture contains device nodes; do not open them.
 
 `crates/xsh-archive/tests/interop.rs` runs GNU tar 1.35 and bsdtar 3.8 (the
 `tar` and `libarchive-tools` packages of the `xsh-oracle` image, started through
@@ -739,7 +1005,7 @@ docker run --rm --privileged -v "$PWD":/work -w /work xsh-test \
 ```
 
 It skips where dnsmasq or real root is absent. The in-process fake world
-(`tests/support/dhcp_fake.xsh`) is a test-only `ClientIo`; production
+(`core/tests/support/dhcp_fake.xsh`) is a test-only `ClientIo`; production
 networking cannot be redirected to it.
 
 Idle cost of a bound client (`test_a_bound_client_idles_without_polling_or_growth`,
@@ -857,7 +1123,9 @@ entry is removed in the change that closes the gap.
 - Avoid unfiltered `cargo test --profile verification --target "$TARGET"`.
   The root `runtime::coverage` test runs the full native suite.
 - Do not run process tests in debug. They require verification or release
-  products, and debug unit tests are the place for debug assertions.
+  products. Debug assertions run in the focused debug unit gates of
+  `cargo dev gate`; the full contract runs library unit tests in its test
+  profile.
 - Do not run multiple full native suites at once. Bound ad-hoc probes and stop
   their child processes before the worktree is handed off.
 
@@ -885,19 +1153,139 @@ statements in every configured source file, including files no test loads.
 
 ## Benchmarking
 
-Run benchmarks serially with paired settings. A single timing is inconclusive.
-`cargo dev bench` runs the `xshi` benchmark suite; `--fast` reports allocation
-counts, not latency. Use `cargo dev bench --syscalls` or `xsht trace --syscalls`
-to inspect subprocess and kernel activity. The
-[standard-library port](../bench/stdlib-port/README.md) and
-[performance adapter](../dev/performance/README.md) own their measurement
-procedures.
+Run benchmarks serially. A single timing is inconclusive. The registry is
+available through `cargo dev bench --list`. `--tier edit` runs harness checks;
+`--tier change` includes short comparative startup and standard-library cases;
+`--tier scenario` adds longer diagnostics. Costs in the registry are estimates.
+The `full` tier is manual-only and requires `--full`; no selector is an error.
+Use `--workload NAME` repeatedly, `--area AREA`, or `--skip NAME` to narrow a
+selection. Names and areas are separate namespaces; unknown or empty selections
+fail. `--check` checks selected prerequisites without running workloads and
+`--dry-run` prints commands without creating a run directory. For example:
+
+```sh
+cargo dev bench --list
+cargo dev bench --check --tier change
+cargo dev bench --dry-run --tier change
+cargo dev bench --tier edit
+cargo dev bench --workload consolidation-startup
+```
+
+Change measurements require the pinned `xsh-test` and comparative images, a
+release musl product and generated comparative fixtures. Build the release
+product in `Dockerfile.test` with the Linux target flags above and place it at
+`target/bench-linux/x86_64-unknown-linux-musl/release/xsh`; alternatively set
+`XSH_BENCH_BINARY` to its absolute path. Prepare fixtures as described in
+[comparative workloads](../bench/consolidation/README.md). Each run writes a
+dated `.work/bench/` directory, workload logs and a summary with selection,
+status, host readiness and exclusions. Check `perf-gate-ready` before and
+immediately after measurements; a busy host makes timing inconclusive. The
+short standard-library run uses the same product on both sides and establishes
+harness operation, not a regression verdict. Existing `--fast` allocation and
+`--syscalls` diagnostic aliases remain available.
+
+### Benchmark coverage and limitations
+
+| Outcome | Workload and oracle | Metric and attribution |
+| --- | --- | --- |
+| Startup | comparative `startup`, exact stdout, status and unchanged effects | fresh-process wall time; `xsht runtime-stats` for XSH phases |
+| Script throughput | standard-library frozen scripts, reference/candidate output and effect parity | paired wall samples; phase statistics and CPU profiles |
+| Process spawn and pipelines | comparative `spawn` and `pipeline`, fixed output and effects | wall time including helpers; `xsht trace --syscalls` for helper activity |
+| Tree memory | `tree-memory`, 16 pipeline outputs and zero status | median cgroup v2 `memory.peak` of five fresh containers after a discarded warm-up, including the workload tree and Python driver |
+| Check and lint | `tooling-check` and `tooling-lint`, six fixed `core/lib` and `core/tests` files, zero findings | median of 21 serial corpus wall times after five discarded passes, and files per second |
+| Artifact size | `artifact-size`, all three nonempty ELF release products | total unstripped bytes, with individual product sizes |
+
+The new workloads use the image pinned in `dev/images.lock`. They record the source commit and dirty state, binary SHA-256
+identities, readiness checks, oracle and metric in `.work/bench/`. A result is
+within budget or a regression only when both readiness checks succeed and an
+anchor exists for the same host; otherwise it is inconclusive. Capture anchors on a quiet host
+with clean source and the release products built as above:
+
+```sh
+cargo dev bench --workload tree-memory --workload tooling-check --workload tooling-lint --workload artifact-size --write-anchors
+```
+
+This writes `dev/performance/anchors.json` with each value, a tolerance of
+three times the samples' relative median absolute deviation (at least 5%),
+commit, host and date. A fresh container is charged for the file pages it
+faults first, so the warm-up keeps the binary and image pages out of the
+measured memory peaks. The timings use warm filesystem caches and a fixed subset,
+not the full repository. The memory peak includes the driver and container
+charges, and is not an allocation profile. Artifact sizes are unstripped
+release products and must be compared with like builds; the records in
+[release engineering](RELENG.md#size-record) use stripped products.
+
+The comparative workloads use synthetic fixtures and warm filesystem caches;
+parity precedes each timed sample. Their process CPU and peak RSS are charged to
+the waited leader, not a simultaneous process-tree peak. The standard-library
+runner interleaves its sides. Its delta is the median of paired round-median
+differences; spread is the sum of the reference and candidate round MADs. The
+existing budget is unchanged. A delta more than one spread above the budget
+is a regression, and a delta at least one spread below it passes. Anything
+between, or fewer than five rounds, is inconclusive. Here k = 1 and N = 5:
+one combined MAD avoids claiming differences within the observed variation,
+and five rounds give a minimally useful robust spread estimate. This is a
+heuristic, not a confidence interval. Host contention can still invalidate a
+result. `passed` and `performance_passed` are null for inconclusive results;
+`failed` lists regressions or parity failures, and `inconclusive` lists unresolved
+workloads. Non-observation runs exit 2 when inconclusive without failures. Runtime statistics exclude descendants and add observer
+overhead. Use profiling and syscall tracing separately from timing. Instrumented
+results cannot be compared directly to uninstrumented timings. Retained
+historical reports identify their own inputs and do not establish a current
+baseline. Prepare the image and fixtures before checking; the runner checks
+observable parity but cannot independently establish that a provided binary
+was built from the named source.
+
+### Profiling
+
+Build `xsh` and `xsht` with the verification profile's optimization settings,
+DWARF line tables and Rust frame pointers. The build has its own target
+directory, so its Rust flags cannot invalidate verification or release
+artifacts. On Linux x86_64, run:
+
+```sh
+CARGO_BUILD_JOBS=8 cargo dev profile
+PROFILING_BIN="$PWD/.work/tmp/profiling-target/x86_64-unknown-linux-musl/profiling"
+perf record --call-graph fp -o .work/tmp/xsht-perf.data -- "$PROFILING_BIN/xsht" check core/lib/awk.xsh
+perf report --stdio -i .work/tmp/xsht-perf.data
+```
+
+The profile command also accepts the other supported Linux target through
+`cargo dev profile --target aarch64-unknown-linux-musl`; use that target's
+triple in `PROFILING_BIN` when running on a matching host. To render an SVG
+flamegraph from the recorded call chains:
+
+```sh
+perf script -i .work/tmp/xsht-perf.data > .work/tmp/xsht-perf.script
+xsh showcase/perf-collapse.xsh -- .work/tmp/xsht-perf.script > .work/tmp/xsht-perf.folded
+xsh showcase/flamegraph.xsh -- .work/tmp/xsht-perf.folded > .work/tmp/xsht-perf.svg
+```
+
+For attribution, run each tool separately on the same representative workload,
+never together with a measured sample. Replace `SCRIPT` with the workload and
+use the profiling binary above:
+
+```sh
+perf record -g --inherit -o .work/tmp/tree-perf.data -- "$PROFILING_BIN/xsh" SCRIPT
+valgrind --tool=massif --trace-children=yes --massif-out-file=.work/tmp/massif.%p "$PROFILING_BIN/xsh" SCRIPT
+strace -f -c "$PROFILING_BIN/xsh" SCRIPT
+```
+
+`perf` samples CPU across inherited child processes and adds sampling overhead;
+inspect with `perf report -i .work/tmp/tree-perf.data`. Massif attributes heap
+allocations per process, including traced children, and adds substantial
+instrumentation overhead; inspect each file with `ms_print`. It is not a
+simultaneous tree-wide memory peak. `strace` counts syscalls across the tree and
+adds syscall tracing overhead. None of these instrumented runs is a timing
+sample.
 
 ### Profile btop
 
-`dev/perf/btop-profile.xsh` is a Linux release workload. Set `XSH_BIN` to the
-absolute release binary built from the revision under test. The profile checks
-host readiness before and after the run and requires `perf-gate-ready` to pass.
+`dev/perf/btop-profile.xsh` is an in-process Linux workload. Run it with the
+release `xsh` built from the revision under test, and require `perf-gate-ready`
+to pass before and after the run; the script does not check readiness itself.
+It fails when a run's p95 frame time exceeds 250 ms or the 1k-to-2k
+process-join median ratio exceeds 3.0.
 
 On 2026-11-14, release `1598ef041` in pinned Linux image `3564b3d70fac`
 passed five runs of twenty preloaded 1,000-process frames at 120 by 40, seed
@@ -911,9 +1299,10 @@ comparison with the earlier unqualified measurements.
 
 ## Generated docs
 
-`make docs` regenerates `docs/SPEC.md`, `docs/user-tour.md`, and
-`docs/reference/*.md` from `docs/templates/` and the command, diagnostic, API,
-and grammar sources. Edit the inputs, then run `make docs`. `make docs-check`
+`make docs` regenerates `docs/SPEC.md`, `docs/user-tour.md`,
+`docs/getting-started.md`, `docs/agent-context.md`, and `docs/reference/*.md`
+from `docs/templates/`, the snippets under `docs/snippets/` (`tour`, `spec`,
+and `guide`), and the command, diagnostic, API, and grammar sources. Edit the inputs, then run `make docs`. `make docs-check`
 renders into memory and checks the XSH snippets and tour project. Do not edit
 generated output directly.
 
@@ -921,3 +1310,125 @@ generated output directly.
 `dev/tour_html.xsh`; its renderer accepts only the Markdown constructs used by
 the tour. Update the renderer in the same change when the tour needs a new
 construct.
+
+### Test timing records
+
+Every `cargo dev test linux` run records its timings under
+`.work/test-records/latest`: libtest output with per-test `--report-time`
+durations for each Cargo test binary in `cargo/`, and the native suite's
+`--events-jsonl` stream in `native-events.jsonl`. A new full run replaces the
+directory. Rank the latest run with:
+
+```sh
+cargo dev test-health            # print rankings
+cargo dev test-health --record   # also write bench/test-suite-health-YYYY-MM-DD.json
+```
+
+`dev/performance/rank.py` ranks any recorded native event stream or Cargo
+timing file directly, for example a bounded native run:
+
+```sh
+xsht test --jobs 8 --events-jsonl .work/tmp/native.jsonl core/tests/test-uu-sort-
+python3 dev/performance/rank.py .work/tmp/native.jsonl
+```
+
+The native run start records its worker count, and each case start records a
+zero-based worker and nanoseconds since the run started. File time is the sum
+of case durations; file span runs from its first case start to its last case
+end. Worker idle includes setup, scheduling and teardown outside case
+durations. The tail lists the last case starts and the last case to finish,
+which is the suite's critical path. Unstarted cases have no schedule and are
+omitted. Cargo binaries record through `dev/cargo_test_runner.sh` when
+`XSH_CARGO_TIMINGS_DIR` names a writable directory: the harness output stays
+readable and also goes to one file per binary, with `<N.NNNs>` after each test.
+Ignored tests have no duration. Gate Cargo runs request the same timings in
+their scratch event streams.
+
+### Suite health
+
+The suite is part of the product: its wall time decides how often the full
+contract runs, and a test that costs far more than the defect it can catch
+crowds out tests that would catch more. Keep it measured and audited.
+
+**Records.** After a full contract run that is meant to stand as evidence, run
+`cargo dev test-health --record` and commit the dated
+`bench/test-suite-health-*.json` with the change it measures. Its label is the
+commit the full run measured, which the run records beside its timings; each record keeps the native wall time, case-time sum, worker
+idle, the slowest files and cases, the tail, and each Cargo binary's slowest
+tests. Compare against the previous record before claiming a speedup or
+accepting a regression, and note the host load: rankings stay useful under
+load, absolute times do not.
+
+**Current record.** `bench/test-suite-health-2026-11-17.json` measured
+`c716265d1` on the 32-thread x86_64 host with warm build caches. The full
+contract passed in 1,374 s, against 3,158 s for the serial contract at
+`4f9874c4f` with a cold build. The `xsht` integration stage fell from 1,875 s to
+354 s, mostly from deleting the desugared-corpus test and bounding the
+lint-format corpus work; the privileged stage from 183 s to 3 s by running its
+root-only tests from the ordinary build; the native suite ran 15,480 passed and
+174 skipped in 831 s of wall time with 12,616 s of case time (17,137 s before
+the audit). Its 16 workers were 94 to 96% busy, so the suite is now bound by
+total work rather than by its tail; its single longest case is
+`test_gnu_sort_sort_buffer_size_log` at 341 s (XSH-97), and per-process
+checking of large applet scripts dominates the remaining case time; a
+cross-process program cache was measured and declined; see the
+[design decision](DESIGN.md#persistence-boundaries).
+Library unit tests in the verification profile took about as long to compile
+as the debug build they replaced, so that change removed a second dependency
+build but no wall time.
+
+**Cost rules.** These make a test a suspect, to be judged, not deleted:
+
+- a native case of 30 s or more, or a native file whose case time exceeds 2% of
+  the suite's case-time sum;
+- a Rust test that libtest reports running for over 60 s, or a Cargo binary
+  whose case time exceeds 10% of the full contract's wall time;
+- any test in the ordinary contract that re-runs the native corpus, re-checks
+  or reformats the whole repository, or copies the workspace; such checks
+  belong in a Scenario gate case unless their unique coverage is named;
+- a test that waits out a real timeout or sleep instead of a short limit or an
+  injected clock, or that spawns one process per row where one invocation would
+  cover the rows.
+
+A new test that crosses a rule names, in its commit, the defect it catches that
+no cheaper test catches.
+
+**Audit procedure.** Rank the latest record. For each suspect in the top of the
+case-time and tail rankings, read the test, its fixtures and the code under
+test, and decide:
+
+1. What it asserts and which plausible defect it detects.
+2. Whether a cheaper test at the same boundary already detects it; name it.
+3. Where the time goes: real work in the code under test, per-process startup
+   and checking, oversized inputs, repetitions, or waiting.
+4. A disposition: **Retain**; **Fix** execution drag without changing what is
+   checked (batch invocations, smaller inputs that still cross the boundary
+   being tested, short limits, in-process calls); **Consolidate** duplicated
+   coverage into the outermost test that pins it; or **Delete** only with a
+   named cheaper test covering the same contract. Missing evidence means not
+   ready to delete; a slow test is not deletable for being slow.
+5. Cost that comes from slow product code is a product finding: file it in
+   `TODO.md` instead of shrinking the test around it.
+
+Reducing a recorded upstream conformance log to a sample, or moving a check out
+of the ordinary contract, changes what the suite proves and needs the owner's
+decision.
+
+**When to audit.** When a full contract run regresses by more than 10% against
+the last record, when a new file enters the top ten by case time, and at each
+roadmap milestone.
+
+## Linux test image lock
+
+`dev/images.lock` contains the published image reference and the SHA-256 of
+its `Dockerfile.test`, on separate lines. The all-zero digest is a placeholder
+until the image is published. Consumers reject a stale Dockerfile hash.
+
+To rebuild and repin, select a multi-platform Docker buildx builder and run
+`cargo dev image build`. This produces `.work/test-image.oci`. The publisher
+publishes that layout, replaces the placeholder with the published index digest,
+and updates the second line with `sha256sum Dockerfile.test`. Do not repin
+the Dockerfile hash to an image built from different contents. Alpine packages
+are fixed by the published image, not by rebuilding the rolling edge repository.
+For local troubleshooting, `XSH_TEST_IMAGE` selects an already loaded image;
+`XSH_TEST_IMAGE_BUILD=1` explicitly builds a local image.

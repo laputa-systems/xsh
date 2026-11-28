@@ -106,8 +106,8 @@ export pure with_section(section: Str, issues: List[Issue]) -> List[report.Colle
 export proc read_source_text(
   root: FsRoot,
   source_path: RelPath,
-  max_bytes: Int = 65536,
-  preserve_whitespace: Bool = false,
+  max_bytes = 65536,
+  preserve_whitespace = false,
 ) [fs, error] -> SourceRead {
   let raw = root.read_result(source_path, max_bytes:)?
   var state = source_state(raw.state, raw.truncated)

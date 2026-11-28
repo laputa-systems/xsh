@@ -2,7 +2,7 @@
 //! indexed runtime. Domain implementations live in private child modules;
 //! `indexed_run` owns expression and statement scheduling.
 
-use super::LoweredTypeCheck;
+use super::{LoweredTypeCheck, ProfileState, SiteKey, SiteKind};
 use crate::diagnostic::DiagnosticCode;
 use crate::map_key::MapKey;
 
@@ -74,6 +74,7 @@ mod module_loading;
 mod module_net;
 mod module_process;
 mod module_ssh;
+mod module_sqlite;
 #[cfg(feature = "native-tests")]
 mod module_test;
 mod module_unix;
@@ -90,7 +91,7 @@ use super::lower::{
 };
 use super::lowered_ops::{
     append_lowered_list_element, append_lowered_map_literal, checked_int_binary,
-    compare_lowered_sort_keys, lowered_assign_value, lowered_binary_value, lowered_bytes_arg,
+    compare_lowered_extrema, compare_lowered_sort_keys, lowered_assign_value, lowered_binary_value, lowered_bytes_arg,
     lowered_bytes_parts, lowered_bytes_value, lowered_contains_value, lowered_index_from_end_value,
     lowered_index_value, lowered_map_key_value, lowered_map_literal_key, lowered_method_value,
     lowered_nonnegative_count, lowered_path_method_value, lowered_return_value,
@@ -894,14 +895,14 @@ fn lowered_reduce_combine(
     match op {
         ReduceByOp::Sum => lowered_reduce_sum(acc, value, span),
         ReduceByOp::Min => Ok(
-            if compare_lowered_sort_keys(&value, &acc) == std::cmp::Ordering::Less {
+            if compare_lowered_extrema(&value, &acc) == std::cmp::Ordering::Less {
                 value
             } else {
                 acc
             },
         ),
         ReduceByOp::Max => Ok(
-            if compare_lowered_sort_keys(&value, &acc) == std::cmp::Ordering::Greater {
+            if compare_lowered_extrema(&value, &acc) == std::cmp::Ordering::Greater {
                 value
             } else {
                 acc
@@ -916,7 +917,7 @@ fn lowered_reduce_sum(
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match (acc, value) {
-        (LoweredValue::Int(a), LoweredValue::Int(b)) => Ok(LoweredValue::Int(a + b)),
+        (LoweredValue::Int(a), LoweredValue::Int(b)) => Ok(LoweredValue::Int(checked_int_binary(BinaryOp::Add, a, b, span)?)),
         (LoweredValue::Float(a), LoweredValue::Float(b)) => Ok(LoweredValue::Float(
             crate::runtime::value::FloatValue::new(a.0 + b.0),
         )),
@@ -924,7 +925,7 @@ fn lowered_reduce_sum(
         | (acc @ LoweredValue::RecordVec(_), value @ LoweredValue::RecordVec(_))
         | (acc @ LoweredValue::Record(_), value @ LoweredValue::RecordVec(_))
         | (acc @ LoweredValue::RecordVec(_), value @ LoweredValue::Record(_)) => {
-            Ok(lowered_sum_records(acc, value))
+            lowered_sum_records(acc, value, span)
         }
         (acc, value) => Err(RuntimeError::new(
             "type-error",
@@ -1439,7 +1440,7 @@ struct PreparedDynamicModule {
     module_roots: Arc<[PathBuf]>,
     entry_bytes: Vec<u8>,
     imported_files: Vec<(PathBuf, Vec<u8>)>,
-    arena: ArenaProgram,
+    export_callable_aliases: FxHashMap<Name, crate::sema::check::StaticCallableAlias>,
     declarations: crate::sema::check::CompactDeclOutput,
     module_program: Arc<super::indexed::full::FullProgram>,
     exported_functions: Vec<(Name, CallableKind)>,
@@ -1469,6 +1470,11 @@ fn prepared_dynamic_modules() -> &'static PreparedDynamicModules {
     MODULES.get_or_init(Default::default)
 }
 
+fn dynamic_workspaces() -> &'static std::sync::Mutex<FxHashMap<Arc<[PathBuf]>, crate::loader::DynamicLoadWorkspace>> {
+    static WORKSPACES: std::sync::OnceLock<std::sync::Mutex<FxHashMap<Arc<[PathBuf]>, crate::loader::DynamicLoadWorkspace>>> = std::sync::OnceLock::new();
+    WORKSPACES.get_or_init(Default::default)
+}
+
 fn lookup_prepared_dynamic_module(
     key: &str,
     module_roots: &Arc<[PathBuf]>,
@@ -1495,19 +1501,26 @@ fn store_prepared_dynamic_module(key: &str, prepared: &Arc<PreparedDynamicModule
         .insert(key.to_string(), Arc::clone(prepared));
 }
 
+fn profile_prepare_phase<T>(profile: &mut Option<Box<ProfileState>>, kind: SiteKind, span: Span, module: &Option<Arc<str>>, operation: impl FnOnce() -> T) -> T {
+    if let Some(profile) = profile.as_mut() { profile.enter(SiteKey { kind, definition: None, call_site: Some(span), module: module.clone(), function_name: None }); }
+    let result = operation();
+    if let Some(profile) = profile.as_mut() { profile.exit(); }
+    result
+}
+
 fn prepare_dynamic_module(
     key: &str,
     display_path: &str,
     bytes: Vec<u8>,
     module_roots: &Arc<[PathBuf]>,
     span: Span,
+    profile: &mut Option<Box<ProfileState>>,
+    module: Option<Arc<str>>,
 ) -> Result<PreparedDynamicModule, RuntimeError> {
-    use crate::loader::{
-        StdlibLinkage, entry_source_from_bytes, parse_load_entry_source_arena_only_with_linkage,
-    };
+    use crate::loader::entry_source_from_bytes;
 
     let entry_bytes = bytes.clone();
-    let entry_source = entry_source_from_bytes(display_path, bytes);
+    let entry_source = entry_source_from_bytes(display_path, bytes.clone());
     if !entry_source.diagnostics.is_empty() {
         return Err(module_load_failure(
             "failed to load",
@@ -1517,12 +1530,25 @@ fn prepare_dynamic_module(
             span,
         ));
     }
-    let (module_sources, parsed) = parse_load_entry_source_arena_only_with_linkage(
-        display_path,
-        entry_source,
-        module_roots.to_vec(),
-        StdlibLinkage::LinkToPrepared,
-    );
+    let loaded = profile_prepare_phase(profile, SiteKind::PrepareParse, span, &module, || {
+        let mut workspaces = dynamic_workspaces().lock().unwrap_or_else(|poisoned| {
+            let mut workspaces = poisoned.into_inner();
+            workspaces.clear();
+            workspaces
+        });
+        let workspace = workspaces.entry(Arc::clone(module_roots)).or_default();
+        match workspace.load_entry(display_path, bytes.clone(), module_roots) {
+            Ok(loaded) => loaded,
+            Err(_) => {
+                *workspace = Default::default();
+                workspace.load_entry(display_path, bytes, module_roots).unwrap_or_else(|_| unreachable!("fresh workspace cannot be stale"))
+            }
+        }
+    });
+    let module_sources = loaded.sources;
+    let parsed = loaded.parsed;
+    let module_source_id = loaded.entry_id;
+    let records = loaded.records;
     if !parsed.diagnostics.is_empty() {
         return Err(module_load_failure(
             "failed to parse",
@@ -1539,13 +1565,6 @@ fn prepare_dynamic_module(
         validate_dynamic_module_top_level(&parsed.arena, display_path, span)?;
         let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
         let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
-        let module_source_id = module_sources
-            .files()
-            .first()
-            .map(crate::source::SourceFile::id)
-            .ok_or_else(|| {
-                RuntimeError::new("module-load", "loaded module has no source").with_span(span)
-            })?;
         let module_text = module_sources
             .get(module_source_id)
             .map(|source| source.text().to_string())
@@ -1566,11 +1585,12 @@ fn prepare_dynamic_module(
             .with_span(span));
         }
 
-        let declarations = crate::sema::check::Checker::check_compact_declarations(
-            program,
-            &module_sources,
-            module_source_id,
-        );
+        let type_program = Arc::new(program.clone());
+        let view = crate::sema::check::CheckBundleView::for_root(program, program.statements, Some(&module_sources), Some(module_source_id));
+        let declarations = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
+            let checked = records.check_root(&type_program, &module_sources, program.statements, module_source_id);
+            crate::sema::check::Checker::compact_declarations(program, checked)
+        });
         if !declarations.diagnostics.is_empty() {
             return Err(module_load_failure(
                 "failed to check",
@@ -1583,14 +1603,15 @@ fn prepare_dynamic_module(
         let module_graph = crate::loader::CompactModuleGraph::from_file_unit(&file, &declarations);
         let binding_namespace = super::indexed::full::FullProgram::fresh_binding_namespace();
         let mut module_program =
-            super::indexed::full::FullBuilder::build_compact_external_stdlib(
+            profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || super::indexed::full::FullBuilder::build_compact_external_stdlib_with_scope(
                 program,
                 &declarations,
                 &module_graph,
                 &module_text,
                 Arc::new(module_sources.clone()),
                 module_source_id,
-            )
+                &super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources),
+            ))
             .map_err(|error| {
                 let message = match error.detail {
                     Some(detail) => format!(
@@ -1614,21 +1635,24 @@ fn prepare_dynamic_module(
         child.module_roots = Arc::clone(module_roots);
         let harvest = child.lowered_shared_state();
 
-        let imported_files = module_sources
-            .files()
-            .iter()
-            .skip(1)
-            .filter_map(|file| {
-                let path = PathBuf::from(file.name());
-                path.is_file()
-                    .then(|| (path, file.text().as_bytes().to_vec()))
+        let imported_files = view.modules().filter(|module| !module.internal).filter_map(|module| {
+            let file = module_sources.get(module.source_id)?;
+            let path = PathBuf::from(file.name());
+            path.is_file().then(|| (path, file.text().as_bytes().to_vec()))
+        }).collect();
+        let export_callable_aliases = exported_let_names.iter().filter_map(|&name| {
+            program.statement_ids().find_map(|statement| {
+                let crate::syntax::arena::ArenaStmtKind::Export(inner) = program.arena.stmt(statement).kind else { return None; };
+                let crate::syntax::arena::ArenaStmtKind::Let { target, ty: None, initializer: crate::syntax::arena::ArenaExprOrRun::Expr(expression) } = program.arena.stmt(inner).kind else { return None; };
+                if !matches!(program.arena.binding_target(target).kind, crate::syntax::arena::ArenaBindingTargetKind::Name(binding) if binding == name) { return None; }
+                declarations.static_callable_aliases.get(&program.arena.expr(expression).span).cloned().map(|alias| (name, alias))
             })
-            .collect();
+        }).collect();
         Ok(PreparedDynamicModule {
             module_roots: Arc::clone(module_roots),
             entry_bytes,
             imported_files,
-            arena: file.into_parsed().arena,
+            export_callable_aliases,
             declarations,
             module_program,
             exported_functions,
@@ -3426,7 +3450,7 @@ fn lowered_fs_root_dir<'a>(
     slot.as_ref()
         .and_then(|owned| match &owned.value {
             super::FsCapability::Root(root) => Some(root.root()),
-            super::FsCapability::Lock(_) => None,
+            super::FsCapability::Lock(_) | super::FsCapability::Sqlite(_) => None,
         })
         .ok_or_else(|| RuntimeError::new("fs-root", "root handle is not active").with_span(span))
 }
@@ -4184,6 +4208,7 @@ impl Evaluator {
                 revent::PollFlags::IN,
             )];
             match revent::poll(&mut pollfds, Some(&timeout)) {
+                Ok(0) if crate::modules::unix::poll::fifo_readiness_missed_by_poll(stdin.as_fd()).is_some() => {}
                 Ok(0) | Err(rustix::io::Errno::INTR) => {
                     self.service_stdin_signal(span)?;
                     continue;
@@ -5871,7 +5896,9 @@ impl Evaluator {
                         break;
                     }
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    let profile_wait = self.profile.as_ref().map(|_| Instant::now());
                     std::thread::sleep(std::cmp::min(WAIT_POLL, remaining));
+                    self.profile_opaque("sleep", span, profile_wait, false);
                 }
                 lowered_result_ok(LoweredValue::Unit)
             }
@@ -6320,6 +6347,8 @@ impl Evaluator {
             callable; RuntimeOp::SshInfo if values.len() == 1 => return self.eval_lowered_ssh_info_values(values, span),
             callable; RuntimeOp::SshCertainty if values.len() == 1 => return self.eval_lowered_ssh_certainty_values(values, span),
             callable; RuntimeOp::SshClose | RuntimeOp::SshCloseIfOpen if values.len() == 1 => return self.eval_lowered_ssh_close_values(op, values, span),
+            callable; RuntimeOp::SqliteOpen | RuntimeOp::SqliteMemory => return self.eval_lowered_sqlite_open(op, values, span),
+            callable; RuntimeOp::SqliteExecute | RuntimeOp::SqliteQuery | RuntimeOp::SqliteBegin | RuntimeOp::SqliteCommit | RuntimeOp::SqliteRollback | RuntimeOp::SqliteInTransaction | RuntimeOp::SqliteClose | RuntimeOp::SqliteCloseIfOpen => return self.eval_lowered_sqlite_call(op, values, span),
             callable; RuntimeOp::NetRequest if values.len() == 1 => return self.eval_lowered_net_request_values(values, span),
             callable; RuntimeOp::NetRequestMany if values.len() == 1 => return self.eval_lowered_net_request_many_values(values, span),
             callable; RuntimeOp::NetDownloadMany if values.len() == 1 => return self.eval_lowered_net_download_many_values(values, span),
@@ -7590,7 +7619,7 @@ impl Evaluator {
         if additions.is_empty() {
             return;
         }
-        let table = Arc::make_mut(&mut self.indexed_dynamic_functions);
+        let table = self.dynamic_functions_mut();
         for (qualified, function) in additions {
             table.entry(qualified).or_insert(function);
         }
@@ -7601,18 +7630,23 @@ impl Evaluator {
         path: PathValue,
         span: Span,
     ) -> Result<RecordMap, RuntimeError> {
-        let result = self.load_dynamic_module_inner(path, span);
+        let module_path = self.host_path(&path);
+        let key = crate::loader::module_key(&module_path);
+        let module = self.profile.as_ref().map(|_| Arc::<str>::from(key.as_str()));
+        if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::Module, definition: None, call_site: Some(span), module: module.clone(), function_name: None }); }
+        let result = self.load_dynamic_module_inner(module_path, key, span, module);
+        self.profile_exit();
         self.prune_binding_values();
         result
     }
 
     fn load_dynamic_module_inner(
         &mut self,
-        path: PathValue,
+        module_path: PathBuf,
+        key: String,
         span: Span,
+        module: Option<Arc<str>>,
     ) -> Result<RecordMap, RuntimeError> {
-        let module_path = self.host_path(&path);
-        let key = crate::loader::module_key(&module_path);
         let display_path = module_path.to_string_lossy().into_owned();
         let bytes = std::fs::read(&module_path).map_err(|error| {
             RuntimeError::new("module-load", format!("failed to read module: {error}"))
@@ -7634,19 +7668,18 @@ impl Evaluator {
         let prepared = match current {
             Some(prepared) => prepared,
             None => {
-                let prepared = Arc::new(prepare_dynamic_module(
-                    &key,
-                    &display_path,
-                    bytes,
-                    &self.module_roots,
-                    span,
-                )?);
+                if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::ModulePrepare, definition: None, call_site: Some(span), module: module.clone(), function_name: None }); }
+                let prepared = prepare_dynamic_module(
+                    &key, &display_path, bytes, &self.module_roots, span, &mut self.profile, module.clone(),
+                );
+                self.profile_exit();
+                let prepared = Arc::new(prepared?);
                 store_prepared_dynamic_module(&key, &prepared);
                 prepared
             }
         };
         let PreparedDynamicModule {
-            arena,
+            export_callable_aliases,
             declarations,
             module_program,
             exported_functions,
@@ -7659,7 +7692,7 @@ impl Evaluator {
         let dynamic_namespace = Name::intern(format!("dynamic:{key}"));
         for (name, kind) in &exported_functions {
             let qualified = QualifiedName::new(dynamic_namespace, *name);
-            Arc::make_mut(&mut self.indexed_dynamic_functions).insert(
+            self.dynamic_functions_mut().insert(
                 qualified,
                 DynamicFunction {
                     program: Arc::clone(module_program),
@@ -7696,14 +7729,18 @@ impl Evaluator {
         child.force_frames = self.force_frames;
         child.route_witness_sink = self.route_witness_sink.clone();
         child.route_witness_invocation = self.route_witness_invocation.clone();
+        if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::ModuleInit, definition: None, call_site: Some(span), module, function_name: None }); }
         let child_output = child.run_prepared_module_top_level(&exported_let_names, span);
+        self.profile_exit();
         self.active_modules.retain(|active| active != &key);
         let values = child_output.map_err(|error| error.with_span(span))?;
         self.indexed_dynamic_functions = values.dynamic_functions;
+        self.dynamic_functions_revision = self.dynamic_functions_revision.wrapping_add(1);
         self.module_export_signatures = values.export_signatures;
         self.module_value_cache = values.module_cache;
         Arc::make_mut(&mut self.binding_values).extend(values.lexical_bindings.iter()
             .map(|(identity, binding)| (identity.clone(), binding.clone())));
+        self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         for (name, binding) in values.visible_bindings {
             if self
                 .lookup(name)
@@ -7723,12 +7760,7 @@ impl Evaluator {
         );
         for name in exported_let_names {
             if let Some(value) = child_exports.get_name(name) {
-                let alias = arena.statement_ids().find_map(|statement| {
-                    let crate::syntax::arena::ArenaStmtKind::Export(inner) = arena.arena.stmt(statement).kind else { return None; };
-                    let crate::syntax::arena::ArenaStmtKind::Let { target, ty: None, initializer: crate::syntax::arena::ArenaExprOrRun::Expr(expression) } = arena.arena.stmt(inner).kind else { return None; };
-                    if !matches!(arena.arena.binding_target(target).kind, crate::syntax::arena::ArenaBindingTargetKind::Name(binding) if binding == name) { return None; }
-                    declarations.static_callable_aliases.get(&arena.arena.expr(expression).span)
-                });
+                let alias = export_callable_aliases.get(&name);
                 let value = if let Some(alias) = alias {
                     let original = match value {
                         Value::Callable(function) => function.identity(),
@@ -7746,7 +7778,7 @@ impl Evaluator {
                         .or_else(|| original.as_qualified().map(LoweredFunctionKey::Qualified))
                         .expect("callable identity is interned");
                     let qualified = QualifiedName::new(dynamic_namespace, name);
-                    Arc::make_mut(&mut self.indexed_dynamic_functions).insert(
+                    self.dynamic_functions_mut().insert(
                         qualified,
                         DynamicFunction {
                             program: Arc::clone(module_program),
@@ -7925,7 +7957,9 @@ impl Evaluator {
         invocations: &[ProcessInvocation],
         span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        let profile_wait = self.profile.as_ref().map(|_| Instant::now());
         let execution = execute_run_with_policy(kind, invocations, span, false, self);
+        self.profile_opaque("external-command", span, profile_wait, false);
         if let Some(status) = execution.end.status.clone() {
             self.last_status = Some(status);
         }
@@ -7970,7 +8004,10 @@ impl Evaluator {
         }
         self.trace_spawn_start(span, &invocation, options.detach || options.new_session);
         self.flush_shared_stdio();
-        match spawn_managed(&invocation, managed_options) {
+        let profile_wait = self.profile.as_ref().map(|_| Instant::now());
+        let spawned = spawn_managed(&invocation, managed_options);
+        self.profile_opaque("spawn", span, profile_wait, false);
+        match spawned {
             Ok(child) => {
                 let handle = self.process_handle_value(child, span);
                 self.trace_leaf(
@@ -8242,7 +8279,8 @@ impl Evaluator {
                             *acc_value = lowered_sum_values(
                                 std::mem::replace(acc_value, LoweredValue::Unit),
                                 field_value,
-                            );
+                                span,
+                            )?;
                         }
                     } else {
                         for (name, source_field) in &state.projection.value_fields {
@@ -8258,7 +8296,8 @@ impl Evaluator {
                                 *acc_value = lowered_sum_values(
                                     std::mem::replace(acc_value, LoweredValue::Unit),
                                     field_value,
-                                );
+                                    span,
+                                )?;
                             } else {
                                 lowered_record_vec_insert(Arc::make_mut(acc), *name, field_value);
                             }

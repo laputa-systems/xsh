@@ -78,12 +78,15 @@ items -= [2]
 }
 
 test test_empty_map_set_retains_its_receiver_domain { |ctx|
-  let result = test.run_script(ctx, r"""
+  let result = test.expect(
+    ctx,
+    r"""
 var table: Map[List[Int]] = map.empty().set("entry", [1])
 let values = table.get("entry")?
 print values[0]
-""")?
-  assert result.success, result.stderr
+""",
+    status: 0,
+  )?
   assert result.stdout == "1\n"
 }
 
@@ -185,6 +188,8 @@ test test_collection_number_text_status_and_result_methods {
   assert 3.2.floor()? == 3
   assert 3.2.ceil()? == 4
   assert 3.5.round()? == 4
+  assert 2.5.round()? == 3
+  assert (0.0 - 2.5).round()? == -3
   assert "3.14159" as Float == 3.14159
   test.error_kind("not-a-number".parse_float(), "parse-float")
   assert 16.0.sqrt() == 4.0

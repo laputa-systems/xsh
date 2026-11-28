@@ -51,7 +51,7 @@ pub fn builtin_wire_mapping(name: &str) -> Arc<WireEnumMapping> {
 
 pub fn nominal_enum_name(namespace: Option<Name>, name: Name) -> Name {
     namespace.map_or(name, |namespace| {
-        Name::intern(format!("{namespace}.{name}"))
+        Name::dotted(namespace, name)
     })
 }
 
@@ -102,8 +102,8 @@ impl PreparedWireEnums {
         }));
         for (namespace, statements) in scopes {
             for statement in statements {
-                let kind = match program.arena.stmt(statement).kind {
-                    ArenaStmtKind::Export(inner) => program.arena.stmt(inner).kind,
+                let kind = match program.arena.stmt_kind(statement) {
+                    ArenaStmtKind::Export(inner) => program.arena.stmt_kind(inner),
                     kind => kind,
                 };
                 let ArenaStmtKind::TypeDef(id) = kind else {

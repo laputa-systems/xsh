@@ -53,7 +53,7 @@ proc open_parent(parent: Path) [fs, process, error] -> Result[Int, Error] {
   match inspect_parent(dir, parent) {
     Ok(_) => Ok(dir)
     Err(failure) => {
-      unix.close_fd(dir)?
+      unix.close_fd(dir)
       Err(failure)
     }
   }
@@ -91,41 +91,41 @@ proc same_entry(entry: Path, dev: Int, ino: Int) [fs, error] -> Result[Bool, Err
   Ok(now.dev == dev and now.ino == ino)
 }
 
-proc quarantine_stale(temporary: Path, target: Path, dev: Int, ino: Int, shown: Path) [fs, error] -> Result[Unit, Error] {
-  let quarantine = fp"{temporary.display()}.stale"
-  fs.rename_noreplace(target, quarantine)?
-  if ! same_entry(quarantine, dev, ino)? {
-    fs.rename_noreplace(quarantine, target)?
+proc quarantine_stale(temporary: Path, target: Path, dev: Int, ino: Int, shown: Path) [fs, error] {
+  let quarantine = fp"{temporary}.stale"
+  fs.rename_noreplace(target, quarantine)
+  if ! same_entry(quarantine, dev, ino) {
+    fs.rename_noreplace(quarantine, target)
     return Err(refuse(f"{shown} changed while it was being replaced"))
   }
   match fs.rename_noreplace(temporary, target) {
     Ok(_) => {}
     Err(failure) => {
-      fs.rename_noreplace(quarantine, target)?
+      fs.rename_noreplace(quarantine, target)
       return Err(failure)
     }
   }
-  quarantine.unlink()?
+  quarantine.unlink()
 }
 
-proc replace_stale(temporary: Path, target: Path, shown: Path) [fs, process, net, io, error] -> Result[Unit, Error] {
+proc replace_stale(temporary: Path, target: Path, shown: Path) [fs, process, net, io, error] {
   let seen = fs.stat(target)?
   if seen.kind != "socket" {
     return Err(refuse(f"{shown} exists and is a {seen.kind}, not a socket"))
   }
-  if is_live(target)? { return Err(refuse(f"another receiver is listening on {shown}")) }
+  return Err(refuse(f"another receiver is listening on {shown}")) when is_live(target)
   match fs.rename_exchange(temporary, target) {
     Ok(_) => {}
     Err(failure) => {
-      if failure.errno != EINVAL { return Err(failure) }
+      return Err(failure) when failure.errno != EINVAL
       return quarantine_stale(temporary, target, seen.dev, seen.ino, shown)
     }
   }
-  if ! same_entry(temporary, seen.dev, seen.ino)? {
-    fs.rename_exchange(temporary, target)?
+  if ! same_entry(temporary, seen.dev, seen.ino) {
+    fs.rename_exchange(temporary, target)
     return Err(refuse(f"{shown} changed while it was being replaced"))
   }
-  temporary.unlink()?
+  temporary.unlink()
 }
 
 ## Binds a nonblocking, credential-passing datagram socket and publishes it at
@@ -153,8 +153,8 @@ export proc publish(target: Path) [fs, process, net, io, time, error] -> Result[
   match fs.rename_noreplace(temporary, final) {
     Ok(_) => {}
     Err(failure) => {
-      if failure.errno != EEXIST { return Err(failure) }
-      replace_stale(temporary, final, target)?
+      return Err(failure) when failure.errno != EEXIST
+      replace_stale(temporary, final, target)
     }
   }
   let info = fs.stat(final)?
@@ -168,9 +168,9 @@ export proc unpublish(published: Published) [fs, process, error] -> Result[Bool,
   defer unix.close_fd(published.dir)
   let final = anchored(published.dir, published.name)
   let seen = fs.stat(final)
-  if seen is Err(_) { return Ok(false) }
+  return Ok(false) when seen is Err(_)
   let info = seen?
   if info.kind != "socket" or info.dev != published.dev or info.ino != published.ino { return Ok(false) }
-  final.unlink()?
+  final.unlink()
   Ok(true)
 }

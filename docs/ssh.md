@@ -1,6 +1,6 @@
 # Native SSH
 
-`ssh` is XSH's native SSH client (experimental, see [Limits](#limits-and-threat-model)).
+`ssh` is XSH's native SSH client (see [Limits](#limits-and-threat-model)).
 It opens one TCP connection, verifies the server's host key before it sends any
 credential, authenticates one user with an Ed25519 identity, and runs command
 strings on that connection. It is ssh-build's `oxish-client` library, vendored at a pinned revision
@@ -114,7 +114,7 @@ value typed `SshError` exposes only `message` as a field.
 | Variant | Meaning |
 |---|---|
 | `Options`, `Disabled` | invalid options; a build without the `ssh` feature |
-| `HostKeyMismatch`, `HostKeyUnknown`, `HostKeyRevoked`, `HostKeyInvalid` | the server key is not the trusted one, is not listed, is revoked, or its signature is wrong; all happen before authentication |
+| `HostKeyMismatch`, `HostKeyUnknown`, `HostKeyRevoked`, `HostKeyInvalid` | the server key is not the trusted one, is not listed, is revoked, or its signature is wrong, at connect or at a later key exchange; one found while a command runs has `certainty = .Submitted` |
 | `TrustMaterial` | a fingerprint or `known_hosts` file is malformed or uses an unsupported feature |
 | `Algorithm`, `Hardware` | no common algorithm; the processor lacks a feature Graviola requires |
 | `Key`, `Authentication` | an unusable, encrypted or non-Ed25519 identity or an agent failure; the server refused the identity |
@@ -124,9 +124,12 @@ value typed `SshError` exposes only `message` as a field.
 | `OutputLimit` | a captured stream passed `max_output` |
 | `Unusable`, `Busy`, `Session`, `Local` | an earlier failure poisoned the session; it is in use; the handle is closed or unknown; a local stdin or output file failed |
 
-After any failure the session is dead: `ssh.info(session).usable` is false and
-every later call fails with `SshError.Unusable` and `certainty = .NotSubmitted`,
-because a half-read channel cannot be reused. Close it and connect again.
+A failure after the request reached the connection leaves the session dead:
+`ssh.info(session).usable` is false and every later call fails with
+`SshError.Unusable` and `certainty = .NotSubmitted`, because a half-read channel
+cannot be reused. Close it and connect again. A failure found before that, such
+as invalid options, a NUL in the command, `Busy` or a `Local` file that cannot
+be opened, leaves the session usable.
 A failure that left the command possibly running (`certainty = .Submitted`) is
 reconciled through the new session; the old command may still be running.
 
@@ -180,7 +183,7 @@ a re-exchange is delivered afterwards, in order.
 
 Tested servers: OpenSSH 10.0 (Alpine 3.22, the loopback fixture) and Dropbear
 2026.94 (Laputa's maintained x86-64 VM, which negotiates the hybrid exchange). Graviola needs AES, PCLMULQDQ, BMI1,
-ADX, AVX and AVX2 on x86-64 and NEON, AES, PMULL and SHA-2 on aarch64; the
+BMI2, ADX, POPCNT, AVX and AVX2 on x86-64 and NEON, AES, PMULL and SHA-2 on aarch64; the
 client reports the missing feature as `SshError.Hardware` before any
 instruction runs.
 
@@ -207,9 +210,11 @@ command ends at its `timeout_ms` or on a signal. Opening such a file
 does not block: a `stdin_path` FIFO opens at once without a writer, and a
 `stdout_path` or `stderr_path` FIFO without a reader fails with `SshError.Local`.
 
-Closing a channel or connection does not prove that a remote process stopped,
-and the client sends no signal to it. A timed-out or cancelled command may
-still be running; reconcile through a separate session.
+Closing a channel or connection does not prove that a remote process stopped.
+A cancelled command is sent `signal TERM`, and the client waits up to two
+seconds for the server to report its exit; a timed-out command is sent no
+signal. Unless the server reported the exit, a timed-out or cancelled command
+may still be running; reconcile through a separate session.
 
 ## Examples
 
@@ -243,16 +248,19 @@ server (`tests/protocol.rs`, `tests/hostile.rs`, `tests/descriptors.rs`) use a s
 the OxiSH server state machine, which can send the malformed and out-of-order
 traffic a real server will not.
 
-Native macOS qualification is deferred: no macOS host is available, so macOS is
-not claimed.
+On macOS arm64 the same two commands run natively against the fixture's
+OpenSSH 10.0 servers in Docker. The last run was on 2026-11-20 at ssh-build
+`789d4cd`: the `oxish-client` suite passed 143 tests, and the 5 memory-budget
+probes, which need Linux procfs, were skipped. The native `tests/xsh/ssh-`
+suite passed 34 of 34.
 
 ## Limits and threat model
 
-The client is experimental. Passing these tests is not a security review or
-formal verification of the protocol. An independent protocol and security review
-is required before it guards anything beyond administration of hosts that the
-caller already controls; the [source review](rfc/XSH-55-native-ssh-client.md#protocol-and-security-review)
-of 2026-11-05 is not that review and lists the risks it could not demonstrate.
+Two independent reviews cover the client: one of the
+[protocol and its implementation](reviews/XSH-111-ssh-client-review.md), and one of
+the [Graviola primitives](reviews/XSH-111-graviola-review.md) it calls. Neither
+they nor the tests are formal verification of the protocol. The limitations
+below remain part of the client contract.
 
 - It defends against an active network attacker who tries to impersonate the
   server (host-key verification before authentication), alter or inject packets
@@ -274,8 +282,10 @@ of 2026-11-05 is not that review and lists the risks it could not demonstrate.
   bytes, stdin bytes the client has read and output it holds for a full pipe
   are wiped when dropped or compacted, and an outgoing packet is sealed before
   its buffer can move. Graviola wipes its own signing-key, key-agreement and
-  cipher state on drop, as well as the SHA-256 contexts that hash the shared
-  secret into the exchange hash and keys. The caller's own stdin buffer,
+  cipher state on drop. The SHA-256 contexts that hash the shared secret into
+  the exchange hash and keys are wiped when they are finished, forked or
+  dropped. Some primitive temporaries and SIMD registers are not wiped; see the
+  [Graviola review](reviews/XSH-111-graviola-review.md). The caller's own stdin buffer,
   process memory dumps and swap are outside that guarantee.
 - Text the server supplies (a disconnect description, a channel-open failure
   reason, an exit-signal name, offered authentication methods and algorithm
@@ -296,3 +306,47 @@ of 2026-11-05 is not that review and lists the risks it could not demonstrate.
 - A command string runs under the remote account's login shell with that
   shell's semantics. Do not build it from untrusted values; use a fixed remote
   entrypoint and send data on stdin.
+
+## Remote execution contract
+
+XSH-55 implements this contract directly with the native Graviola/OxiSH-backed
+client; the runtime never invokes `ssh`, `scp` or `sftp`. The OpenSSL-less
+OpenSSH client in [ssh-build](https://github.com/laputa-systems/ssh-build) is a
+test oracle against the same servers, never a production fallback, and not an
+excuse to narrow algorithm support. Do not write cryptographic primitives or
+weaken host-key verification to get an initial connection.
+
+The remote-execution contract requires:
+
+- Explicit host identity, provisioned/pinned host-key verification, and
+  authentication. Changed keys fail closed; first contact and key rotation
+  require a deliberate trust decision. No implicit agent forwarding or secret
+  material in logs, plans, or diagnostics.
+- Structured executable/argv, environment, working directory, and byte-preserving
+  paths. SSH exec carries a command string, not a native argv vector. Where
+  the remote runs XSH, as on Laputa, invoke a fixed reviewed remote entrypoint
+  and send bounded, versioned data to it; never interpolate request values into
+  remote shell source. Reuse the existing data/validation model rather than
+  inventing an RPC framework. Separate protocol framing from the invoked
+  program's input and output. A host without XSH, as xsh-infra targets, goes
+  through one audited quoting helper for an explicitly probed remote shell,
+  tested with hostile values; that helper is the only place request values
+  become shell source.
+- Streaming stdin/stdout/stderr, explicit exit status versus transport failure,
+  bounded buffering/backpressure, deadlines, and owned channel/process cleanup.
+  Non-PTY execution comes first; PTY/interactive behavior is a separate explicit
+  contract, not an implicit change to byte streams.
+- Safe file staging under an authorized destination, digest verification, and
+  atomic publication where supported. Specify replacement, permissions, cleanup,
+  confinement, and durability separately; transport success is not an fsync or
+  package-authenticity claim.
+- Disconnect/cancellation semantics that distinguish not submitted, completed,
+  and unknown outcome. A lost acknowledgement must not replay a mutation.
+  Remote cancellation requires an acknowledged action or re-observation;
+  closing the local connection is not proof the remote process stopped.
+
+The remote endpoint remains an authorization boundary. Authenticate the user,
+validate requests, and use that user's actual filesystem/process authority.
+Privileged operations require explicit delegation; a typed request or effect
+annotation does not grant root access. Keep a read-only inspection path useful
+without elevated privileges.

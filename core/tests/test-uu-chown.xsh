@@ -1,5 +1,6 @@
 ##! Transcribed from the uutils coreutils integration suite, tests/by-util/test_chown.rs.
 
+use support.requires
 use support.uu
 
 proc identity(s: uu.Scene, util: Str, args: List[Str]) [fs, process, env, error] -> Result[Str, Error] {
@@ -33,6 +34,12 @@ test test_uu_chown_chown_only_owner { |ctx|
   uu.succeeds(r)
   uu.stdout_contains(r, "retained as")
   uu.no_stderr(r)
+}
+
+test test_uu_chown_chown_only_owner_changing_to_root { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root can change ownership") }
+  let s = uu.scene(ctx)?
+  uu.touch(s, "test_chown_file1")
   let root = uu.invoke(s, "chown", ["root", "--verbose", "test_chown_file1"])?
   uu.fails(root)
   uu.stderr_is(root, "chown: changing ownership of 'test_chown_file1': Operation not permitted\n")
@@ -51,6 +58,12 @@ test test_uu_chown_chown_only_owner_colon { |ctx|
   uu.succeeds(dot)
   uu.stdout_contains(dot, "retained as")
   uu.stderr_contains(dot, "warning: '.' should be ':'")
+}
+
+test test_uu_chown_chown_only_owner_colon_changing_to_root { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root can change ownership") }
+  let s = uu.scene(ctx)?
+  uu.touch(s, "test_chown_file1")
   let root = uu.invoke(s, "chown", ["root:", "--verbose", "test_chown_file1"])?
   uu.fails(root)
   uu.stderr_is(root, "chown: changing ownership of 'test_chown_file1': Operation not permitted\n")
@@ -88,7 +101,14 @@ test test_uu_chown_chown_owner_group { |ctx|
   let dot = uu.invoke(s, "chown", ["root.root.root", "--verbose", "test_chown_file1"])?
   uu.fails(dot)
   uu.stderr_only(dot, "chown: invalid user: 'root.root.root'\n")
-  let root = uu.invoke(s, "chown", ["root:root", "--verbose", "test_chown_file1"])?
+}
+
+test test_uu_chown_chown_owner_group_changing_to_root { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root can change ownership") }
+  let s = uu.scene(ctx)?
+  uu.touch(s, "test_chown_file1")
+  let owner_group = if system.uname()?.sysname == "Linux" { "root:root" } else { "root:wheel" }
+  let root = uu.invoke(s, "chown", [owner_group, "--verbose", "test_chown_file1"])?
   uu.fails(root)
   uu.stderr_is(root, "chown: changing ownership of 'test_chown_file1': Operation not permitted\n")
 }
@@ -116,8 +136,9 @@ test test_uu_chown_chown_only_group { |ctx|
   let r = uu.invoke(s, "chown", [f":{group_name}", "--verbose", "test_chown_file1"])?
   uu.stdout_contains(r, "retained as")
   uu.succeeds(r)
-  if group_name != "root" {
-    let root = uu.invoke(s, "chown", [":root", "--verbose", "test_chown_file1"])?
+  let root_group = if system.uname()?.sysname == "Linux" { "root" } else { "wheel" }
+  if group_name != root_group {
+    let root = uu.invoke(s, "chown", [f":{root_group}", "--verbose", "test_chown_file1"])?
     uu.fails(root)
     uu.stderr_is(root, "chown: changing group of 'test_chown_file1': Operation not permitted\n")
   }
@@ -130,6 +151,12 @@ test test_uu_chown_chown_only_user_id { |ctx|
   uu.touch(s, "test_chown_file1")
   let r = uu.invoke(s, "chown", [user_id, "--verbose", "test_chown_file1"])?
   uu.stdout_contains(r, "retained as")
+}
+
+test test_uu_chown_chown_only_user_id_changing_to_root { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root can change ownership") }
+  let s = uu.scene(ctx)?
+  uu.touch(s, "test_chown_file1")
   let root = uu.invoke(s, "chown", ["0", "--verbose", "test_chown_file1"])?
   uu.fails(root)
   uu.stderr_is(root, "chown: changing ownership of 'test_chown_file1': Operation not permitted\n")
@@ -159,6 +186,12 @@ test test_uu_chown_chown_owner_group_id { |ctx|
   uu.stdout_contains(r, "retained as")
   let dot = uu.invoke(s, "chown", [f"{user_id}.{group_id}", "--verbose", "test_chown_file1"])?
   uu.stdout_contains(dot, "retained as")
+}
+
+test test_uu_chown_chown_owner_group_id_changing_to_root { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root can change ownership") }
+  let s = uu.scene(ctx)?
+  uu.touch(s, "test_chown_file1")
   let root = uu.invoke(s, "chown", ["0:0", "--verbose", "test_chown_file1"])?
   uu.fails(root)
   uu.stderr_is(root, "chown: changing ownership of 'test_chown_file1': Operation not permitted\n")
@@ -172,7 +205,14 @@ test test_uu_chown_chown_owner_group_mix { |ctx|
   uu.touch(s, "test_chown_file1")
   let r = uu.invoke(s, "chown", [f"{user_id}:{group_name}", "--verbose", "test_chown_file1"])?
   uu.stdout_contains(r, "retained as")
-  let root = uu.invoke(s, "chown", ["0:root", "--verbose", "test_chown_file1"])?
+}
+
+test test_uu_chown_chown_owner_group_mix_changing_to_root { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root can change ownership") }
+  let s = uu.scene(ctx)?
+  uu.touch(s, "test_chown_file1")
+  let owner_group = if system.uname()?.sysname == "Linux" { "0:root" } else { "0:wheel" }
+  let root = uu.invoke(s, "chown", [owner_group, "--verbose", "test_chown_file1"])?
   uu.fails(root)
   uu.stderr_is(root, "chown: changing ownership of 'test_chown_file1': Operation not permitted\n")
 }
@@ -201,6 +241,7 @@ test test_uu_chown_root_preserve { |ctx|
 
 # origin: uutils test_chown::test_big_p
 test test_uu_chown_big_p { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no Linux /proc/self/cwd fixture"); return }
   let s = uu.scene(ctx)?
   if unix.id()?.euid != 0 {
     let r = uu.invoke(s, "chown", ["-RP", "bin", "/proc/self/cwd"])?
@@ -275,6 +316,7 @@ test test_uu_chown_chown_reference_file { |ctx|
 
 # origin: uutils test_chown::test_chown_reference_file_with_non_utf8_path
 test test_uu_chown_chown_reference_file_with_non_utf8_path { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   uu.touch(s, "file")
   let reference = uu.at_bytes(s, b"reference_\xff\xfe")?
@@ -332,6 +374,7 @@ test test_uu_chown_chown_symlink_two_links_same_dir { |ctx|
 
 # origin: uutils test_chown::verbose_missing_file_write_error_is_reported_not_panic
 test test_uu_chown_verbose_missing_file_write_error_is_reported_not_panic { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   let uid = unix.id()?.euid
   let r = uu.invoke(s, "chown", ["--verbose", f"{uid}", "does-not-exist"], stdout: p"/dev/full")?

@@ -118,7 +118,9 @@ fn a_connection_closed_after_the_exit_status_still_returns_the_result() {
     let peer = serve_exec(Behavior::default(), 1 << 20, |link, channel| {
         link.data(channel, b"done\n");
         link.exit_status(channel, 3);
+        link.eof(channel);
         link.expect(CHANNEL_EOF);
+        link.expect(CHANNEL_CLOSE);
         link.hangup();
     });
     let mut connection = peer.connect(TIMEOUT);
@@ -433,8 +435,8 @@ fn a_peer_that_stops_reading_stalls_the_sender_into_a_timeout() {
             "command",
             &StreamOptions::default(),
             Some(&mut Endless),
-            &mut io::sink(),
-            &mut io::sink(),
+            io::sink(),
+            io::sink(),
         )
         .expect_err("stalled");
     assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
@@ -472,7 +474,7 @@ fn the_caller_can_cancel_a_running_command() {
     assert!(matches!(
         error,
         Error::Cancelled {
-            certainty: Certainty::Submitted
+            certainty: Certainty::Submitted, ..
         }
     ));
     drop(connection);

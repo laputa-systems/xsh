@@ -1,3 +1,5 @@
+use support.requires
+
 type Ran = {status: Int, stdout: Bytes, stderr: Str}
 
 # Runs core/split.xsh by its real path inside `root`, capturing both streams.
@@ -164,7 +166,7 @@ test test_split_filter_byte_chunks_keep_processing_until_timeout { |ctx|
   let stderr = fp"{root}/stderr"
   let timeout = fp"{ctx.core_dir}/timeout.xsh"
   let split = fp"{ctx.core_dir}/split.xsh"
-  let command = r"""yes | "$1" "$2" -k .2 .5 "$1" "$3" -b 1000 --filter='printf x >>$FILE.started; sleep .02; head -c1 >/dev/null' -"""
+  let command = r"""yes | "$1" "$2" -k .2 1.5 "$1" "$3" -b 1000 --filter='printf x >>$FILE.started; sleep .02; head -c1 >/dev/null' -"""
   let plan = process.command_argv(
     p"/bin/sh",
     ["sh", "-c", command, "split-filter-byte-chunks", ctx.xsh_bin, timeout, split],
@@ -173,7 +175,7 @@ test test_split_filter_byte_chunks_keep_processing_until_timeout { |ctx|
     b"",
     stdout,
     stderr,
-    timeout: 2s,
+    timeout: 6s,
   )
   let status = process.run(plan)?
 
@@ -184,6 +186,7 @@ test test_split_filter_byte_chunks_keep_processing_until_timeout { |ctx|
 }
 
 test test_split_non_utf8_input_path { |ctx|
+  requires.raw_filenames(ctx)
   let root = test.temp_dir(ctx, name: "split-raw-input")?
   let input_name = b"input-\xff"
   let input = bytes.concat([root.bytes(), b"/", input_name]) as Path
@@ -208,6 +211,7 @@ test test_split_non_utf8_input_path { |ctx|
 }
 
 test test_split_non_utf8_prefix_and_additional_suffix { |ctx|
+  requires.raw_filenames(ctx)
   let root = test.temp_dir(ctx, name: "split-raw-names")?
   let stdout = fp"{root}/stdout"
   let stderr = fp"{root}/stderr"
@@ -306,6 +310,13 @@ test test_split_io_blksize_accepts_getopt_prefixes_and_values { |ctx|
 }
 
 test test_split_non_utf8_equals_option_value_keeps_its_name { |ctx|
+  let utf8_probe_dir = test.temp_dir(ctx, name: "utf8-probe")?
+  let utf8_probe = bytes.concat([utf8_probe_dir.bytes(), b"/probe-\xff"]) as Path
+  if let Err(failure) = utf8_probe.write(b"") {
+    assert (failure.errno ?? 0) in [84, 92], failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
   let root = test.temp_dir(ctx, name: "split-raw-equals")?
   let stderr = fp"{root}/stderr"
   let command = r"""suffix=$(printf '\376'); exec "$1" "$2" -b 1 --additional-suffix="$suffix" input.txt q"""

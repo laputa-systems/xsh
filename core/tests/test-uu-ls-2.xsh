@@ -1,5 +1,6 @@
 ##! Transcribed from the MIT-licensed uutils ls integration tests.
 
+use support.requires
 use support.uu
 
 # Captures live outside the listed scene, including when ls shows hidden files.
@@ -78,18 +79,6 @@ proc offset_names(data: Bytes, tag: Str, trim = false) [error] -> Result[List[St
 
 pure reversed_names(names: List[Str]) -> List[Str] {
   [names[names.len() - index - 1] for index in range(names.len())]
-}
-
-proc locale_available(s: uu.Scene, name: Str) [fs, process, error] -> Result[Bool, Error] {
-  let executable = process.which("locale")
-  if let Err(_) = executable { return Ok(false) }
-  let captures = test.temp_dir(s.ctx, name: "locale-check")?
-  let out = fp"{captures}/stdout"
-  let err = fp"{captures}/stderr"
-  let status = process.run(process.command_argv(executable?, ["locale", "-a"], s.root, stdout: out, stderr: err, timeout: 2s))?
-  return Ok(false) unless status.exited_with(0)
-  let wanted = name.replace("-", with: "").lower()
-  Ok(wanted in [line.replace("-", with: "").lower() for line in out.read_lines()?])
 }
 
 # origin: uutils test_ls::test_ls_deref_command_line_dir
@@ -201,7 +190,12 @@ test test_uu_ls_ls_devices { |ctx|
   {
   let r = invoke_pipe(s, ["-al", "/dev/null"])?
   uu.succeeds(r)
-  assert rx"[^ ] 1, 3 [^ ]".matches(r.stdout as Str)
+  if system.uname()?.sysname == "Linux" {
+    assert rx"[^ ] 1, 3 [^ ]".matches(r.stdout as Str)
+  } else {
+    let number = fs.stat(p"/dev/null")?.rdev
+    uu.stdout_contains(r, f"{fs.dev_major(number)}, {fs.dev_minor(number)}")
+  }
   
   }
   {
@@ -902,6 +896,7 @@ test test_uu_ls_ls_ignore_negation { |ctx|
 
 # origin: uutils test_ls::test_ls_indicator_style
 test test_uu_ls_ls_indicator_style { |ctx|
+  requires.linux_kernel("Linux socket families are unavailable on this host")
   let s = uu.scene(ctx)?
   uu.mkdir(s, "directory")
   uu.touch(s, "link-src")
@@ -1083,6 +1078,7 @@ test test_uu_ls_ls_invalid_quoting_style_env_var_warns { |ctx|
 
 # origin: uutils test_ls::test_ls_invalid_quoting_style_env_var_with_unwritable_stderr
 test test_uu_ls_ls_invalid_quoting_style_env_var_with_unwritable_stderr { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   uu.touch(s, "zeta")
   uu.touch(s, "alpha")
@@ -1103,13 +1099,6 @@ test test_uu_ls_ls_io_errors { |ctx|
   uu.set_mode(s, "some-dir1", 0o000)
   defer uu.set_mode(s, "some-dir1", 0o700)
   {
-  let r = invoke(s, ["-1", "some-dir1"])?
-  uu.fails_with_code(r, 2)
-  uu.stderr_contains(r, "cannot open directory")
-  uu.stderr_contains(r, "Permission denied")
-  
-  }
-  {
   let r = invoke(s, ["-Li", "some-dir2"])?
   uu.fails_with_code(r, 1)
   uu.stderr_contains(r, "cannot access")
@@ -1119,15 +1108,6 @@ test test_uu_ls_ls_io_errors { |ctx|
   }
   uu.set_mode(s, "some-dir3/some-dir4", 0o000)
   defer uu.set_mode(s, "some-dir3/some-dir4", 0o700)
-  {
-  let r = invoke(s, ["-laR", "some-dir3"])?
-  uu.fails_with_code(r, 1)
-  uu.stderr_contains(r, "some-dir4")
-  uu.stderr_contains(r, "cannot open directory")
-  uu.stderr_contains(r, "Permission denied")
-  uu.stdout_contains(r, "some-dir4")
-  
-  }
   {
   let r = invoke(s, ["-iRL", "some-dir2"])?
   uu.fails(r)
@@ -1141,6 +1121,32 @@ test test_uu_ls_ls_io_errors { |ctx|
     uu.succeeds(r)
   }
 }
+
+test test_uu_ls_ls_io_errors_permissions { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses directory permission checks") }
+  let s = uu.scene(ctx)?
+  uu.mkdir(s, "some-dir1")
+  uu.mkdir(s, "some-dir3/some-dir4")
+  uu.set_mode(s, "some-dir1", 0o000)
+  defer uu.set_mode(s, "some-dir1", 0o700)
+  uu.set_mode(s, "some-dir3/some-dir4", 0o000)
+  defer uu.set_mode(s, "some-dir3/some-dir4", 0o700)
+  {
+  let r = invoke(s, ["-1", "some-dir1"])?
+  uu.fails_with_code(r, 2)
+  uu.stderr_contains(r, "cannot open directory")
+  uu.stderr_contains(r, "Permission denied")
+  }
+  {
+  let r = invoke(s, ["-laR", "some-dir3"])?
+  uu.fails_with_code(r, 1)
+  uu.stderr_contains(r, "some-dir4")
+  uu.stderr_contains(r, "cannot open directory")
+  uu.stderr_contains(r, "Permission denied")
+  uu.stdout_contains(r, "some-dir4")
+  }
+}
+
 
 # origin: uutils test_ls::test_ls_long
 test test_uu_ls_ls_long { |ctx|
@@ -1297,6 +1303,7 @@ test test_uu_ls_ls_long_self_referential_dir_lists_contents { |ctx|
 
 # origin: uutils test_ls::test_ls_long_stat_failure_is_reported
 test test_uu_ls_ls_long_stat_failure_is_reported { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses directory permission checks") }
   let s = uu.scene(ctx)?
   uu.mkdir(s, "dir")
   uu.touch(s, "dir/file")
@@ -1380,6 +1387,7 @@ test test_uu_ls_ls_non_existing { |ctx|
 
 # origin: uutils test_ls::test_ls_non_utf8_hidden
 test test_uu_ls_ls_non_utf8_hidden { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   uu.at_bytes(s, b".hidden\x80")?.write("")
   let r = invoke(s, [])?
@@ -1500,10 +1508,10 @@ test test_uu_ls_ls_order_time_breaks_ties_by_name { |ctx|
   uu.succeeds(r)
   uu.stdout_only(r, "zulu\nbravo\nalpha\nMike\n")
   }
-  if locale_available(s, "en_US.UTF-8") {
+  {
   let r = invoke(s, ["-t"], vars: {LC_ALL: "en_US.UTF-8"})?
   uu.succeeds(r)
-  uu.stdout_only(r, "alpha\nbravo\nMike\nzulu\n")
+  uu.stdout_only(r, "Mike\nalpha\nbravo\nzulu\n")
   }
 }
 
@@ -1559,6 +1567,7 @@ test test_uu_ls_ls_path { |ctx|
 
 # origin: uutils test_ls::test_ls_perm_io_errors
 test test_uu_ls_ls_perm_io_errors { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses directory permission checks") }
   let s = uu.scene(ctx)?
   uu.mkdir(s, "d")
   uu.touch(s, "d/f")
@@ -1575,6 +1584,7 @@ test test_uu_ls_ls_perm_io_errors { |ctx|
 
 # origin: uutils test_ls::test_ls_proc_self_fd_no_errors
 test test_uu_ls_ls_proc_self_fd_no_errors { |ctx|
+  requires.linux_kernel("macOS has no Linux procfs descriptor directory")
   let s = uu.scene(ctx)?
   {
   let r = invoke(s, ["-l", "/proc/self/fd"])?

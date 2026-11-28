@@ -1,7 +1,8 @@
-use support.uu as uu
+use core.lib.gnu
+use support.requires
 use support.util_linux as ul
 use support.util_linux_contexts as contexts
-use core.lib.gnu as gnu
+use support.uu
 
 type LsipcPair = {reference: uu.Ran, candidate: uu.Ran}
 type IpcResource = {
@@ -51,7 +52,7 @@ const RESOURCE_MODES: List[ResourceMode] = [
   {kind: "posix_semaphore", selector: "--posix-semaphores", short_selector: "-S", all_columns: "NAME,OWNER,PERMS,CUID,CUSER,CGID,CGROUP,MTIME"},
 ]
 
-const RESOURCE_KINDS: List[Str] = [
+const RESOURCE_KINDS = [
   "sysv_queue",
   "sysv_shmem",
   "sysv_semaphore",
@@ -80,10 +81,10 @@ proc start_keeper(s: uu.Scene, kinds: List[Str]) [fs, process, env, net, time, e
     "--observer-gid", "10002",
   ]
   for kind in kinds {
-    args = args.extend(["--resource", kind])
+    args += ["--resource", kind]
   }
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/ipc/keeper.py"
-  let handle = ul.start_keeper(s, script: script, args: args)?
+  let handle = ul.start_keeper(s, script:, args:)?
   let ready = json.decode(handle.ready)?.require(KeeperReady)?
   assert ready.owner_uid == 10001 and ready.observer_uid == 10002
   var expected_count = 0
@@ -106,14 +107,14 @@ proc start_keeper(s: uu.Scene, kinds: List[Str]) [fs, process, env, net, time, e
 
 proc resource_of(ready: KeeperReady, kind: Str) [error] -> Result[IpcResource, Error] {
   for resource in ready.resources {
-    if resource.kind == kind { return Ok(resource) }
+    return Ok(resource) when resource.kind == kind
   }
   Err(error.failure(f"fixture did not create {kind}"))
 }
 
 proc private_resource(ready: KeeperReady, kind: Str) [error] -> Result[IpcResource, Error] {
   for resource in ready.resources {
-    if resource.kind == kind and resource.mode == 0o600 { return Ok(resource) }
+    return Ok(resource) when resource.kind == kind and resource.mode == 0o600
   }
   Err(error.failure(f"fixture did not create private {kind}"))
 }
@@ -121,13 +122,13 @@ proc private_resource(ready: KeeperReady, kind: Str) [error] -> Result[IpcResour
 proc snapshot_resource_index(ready: KeeperReady, selected: IpcResource) [error] -> Result[Int, Error] {
   var index = 0
   for resource in ready.resources {
-    if resource == selected { return Ok(index) }
+    return Ok(index) when resource == selected
     index += 1
   }
   Err(error.failure(f"fixture snapshot omitted {selected.kind}"))
 }
 
-proc observe_ipc_api(s: uu.Scene, uid: Int, operation: Str, identity: Str, index: Int = 0) [fs, process, env, error] -> Result[ApiReport, Error] {
+proc observe_ipc_api(s: uu.Scene, uid: Int, operation: Str, identity: Str, index = 0) [fs, process, env, error] -> Result[ApiReport, Error] {
   assert uid in [10001, 10002]
   let output = fp"{s.root}/api-{uid}-{operation}.out"
   let errors = fp"{s.root}/api-{uid}-{operation}.err"
@@ -154,7 +155,7 @@ proc observe_ipc_api(s: uu.Scene, uid: Int, operation: Str, identity: Str, index
   let status = process.run(plan)?
   assert status.exited_with(0), errors.read_text()?
   assert errors.read_bytes()? == b""
-  json.decode(output.read_text()?)?.require(ApiReport)
+  json.decode(output.read_text()?)?.require()
 }
 
 proc assert_api_reads(report: ApiReport, expected: ApiObservation) [error] {
@@ -237,7 +238,7 @@ proc first_snapshot_difference(before: Bytes, after: Bytes) [error] -> Result[St
   let after_lines = json.encode(after_document, pretty: true)?.split("\n")
   var index = 0
   while index < before_lines.len() and index < after_lines.len() {
-    if before_lines[index] != after_lines[index] {
+    guard before_lines[index] == after_lines[index] else {
       return Ok(f"JSON line {index + 1}: before={before_lines[index]} after={after_lines[index]}")
     }
     index += 1
@@ -292,7 +293,7 @@ proc assert_snapshot_read_preserves_state(ready: KeeperReady, before: Bytes, aft
   }
 }
 
-proc release_keeper(handle: ul.Keeper) [fs, net, process, error] -> Result[Unit, Error] {
+proc release_keeper(handle: ul.Keeper) [fs, net, process, error] {
   ul.keeper_send(handle, "release")
   ul.finish_keeper(handle)
   Ok()
@@ -303,11 +304,9 @@ proc run_both(s: uu.Scene, args: List[Str]) [fs, process, env, error] -> Result[
 }
 
 proc run_both_with_vars(s: uu.Scene, args: List[Str], vars: Record) [fs, process, env, error] -> Result[LsipcPair, Error] {
-  let reference = match ul.reference(s, "lsipc", args, timeout: 5s, vars: vars) {
-    Ok(result) => result,
-    Err(failure) => { return Err(error.failure(f"lsipc reference argv {args.join(" ")}: {failure.message}"), cause: failure) }
-  }
-  let candidate = uu.invoke(s, "lsipc", args, vars: vars, timeout: 5s)?
+  requires.host_path(p"/usr/bin/lsipc", "util-linux lsipc reference executable is unavailable")
+  let reference = ul.reference(s, "lsipc", args, timeout: 5s, vars:) ?? { |failure| return Err(error.failure(f"lsipc reference argv {args.join(" ")}: {failure.message}"), cause: failure) }
+  let candidate = uu.invoke(s, "lsipc", args, vars:, timeout: 5s)?
   Ok({reference: reference, candidate: candidate})
 }
 
@@ -343,28 +342,29 @@ proc known_reference_sigsegv_candidate_success(s: uu.Scene, args: List[Str]) [fs
 
 proc merged_columns_json(s: uu.Scene, output: Bytes) [fs, process, env, error] -> Result[Str, Error] {
   let document = uu.at(s, "merged-columns.json")
-  document.write(output)?
+  document.write(output)
   let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/ipc/merged_json.py"
   let folded = run.capture --text python3 -I $script $document
   assert folded.status.exited_with(0), folded.stderr
   folded.stdout
 }
 
-proc assert_posix_selector_pair_candidate(s: uu.Scene, fixture: IpcKeeper, args: List[Str], candidate: ul.Observed) [fs, process, env, error] -> Result[Unit, Error] {
+proc assert_posix_selector_pair_candidate(s: uu.Scene, fixture: IpcKeeper, args: List[Str], candidate: ul.Observed) [fs, process, env, error] {
   let selectors = [args[0], args[1]]
   let json_output = args.len() == 3 and args[2] == "--json"
   let has_posix_mqueues = "--posix-mqueues" in selectors
   let has_posix_shmems = "--posix-shmems" in selectors
   let has_posix_semaphores = "--posix-semaphores" in selectors
-  var expected_columns: List[Str] = []
-  for selector in selectors {
-    if selector == "--posix-mqueues" {
-      expected_columns += ["NAME", "PERMS", "OWNER", "MTIME", "USEDBYTES", "MSGS"]
-    } else if selector == "--posix-shmems" {
-      expected_columns += ["NAME", "PERMS", "OWNER", "SIZE", "MTIME"]
-    } else {
-      assert selector == "--posix-semaphores"
-      expected_columns += ["NAME", "PERMS", "OWNER", "MTIME", "SVAL"]
+  let expected_columns: List[Str] = collect {
+    for selector in selectors {
+      if selector == "--posix-mqueues" {
+        yield @["NAME", "PERMS", "OWNER", "MTIME", "USEDBYTES", "MSGS"]
+      } else if selector == "--posix-shmems" {
+        yield @["NAME", "PERMS", "OWNER", "SIZE", "MTIME"]
+      } else {
+        assert selector == "--posix-semaphores"
+        yield @["NAME", "PERMS", "OWNER", "MTIME", "SVAL"]
+      }
     }
   }
 
@@ -385,12 +385,9 @@ proc assert_posix_selector_pair_candidate(s: uu.Scene, fixture: IpcKeeper, args:
     let rows = json.get(document, [table])?.require(List[Any])?
     assert rows.len() == expected_rows
     for resource in fixture.ready.resources {
-      if resource.kind not in ["posix_mqueue", "posix_shmem", "posix_semaphore"] { continue }
+      continue when resource.kind not in ["posix_mqueue", "posix_shmem", "posix_semaphore"]
       if let name = resource.lookup_name {
-        var matching: List[Any] = []
-        for row in rows {
-          if json.get(row, ["name"])?.require(Str)? == name { matching += [row] }
-        }
+        var matching = [row for row in rows if json.get(row, ["name"])?.require(Str)? == name]
         let count = if resource.kind == "posix_mqueue" {
           if has_posix_mqueues { 1 } else { 0 }
         } else if resource.kind == "posix_shmem" {
@@ -462,7 +459,7 @@ proc assert_posix_selector_pair_candidate(s: uu.Scene, fixture: IpcKeeper, args:
     let data_rows = [line for line in output_lines[1..] if !line.trim().is_empty()]
     assert data_rows.len() == expected_rows
     for resource in fixture.ready.resources {
-      if resource.kind not in ["posix_mqueue", "posix_shmem", "posix_semaphore"] { continue }
+      continue when resource.kind not in ["posix_mqueue", "posix_shmem", "posix_semaphore"]
       if let name = resource.lookup_name {
         let matching = [line for line in data_rows if name in line]
         let count = if resource.kind == "posix_mqueue" {
@@ -494,7 +491,7 @@ proc run_both_as_user(s: uu.Scene, args: List[Str], uid: Int) [fs, process, env,
   Ok({reference: reference, candidate: candidate})
 }
 
-proc compare_option_alias(s: uu.Scene, prefix: List[Str], long: List[Str], short: List[Str]) [fs, process, env, error] -> Result[Unit, Error] {
+proc compare_option_alias(s: uu.Scene, prefix: List[Str], long: List[Str], short: List[Str]) [fs, process, env, error] {
   let long_pair = run_both(s, prefix.extend(long))?
   let short_pair = run_both(s, prefix.extend(short))?
   ul.compare(long_pair.reference, long_pair.candidate)
@@ -506,6 +503,7 @@ proc compare_option_alias(s: uu.Scene, prefix: List[Str], long: List[Str], short
 }
 
 test test_lsipc_help_lists_resource_modes_and_columns { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let pair = run_both(s, ["--help"])?
   ul.compare(pair.reference, pair.candidate)
@@ -586,6 +584,7 @@ test test_lsipc_help_lists_resource_modes_and_columns { |ctx|
 }
 
 test test_lsipc_version_preserves_xsh_provenance { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let pair = run_both(s, ["--version"])?
   ul.version_identity(pair.reference, pair.candidate)
@@ -601,6 +600,7 @@ test test_lsipc_version_preserves_xsh_provenance { |ctx|
 }
 
 test test_lsipc_short_option_aliases_match_long_options { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, RESOURCE_KINDS)?
   defer ul.stop_keeper(fixture.handle)
@@ -627,12 +627,13 @@ test test_lsipc_short_option_aliases_match_long_options { |ctx|
     {prefix: [queue_mode.selector], long: ["--time"], short: ["-t"]},
   ]
   for alias in aliases {
-    compare_option_alias(s, alias.prefix, alias.long, alias.short)?
+    compare_option_alias(s, alias.prefix, alias.long, alias.short)
   }
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
 }
 
 test test_lsipc_long_option_abbreviations_match_reference { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, ["sysv_queue", "posix_mqueue"])?
   defer ul.stop_keeper(fixture.handle)
@@ -652,10 +653,11 @@ test test_lsipc_long_option_abbreviations_match_reference { |ctx|
   assert ambiguous.candidate.status == 1
   assert ambiguous.candidate.stdout == b""
   assert "ambiguous" in (ambiguous.candidate.stderr.utf8() ?? "")
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
 }
 
 test test_lsipc_rejects_unknown_time_format { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let pair = run_both(s, ["--time-format=invalid"])?
   ul.compare(pair.reference, pair.candidate)
@@ -665,6 +667,7 @@ test test_lsipc_rejects_unknown_time_format { |ctx|
 }
 
 test test_lsipc_rejects_unknown_and_inapplicable_columns { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let unknown = run_both(s, ["--queues", "--output", "NOT_A_COLUMN"])?
   ul.compare(unknown.reference, unknown.candidate)
@@ -716,19 +719,17 @@ test test_lsipc_rejects_unknown_and_inapplicable_columns { |ctx|
 }
 
 test test_lsipc_output_column_capacity_matches_reference { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   ul.require_private_namespace()
-  var columns: List[Str] = []
-  for _ in range(74) {
-    columns = columns.extend(["ID"])
-  }
+  var columns: List[Str] = ["ID" for _ in range(74)]
   let accepted = run_both(s, ["--queues", "--noheadings", "--output", columns.join(",")])?
   ul.compare(accepted.reference, accepted.candidate)
   assert accepted.candidate.status == 0
   assert accepted.candidate.stdout == b""
   assert accepted.candidate.stderr == b""
 
-  columns = columns.extend(["ID"])
+  columns += ["ID"]
   let rejected = run_both(s, ["--queues", "--noheadings", "--output", columns.join(",")])?
   ul.compare(rejected.reference, rejected.candidate)
   assert rejected.candidate.status == 1
@@ -737,7 +738,7 @@ test test_lsipc_output_column_capacity_matches_reference { |ctx|
 
   columns = []
   for _ in range(66) {
-    columns = columns.extend(["ID"])
+    columns += ["ID"]
   }
   let appended = run_both(s, ["--queues", "--noheadings", "--output", "+" + columns.join(",")])?
   ul.compare(appended.reference, appended.candidate)
@@ -745,7 +746,7 @@ test test_lsipc_output_column_capacity_matches_reference { |ctx|
   assert appended.candidate.stdout == b""
   assert appended.candidate.stderr == b""
 
-  columns = columns.extend(["ID"])
+  columns += ["ID"]
   let appended_overflow = run_both(s, ["--queues", "--noheadings", "--output", "+" + columns.join(",")])?
   ul.compare(appended_overflow.reference, appended_overflow.candidate)
   assert appended_overflow.candidate.status == 1
@@ -754,6 +755,7 @@ test test_lsipc_output_column_capacity_matches_reference { |ctx|
 }
 
 test test_lsipc_rejects_invalid_options_and_missing_arguments { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let cases = [
     ["--not-a-real-option"],
@@ -780,7 +782,7 @@ test test_lsipc_rejects_invalid_options_and_missing_arguments { |ctx|
 }
 
 proc parse_reference_json(output: Bytes) [error] -> Result[Unit] {
-  match try { json.decode(output.utf8()?)? } {
+  match try { json.decode(output as Str)? } {
     Ok(_) => Ok()
     Err(CodecError.DuplicateKey) => Ok()
     Err(failure) => Err(failure)
@@ -788,6 +790,7 @@ proc parse_reference_json(output: Bytes) [error] -> Result[Unit] {
 }
 
 test test_lsipc_exclusive_options_and_resource_selector_combinations_match_reference { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, RESOURCE_KINDS)?
   defer ul.stop_keeper(fixture.handle)
@@ -865,7 +868,7 @@ test test_lsipc_exclusive_options_and_resource_selector_combinations_match_refer
     let posix_pair = args[0].starts_with("--posix-") and args[1].starts_with("--posix-")
     if posix_pair {
       let accepted = known_reference_sigsegv_candidate_success(s, args)?
-      assert_posix_selector_pair_candidate(s, fixture, args, accepted)?
+      assert_posix_selector_pair_candidate(s, fixture, args, accepted)
     } else {
       let accepted = run_both(s, args)?
       ul.compare(accepted.reference, accepted.candidate)
@@ -875,7 +878,7 @@ test test_lsipc_exclusive_options_and_resource_selector_combinations_match_refer
     let reversed_args = [args[1], args[0]]
     if posix_pair {
       let reversed = known_reference_sigsegv_candidate_success(s, reversed_args)?
-      assert_posix_selector_pair_candidate(s, fixture, reversed_args, reversed)?
+      assert_posix_selector_pair_candidate(s, fixture, reversed_args, reversed)
     } else {
       let reversed = run_both(s, reversed_args)?
       ul.compare(reversed.reference, reversed.candidate)
@@ -885,27 +888,27 @@ test test_lsipc_exclusive_options_and_resource_selector_combinations_match_refer
     let json_args = args.extend(["--json"])
     if posix_pair {
       let json_output = known_reference_sigsegv_candidate_success(s, json_args)?
-      assert_posix_selector_pair_candidate(s, fixture, json_args, json_output)?
+      assert_posix_selector_pair_candidate(s, fixture, json_args, json_output)
     } else {
       let json_output = run_both(s, json_args)?
       ul.compare(json_output.reference, json_output.candidate)
       assert json_output.candidate.status == 0, f"rejected JSON resource selectors {args.join(" ")}"
-      parse_reference_json(json_output.candidate.stdout)?
+      parse_reference_json(json_output.candidate.stdout)
     }
     let reversed_json_args = [args[1], args[0], "--json"]
     if posix_pair {
       let reversed_json = known_reference_sigsegv_candidate_success(s, reversed_json_args)?
-      assert_posix_selector_pair_candidate(s, fixture, reversed_json_args, reversed_json)?
+      assert_posix_selector_pair_candidate(s, fixture, reversed_json_args, reversed_json)
     } else {
       let reversed_json = run_both(s, reversed_json_args)?
       ul.compare(reversed_json.reference, reversed_json.candidate)
       assert reversed_json.candidate.status == 0, f"rejected reversed JSON resource selectors {args.join(" ")}"
-      parse_reference_json(reversed_json.candidate.stdout)?
+      parse_reference_json(reversed_json.candidate.stdout)
     }
   }
 
   let duplicate_name = known_reference_sigsegv_candidate_success(s, ["--posix-shmems", "--output", "NAME,NAME"])?
-  let duplicate_output = duplicate_name.stdout.utf8()?
+  let duplicate_output = duplicate_name.stdout as Str
   let duplicate_lines = duplicate_output.lines()
   assert ! duplicate_lines.is_empty()
   let headings = [field for field in duplicate_lines[0].split(" ") if field != ""]
@@ -937,10 +940,11 @@ test test_lsipc_exclusive_options_and_resource_selector_combinations_match_refer
   assert posix_columns_last.candidate.stdout == b""
   assert posix_columns_last.candidate.stderr != b""
 
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
 }
 
 test test_lsipc_rejects_id_and_name_without_matching_modes { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let id = run_both(s, ["--id", "1"])?
   ul.compare(id.reference, id.candidate)
@@ -956,6 +960,7 @@ test test_lsipc_rejects_id_and_name_without_matching_modes { |ctx|
 }
 
 test test_lsipc_default_and_global_summary_outputs_match_reference { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, RESOURCE_KINDS)?
   defer ul.stop_keeper(fixture.handle)
@@ -989,22 +994,27 @@ test test_lsipc_default_and_global_summary_outputs_match_reference { |ctx|
     ul.compare(columns.reference, columns.candidate)
     assert columns.candidate.status == 0, mode.args.join(" ")
   }
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
 }
 
 test test_lsipc_keeper_reference_observes_all_classes_and_release_removes_them { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, RESOURCE_KINDS)?
   defer ul.stop_keeper(fixture.handle)
 
   let before = keeper_snapshot(fixture.handle)?
-  var mqueue_read_indices: List[Int] = []
+  var mqueue_read_indices = []
   let reference_started_ms = time.now()
   assert_seeded_activity(fixture.ready, before)
   for mode in RESOURCE_MODES {
     let resource = resource_of(fixture.ready, mode.kind)?
     if resource.kind == "posix_mqueue" {
-      mqueue_read_indices = mqueue_read_indices.extend([snapshot_resource_index(fixture.ready, resource)?])
+      var index = 0
+      for candidate in fixture.ready.resources {
+        if candidate.kind == "posix_mqueue" and index not in mqueue_read_indices { mqueue_read_indices += [index] }
+        index += 1
+      }
     }
     let args = resource_args(mode, resource)
     let reference = ul.reference(s, "lsipc", args, timeout: 5s, vars: {LC_ALL: "C", TZ: "UTC"})?
@@ -1021,7 +1031,7 @@ test test_lsipc_keeper_reference_observes_all_classes_and_release_removes_them {
   let reference_finished_ms = time.now()
   assert_snapshot_read_preserves_state(fixture.ready, before, after, mqueue_read_indices, reference_started_ms, reference_finished_ms, "reference resource selection")
 
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
   for mode in RESOURCE_MODES {
     let resource = resource_of(fixture.ready, mode.kind)?
     let args = resource_args(mode, resource)
@@ -1039,6 +1049,7 @@ test test_lsipc_keeper_reference_observes_all_classes_and_release_removes_them {
 }
 
 test test_lsipc_keeper_cancellation_removes_registered_resources { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, RESOURCE_KINDS)?
   defer ul.stop_keeper(fixture.handle)
@@ -1069,6 +1080,7 @@ test test_lsipc_keeper_cancellation_removes_registered_resources { |ctx|
 }
 
 test test_lsipc_default_and_explicit_columns_cover_all_six_resource_modes { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, RESOURCE_KINDS)?
   defer ul.stop_keeper(fixture.handle)
@@ -1117,10 +1129,11 @@ test test_lsipc_default_and_explicit_columns_cover_all_six_resource_modes { |ctx
   assert upper_case.candidate.status == 0
   assert lower_case.candidate.stdout == upper_case.candidate.stdout
   assert full_name.candidate.status == 0
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
 }
 
 test test_lsipc_id_and_name_select_registered_objects { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, RESOURCE_KINDS)?
   defer ul.stop_keeper(fixture.handle)
@@ -1166,10 +1179,11 @@ test test_lsipc_id_and_name_select_registered_objects { |ctx|
       }
     }
   }
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
 }
 
 test test_lsipc_id_option_order_controls_detail_columns { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, ["sysv_queue", "sysv_shmem", "sysv_semaphore"])?
   defer ul.stop_keeper(fixture.handle)
@@ -1182,16 +1196,20 @@ test test_lsipc_id_option_order_controls_detail_columns { |ctx|
     assert id_last.candidate.status == 0, mode.selector
     assert id_last.candidate.stdout != b"", mode.selector
 
+    let appended = run_both(s, [mode.selector, "--id", id, "-o", "+ID", "--bytes"])?
+    ul.compare(appended.reference, appended.candidate)
+
     let flag_last = run_both(s, [mode.selector, "--id", id, "--bytes"])?
     ul.compare(flag_last.reference, flag_last.candidate)
     assert flag_last.candidate.status == 0, mode.selector
     assert flag_last.candidate.stdout != b"", mode.selector
     assert id_last.candidate.stdout != flag_last.candidate.stdout, mode.selector
   }
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
 }
 
 test test_lsipc_missing_ids_and_names_preserve_reference_status_and_diagnostics { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, RESOURCE_KINDS)?
   defer ul.stop_keeper(fixture.handle)
@@ -1210,10 +1228,11 @@ test test_lsipc_missing_ids_and_names_preserve_reference_status_and_diagnostics 
     assert pair.candidate.status == 0, args.join(" ")
     assert pair.candidate.stderr != b"", args.join(" ")
   }
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
 }
 
 test test_lsipc_creator_and_time_options_report_live_metadata { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, RESOURCE_KINDS)?
   defer ul.stop_keeper(fixture.handle)
@@ -1252,10 +1271,11 @@ test test_lsipc_creator_and_time_options_report_live_metadata { |ctx|
       assert pair.candidate.stdout != b"", f"{mode.selector} {format}"
     }
   }
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
 }
 
 test test_lsipc_bytes_and_numeric_permissions_match_reference { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, RESOURCE_KINDS)?
   defer ul.stop_keeper(fixture.handle)
@@ -1271,10 +1291,12 @@ test test_lsipc_bytes_and_numeric_permissions_match_reference { |ctx|
   let global = run_both(s, ["--global", "--bytes"])?
   ul.compare(global.reference, global.candidate)
   assert global.candidate.status == 0
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
 }
 
 test test_lsipc_output_modes_and_table_controls_match_reference { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, RESOURCE_KINDS)?
   defer ul.stop_keeper(fixture.handle)
@@ -1344,10 +1366,11 @@ test test_lsipc_output_modes_and_table_controls_match_reference { |ctx|
     assert pair.candidate.stdout != b"", args.join(" ")
     if "--json" in args { let _ = json.decode(pair.candidate.stdout.utf8() ?? "")? }
   }
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
 }
 
 test test_lsipc_visibility_matches_for_owner_and_unprivileged_observer { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, RESOURCE_KINDS)?
   defer ul.stop_keeper(fixture.handle)
@@ -1372,22 +1395,24 @@ test test_lsipc_visibility_matches_for_owner_and_unprivileged_observer { |ctx|
       assert owner.candidate.stdout != observer.candidate.stdout, mode.selector
     }
   }
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
 }
 
 test test_lsipc_collectors_preserve_state_except_mqueue_ctime_read_effect { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   let fixture = start_keeper(s, RESOURCE_KINDS)?
   defer ul.stop_keeper(fixture.handle)
 
   for mode in RESOURCE_MODES {
     let before = keeper_snapshot(fixture.handle)?
-    var mqueue_read_indices: List[Int] = []
     var index = 0
-    if mode.kind == "posix_mqueue" {
-      for resource in fixture.ready.resources {
-        if resource.kind == "posix_mqueue" { mqueue_read_indices = mqueue_read_indices.extend([index]) }
-        index += 1
+    let mqueue_read_indices: List[Int] = collect {
+      if mode.kind == "posix_mqueue" {
+        for resource in fixture.ready.resources {
+          yield index when resource.kind == "posix_mqueue"
+          index += 1
+        }
       }
     }
     let reference_started_ms = time.now()
@@ -1406,10 +1431,11 @@ test test_lsipc_collectors_preserve_state_except_mqueue_ctime_read_effect { |ctx
       ul.compare(reference, candidate, reference_state: after_reference, candidate_state: after_candidate)
     }
   }
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
 }
 
 test test_linux_ipc_readers_match_live_state_permissions_and_descriptor_lifecycle { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
   let s = uu.scene(ctx)?
   ul.require_private_namespace()
   let fixture = start_keeper(s, RESOURCE_KINDS)?
@@ -1465,7 +1491,7 @@ test test_linux_ipc_readers_match_live_state_permissions_and_descriptor_lifecycl
 
   let after = keeper_snapshot(fixture.handle)?
   assert before == after, "read-only Linux IPC observations changed registered fixture state"
-  release_keeper(fixture.handle)?
+  release_keeper(fixture.handle)
 
   let missing_semaphore = observe_ipc_api(s, fixture.ready.owner_uid, "posix_semaphore", semaphore_identity)?
   assert_api_reads(missing_semaphore, {errno: 2, value: null, waiting_for_increase: null, waiting_for_zero: null, pid: null})
@@ -1473,4 +1499,540 @@ test test_linux_ipc_readers_match_live_state_permissions_and_descriptor_lifecycl
   assert_api_reads(missing_queue, {errno: 2, value: null, waiting_for_increase: null, waiting_for_zero: null, pid: null})
   let missing_sysv = observe_ipc_api(s, fixture.ready.owner_uid, "sysv_semaphore", sysv_identity)?
   assert_api_reads(missing_sysv, {errno: 22, value: null, waiting_for_increase: null, waiting_for_zero: null, pid: null})
+}
+
+test test_lsipc_global_shell_percent_heading { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  let s = uu.scene(ctx)?
+  for mode in [[], ["-e"], ["-r"], ["-n"], ["-J"]] {
+    let pair = run_both(s, ["-g", "-y"].extend(mode))?
+    assert pair.reference.status == 0
+    assert pair.reference.stderr == b""
+    ul.compare(pair.reference, pair.candidate)
+  }
+}
+
+test test_lsipc_non_utf8_posix_name { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  let s = uu.scene(ctx)?
+  let name = b"/a\xff" as Path
+  for selector in [p"-M", p"-Q", p"-S"] {
+    let args = [selector, p"-N", name]
+    let reference = ul.reference_paths(s, "lsipc", args)?
+    let candidate = uu.invoke_paths(s, "lsipc", args, timeout: 5s)?
+    assert reference.status == 0
+    assert reference.stdout == b""
+    ul.compare(reference, candidate)
+  }
+  let args = [p"-Q", p"-N", b"a\xff" as Path]
+  let reference = ul.reference_paths(s, "lsipc", args)?
+  assert reference.status == 0 and reference.stdout == b""
+  assert reference.stderr == b"lsipc: message queue name must start with '/': a\xff\n"
+  ul.compare(reference, uu.invoke_paths(s, "lsipc", args, timeout: 5s)?)
+}
+
+test test_lsipc_unknown_non_utf8_column_after_known_column { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  if system.uname()?.sysname != "Linux" { test.skip("requires Linux"); return }
+  let s = uu.scene(ctx)?
+  for args in [[p"-g", p"-o", b"LIMIT,\xff" as Path], [p"-g", b"-oLIMIT,\xff" as Path], [p"-g", b"--output=LIMIT,\xff" as Path]] {
+    let reference = ul.reference_paths(s, "lsipc", args)?
+    assert reference.status == 1 and reference.stdout == b""
+    assert reference.stderr == b"lsipc: unknown column: \xff\n"
+    ul.compare(reference, uu.invoke_paths(s, "lsipc", args, timeout: 5s)?)
+  }
+}
+
+test test_lsipc_empty_semaphore_command_has_no_padding { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let out = fp"{s.root}/ipcmk.out"
+  let err = fp"{s.root}/ipcmk.err"
+  let create = process.command_argv(p"/usr/bin/ipcmk", [p"/usr/bin/ipcmk", p"-S", p"2"], s.root, {}, b"", out, err, timeout: 5s)
+  assert process.run(create)?.exited_with(0)
+  let id = out.read_text()?.trim().fields()[-1]
+  let remove = process.command_argv(p"/usr/bin/ipcrm", [p"/usr/bin/ipcrm", p"-s", fp"{id}"], s.root, {}, b"", out, err, timeout: 5s)
+  defer { let _ = process.run(remove) }
+  for extra in [[], ["--notruncate"], ["-c"], ["-P"], ["-o", "ID"]] {
+    let pair = run_both(s, ["-s", "-i", id].extend(extra))?
+    assert b"     0     0      0      0   0 \n" in pair.reference.stdout
+    ul.compare(pair.reference, pair.candidate)
+  }
+  let script = uu.at(s, "semop-keeper.py")
+  uu.write(s, "semop-keeper.py", "import ctypes,os,sys\nclass Op(ctypes.Structure): _fields_=[('num',ctypes.c_ushort),('op',ctypes.c_short),('flags',ctypes.c_short)]\nlibc=ctypes.CDLL(None)\nassert libc.semop(int(sys.argv[1]),ctypes.byref(Op(0,1,0)),1)==0\nprint('ready',flush=True)\nos.execv('/bin/cat',['cat'])\n")
+  let keeper = ul.start_keeper(s, script, [id])?
+  defer ul.stop_keeper(keeper)
+  time.sleep(100ms)
+  let live = run_both(s, ["-s", "-i", id])?
+  ul.compare(live.reference, live.candidate)
+  let terminal_args = [p"-s", p"-i", fp"{id}"]
+  let vars = {LC_ALL: "C", TZ: "UTC"}
+  let reference = contexts.terminal_reference(s, "lsipc", terminal_args, columns: 120, vars:)?
+  let candidate = contexts.terminal_candidate(s, "lsipc", terminal_args, columns: 120, vars:)?
+  assert ul.observed_equal(reference, candidate)
+}
+
+test test_lsipc_posix_name_preserves_and_escapes_bytes { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let object_path = b"/dev/shm/xsh-lsipc-\xc3\xa9\xff\\\"$`-test" as Path
+  object_path.write(b"")
+  defer object_path.remove()
+  for locale in ["C", "C.UTF-8"] {
+    for mode in [[], ["-l"], ["-r"], ["-e"], ["-n"], ["-J"]] {
+      let pair = run_both_with_vars(s, ["-M", "-o", "NAME,OWNER"].extend(mode), vars: {LC_ALL: locale, TZ: "UTC"})?
+      assert pair.reference.status == 0
+      assert pair.reference.stdout == pair.candidate.stdout, f"{locale} {mode.join(" ")}"
+      ul.compare(pair.reference, pair.candidate)
+    }
+  }
+  let name = b"xsh-lsipc-\xc3\xa9\xff\\\"$`-test" as Path
+  let args = [p"-M", p"-N", name, p"-o", p"NAME"]
+  let reference = ul.reference_paths(s, "lsipc", args)?
+  let candidate = uu.invoke_paths(s, "lsipc", args, timeout: 5s)?
+  ul.compare(reference, candidate)
+}
+
+test test_lsipc_creator_command_preserves_and_escapes_bytes { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let script = uu.at(s, "command-keeper.py")
+  uu.write(s, "command-keeper.py",
+    """
+    import ctypes, os, signal, sys
+    if len(sys.argv) == 1:
+        os.execv(os.fsencode(sys.executable), [os.fsencode(sys.executable), os.fsencode(__file__), b'', bytes([195,169,92,34,36]), b'a`b', bytes([255]), b'A' * 1100])
+    libc = ctypes.CDLL(None, use_errno=True)
+    identity = libc.shmget(0, 4096, 0o1600)
+    if identity < 0: raise OSError(ctypes.get_errno(), 'shmget')
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    try:
+        print(identity, flush=True)
+        sys.stdin.readline()
+    finally:
+        libc.shmctl(identity, 0, None)
+
+    """)
+  let keeper = ul.start_keeper(s, script, [])?
+  defer ul.stop_keeper(keeper)
+  let id = keeper.ready
+  for mode in [[], ["-l"], ["-r"], ["-e"], ["-n"], ["-J"]] {
+    let pair = run_both(s, ["-m", "-o", "ID,COMMAND", "--notruncate"].extend(mode))?
+    assert pair.reference.status == 0
+    ul.compare(pair.reference, pair.candidate)
+    if p"/dev/full".exists() {
+      let args = [p"-m", p"-o", p"ID,COMMAND", p"--notruncate"].extend([fp"{item}" for item in mode])
+      let vars = {LC_ALL: "C", TZ: "UTC"}
+      let reference_words = ul.reference_argv(s, "lsipc", args, vars)?
+      let candidate_words = uu.argv(s, "lsipc", args, vars)?
+      let errors = uu.at(s, "full-error")
+      let reference_status = process.run(process.command_argv(reference_words[0], reference_words, s.root, vars, b"", p"/dev/full", errors, timeout: 5s))?
+      let reference_error = errors.read_bytes()?
+      let candidate_status = process.run(process.command_argv(candidate_words[0], candidate_words, s.root, vars, b"", p"/dev/full", errors, timeout: 5s))?
+      assert reference_status.exit_code()? == candidate_status.exit_code()?
+      assert reference_error == errors.read_bytes()?
+    }
+  }
+  let terminal_args = [p"-m", p"-o", p"ID,COMMAND", p"--notruncate"]
+  let terminal_vars = {LC_ALL: "C", TZ: "UTC"}
+  let reference = contexts.terminal_reference(s, "lsipc", terminal_args, columns: 120, vars: terminal_vars)?
+  let candidate = contexts.terminal_candidate(s, "lsipc", terminal_args, columns: 120, vars: terminal_vars)?
+  assert ul.observed_equal(reference, candidate)
+  assert id != ""
+  ul.keeper_send(keeper, "release")
+  ul.finish_keeper(keeper)
+}
+
+test test_lsipc_regression_unicode_short_options { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  let s = uu.scene(ctx)?
+  for locale in ["C", "C.UTF-8"] {
+    for option in ["-é", "-bé"] {
+      let pair = run_both_with_vars(s, [option], vars: {LC_ALL: locale, TZ: "UTC"})?
+      ul.compare(pair.reference, pair.candidate)
+    }
+  }
+}
+
+test test_lsipc_regression_json_environment { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  let s = uu.scene(ctx)?
+  for mode in ["compact", "lines", "other"] {
+    let pair = run_both_with_vars(s, ["-g", "-J"], vars: {LC_ALL: "C", TZ: "UTC", LIBSMARTCOLS_JSON: mode})?
+    ul.compare(pair.reference, pair.candidate)
+  }
+}
+
+test test_lsipc_regression_repeated_selector_limit { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  let s = uu.scene(ctx)?
+  for args in [["-m", "-m", "-m", "-m", "-m", "-m", "-m"], ["-qqqqqqqqqqqq", "-c", "-t"]] {
+    let pair = run_both(s, args)?
+    ul.compare(pair.reference, pair.candidate)
+  }
+}
+
+test test_lsipc_regression_unicode_table { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let names = ["n一x", "nAx", "x\u{200c}", "x\u{200f}", "x\u{202a}", "x\u{202e}", "x\u{205f}", "x\u{206f}", "x\u{feff}", "x\u{fff9}", "x\u{fffa}", "x\u{fffb}", "x\u{fffe}", "x\u{ffff}", "x\u{10ffff}"]
+  for name in names { fp"/dev/shm/{name}".write(b"") }
+  defer { for name in names { fp"/dev/shm/{name}".remove() } }
+  let pair = run_both_with_vars(s, ["-M", "-o", "NAME,PERMS"], vars: {LC_ALL: "C.UTF-8", TZ: "UTC"})?
+  ul.compare(pair.reference, pair.candidate)
+}
+
+test test_lsipc_regression_detail_terminator { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let out = fp"{s.root}/ipcmk.out"
+  let err = fp"{s.root}/ipcmk.err"
+  let create = process.command_argv(p"/usr/bin/ipcmk", [p"/usr/bin/ipcmk", p"-Q"], s.root, {}, b"", out, err, timeout: 5s)
+  assert process.run(create)?.exited_with(0)
+  let id = out.read_text()?.trim().fields()[-1]
+  let remove = process.command_argv(p"/usr/bin/ipcrm", [p"/usr/bin/ipcrm", p"-q", fp"{id}"], s.root, {}, b"", out, err, timeout: 5s)
+  defer { let _ = process.run(remove) }
+  let pair = run_both(s, ["-q", "-i", id, "--"])?
+  ul.compare(pair.reference, pair.candidate)
+  let target = p"/dev/shm/--"
+  target.write(b"")
+  defer target.remove()
+  let name = run_both(s, ["-M", "-N", "--"])?
+  ul.compare(name.reference, name.candidate)
+}
+
+test test_lsipc_regression_mixed_detail_and_missing_id { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let out = fp"{s.root}/ipcmk.out"
+  let err = fp"{s.root}/ipcmk.err"
+  let create = process.command_argv(p"/usr/bin/ipcmk", [p"/usr/bin/ipcmk", p"-Q"], s.root, {}, b"", out, err, timeout: 5s)
+  assert process.run(create)?.exited_with(0)
+  let id = out.read_text()?.trim().fields()[-1]
+  let remove = process.command_argv(p"/usr/bin/ipcrm", [p"/usr/bin/ipcrm", p"-q", fp"{id}"], s.root, {}, b"", out, err, timeout: 5s)
+  defer { let _ = process.run(remove) }
+  let object = p"/dev/shm/xsh-lsipc-regression"
+  object.write(b"")
+  defer object.remove()
+  for args in [["-q", "-i", id, "-M"], ["-q", "-i", "2147483647", "-M"], ["-M", "-N", "xsh-lsipc-regression", "-q"]] {
+    let pair = run_both(s, args)?
+    ul.compare(pair.reference, pair.candidate)
+  }
+}
+
+test test_lsipc_regression_terminal_width { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let script = uu.at(s, "terminal-keeper.py")
+  uu.write(s, "terminal-keeper.py", "import ctypes,os,sys\nif len(sys.argv)==1: os.execv(sys.executable,[sys.executable,__file__,'X'*370])\nlibc=ctypes.CDLL(None)\nid=libc.shmget(0,4096,0o1600)\nlibc.shmat.restype=ctypes.c_void_p\nlibc.shmat(id,None,0)\nlibc.shmctl(id,0,None)\nprint(id,flush=True)\nsys.stdin.readline()\n")
+  let fixture = ul.start_keeper(s, script, [])?
+  defer ul.stop_keeper(fixture)
+  for args in [[p"-m", p"-o", p"COMMAND,COMMAND"], [p"-m", p"--noheadings"], [p"-m", p"--noheadings", p"--notruncate"]] {
+    for columns in [40, 80, 270, 400] {
+      let vars = {LC_ALL: "C", TZ: "UTC", COLUMNS: "200"}
+      let reference = contexts.terminal_reference(s, "lsipc", args, columns:, vars:)?
+      let candidate = contexts.terminal_candidate(s, "lsipc", args, columns:, vars:)?
+      assert ul.observed_equal(reference, candidate), f"args={[a.display() for a in args].join(" ")} cols={columns} ref={reference.stdout.utf8() ?? ""} candidate={candidate.stdout.utf8() ?? ""}"
+    }
+  }
+}
+
+test test_lsipc_regression_display_cell_padding { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let paths = [p"/dev/shm/n一x", p"/dev/shm/nAx", p"/dev/shm/\u{301}x", p"/dev/shm/n\u{601}x", p"/dev/shm/n\u{ad}x", p"/dev/shm/n\u{2065}x"]
+  for target in paths { target.write(b"") }
+  defer { for target in paths { target.remove() } }
+  let pair = run_both_with_vars(s, ["-M", "-o", "NAME,PERMS"], vars: {LC_ALL: "C.UTF-8", TZ: "UTC"})?
+  ul.compare(pair.reference, pair.candidate)
+}
+
+test test_lsipc_regression_missing_id_with_other_resource { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let target = p"/dev/shm/xsh-lsipc-missing"
+  target.write(b"")
+  defer target.remove()
+  let pair = run_both(s, ["-q", "-i", "2147483647", "-M"])?
+  assert pair.reference.stderr == b"lsipc: id 2147483647 not found\n"
+  ul.compare(pair.reference, pair.candidate)
+  let args = [p"-q", p"-i", p"2147483647", p"-M"]
+  let vars = {LC_ALL: "C", TZ: "UTC"}
+  let reference = contexts.terminal_reference(s, "lsipc", args, columns: 120, vars:)?
+  let candidate = contexts.terminal_candidate(s, "lsipc", args, columns: 120, vars:)?
+  assert ul.observed_equal(reference, candidate)
+  let words = uu.argv(s, "lsipc", args, vars)?
+  let ref_words = ul.reference_argv(s, "lsipc", args, vars)?
+  let output = fp"{s.root}/missing-id.out"
+  let reference_status = process.run(process.command_argv(ref_words[0], ref_words, s.root, vars, b"", output, p"/dev/full", timeout: 5s))?
+  let reference_output = output.read_bytes()?
+  let status = process.run(process.command_argv(words[0], words, s.root, vars, b"", output, p"/dev/full", timeout: 5s))?
+  assert reference_status.exited_with(1) and status.exited_with(1)
+  assert reference_output == output.read_bytes()?
+}
+
+test test_lsipc_regression_negative_id_detail { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let out = fp"{s.root}/ipcmk.out"
+  let err = fp"{s.root}/ipcmk.err"
+  let create = process.command_argv(p"/usr/bin/ipcmk", [p"/usr/bin/ipcmk", p"-M", p"4096"], s.root, {}, b"", out, err, timeout: 5s)
+  assert process.run(create)?.exited_with(0)
+  let first = out.read_text()?.trim().fields()[-1]
+  let remove_first = process.command_argv(p"/usr/bin/ipcrm", [p"/usr/bin/ipcrm", p"-m", fp"{first}"], s.root, {}, b"", out, err, timeout: 5s)
+  defer { let _ = process.run(remove_first) }
+  assert process.run(create)?.exited_with(0)
+  let second = out.read_text()?.trim().fields()[-1]
+  let remove_second = process.command_argv(p"/usr/bin/ipcrm", [p"/usr/bin/ipcrm", p"-m", fp"{second}"], s.root, {}, b"", out, err, timeout: 5s)
+  defer { let _ = process.run(remove_second) }
+  for args in [["-m", "-i", first, "-o", "+SIZE", "-b"], ["-m", "-i", first, "-o", "+SIZE", "--"]] {
+    let detail = run_both(s, args)?
+    ul.compare(detail.reference, detail.candidate)
+  }
+  let pair = run_both(s, ["-m", "-i", "-7"])?
+  ul.compare(pair.reference, pair.candidate)
+}
+
+test test_lsipc_regression_zero_limit { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let out = fp"{s.root}/zero.out"
+  let err = fp"{s.root}/zero.err"
+  let script = """
+    set -eu
+    export LC_ALL=C TZ=UTC
+    qid=\$(/usr/bin/ipcmk -Q | awk '{print \$NF}')
+    trap '/usr/bin/ipcrm -q \"\$qid\" 2>/dev/null || true' EXIT
+    echo 0 > /proc/sys/kernel/msgmni
+    env -u LIBSMARTCOLS_JSON /usr/bin/lsipc -g -J > \"\$1/ref\"
+    env -u LIBSMARTCOLS_JSON \"\$2\" \"\$3/lsipc.xsh\" -- -g -J > \"\$1/cand\"
+    cmp \"\$1/ref\" \"\$1/cand\"
+    grep -q 'inf%' \"\$1/ref\"
+    /usr/bin/ipcrm -q \"\$qid\"
+    trap - EXIT
+    env -u LIBSMARTCOLS_JSON /usr/bin/lsipc -g -J > \"\$1/ref\"
+    env -u LIBSMARTCOLS_JSON \"\$2\" \"\$3/lsipc.xsh\" -- -g -J > \"\$1/cand\"
+    cmp \"\$1/ref\" \"\$1/cand\"
+    grep -q -- '-nan%' \"\$1/ref\"
+    
+    """
+  let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-c", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
+  let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 10s)
+  assert process.run(plan)?.exited_with(0), err.read_text()?
+}
+
+test test_lsipc_regression_terminal_ignores_columns_when_sized { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let script = uu.at(s, "columns-keeper.py")
+  uu.write(s, "columns-keeper.py", "import ctypes,sys\nlibc=ctypes.CDLL(None)\nid=libc.shmget(0,4096,0o1600)\nprint(id,flush=True)\nsys.stdin.readline()\nlibc.shmctl(id,0,None)\n")
+  let fixture = ul.start_keeper(s, script, [])?
+  defer ul.stop_keeper(fixture)
+  let args = [p"-m", p"-o", p"ID,COMMAND"]
+  for columns in [40, 80] {
+    let vars = {LC_ALL: "C", TZ: "UTC", COLUMNS: "200"}
+    let reference = contexts.terminal_reference(s, "lsipc", args, columns:, vars:)?
+    let candidate = contexts.terminal_candidate(s, "lsipc", args, columns:, vars:)?
+    assert ul.observed_equal(reference, candidate)
+  }
+}
+
+test test_lsipc_without_procfs_empty_namespace { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let out = fp"{s.root}/no-proc.out"
+  let err = fp"{s.root}/no-proc.err"
+  let script = """
+    mount -t tmpfs none /proc
+    LC_ALL=C /usr/bin/lsipc -m > \"\$1/ref\" 2> \"\$1/referr\"
+    LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- -m > \"\$1/cand\" 2> \"\$1/canderr\"
+    cmp \"\$1/ref\" \"\$1/cand\" && cmp \"\$1/referr\" \"\$1/canderr\"
+    
+    """
+  let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
+  let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 10s)
+  assert process.run(plan)?.exited_with(0), err.read_text()?
+}
+
+test test_lsipc_global_without_procfs_fails_cleanly { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let out = fp"{s.root}/no-proc-global.out"
+  let err = fp"{s.root}/no-proc-global.err"
+  let script = """
+    mount -t tmpfs none /proc
+    set +e
+    LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- -g > \"\$1/cand\" 2> \"\$1/canderr\"
+    status=\$?
+    set -e
+    test \"\$status\" = 1
+    test ! -s \"\$1/cand\"
+    printf 'lsipc: cannot read IPC limits: System V IPC tables are unavailable\\n' | cmp - \"\$1/canderr\"
+    
+    """
+  let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
+  let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 10s)
+  assert process.run(plan)?.exited_with(0), err.read_text()?
+}
+
+test test_lsipc_posix_shmem_symlink_targets { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  assert (run.capture --text mount -t tmpfs none /dev/shm).status.exited_with(0)
+  defer { run.status umount /dev/shm }
+  p"/dev/shm/link".symlink(to: p"/etc/hostname")
+  p"/dev/shm/dangle".symlink(to: p"/nonexistent-xsh-target")
+  for args in [["-M"], ["-M", "-N", "dangle"]] {
+    let pair = run_both(s, args)?
+    ul.compare(pair.reference, pair.candidate)
+  }
+}
+
+test test_lsipc_inaccessible_semaphore_elements { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let created = run.capture --text ipcmk -S 2 -p 000
+  assert created.status.exited_with(0)
+  let id = created.stdout.trim().fields()[-1]
+  defer { run.status ipcrm -s $id }
+  let script = fp"{ctx.core_dir}/lsipc.xsh"
+  let reference = run.capture --text setpriv --inh-caps=-all --bounding-set=-all /usr/bin/lsipc -s -i $id
+  let candidate = run.capture --text setpriv --inh-caps=-all --bounding-set=-all ${ctx.xsh_bin} $script -- -s -i $id
+  assert reference.status.exited_with(1) and candidate.status.exited_with(1)
+  assert reference.stdout == candidate.stdout and reference.stderr == candidate.stderr
+}
+
+test test_lsipc_global_shared_memory_overflow { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let code = "import ctypes\nl=ctypes.CDLL(None); l.shmget.argtypes=[ctypes.c_int,ctypes.c_size_t,ctypes.c_int]\nfor n in [2**62,2**62+2**61,2**62]:\n i=l.shmget(0,n,0o11600); assert i>=0; print(i)"
+  let created = run.capture --text python3 -c $code
+  assert created.status.exited_with(0)
+  let ids = created.stdout.fields()
+  defer { for id in ids { run.status ipcrm -m $id } }
+  assert ids.len() == 3
+  for args in [["-g"], ["-g", "-m"]] {
+    let pair = run_both(s, args)?
+    ul.compare(pair.reference, pair.candidate)
+  }
+}
+
+
+test test_lsipc_missing_global_limits { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let out = fp"{s.root}/limits.out"
+  let err = fp"{s.root}/limits.err"
+  let script = """
+    mount -t tmpfs none /proc/sys/fs/mqueue
+    for args in '-g' '-g -Q'; do
+      LC_ALL=C /usr/bin/lsipc \$args > \"\$1/ref\"
+      LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- \$args > \"\$1/cand\"
+      cmp \"\$1/ref\" \"\$1/cand\"
+    done
+    mount -t tmpfs none /proc/sys
+    for mode in -q -Q -m -s; do
+      status=0; LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- -g \$mode > \"\$1/cand\" 2> \"\$1/canderr\" || status=\$?
+      test \"\$status\" = 1 && test ! -s \"\$1/cand\"
+      grep -q '/proc/sys/' \"\$1/canderr\" && ! grep -q 'err\\[runtime' \"\$1/canderr\"
+    done
+    
+    """
+  let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
+  let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 30s)
+  assert process.run(plan)?.exited_with(0), err.read_text()?
+}
+
+
+test test_lsipc_global_page_sum_exceeds_int { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let code = """
+    import ctypes, os, subprocess, sys
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.shmget.argtypes = [ctypes.c_int, ctypes.c_size_t, ctypes.c_int]
+    ids = []
+    try:
+     for _ in range(4097):
+      ident = libc.shmget(0, 2**63-1, 0o11600)
+      assert ident >= 0, ctypes.get_errno()
+      ids.append(ident)
+     result = subprocess.run([sys.argv[1], sys.argv[2] + '/lsipc.xsh', '--', '-g', '-m', '-b', '--raw', '-o', 'RESOURCE,USED'], text=True, capture_output=True)
+     assert result.returncode == 0, result.stderr
+     rows = dict(line.split() for line in result.stdout.splitlines()[1:])
+     assert int(rows['SHMALL']) == 4097 * (2**63-1) // os.sysconf('SC_PAGE_SIZE'), rows
+    finally:
+     for ident in ids: assert libc.shmctl(ident, 0, None) == 0
+    
+    """
+  uu.write(s, "large-pages.py", code)
+  let script = "echo 4097 > /proc/sys/kernel/shmmni\nexec python3 \"$1/large-pages.py\" \"$2\" \"$3\"\n"
+  let out = fp"{s.root}/pages.out"
+  let err = fp"{s.root}/pages.err"
+  let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
+  let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 120s)
+  assert process.run(plan)?.exited_with(0), err.read_text()?
+}
+
+
+test test_lsipc_proc_subset_diagnostic { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let out = fp"{s.root}/subset.out"
+  let err = fp"{s.root}/subset.err"
+  let script = """
+    mount -t proc -o subset=pid proc /proc
+    LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- -m > \"\$1/cand\" 2> \"\$1/canderr\"
+    test ! -s \"\$1/cand\" && test ! -s \"\$1/canderr\"
+    status=0; LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- -g -m > \"\$1/cand\" 2> \"\$1/canderr\" || status=\$?
+    test \"\$status\" = 1 && test ! -s \"\$1/cand\"
+    grep -q 'System V IPC tables are unavailable' \"\$1/canderr\" && ! grep -q 'procfs is not mounted' \"\$1/canderr\"
+    
+    """
+  let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
+  let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 10s)
+  assert process.run(plan)?.exited_with(0), err.read_text()?
+}
+
+
+test test_lsipc_missing_system_v_table { |ctx|
+  return when ul.rerun_ipc_isolated(ctx)
+  ul.require_private_namespace()
+  let s = uu.scene(ctx)?
+  let out = fp"{s.root}/tables.out"
+  let err = fp"{s.root}/tables.err"
+  let script = """
+    mount -t tmpfs none /proc/sysvipc
+    for mode in -m -q -s; do
+      LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- \$mode > \"\$1/cand\" 2> \"\$1/canderr\"
+      test ! -s \"\$1/cand\" && test ! -s \"\$1/canderr\"
+      status=0; LC_ALL=C \"\$2\" \"\$3/lsipc.xsh\" -- -g \$mode > \"\$1/cand\" 2> \"\$1/canderr\" || status=\$?
+      test \"\$status\" = 1 && test ! -s \"\$1/cand\"
+      grep -q 'System V IPC tables are unavailable' \"\$1/canderr\"
+    done
+    
+    """
+  let argv = [p"/usr/bin/unshare", p"-i", p"-m", p"-p", p"-f", p"--mount-proc", p"--propagation", p"private", p"/bin/sh", p"-ec", fp"{script}", p"test", s.root, s.ctx.xsh_bin, s.ctx.core_dir]
+  let plan = process.command_argv(p"/usr/bin/unshare", argv, s.root, {}, b"", out, err, timeout: 10s)
+  assert process.run(plan)?.exited_with(0), err.read_text()?
 }

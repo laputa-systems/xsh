@@ -50,21 +50,22 @@ pure code_point(character: Str) -> Int {
 
 pure escape_unsafe(character: Str) -> Str {
   let code = code_point(character)
-  if code == 10 { return "\\n" }
-  if code == 13 { return "\\r" }
-  if code == 9 { return "\\t" }
-  if code < 128 { return f"\\x{hex_digit(code / 16)}{hex_digit(code % 16)}" }
+  return "\\n" when code == 10
+  return "\\r" when code == 13
+  return "\\t" when code == 9
+  return f"\\x{hex_digit(code / 16)}{hex_digit(code % 16)}" when code < 128
   f"\\u{{{hex_digit(code / 4096 % 16)}{hex_digit(code / 256 % 16)}{hex_digit(code / 16 % 16)}{hex_digit(code % 16)}}}"
 }
 
 pure escape_text(text: Str, hits: List[Hit]) -> Str {
-  var pieces: List[Str] = []
   var position = 0
-  for hit in hits {
-    pieces += [text.byte_slice(position, hit.start - position), escape_unsafe(hit.text)]
-    position = hit.end
+  let pieces: List[Str] = collect {
+    for hit in hits {
+      yield @[text.byte_slice(position, hit.start - position), escape_unsafe(hit.text)]
+      position = hit.end
+    }
+    yield text.byte_slice(position)
   }
-  pieces += [text.byte_slice(position)]
   pieces.join("")
 }
 
@@ -75,17 +76,17 @@ pure escape_text(text: Str, hits: List[Hit]) -> Str {
 ## `ESCAPED_LIMIT` bytes.
 export pure escape(data: Bytes) -> Str? {
   let decoded = data.utf8()
-  if decoded is Err(_) { return null }
+  return null when decoded is Err(_)
   let text = decoded ?? ""
   let quoted = text.replace("\\", with: "\\\\").replace("\"", with: "\\\"")
   let hits = UNSAFE.find(quoted)
-  if hits.len() > ESCAPE_LIMIT { return null }
+  return null when hits.len() > ESCAPE_LIMIT
   let escaped = if hits.is_empty() { quoted } else { escape_text(quoted, hits) }
   if escaped.byte_len() > ESCAPED_LIMIT { null } else { escaped }
 }
 
 pure boundary(content: Bytes, limit: Int) -> Int {
-  if content.len() <= limit { return content.len() }
+  return content.len() when content.len() <= limit
   var end = limit
   var steps = 0
   while end > 0 and steps < 3 and (content.byte_at(end) ?? 0) / 64 == 2 {
@@ -96,20 +97,20 @@ pure boundary(content: Bytes, limit: Int) -> Int {
 }
 
 pure number_field(name: Str, value: Int?) -> Str {
-  if value == null { return f"{name}=-" }
-  f"{name}={value ?? 0}"
+  return f"{name}=-" when value == null
+  f"{name}={value}"
 }
 
 pure text_field(name: Str, value: Str?) -> Str {
-  if value == null { return f"{name}=-" }
-  let raw = bytes.from_text(value ?? "")
+  return f"{name}=-" when value == null
+  let raw = bytes.from_text(value)
   f"{name}=\"{escape(raw) ?? raw.base64()}\""
 }
 
 pure payload_field(content: Bytes) -> Str {
   let escaped = escape(content)
-  if escaped == null { return f"payload_base64=\"{content.base64()}\"" }
-  f"msg=\"{escaped ?? ""}\""
+  return f"payload_base64=\"{content.base64()}\"" when escaped == null
+  f"msg=\"{escaped}\""
 }
 
 ## Renders `entry` as one line without a terminator. `cut` counts payload bytes

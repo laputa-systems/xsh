@@ -87,9 +87,7 @@ proc start(s: uu.Scene, args: List[Str], held_stdin = false) [fs, process, env, 
 }
 
 proc alive(p: Live) [fs, process, error] {
-  process.kill(p.child.pid, signal: "0")
-  let stat = fp"/proc/{p.child.pid}/stat".read_text()?
-  assert ") Z " not in stat and ") X " not in stat, "tail must remain alive"
+  assert process.wait_timeout([p.child], 0ms)? == null, "tail must remain alive"
   Ok()
 }
 
@@ -299,6 +297,7 @@ test test_uu_tail_oversized_num { |ctx|
 
 # origin: uutils test_tail::test_permission_denied
 test test_uu_tail_permission_denied { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = scene(ctx)?
   uu.touch(s, "unreadable")
   uu.set_mode(s, "unreadable", 0o000)
@@ -309,6 +308,7 @@ test test_uu_tail_permission_denied { |ctx|
 
 # origin: uutils test_tail::test_permission_denied_is_not_reported_as_not_found
 test test_uu_tail_permission_denied_is_not_reported_as_not_found { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = scene(ctx)?
   uu.mkdir(s, "noexec")
   uu.touch(s, "noexec/file")
@@ -322,6 +322,7 @@ test test_uu_tail_permission_denied_is_not_reported_as_not_found { |ctx|
 
 # origin: uutils test_tail::test_permission_denied_multiple
 test test_uu_tail_permission_denied_multiple { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = scene(ctx)?
   uu.touch(s, "file1")
   uu.touch(s, "file2")

@@ -1,5 +1,6 @@
 ##! Native ports of the frozen uutils date integration tests.
 
+use support.requires
 use support.uu
 
 # The upstream locale guard checks the host locale utility's UTF-8 charmap.
@@ -411,6 +412,7 @@ test test_uu_date_date_for_file_mtime { |ctx|
 
 # origin: uutils test_date::test_date_for_file_with_non_utf8_path
 test test_uu_date_date_for_file_with_non_utf8_path { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   let file = uu.at_bytes(s, b"file_\xff\xfe.txt")?
   file.write("")
@@ -421,6 +423,7 @@ test test_uu_date_date_for_file_with_non_utf8_path { |ctx|
 
 # origin: uutils test_date::test_date_for_no_permission_file
 test test_uu_date_date_for_no_permission_file { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = uu.scene(ctx)?
   uu.touch(s, "file-no-perm-1")
   uu.set_mode(s, "file-no-perm-1", 0o222)

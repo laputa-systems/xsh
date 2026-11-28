@@ -1,10 +1,9 @@
 use core.lib.syslog_limit as limit
 
-const SECOND = 1000000
 const TIGHT = limit.Config(sender_rate: 10, sender_burst: 5, global_rate: 1000, global_burst: 1000)
 
 proc plain(uid: Int, pid: Int) -> limit.Datagram {
-  limit.Datagram(sender: limit.Sender(uid: uid, pid: pid), oversize: false, control_truncated: false, rights: 0)
+  limit.Datagram(sender: limit.Sender(uid:, pid:), oversize: false, control_truncated: false, rights: 0)
 }
 
 proc dropped_total(l: limit.Limiter) -> Int {
@@ -90,7 +89,7 @@ test test_oversize_truncated_control_and_descriptor_datagrams_drop_without_using
   }
   assert l.counters.oversize == 100 and l.counters.control_truncated == 100 and l.counters.rights == 100
   assert l.counters.accepted == 0 and l.counters.offered == 300
-  assert l.senders.len() == 0
+  assert l.senders.is_empty()
   assert limit.admit(l, plain(1, 7), 0).accepted
 }
 

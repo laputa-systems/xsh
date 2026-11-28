@@ -21,6 +21,8 @@ pub(crate) fn handles(op: RuntimeOp) -> bool {
             | RuntimeOp::UnixTtyname
             | RuntimeOp::UnixControllingTty
             | RuntimeOp::UnixOpenFd
+            | RuntimeOp::UnixFdInfo
+            | RuntimeOp::UnixSetFdFlags
             | RuntimeOp::UnixCloseFd
             | RuntimeOp::UnixOpenPty
             | RuntimeOp::UnixTtyTable
@@ -39,6 +41,8 @@ pub(crate) fn call(op: RuntimeOp, args: &Args<'_>) -> Result<Value, RuntimeError
         RuntimeOp::UnixTtyname => ttyname(args),
         RuntimeOp::UnixControllingTty => controlling_tty(args),
         RuntimeOp::UnixOpenFd => open_fd(args),
+        RuntimeOp::UnixFdInfo => fd_info(args),
+        RuntimeOp::UnixSetFdFlags => set_fd_flags(args),
         RuntimeOp::UnixCloseFd => close_fd(args),
         RuntimeOp::UnixOpenPty => open_pty(args),
         RuntimeOp::UnixTtyTable => Ok(tty_table()),
@@ -176,6 +180,41 @@ fn open_flag(name: &str, span: Span) -> Result<rustix::fs::OFlags, RuntimeError>
             ));
         }
     })
+}
+
+fn status_names(flags: rustix::fs::OFlags, span: Span) -> Vec<Value> {
+    let mut names = vec![];
+    for name in ["direct", "noatime", "nofollow", "directory", "dsync", "sync", "append", "nonblock", "noctty"] {
+        if let Ok(flag) = open_flag(name, span)
+            && flags.contains(flag)
+        {
+            names.push(Value::Str(name.into()));
+        }
+    }
+    names
+}
+
+fn fd_info(args: &Args<'_>) -> Result<Value, RuntimeError> {
+    let fd = borrow(fd_arg(args, 0, 0)?);
+    let flags = rustix::fs::fcntl_getfl(fd).map_err(|e| host_error("unix-fd-info", e, args.span()))?;
+    let stat = rustix::fs::fstat(fd).map_err(|e| host_error("unix-fd-info", e, args.span()))?;
+    let mode = flags & rustix::fs::OFlags::ACCMODE;
+    ok(Value::Record(RecordMap::from([
+        (key("access"), Value::Str(if mode == rustix::fs::OFlags::WRONLY { "write" } else if mode == rustix::fs::OFlags::RDWR { "read_write" } else { "read" }.into())),
+        (key("flags"), Value::List(status_names(flags, args.span()))),
+        (key("dev"), Value::Int(stat.st_dev as i64)),
+        (key("ino"), Value::Int(stat.st_ino as i64)),
+    ])))
+}
+
+fn set_fd_flags(args: &Args<'_>) -> Result<Value, RuntimeError> {
+    let fd = borrow(fd_arg(args, 0, 0)?);
+    let mut flags = rustix::fs::OFlags::empty();
+    for name in args.strs(1)? {
+        flags |= open_flag(&name, args.span())?;
+    }
+    rustix::fs::fcntl_setfl(fd, flags).map_err(|e| host_error("unix-set-fd-flags", e, args.span()))?;
+    ok(Value::Unit)
 }
 
 /// Closes a descriptor opened by `unix.open_fd` or `unix.open_pty`. The
@@ -461,6 +500,9 @@ struct Char {
     sane: u8,
 }
 
+/// The control-character value that disables a character (`_POSIX_VDISABLE`).
+const VDISABLE: u8 = if cfg!(target_vendor = "apple") { 0xff } else { 0 };
+
 const CHARS: &[Char] = &[
     Char {
         name: "intr",
@@ -490,12 +532,12 @@ const CHARS: &[Char] = &[
     Char {
         name: "eol",
         index: libc::VEOL,
-        sane: 0,
+        sane: VDISABLE,
     },
     Char {
         name: "eol2",
         index: libc::VEOL2,
-        sane: 0,
+        sane: VDISABLE,
     },
     #[cfg(any(target_os = "linux", target_os = "android"))]
     Char {
@@ -518,6 +560,10 @@ const CHARS: &[Char] = &[
         index: libc::VSUSP,
         sane: 26,
     },
+    #[cfg(target_vendor = "apple")]
+    Char { name: "dsusp", index: 11, sane: 25 },
+    #[cfg(target_vendor = "apple")]
+    Char { name: "status", index: 18, sane: 20 },
     Char {
         name: "rprnt",
         index: libc::VREPRINT,
@@ -551,10 +597,17 @@ const CHARS: &[Char] = &[
 ];
 
 /// The baud rates `stty` accepts by name; any of them can be a terminal speed.
+#[cfg(not(target_vendor = "apple"))]
 const SPEEDS: &[i64] = &[
     0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400, 57600,
     115200, 230400, 460800, 500000, 576000, 921600, 1000000, 1152000, 1500000, 2000000, 2500000,
     3000000, 3500000, 4000000,
+];
+
+#[cfg(target_vendor = "apple")]
+const SPEEDS: &[i64] = &[
+    0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 7200, 9600,
+    14400, 19200, 28800, 38400, 57600, 76800, 115200, 230400,
 ];
 
 fn tty_table() -> Value {
@@ -682,6 +735,8 @@ const COMBINATIONS: &[(&str, &[&str], &[(&str, i64)])] = &[
             ("start", 17),
             ("stop", 19),
             ("susp", 26),
+            ("dsusp", 25),
+            ("status", 20),
             ("rprnt", 18),
             ("werase", 23),
             ("lnext", 22),
@@ -731,7 +786,8 @@ fn tty_mode(args: &Args<'_>) -> Result<Value, RuntimeError> {
         modes.flag(flag);
     }
     for (name, value) in *chars {
-        modes.char(name, *value);
+        let value = if (*name == "eol" || *name == "eol2") && *value == 0 { i64::from(VDISABLE) } else { *value };
+        modes.char(name, value);
     }
     let mut fields = record.clone();
     fields.insert(key("iflag"), Value::Int(modes.iflag as i64));
@@ -760,4 +816,49 @@ pub(crate) fn derive(fields: &mut RecordMap, iflag: u64, lflag: u64) {
         ),
     );
     fields.insert(key("crnl"), Value::Bool(input(libc::ICRNL)));
+}
+
+#[cfg(test)]
+mod fd_status_tests {
+    use super::*;
+    use crate::runtime::value::ResultValue;
+    use crate::source::SourceId;
+    use std::os::fd::AsRawFd;
+
+    fn read(fd: i32) -> RecordMap {
+        let values = [Some(Value::Int(i64::from(fd)))];
+        let args = Args::new(RuntimeOp::UnixFdInfo, &values, Span::at(SourceId::new(0), 0));
+        match fd_info(&args).unwrap() {
+            Value::Result(ResultValue::Ok(value)) => match *value { Value::Record(record) => record, _ => panic!("expected record") },
+            _ => panic!("expected success"),
+        }
+    }
+
+    fn set(fd: i32, names: &[&str]) -> Result<Value, RuntimeError> {
+        let values = [Some(Value::Int(i64::from(fd))), Some(Value::List(names.iter().map(|name| Value::Str((*name).into())).collect()))];
+        let args = Args::new(RuntimeOp::UnixSetFdFlags, &values, Span::at(SourceId::new(0), 0));
+        set_fd_flags(&args)
+    }
+
+    #[test]
+    fn fd_status_round_trip_pipe_and_file() {
+        let (pipe, _) = rustix::pipe::pipe().unwrap();
+        let file = std::fs::File::open("Cargo.toml").unwrap();
+        for fd in [pipe.as_raw_fd(), file.as_raw_fd()] {
+            let before = read(fd);
+            assert!(matches!(before.get("access"), Some(Value::Str(s)) if s.as_ref() == "read"));
+            set(fd, &["nonblock"]).unwrap();
+            let after = read(fd);
+            assert!(matches!(after.get("flags"), Some(Value::List(flags)) if flags.iter().any(|v| matches!(v, Value::Str(s) if s.as_ref() == "nonblock"))));
+            assert_eq!(format!("{:?}", before.get("dev")), format!("{:?}", after.get("dev")));
+            assert_eq!(format!("{:?}", before.get("ino")), format!("{:?}", after.get("ino")));
+            set(fd, &[]).unwrap();
+            let cleared = read(fd);
+            assert!(matches!(cleared.get("flags"), Some(Value::List(flags)) if !flags.iter().any(|v| matches!(v, Value::Str(s) if s.as_ref() == "nonblock"))));
+            assert!(set(fd, &["unknown"]).is_err());
+            assert!(set(fd, &["read"]).is_err());
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            assert!(set(fd, &["direct"]).is_err());
+        }
+    }
 }

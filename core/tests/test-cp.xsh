@@ -1,3 +1,4 @@
+use support.requires
 use support.uu
 
 test test_cp_file_and_recursive_dir { |ctx|
@@ -230,7 +231,9 @@ test test_cp_interactive_decline_and_accept { |ctx|
   assert declined.stderr == f"cp: overwrite '{dest}'? "
   let yes = fp"{root}/yes"
   yes.write("y\n")
-  run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- -i $source $dest < $yes
+  let accepted = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- -i $source $dest < $yes
+  assert accepted.status.exited_with(0)
+  assert accepted.stderr == f"cp: overwrite '{dest}'? "
   assert dest.read_text()? == "new"
 }
 
@@ -392,7 +395,9 @@ test test_cp_option_order_and_equals_validation { |ctx|
   dest.write("old")
   let input = fp"{root}/input"
   input.write("y\n")
-  run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- -n -i $source $dest < $input
+  let prompted = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- -n -i $source $dest < $input
+  assert prompted.status.exited_with(0)
+  assert prompted.stderr == f"cp: overwrite '{dest}'? "
   assert dest.read_text()? == "new"
   source.write("changed")
   run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- -i -n $source $dest < $input
@@ -516,6 +521,7 @@ test test_cp_recursive_fifo_replaces_existing_destination_file { |ctx|
 }
 
 test test_cp_undecodable_operands_reach_the_kernel_unchanged { |ctx|
+  requires.raw_filenames(ctx)
   let root = test.temp_dir(ctx, name: "cp-raw-operands")?
   let source = bytes.concat([root.bytes(), b"/raw-\xff"]) as Path
   source.write("raw\n")
@@ -644,6 +650,7 @@ test test_cp_explicit_missing_security_context_fails { |ctx|
 }
 
 test test_cp_recursive_preserves_non_utf8_child_paths { |ctx|
+  requires.raw_filenames(ctx)
   let root = test.temp_dir(ctx, name: "cp-path-bytes")?
   let source = fp"{root}/source"
   source.mkdir()
@@ -873,7 +880,8 @@ test test_cp_debug_reports_copy_policy_statuses { |ctx|
   let automatic = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- --debug --reflink=auto $source fp"{root}/automatic"
   assert automatic.status.ok
   assert automatic.stdout.starts_with(f"'{source}' -> '{root}/automatic'\n")
-  assert automatic.stdout.find("copy offload: unknown, reflink: Operation not supported, sparse detection: no") != null
+  let automatic_debug = if system.uname()?.sysname == "Linux" { "copy offload: unknown, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  assert automatic.stdout.find(automatic_debug) != null, automatic.stdout
 
   let sparse = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- --debug --sparse=always --reflink=never $source fp"{root}/sparse"
   assert sparse.status.ok
@@ -887,7 +895,8 @@ test test_cp_debug_reports_copy_policy_statuses { |ctx|
   small_source.write("data")
   let small = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- --debug $small_source fp"{root}/small-copy"
   assert small.status.ok
-  assert small.stdout.find("copy offload: yes, reflink: Operation not supported, sparse detection: no") != null
+  let small_debug = if system.uname()?.sysname == "Linux" { "copy offload: yes, reflink: Operation not supported, sparse detection: no" } else { "copy offload: unknown, reflink: unknown, sparse detection: no" }
+  assert small.stdout.find(small_debug) != null, small.stdout
 
   let holes_source = fp"{root}/holes"
   holes_source.write("")
@@ -986,7 +995,7 @@ test test_cp_gnu_option_conflicts_and_destination_lookup_errors { |ctx|
   uu.fails(backup)
   uu.stderr_is(backup, "cp: --backup is mutually exclusive with -n or --update=none-fail\nTry 'cp --help' for more information.\n")
   for flags in [[], ["--attributes-only"]] {
-    let result = uu.invoke(s, "cp", flags + ["source", "/dev/null/n.txt"])?
+    let result = uu.invoke(s, "cp", [@flags, "source", "/dev/null/n.txt"])?
     uu.fails(result)
     uu.stderr_is(result, "cp: cannot stat '/dev/null/n.txt': Not a directory\n")
   }

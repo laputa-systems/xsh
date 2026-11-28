@@ -54,14 +54,12 @@ pure triple(n: Int) -> Int {
 
 pure parse_number(value: Int) -> Int {
   var parsed_value = 0
-  match f"{value}".parse_int() {
-    Ok(parsed) => {
-      parsed_value = parsed
-    }
-    Err(_) => {
-      parsed_value = -1
-    }
+  if let Ok(parsed) = f"{value}".parse_int() {
+    parsed_value = parsed
+  } else {
+    parsed_value = -1
   }
+
   parsed_value
 }
 
@@ -72,36 +70,32 @@ pure empty_callback_count() -> Int {
 
 pure floor_computed_float(value: Float) -> Int {
   var result = 0
-  match (value + 0.5).floor() {
-    Ok(rounded) => {
-      result = rounded
-    }
-    Err(_) => {
-      result = -1
-    }
+  if let Ok(rounded) = (value + 0.5).floor() {
+    result = rounded
+  } else {
+    result = -1
   }
+
   result
 }
 
 pure parse_computed_string(value: Int) -> Int {
   var result = 0
-  match (f"{value}" + "").parse_int() {
-    Ok(parsed) => {
-      result = parsed
-    }
-    Err(_) => {
-      result = -1
-    }
+  if let Ok(parsed) = (f"{value}" + "").parse_int() {
+    result = parsed
+  } else {
+    result = -1
   }
+
   result
 }
 
 proc callback_from_map(callbacks: Map[Scale]) [error] -> Result[Int] {
   match callbacks.get("double") {
     Ok(selected) => {
-      return Ok(selected(4))
+      Ok(selected(4))
     }
-    Err(failure) => { return Err(failure) }
+    Err(failure) => { Err(failure) }
   }
 }
 
@@ -109,18 +103,18 @@ proc callback_from_literal_map() [error] -> Result[Int] {
   let callbacks: Map[Str, Scale] = {["double"]: double}
   match callbacks.get("double") {
     Ok(selected) => {
-      return Ok(selected(4))
+      Ok(selected(4))
     }
-    Err(failure) => { return Err(failure) }
+    Err(failure) => { Err(failure) }
   }
 }
 
 proc callback_from_record(callbacks: CallbackRecord) [error] -> Result[Int] {
   match callbacks.get("double") {
     Ok(selected) => {
-      return Ok(selected(4))
+      Ok(selected(4))
     }
-    Err(failure) => { return Err(failure) }
+    Err(failure) => { Err(failure) }
   }
 }
 
@@ -141,17 +135,17 @@ pure apply_optional_intermediate(container: OptionalHolder) -> Int {
 }
 
 pure apply_optional_nested(container: OptionalNestedHolder) -> Int {
-  return if container.inner != null and container.inner.holder != null {
+  if container.inner != null and container.inner.holder != null {
     container.inner.holder.callback(4)
   } else { 0 }
 }
 
 pure apply_optional_expr_if(holder: Holder?) -> Int {
-  return if holder != null { holder.callback(4) } else { 0 }
+  if holder != null { holder.callback(4) } else { 0 }
 }
 
 pure apply_optional_intermediate_expr_if(container: OptionalHolder) -> Int {
-  return if container.holder != null { container.holder.callback(4) } else { 0 }
+  if container.holder != null { container.holder.callback(4) } else { 0 }
 }
 
 pure apply_optional_while(holder: Holder?) -> Int {
@@ -173,11 +167,11 @@ pure apply_optional_intermediate_while(container: OptionalHolder) -> Int {
 }
 
 pure apply_optional_and_true(holder: Holder?, flag: Bool) -> Int {
-  return if holder != null and flag { holder.callback(4) } else { 0 }
+  if holder != null and flag { holder.callback(4) } else { 0 }
 }
 
 pure apply_optional_or_false(holder: Holder?, flag: Bool) -> Int {
-  return if holder == null or flag { 0 } else { holder.callback(4) }
+  if holder == null or flag { 0 } else { holder.callback(4) }
 }
 
 pure apply_optional_sibling_write(holder: Holder?, flag: Bool) -> Int {

@@ -375,7 +375,7 @@ denominator or retained table, and do not mix it with practical-cohort results.
 | Eligible | 693 local annotations and 2,190 private parameter, return, and effect annotations |
 | Accepted view | 499 locals and 541 internal annotations removed; 149 `Map[...] = {}` annotations and all 202 private effect clauses retained |
 | Historical goals | 95% of locals and 85% of internal annotations, both unmet and unchanged |
-| Retained table and recipe | `15243e97f6fd751016ab28690ada2cadb6fc973a` (`dev/consolidation/typing-corpus/retained.tsv` at that commit). The current `retained.tsv` and `witnesses.tsv` belong to a later 877-removal checkpoint and are not 1,040 evidence |
+| Retained table and recipe | `15243e97f6fd751016ab28690ada2cadb6fc973a` (the retained table at that commit). The current `retained.tsv` and `witnesses.tsv` belong to a later 877-removal checkpoint and are not 1,040 evidence |
 | Sources | XSH `ddc17d3d53c819c343f9ecaa738ac67d59e9033a`, Laputa `ca658ce1da9d89c55209c25268dfdf687ff4fdc6` |
 | View digests | Original `e3429dcf2abe9524754a28458651443bc56523b50130268a1c1ff44c03e36899`, reduced `b67b498467a1dfe613573690288a8c514b9c03d0f895a4a3b20e4fd3b55968f9`, each 14,287 entries |
 | Accepting compiler | `0fe1469d1808b5f963bd841165af6c10f2c3e93b`, tree `79fdb956ee01e3bf4cced9b85ff109bcb8b7d662`. Products: `xsh` `38b848c828591d6aa46a902d0404dfe42298e36cc2a6c6512eb2af9c1f460736`, `xsht` `23ca0dd9ccb8b9723f41d199ab41d4a242c90c96277ce83e13b002e67b23a2b2` |
@@ -395,14 +395,14 @@ scratch="$PWD/.work/tmp/performance-inference-audit"
 mkdir -p "$scratch/original/xsh" "$scratch/original/laputa"
 git archive ddc17d3d53c819c343f9ecaa738ac67d59e9033a | tar -x -C "$scratch/original/xsh"
 git -C "$LAPUTA_ROOT" archive ca658ce1da9d89c55209c25268dfdf687ff4fdc6 | tar -x -C "$scratch/original/laputa"
-git show 15243e97:dev/consolidation/typing-corpus/retained.tsv > "$scratch/retained-1040.tsv"
-python3 dev/consolidation/typing-corpus/cohort.py \
+git show 15243e97:dev/""consolidation/typing-corpus/retained.tsv > "$scratch/retained-1040.tsv"
+python3 dev/performance/corpus/typing/cohort.py \
   "$scratch/original" --reduced "$scratch/reduced-1040" --retain "$scratch/retained-1040.tsv"
-python3 dev/consolidation/typing-corpus/apply_witness_fixture.py \
+python3 dev/performance/corpus/typing/apply_witness_fixture.py \
   "$scratch/original/xsh" "$scratch/reduced-1040/xsh"
-python3 dev/consolidation/typing-corpus/validate.py \
+python3 dev/performance/corpus/typing/validate.py \
   "$scratch/original" "$scratch/reduced-1040" --retain "$scratch/retained-1040.tsv"
-python3 dev/consolidation/typing-corpus/view_digest.py \
+python3 dev/performance/corpus/typing/view_digest.py \
   "$scratch/original" "$scratch/reduced-1040"
 ```
 
@@ -689,3 +689,63 @@ well as the shared effect-probe/check and lowering work; it is not a single
 self-time hotspot. The existing qualification work classifies the 67 callable
 and 90 body differences as expected generalizations, with no body drift; that
 classification does not establish runtime equivalence.
+
+## AWK startup scope snapshots
+
+On 2026-11-16, a pinned `xsh-test` image built base `86eb5be6c` and the
+candidate with release O2, thin LTO and `x86_64-unknown-linux-musl`. Five
+interleaved runs of `xsh core/awk.xsh -- 'BEGIN{print 1}'` each printed `1`.
+Median user-mode instructions fell from 9,250,487,864 to 8,790,692,380
+(4.97%; ranges 9,249,947,646–9,252,381,021 and
+8,790,564,451–8,791,764,871). Median wall time was 2.25 s to 2.00 s
+(ranges 2.22–2.44 s and 1.97–2.39 s); median peak RSS was 145,976 to
+90,224 KiB. Readiness checks exited 0 before and after each run, although
+another native suite was active on the host. Block exit snapshots now exist
+only for branch joins, and cloned checker scopes share bindings until written.
+The 40% instruction target remains unmet. The remaining profile is distributed
+across arena access, copies, allocation and checker work; a persistent checked
+module cache, with source and dependency invalidation, is a possible larger
+change rather than part of this optimization.
+
+A follow-up profile used the same image and target with release line tables and
+frame pointers. `perf record --call-graph fp` captured 1,772 samples, with no
+lost samples. Inclusive frames overlap: module effect/origin convergence was
+83.94% of sampled cycles, function-body checking 66.22%, generalization
+preparation 10.47%, compact preparation 9.14%, runtime verification 5.48%,
+scheme verification 3.78%, and parse/load 1.75%. A debugger breakpoint at
+the convergence loop observed six passes for `xsht check core/lib/awk.xsh`;
+frontend counters recorded 1,146 body-check entries for 191 lowered functions.
+
+Five interleaved standalone checks gave these median user instructions per
+source line: sed 659,256 (2,032 lines), sort 595,173 (2,880), system report
+619,660 (3,757), and awk 1,792,654 (4,880). Each check includes its imports and
+lowering, and the programs differ, so this comparison does not prove a scaling
+law. Readiness checks passed, while a profiling build and other host work were
+active. Avoiding whole-module replay would require a dependency-driven
+convergence design that preserves checked facts and invalidates affected
+callers, recursive components, and loop headers when their summaries change.
+
+## Stream origin transfer closure
+
+On 2026-11-17, the pinned `xsh-test` image built base `6c6c6eb4b` and the
+candidate with release O2, thin LTO and `x86_64-unknown-linux-musl`. Five
+interleaved runs per side of `xsh core/awk.xsh -- 'BEGIN{print 1}'` ran under
+`perf stat -e instructions:u` in the image. Every run printed `1` and exited
+0; `perf-gate-ready` before and `perf-gate-ready -1` after each run exited 0.
+Median user instructions fell from 8,779,719,911 to 4,341,541,422 (50.55%);
+ranges were 8,779,701,587–8,779,745,724 and 4,341,460,277–4,341,617,745.
+
+Debugger counters on `xsht check core/lib/awk.xsh` observed six program checks
+and 2,310 function-check entries at base, versus two and 770 for the candidate.
+The transfer closure advances stream origins between probes. Since
+`8d613d1a7` the checked pass closes the transfers itself whenever effects are
+settled, including when a widened loop header read no other declaration's
+provisional summary, and on a fixpoint resolves every expression and
+statement origin against the closed summaries in one sweep, so no confirming
+round runs. Every origin-dependent decision in a recording pass either ignores
+unresolved transfer parts or rejects the closure, so a fixpoint means the
+first round already made the decisions a second would. The old rounds remain
+when the closure reaches no fixpoint, an origin does not resolve, or the pass
+reported a diagnostic. On Laputa's `pm --help` this removed the second round
+from 5 of 36 module checks: 3.49G to 3.13G instructions (-10.3%), with
+byte-identical diagnostics over 1,574 corpus files.

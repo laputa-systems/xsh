@@ -3898,9 +3898,9 @@ export proc collect_from_root(
   architecture: Str,
   page_size_bytes: Int,
   clock_ticks_per_second: Int,
-  selected: Str = "",
-  sensitive: Bool = false,
-  include_local_mount_usage: Bool = false,
+  selected = "",
+  sensitive = false,
+  include_local_mount_usage = false,
 ) [fs, time, error] -> Result[report.SystemReport, Error] {
   if page_size_bytes <= 0 or clock_ticks_per_second <= 0 {
     return Err(
@@ -4181,8 +4181,8 @@ export type SystemReportLiveCollector = module {
 
 ## Collects the current process-visible Linux view and eligible local mount capacity.
 export proc collect_live(
-  selected: Str = "",
-  sensitive: Bool = false,
+  selected = "",
+  sensitive = false,
 ) [fs, process, env, time, error] -> Result[report.SystemReport, Error] {
   let uname = system.uname()?
   if uname.sysname != "Linux" {

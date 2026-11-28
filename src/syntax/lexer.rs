@@ -9,6 +9,8 @@ use crate::syntax::token::{Keyword, TokenKind, TokenTable, TokenTableBuilder, To
 pub struct CompactLexerOutput {
     pub token_table: TokenTable,
     pub diagnostics: Vec<Diagnostic>,
+    pub(crate) quoted: Vec<(usize, literal::QuotedLiteral)>,
+    pub(crate) token_ends: Vec<u32>,
     _symbols: SymbolOwner,
 }
 
@@ -22,6 +24,8 @@ pub struct Lexer<'a> {
     // A scanner only walks token boundaries: it records no tokens and interns
     // no names, so it can run without a symbol owner.
     scan_only: bool,
+    quoted: Vec<(usize, literal::QuotedLiteral)>,
+    token_ends: Vec<u32>,
 }
 
 /// How the tokens after an f-string `{` end.
@@ -72,6 +76,8 @@ pub(crate) fn interpolation_end(source: &str, start: usize) -> InterpolationEnd 
         diagnostics: Vec::new(),
         symbols: SymbolOwner::new(),
         scan_only: true,
+        quoted: Vec::new(),
+        token_ends: Vec::new(),
     };
     let mut depth = 0usize;
     loop {
@@ -127,6 +133,8 @@ impl<'a> Lexer<'a> {
             diagnostics: Vec::new(),
             symbols,
             scan_only: false,
+            quoted: Vec::new(),
+            token_ends: Vec::with_capacity(estimated_tokens),
         }
     }
 
@@ -136,6 +144,8 @@ impl<'a> Lexer<'a> {
         CompactLexerOutput {
             token_table: std::mem::take(&mut self.token_builder).finish(),
             diagnostics: self.diagnostics,
+            quoted: self.quoted,
+            token_ends: self.token_ends,
             _symbols: self.symbols,
         }
     }
@@ -505,6 +515,7 @@ impl<'a> Lexer<'a> {
         match literal::scan_quoted_literal(self.source, start, true) {
             Some(QuotedScan::Terminated(literal)) if literal.kind == QuotedLiteralKind::Fmt => {
                 self.offset = literal.end;
+                self.record_quoted(start, literal);
                 self.push(
                     TokenKind::FmtString {
                         raw_literal: literal.raw,
@@ -553,6 +564,7 @@ impl<'a> Lexer<'a> {
         match literal::scan_quoted_literal(self.source, start, true) {
             Some(QuotedScan::Terminated(literal)) if literal.kind == QuotedLiteralKind::PathFmt => {
                 self.offset = literal.end;
+                self.record_quoted(start, literal);
                 self.push(TokenKind::PathFmtString, start, self.offset);
             }
             Some(QuotedScan::Unterminated { end }) => {
@@ -676,6 +688,7 @@ impl<'a> Lexer<'a> {
                 return;
             }
         };
+        self.record_quoted(literal_start, literal);
         let mut has_interpolation = false;
         // Escapes only shrink and interpolation markers only copy verbatim, so the
         // raw content span is always a safe upper bound on the decoded length.
@@ -771,13 +784,14 @@ impl<'a> Lexer<'a> {
             b'0' => decoded.push(0),
             b'x' => {
                 let hex_start = self.offset;
-                if self.offset + 2 <= self.source.len() {
-                    let hex = &self.source[self.offset..self.offset + 2];
-                    if let Ok(value) = u8::from_str_radix(hex, 16) {
-                        decoded.push(value);
-                        self.offset += 2;
-                        return;
-                    }
+                if let Some(hex) = self.source.as_bytes().get(self.offset..self.offset + 2)
+                    && hex.iter().all(u8::is_ascii_hexdigit)
+                    && let Ok(hex) = std::str::from_utf8(hex)
+                    && let Ok(value) = u8::from_str_radix(hex, 16)
+                {
+                    decoded.push(value);
+                    self.offset += 2;
+                    return;
                 }
                 self.invalid_escape(escape_start, hex_start);
             }
@@ -803,6 +817,10 @@ impl<'a> Lexer<'a> {
             b'u' if bytes => self.diagnostics.push(bytes_unicode_escape_diagnostic(
                 self.span(escape_start, self.offset),
             )),
+            b'\r' if self.peek_byte() == Some(b'\n') => {
+                self.offset += 1;
+                self.invalid_escape(escape_start, self.offset);
+            }
             _ => self.invalid_escape(escape_start, self.offset),
         }
     }
@@ -813,11 +831,18 @@ impl<'a> Lexer<'a> {
         ));
     }
 
-    fn push(&mut self, kind: TokenKind, start: usize, _end: usize) {
+    fn record_quoted(&mut self, start: usize, quoted: literal::QuotedLiteral) {
+        if !self.scan_only {
+            self.quoted.push((start, quoted));
+        }
+    }
+
+    fn push(&mut self, kind: TokenKind, start: usize, end: usize) {
         if self.scan_only {
             return;
         }
         self.token_builder.push_kind(&kind, start);
+        self.token_ends.push(u32::try_from(end).expect("token end exceeded u32 byte offset"));
     }
 
     fn span(&self, start: usize, end: usize) -> Span {

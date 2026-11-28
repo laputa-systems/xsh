@@ -2,6 +2,7 @@ use support.uu
 
 # origin: gnu rmdir/fail-perm.log
 test test_gnu_rmdir_fail_perm_log { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses the permission checks in this test") }
   let s = uu.scene(ctx)?
   uu.mkdir(s, "d/e/f")
   uu.set_mode(s, "d", 0o555)
@@ -20,7 +21,11 @@ test test_gnu_rmdir_ignore_log { |ctx|
   assert uu.dir_exists(s, "a/x")?
   assert ! uu.exists(s, "a/b")?
   assert ! uu.exists(s, "a/b/c")?
+}
 
+test test_gnu_rmdir_ignore_inaccessible { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses the permission checks in this test") }
+  let s = uu.scene(ctx)?
   uu.mkdir(s, "x/y")
   uu.set_mode(s, "x", 0o555)
   defer uu.set_mode(s, "x", 0o755)
@@ -53,10 +58,11 @@ test test_gnu_rmdir_symlink_errors_log { |ctx|
   uu.stderr_is(ancestor, "rmdir: failed to remove 'sl': Not a directory\n")
   let probe = uu.invoke(s, "rmdir", ["sl/"], stderr: p"/dev/null")?
   if probe.status != 0 {
-    for name in ["sl/", "dl/"] {
+    let dangling = if system.uname()?.sysname == "Darwin" { "No such file or directory" } else { "Symbolic link not followed" }
+    for {name, reason} in [{name: "sl/", reason: "Symbolic link not followed"}, {name: "dl/", reason: dangling}] {
       let result = uu.invoke(s, "rmdir", [name])?
       uu.fails_with_code(result, 1)
-      uu.stderr_is(result, f"rmdir: failed to remove '{name}': Symbolic link not followed\n")
+      uu.stderr_is(result, f"rmdir: failed to remove '{name}': {reason}\n")
     }
   }
 }

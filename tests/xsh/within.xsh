@@ -411,7 +411,7 @@ test test_within_passes_a_mocked_network_call_through { |ctx|
   assert status == Ok(200)
 }
 
-proc check_silent_server_deadlines(first_port: Int, second_port: Int) [net, time, error] -> Result[Unit] {
+proc check_silent_server_deadlines(first_port: Int, second_port: Int) [net, time, error] {
   let started = time.now()
   let propagated = within 200ms {
     net.request({method: "GET", url: f"http://127.0.0.1:{first_port}/"})?.status
@@ -431,7 +431,6 @@ proc check_silent_server_deadlines(first_port: Int, second_port: Int) [net, time
   assert timed_out(handled)
   assert ! went_on
   assert time.now() - started < 10000
-  return
 }
 
 test test_within_stops_a_network_wait_on_a_silent_server {
@@ -446,7 +445,7 @@ test test_within_stops_a_network_wait_on_a_silent_server {
     linux.bind(second, {family: "inet", address: "127.0.0.1", port: 0})
     linux.listen(second, 1)
 
-    check_silent_server_deadlines(linux.getsockname(first)?.port, linux.getsockname(second)?.port)?
+    check_silent_server_deadlines(linux.getsockname(first)?.port, linux.getsockname(second)?.port)
     for listener in [first, second] {
       let connection = linux.accept(listener, nonblock: true)?
       defer unix.close_fd(connection.fd)
@@ -472,5 +471,5 @@ test test_within_stops_a_network_wait_on_a_silent_server {
   defer second.cancel()
   time.sleep(300ms)
 
-  check_silent_server_deadlines(port, port + 1)?
+  check_silent_server_deadlines(port, port + 1)
 }

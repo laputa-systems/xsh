@@ -5,12 +5,12 @@ pure pure_return_problem() -> Error {
 }
 
 pure pure_return_attempt(flag, value) {
-  if flag { return Err(pure_return_problem()) }
+  return Err(pure_return_problem()) when flag
   Ok(value)
 }
 
 pure pure_return_string(flag: Bool, value: Int) -> Result[Int, Str] {
-  if flag { return Err("stop") }
+  return Err("stop") when flag
   Ok(value)
 }
 
@@ -19,8 +19,8 @@ test pure_error_returns_preserve_explicit_payloads_and_nominal_errors {
   let word: Result[Str] = pure_return_attempt(false, "kept")
   assert integer == Ok(7)
   assert word == Ok("kept")
-  assert match pure_return_attempt(true, 7) { Err(_) => true; Ok(_) => false }
-  assert match pure_return_string(true, 7) { Err(problem) => problem == "stop"; Ok(_) => false }
+  assert pure_return_attempt(true, 7) is Err(_)
+  assert if let Err(problem) = pure_return_string(true, 7) { problem == "stop" } else { false }
 }
 
 test pure_error_returns_reject_incompatible_payloads_during_check { |ctx|
@@ -46,9 +46,7 @@ let result = attempt(true, 7)
 match result { Err(problem) => print $problem.message; Ok(_) => print "unexpected" }
 """,
   ] {
-    let output = test.run_script(ctx, source)?
-    assert output.status == 2, output.stderr
-    assert "[check.type-mismatch]" in output.stderr, output.stderr
+    let output = test.expect(ctx, source, status: 2, stderr: ["[check.type-mismatch]"])?
     assert "compact.indexed-build" not in output.stderr, output.stderr
   }
 }

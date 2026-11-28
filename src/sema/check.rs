@@ -29,9 +29,14 @@ pub struct CheckBundleView<'a> {
     source_ids: FxHashSet<SourceId>,
     all_sources: bool,
     pub(super) entry_context: Option<Arc<()>>,
+    fact_slots: Arc<std::sync::OnceLock<Arc<fact_slots::FactSlots>>>,
 }
 
 impl<'a> CheckBundleView<'a> {
+    fn fact_slots(&self) -> Arc<fact_slots::FactSlots> {
+        Arc::clone(self.fact_slots.get_or_init(|| Arc::new(fact_slots::FactSlots::new(self.program))))
+    }
+
     pub(super) fn new(
         program: &'a ArenaProgram,
         sources: Option<&'a SourceMap>,
@@ -78,11 +83,8 @@ impl<'a> CheckBundleView<'a> {
         }
         let source_ids = entry_source_id.into_iter()
             .chain(program.module_doc_for(root_statements).map(|span| span.source_id))
-            .chain(program.arena.stmt_ids(root_statements).map(|id| program.arena.stmt(id).span.source_id))
-            .chain(modules.iter().flat_map(|module| program.module_statements(module)
-                .map(|id| program.arena.stmt(id).span.source_id)))
-            .chain(modules.iter().filter_map(|module| program.module_doc_for(module.statements)
-                .map(|span| span.source_id)))
+            .chain(program.arena.stmt_ids(root_statements).map(|id| program.arena.stmt_span(id).source_id))
+            .chain(modules.iter().map(|module| module.source_id))
             .collect();
         Self {
             program,
@@ -94,13 +96,14 @@ impl<'a> CheckBundleView<'a> {
                     .arena
                     .stmt_ids(root_statements)
                     .next()
-                    .map(|statement| program.arena.stmt(statement).span.source_id)
+                    .map(|statement| program.arena.stmt_span(statement).source_id)
                     .or_else(|| program.module_doc_for(root_statements).map(|span| span.source_id))
             }),
             assignment_root_owner: assignment_owner_for_root(program, root_statements),
             source_ids,
             all_sources: false,
             entry_context: None,
+            fact_slots: Arc::new(std::sync::OnceLock::new()),
         }
     }
 
@@ -114,7 +117,7 @@ impl<'a> CheckBundleView<'a> {
         let source_ids = entry_source_id
             .into_iter()
             .chain(program.module_doc_for(root_statements).map(|span| span.source_id))
-            .chain(program.arena.stmt_ids(root_statements).map(|id| program.arena.stmt(id).span.source_id))
+            .chain(program.arena.stmt_ids(root_statements).map(|id| program.arena.stmt_span(id).source_id))
             .collect();
         Self {
             program,
@@ -126,13 +129,14 @@ impl<'a> CheckBundleView<'a> {
                     .arena
                     .stmt_ids(root_statements)
                     .next()
-                    .map(|statement| program.arena.stmt(statement).span.source_id)
+                    .map(|statement| program.arena.stmt_span(statement).source_id)
                     .or_else(|| program.module_doc_for(root_statements).map(|span| span.source_id))
             }),
             assignment_root_owner: assignment_owner_for_root(program, root_statements),
             source_ids,
             all_sources: false,
             entry_context: None,
+            fact_slots: Arc::new(std::sync::OnceLock::new()),
         }
     }
 
@@ -142,12 +146,7 @@ impl<'a> CheckBundleView<'a> {
         sources: Option<&'a SourceMap>,
         source_id: SourceId,
     ) -> Self {
-        let source_ids = program
-            .module_statements(module)
-            .map(|statement| program.arena.stmt(statement).span.source_id)
-            .chain(program.module_doc_for(module.statements).map(|span| span.source_id))
-            .chain(std::iter::once(source_id))
-            .collect();
+        let source_ids = [module.source_id, source_id].into_iter().collect();
         Self {
             program,
             sources,
@@ -158,6 +157,7 @@ impl<'a> CheckBundleView<'a> {
             source_ids,
             all_sources: false,
             entry_context: None,
+            fact_slots: Arc::new(std::sync::OnceLock::new()),
         }
     }
 
@@ -172,6 +172,7 @@ impl<'a> CheckBundleView<'a> {
             source_ids: FxHashSet::default(),
             all_sources: true,
             entry_context: None,
+            fact_slots: Arc::new(std::sync::OnceLock::new()),
         }
     }
 
@@ -220,7 +221,7 @@ impl<'a> CheckBundleView<'a> {
         pending: &mut Vec<Arc<str>>,
     ) {
         for statement in statements {
-            let ArenaStmtKind::Use(use_id) = program.arena.stmt(statement).kind else {
+            let ArenaStmtKind::Use(use_id) = program.arena.stmt_kind(statement) else {
                 continue;
             };
             if let Some(key) = program.arena.use_stmt(use_id).resolved.as_ref()
@@ -300,7 +301,7 @@ fn range_source_id(program: &ArenaProgram, statements: ArenaRange) -> Option<Sou
         .arena
         .stmt_ids(statements)
         .next()
-        .map(|statement| program.arena.stmt(statement).span.source_id)
+        .map(|statement| program.arena.stmt_span(statement).source_id)
         .or_else(|| program.module_doc_for(statements).map(|span| span.source_id))
 }
 
@@ -313,6 +314,8 @@ fn assignment_owner_for_root(
         .map(|source_id| (source_id, statements))
 }
 
+#[path = "check/fact_slots.rs"]
+mod fact_slots;
 #[path = "check/args.rs"]
 mod args;
 #[path = "check/loop_back_edge.rs"]
@@ -386,6 +389,7 @@ mod module_driver;
 pub use module_driver::CheckSession;
 #[path = "check/module_record.rs"]
 mod module_record;
+pub(crate) use module_record::SharedModuleRecords;
 #[path = "check/method.rs"]
 mod method;
 pub(crate) use method::nearest_name;
@@ -534,11 +538,30 @@ impl CheckedControlFlowFacts {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct PreparedBindings {
+    base: std::sync::Weak<ResolvedBindings>,
+    command_sites: BTreeMap<(Span, Name), BindingId>,
+}
+
+impl PreparedBindings {
+    pub(super) fn new(base: &Arc<ResolvedBindings>) -> Self {
+        Self { base: Arc::downgrade(base), command_sites: BTreeMap::new() }
+    }
+
+    fn is_base_of(&self, bindings: &Arc<ResolvedBindings>) -> bool {
+        self.base.upgrade().is_some_and(|base| {
+            Arc::ptr_eq(bindings, &base) || bindings.extends_with_command_sites(&base, &self.command_sites)
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CheckOutput {
     pub checked_declarations: CheckedDeclarations,
     pub resolved_type_expressions: ResolvedTypeExpressions,
     pub resolved_bindings: Arc<ResolvedBindings>,
+    prepared_bindings: Option<PreparedBindings>,
     assignment_facts: assignment_facts::AssignmentFacts,
     pub(crate) function_body_check_entries: usize,
     pub static_callable_aliases: BTreeMap<Span, StaticCallableAlias>,
@@ -681,14 +704,52 @@ impl CheckOutput {
         self.resource_transfers.get(&site).copied()
     }
 
+    fn merge_module_bindings(&mut self, module: &Self) {
+        #[cfg(test)]
+        let expected = {
+            let mut full = (*self.resolved_bindings).clone();
+            full.merge_visible_in_place(&module.resolved_bindings);
+            full
+        };
+        let own_entries_only = match (&self.prepared_bindings, &module.prepared_bindings) {
+            (Some(entry), Some(module_origin))
+                if entry.is_base_of(&self.resolved_bindings)
+                    && module_origin.is_base_of(&module.resolved_bindings) =>
+            {
+                Some(module_origin)
+            }
+            _ => None,
+        };
+        match own_entries_only {
+            Some(prepared) => {
+                if !prepared.command_sites.is_empty() {
+                    Arc::make_mut(&mut self.resolved_bindings)
+                        .merge_command_sites(&prepared.command_sites);
+                    if let Some(entry) = &mut self.prepared_bindings {
+                        entry.command_sites.extend(prepared.command_sites.iter().map(|(&key, &id)| (key, id)));
+                    }
+                }
+            }
+            None => {
+                self.prepared_bindings = None;
+                Arc::make_mut(&mut self.resolved_bindings)
+                    .merge_visible_in_place(&module.resolved_bindings);
+            }
+        }
+        #[cfg(test)]
+        assert!(
+            self.resolved_bindings.same_facts(&expected),
+            "module bindings merged by their own entries differ from the full merge"
+        );
+    }
+
     pub(super) fn merge_module_facts(&mut self, mut module: Self) {
         // Each checked module owns command-word bindings resolved from its body.
         // The entry record already owns aggregate constructor facts; module records
         // also carry dependency views that would publish their instances repeatedly.
         self.prepared_constants
             .merge_cli_plan_facts(&module.prepared_constants);
-        Arc::make_mut(&mut self.resolved_bindings)
-            .merge_visible_in_place(&module.resolved_bindings);
+        self.merge_module_bindings(&module);
         self.assignment_facts.merge(&module.assignment_facts);
         self.checked_declarations
             .types
@@ -838,7 +899,7 @@ impl InferredVariantPattern {
                 }
             }
             (Self::Tag { constructor }, ArenaPatternKind::ErrorVariant { fields, .. }) => {
-                match constructor.as_str().split_once('.') {
+                match constructor.as_str().rsplit_once('.') {
                     Some((namespace, variant)) => ArenaPatternKind::ErrorVariant {
                         family: Name::intern(namespace),
                         variant: Name::intern(variant),
@@ -975,6 +1036,7 @@ pub(super) struct Binding {
     stream_origins: stream_origins::StreamOrigins,
     mutable: bool,
     pure_local_mutation: bool,
+    parallel_callback_depth: usize,
     unrefined_ty: Option<Type>,
     proof: proof::BindingProof,
     boolean_proof: Option<Arc<proof::ConditionNarrowings>>,
@@ -994,6 +1056,7 @@ impl Binding {
             latent_stream_error: false,
             mutable,
             pure_local_mutation: false,
+            parallel_callback_depth: 0,
             unrefined_ty: None,
             proof: proof::BindingProof::default(),
             boolean_proof: None,
@@ -1032,7 +1095,7 @@ pub(super) struct FunctionSig {
     scheme: Arc<super::schemes::TypeScheme>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(super) struct FunctionDeclarationId(EffectDeclarationId);
 
 impl FunctionDeclarationId {
@@ -1388,7 +1451,9 @@ pub(super) enum DeclarationInferenceState {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct DeclarationInference {
-    states: BTreeMap<FunctionDeclarationId, DeclarationInferenceState>,
+    states: Vec<(FunctionDeclarationId, DeclarationInferenceState)>,
+    slots: FxHashMap<FunctionDeclarationId, u32>,
+    ordered_slots: Vec<u32>,
 }
 
 impl DeclarationInference {
@@ -1397,16 +1462,26 @@ impl DeclarationInference {
         id: FunctionDeclarationId,
         signature: PendingFunctionSig,
     ) {
+        let slot = u32::try_from(self.states.len()).expect("declaration inference slot overflow");
         assert!(
-            self.states
-                .insert(id, DeclarationInferenceState::Pending(signature))
-                .is_none(),
+            self.slots.insert(id, slot).is_none(),
             "a function declaration enters inference once"
         );
+        self.states.push((id, DeclarationInferenceState::Pending(signature)));
+        let position = self.ordered_slots.partition_point(|&other| self.states[other as usize].0 < id);
+        self.ordered_slots.insert(position, slot);
+    }
+
+    fn state(&self, id: FunctionDeclarationId) -> Option<&DeclarationInferenceState> {
+        self.slots.get(&id).map(|&slot| &self.states[slot as usize].1)
+    }
+
+    fn state_mut(&mut self, id: FunctionDeclarationId) -> Option<&mut DeclarationInferenceState> {
+        self.slots.get(&id).map(|&slot| &mut self.states[slot as usize].1)
     }
 
     pub(super) fn pending(&self, id: FunctionDeclarationId) -> Option<&PendingFunctionSig> {
-        match self.states.get(&id)? {
+        match self.state(id)? {
             DeclarationInferenceState::Pending(signature) => Some(signature),
             DeclarationInferenceState::Checked(_) => None,
         }
@@ -1416,14 +1491,14 @@ impl DeclarationInference {
         &mut self,
         id: FunctionDeclarationId,
     ) -> Option<&mut PendingFunctionSig> {
-        match self.states.get_mut(&id)? {
+        match self.state_mut(id)? {
             DeclarationInferenceState::Pending(signature) => Some(signature),
             DeclarationInferenceState::Checked(_) => None,
         }
     }
 
     pub(super) fn checked(&self, id: FunctionDeclarationId) -> Option<&FunctionSig> {
-        match self.states.get(&id)? {
+        match self.state(id)? {
             DeclarationInferenceState::Pending(_) => None,
             DeclarationInferenceState::Checked(signature) => Some(signature),
         }
@@ -1434,7 +1509,7 @@ impl DeclarationInference {
         id: FunctionDeclarationId,
         signature: FunctionSig,
     ) -> Result<(), FunctionSig> {
-        match self.states.get_mut(&id) {
+        match self.state_mut(id) {
             Some(state @ DeclarationInferenceState::Pending(_)) => {
                 *state = DeclarationInferenceState::Checked(signature);
                 Ok(())
@@ -1446,7 +1521,8 @@ impl DeclarationInference {
     pub(super) fn pending_iter_mut(
         &mut self,
     ) -> impl Iterator<Item = &mut PendingFunctionSig> {
-        self.states.values_mut().filter_map(|state| match state {
+        let mut states = self.states.iter_mut().map(|(_, state)| Some(state)).collect::<Vec<_>>();
+        self.ordered_slots.iter().filter_map(move |&slot| match states[slot as usize].take()? {
             DeclarationInferenceState::Pending(signature) => Some(signature),
             DeclarationInferenceState::Checked(_) => None,
         })
@@ -1455,10 +1531,60 @@ impl DeclarationInference {
     pub(super) fn pending_entries(
         &self,
     ) -> impl Iterator<Item = (FunctionDeclarationId, &PendingFunctionSig)> {
-        self.states.iter().filter_map(|(id, state)| match state {
-            DeclarationInferenceState::Pending(signature) => Some((*id, signature)),
-            DeclarationInferenceState::Checked(_) => None,
+        self.ordered_slots.iter().filter_map(|&slot| match &self.states[slot as usize] {
+            (id, DeclarationInferenceState::Pending(signature)) => Some((*id, signature)),
+            (_, DeclarationInferenceState::Checked(_)) => None,
         })
+    }
+}
+
+#[cfg(test)]
+mod declaration_inference_tests {
+    use super::{DeclarationInference, EffectDeclarationId, FunctionDeclarationId, PendingCallable, PendingFunctionSig, TypeAuthority};
+    use crate::source::{SourceId, Span};
+    use std::collections::BTreeMap;
+
+    fn pending_signature() -> PendingFunctionSig {
+        PendingFunctionSig {
+            kind: crate::sema::types::CallableKind::Pure,
+            exported: false,
+            effect_declaration: None,
+            is_alias: false,
+            definition: None,
+            definition_target: None,
+            solver_level: 1,
+            return_authority: TypeAuthority::Explicit,
+            body_checked: false,
+            constructor_instances: BTreeMap::new(),
+            callable: PendingCallable::Rejected,
+        }
+    }
+
+    #[test]
+    fn declaration_states_resolve_by_identity_and_iterate_in_identity_order() {
+        let owner = crate::symbol::SymbolOwner::new();
+        let body = |start| Span::new(SourceId::new(0), start, start + 1);
+        let ids = [
+            EffectDeclarationId { namespace: Some(owner.intern("zeta_declarations")), body: body(1) },
+            EffectDeclarationId { namespace: None, body: body(9) },
+            EffectDeclarationId { namespace: Some(owner.intern("alpha_declarations")), body: body(5) },
+            EffectDeclarationId { namespace: None, body: body(2) },
+            EffectDeclarationId { namespace: Some(owner.intern("alpha_declarations")), body: body(3) },
+        ].map(FunctionDeclarationId::new);
+        let mut inference = DeclarationInference::default();
+        for id in ids { inference.insert_pending(id, pending_signature()); }
+        let mut sorted = ids;
+        sorted.sort();
+        assert_eq!(inference.pending_entries().map(|(id, _)| id).collect::<Vec<_>>(), sorted);
+        for (level, signature) in inference.pending_iter_mut().enumerate() {
+            signature.solver_level = u32::try_from(level).unwrap() + 10;
+        }
+        for (level, id) in sorted.into_iter().enumerate() {
+            assert_eq!(inference.pending(id).map(PendingFunctionSig::solver_level), Some(u32::try_from(level).unwrap() + 10));
+            assert!(inference.checked(id).is_none());
+        }
+        let absent = FunctionDeclarationId::new(EffectDeclarationId { namespace: None, body: body(7) });
+        assert!(inference.pending(absent).is_none() && inference.pending_mut(absent).is_none() && inference.checked(absent).is_none());
     }
 }
 
@@ -1549,9 +1675,58 @@ pub(super) struct TagVariant {
     fields: Vec<TypeAnnRef>,
 }
 
+/// Builtin error families and enum variants, built once per process. Every
+/// name they hold is a preloaded symbol, so the tables are valid in every
+/// symbol owner.
+struct BuiltinCheckTables {
+    error_facets: Vec<Name>,
+    error_families: Vec<(Name, ErrorFamilyInfo)>,
+    enum_variants: Vec<(Name, QualifiedName, TagVariantInfo)>,
+}
+
+impl BuiltinCheckTables {
+    fn get() -> &'static Self {
+        static TABLES: std::sync::OnceLock<BuiltinCheckTables> = std::sync::OnceLock::new();
+        TABLES.get_or_init(Self::build)
+    }
+
+    fn build() -> Self {
+        // The built-in facet vocabulary is valid in patterns everywhere; user
+        // `error` declarations extend it within their scope.
+        let error_facets = xsh_registry::errors::ErrorFacet::ALL.iter().map(|facet| Name::intern(facet.name())).collect();
+        let mut error_families = Vec::new();
+        for family in xsh_registry::errors::builtin_error_families() {
+            let fields = family.fields.iter()
+                .map(|field| (Name::intern(field.name), crate::modules::signature::convert_type(&field.ty)))
+                .collect::<Vec<_>>();
+            let mut variants = BTreeMap::new();
+            for variant in family.variants {
+                variants.insert(
+                    Name::intern(variant.name),
+                    ErrorVariantInfo::declared(fields.clone(), variant.facets.iter().map(|facet| Name::intern(facet.name())).collect()),
+                );
+            }
+            let family_name = if family.name == "ProcessError" { Name::PROCESS_ERROR } else { Name::intern(family.name) };
+            error_families.push((family_name, ErrorFamilyInfo { variants: Arc::new(variants) }));
+        }
+        let mut enum_variants = Vec::new();
+        for entry in xsh_registry::enums::builtin_enums() {
+            let type_name = Name::intern(entry.name);
+            for variant in entry.variants {
+                let variant_name = Name::intern(variant.name);
+                let info = TagVariantInfo { type_name, field_count: 0, field_types: Vec::new() };
+                enum_variants.push((Name::dotted(type_name, variant_name), QualifiedName::new(type_name, variant_name), info));
+            }
+        }
+        debug_assert!(error_families.iter().all(|(name, _)| name.is_preloaded()));
+        debug_assert!(enum_variants.iter().all(|(qualified, _, _)| qualified.is_preloaded()));
+        Self { error_facets, error_families, enum_variants }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ErrorFamilyInfo {
-    pub variants: BTreeMap<Name, ErrorVariantInfo>,
+    pub variants: Arc<BTreeMap<Name, ErrorVariantInfo>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1685,6 +1860,8 @@ impl ItemFrame {
 #[derive(Clone, Debug)]
 pub(super) struct UserModuleSig {
     namespace: Name,
+    module_type: Arc<std::sync::OnceLock<(Type, bool)>>,
+    identity_schemes: Arc<std::sync::OnceLock<FxHashMap<usize, Arc<super::schemes::TypeScheme>>>>,
     scheme_callables: Option<Arc<super::scheme_callable::SchemeCallableTable>>,
     values: BTreeMap<Name, Type>,
     procs: FxHashMap<Name, FunctionSig>,
@@ -1700,6 +1877,8 @@ impl UserModuleSig {
     fn new(namespace: Name) -> Self {
         Self {
             namespace,
+            module_type: Arc::new(std::sync::OnceLock::new()),
+            identity_schemes: Arc::new(std::sync::OnceLock::new()),
             scheme_callables: None,
             values: BTreeMap::new(),
             procs: FxHashMap::default(),
@@ -1770,6 +1949,7 @@ struct BoundaryContext {
     retry_block_depth: usize,
     /// A producer cannot suspend while its deadline remains open.
     within_block_depth: usize,
+    parallel_callback_depth: usize,
     loop_depth: usize,
     value_loops: Vec<ValueLoopResult>,
     stream_loops: Vec<stream_origins::StreamLoopFrame>,
@@ -1795,7 +1975,7 @@ struct BoundaryContext {
 
 #[derive(Clone, Default)]
 struct CheckerScope {
-    bindings: FxHashMap<Name, Binding>,
+    bindings: Arc<FxHashMap<Name, Binding>>,
     guard: Option<super::constraints::WrapperOperationId>,
 }
 
@@ -1805,7 +1985,7 @@ impl std::ops::Deref for CheckerScope {
 }
 
 impl std::ops::DerefMut for CheckerScope {
-    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.bindings }
+    fn deref_mut(&mut self) -> &mut Self::Target { Arc::make_mut(&mut self.bindings) }
 }
 
 impl<'a> IntoIterator for &'a CheckerScope {
@@ -1817,7 +1997,7 @@ impl<'a> IntoIterator for &'a CheckerScope {
 impl<'a> IntoIterator for &'a mut CheckerScope {
     type Item = (&'a Name, &'a mut Binding);
     type IntoIter = std::collections::hash_map::IterMut<'a, Name, Binding>;
-    fn into_iter(self) -> Self::IntoIter { self.bindings.iter_mut() }
+    fn into_iter(self) -> Self::IntoIter { Arc::make_mut(&mut self.bindings).iter_mut() }
 }
 
 #[derive(Clone)]
@@ -1825,6 +2005,7 @@ pub struct Checker {
     checked_declarations: CheckedDeclarations,
     resolved_type_expressions: ResolvedTypeExpressions,
     resolved_bindings: Arc<ResolvedBindings>,
+    prepared_bindings: Option<PreparedBindings>,
     assignment_facts: assignment_facts::AssignmentFacts,
     resolved_command_sites: BTreeMap<(Span, Name), BindingId>,
     boundary: BoundaryContext,
@@ -1848,7 +2029,7 @@ pub struct Checker {
     call_splice_item_contexts: Option<args::CallSpliceItemContexts>,
     record_constructors: RecordConstructors,
     record_constructor_instances: BTreeMap<Span, super::constants::CheckedRecordConstructor>,
-    checked_schema_origins: BTreeMap<Span, super::constants::SchemaExpectation>,
+    checked_schema_origins: FxHashMap<Span, super::constants::SchemaExpectation>,
     requirement_targets: BTreeMap<Span, RequirementTarget>,
     requirement_expected_targets: BTreeMap<Span, RequirementTarget>,
     constructor_group_depth: usize,
@@ -1856,7 +2037,7 @@ pub struct Checker {
     prepared_constants: super::constants::PreparedConstants,
     wire_enums: crate::sema::wire_enums::PreparedWireEnums,
     condition_proofs: FxHashMap<crate::syntax::arena::ExprId, Arc<proof::ConditionNarrowings>>,
-    block_exit_bindings: FxHashMap<crate::syntax::arena::BlockId, FxHashMap<Name, Binding>>,
+    block_exit_bindings: FxHashMap<crate::syntax::arena::BlockId, Vec<CheckerScope>>,
     proven_nonnull_fallback_receivers: BTreeSet<Span>,
     /// How a `check.dynamic-boundary` fix appends `.require(T)?` to each
     /// checked `Any` expression.
@@ -1888,7 +2069,7 @@ pub struct Checker {
     diagnostics: Vec<Diagnostic>,
     annotation_facts: Vec<AnnotationFact>,
     reveal_types: Vec<Diagnostic>,
-    expr_types: BTreeMap<Span, Type>,
+    expr_types: fact_slots::ExpressionTypes,
     guarded_nodes: BTreeMap<Span, super::constraints::WrapperOperationId>,
     binary_operators: BTreeMap<ExprId, CheckedBinaryOperator>,
     compound_assignment_operations: BTreeMap<ExprId, Span>,
@@ -1928,7 +2109,7 @@ pub struct Checker {
     builtin_calls: BTreeMap<Span, CheckedBuiltinCall>,
     result_constructors: BTreeMap<Span, CheckedResultConstructor>,
     cardinality_preserving_collection_calls: BTreeSet<Span>,
-    propagating_error_spans: BTreeSet<Span>,
+    propagating_error_spans: fact_slots::ExpressionSpans,
     latent_stream_error_spans: BTreeSet<Span>,
     fallible_pipeline_stage_spans: BTreeSet<Span>,
     propagating_stage_callback_spans: BTreeSet<Span>,
@@ -2176,6 +2357,7 @@ impl Checker {
             call_instantiations: self.call_instantiations,
             local_binding_types: self.local_inference.checked_bindings,
             resolved_bindings: self.resolved_bindings,
+            prepared_bindings: self.prepared_bindings,
             assignment_facts: self.assignment_facts,
             function_body_check_entries: self.function_body_check_entries,
             prepared_constants: self.prepared_constants,
@@ -2188,7 +2370,7 @@ impl Checker {
             requirement_targets: self.requirement_targets,
             requirement_expected_targets: self.requirement_expected_targets,
             reveal_types: self.reveal_types,
-            expr_types: self.expr_types,
+            expr_types: self.expr_types.into_map(),
             binary_operators: self.binary_operators,
             stream_stage_types: self.stream_stage_types,
             projections: self.projections,
@@ -2226,7 +2408,7 @@ impl Checker {
                 builtin_calls: self.builtin_calls,
                 result_constructors: self.result_constructors,
                 cardinality_preserving_collection_calls: self.cardinality_preserving_collection_calls,
-                propagating_error_spans: self.propagating_error_spans,
+                propagating_error_spans: self.propagating_error_spans.into_set(),
                 latent_stream_error_spans: self.latent_stream_error_spans,
                 fallible_pipeline_stage_spans: self.fallible_pipeline_stage_spans,
                 propagating_stage_callback_spans: self.propagating_stage_callback_spans,
@@ -2295,12 +2477,13 @@ impl Checker {
             call_splice_item_contexts: None,
             record_constructors: RecordConstructors::default(),
             record_constructor_instances: BTreeMap::new(),
-            checked_schema_origins: BTreeMap::new(),
+            checked_schema_origins: FxHashMap::default(),
             requirement_targets: BTreeMap::new(),
             requirement_expected_targets: BTreeMap::new(),
             constructor_group_depth: 0,
             pending_record_constructors: Vec::new(),
             resolved_bindings: Arc::default(),
+            prepared_bindings: None,
             assignment_facts: assignment_facts::AssignmentFacts::default(),
             resolved_command_sites: BTreeMap::new(),
             prepared_constants: super::constants::PreparedConstants::default(),
@@ -2322,7 +2505,7 @@ impl Checker {
             diagnostics: Vec::new(),
             annotation_facts: Vec::new(),
             reveal_types: Vec::new(),
-            expr_types: BTreeMap::new(),
+            expr_types: fact_slots::ExpressionTypes::default(),
             guarded_nodes: BTreeMap::new(),
             binary_operators: BTreeMap::new(),
             compound_assignment_operations: BTreeMap::new(),
@@ -2359,7 +2542,7 @@ impl Checker {
             builtin_calls: BTreeMap::new(),
             result_constructors: BTreeMap::new(),
             cardinality_preserving_collection_calls: BTreeSet::new(),
-            propagating_error_spans: BTreeSet::new(),
+            propagating_error_spans: fact_slots::ExpressionSpans::default(),
             latent_stream_error_spans: BTreeSet::new(),
             fallible_pipeline_stage_spans: BTreeSet::new(),
             propagating_stage_callback_spans: BTreeSet::new(),
@@ -2411,75 +2594,18 @@ impl Checker {
             branch_constructs: FxHashSet::default(),
             statement_root: None,
         };
-        checker.register_builtin_process_error_family();
-        checker.register_builtin_enums();
+        checker.register_builtin_tables();
         checker.checked_declarations.builtin_error_families = checker.error_families.clone();
         checker.define_standard_values();
         checker
     }
 
-    fn register_builtin_enums(&mut self) {
-        for entry in xsh_registry::enums::builtin_enums() {
-            let type_name = Name::intern(entry.name);
-            for variant in entry.variants {
-                let info = TagVariantInfo {
-                    type_name,
-                    field_count: 0,
-                    field_types: Vec::new(),
-                };
-                self.tag_variants.insert(
-                    Name::intern(format!("{}.{}", entry.name, variant.name)),
-                    info.clone(),
-                );
-                self.checked_declarations.builtin_enum_variants.push((
-                    QualifiedName::new(type_name, Name::intern(variant.name)),
-                    info,
-                ));
-            }
-        }
-    }
-
-    fn register_builtin_process_error_family(&mut self) {
-        // The built-in facet vocabulary is valid in patterns everywhere; user
-        // `error` declarations extend it within their scope.
-        self.error_facets.extend(
-            xsh_registry::errors::ErrorFacet::ALL
-                .iter()
-                .map(|facet| Name::intern(facet.name())),
-        );
-        for family in xsh_registry::errors::builtin_error_families() {
-            let fields = family
-                .fields
-                .iter()
-                .map(|field| {
-                    (
-                        Name::intern(field.name),
-                        crate::modules::signature::convert_type(&field.ty),
-                    )
-                })
-                .collect::<Vec<_>>();
-            let mut variants = BTreeMap::new();
-            for variant in family.variants {
-                variants.insert(
-                    Name::intern(variant.name),
-                    ErrorVariantInfo::declared(
-                        fields.clone(),
-                        variant
-                            .facets
-                            .iter()
-                            .map(|facet| Name::intern(facet.name()))
-                            .collect(),
-                    ),
-                );
-            }
-            let family_name = if family.name == "ProcessError" {
-                Name::PROCESS_ERROR
-            } else {
-                Name::intern(family.name)
-            };
-            self.error_families
-                .insert(family_name, ErrorFamilyInfo { variants });
-        }
+    fn register_builtin_tables(&mut self) {
+        let tables = BuiltinCheckTables::get();
+        self.error_facets.extend(tables.error_facets.iter().copied());
+        self.error_families.extend(tables.error_families.iter().map(|(name, family)| (*name, family.clone())));
+        self.tag_variants.extend(tables.enum_variants.iter().map(|(qualified, _, info)| (*qualified, info.clone())));
+        self.checked_declarations.builtin_enum_variants.extend(tables.enum_variants.iter().map(|(_, name, info)| (*name, info.clone())));
     }
 
     /// Removed vocabulary is recoverable for tooling, but always rejects execution.
@@ -2523,6 +2649,9 @@ impl Checker {
     ) {
         self.resolved_command_sites.clear();
         let program = bundle.program;
+        let slots = bundle.fact_slots();
+        self.expr_types.attach(Arc::clone(&slots));
+        self.propagating_error_spans.attach(slots);
         self.bundle_root_statements = Some(bundle.root_statements);
         self.bundle_module_keys = Some(
             bundle
@@ -2559,7 +2688,7 @@ impl Checker {
         // no statement does.
         let has_cli_main = statements
             .iter()
-            .any(|&stmt| matches!(program.arena.stmt(stmt).kind, ArenaStmtKind::CliMain(_)));
+            .any(|&stmt| matches!(program.arena.stmt_kind(stmt), ArenaStmtKind::CliMain(_)));
         let main_runs_after = has_cli_main
             || statements
                 .iter()
@@ -2617,7 +2746,7 @@ impl Checker {
         self.exit_status_statement = statements
             .last()
             .filter(|_| !main_runs_after)
-            .map(|&stmt| program.arena.stmt(stmt).span);
+            .map(|&stmt| program.arena.stmt_span(stmt));
         for &stmt in statements {
             self.check_stmt_arena(program, source, stmt);
         }
@@ -2674,14 +2803,14 @@ impl Checker {
         // report source-trivia diagnostics only for the module being checked.
         let source_id = statements
             .first()
-            .map(|statement| program.arena.stmt(*statement).span.source_id);
+            .map(|statement| program.arena.stmt_span(*statement).source_id);
         let docs = &program.docs;
         let exports = statements
             .iter()
             .copied()
             .filter(|statement| {
                 matches!(
-                    program.arena.stmt(*statement).kind,
+                    program.arena.stmt_kind(*statement),
                     ArenaStmtKind::Export(_)
                 )
             })
@@ -2692,7 +2821,7 @@ impl Checker {
 
         if program.module_doc_for(statement_range).is_none() {
             self.error(
-                program.arena.stmt(first_export).span,
+                program.arena.stmt_span(first_export),
                 "exported modules require a preceding ##! module doc comment",
                 DiagnosticCode::CheckMissingModuleDoc,
             );
@@ -2726,7 +2855,7 @@ impl Checker {
                 .any(|(statement, _)| *statement == export)
             {
                 self.error(
-                    program.arena.stmt(export).span,
+                    program.arena.stmt_span(export),
                     "exported declarations require preceding ## doc comments",
                     DiagnosticCode::CheckMissingPublicDoc,
                 );
@@ -2836,7 +2965,7 @@ impl Checker {
         arena: &ArenaProgram,
         expression: crate::syntax::arena::ExprId,
     ) -> ValueBindingLookup<'_> {
-        let name = match arena.arena.expr(expression).kind {
+        let name = match arena.arena.expr_kind(expression) {
             crate::syntax::arena::ArenaExprKind::Ident(name) => name,
             crate::syntax::arena::ArenaExprKind::Item
                 if matches!(
@@ -2865,6 +2994,9 @@ impl Checker {
     fn publish_command_binding_sites(&mut self) {
         let sites = std::mem::take(&mut self.resolved_command_sites);
         if !sites.is_empty() {
+            if let Some(prepared) = &mut self.prepared_bindings {
+                prepared.command_sites.extend(sites.iter().map(|(&key, &id)| (key, id)));
+            }
             Arc::make_mut(&mut self.resolved_bindings).value_sites.extend(sites);
         }
     }
@@ -2875,6 +3007,7 @@ impl Checker {
 
     fn define(&mut self, name: Name, mut binding: Binding, span: Span) {
         binding.id = self.resolved_bindings.declaration_sites.get(&(span, name)).copied();
+        binding.parallel_callback_depth = self.boundary.parallel_callback_depth;
         self.check_standard_module_shadow(&name.as_str(), span);
         self.current_scope_mut().insert(name, binding);
     }
@@ -3000,7 +3133,7 @@ impl Checker {
 }
 
 fn entry_main_definition(program: &ArenaProgram, stmt: crate::syntax::arena::StmtId) -> Option<crate::syntax::arena::FunctionDefId> {
-    match program.arena.stmt(stmt).kind {
+    match program.arena.stmt_kind(stmt) {
         ArenaStmtKind::Export(inner) => entry_main_definition(program, inner),
         ArenaStmtKind::ProcDef(id) => {
             let def = program.arena.function_def(id);
@@ -3028,14 +3161,14 @@ pub(super) fn is_entry_main(
 
 fn calls_main(program: &ArenaProgram, stmt: crate::syntax::arena::StmtId) -> bool {
     use crate::syntax::arena::ArenaExprKind;
-    let ArenaStmtKind::Expr(mut expr) = program.arena.stmt(stmt).kind else {
+    let ArenaStmtKind::Expr(mut expr) = program.arena.stmt_kind(stmt) else {
         return false;
     };
-    while let ArenaExprKind::Try(inner) = program.arena.expr(expr).kind {
+    while let ArenaExprKind::Try(inner) = program.arena.expr_kind(expr) {
         expr = inner;
     }
-    matches!(program.arena.expr(expr).kind, ArenaExprKind::Call { callee, .. }
-        if matches!(program.arena.expr(callee).kind, ArenaExprKind::Ident(name) if name == "main"))
+    matches!(program.arena.expr_kind(expr), ArenaExprKind::Call { callee, .. }
+        if matches!(program.arena.expr_kind(callee), ArenaExprKind::Ident(name) if name == "main"))
 }
 
 fn calls_main_with_implicit_spread_args(
@@ -3046,16 +3179,16 @@ fn calls_main_with_implicit_spread_args(
     let Some((_, stmt)) = statements.iter().copied().enumerate().next_back() else {
         return false;
     };
-    let ArenaStmtKind::Expr(mut expr) = program.arena.stmt(stmt).kind else {
+    let ArenaStmtKind::Expr(mut expr) = program.arena.stmt_kind(stmt) else {
         return false;
     };
-    while let ArenaExprKind::Try(inner) = program.arena.expr(expr).kind {
+    while let ArenaExprKind::Try(inner) = program.arena.expr_kind(expr) {
         expr = inner;
     }
-    let ArenaExprKind::Call { callee, args } = program.arena.expr(expr).kind else {
+    let ArenaExprKind::Call { callee, args } = program.arena.expr_kind(expr) else {
         return false;
     };
-    if !matches!(program.arena.expr(callee).kind, ArenaExprKind::Ident(name) if name == Name::intern("main")) {
+    if !matches!(program.arena.expr_kind(callee), ArenaExprKind::Ident(name) if name == Name::intern("main")) {
         return false;
     }
     let [argument] = program.arena.call_args(args) else {
@@ -3064,11 +3197,11 @@ fn calls_main_with_implicit_spread_args(
     let ArenaCallArgKind::Splice { value, .. } = &argument.kind else {
         return false;
     };
-    if !matches!(program.arena.expr(*value).kind, ArenaExprKind::Ident(name) if name == Name::intern("args")) {
+    if !matches!(program.arena.expr_kind(*value), ArenaExprKind::Ident(name) if name == Name::intern("args")) {
         return false;
     }
     let args_binding = resolved_bindings
-        .at(program.arena.expr(*value).span, Name::intern("args"))
+        .at(program.arena.expr_span(*value), Name::intern("args"))
         .expect("implicit main argument splice has a resolved args binding");
     args_binding == BindingId::args()
 }
@@ -3100,7 +3233,7 @@ fn byte_argument_main_with_statements(
     parameter_types: &BTreeMap<Span, Type>,
 ) -> bool {
     fn entry(program: &ArenaProgram, id: crate::syntax::arena::StmtId) -> Option<crate::syntax::arena::FunctionDefId> {
-        match program.arena.stmt(id).kind {
+        match program.arena.stmt_kind(id) {
             ArenaStmtKind::Export(inner) => entry(program, inner),
             ArenaStmtKind::ProcDef(id) => {
                 let definition = program.arena.function_def(id);

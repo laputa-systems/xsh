@@ -1,16 +1,16 @@
 ##! Changed-path verification plans and the complete integration gate.
-use context
 use cargo_steps
-use gate_execution
-use gate_lane
+use context
 use docker
 use docs as documentation
+use gate_execution
+use gate_lane
 use stage as stages
 use stage_contract as contract
 use test_workflows as tests
 
 ## Gate families owned by the repository's testing contract.
-export enum Area { Compile, Syntax, Grammar, Checker, Lowering, Runtime, RouteWitness, Sugar, Tooling, Api, Stdlib, Memory, Docs, Automation, Core, Showcase, Soundness, Deser, Interactive }
+export enum Area { Compile, Syntax, Grammar, Checker, Lowering, Runtime, RouteWitness, Sugar, Tooling, Api, Stdlib, Memory, Docs, Examples, Formal, Automation, Core, Showcase, Soundness, Interactive }
 
 ## A path that has no known verification owner.
 export error GateError = UnmappedPath(path: Str)
@@ -69,132 +69,6 @@ export enum CaseAction { Prepare, ExecuteLeaf }
 ## Focused execution retains raw child status and structured failure causes.
 export error ExecutionError = Failed(case_id: Str, raw_status: Int) | TimedOut(case_id: Str, cause: ProcessError) | Cancelled(case_id: Str, raw_status: Int) | ProcessFailed(case_id: Str, cause: ProcessError) | BudgetExpired(case_id: Str) | Incomplete(case_id: Str, raw_status: Int) | DiscoveryUnavailable(case_id: Str, detail: Str) | ResultsUnavailable(case_id: Str, detail: Str) | ProductChanged(case_id: Str, product: Str) | ProductUnavailable(product: Str, detail: Str) | SourceChanged(case_id: Str) | SourceUnavailable(detail: Str)
 
-## Only the sole literal --full requests comprehensive verification.
-export pure parse_request(arguments: List[Str]) -> Result[GateRequest, Error] {
-  return Full when arguments == ["--full"]
-  var tier = Change
-  var paths: List[Str] = []
-  var case_ids: List[Str] = []
-  var laputa_root: Str? = null
-  var inspect = false
-  var machine = false
-  var status = false
-  var index = 0
-  while index < arguments.len() {
-    let arg = arguments[index]
-    match arg {
-      "--plan" => inspect = true
-      "--status" => status = true
-      "--json" => machine = true
-      "--tier" => {
-        return Err(PlanError.Invalid(detail: "--tier requires edit or change")) when index + 1 >= arguments.len()
-        index += 1
-        tier = match arguments[index] {
-          "edit" => Edit
-          "change" => Change
-          else => { return Err(PlanError.Invalid(detail: "--tier accepts only edit or change")) }
-        }
-      }
-      "--laputa-root" => {
-        return Err(PlanError.Invalid(detail: "--laputa-root requires one absolute path")) when index + 1 >= arguments.len() or laputa_root != null
-        index += 1
-        let root = arguments[index]
-        return Err(PlanError.Invalid(detail: "--laputa-root requires one absolute path")) when ! root.starts_with("/") or root == "/" or ".." in root.split("/") or "." in root.split("/")
-        laputa_root = root
-      }
-      "--case" => {
-        return Err(PlanError.Invalid(detail: "--case requires an ID")) when index + 1 >= arguments.len()
-        index += 1
-        let id = arguments[index]
-        return Err(PlanError.Invalid(detail: "--case requires a non-option ID")) when id == "" or id.starts_with("-")
-        return Err(PlanError.Invalid(detail: f"duplicate case ID {id}")) when id in case_ids
-        case_ids += [id]
-      }
-      else => {
-        return Err(PlanError.Invalid(detail: f"unsupported gate option {arg}")) when arg.starts_with("-")
-        paths += [arg]
-      }
-    }
-    index += 1
-  }
-  return Err(PlanError.Invalid(detail: "--json requires --plan")) when machine and ! inspect
-  return Err(PlanError.Invalid(detail: "--status cannot be combined with --plan")) when status and inspect
-  let output = if status { InspectStatus } else if machine { InspectJson } else if inspect { InspectText } else { Execute }
-  let selected_laputa_ids = [id for id in case_ids if id in laputa_case_ids]
-  let selected_core_workloads = [item for item in focused_core_workloads if item.id in case_ids]
-  for lane_id in lane_scenario_ids {
-    return Err(PlanError.Invalid(detail: f"{lane_id} must be selected alone")) when lane_id in case_ids and (case_ids.len() != 1 or ! paths.is_empty())
-  }
-  return Err(PlanError.Invalid(detail: "core workload correctness must be selected alone")) when ! selected_core_workloads.is_empty() and case_ids.len() != 1
-  return Err(PlanError.Invalid(detail: "Laputa and json-n correctness must be selected separately")) when ! selected_laputa_ids.is_empty() and focused_json_case_id in case_ids
-  return Err(PlanError.Invalid(detail: "Laputa and Tokei correctness must be selected separately")) when ! selected_laputa_ids.is_empty() and tokei_scenario_case_id in case_ids
-  return Err(PlanError.Invalid(detail: "json-n and Tokei correctness must be selected separately")) when focused_json_case_id in case_ids and tokei_scenario_case_id in case_ids
-  return Err(PlanError.Invalid(detail: "Laputa cases require --laputa-root")) when ! selected_laputa_ids.is_empty() and laputa_root == null
-  return Err(PlanError.Invalid(detail: "select one Laputa case per request")) when selected_laputa_ids.len() > 1
-  return Err(PlanError.Invalid(detail: "--laputa-root requires an explicit Laputa case")) when laputa_root != null and selected_laputa_ids.is_empty()
-  Focused(tier, paths, case_ids, output, laputa_root)
-}
-
-pure resolve_case(entries: List[CatalogCase], id: Str, explicit: List[Str], visiting: List[Str], completed: List[CatalogCase], authority: RequestAuthority) -> Result[List[CatalogCase], Error] {
-  return Err(PlanError.Invalid(detail: f"catalogue cycle at {id}")) when id in visiting
-  return completed when id in [entry.id for entry in completed]
-  let matches = [entry for entry in entries |> where .id == id]
-  return Err(PlanError.Invalid(detail: f"case {id} has {matches.len()} declarations")) when matches.len() != 1
-  let entry = matches[0]
-  match entry.execution {
-    ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => {
-      return Err(PlanError.Invalid(detail: f"manual case {id} requires sole --full")) when authority == FocusedAuthority
-    }
-    RunCommand(_) | DocumentationCheck | Alias => {}
-  }
-  return Err(PlanError.Invalid(detail: f"scenario {id} requires explicit --case")) when entry.tier == Scenario and id not in explicit
-  match entry.limit {
-    RuntimeSeconds(seconds) => {
-      return Err(PlanError.Invalid(detail: f"case {id} has no positive runtime limit")) when seconds <= 0
-      match entry.execution {
-        ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => { return Err(PlanError.Invalid(detail: f"manual case {id} must retain its owner lifecycle")) }
-        RunCommand(_) | DocumentationCheck | Alias => {}
-      }
-    }
-    ManualOwner => match entry.execution {
-      RunCommand(_) | DocumentationCheck => { return Err(PlanError.Invalid(detail: f"case {id} requires a runtime limit")) }
-      Alias | ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => {}
-    }
-  }
-  var resolved = completed
-  for dependency in entry.prerequisite_ids {
-    resolved = resolve_case(entries, dependency, explicit, [@visiting, id], resolved, authority)?
-  }
-  [@resolved, entry]
-}
-
-pure validate_cases(entries: List[CatalogCase]) -> Result[Unit, Error] {
-  var ids: List[Str] = []
-  for entry in entries {
-    return Err(PlanError.Invalid(detail: "catalogue case IDs cannot be empty")) when entry.id.trim() == ""
-    return Err(PlanError.Invalid(detail: f"duplicate catalogue case ID {entry.id}")) when entry.id in ids
-    ids += [entry.id]
-  }
-  return
-}
-
-## Resolves the entire focused dependency closure before returning commands.
-export pure resolve_selection(entries: List[CatalogCase], ids: List[Str], explicit_ids: List[Str], tier: Tier) -> Result[CatalogPlan, Error] {
-  validate_cases(entries)?
-  var resolved: List[CatalogCase] = []
-  for id in ids {
-    resolved = resolve_case(entries, id, explicit_ids, [], resolved, FocusedAuthority)?
-  }
-  var products: List[tests.Product] = []
-  for entry in resolved {
-    return Err(PlanError.Invalid(detail: f"case {entry.id} requires Change; Edit cannot escalate")) when tier == Edit and entry.tier == Change
-    for product in entry.products {
-      products += [product] when product not in products
-    }
-  }
-  {tier: tier, cases: resolved, products: products, unresolved: [], available_scenarios: []}
-}
-
 const cargo_caller_native_files = [
   "dev/tests/test-cargo-steps.xsh",
   "dev/tests/test-lifecycle.xsh",
@@ -208,22 +82,57 @@ const lsmem_edit_test_ids = [
   "core/tests/test-lsmem.xsh::test_lsmem_util_linux_2_42_4_help_matches_reference",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_sparse_memory_attributes_and_output_modes",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_columns_environment_and_explicit_output_precedence",
+  "core/tests/test-lsmem.xsh::test_lsmem_non_utf8_environment_columns",
+  "core/tests/test-lsmem.xsh::test_lsmem_rooted_column_list_grammar",
+  "core/tests/test-lsmem.xsh::test_lsmem_rooted_all_columns_hidden",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_short_option_aliases",
+  "core/tests/test-lsmem.xsh::test_lsmem_separate_values_after_clusters_and_prefixes",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_non_utf8_sysroot_arguments_match_reference",
+  "core/tests/test-lsmem.xsh::test_lsmem_sysroot_with_absolute_sys_symlink",
+  "core/tests/test-lsmem.xsh::test_lsmem_sysroot_memory_symlink_escaping_the_root",
+  "core/tests/test-lsmem.xsh::test_lsmem_sysroot_sys_symlink_keeps_firmware_configuration",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_configured_memory_and_memmap_summary",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_malformed_block_attributes",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_numeric_and_state_parsing_matches_reference",
+  "core/tests/test-lsmem.xsh::test_lsmem_attribute_bytes_after_value",
+  "core/tests/test-lsmem.xsh::test_lsmem_wrapped_attribute_integers",
+  "core/tests/test-lsmem.xsh::test_lsmem_block_size_bare_prefix",
+  "core/tests/test-lsmem.xsh::test_lsmem_empty_block_size_diagnostics",
+  "core/tests/test-lsmem.xsh::test_lsmem_zones_read_limit",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_zone_tokenization_and_invalid_bytes_match_reference",
+  "core/tests/test-lsmem.xsh::test_lsmem_permission_error_precedence",
+  "core/tests/test-lsmem.xsh::test_lsmem_firmware_permission_errors",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_dangling_and_cyclic_attribute_symlinks_match_reference",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_required_block_size_wrong_types_match_reference",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_firmware_inventory_can_differ_from_sysfs_blocks",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_firmware_integer_parsing_matches_reference",
+  "core/tests/test-lsmem.xsh::test_lsmem_unsigned_block_indexes",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_leading_zero_block_ids_follow_reference_order",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_missing_block_size_is_an_error",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_nonnumeric_memory_entries_match_reference",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_nonnumeric_memory_entry_does_not_hide_numeric_block",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_missing_sysfs_tree_does_not_use_host_memory",
   "core/tests/test-lsmem.xsh::test_lsmem_rooted_option_errors_match_reference",
+  "core/tests/test-lsmem.xsh::test_lsmem_missing_or_nondirectory_sysroot_matches_reference",
+  "core/tests/test-lsmem.xsh::test_lsmem_sysroot_error_precedes_unknown_column",
+  "core/tests/test-lsmem.xsh::test_lsmem_abbreviated_options_match_reference",
+  "core/tests/test-lsmem.xsh::test_lsmem_option_diagnostics_and_empty_columns_match_reference",
+  "core/tests/test-lsmem.xsh::test_lsmem_long_option_diagnostics_match_reference",
+  "core/tests/test-lsmem.xsh::test_lsmem_validation_precedes_help_in_argument_order",
+  "core/tests/test-lsmem.xsh::test_lsmem_column_list_errors_and_limits_match_reference",
+  "core/tests/test-lsmem.xsh::test_lsmem_empty_sysroot_matches_reference",
+  "core/tests/test-lsmem.xsh::test_lsmem_non_utf8_option_values_match_reference",
+  "core/tests/test-lsmem.xsh::test_lsmem_non_utf8_long_option_diagnostics",
+  "core/tests/test-lsmem.xsh::test_lsmem_help_in_short_option_cluster",
+  "core/tests/test-lsmem.xsh::test_lsmem_noheadings_size_width",
+  "core/tests/test-lsmem.xsh::test_lsmem_ascii_column_case",
+  "core/tests/test-lsmem.xsh::test_lsmem_smartcols_json_environment",
+  "core/tests/test-lsmem.xsh::test_lsmem_human_size_rounding",
+  "core/tests/test-lsmem.xsh::test_lsmem_unreadable_optional_inventory_links",
+  "core/tests/test-lsmem.xsh::test_lsmem_multibyte_short_option",
+  "core/tests/test-lsmem.xsh::test_lsmem_unset_locale_is_utf8",
+  "core/tests/test-lsmem.xsh::test_lsmem_option_order_and_musl_diagnostics",
+  "core/tests/test-lsmem.xsh::test_lsmem_zero_terminal_columns",
 ]
 
 const lsmem_heavy_test_ids = ["core/tests/test-lsmem.xsh::test_lsmem_util_linux_2_42_4_upstream_x86_64_16g"]
@@ -359,18 +268,6 @@ const effect_inference_test_ids = [
   "tests/xsh/full-inference-stream-effects.xsh::test_full_inference_inferred_stream_effect_alias_rejects_empty_bound",
 ]
 
-type SourceEditCase = {source: Str, id: Str, reason: Str, test_ids: List[Str]}
-
-const source_edit_cases: List[SourceEditCase] = [
-  {source: "core/uniq.xsh", id: "core/uniq/records", reason: "adjacent record grouping, chunk boundaries, comparison keys and NUL delimiters", test_ids: uniq_record_test_ids},
-  {source: "core/find.xsh", id: "core/find/traversal", reason: "pruned and depth-limited traversal, metadata actions and raw path operands", test_ids: find_traversal_test_ids},
-  {source: "core/sort.xsh", id: "core/sort/ordering", reason: "unique and numeric ordering, NUL separators and spilled runs", test_ids: sort_ordering_test_ids},
-  {source: "core/xargs.xsh", id: "core/xargs/processes", reason: "argument boundaries, process status, parallel children and stdin streams", test_ids: xargs_process_test_ids},
-  {source: "core/awk.xsh", id: "core/awk/records", reason: "record and field mutation, program evaluation and regex separators", test_ids: awk_record_test_ids},
-  {source: "src/modules/json.rs", id: "runtime/json/structured-data", reason: "JSON numeric and duplicate boundaries, lines and path mutations", test_ids: json_structured_test_ids},
-  {source: "src/sema/check/infer_effects.rs", id: "compiler/effect-inference/correctness", reason: "inferred capability bounds and rejected dynamic effects", test_ids: effect_inference_test_ids},
-]
-
 const local_inference_test_ids = [
   "tests/xsh/local-inference.xsh::nullable_local_has_one_fixed_optional_type",
   "tests/xsh/local-inference.xsh::empty_list_collects_loop_contributions_before_earlier_reads",
@@ -383,9 +280,218 @@ const imported_inference_test_ids = [
   "tests/xsh/full-inference-callables.xsh::test_full_inference_private_module_callables_remain_inaccessible",
 ]
 
-const current_metric_native_files = [
-  "dev/tests/test-consolidation-metrics-current.xsh",
-  "dev/tests/test-consolidation-ratchets-current.xsh",
+const ratchet_native_files = [
+  "dev/tests/test-source-metrics.xsh",
+  "dev/tests/test-ratchets.xsh",
+]
+
+const manual_lean_conformance = "production_matches_lean_"
+const manual_program_image_measurements = "formal_bridge::raw_full::program_image::awk_program_image_"
+const manual_raw_ir_module_writer = "formal_bridge::raw_full::program_image::write_lean_raw_ir_modules"
+const lint_format_corpus_filter = "lint_format_invariance::"
+const laputa_case_id = "laputa/pm.make/plan"
+const laputa_kbuild_case_id = "laputa/kbuild/discovery"
+const laputa_kbuild_graph_case_id = "laputa/kbuild/graph-cache"
+const laputa_kbuild_make_case_id = "laputa/kbuild/make-semantics"
+const laputa_reuse_case_id = "laputa/pm.execute/reuse-count"
+const laputa_root_case_id = "laputa/pm.root/compose"
+const laputa_inventory_case_id = "laputa/pm.plan/inventory"
+const laputa_world_case_id = "laputa/world/host-plan"
+const root_native_case_id = "lane/root-native"
+const namespace_native_case_id = "lane/namespace-native"
+const cat_byte_stream_case_id = "core/cat/byte-stream"
+const cat_full_module_case_id = "core/cat/full-module"
+const cat_external_consumers_case_id = "core/cat/external-consumers"
+const focused_adapter_case_id = "verification/focused-adapter"
+const performance_check_case_id = "verification/performance-check"
+const tokei_corpus_case_id = "verification/tokei-corpus"
+const tokei_adapter_case_id = "verification/tokei-scenario"
+const resource_diagnostics_case_id = "verification/resource-diagnostics"
+const laputa_adapter_case_id = "verification/laputa-adapter"
+const native_leases_case_id = "verification/native-leases"
+const focused_json_case_id = "performance/json-n/correctness"
+const frontend_scenario_case_id = "performance/frontend-edit/correctness"
+
+const core_standalone_trace_cases = [
+  {id: "performance/core-wc-small/trace", name: "core-wc-small"},
+  {id: "performance/core-wc-medium/trace", name: "core-wc-medium"},
+  {id: "performance/core-sort-small/trace", name: "core-sort-small"},
+  {id: "performance/core-awk-small/trace", name: "core-awk-small"},
+  {id: "performance/core-traversal-small/trace", name: "core-traversal-small"},
+  {id: "performance/core-traversal-medium/trace", name: "core-traversal-medium"},
+  {id: "performance/core-traversal-large/trace", name: "core-traversal-large"},
+  {id: "performance/core-spawn-small/trace", name: "core-spawn-small"},
+  {id: "performance/core-spawn-medium/trace", name: "core-spawn-medium"},
+  {id: "performance/core-spawn-large/trace", name: "core-spawn-large"},
+  {id: "performance/core-json-small/trace", name: "core-json-small"},
+]
+
+const core_pipeline_cases = [
+  {id: "performance/core-pipeline-small/correctness", shape: "small"},
+  {id: "performance/core-pipeline-medium/correctness", shape: "medium"},
+  {id: "performance/core-pipeline-large/correctness", shape: "large"},
+]
+
+const focused_core_workloads = [
+  {id: "performance/core-json-small/correctness", name: "core-json-small"},
+  {id: "performance/core-json-medium/correctness", name: "core-json-medium"},
+  {id: "performance/core-json-large/correctness", name: "core-json-large"},
+  {id: "performance/core-wc-small/correctness", name: "core-wc-small"},
+  {id: "performance/core-wc-medium/correctness", name: "core-wc-medium"},
+  {id: "performance/core-wc-large/correctness", name: "core-wc-large"},
+  {id: "performance/core-sort-small/correctness", name: "core-sort-small"},
+  {id: "performance/core-sort-medium/correctness", name: "core-sort-medium"},
+  {id: "performance/core-sort-large/correctness", name: "core-sort-large"},
+  {id: "performance/core-traversal-small/correctness", name: "core-traversal-small"},
+  {id: "performance/core-traversal-medium/correctness", name: "core-traversal-medium"},
+  {id: "performance/core-traversal-large/correctness", name: "core-traversal-large"},
+  {id: "performance/core-awk-small/correctness", name: "core-awk-small"},
+  {id: "performance/core-awk-medium/correctness", name: "core-awk-medium"},
+  {id: "performance/core-awk-large/correctness", name: "core-awk-large"},
+]
+
+const tokei_scenario_case_id = "showcase/tokei/uutils-rust-correctness"
+const constraint_solver_case_id = "compiler/constraint-solver/correctness"
+const soundness_scenario_id = "test-soundness"
+const core_suite_scenario_id = "native-core/tests"
+const cargo_valued_options = ["--target", "--target-dir", "--profile", "-p", "--package", "--test", "--bin", "--features"]
+const full_evidence_id = "full"
+
+## Only the sole literal --full requests comprehensive verification.
+export pure parse_request(arguments: List[Str]) -> Result[GateRequest, Error] {
+  return Full when arguments == ["--full"]
+  var tier = Change
+  var paths: List[Str] = []
+  var case_ids: List[Str] = []
+  var laputa_root: Str? = null
+  var inspect = false
+  var machine = false
+  var status = false
+  var index = 0
+  while index < arguments.len() {
+    let arg = arguments[index]
+    match arg {
+      "--plan" => inspect = true
+      "--status" => status = true
+      "--json" => machine = true
+      "--tier" => {
+        return Err(PlanError.Invalid(detail: "--tier requires edit or change")) when index + 1 >= arguments.len()
+        index += 1
+        tier = match arguments[index] {
+          "edit" => Edit
+          "change" => Change
+          else => { return Err(PlanError.Invalid(detail: "--tier accepts only edit or change")) }
+        }
+      }
+      "--laputa-root" => {
+        return Err(PlanError.Invalid(detail: "--laputa-root requires one absolute path")) when index + 1 >= arguments.len() or laputa_root != null
+        index += 1
+        let root = arguments[index]
+        return Err(PlanError.Invalid(detail: "--laputa-root requires one absolute path")) when ! root.starts_with("/") or root == "/" or ".." in root.split("/") or "." in root.split("/")
+        laputa_root = root
+      }
+      "--case" => {
+        return Err(PlanError.Invalid(detail: "--case requires an ID")) when index + 1 >= arguments.len()
+        index += 1
+        let id = arguments[index]
+        return Err(PlanError.Invalid(detail: "--case requires a non-option ID")) when id == "" or id.starts_with("-")
+        return Err(PlanError.Invalid(detail: f"duplicate case ID {id}")) when id in case_ids
+        case_ids += [id]
+      }
+      else => {
+        return Err(PlanError.Invalid(detail: f"unsupported gate option {arg}")) when arg.starts_with("-")
+        paths += [arg]
+      }
+    }
+    index += 1
+  }
+  return Err(PlanError.Invalid(detail: "--json requires --plan")) when machine and ! inspect
+  return Err(PlanError.Invalid(detail: "--status cannot be combined with --plan")) when status and inspect
+  let output = if status { InspectStatus } else if machine { InspectJson } else if inspect { InspectText } else { Execute }
+  let selected_laputa_ids = [id for id in case_ids if id in laputa_case_ids]
+  let selected_core_workloads = [item for item in focused_core_workloads if item.id in case_ids]
+  for lane_id in lane_scenario_ids {
+    return Err(PlanError.Invalid(detail: f"{lane_id} must be selected alone")) when lane_id in case_ids and (case_ids.len() != 1 or ! paths.is_empty())
+  }
+  return Err(PlanError.Invalid(detail: "core workload correctness must be selected alone")) when ! selected_core_workloads.is_empty() and case_ids.len() != 1
+  return Err(PlanError.Invalid(detail: "Laputa and json-n correctness must be selected separately")) when ! selected_laputa_ids.is_empty() and focused_json_case_id in case_ids
+  return Err(PlanError.Invalid(detail: "Laputa and Tokei correctness must be selected separately")) when ! selected_laputa_ids.is_empty() and tokei_scenario_case_id in case_ids
+  return Err(PlanError.Invalid(detail: "json-n and Tokei correctness must be selected separately")) when focused_json_case_id in case_ids and tokei_scenario_case_id in case_ids
+  return Err(PlanError.Invalid(detail: "Laputa cases require --laputa-root")) when ! selected_laputa_ids.is_empty() and laputa_root == null
+  return Err(PlanError.Invalid(detail: "select one Laputa case per request")) when selected_laputa_ids.len() > 1
+  return Err(PlanError.Invalid(detail: "--laputa-root requires an explicit Laputa case")) when laputa_root != null and selected_laputa_ids.is_empty()
+  Focused(tier, paths, case_ids, output, laputa_root)
+}
+
+pure resolve_case(entries: List[CatalogCase], id: Str, explicit: List[Str], visiting: List[Str], completed: List[CatalogCase], authority: RequestAuthority) -> Result[List[CatalogCase], Error] {
+  return Err(PlanError.Invalid(detail: f"catalogue cycle at {id}")) when id in visiting
+  return completed when id in [entry.id for entry in completed]
+  let matches = [entry for entry in entries |> where .id == id]
+  return Err(PlanError.Invalid(detail: f"case {id} has {matches.len()} declarations")) when matches.len() != 1
+  let entry = matches[0]
+  match entry.execution {
+    ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => {
+      return Err(PlanError.Invalid(detail: f"manual case {id} requires sole --full")) when authority == FocusedAuthority
+    }
+    RunCommand(_) | DocumentationCheck | Alias => {}
+  }
+  return Err(PlanError.Invalid(detail: f"scenario {id} requires explicit --case")) when entry.tier == Scenario and id not in explicit
+  match entry.limit {
+    RuntimeSeconds(seconds) => {
+      return Err(PlanError.Invalid(detail: f"case {id} has no positive runtime limit")) when seconds <= 0
+      match entry.execution {
+        ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => { return Err(PlanError.Invalid(detail: f"manual case {id} must retain its owner lifecycle")) }
+        RunCommand(_) | DocumentationCheck | Alias => {}
+      }
+    }
+    ManualOwner => match entry.execution {
+      RunCommand(_) | DocumentationCheck => { return Err(PlanError.Invalid(detail: f"case {id} requires a runtime limit")) }
+      Alias | ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => {}
+    }
+  }
+  var resolved = completed
+  for dependency in entry.prerequisite_ids {
+    resolved = resolve_case(entries, dependency, explicit, [@visiting, id], resolved, authority)?
+  }
+  [@resolved, entry]
+}
+
+pure validate_cases(entries: List[CatalogCase]) -> Result[Unit, Error] {
+  var ids: List[Str] = []
+  for entry in entries {
+    return Err(PlanError.Invalid(detail: "catalogue case IDs cannot be empty")) when entry.id.trim() == ""
+    return Err(PlanError.Invalid(detail: f"duplicate catalogue case ID {entry.id}")) when entry.id in ids
+    ids += [entry.id]
+  }
+}
+
+## Resolves the entire focused dependency closure before returning commands.
+export pure resolve_selection(entries: List[CatalogCase], ids: List[Str], explicit_ids: List[Str], tier: Tier) -> Result[CatalogPlan, Error] {
+  validate_cases(entries)
+  var resolved: List[CatalogCase] = []
+  for id in ids {
+    resolved = resolve_case(entries, id, explicit_ids, [], resolved, FocusedAuthority)?
+  }
+  var products: List[tests.Product] = []
+  for entry in resolved {
+    return Err(PlanError.Invalid(detail: f"case {entry.id} requires Change; Edit cannot escalate")) when tier == Edit and entry.tier == Change
+    for product in entry.products {
+      products += [product] when product not in products
+    }
+  }
+  {tier: tier, cases: resolved, products: products, unresolved: [], available_scenarios: []}
+}
+
+type SourceEditCase = {source: Str, id: Str, reason: Str, test_ids: List[Str]}
+
+const source_edit_cases: List[SourceEditCase] = [
+  {source: "core/uniq.xsh", id: "core/uniq/records", reason: "adjacent record grouping, chunk boundaries, comparison keys and NUL delimiters", test_ids: uniq_record_test_ids},
+  {source: "core/find.xsh", id: "core/find/traversal", reason: "pruned and depth-limited traversal, metadata actions and raw path operands", test_ids: find_traversal_test_ids},
+  {source: "core/sort.xsh", id: "core/sort/ordering", reason: "unique and numeric ordering, NUL separators and spilled runs", test_ids: sort_ordering_test_ids},
+  {source: "core/xargs.xsh", id: "core/xargs/processes", reason: "argument boundaries, process status, parallel children and stdin streams", test_ids: xargs_process_test_ids},
+  {source: "core/awk.xsh", id: "core/awk/records", reason: "record and field mutation, program evaluation and regex separators", test_ids: awk_record_test_ids},
+  {source: "src/modules/json.rs", id: "runtime/json/structured-data", reason: "JSON numeric and duplicate boundaries, lines and path mutations", test_ids: json_structured_test_ids},
+  {source: "src/sema/check/infer_effects.rs", id: "compiler/effect-inference/correctness", reason: "inferred capability bounds and rejected dynamic effects", test_ids: effect_inference_test_ids},
 ]
 
 pure cargo_caller_tests(changed_path: Str) -> List[Str] {
@@ -421,13 +527,14 @@ export pure areas_for(changed_path: Str) -> Result[List[Area], Error] {
   return [Stdlib, Api] when changed_path == "src/stdlib.rs" or changed_path == "tests/stdlib_port.rs" or changed_path.starts_with("stdlib/") or changed_path.starts_with("src/modules/") or changed_path == "src/modules.rs"
   return [Docs, Api] when changed_path.starts_with("docs/snippets/api/")
   return [Docs] when changed_path.starts_with("docs/")
+  return [Examples] when changed_path.starts_with("examples/")
+  return [Formal] when changed_path in ["formal/coverage.json", "formal/Xsh/IR/Raw/Schema.lean", "formal/Xsh/IR/Raw/Exported.lean", "formal/Xsh/IR/Raw/ExportedFeatures.lean"]
   return [Core] when changed_path.starts_with("core/")
   return [Showcase] when changed_path.starts_with("showcase/")
   return [Automation] when changed_path.starts_with("dev/") or changed_path.starts_with("tools/") or changed_path == "Makefile"
   return [Soundness] when changed_path.starts_with("crates/xsh-fuzz/")
-  return [Deser] when changed_path.starts_with("crates/deser/")
   return [Interactive] when changed_path.starts_with("crates/xshi/")
-  return [Runtime] when changed_path.starts_with("crates/xsh-net/") or changed_path == "tests/linux_priv.rs"
+  return [Runtime] when changed_path.starts_with("crates/xsh-net/") or changed_path.starts_with("crates/graviola-cpu/") or changed_path == "tests/linux_priv.rs"
   return [Compile, Api] when changed_path == "Cargo.toml" or changed_path == "Cargo.lock" or changed_path == "build.rs" or changed_path == "rust-toolchain.toml" or changed_path.starts_with(".cargo/")
   return [Compile] when changed_path.starts_with("src/") or changed_path.starts_with("crates/") or changed_path.starts_with("tests/") or changed_path == "AGENTS.md" or changed_path == "TODO.md" or changed_path == "xsht-config.ini" or changed_path == "Dockerfile.test"
   Err(GateError.UnmappedPath(path: changed_path))
@@ -438,14 +545,15 @@ export pure select(paths: List[Str]) -> Result[Selection, Error] {
   var areas: List[Area] = []
   var native_files = []
   for changed_path in paths {
-    if changed_path == "dev/consolidation_metrics_current.xsh" or changed_path == "dev/consolidation/metric-observer-successor.json" or changed_path in current_metric_native_files {
-      for file in current_metric_native_files {
+    if changed_path.starts_with("crates/xsh-net/") {
+      for file in ["core/tests/test-curl.xsh", "core/tests/test-wget.xsh"] {
         native_files += [file] when file not in native_files
       }
-      continue
     }
-    if changed_path == "dev/consolidation/current_source_policy.xsh" {
-      native_files += ["dev/tests/test-consolidation-ratchets-current.xsh"] when "dev/tests/test-consolidation-ratchets-current.xsh" not in native_files
+    if changed_path in ["dev/source_metrics.xsh", "dev/ratchets.xsh", "dev/ratchets.json"] or changed_path in ratchet_native_files {
+      for file in ratchet_native_files {
+        native_files += [file] when file not in native_files
+      }
       continue
     }
     let caller_tests = cargo_caller_tests(changed_path)
@@ -475,6 +583,17 @@ pure rust_gate(ctx: context.Context, profile: tests.TestProfile, name: Str, args
   stages.command(name, ctx.target.triple, "cargo",
     ["cargo", "test", "--locked", "--target", ctx.target.triple, @profile_args, @args],
     ctx.root, tests.cargo_environment(ctx)?)
+}
+
+# The feature build gets its own target directory so it cannot replace the
+# stub `xshi` product that other cases have already bound.
+pure asterinas_xshi_gate(ctx: context.Context, profile: tests.TestProfile, name: Str, args: List[Str], debug = false) -> Result[contract.CommandSpec, Error] {
+  rust_gate(ctx, profile, name, ["-p", "xshi", "--features", "laputa-asterinas", "--target-dir", asterinas_xshi_target_dir(ctx).display(), @args], debug:)
+}
+
+## The Cargo target directory the interactive xshi harnesses build into.
+export pure asterinas_xshi_target_dir(ctx: context.Context) -> Path {
+  fp"{ctx.target_dir}/xshi-laputa-asterinas"
 }
 
 pure native_gate(ctx: context.Context, profile: tests.TestProfile, filter: Str) -> contract.CommandSpec {
@@ -509,11 +628,12 @@ pure requires_process_products(area: Area) -> Bool {
     Stdlib => true
     Memory => false
     Docs => false
+    Examples => true
+    Formal => false
     Automation => true
     Core => true
     Showcase => true
     Soundness => false
-    Deser => false
     Interactive => false
   }
 }
@@ -535,31 +655,6 @@ pure required_products(selection: Selection) -> List[tests.Product] {
   []
 }
 
-const deser_harnesses = [
-  {package: "deser", harness: "integration"},
-  {package: "deser-cbor", harness: "lib"},
-  {package: "deser-cbor", harness: "integration"},
-  {package: "deser-core", harness: "lib"},
-  {package: "deser-csv", harness: "lib"},
-  {package: "deser-csv", harness: "integration"},
-  {package: "deser-encoding", harness: "lib"},
-  {package: "deser-ini", harness: "lib"},
-  {package: "deser-ini", harness: "integration"},
-  {package: "deser-json", harness: "lib"},
-  {package: "deser-json", harness: "integration"},
-  {package: "deser-location", harness: "lib"},
-  {package: "deser-path", harness: "integration"},
-  {package: "deser-toml", harness: "lib"},
-  {package: "deser-toml", harness: "integration"},
-  {package: "deser-value", harness: "integration"},
-  {package: "deser-yaml", harness: "lib"},
-  {package: "deser-yaml", harness: "integration"},
-]
-
-pure harness_target(harness: Str) -> List[Str] {
-  if harness == "lib" { ["--lib"] } else { ["--test", harness] }
-}
-
 pure skipping(names: List[Str]) -> List[Str] {
   collect {
     for name in names { yield @["--skip", name] }
@@ -577,7 +672,7 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
         rust_gate(ctx, profile, "test-ambient-fs-policy", ["-p", "xsh", "--test", "ambient_fs_policy"], debug: true)?,
         rust_gate(ctx, profile, "test-symbol-plateau", ["-p", "xsh", "--test", "symbol_plateau"])?,
         rust_gate(ctx, profile, "test-core-compat-boundaries", ["-p", "xsh", "--test", "core_compat_boundaries"])?,
-        rust_gate(ctx, profile, "test-core-compat-extra", ["-p", "xsh", "--test", "core_compat_extra", "--", @skipping(["split::", "date_clock::test_date_set_valid"])])?,
+        rust_gate(ctx, profile, "test-core-compat-extra", ["-p", "xsh", "--test", "core_compat_extra", "--", @skipping(["split::", "date_clock::test_date_set_valid", @tests.privileged_core_compat_filters])])?,
         rust_gate(ctx, profile, "test-ssh-unit", ["-p", "oxish-client", "--lib"], debug: true)?,
         rust_gate(ctx, profile, "test-ssh-fifo", ["-p", "oxish-client", "--test", "fifo"], debug: true)?,
         rust_gate(ctx, profile, "test-ssh-hash-wipe", ["-p", "oxish-client", "--test", "hash_wipe"], debug: true)?,
@@ -605,10 +700,11 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
       rust_gate(ctx, profile, "test-sema-bundle-view", [@root_target, "sema_bundle_view::"])?,
     ]
     Runtime => [
-      rust_gate(ctx, profile, "test-runtime-unit", [@root_lib, "runtime::"], debug: true)?,
+      rust_gate(ctx, profile, "test-runtime-unit", [@root_lib, "runtime::", "--", "--skip", manual_lean_conformance, "--skip", manual_program_image_measurements, "--skip", manual_raw_ir_module_writer], debug: true)?,
       rust_gate(ctx, profile, "test-runner-unit", [@root_lib, "runner::"], debug: true)?,
       rust_gate(ctx, profile, "test-trace-unit", [@root_lib, "trace::"], debug: true)?,
       rust_gate(ctx, profile, "test-net-unit", ["-p", "xsh-net", "--lib"], debug: true)?,
+      rust_gate(ctx, profile, "test-graviola-cpu-unit", ["-p", "graviola-cpu", "--lib"], debug: true)?,
     ]
     Tooling => [
       rust_gate(ctx, profile, "test-tooling-unit", ["-p", "xsht", "--lib", "--", @skipping(["sugar_expansion_tests", "desugar_tests"])], debug: true)?,
@@ -626,17 +722,12 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
       rust_gate(ctx, profile, "test-effect-oracle", ["-p", "xsh-fuzz", "--test", "effect_oracle"], debug: true)?,
     ]
     Interactive => [
-      rust_gate(ctx, profile, "test-xshi-unit", ["-p", "xshi", "--features", "laputa-asterinas", "--lib"], debug: true)?,
-      rust_gate(ctx, profile, "test-xshi-cli", ["-p", "xshi", "--features", "laputa-asterinas", "--test", "cli"])?,
-      rust_gate(ctx, profile, "test-xshi-parity", ["-p", "xshi", "--features", "laputa-asterinas", "--test", "parity", "--", "--test-threads=4"])?,
-      rust_gate(ctx, profile, "test-xshi-preparation", ["-p", "xshi", "--features", "laputa-asterinas", "--test", "stdlib_preparation"])?,
+      asterinas_xshi_gate(ctx, profile, "test-xshi-unit", ["--lib"], debug: true)?,
+      asterinas_xshi_gate(ctx, profile, "test-xshi-cli", ["--test", "cli"])?,
+      asterinas_xshi_gate(ctx, profile, "test-xshi-parity", ["--test", "parity", "--", "--test-threads=4"])?,
+      asterinas_xshi_gate(ctx, profile, "test-xshi-preparation", ["--test", "stdlib_preparation"])?,
       rust_gate(ctx, profile, "test-xshi-stub", ["-p", "xshi", "--test", "stub_cli"], debug: true)?,
     ]
-    Deser => collect {
-      for entry in deser_harnesses {
-        yield rust_gate(ctx, profile, f"test-{entry.package}-{entry.harness}", ["-p", entry.package, @harness_target(entry.harness)], debug: true)?
-      }
-    }
     else => []
   }
 }
@@ -655,8 +746,8 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
         ctx.root, tests.cargo_environment(ctx)?)],
       Syntax => plan += [rust_gate(ctx, profile, "test-syntax", [@xsht_target, "syntax::", "--", @tests.sibling_syntax_exclusions])?, rust_gate(ctx, profile, "test-grammar-rust", [@root_target, "grammar::"])?, native_gate(ctx, profile, "tests/xsh/formatter.xsh")],
       Grammar => plan += [rust_gate(ctx, profile, "test-grammar", ["-p", "xsh-fuzz", "--test", "soundness", "generated_programs_are_grammar_sentences"])?, native_gate(ctx, profile, "tests/xsh/tooling-commands.xsh")],
-      Checker => plan += [rust_gate(ctx, profile, "test-sema", [@root_target, "sema::"])?, rust_gate(ctx, profile, "test-sema-unit", [@root_lib, "sema::", "--", "--skip", "sema::check::resource::tests::w9_resource_scope_attribution"], debug: true)?, native_gate(ctx, profile, "tests/xsh/checker-")],
-      Lowering => plan += [rust_gate(ctx, profile, "test-lowering", [@root_lib, "runtime::eval"], debug: true)?, rust_gate(ctx, profile, "test-type-agreement", [@root_lib, "corpus_annotations_agree_with_binding_facts"], debug: true)?, native_gate(ctx, profile, "tests/xsh/lowering-coverage.xsh")],
+      Checker => plan += [rust_gate(ctx, profile, "test-sema", [@root_target, "sema::"])?, rust_gate(ctx, profile, "test-sema-unit", [@root_lib, "sema::", "--", "--skip", "sema::check::resource::tests::w9_resource_scope_attribution", "--skip", manual_lean_conformance], debug: true)?, native_gate(ctx, profile, "tests/xsh/checker-")],
+      Lowering => plan += [rust_gate(ctx, profile, "test-lowering", [@root_lib, "runtime::eval", "--", "--skip", manual_lean_conformance, "--skip", manual_program_image_measurements, "--skip", manual_raw_ir_module_writer], debug: true)?, rust_gate(ctx, profile, "test-type-agreement", [@root_lib, "corpus_annotations_agree_with_binding_facts"], debug: true)?, native_gate(ctx, profile, "tests/xsh/lowering-coverage.xsh")],
       Runtime => plan += [rust_gate(ctx, profile, "test-runtime", [@root_target, "runtime::", "--", "--skip", "runtime::coverage::"])?, native_gate(ctx, profile, "tests/xsh/lowering-coverage.xsh")],
       RouteWitness => {
         plan += [rust_gate(ctx, profile, "test-route-witness-unit", [@root_lib, "runtime::eval::route_witness::tests"], debug: true)?]
@@ -664,17 +755,23 @@ export pure lane_plan(ctx: context.Context, profile: tests.TestProfile, selectio
         plan += [rust_gate(ctx, profile, "test-route-witness-cli", [@xsht_target, "route_witness"])?] when Tooling not in selection.areas
         plan += [native_exact_gate(ctx, profile, "route-witness-env", "tests/xsh/stdlib/env.xsh::test_route_witness_prefix_names_are_ordinary_environment_entries")] when "tests/xsh/stdlib/env.xsh" not in selection.native_files
       },
-      Sugar => plan += [rust_gate(ctx, profile, "test-sugar", ["-p", "xsht", "--lib", "sugar_expansion_tests"], debug: true)?, rust_gate(ctx, profile, "test-desugar-unit", ["-p", "xsht", "--lib", "desugar_tests"], debug: true)?, rust_gate(ctx, profile, "test-desugar", [@xsht_target, "desugar::", "--", "--skip", desugar_corpus_test])?, rust_gate(ctx, profile, "test-desugar-corpus", [@xsht_target, desugar_corpus_test, "--", "--exact"])?, native_gate(ctx, profile, "tests/xsh/desugar.xsh")],
-      Tooling => plan += [rust_gate(ctx, profile, "test-tooling", [@xsht_target, "--", @tests.sibling_syntax_exclusions, @tests.xsht_integration_exclusions, "--skip", lint_format_corpus_filter, "--skip", desugar_corpus_test])?, rust_gate(ctx, profile, "test-lint-format-corpus", [@xsht_target, lint_format_corpus_filter, "--", "--skip", "lint_format_invariance::formatting_preserves_lints_on_laputa_corpus"])?, native_gate(ctx, profile, "tests/xsh/tooling-")],
+      Sugar => plan += [rust_gate(ctx, profile, "test-sugar", ["-p", "xsht", "--lib", "sugar_expansion_tests"], debug: true)?, rust_gate(ctx, profile, "test-desugar-unit", ["-p", "xsht", "--lib", "desugar_tests"], debug: true)?, native_gate(ctx, profile, "tests/xsh/desugar.xsh")],
+      Tooling => plan += [rust_gate(ctx, profile, "test-tooling", [@xsht_target, "--", @tests.sibling_syntax_exclusions, @tests.xsht_integration_exclusions, "--skip", lint_format_corpus_filter])?, rust_gate(ctx, profile, "test-lint-format-corpus", [@xsht_target, lint_format_corpus_filter, "--", "--skip", "lint_format_invariance::formatting_preserves_lints_on_laputa_corpus"])?, native_gate(ctx, profile, "tests/xsh/tooling-")],
       Api => plan += [rust_gate(ctx, profile, "test-libxsh-api", [@root_target, "libxsh_api"])?, rust_gate(ctx, profile, "test-registry", ["-p", "xsh-registry", "--lib"], debug: true)?, rust_gate(ctx, profile, "test-signatures", [@root_lib, "modules::signature"], debug: true)?, rust_gate(ctx, profile, "test-api", [@xsht_target, "api::"])?, native_gate(ctx, profile, "tests/xsh/api-tool.xsh"), stages.command("check-api-snippets", ctx.target.triple, tests.product_path(ctx, profile, tests.Xsht).display(), [tests.product_path(ctx, profile, tests.Xsht).display(), "check", "docs/snippets/api"], ctx.root, {})],
       Stdlib => plan += [rust_gate(ctx, profile, "test-stdlib-catalog", [@root_lib, "stdlib::tests::every_catalog_module_parses_checks_and_lowers"], debug: true)?, native_gate(ctx, profile, "tests/xsh/stdlib")],
       Memory => plan += [rust_gate(ctx, profile, "test-frontend-memory", [@root_lib, "frontend_stats::tests"], debug: true)?, stages.command("frontend-memory-report", ctx.target.triple, tests.product_path(ctx, profile, tests.Xsht).display(), [tests.product_path(ctx, profile, tests.Xsht).display(), "frontend-stats", "--json", "tests/fixtures/frontend-indexed"], ctx.root, {})],
       Docs => {},
+      Examples => plan += [stages.command("check-examples", ctx.target.triple,
+        tests.product_path(ctx, profile, tests.Xsht).display(),
+        [tests.product_path(ctx, profile, tests.Xsht).display(), "check", "examples"], ctx.root, {})],
+      Formal => plan += [
+        rust_gate(ctx, profile, "test-formal-raw-export", [@root_lib, "lean_raw_ir_modules_are_generated_from_the_rust_schema_and_export"], debug: true)?,
+        stages.command("check-formal-inventory", ctx.target.triple, "python3", ["python3", "formal/scripts/check-inventory.py"], ctx.root, {}),
+      ],
       Automation => plan += [native_gate(ctx, profile, "dev/tests")],
       Core => plan += [native_gate(ctx, profile, "core/tests")],
       Showcase => plan += [native_gate(ctx, profile, "showcase/tests")],
       Soundness => plan += [rust_gate(ctx, profile, "test-soundness", ["-p", "xsh-fuzz", "--test", "soundness"]) ?],
-      Deser => {},
       Interactive => {},
     }
     plan += unit_gates(ctx, profile, area)?
@@ -691,7 +788,7 @@ proc docs_gate(ctx: context.Context, profile: tests.TestProfile) [fs, process, e
 }
 
 ## Automatic repository checks include the retained command contracts and
-## source-bound consolidation ratchets.
+## the structural source ratchets recorded in `dev/ratchets.json`.
 export pure batch_checks(ctx: context.Context, profile: tests.TestProfile) -> List[contract.CommandSpec] {
   let xsht = tests.product_path(ctx, profile, tests.Xsht).display()
   let xsh = tests.product_path(ctx, profile, tests.Xsh).display()
@@ -700,11 +797,7 @@ export pure batch_checks(ctx: context.Context, profile: tests.TestProfile) -> Li
     stages.command("batch-lint", ctx.target.triple, xsht, [xsht, "lint"], ctx.root, {}),
     stages.command("batch-diff", ctx.target.triple, "git", ["git", "diff", "--check"], ctx.root, {}),
     stages.command("batch-ratchets", ctx.target.triple, xsh,
-      [xsh, "dev/consolidation/metrics.xsh", "check-current", "--root", ctx.root.display(),
-        "--source-root", "src", "--xsht-source-root", "crates/xsht/src",
-        "--baseline", "dev/consolidation/baseline-blanket-scope.json", "--baseline-provenance", "dev/consolidation/blanket-metric-provenance-source-advisory.json",
-        "--envelope", "dev/consolidation/envelope-upstream.json",
-        "--output", ".work/consolidation/current.json", "--audit", ".work/consolidation/rises.json"], ctx.root, {}),
+      [xsh, "dev/ratchets.xsh", "check", "--root", ctx.root.display(), "--report", ".work/gate/ratchets.json"], ctx.root, {}),
   ]
 }
 
@@ -732,7 +825,7 @@ proc dispatch_manual(ctx: context.Context, profile: tests.TestProfile, request: 
 }
 
 proc execute_full(ctx: context.Context, profile: tests.TestProfile, plan: CatalogPlan) [fs, process, env, time, error, io] -> Result[Unit, Error] {
-  full_evidence_path(ctx).remove(missing_ok: true)?
+  full_evidence_path(ctx).remove()
   let source = try { bind_source(ctx, full_evidence_id, 30000000000)? }
   for entry in plan.cases {
     match entry.execution {
@@ -740,7 +833,7 @@ proc execute_full(ctx: context.Context, profile: tests.TestProfile, plan: Catalo
       ManualCommand(spec) => tests.run_commands([spec])
       RunCommand(_) | DocumentationCheck => execute_plan(ctx, profile,
         CatalogPlan(tier: entry.tier, cases: [entry], products: [], unresolved: [], available_scenarios: []), [], null)
-      ManualNative => tests.native(ctx, profile, ["--jobs", "8"])
+      ManualNative => tests.native(ctx, profile, [])
       ManualDocumentation => docs_gate(ctx, profile)
       ManualFull | Alias => {}
     }
@@ -748,7 +841,7 @@ proc execute_full(ctx: context.Context, profile: tests.TestProfile, plan: Catalo
   match source {
     Ok(bound) => {
       match try { require_source(ctx, bound, full_evidence_id, 30000000000)? } {
-        Ok(_) => store_evidence(full_evidence_path(ctx), full_evidence_id, bound, [], ctx.target.triple, tests.profile_name(profile))?
+        Ok(_) => store_evidence(full_evidence_path(ctx), full_evidence_id, bound, [], ctx.target.triple, tests.profile_name(profile))
         Err(_) => print "Full evidence not recorded: source changed during the run"
       }
     }
@@ -760,13 +853,9 @@ pure tier_name(tier: Tier) -> Str {
   match tier { Edit => "edit", Change => "change", Scenario => "scenario" }
 }
 
-const desugar_corpus_test = "desugar::the_desugared_corpus_checks_and_tests_like_the_corpus"
-const lint_format_corpus_filter = "lint_format_invariance::"
-
 pure scenario_seconds_for_stage(stage: Str) -> Int? {
   match stage {
     "test-soundness" => 1200
-    "test-desugar-corpus" => 1800
     "test-lint-format-corpus" => 1800
     "native-core/tests" => 3600
     "native-core/tests/test-awk.xsh" => 1800
@@ -782,67 +871,8 @@ pure declared_case(spec: contract.CommandSpec, products: List[tests.Product], re
     prerequisite_ids: [], reasons: reasons, execution: RunCommand(spec)}
 }
 
-const laputa_case_id = "laputa/pm.make/plan"
-const laputa_kbuild_case_id = "laputa/kbuild/discovery"
-const laputa_kbuild_graph_case_id = "laputa/kbuild/graph-cache"
-const laputa_kbuild_make_case_id = "laputa/kbuild/make-semantics"
-const laputa_reuse_case_id = "laputa/pm.execute/reuse-count"
-const laputa_root_case_id = "laputa/pm.root/compose"
-const laputa_inventory_case_id = "laputa/pm.plan/inventory"
-const laputa_world_case_id = "laputa/world/host-plan"
 const laputa_case_ids = [laputa_case_id, laputa_kbuild_case_id, laputa_kbuild_graph_case_id, laputa_kbuild_make_case_id, laputa_reuse_case_id, laputa_root_case_id, laputa_inventory_case_id, laputa_world_case_id]
-const root_native_case_id = "lane/root-native"
-const namespace_native_case_id = "lane/namespace-native"
 const lane_scenario_ids = [root_native_case_id, namespace_native_case_id]
-const cat_byte_stream_case_id = "core/cat/byte-stream"
-const cat_full_module_case_id = "core/cat/full-module"
-const cat_external_consumers_case_id = "core/cat/external-consumers"
-const focused_adapter_case_id = "verification/focused-adapter"
-const performance_check_case_id = "verification/performance-check"
-const tokei_corpus_case_id = "verification/tokei-corpus"
-const tokei_adapter_case_id = "verification/tokei-scenario"
-const resource_diagnostics_case_id = "verification/resource-diagnostics"
-const laputa_adapter_case_id = "verification/laputa-adapter"
-const native_leases_case_id = "verification/native-leases"
-const focused_json_case_id = "performance/json-n/correctness"
-const frontend_scenario_case_id = "performance/frontend-edit/correctness"
-const core_standalone_trace_cases = [
-  {id: "performance/core-wc-small/trace", name: "core-wc-small"},
-  {id: "performance/core-wc-medium/trace", name: "core-wc-medium"},
-  {id: "performance/core-sort-small/trace", name: "core-sort-small"},
-  {id: "performance/core-awk-small/trace", name: "core-awk-small"},
-  {id: "performance/core-traversal-small/trace", name: "core-traversal-small"},
-  {id: "performance/core-traversal-medium/trace", name: "core-traversal-medium"},
-  {id: "performance/core-traversal-large/trace", name: "core-traversal-large"},
-  {id: "performance/core-spawn-small/trace", name: "core-spawn-small"},
-  {id: "performance/core-spawn-medium/trace", name: "core-spawn-medium"},
-  {id: "performance/core-spawn-large/trace", name: "core-spawn-large"},
-  {id: "performance/core-json-small/trace", name: "core-json-small"},
-]
-const core_pipeline_cases = [
-  {id: "performance/core-pipeline-small/correctness", shape: "small"},
-  {id: "performance/core-pipeline-medium/correctness", shape: "medium"},
-  {id: "performance/core-pipeline-large/correctness", shape: "large"},
-]
-const focused_core_workloads = [
-  {id: "performance/core-json-small/correctness", name: "core-json-small"},
-  {id: "performance/core-json-medium/correctness", name: "core-json-medium"},
-  {id: "performance/core-json-large/correctness", name: "core-json-large"},
-  {id: "performance/core-wc-small/correctness", name: "core-wc-small"},
-  {id: "performance/core-wc-medium/correctness", name: "core-wc-medium"},
-  {id: "performance/core-wc-large/correctness", name: "core-wc-large"},
-  {id: "performance/core-sort-small/correctness", name: "core-sort-small"},
-  {id: "performance/core-sort-medium/correctness", name: "core-sort-medium"},
-  {id: "performance/core-sort-large/correctness", name: "core-sort-large"},
-  {id: "performance/core-traversal-small/correctness", name: "core-traversal-small"},
-  {id: "performance/core-traversal-medium/correctness", name: "core-traversal-medium"},
-  {id: "performance/core-traversal-large/correctness", name: "core-traversal-large"},
-  {id: "performance/core-awk-small/correctness", name: "core-awk-small"},
-  {id: "performance/core-awk-medium/correctness", name: "core-awk-medium"},
-  {id: "performance/core-awk-large/correctness", name: "core-awk-large"},
-]
-const tokei_scenario_case_id = "showcase/tokei/uutils-rust-correctness"
-const constraint_solver_case_id = "compiler/constraint-solver/correctness"
 
 ## The products a Laputa case runs against, which its record binds.
 export pure laputa_products(case_id: Str) -> List[tests.Product] {
@@ -851,11 +881,23 @@ export pure laputa_products(case_id: Str) -> List[tests.Product] {
 
 type ProductObservation = {digest: Str, mode: Int}
 
-const soundness_scenario_id = "test-soundness"
-const core_suite_scenario_id = "native-core/tests"
-
 pure soundness_owners(areas: List[Area]) -> Bool {
   ! [area for area in areas if area in [Checker, Lowering, Runtime, RouteWitness, Syntax, Grammar, Soundness]].is_empty()
+}
+
+pure area_cases(ctx: context.Context, profile: tests.TestProfile, area: Area, reasons: List[Str]) -> Result[List[CatalogCase], Error] {
+  let owner = Selection(areas: [area], native_files: [])
+  var entries: List[CatalogCase] = []
+  for spec in lane_plan(ctx, profile, owner)? {
+    continue when spec.stage == "test-products"
+    entries += [declared_case(spec, required_products(owner), reasons)] when spec.stage not in [entry.id for entry in entries]
+  }
+  if area == Docs {
+    entries += [CatalogCase(id: "check-docs", tier: Change, limit: RuntimeSeconds(300),
+      products: [tests.Xsh, tests.Xsht], prerequisite_ids: [], reasons:,
+      execution: DocumentationCheck)]
+  }
+  entries
 }
 
 ## Derives cases from the established owner plans without a second test registry.
@@ -863,18 +905,10 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
   var entries: List[CatalogCase] = []
   let selected_stages = [spec.stage for spec in lane_plan(ctx, profile, selection)?]
   for area in selection.areas {
-    let owner = Selection(areas: [area], native_files: [])
-    for spec in lane_plan(ctx, profile, owner)? {
-      continue when spec.stage == "test-products" or spec.stage not in selected_stages
-      if spec.stage not in [entry.id for entry in entries] {
-        entries += [declared_case(spec, required_products(owner), reasons)]
-      }
+    for entry in area_cases(ctx, profile, area, reasons)? {
+      continue when entry.id != "check-docs" and entry.id not in selected_stages
+      entries += [entry] when entry.id not in [known.id for known in entries]
     }
-  }
-  if Docs in selection.areas {
-    entries += [CatalogCase(id: "check-docs", tier: Change, limit: RuntimeSeconds(300),
-      products: [tests.Xsh, tests.Xsht], prerequisite_ids: [], reasons: reasons,
-      execution: DocumentationCheck)]
   }
   for file in selection.native_files {
     let owner = Selection(areas: [], native_files: [file])
@@ -962,6 +996,36 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     execution: RunCommand(stages.command("verification/results", ctx.target.triple, "python3",
       ["python3", "-B", "-m", "unittest", "dev.performance.test_results"], ctx.root,
       {TMPDIR: fp"{ctx.root}/.work/tmp"})))]
+  entries += [CatalogCase(id: "verification/census", tier: Change,
+    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
+    reasons: ["source census contract"],
+    execution: RunCommand(stages.command("verification/census", ctx.target.triple, "python3",
+      ["python3", "-B", "-m", "unittest", "dev.performance.test_census"], ctx.root, {})))]
+  entries += [CatalogCase(id: "verification/matrix", tier: Change,
+    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
+    reasons: ["workload and oracle matrix contract"],
+    execution: RunCommand(stages.command("verification/matrix", ctx.target.triple, "python3",
+      ["python3", "-B", "-m", "unittest", "dev.performance.test_matrix"], ctx.root, {})))]
+  entries += [CatalogCase(id: "verification/m1", tier: Change,
+    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
+    reasons: ["M1 profile fidelity contract"],
+    execution: RunCommand(stages.command("verification/m1", ctx.target.triple, "python3",
+      ["python3", "-B", "-m", "unittest", "dev.performance.test_m1"], ctx.root, {})))]
+  entries += [CatalogCase(id: "verification/abstraction", tier: Change,
+    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
+    reasons: ["abstraction measurement contract"],
+    execution: RunCommand(stages.command("verification/abstraction", ctx.target.triple, "python3",
+      ["python3", "-B", "-m", "unittest", "dev.performance.test_abstraction"], ctx.root, {})))]
+  entries += [CatalogCase(id: "verification/stats-shape", tier: Change,
+    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
+    reasons: ["stats shape measurement contract"],
+    execution: RunCommand(stages.command("verification/stats-shape", ctx.target.triple, "python3",
+      ["python3", "-B", "-m", "unittest", "dev.performance.test_stats_shape"], ctx.root, {})))]
+  entries += [CatalogCase(id: "verification/par-map", tier: Change,
+    limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
+    reasons: ["par-map measurement contract"],
+    execution: RunCommand(stages.command("verification/par-map", ctx.target.triple, "python3",
+      ["python3", "-B", "-m", "unittest", "dev.performance.test_par_map"], ctx.root, {})))]
   entries += [CatalogCase(id: "verification/source", tier: Change,
     limit: RuntimeSeconds(30), products: [], prerequisite_ids: [],
     reasons: ["source snapshot contract"],
@@ -1126,7 +1190,7 @@ pure manual_cases(ctx: context.Context, profile: tests.TestProfile) -> Result[Li
   var index = 1
   for spec in rust |> drop(1) {
     let id = f"full/rust/{index}/{spec.stage}"
-    cases += [CatalogCase(id: id, tier: Change, limit: ManualOwner,
+    cases += [CatalogCase(id:, tier: Change, limit: ManualOwner,
       products: tests.all_products(), prerequisite_ids: [preparation_id],
       reasons: ["Full Rust owner"], execution: ManualCommand(spec))]
     root_ids += [id]
@@ -1143,8 +1207,8 @@ pure manual_cases(ctx: context.Context, profile: tests.TestProfile) -> Result[Li
       "batch-ratchets" => [tests.Xsh]
       else => [tests.Xsht]
     }
-    cases += [CatalogCase(id: id, tier: Change, limit: ManualOwner,
-      products: products, prerequisite_ids: [preparation_id],
+    cases += [CatalogCase(id:, tier: Change, limit: ManualOwner,
+      products:, prerequisite_ids: [preparation_id],
       reasons: ["Full repository check owner"], execution: ManualCommand(spec))]
     root_ids += [id]
   }
@@ -1160,7 +1224,7 @@ pure manual_cases(ctx: context.Context, profile: tests.TestProfile) -> Result[Li
 
 ## Resolves the manual root and its complete dependency and product closure without effects.
 export pure resolve_full(entries: List[CatalogCase]) -> Result[CatalogPlan, Error] {
-  validate_cases(entries)?
+  validate_cases(entries)
   let roots = [entry for entry in entries |> where .id == "full"]
   return Err(PlanError.Invalid(detail: "Full requires exactly one manual root")) when roots.len() != 1 or roots[0].execution != ManualFull
   return Err(PlanError.Invalid(detail: "Full root has no declared verification dependencies")) when roots[0].prerequisite_ids.is_empty()
@@ -1186,7 +1250,7 @@ export pure full_plan(ctx: context.Context, profile: tests.TestProfile) -> Resul
 }
 
 pure all_areas() -> List[Area] {
-  [Compile, Syntax, Grammar, Checker, Lowering, Runtime, RouteWitness, Sugar, Tooling, Api, Stdlib, Memory, Docs, Automation, Core, Showcase, Soundness, Deser, Interactive]
+  [Compile, Syntax, Grammar, Checker, Lowering, Runtime, RouteWitness, Sugar, Tooling, Api, Stdlib, Memory, Docs, Automation, Core, Showcase, Soundness, Interactive]
 }
 
 ## Plans known ownership, discovers owned native-file IDs, and records unknown scope.
@@ -1218,6 +1282,30 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += [tokei_adapter_case_id] when tokei_adapter_case_id not in selected_ids
       continue
     }
+    if changed_path in ["dev/performance/census.py", "dev/performance/test_census.py"] {
+      selected_ids += ["verification/census"] when "verification/census" not in selected_ids
+      continue
+    }
+    if changed_path in ["dev/performance/matrix.py", "dev/performance/test_matrix.py"] {
+      selected_ids += ["verification/matrix"] when "verification/matrix" not in selected_ids
+      continue
+    }
+    if changed_path in ["dev/performance/m1.py", "dev/performance/test_m1.py"] {
+      selected_ids += ["verification/m1"] when "verification/m1" not in selected_ids
+      continue
+    }
+    if changed_path in ["dev/performance/abstraction.py", "dev/performance/test_abstraction.py"] or changed_path.starts_with("dev/performance/abstraction/") {
+      selected_ids += ["verification/abstraction"] when "verification/abstraction" not in selected_ids
+      continue
+    }
+    if changed_path in ["dev/performance/stats_shape.py", "dev/performance/test_stats_shape.py"] or changed_path.starts_with("dev/performance/stats_shape/") {
+      selected_ids += ["verification/stats-shape"] when "verification/stats-shape" not in selected_ids
+      continue
+    }
+    if changed_path in ["dev/performance/par_map.py", "dev/performance/test_par_map.py"] or changed_path.starts_with("dev/performance/par_map/") {
+      selected_ids += ["verification/par-map"] when "verification/par-map" not in selected_ids
+      continue
+    }
     if changed_path in ["dev/gate_source.py", "dev/performance/test_gate_source.py"] {
       selected_ids += ["verification/source"] when "verification/source" not in selected_ids
       continue
@@ -1226,7 +1314,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += [focused_adapter_case_id] when focused_adapter_case_id not in selected_ids
       continue
     }
-    if changed_path in ["bench/consolidation/run.py", "bench/consolidation/test_harness.py", "bench/consolidation/fixtures.py", "bench/consolidation/prepare.py"] {
+    if changed_path in ["bench/consolidation/run.py", "bench/consolidation/test_harness.py", "bench/consolidation/fixtures.py", "bench/consolidation/prepare.py", "bench/consolidation/fetch.xsh", "bench/consolidation/sources.lock.json", "bench/consolidation/versions.lock.json", "bench/consolidation/Dockerfile", "bench/consolidation/README.md"] {
       selected_ids += ["verification/consolidation-harness"] when "verification/consolidation-harness" not in selected_ids
       if changed_path == "bench/consolidation/run.py" and "verification/core-workloads" not in selected_ids {
         selected_ids += ["verification/core-workloads"]
@@ -1258,11 +1346,11 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       selected_ids += ["verification/inference-workloads"] when "verification/inference-workloads" not in selected_ids
       continue
     }
-    if changed_path in ["dev/performance/core_cases.py", "dev/performance/core_pipeline.py", "dev/performance/core_trace.py", "dev/performance/test_core_cases.py"] or changed_path.starts_with("dev/performance/fixtures/core-cases/") {
+    if changed_path in ["dev/performance/core_bench.py", "dev/performance/core_cases.py", "dev/performance/core_pipeline.py", "dev/performance/core_trace.py", "dev/performance/test_core_cases.py"] or changed_path.starts_with("dev/performance/fixtures/core-cases/") {
       selected_ids += ["verification/core-workloads"] when "verification/core-workloads" not in selected_ids
       continue
     }
-    if changed_path in ["dev/performance/check.py", "dev/performance/test_check.py"] {
+    if changed_path in ["dev/performance/check.py", "dev/performance/owned_containers.py", "dev/performance/test_check.py"] {
       selected_ids += [performance_check_case_id] when performance_check_case_id not in selected_ids
       continue
     }
@@ -1329,7 +1417,7 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
     }
     if changed_path.starts_with("core/") and changed_path.ends_with(".xsh") and changed_path.split("/").len() == 2 {
       let applet_tests = f"core/tests/test-{changed_path[5..changed_path.byte_len() - 4]}.xsh"
-      if fp"{ctx.root}/{applet_tests}".exists()? {
+      if fp"{ctx.root}/{applet_tests}".exists() {
         let note = lane_note(ctx, applet_tests)?
         unresolved += note.unresolved
         for scenario in note.scenarios { lane_scenarios += [scenario] when scenario not in lane_scenarios }
@@ -1342,17 +1430,22 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
         continue
       }
     }
-    match select([changed_path]) {
-      Ok(owned) => {
-        let note = if owned.native_files == [changed_path] { lane_note(ctx, changed_path)? } else { LaneNote(keep: true, unresolved: [], scenarios: []) }
-        unresolved += note.unresolved
-        for scenario in note.scenarios { lane_scenarios += [scenario] when scenario not in lane_scenarios }
-        if note.keep {
-          known_paths += [changed_path]
-          unresolved += [f"no Change case owns {changed_path}; its shared core coverage is the explicit {core_suite_scenario_id} scenario"] when Core in owned.areas
-        }
+    if let Ok(owned) = select([changed_path]) {
+      let note = if owned.native_files == [changed_path] {
+        lane_note(ctx, changed_path)?
+      } else {
+        LaneNote(keep: true, unresolved: [], scenarios: [])
       }
-      Err(_) => unresolved += [f"unknown verification owner: {changed_path}"]
+      unresolved += note.unresolved
+      for scenario in note.scenarios { lane_scenarios += [scenario] when scenario not in lane_scenarios }
+      if note.keep {
+        known_paths += [changed_path]
+        unresolved += [
+          f"no Change case owns {changed_path}; its shared core coverage is the explicit {core_suite_scenario_id} scenario",
+        ] when Core in owned.areas
+      }
+    } else {
+      unresolved += [f"unknown verification owner: {changed_path}"]
     }
   }
   let selection = select(known_paths)?
@@ -1362,15 +1455,17 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
       RunCommand(_) | DocumentationCheck | Alias => {}
     }
     continue when entry.id in ["showcase/tokei/correctness", "core/lsmem/correctness", "core/lsmem/heavy-inventory", "core/lsmem/consumers", cat_byte_stream_case_id, cat_full_module_case_id, cat_external_consumers_case_id,
-      "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/results", "verification/source", "verification/consolidation-harness", "verification/core-workloads", "verification/inference-workloads", "verification/frozen-witnesses", "verification/erase-sites", focused_adapter_case_id, performance_check_case_id, tokei_corpus_case_id, tokei_adapter_case_id, resource_diagnostics_case_id, laputa_adapter_case_id,
+      "compiler/local-inference/correctness", "compiler/imported-inference/correctness", "compiler/inference-work/correctness", "compiler/frontend-retention/correctness", constraint_solver_case_id, "verification/results", "verification/source", "verification/census", "verification/matrix", "verification/m1", "verification/abstraction", "verification/par-map", "verification/stats-shape", "verification/consolidation-harness", "verification/core-workloads", "verification/inference-workloads", "verification/frozen-witnesses", "verification/erase-sites", focused_adapter_case_id, performance_check_case_id, tokei_corpus_case_id, tokei_adapter_case_id, resource_diagnostics_case_id, laputa_adapter_case_id,
       native_leases_case_id]
     continue when entry.id in [case.id for case in source_edit_cases]
     continue when entry.tier == Scenario
     chosen += [entry]
     selected_ids += [entry.id] when entry.id not in selected_ids
   }
+  let explicit_reasons = ["explicit case selection"]
+  let common_entries = catalogue(ctx, profile, Selection(areas: [], native_files: []), explicit_reasons)?
   for area in all_areas() {
-    for entry in catalogue(ctx, profile, Selection(areas: [area], native_files: []), ["explicit case selection"])? {
+    for entry in area_cases(ctx, profile, area, explicit_reasons)?.extend(common_entries) {
       chosen += [entry] when entry.id not in [known.id for known in chosen]
     }
   }
@@ -1381,17 +1476,14 @@ export proc plan_paths(ctx: context.Context, profile: tests.TestProfile, paths: 
     continue when ! id.starts_with("native-") or ! id.ends_with(".xsh")
     let file = id[7..]
     return Err(PlanError.Invalid(detail: f"invalid native case path {file}")) when file.starts_with("/") or ".." in file.split("/")
-    let owner = match select([file]) {
-      Ok(owned) => owned
-      Err(_) => { return Err(PlanError.Invalid(detail: f"native case {id} has no file owner")) }
-    }
+    let owner = select([file]) ?? { |_| return Err(PlanError.Invalid(detail: f"native case {id} has no file owner")) }
     return Err(PlanError.Invalid(detail: f"native case {id} has no file owner")) when file not in owner.native_files
     let native_path = fp"{ctx.root}/{file}"
-    return Err(PlanError.Invalid(detail: f"native case {id} is missing")) when ! native_path.exists()?
+    return Err(PlanError.Invalid(detail: f"native case {id} is missing")) when ! native_path.exists()
     let resolved_path = native_path.resolve()?
     let owned_root = ctx.root.resolve()?.display() + "/"
     return Err(PlanError.Invalid(detail: f"native case {id} escapes the owned source root")) when ! resolved_path.display().starts_with(owned_root)
-    return Err(PlanError.Invalid(detail: f"native case {id} is not a file")) when resolved_path.metadata()?.kind != "file"
+    return Err(PlanError.Invalid(detail: f"native case {id} is not a file")) when ! resolved_path.is_file()
     let note = lane_note(ctx, file)?
     return Err(PlanError.Invalid(detail: unprivileged_lane_gap(file))) when ! note.keep
     for gap in note.unresolved { unresolved += [gap] when gap not in unresolved }
@@ -1495,19 +1587,19 @@ proc bind_laputa_source(ctx: context.Context, root: Str, case_id: Str) [fs, proc
   let output = fp"{scratch.host_path()?}/digest"
   let command = stages.command("laputa-source", ctx.target.triple, "python3",
     ["python3", "-B", "-m", "dev.performance.laputa_plan", "--owner", ctx.root.display(), "--observe", root], ctx.root, {})
-  match gate_execution.execute(command, 30000, output: output)? {
+  match gate_execution.execute(command, 30000, output:)? {
     gate_execution.Finished(status) => {
       let raw = status.shell_code()?
-      return Err(ExecutionError.Cancelled(case_id: case_id, raw_status: raw)) when raw == 130
+      return Err(ExecutionError.Cancelled(case_id:, raw_status: raw)) when raw == 130
       return Err(ExecutionError.SourceUnavailable(detail: f"Laputa source inspection exited {raw}")) when raw != 0
       let digest = output.read_text()?.trim()
       return Err(ExecutionError.SourceUnavailable(detail: "invalid Laputa source digest")) when digest.byte_len() != 64
-      for digit in digest.split("") {
+      for digit in digest {
         return Err(ExecutionError.SourceUnavailable(detail: "invalid Laputa source digest")) when digit not in "0123456789abcdef"
       }
       digest
     }
-    gate_execution.TimedOut(cause) => Err(ExecutionError.TimedOut(case_id: case_id, cause: cause))
+    gate_execution.TimedOut(cause) => Err(ExecutionError.TimedOut(case_id:, cause:))
     gate_execution.CouldNotExecute(cause) => Err(ExecutionError.SourceUnavailable(detail: cause.message))
   }
 }
@@ -1516,22 +1608,22 @@ proc gate_image(ctx: context.Context, case_id: Str) [fs, process, env, time, err
   let resolved = try { docker.resolve_image(ctx)? }
   match resolved {
     Ok(identity) => identity
-    Err(docker.ImageError.Cancelled {raw_status: raw}) => Err(ExecutionError.Cancelled(case_id: case_id, raw_status: raw))
+    Err(docker.ImageError.Cancelled {raw_status: raw}) => Err(ExecutionError.Cancelled(case_id:, raw_status: raw))
     Err(stages.StageError.Failed {detail: detail, ..}) => {
-      return Err(ExecutionError.Cancelled(case_id: case_id, raw_status: 130)) when detail == "exit 130" or detail == "signal 2"
-      Err(ExecutionError.Incomplete(case_id: case_id, raw_status: 0))
+      return Err(ExecutionError.Cancelled(case_id:, raw_status: 130)) when detail == "exit 130" or detail == "signal 2"
+      Err(ExecutionError.Incomplete(case_id:, raw_status: 0))
     }
-    Err(docker.ImageError.Unavailable {raw_status: raw}) => Err(ExecutionError.Incomplete(case_id: case_id, raw_status: raw))
-    Err(_) => Err(ExecutionError.Incomplete(case_id: case_id, raw_status: 0))
+    Err(docker.ImageError.Unavailable {raw_status: raw}) => Err(ExecutionError.Incomplete(case_id:, raw_status: raw))
+    Err(_) => Err(ExecutionError.Incomplete(case_id:, raw_status: 0))
   }
 }
 
-proc require_laputa_source(ctx: context.Context, root: Str, case_id: Str, expected: Str) [fs, process, env, time, error, io] -> Result[Unit, Error] {
-  return Err(ExecutionError.SourceChanged(case_id: case_id)) when bind_laputa_source(ctx, root, case_id)? != expected
+proc require_laputa_source(ctx: context.Context, root: Str, case_id: Str, expected: Str) [fs, process, env, time, error, io] {
+  return Err(ExecutionError.SourceChanged(case_id:)) when bind_laputa_source(ctx, root, case_id)? != expected
 }
 
 proc run_laputa(ctx: context.Context, profile: tests.TestProfile, case_id: Str, root: Str, source: Str, laputa_source: Str, image: Str) [fs, process, env, time, error, io] -> Result[Unit, Error] {
-  return Err(ExecutionError.Incomplete(case_id: case_id, raw_status: 0)) when ctx.target.os != "linux"
+  return Err(ExecutionError.Incomplete(case_id:, raw_status: 0)) when ctx.target.os != "linux"
   let scratch = fp"{ctx.root}/.work/tmp"
   let command = stages.command(case_id, ctx.target.triple, "python3", [
     "python3", "-B", "-m", "dev.performance.laputa_plan", "--case", case_id, "--owner", ctx.root.display(), "--observe", root,
@@ -1544,24 +1636,24 @@ proc run_laputa(ctx: context.Context, profile: tests.TestProfile, case_id: Str, 
   match gate_execution.execute(command, 330000)? {
     gate_execution.Finished(status) => {
       let raw = status.shell_code()?
-      return Err(ExecutionError.Cancelled(case_id: case_id, raw_status: raw)) when workload_cancelled(raw)
-      return Err(ExecutionError.Incomplete(case_id: case_id, raw_status: raw)) when raw == 2
-      return Err(ExecutionError.Failed(case_id: case_id, raw_status: raw)) when raw != 0
+      return Err(ExecutionError.Cancelled(case_id:, raw_status: raw)) when workload_cancelled(raw)
+      return Err(ExecutionError.Incomplete(case_id:, raw_status: raw)) when raw == 2
+      return Err(ExecutionError.Failed(case_id:, raw_status: raw)) when raw != 0
       let bindings = bind_products(ctx, profile, laputa_products(case_id), case_id, 30000000000)?
-      require_source(ctx, source, case_id, 30000000000)?
-      require_laputa_source(ctx, root, case_id, laputa_source)?
+      require_source(ctx, source, case_id, 30000000000)
+      require_laputa_source(ctx, root, case_id, laputa_source)
       return store_evidence(case_evidence_path(ctx, case_id), case_id, source,
         [evidence_product(ctx, tests.product_path(ctx, profile, binding.product).display(), binding.digest, binding.mode) for binding in bindings],
         ctx.target.triple, tests.profile_name(profile), laputa: {root: root, source: laputa_source})
     }
-    gate_execution.TimedOut(cause) => Err(ExecutionError.TimedOut(case_id: case_id, cause: cause))
+    gate_execution.TimedOut(cause) => Err(ExecutionError.TimedOut(case_id:, cause:))
     gate_execution.CouldNotExecute(cause) => Err(ExecutionError.SourceUnavailable(detail: cause.message))
   }
 }
 
 proc run_focused_workload(ctx: context.Context, profile: tests.TestProfile, source: Str,
     product: ProductObservation, image: Str, case_id: Str, case_name: Str) [fs, process, env, time, error, io] -> Result[Unit, Error] {
-  return Err(ExecutionError.Incomplete(case_id: case_id, raw_status: 0)) when ctx.target.os != "linux"
+  return Err(ExecutionError.Incomplete(case_id:, raw_status: 0)) when ctx.target.os != "linux"
   let xsh = tests.product_path(ctx, profile, tests.Xsh)
   let commit = cd (ctx.root) { run.text python3 -B fp"{ctx.root}/dev/gate_source.py" --commit }?.trim()
   let tree = cd (ctx.root) { run.text python3 -B fp"{ctx.root}/dev/gate_source.py" --tree }?.trim()
@@ -1571,7 +1663,7 @@ proc run_focused_workload(ctx: context.Context, profile: tests.TestProfile, sour
   let output = fp"{scratch_path}/report.json"
   let config_path = fp"{scratch_path}/config.json"
   let fixtures = fp"{scratch_path}/fixtures"
-  fixtures.mkdir()?
+  fixtures.mkdir()
   let fixture_args = if case_name == "json-n" {
     ["python3", "-B", fp"{ctx.root}/bench/consolidation/fixtures.py".display(), fp"{fixtures}/2048".display()]
   } else {
@@ -1581,12 +1673,12 @@ proc run_focused_workload(ctx: context.Context, profile: tests.TestProfile, sour
   match gate_execution.execute(fixture_command, 30000)? {
     gate_execution.Finished(status) => {
       let raw = status.shell_code()?
-      return Err(ExecutionError.Cancelled(case_id: case_id, raw_status: raw)) when raw == 130
-      return Err(ExecutionError.Incomplete(case_id: case_id, raw_status: raw)) when raw == 2
-      return Err(ExecutionError.Failed(case_id: case_id, raw_status: raw)) when raw != 0
+      return Err(ExecutionError.Cancelled(case_id:, raw_status: raw)) when raw == 130
+      return Err(ExecutionError.Incomplete(case_id:, raw_status: raw)) when raw == 2
+      return Err(ExecutionError.Failed(case_id:, raw_status: raw)) when raw != 0
     }
-    gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: case_id, cause: cause)) }
-    gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ProcessFailed(case_id: case_id, cause: cause)) }
+    gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id:, cause:)) }
+    gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ProcessFailed(case_id:, cause:)) }
   }
   let config = {
     schema: 1,
@@ -1600,16 +1692,16 @@ proc run_focused_workload(ctx: context.Context, profile: tests.TestProfile, sour
     measurement: {fixtures: fixtures.display(), output: output.display()},
     gate_binding: {source_digest: source, product_digest: product.digest, product_mode: product.mode},
   }
-  config_path.write(json.encode(config)?)?
+  config_path.write(json.encode(config)?)
   let command = stages.command(case_id, ctx.target.triple, "python3", [
     "python3", "-B", "-m", "dev.performance.focused", "--config", config_path.display(), "--case", case_name,
   ], ctx.root, {})
   match gate_execution.execute(command, 330000)? {
     gate_execution.Finished(status) => {
       let raw = status.shell_code()?
-      return Err(ExecutionError.Cancelled(case_id: case_id, raw_status: raw)) when workload_cancelled(raw)
-      return Err(ExecutionError.Incomplete(case_id: case_id, raw_status: raw)) when raw == 2
-      return Err(ExecutionError.Failed(case_id: case_id, raw_status: raw)) when raw != 0
+      return Err(ExecutionError.Cancelled(case_id:, raw_status: raw)) when workload_cancelled(raw)
+      return Err(ExecutionError.Incomplete(case_id:, raw_status: raw)) when raw == 2
+      return Err(ExecutionError.Failed(case_id:, raw_status: raw)) when raw != 0
       let report = try {
         let decoded = json.decode(output.read_text()?)?
         let record = decoded.require(Record)?
@@ -1632,22 +1724,21 @@ proc run_focused_workload(ctx: context.Context, profile: tests.TestProfile, sour
       }
       match report {
         Ok(true) => {}
-        Ok(false) => { return Err(ExecutionError.ResultsUnavailable(case_id: case_id,
+        Ok(false) => { return Err(ExecutionError.ResultsUnavailable(case_id:,
           detail: f"focused report did not qualify {case_name} correctness")) }
-        Err(cause) => { return Err(ExecutionError.ResultsUnavailable(case_id: case_id,
+        Err(cause) => { return Err(ExecutionError.ResultsUnavailable(case_id:,
           detail: cause.message)) }
       }
-      require_source(ctx, source, case_id, 30000000000)?
+      require_source(ctx, source, case_id, 30000000000)
       let current = bind_product(ctx, xsh.display(), "xsh", case_id, 30000000000)?
-      return Err(ExecutionError.ProductChanged(case_id: case_id, product: "xsh")) when current != product
+      return Err(ExecutionError.ProductChanged(case_id:, product: "xsh")) when current != product
       let resource_report = try {
         let decoded = json.decode(output.read_text()?)?
         let record = decoded.require(Record)?
         json.encode(record.get("resource_diagnostics")?.require(Record)?)?
       }
-      let resource_text = match resource_report {
-        Ok(value) => value
-        Err(_) => "unavailable"
+      let resource_text = resource_report ?? { |_|
+        "unavailable"
       }
       print f"Selected scope: {case_name} correctness passed"
       print "Product source binding: gate-prepared product bound to selected source"
@@ -1657,8 +1748,8 @@ proc run_focused_workload(ctx: context.Context, profile: tests.TestProfile, sour
       return store_evidence(case_evidence_path(ctx, case_id), case_id, source,
         [evidence_product(ctx, xsh.display(), product.digest, product.mode)], ctx.target.triple, tests.profile_name(profile))
     }
-    gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: case_id, cause: cause)) }
-    gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ProcessFailed(case_id: case_id, cause: cause)) }
+    gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id:, cause:)) }
+    gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ProcessFailed(case_id:, cause:)) }
   }
 }
 
@@ -1693,7 +1784,7 @@ proc run_tokei_rust(ctx: context.Context, profile: tests.TestProfile, source: St
       tokei_mode: tokei_product.mode,
     },
   }
-  config_path.write(json.encode(config)?)?
+  config_path.write(json.encode(config)?)
   let command = stages.command(tokei_scenario_case_id, ctx.target.triple, "python3", [
     "python3", "-B", "-m", "dev.performance.tokei_scenario", "--config", config_path.display(),
   ], ctx.root, {TMPDIR: fp"{ctx.root}/.work/tmp"})
@@ -1756,7 +1847,7 @@ proc run_tokei_rust(ctx: context.Context, profile: tests.TestProfile, source: St
         Err(cause) => { return Err(ExecutionError.ResultsUnavailable(case_id: tokei_scenario_case_id,
           detail: cause.message)) }
       }
-      require_source(ctx, source, tokei_scenario_case_id, 30000000000)?
+      require_source(ctx, source, tokei_scenario_case_id, 30000000000)
       let current_xsh = bind_product(ctx, xsh.display(), "xsh", tokei_scenario_case_id, 30000000000)?
       return Err(ExecutionError.ProductChanged(case_id: tokei_scenario_case_id, product: "xsh")) when current_xsh != xsh_product
       let current_tokei = bind_product(ctx, tokei_path, "tokei-14.0.0", tokei_scenario_case_id, 30000000000)?
@@ -1771,22 +1862,22 @@ proc run_tokei_rust(ctx: context.Context, profile: tests.TestProfile, source: St
         [evidence_product(ctx, xsh.display(), xsh_product.digest, xsh_product.mode),
           evidence_product(ctx, tokei_path, tokei_product.digest, tokei_product.mode)], ctx.target.triple, tests.profile_name(profile))
     }
-    gate_execution.TimedOut(cause) => Err(ExecutionError.TimedOut(case_id: tokei_scenario_case_id, cause: cause))
-    gate_execution.CouldNotExecute(cause) => Err(ExecutionError.ProcessFailed(case_id: tokei_scenario_case_id, cause: cause))
+    gate_execution.TimedOut(cause) => Err(ExecutionError.TimedOut(case_id: tokei_scenario_case_id, cause:))
+    gate_execution.CouldNotExecute(cause) => Err(ExecutionError.ProcessFailed(case_id: tokei_scenario_case_id, cause:))
   }
 }
 
-proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[Str], output: OutputMode, laputa_root: Str?) [fs, process, env, time, error, io] -> Result[Unit, Error] {
-  let source = if output == Execute { bind_source(ctx, "selection", automatic_budget_ns(tier))? } else { null }
+proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[Str], output: OutputMode, laputa_root: Str?) [fs, process, env, time, error, io] {
+  let source = if output == Execute { automatic_budget_ns(tier) |> bind_source(ctx, "selection", _)? } else { null }
   let selected_laputa_ids = [id for id in ids if id in laputa_case_ids]
   return Err(PlanError.Invalid(detail: "Laputa root requires an explicit case")) when laputa_root != null and selected_laputa_ids.is_empty()
   let laputa_id = if selected_laputa_ids.is_empty() { laputa_case_id } else { selected_laputa_ids[0] }
-  let laputa_source = if output == Execute and laputa_root != null { bind_laputa_source(ctx, laputa_root ?? "", laputa_id)? } else { null }
+  let laputa_source = if output == Execute and laputa_root != null { bind_laputa_source(ctx, laputa_root, laputa_id)? } else { null }
   let paths = if supplied.is_empty() and ids.is_empty() { changed_paths(ctx)? } else { supplied }
   let profile = tests.execution_profile()?
   let plan = plan_paths(ctx, profile, paths, ids, tier)?
   if output == InspectStatus {
-    inspect_evidence(ctx, profile, plan, laputa_root)?
+    inspect_evidence(ctx, profile, plan, laputa_root)
     if ! plan.unresolved.is_empty() { exit 2 }
     return
   }
@@ -1800,7 +1891,7 @@ proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[St
     let regular_ids = [id for id in ids if id not in laputa_case_ids]
     let preparation = ["--source-digest", source ?? "", "--laputa-preparation", laputa_id, "--tier", tier_name(tier)]
     env ({XSH_TEST_IMAGE: image, XSH_TEST_IMAGE_BUILD: "0"}) {
-      container_status(docker.run_internal_status({...ctx, profile: tests.profile_name(profile)}, "gate-lane", false, preparation)?)?
+      container_status(docker.run_internal_status({...ctx, profile: tests.profile_name(profile)}, "gate-lane", false, preparation)?)
     }
     var regular_incomplete = false
     if ! paths.is_empty() or ! regular_ids.is_empty() {
@@ -1818,10 +1909,7 @@ proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[St
       }
     }
     let external = try { run_laputa(ctx, profile, laputa_id, root, source ?? "", laputa_source ?? "", image)? }
-    match external {
-      Ok(_) => {}
-      Err(cause) => { return Err(cause) }
-    }
+    external?
     return Err(ExecutionError.Incomplete(case_id: "container", raw_status: 2)) when regular_incomplete
     return
   }
@@ -1834,9 +1922,9 @@ proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[St
     let image = gate_image(ctx, focused_case_id)?
     let preparation = ["--source-digest", source ?? "", "--tier", tier_name(tier), "--case", focused_case_id]
     env ({XSH_TEST_IMAGE: image, XSH_TEST_IMAGE_BUILD: "0"}) {
-      container_status(docker.run_internal_status({...ctx, profile: tests.profile_name(profile)}, "gate-lane", false, preparation)?)?
+      container_status(docker.run_internal_status({...ctx, profile: tests.profile_name(profile)}, "gate-lane", false, preparation)?)
     }
-    require_source(ctx, source ?? "", focused_case_id, 30000000000)?
+    require_source(ctx, source ?? "", focused_case_id, 30000000000)
     let xsh = tests.product_path(ctx, profile, tests.Xsh)
     let product = bind_product(ctx, xsh.display(), "xsh", focused_case_id, 30000000000)?
     return run_focused_workload(ctx, profile, source ?? "", product, image, focused_case_id, focused_case_name)
@@ -1853,9 +1941,9 @@ proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[St
     }
     let preparation = ["--source-digest", source ?? "", "--tier", tier_name(tier), "--case", tokei_scenario_case_id]
     env ({XSH_TEST_IMAGE: image, XSH_TEST_IMAGE_BUILD: "0"}) {
-      container_status(docker.run_internal_status({...ctx, profile: tests.profile_name(profile)}, "gate-lane", false, preparation)?)?
+      container_status(docker.run_internal_status({...ctx, profile: tests.profile_name(profile)}, "gate-lane", false, preparation)?)
     }
-    require_source(ctx, source ?? "", tokei_scenario_case_id, 30000000000)?
+    require_source(ctx, source ?? "", tokei_scenario_case_id, 30000000000)
     let xsh = tests.product_path(ctx, profile, tests.Xsh)
     let xsh_product = bind_product(ctx, xsh.display(), "xsh", tokei_scenario_case_id, 30000000000)?
     return run_tokei_rust(ctx, profile, source ?? "", xsh_product, tokei_path, corpus_root, image)
@@ -1864,7 +1952,7 @@ proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[St
     var forwarded = ["--source-digest", source ?? "", "--tier", tier_name(tier), @paths]
     for id in ids { forwarded += ["--case", id] }
     let confinement = lane_confinement(ids)
-    return container_status(docker.run_internal_status({...ctx, profile: tests.profile_name(profile)}, "gate-lane", false, forwarded, confinement: confinement)?)
+    return container_status(docker.run_internal_status({...ctx, profile: tests.profile_name(profile)}, "gate-lane", false, forwarded, confinement:)?)
   }
   execute_plan(ctx, profile, plan, paths, source)
 }
@@ -1876,11 +1964,12 @@ proc focused(ctx: context.Context, tier: Tier, supplied: List[Str], ids: List[St
 ## It then repairs the ownership of the mounted outputs, which the deferred repair cannot do once cancellation has begun,
 ## and last removes the containers this run started and verifies each removal, as a backstop that kills nothing that
 ## could still clean up. The host grace must exceed the grace of the hook inside the container.
-export proc cancel_owned_work(ctx: context.Context, signal: Str, grace_ms: Int = 30000) [fs, process, error, io, time] {
+export proc cancel_owned_work(ctx: context.Context, signal: Str, grace_ms = 30000) [fs, process, error, io, time] {
   let me = process.current_pid()?
   let owned = [entry for entry in process.list()? if entry.parent_pid == me and entry.status != "Z"]
   for entry in owned {
-    let signalled = if entry.pgrp == entry.pid { process.kill_group(entry.pid, signal: signal) } else { process.kill(entry.pid, signal: signal) }
+    let group_id = entry.pgrp ?? process.group_id(entry.pid) ?? 0
+    let signalled = if group_id == entry.pid { process.kill_group(entry.pid, signal:) } else { process.kill(entry.pid, signal:) }
     match signalled {
       Ok(_) => {}
       Err(cause) => print f"could not signal process {entry.pid}: {cause.message}" when (cause.errno ?? 0) != 3
@@ -1954,13 +2043,14 @@ export proc run_case(ctx: context.Context, action: CaseAction, id: Str, paths: L
   }
 }
 
-pure harness_build_argv(argv: List[Str]) -> List[Str] {
+## Derives the Cargo build command that compiles a harness case's test executable.
+export pure harness_build_argv(argv: List[Str]) -> List[Str] {
   var build = ["cargo", "test"]
   var index = 2
   while index < argv.len() {
     let word = argv[index]
     break when word == "--"
-    if word in ["--target", "--profile", "-p", "--package", "--test", "--bin", "--features"] {
+    if word in cargo_valued_options {
       build += [word, argv[index + 1]]
       index += 2
       continue
@@ -1971,7 +2061,8 @@ pure harness_build_argv(argv: List[Str]) -> List[Str] {
   cargo_steps.test_build_argv(build)
 }
 
-pure harness_arguments(argv: List[Str]) -> List[Str] {
+## Derives the arguments a harness case passes to its compiled test executable.
+export pure harness_arguments(argv: List[Str]) -> List[Str] {
   var arguments: List[Str] = []
   var index = 2
   while index < argv.len() {
@@ -1980,7 +2071,7 @@ pure harness_arguments(argv: List[Str]) -> List[Str] {
       let literal_arguments = argv |> drop(index + 1)
       return [@arguments, @literal_arguments]
     }
-    if word in ["--target", "--profile", "-p", "--package", "--test", "--bin", "--features"] {
+    if word in cargo_valued_options {
       index += 2
       continue
     }
@@ -1990,27 +2081,37 @@ pure harness_arguments(argv: List[Str]) -> List[Str] {
   arguments
 }
 
-pure harness_selects(id: Str, argv: List[Str]) -> Bool {
+## Reports whether a Rust test harness run with `argv` selects the test `id`.
+## Thread-count options do not change the selection; any other option does not
+## qualify, so the caller treats the run as unselectable.
+export pure harness_selects(id: Str, argv: List[Str]) -> Bool {
   var filter: Str? = null
-  var skips: List[Str] = []
   var exact = false
   var index = 1
-  while index < argv.len() {
-    let word = argv[index]
-    if word == "--skip" {
-      return false when index + 1 >= argv.len()
-      skips += [argv[index + 1]]
-      index += 2
-      continue
+  let skips: List[Str] = collect {
+    while index < argv.len() {
+      let word = argv[index]
+      if word == "--skip" {
+        return false when index + 1 >= argv.len()
+        yield argv[index + 1]
+        index += 2
+        continue
+      }
+      if word == "--test-threads" {
+        return false when index + 1 >= argv.len()
+        index += 2
+        continue
+      }
+      if word == "--exact" {
+        exact = true
+      } else if word.starts_with("--test-threads=") {
+      } else if word.starts_with("-") or filter != null {
+        return false
+      } else {
+        filter = word
+      }
+      index += 1
     }
-    if word == "--exact" {
-      exact = true
-    } else if word.starts_with("-") or filter != null {
-      return false
-    } else {
-      filter = word
-    }
-    index += 1
   }
   if let required = filter {
     return false when if exact { id != required } else { required not in id }
@@ -2035,7 +2136,7 @@ proc prepared_harness(spec: contract.CommandSpec, output: Path, target_dir: Path
     }
     if reason == "compiler-artifact" {
       let profile = record.get("profile")?.require(Record)?
-      if profile.get("test")?.require(Bool)? {
+      if profile.get("test")?.require(Bool) {
         let candidate = record.get("executable")?.require(Str?)?
         if candidate != null {
           return Err(PlanError.Invalid(detail: "multiple Cargo test harnesses selected")) when executable != null
@@ -2045,7 +2146,7 @@ proc prepared_harness(spec: contract.CommandSpec, output: Path, target_dir: Path
     }
   }
   return Err(PlanError.Invalid(detail: "Cargo preparation omitted its test executable or completion")) when executable == null or ! finished
-  let executable_path = fp"{executable ?? ""}".resolve()?
+  let executable_path = fp"{executable}".resolve()?
   let owned = target_dir.resolve()?.display() + "/"
   return Err(PlanError.Invalid(detail: "Cargo test executable escapes owned products")) when ! executable_path.display().starts_with(owned)
   {...spec, executable: executable_path.display(), argv: [executable_path.display(), @harness_arguments(spec.argv)]}
@@ -2056,7 +2157,7 @@ type InputObservation = {output: Str, diagnostics: Str, status: Int}
 enum InputObserver { ProductObserver, SourceObserver }
 
 proc observe_input(ctx: context.Context, observer: InputObserver, arguments: List[Str], case_id: Str, available_ns: Int) [fs, process, env, time, error, io] -> Result[InputObservation, Error] {
-  return Err(ExecutionError.BudgetExpired(case_id: case_id)) when available_ns < 1000000
+  return Err(ExecutionError.BudgetExpired(case_id:)) when available_ns < 1000000
   stages.ensure_dir(fp"{ctx.root}/.work/tmp")
   let scratch = fs.tempdir_in(fp"{ctx.root}/.work/tmp")?
   let output = fp"{scratch.host_path()?}/output"
@@ -2068,23 +2169,22 @@ proc observe_input(ctx: context.Context, observer: InputObserver, arguments: Lis
   }
   let command = process.command_argv(executable, argv,
     cwd: ctx.root, stdout: output, stderr: diagnostics, timeout: time.millis(available_ns / 1000000))
-  let status = match process.run(command) {
-    Ok(value) => value
-    Err(cause) => match cause {
-      ProcessError.Timeout {..} => { return Err(ExecutionError.TimedOut(case_id: case_id, cause: cause)) }
-      else => { return Err(ExecutionError.ProcessFailed(case_id: case_id, cause: cause)) }
+  let status = process.run(command) ?? { |cause|
+    match cause {
+      ProcessError.Timeout {..} => { return Err(ExecutionError.TimedOut(case_id:, cause:)) }
+      else => { return Err(ExecutionError.ProcessFailed(case_id:, cause:)) }
     }
   }
   if ! status.exited() and ! status.signaled() {
     let message = if status.segments.is_empty() { "" } else { status.segments[0].error_message.require(Str?)? ?? "" }
     let detail = if message == "" { f"could not start {executable}" } else { message }
     match observer {
-      SourceObserver => { return Err(ExecutionError.SourceUnavailable(detail: detail)) }
-      ProductObserver => { return Err(ExecutionError.ProductUnavailable(product: arguments[0], detail: detail)) }
+      SourceObserver => { return Err(ExecutionError.SourceUnavailable(detail:)) }
+      ProductObserver => { return Err(ExecutionError.ProductUnavailable(product: arguments[0], detail:)) }
     }
   }
   let raw = status.shell_code()?
-  return Err(ExecutionError.Cancelled(case_id: case_id, raw_status: raw)) when raw == 130
+  return Err(ExecutionError.Cancelled(case_id:, raw_status: raw)) when raw == 130
   {output: output.read_text()?, diagnostics: diagnostics.read_text()?.trim(), status: raw}
 }
 
@@ -2092,42 +2192,40 @@ proc bind_product(ctx: context.Context, product_path: Str, product: Str, case_id
   let observed = observe_input(ctx, ProductObserver, [product_path], case_id, available_ns)?
   if observed.status != 0 {
     let detail = observed.diagnostics
-    return Err(ExecutionError.ProductUnavailable(product: product,
+    return Err(ExecutionError.ProductUnavailable(product:,
       detail: if detail == "" { f"inspection exited {observed.status}" } else { detail }))
   }
   let decoded = match json.decode(observed.output) {
     Ok(value) => value
-    Err(cause) => { return Err(ExecutionError.ProductUnavailable(product: product, detail: cause.message)) }
+    Err(cause) => { return Err(ExecutionError.ProductUnavailable(product:, detail: cause.message)) }
   }
-  let observation = match decoded.require(ProductObservation) {
-    Ok(value) => value
-    Err(cause) => { return Err(ExecutionError.ProductUnavailable(product: product, detail: cause.message)) }
-  }
-  return Err(ExecutionError.ProductUnavailable(product: product, detail: "invalid digest")) when observation.digest.byte_len() != 64
-  for digit in observation.digest.split("") {
-    return Err(ExecutionError.ProductUnavailable(product: product, detail: "invalid digest")) when digit not in "0123456789abcdef"
+  let observation = decoded.require(ProductObservation) ?? { |cause| return Err(ExecutionError.ProductUnavailable(product:, detail: cause.message)) }
+  return Err(ExecutionError.ProductUnavailable(product:, detail: "invalid digest")) when observation.digest.byte_len() != 64
+  for digit in observation.digest {
+    return Err(ExecutionError.ProductUnavailable(product:, detail: "invalid digest")) when digit not in "0123456789abcdef"
   }
   observation
 }
 
 proc bind_products(ctx: context.Context, profile: tests.TestProfile, products: List[tests.Product], case_id: Str, available_ns: Int) [fs, process, env, time, error, io] -> Result[List[ProductBinding], Error] {
-  var bindings: List[ProductBinding] = []
   let started = time.monotonic()?
-  for product in products {
-    let remaining = available_ns - (time.monotonic()? - started)
-    return Err(ExecutionError.BudgetExpired(case_id: case_id)) when remaining < 1000000
-    let product_path = tests.product_path(ctx, profile, product)
-    let observation = bind_product(ctx, product_path.display(), product_name(product), case_id, remaining)?
-    bindings += [{product: product, digest: observation.digest, mode: observation.mode}]
+  let bindings: List[ProductBinding] = collect {
+    for product in products {
+      let remaining = available_ns - (time.monotonic()? - started)
+      return Err(ExecutionError.BudgetExpired(case_id:)) when remaining < 1000000
+      let product_path = tests.product_path(ctx, profile, product)
+      let observation = bind_product(ctx, product_path.display(), product_name(product), case_id, remaining)?
+      yield {product: product, digest: observation.digest, mode: observation.mode}
+    }
   }
   bindings
 }
 
-proc require_products(ctx: context.Context, profile: tests.TestProfile, bindings: List[ProductBinding], case_id: Str, available_ns: Int) [fs, process, env, time, error, io] -> Result[Unit, Error] {
+proc require_products(ctx: context.Context, profile: tests.TestProfile, bindings: List[ProductBinding], case_id: Str, available_ns: Int) [fs, process, env, time, error, io] {
   let current = bind_products(ctx, profile, [binding.product for binding in bindings], case_id, available_ns)?
   var index = 0
   while index < bindings.len() {
-    return Err(ExecutionError.ProductChanged(case_id: case_id, product: product_name(bindings[index].product))) when bindings[index] != current[index]
+    return Err(ExecutionError.ProductChanged(case_id:, product: product_name(bindings[index].product))) when bindings[index] != current[index]
     index += 1
   }
 }
@@ -2140,14 +2238,14 @@ proc bind_source(ctx: context.Context, case_id: Str, available_ns: Int) [fs, pro
   }
   let digest = observed.output.trim()
   return Err(ExecutionError.SourceUnavailable(detail: "invalid digest")) when digest.byte_len() != 64
-  for digit in digest.split("") {
+  for digit in digest {
     return Err(ExecutionError.SourceUnavailable(detail: "invalid digest")) when digit not in "0123456789abcdef"
   }
   digest
 }
 
-proc require_source(ctx: context.Context, source: Str, case_id: Str, available_ns: Int) [fs, process, env, time, error, io] -> Result[Unit, Error] {
-  return Err(ExecutionError.SourceChanged(case_id: case_id)) when bind_source(ctx, case_id, available_ns)? != source
+proc require_source(ctx: context.Context, source: Str, case_id: Str, available_ns: Int) [fs, process, env, time, error, io] {
+  return Err(ExecutionError.SourceChanged(case_id:)) when bind_source(ctx, case_id, available_ns)? != source
 }
 
 ## A product a case ran against. Paths under the target directory are stored relative to it, because the
@@ -2164,8 +2262,6 @@ export pure reduced_verdict(outside: Int) -> Str {
 
 ## What the recorded evidence for a case says about the current source and products.
 export enum EvidenceState { Current(Int), Reduced(Int), Stale(Str), NotRun }
-
-const full_evidence_id = "full"
 
 ## The record a case writes when it passes.
 export pure case_evidence_path(ctx: context.Context, id: Str) -> Path {
@@ -2191,21 +2287,18 @@ pure evidence_product_path(ctx: context.Context, product: EvidenceProduct) -> St
 }
 
 ## Writes the record for a case that passed.
-export proc store_evidence(record_path: Path, id: Str, source: Str, products: List[EvidenceProduct], target: Str, profile: Str, outside_lane: Int = 0, laputa: LaputaBinding? = null) [fs, time, error] -> Result[Unit, Error] {
+export proc store_evidence(record_path: Path, id: Str, source: Str, products: List[EvidenceProduct], target: Str, profile: Str, outside_lane = 0, laputa: LaputaBinding? = null) [fs, time, error] -> Result[Unit, Error] {
   let directory = record_path.parent()
-  if ! directory.exists()? { directory.mkdir(parents: true)? }
-  let record: EvidenceRecord = {case: id, source: source, target: target, profile: profile, products: products, recorded_ms: time.now(), outside_lane: outside_lane, laputa: laputa}
+  if ! directory.exists() { directory.mkdir() }
+  let record: EvidenceRecord = EvidenceRecord(case: id, source:, target:, profile:, products:, recorded_ms: time.now(), outside_lane:, laputa:)
   record_path.write_atomic(json.encode(record)?)
 }
 
 ## Compares a stored record with the current source and products.
 export proc evidence_state(ctx: context.Context, record_path: Path, id: Str, current_source: Result[Str, Error], profile: Str, laputa: LaputaBinding? = null) [fs, process, env, time, error, io] -> Result[EvidenceState, Error] {
-  return NotRun when ! record_path.exists()?
+  return NotRun when ! record_path.exists()
   let loaded = try { json.decode(record_path.read_text()?)?.require(EvidenceRecord)? }
-  let record = match loaded {
-    Ok(value) => value
-    Err(cause) => { return Stale(f"unreadable record: {cause.message}") }
-  }
+  let record = loaded ?? { |cause| return Stale(f"unreadable record: {cause.message}") }
   return Stale("record belongs to another case") when record.case != id
   return Stale(f"target changed: {record.target} to {ctx.target.triple}") when record.target != ctx.target.triple
   return Stale(f"profile changed: {record.profile} to {profile}") when record.profile != profile
@@ -2240,14 +2333,14 @@ export proc evidence_label(state: EvidenceState) [time, error] -> Result[Str, Er
   }
 }
 
-proc inspect_evidence(ctx: context.Context, profile: tests.TestProfile, plan: CatalogPlan, laputa_root: Str?) [fs, process, env, time, error, io] -> Result[Unit, Error] {
+proc inspect_evidence(ctx: context.Context, profile: tests.TestProfile, plan: CatalogPlan, laputa_root: Str?) [fs, process, env, time, error, io] {
   let source = try { bind_source(ctx, "status", 30000000000)? }
   for entry in plan.cases {
     var observed: LaputaBinding? = null
     if entry.id in laputa_case_ids and laputa_root != null {
-      let digest = try { bind_laputa_source(ctx, laputa_root ?? "", entry.id)? }
+      let digest = try { bind_laputa_source(ctx, laputa_root, entry.id)? }
       match digest {
-        Ok(value) => observed = {root: laputa_root ?? "", source: value}
+        Ok(value) => observed = {root: laputa_root, source: value}
         Err(cause) => { print f"{entry.id}: stale (Laputa source unavailable: {cause.message})"; continue }
       }
     }
@@ -2277,7 +2370,7 @@ proc native_user(ctx: context.Context) [fs, process, env, error, io] -> Result[N
       scratch.display(), home.display(), temp.display()], ctx.root, {}))
   stages.execute(stages.command("native-user-config-root", ctx.target.triple, "setpriv",
     ["setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups", "/bin/touch", fp"{scratch}/xsht-config.ini".display()], ctx.root, {}))
-  NativeUser(uid: uid, gid: gid, home: home, temp: temp)
+  NativeUser(uid:, gid:, home:, temp:)
 }
 
 pure lane_excluded_tests() -> List[Str] {
@@ -2290,19 +2383,29 @@ pure lane_excluded_tests() -> List[Str] {
 
 type LaneNote = {keep: Bool, unresolved: List[Str], scenarios: List[Str]}
 
+pure other_platform_tests() -> List[Str] {
+  let ids: List[Str] = collect {
+    for exclusion in gate_lane.lane_exclusions {
+      yield @exclusion.tests when exclusion.missing == gate_lane.other_platform
+    }
+  }
+  ids
+}
+
 proc lane_note(ctx: context.Context, file: Str) [fs, error] -> Result[LaneNote, Error] {
   let untouched = LaneNote(keep: true, unresolved: [], scenarios: [])
   return untouched when ctx.target.os != "linux"
-  let excluded = [id for id in lane_excluded_tests() if id.starts_with(f"{file}::")]
+  let excluded = [id for id in lane_excluded_tests() if id.starts_with(f"{file}::") and id not in other_platform_tests()]
   return untouched when excluded.is_empty()
-  let declared = [line for line in fp"{ctx.root}/{file}".read_text()?.split("\n") if line.starts_with("test ")].len()
+  let not_applicable = [id for id in other_platform_tests() if id.starts_with(f"{file}::")].len()
+  let declared = [line for line in fp"{ctx.root}/{file}".read_text()?.split("\n") if line.starts_with("test ")].len() - not_applicable
   var scenarios: List[Str] = []
   scenarios += [root_native_case_id] when ! [id for id in excluded if id in gate_lane.root_tests].is_empty()
   scenarios += [namespace_native_case_id] when ! [id for id in excluded if id in gate_lane.namespace_tests].is_empty()
-  return LaneNote(keep: false, unresolved: [unprivileged_lane_gap(file)], scenarios: scenarios) when declared == excluded.len()
+  return LaneNote(keep: false, unresolved: [unprivileged_lane_gap(file)], scenarios:) when declared == excluded.len()
   let remaining = declared - excluded.len()
   let routes = if scenarios.is_empty() { "" } else { f"; {scenarios.join(" and ")} cover the ones that need root or namespaces" }
-  LaneNote(keep: true, unresolved: [f"{file}: {excluded.len()} of {declared} native tests are outside the unprivileged Linux lane, so the case runs only the other {remaining}{routes}"], scenarios: scenarios)
+  LaneNote(keep: true, unresolved: [f"{file}: {excluded.len()} of {declared} native tests are outside the unprivileged Linux lane, so the case runs only the other {remaining}{routes}"], scenarios:)
 }
 
 pure unprivileged_lane_gap(file: Str) -> Str {
@@ -2320,14 +2423,15 @@ pure as_native_user(account: NativeUser?, spec: contract.CommandSpec) -> contrac
   }
 }
 
-proc hand_to_native_user(ctx: context.Context, account: NativeUser?, directory: Path) [process, error, io] -> Result[Unit, Error] {
+proc hand_to_native_user(ctx: context.Context, account: NativeUser?, directory: Path) [process, error, io] {
   if let owner = account {
     stages.execute(stages.command("native-user-scratch-owner", ctx.target.triple, "chown",
       ["chown", f"{owner.uid}:{owner.gid}", directory.display()], ctx.root, {}))
   }
 }
 
-proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: CatalogPlan, paths: List[Str], expected_source: Str?) [fs, process, env, time, error, io] -> Result[Unit, Error] {
+## Executes a selected plan under its declared runtime limits.
+export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: CatalogPlan, paths: List[Str], expected_source: Str?) [fs, process, env, time, error, io] -> Result[Unit, Error] {
   var first_limit_ns = automatic_budget_ns(plan.tier)
   for entry in plan.cases {
     match entry.execution {
@@ -2356,7 +2460,7 @@ proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: Catalo
   var harnesses: Map[Str] = {}
   var harness_bindings: Map[ProductObservation] = {}
   for entry in plan.cases {
-    case_evidence_path(ctx, entry.id).remove(missing_ok: true)?
+    case_evidence_path(ctx, entry.id).remove()
     var commands: List[contract.CommandSpec] = []
     var outside_lane = 0
     var compiled = false
@@ -2383,10 +2487,10 @@ proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: Catalo
               let reader = stages.command("cargo-diagnostics", ctx.target.triple, "python3",
                 ["python3", "-B", fp"{ctx.root}/dev/performance/results.py".display(), "--runner", "cargo", "--events", output.display(), "--cargo-diagnostics"], ctx.root, {})
               match gate_execution.execute(reader, 1000) {
-                Ok(gate_execution.Finished(reader_status)) => {
+                Ok(.Finished(reader_status)) => {
                   print "Cargo diagnostics could not be read" when ! reader_status.ok
                 }
-                Ok(gate_execution.TimedOut(_)) | Ok(gate_execution.CouldNotExecute(_)) | Err(_) => print "Cargo diagnostics could not be read"
+                Ok(.TimedOut(_)) | Ok(.CouldNotExecute(_)) | Err(_) => print "Cargo diagnostics could not be read"
               }
               return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw))
             }
@@ -2409,11 +2513,10 @@ proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: Catalo
     }
     if compiled {
       let started = time.monotonic()?
-      let seconds = required_runtime_seconds(entry.limit)?
-      let available_ns = case_budget_ns(entry.tier, seconds, remaining_ns, binding_ns)
+      let available_ns = required_runtime_seconds(entry.limit)? |> case_budget_ns(entry.tier, _, remaining_ns, binding_ns)
       binding_ns = 0
-      require_products(ctx, profile, products, entry.id, available_ns)?
-      require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - started))?
+      require_products(ctx, profile, products, entry.id, available_ns)
+      require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - started))
       let elapsed = time.monotonic()? - started
       return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when elapsed > available_ns
       remaining_ns -= elapsed when entry.tier != Scenario
@@ -2424,8 +2527,8 @@ proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: Catalo
       let available_ns = case_budget_ns(entry.tier, seconds, remaining_ns, binding_ns)
       binding_ns = 0
       return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when available_ns < 1000000
-      require_products(ctx, profile, products, entry.id, available_ns)?
-      require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))?
+      require_products(ctx, profile, products, entry.id, available_ns)
+      require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))
       if let executable = harness {
         let observed = bind_product(ctx, executable, executable, entry.id, available_ns - (time.monotonic()? - case_started))?
         if let Ok(previous) = harness_bindings.get(executable) {
@@ -2448,7 +2551,7 @@ proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: Catalo
           native = native_user(ctx)?
           native_prepared = true
         }
-        hand_to_native_user(ctx, native, scratch.host_path()?)?
+        hand_to_native_user(ctx, native, scratch.host_path()?)
       }
       if command.executable == xsht and command.argv.len() == 3 and command.argv[1] == "test" {
         let output = fp"{scratch.host_path()?}/native-ids"
@@ -2457,40 +2560,45 @@ proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: Catalo
         let listing = as_native_user(native, {...command, argv: [command.executable, "test", "--list-json", command.argv[2]]})
         let discovery = process.command_argv(listing.executable, listing.argv, cwd: listing.cwd,
           env: listing.environment, stdout: output, timeout: time.millis(gate_execution.limit_ms(seconds, discovery_ns)?))
-        let status = match process.run(discovery) {
-          Ok(status) => status
-          Err(cause) => match cause {
-            ProcessError.Timeout {..} => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause: cause)) }
-            else => { return Err(ExecutionError.ProcessFailed(case_id: entry.id, cause: cause)) }
+        let status = process.run(discovery) ?? { |cause|
+          match cause {
+            ProcessError.Timeout {..} => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause:)) }
+            else => { return Err(ExecutionError.ProcessFailed(case_id: entry.id, cause:)) }
           }
         }
         let raw = status.shell_code()?
         return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when raw == 130
         return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2
         return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when ! status.ok
-        require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))?
-        require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))?
-        let text = match output.read_text() {
-          Ok(value) => value
-          Err(cause) => { return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
-        }
+        require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))
+        require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))
+        let text = output.read_text() ?? { |cause| return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
         let decoded = match json.decode(text) {
           Ok(value) => value
           Err(cause) => { return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
         }
-        let ids = match decoded.require(List[Str]) {
-          Ok(value) => value
-          Err(cause) => { return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
-        }
+        let ids = decoded.require(List[Str]) ?? { |cause| return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
         return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when ids.is_empty()
         var seen: List[Str] = []
         for id in ids {
-          return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when "::" not in id or command.argv[2] not in id or id in seen
+          if "::" not in id {
+            if id.starts_with(command.argv[2]) and id.ends_with(".xsh") {
+              let remaining = available_ns - (time.monotonic()? - case_started)
+              if remaining >= 1000000 {
+                let check = as_native_user(native, {...command, argv: [command.executable, "check", id]})
+                let _ = gate_execution.execute(check, gate_execution.limit_ms(seconds, remaining)?)?
+              }
+            }
+            return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0))
+          }
+          return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when command.argv[2] not in id or id in seen
           seen += [id]
         }
         let in_lane = if ctx.target.os == "linux" { [id for id in seen if id not in lane_excluded_tests()] } else { seen }
-        outside_lane += seen.len() - in_lane.len()
-        print f"lane scope: {seen.len() - in_lane.len()} of {seen.len()} native tests need a capability the unprivileged Linux lane lacks; they are not selected" when in_lane.len() != seen.len()
+        let not_applicable = if ctx.target.os == "linux" { [id for id in seen if id in other_platform_tests()].len() } else { 0 }
+        let outside = seen.len() - in_lane.len() - not_applicable
+        outside_lane += outside
+        print f"lane scope: {outside} of {seen.len() - not_applicable} native tests need a capability the unprivileged Linux lane lacks; they are not selected" when outside > 0
         if in_lane.is_empty() and ! seen.is_empty() {
           print f"lane scope: every selected native test is outside the unprivileged Linux lane; request {root_native_case_id} or {namespace_native_case_id} for the ones a container can run"
         }
@@ -2521,13 +2629,13 @@ proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: Catalo
             return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when raw == 130
             return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when ! status.ok
           }
-          gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause: cause)) }
-          gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ProcessFailed(case_id: entry.id, cause: cause)) }
+          gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause:)) }
+          gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ProcessFailed(case_id: entry.id, cause:)) }
         }
         let current = bind_product(ctx, executable, executable, entry.id, available_ns - (time.monotonic()? - case_started))?
         return Err(ExecutionError.ProductChanged(case_id: entry.id, product: executable)) when current != harness_bindings.get(executable)?
-        require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))?
-        require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))?
+        require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))
+        require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))
         let names_output = fp"{scratch.host_path()?}/cargo-ids"
         let discovery_reader = {...command, stage: f"{entry.id}-discovery-results", executable: "python3",
           argv: ["python3", "-B", fp"{ctx.root}/dev/performance/results.py".display(), "--runner", "cargo",
@@ -2541,19 +2649,16 @@ proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: Catalo
             return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when raw == 130
             return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when ! status.ok
           }
-          gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause: cause)) }
+          gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause:)) }
           gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ResultsUnavailable(case_id: entry.id, detail: cause.message)) }
         }
-        selected_ids = match names_output.read_lines() {
-          Ok(lines) => lines
-          Err(cause) => { return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
-        }
+        selected_ids = names_output.read_lines() ?? { |cause| return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
         return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when selected_ids.is_empty()
         for id in selected_ids {
           return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when ! harness_selects(id, command.argv)
         }
         result_runner = "cargo"
-        selected_command = {...command, argv: [@command.argv, "--format", "json", "-Z", "unstable-options"]}
+        selected_command = {...command, argv: [@command.argv, "--format", "json", "-Z", "unstable-options", "--report-time"]}
       }
       if ! selected_ids.is_empty() {
         match cases_file.write(json.encode(selected_ids)?) {
@@ -2604,7 +2709,7 @@ proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: Catalo
               gate_execution.TimedOut(cause) => {
                 return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when failed_child
                 return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2
-                return Err(ExecutionError.TimedOut(case_id: entry.id, cause: cause))
+                return Err(ExecutionError.TimedOut(case_id: entry.id, cause:))
               }
               gate_execution.CouldNotExecute(cause) => {
                 return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when failed_child
@@ -2619,11 +2724,11 @@ proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: Catalo
             let current = bind_product(ctx, executable, executable, entry.id, available_ns - (time.monotonic()? - case_started))?
             return Err(ExecutionError.ProductChanged(case_id: entry.id, product: executable)) when current != harness_bindings.get(executable)?
           }
-          require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))?
-          require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))?
+          require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))
+          require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))
         }
-        gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause: cause)) }
-        gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ProcessFailed(case_id: entry.id, cause: cause)) }
+        gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause:)) }
+        gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ProcessFailed(case_id: entry.id, cause:)) }
       }
       let case_elapsed = time.monotonic()? - case_started
       return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when case_elapsed > available_ns
@@ -2637,7 +2742,7 @@ proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: Catalo
           let observed = harness_bindings.get(executable)?
           bound += [evidence_product(ctx, executable, observed.digest, observed.mode)]
         }
-        store_evidence(case_evidence_path(ctx, entry.id), entry.id, source, bound, ctx.target.triple, tests.profile_name(profile), outside_lane: outside_lane)?
+        store_evidence(case_evidence_path(ctx, entry.id), entry.id, source, bound, ctx.target.triple, tests.profile_name(profile), outside_lane:)
       }
       Alias | ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => {}
     }
@@ -2674,14 +2779,16 @@ proc present(result: Result[Unit, Error]) [error, io] -> Result[Unit, Error] {
   }
 }
 
-proc container_status(status: Status) [error] -> Result[Unit, Error] {
+## Maps a container exit status to the corresponding gate result.
+export proc container_status(status: Status) [error] -> Result[Unit, Error] {
   let raw = status.shell_code()?
   return Err(ExecutionError.Cancelled(case_id: "container", raw_status: raw)) when raw == 130
   return Err(ExecutionError.Incomplete(case_id: "container", raw_status: raw)) when raw == 2
   return Err(ExecutionError.Failed(case_id: "container", raw_status: raw)) when ! status.ok
 }
 
-proc execute_request(ctx: context.Context, requested: List[Str]) [fs, process, env, time, error, io] -> Result[Unit, Error] {
+## Executes a gate request and returns its failure to the caller.
+export proc execute_request(ctx: context.Context, requested: List[Str]) [fs, process, env, time, error, io] -> Result[Unit, Error] {
   let request = parse_request(requested)?
   match request {
     Full => {
@@ -2694,16 +2801,6 @@ proc execute_request(ctx: context.Context, requested: List[Str]) [fs, process, e
     }
     Focused(tier, paths, ids, output, laputa_root) => return focused(ctx, tier, paths, ids, output, laputa_root)
   }
-}
-
-## Validates the live Full closure without granting execution or preparing products.
-export proc validate_full(ctx: context.Context) [env, error, io] -> Result[Unit, Error] {
-  present(validate_full_closure(ctx))
-}
-
-proc validate_full_closure(ctx: context.Context) [env, error] -> Result[Unit, Error] {
-  let profile = tests.execution_profile()?
-  let _ = full_plan(ctx, profile)?
 }
 
 ## Internal focused execution validates the same request and closure before effects.

@@ -28,6 +28,7 @@ export const root_tests = [
   "core/tests/test-traceroute.xsh::test_traceroute_tcp_syn_reaches_open_and_closed_ports",
   "core/tests/test-uu-install-2.xsh::test_uu_install_install_root_combined",
   "core/tests/test-uu-install-2.xsh::test_uu_install_install_set_owner_nonexistent_uid_and_gid",
+  "dev/tests/test-native-workflows.xsh::test_linux_root_caller_uses_a_private_unprivileged_test_home",
   "dev/tests/test-native-workflows.xsh::test_linux_root_native_tests_fail_when_setpriv_is_unavailable_or_identity_is_missing",
   "dev/tests/test-native-workflows.xsh::test_linux_root_native_tests_use_the_host_identity_and_home",
   "tests/xsh/stdlib/linux_net.xsh::test_raw_icmp_socket_filters_and_checks_replies",
@@ -36,6 +37,19 @@ export const root_tests = [
 
 ## Tests that need user namespaces, which Docker's default seccomp profile refuses; lane/namespace-native runs them.
 export const namespace_tests = [
+  "core/tests/test-lsipc.xsh::test_lsipc_missing_system_v_table",
+  "core/tests/test-lsipc.xsh::test_lsipc_proc_subset_diagnostic",
+  "core/tests/test-lsipc.xsh::test_lsipc_global_page_sum_exceeds_int",
+  "core/tests/test-lsipc.xsh::test_lsipc_missing_global_limits",
+  "core/tests/test-lslocks.xsh::test_lslocks_overlay_descriptor_path",
+  "core/tests/test-lslocks.xsh::test_lslocks_filter_empty_size_comparisons",
+  "core/tests/test-lslocks.xsh::test_lslocks_filter_empty_blocker_comparisons",
+  "core/tests/test-lslocks.xsh::test_lslocks_filter_empty_holders_comparisons",
+  "core/tests/test-lslocks.xsh::test_lslocks_json_unresolved_path_is_null",
+  "core/tests/test-lslocks.xsh::test_lslocks_descriptor_device_collision",
+  "core/tests/test-lsipc.xsh::test_lsipc_global_shared_memory_overflow",
+  "core/tests/test-lsipc.xsh::test_lsipc_inaccessible_semaphore_elements",
+  "core/tests/test-lsipc.xsh::test_lsipc_posix_shmem_symlink_targets",
   "core/tests/test-arp.xsh::test_arp_lists_resolved_pending_and_permanent_entries",
   "core/tests/test-arp.xsh::test_arp_rejects_bad_set_and_delete_forms",
   "core/tests/test-arp.xsh::test_arp_reports_hosts_and_filters_with_no_match",
@@ -122,6 +136,9 @@ export const namespace_tests = [
   "tests/xsh/stdlib/linux_namespaces.xsh::test_linux_run_in_namespaces_unshares_each_kind",
 ]
 
+## Why an excluded test needs no Linux lane: it covers another platform and skips here.
+export const other_platform = "the test covers a platform other than Linux"
+
 ## Tests no gate lane can run: the lane lacks a service, resource, platform or the skip outcome is the subject.
 export const lane_exclusions: List[Exclusion] = [
   Exclusion(missing: "an unmasked /proc, which no confined gate container grants", tests: [
@@ -133,7 +150,6 @@ export const lane_exclusions: List[Exclusion] = [
     "core/tests/test-basename.xsh::test_basename_runs_as_executable_shebang_script",
     "core/tests/test-ss.xsh::test_ss_unix_sockets_print_inodes_as_ports",
     "core/tests/test-syslog-kmsg-device.xsh::test_the_kernel_message_source_opens_at_the_end_and_does_not_disturb_the_socket",
-    "core/tests/test-uu-comm.xsh::test_uu_comm_locale_collation",
     "core/tests/test-uu-cp-5.xsh::test_uu_cp_cp_xattr_enotsup_handling",
     "core/tests/test-uu-dd-2.xsh::test_uu_dd_seek_past_dev",
     "core/tests/test-uu-dd-2.xsh::test_uu_dd_skip_past_dev",
@@ -178,6 +194,8 @@ export const lane_exclusions: List[Exclusion] = [
     "core/tests/test-lsipc.xsh::test_lsipc_output_modes_and_table_controls_match_reference",
     "core/tests/test-lsipc.xsh::test_lsipc_short_option_aliases_match_long_options",
     "core/tests/test-lsipc.xsh::test_lsipc_visibility_matches_for_owner_and_unprivileged_observer",
+    "core/tests/test-lsipc.xsh::test_lsipc_without_procfs_empty_namespace",
+    "core/tests/test-lsipc.xsh::test_lsipc_global_without_procfs_fails_cleanly",
     "core/tests/test-lslocks.xsh::test_lslocks_all_columns_types_and_json",
     "core/tests/test-lslocks.xsh::test_lslocks_blocker_flock",
     "core/tests/test-lslocks.xsh::test_lslocks_blocker_ofd",
@@ -187,6 +205,7 @@ export const lane_exclusions: List[Exclusion] = [
     "core/tests/test-lslocks.xsh::test_lslocks_defaults_and_lslocks_columns",
     "core/tests/test-lslocks.xsh::test_lslocks_deleted_path_and_owner_exit",
     "core/tests/test-lslocks.xsh::test_lslocks_filter_errors",
+    "core/tests/test-lslocks.xsh::test_lslocks_filter_empty_and_non_numeric",
     "core/tests/test-lslocks.xsh::test_lslocks_filter_values_and_hidden_columns",
     "core/tests/test-lslocks.xsh::test_lslocks_help_and_usage_errors",
     "core/tests/test-lslocks.xsh::test_lslocks_list_columns_modes",
@@ -212,14 +231,21 @@ export const lane_exclusions: List[Exclusion] = [
     "core/tests/test-lslocks.xsh::test_lslocks_upstream_posix_read",
     "core/tests/test-lslocks.xsh::test_lslocks_upstream_posix_read_write",
     "core/tests/test-lslocks.xsh::test_lslocks_upstream_posix_write",
+    "core/tests/test-mountpoint.xsh::test_mountpoint_chroot_without_root_mount",
+    "core/tests/test-mountpoint.xsh::test_mountpoint_hidden_cwd",
     "core/tests/test-mountpoint.xsh::test_mountpoint_devno_reports_owned_block_device",
     "core/tests/test-mountpoint.xsh::test_mountpoint_inaccessible_path_from_unprivileged_runner",
     "core/tests/test-mountpoint.xsh::test_mountpoint_private_same_device_bind_mount",
+    "core/tests/test-mountpoint.xsh::test_mountpoint_hidden_mount_identity",
+    "core/tests/test-mountpoint.xsh::test_mountpoint_non_utf8_mountinfo_does_not_break_other_queries",
     "core/tests/test-namei.xsh::test_namei_component_walk_reports_socket_and_block_device",
     "core/tests/test-namei.xsh::test_namei_modes_and_owner_columns_cover_special_bits",
     "core/tests/test-namei.xsh::test_namei_mountpoint_markers_follow_a_real_mount_boundary",
+    "core/tests/test-namei.xsh::test_namei_mount_parent_stat_failure",
     "core/tests/test-namei.xsh::test_namei_permission_denied_from_unprivileged_runner",
     "core/tests/test-namei.xsh::test_namei_private_same_device_bind_mount_matches_reference",
+    "core/tests/test-namei.xsh::test_namei_nonprintable_owner_falls_back_to_id",
+    "core/tests/test-namei.xsh::test_namei_owner_display_cell_width",
     "core/tests/test-nslookup.xsh::test_nslookup_owned_dns_server",
     "core/tests/test-util-linux-contexts.xsh::test_util_linux_context_outside_holder_is_invisible_to_private_lock_listing",
     "core/tests/test-util-linux-contexts.xsh::test_util_linux_context_owned_cancellation_releases_lock_and_ipc",
@@ -253,7 +279,7 @@ export const lane_exclusions: List[Exclusion] = [
     "tests/xsh/stdlib/net.xsh::test_net_transport_timeout_contracts",
     "tests/xsh/stdlib/net.xsh::test_net_transport_tls_contracts",
   ]),
-  Exclusion(missing: "the test covers a platform other than Linux", tests: [
+  Exclusion(missing: other_platform, tests: [
     "core/tests/test-mdev.xsh::test_mdev_reports_linux_platform_requirement",
     "tests/xsh/stdlib/linux_storage.xsh::test_storage_primitives_report_unsupported_off_linux",
     "tests/xsh/tooling-trace.xsh::test_trace_rejects_syscalls_outside_linux",

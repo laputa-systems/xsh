@@ -506,8 +506,8 @@ export pure pci_parent_address(target: Path, child_address: Str) -> Str? {
 export proc read_source_text(
   root: FsRoot,
   source_path: RelPath,
-  max_bytes: Int = 65536,
-  preserve_whitespace: Bool = false,
+  max_bytes = 65536,
+  preserve_whitespace = false,
 ) [fs, error] -> SourceRead {
   src.read_source_text(root, source_path, max_bytes, preserve_whitespace)
 }

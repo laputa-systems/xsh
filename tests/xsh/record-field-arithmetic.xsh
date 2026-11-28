@@ -25,12 +25,13 @@ test test_record_int_fields_read_in_arithmetic_and_conditions {
 }
 
 test test_record_int_field_reads_see_the_current_record_value {
-  var span: Span = {start: 2, size: 5, label: "x"}
+  var span: Span = Span(start: 2, size: 5, label: "x")
   let original = span
-  var sums: List[Int] = []
-  for _ in range(3) {
-    sums += [span.size + span.start]
-    span.size += 10
+  let sums: List[Int] = collect {
+    for _ in range(3) {
+      yield span.size + span.start
+      span.size += 10
+    }
   }
   assert sums == [7, 17, 27]
   assert original.size == 5

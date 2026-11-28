@@ -1,3 +1,5 @@
+use support.requires
+
 type Ran = {status: Int, stdout: Str, stderr: Str}
 type ListCase = {input: Str, cpus: List[Int], shown: Str}
 
@@ -112,6 +114,7 @@ pure has_all(allowed: List[Int], wanted: List[Int]) -> Bool {
 
 
 test test_taskset_reports_the_affinity_of_a_process_as_mask_and_list { |ctx|
+  requires.linux_kernel("CPU affinity is Linux-only")
   let cpus = process.affinity()?
   let pid = process.current_pid()?
 
@@ -145,6 +148,10 @@ test test_taskset_reports_the_affinity_of_a_process_as_mask_and_list { |ctx|
 }
 
 test test_taskset_changes_the_affinity_of_another_process { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("taskset needs Linux CPU affinity")
+    return
+  }
   let cpus = process.affinity()?
 
   if cpus.len() < 2 {
@@ -172,6 +179,7 @@ test test_taskset_changes_the_affinity_of_another_process { |ctx|
 }
 
 test test_taskset_runs_a_command_under_a_mask_or_a_list { |ctx|
+  requires.linux_kernel("CPU affinity is Linux-only")
   let cpus = process.affinity()?
   let command = reporter(ctx)?
 
@@ -192,6 +200,10 @@ test test_taskset_runs_a_command_under_a_mask_or_a_list { |ctx|
 }
 
 test test_taskset_list_output_uses_ranges_and_strides_as_util_linux_does { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("taskset needs Linux CPU affinity")
+    return
+  }
   let allowed = process.affinity()?
   var ran = 0
 
@@ -210,6 +222,10 @@ test test_taskset_list_output_uses_ranges_and_strides_as_util_linux_does { |ctx|
 }
 
 test test_taskset_mask_parsing_accepts_prefixes_commas_and_case { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("taskset needs Linux CPU affinity")
+    return
+  }
   let allowed = process.affinity()?
   let cases = [
     {mask: "5", cpus: [0, 2]},
@@ -247,6 +263,7 @@ test test_taskset_mask_and_list_syntax_errors_name_the_text { |ctx|
 }
 
 test test_taskset_refused_masks_report_the_kernels_error { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("taskset needs Linux CPU affinity"); return }
   for mask in ["0", "0x", "00"] {
     let result = taskset_run(ctx, [mask, "true"])?
     assert result.status == 1, mask
@@ -298,6 +315,7 @@ test test_taskset_pid_and_operand_errors { |ctx|
   assert bare.status == 1
   assert bare.stderr == "taskset: invalid PID argument: '-p'\n"
 
+  if system.uname()?.sysname != "Linux" { test.skip("taskset needs Linux CPU affinity"); return }
   let missing = taskset_run(ctx, ["-p", "2147483647"])?
   assert missing.status == 1
   assert missing.stderr == "taskset: failed to get pid 2147483647's affinity: No such process\n", missing.stderr
@@ -314,6 +332,10 @@ test test_taskset_pid_and_operand_errors { |ctx|
 }
 
 test test_taskset_a_plus_sign_and_leading_zeros_are_pids { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("taskset needs Linux CPU affinity")
+    return
+  }
   let pid = process.current_pid()?
   let plus = taskset_run(ctx, ["-p", f"+{pid}"])?
   assert plus.status == 0, plus.stderr
@@ -321,6 +343,7 @@ test test_taskset_a_plus_sign_and_leading_zeros_are_pids { |ctx|
 }
 
 test test_taskset_stops_reading_options_at_the_first_operand { |ctx|
+  requires.linux_kernel("CPU affinity is Linux-only")
   let cpus = process.affinity()?
   let mask = hex_mask([cpus[0]])
 
@@ -330,6 +353,7 @@ test test_taskset_stops_reading_options_at_the_first_operand { |ctx|
 }
 
 test test_taskset_missing_and_unrunnable_commands { |ctx|
+  requires.linux_kernel("CPU affinity is Linux-only")
   let cpus = process.affinity()?
   let missing = taskset_run(ctx, ["-c", f"{cpus[0]}", "/definitely/not/here"])?
   assert missing.status == 127
@@ -341,6 +365,10 @@ test test_taskset_missing_and_unrunnable_commands { |ctx|
 }
 
 test test_taskset_command_status_is_the_exit_status { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("taskset needs Linux CPU affinity")
+    return
+  }
   let cpus = process.affinity()?
   assert taskset_run(ctx, ["-c", f"{cpus[0]}", "sh", "-c", "exit 7"])?.status == 7
   assert taskset_run(ctx, ["-c", f"{cpus[0]}", "false"])?.status == 1

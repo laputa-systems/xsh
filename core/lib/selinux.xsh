@@ -5,7 +5,8 @@ use gnu
 
 ## Whether the kernel lists selinuxfs, which is when libselinux treats SELinux
 ## as enabled whether or not the filesystem is mounted or enforcing.
-export proc enabled() [fs, error] -> Result[Bool, Error] {
+export proc enabled() [env, fs, error] -> Result[Bool, Error] {
+  return Ok(false) when system.uname()?.sysname != "Linux"
   Ok("selinuxfs" in fp"/proc/filesystems".read_text()?)
 }
 

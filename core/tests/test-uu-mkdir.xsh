@@ -407,6 +407,9 @@ test test_uu_mkdir_mkdir_parent_inherits_setgid { |ctx|
   let s = uu.scene(ctx)?
   uu.mkdir(s, "parent")
   uu.set_mode(s, "parent", 0o2755)
+  if fs.stat(uu.at(s, "parent"))?.mode.bit_and(0o2000) == 0 { test.skip("the filesystem does not retain setgid on directories"); return }
+  uu.mkdir(s, "parent/probe")
+  if fs.stat(uu.at(s, "parent/probe"))?.mode.bit_and(0o2000) == 0 { test.skip("the filesystem does not inherit setgid on directories"); return }
   let r = uu.invoke(s, "mkdir", ["-p", "parent/child/grandchild"])?
   uu.succeeds(r)
   uu.no_output(r)
@@ -417,6 +420,7 @@ test test_uu_mkdir_mkdir_parent_inherits_setgid { |ctx|
 
 # origin: uutils test_mkdir::test_mkdir_acl
 test test_uu_mkdir_mkdir_acl { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("fixture requires Linux POSIX ACL xattr semantics"); return }
   let s = uu.scene(ctx)?
   uu.mkdir(s, "a")
   fs.xattr_set(uu.at(s, "a"), "system.posix_acl_default", bytes.from_ints([2, 0, 0, 0, 1, 0, 7, 0, 255, 255, 255, 255, 4, 0, 7, 0, 255, 255, 255, 255, 32, 0, 5, 0, 255, 255, 255, 255])?)
@@ -427,6 +431,7 @@ test test_uu_mkdir_mkdir_acl { |ctx|
 
 # origin: uutils test_mkdir::test_mkdir_acl_inheritance_with_restrictive_mask
 test test_uu_mkdir_mkdir_acl_inheritance_with_restrictive_mask { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("fixture requires Linux POSIX ACL xattr semantics"); return }
   let s = uu.scene(ctx)?
   uu.mkdir(s, "parent")
   fs.xattr_set(uu.at(s, "parent"), "system.posix_acl_default", bytes.from_ints([2, 0, 0, 0, 1, 0, 7, 0, 255, 255, 255, 255, 4, 0, 7, 0, 255, 255, 255, 255, 16, 0, 5, 0, 255, 255, 255, 255, 32, 0, 0, 0, 255, 255, 255, 255])?)

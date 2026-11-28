@@ -1302,9 +1302,9 @@ mod tests {
                 .find(|(_, declaration)| declaration.name.as_str() == "factory13").unwrap();
             let contract = checked.callable_declaration_contract(definition).unwrap();
             let list = parsed.arena.arena.source_rows().expr_ids(SourceId::new(0)).find(|&expression| {
-                matches!(parsed.arena.arena.expr(expression).kind, crate::syntax::arena::ArenaExprKind::List(_))
+                matches!(parsed.arena.arena.expr_kind(expression), crate::syntax::arena::ArenaExprKind::List(_))
             }).unwrap();
-            (contract, checked.expr_types[&parsed.arena.arena.expr(list).span].clone())
+            (contract, checked.expr_types[&parsed.arena.arena.expr_span(list)].clone())
         }
 
         let (left, left_family) = checked_factory(&source);
@@ -1506,7 +1506,7 @@ mod tests {
         assert!(root.diagnostics.is_empty(), "{:?}", root.diagnostics);
         assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
         let name = builder.symbol_owner().intern(namespace);
-        builder.push_arena_module(key.to_owned(), name, module.statements);
+        builder.push_arena_module(key.to_owned(), name, module.source_id(), module.statements);
         let (use_id, _, _) = builder.statement_ids(root.statements).iter()
             .find_map(|statement| builder.use_stmt_for_statement(*statement)).unwrap();
         builder.set_use_resolved(use_id, Arc::from(key));

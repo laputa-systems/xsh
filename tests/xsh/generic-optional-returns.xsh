@@ -1,12 +1,12 @@
 pure optional_choice(absent, value, marker) {
   let _ = marker
-  if absent { return null }
+  return null when absent
   value
 }
 
 pure optional_other(absent, value, marker) {
   let _ = marker
-  if absent { return null }
+  return null when absent
   value
 }
 
@@ -24,7 +24,7 @@ test generic_optional_returns_preserve_payloads_and_absence {
   let absent_default: Result[Int, Str] = Ok(5)
   let preserved: Result[Int, Str] = present_error ?? present_default
   let fallback: Result[Int, Str] = absent_error ?? absent_default
-  assert match preserved { Err(problem) => problem == "kept error"; Ok(_) => false }
+  assert if let Err(problem) = preserved { problem == "kept error" } else { false }
   assert fallback == absent_default
   let other: Str? = optional_other(false, "other", 3)
   assert other == "other"

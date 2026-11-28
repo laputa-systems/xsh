@@ -3,8 +3,7 @@
 These are reduced, fixed workloads from Laputa at the commit in
 `versions.lock.json`. They measure interpreter and glue costs; they are not
 package builds or a claim about language optimality. Results have no pass/fail
-performance threshold. Timing starts after the integrator records functional
-completion at the measured source commit.
+performance threshold. Parity is checked before timing; reports record the measured commit and dirty state.
 
 | Workload | Laputa source | Fixed observable contract |
 | --- | --- | --- |
@@ -31,9 +30,10 @@ before exit. YSH and Elvish also use image `find`; YSH sorts JSON names with
 image `sort`. Other parsing/transformation stays in each language. Helpers
 are part of the timed command and their executable hashes are recorded.
 
-The overlay starts from the immutable `Dockerfile.test` image ID and adds the
+The overlay starts from the published immutable `Dockerfile.test` image digest and adds the
 other pinned tool versions. URLs, SHA-256 pins, and architecture choices live
-in `versions.lock.json`. The overlay does not mutate its base image.
+in `sources.lock.json`. Benchmark metadata and base images remain in
+`versions.lock.json`. The overlay does not mutate its base image.
 
 Prepare inputs and the overlay under ignored `.work/`. Set `TMPDIR` there for
 any temporary files:
@@ -41,6 +41,7 @@ any temporary files:
 ```sh
 mkdir -p .work/tmp .work/consolidation
 export TMPDIR="$PWD/.work/tmp"
+cargo dev build
 python3 -B bench/consolidation/fixtures.py .work/consolidation/comparative-fixtures
 python3 -B bench/consolidation/prepare.py .work/consolidation/comparative-overlay --build
 ```
@@ -53,7 +54,7 @@ use the existing image compiler and libraries. BuildKit limits the overlay
 build to four CPU-equivalents and 8 GiB, and the preparation receipt records
 those limits. For an internal ARM run,
 pass `--arch arm64 --base-image sha256:THE_ARM_DOCKERFILE_TEST_IMAGE_ID` and
-use a separate overlay tag. The result records the exact base and overlay IDs.
+use a separate overlay tag. For the pinned published image, preparation pulls it when absent. The result records the base reference, local base image ID, and overlay ID.
 
 Check the host orchestration and all 35 observable cases:
 
@@ -73,10 +74,9 @@ timeouts kill descendants and scratch is removed on exit. The runner pins one
 allowed host CPU, disables swap, and limits memory to 4 GiB.
 
 For measurement, require `perf-gate-ready` to exit 0, then add
-`--measure --functional-close /absolute/close.json`. Run `perf-gate-ready -1`
+`--measure`. Run `perf-gate-ready -1`
 immediately afterward and discard results if it fails. A busy host defers the
-timing gate. The integrator supplies that JSON record with `functional_complete: true`
-and `commit` equal to `--source-commit`. Parity always runs first. One warmup
+timing gate. Parity always runs first. One warmup
 per tool/workload precedes three rounds of 30 fresh process samples per tool,
 or 60 for startup. Filesystem caches are warm. Tools rotate cyclically within
 each sample, with alternating reversal and round offsets. Each workload runs

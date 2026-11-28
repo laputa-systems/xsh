@@ -1,5 +1,6 @@
 ##! Transcribed from the uutils cp integration tests.
 
+use support.requires
 use support.uu
 
 # origin: uutils test_cp::test_cp_sparse_always_reflink_always
@@ -48,7 +49,11 @@ test test_uu_cp_cp_sparse_always_non_empty { |ctx|
   uu.succeeds(r)
   let metadata = fs.stat(uu.at(s, "dst_file_sparse"))?
   assert uu.read(s, "dst_file_sparse")? == buf
-  assert metadata.blocks_512 == 2 * metadata.blksize / 512
+  if system.uname()?.sysname == "Linux" {
+    assert metadata.blocks_512 == 2 * metadata.blksize / 512
+  } else {
+    assert fs.data_ranges(uu.at(s, "dst_file_sparse"))? == [{offset: 20480, length: 4096}, {offset: 40960, length: 4096}, {offset: 65536, length: 3}]
+  }
 }
 
 # origin: uutils test_cp::test_cp_sparse_never_empty
@@ -64,6 +69,7 @@ test test_uu_cp_cp_sparse_never_empty { |ctx|
 
 # origin: uutils test_cp::test_cp_stream_to_full
 test test_uu_cp_cp_stream_to_full { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   let r = uu.invoke(s, "cp", ["/dev/zero", "/dev/full"], timeout: 10s)?
   uu.fails(r)
@@ -193,6 +199,7 @@ test test_uu_cp_cp_verbose_preserved_link_to_dir { |ctx|
 
 # origin: uutils test_cp::test_cp_verbose_write_error_is_reported
 test test_uu_cp_cp_verbose_write_error_is_reported { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   uu.touch(s, "source_file")
   let r = uu.invoke(s, "cp", ["--verbose", "source_file", "dest_file"], stdout: p"/dev/full")?
@@ -251,6 +258,7 @@ test test_uu_cp_cp_writable_special_file_permissions { |ctx|
 
 # origin: uutils test_cp::test_cp_zero_sized_virtual_file_contents
 test test_uu_cp_cp_zero_sized_virtual_file_contents { |ctx|
+  requires.linux_kernel("macOS has no Linux procfs version file")
   let expected = p"/proc/version".read_text()?
   assert expected != ""
   for extra in [[], ["--sparse=never"], ["--sparse=always"], ["--sparse=auto"], ["--reflink=never"], ["--reflink=never", "--sparse=always"]] {
@@ -313,6 +321,7 @@ test test_uu_cp_no_preserve_mode_with_later_preserve { |ctx|
 
 # origin: uutils test_cp::test_non_utf8_src
 test test_uu_cp_non_utf8_src { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   let src = uu.at_bytes(s, b"\xff\xffsrc")?
   src.write("")
@@ -324,6 +333,7 @@ test test_uu_cp_non_utf8_src { |ctx|
 
 # origin: uutils test_cp::test_non_utf8_dest
 test test_uu_cp_non_utf8_dest { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   uu.fixture(s, "cp", "hello_world.txt", "hello_world.txt")
   let name = b"\xff\xffdest" as Path
@@ -335,6 +345,7 @@ test test_uu_cp_non_utf8_dest { |ctx|
 
 # origin: uutils test_cp::test_non_utf8_target
 test test_uu_cp_non_utf8_target { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   uu.fixture(s, "cp", "hello_world.txt", "hello_world.txt")
   uu.at_bytes(s, b"\xff\xffdest")?.mkdir()

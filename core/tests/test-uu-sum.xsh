@@ -1,5 +1,6 @@
 ##! Transcribed from the uutils coreutils integration suite, tests/by-util/test_sum.rs.
 
+use support.requires
 use support.uu
 
 # origin: uutils test_sum::test_bsd_multiple_files
@@ -69,6 +70,7 @@ test test_uu_sum_filename_ends_with_slash { |ctx|
 
 # origin: uutils test_sum::test_filename_proc_self_mem
 test test_uu_sum_filename_proc_self_mem { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no Linux /proc/self/mem"); return }
   let s = uu.scene(ctx)?
   let r = uu.invoke(s, "sum", ["/proc/self/mem"], timeout: 5s)?
   uu.fails_with_code(r, 1)
@@ -112,6 +114,7 @@ test test_uu_sum_invalid_metadata { |ctx|
 
 # origin: uutils test_sum::test_sum_non_utf8_paths
 test test_uu_sum_sum_non_utf8_paths { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   uu.at_bytes(s, b"\xff\xfe")?.write(b"test content")
   let r = uu.invoke_paths(s, "sum", [b"\xff\xfe" as Path])?

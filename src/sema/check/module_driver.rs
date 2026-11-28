@@ -34,6 +34,7 @@ pub struct CheckSession {
     records: Arc<Mutex<FxHashMap<ModuleRecordKey, Arc<ModuleRecord>>>>,
     cache_trace: Option<CacheTrace>,
     view_context: Arc<()>,
+    fact_slots: Arc<std::sync::OnceLock<Arc<super::fact_slots::FactSlots>>>,
 }
 
 impl CheckSession {
@@ -55,6 +56,7 @@ impl CheckSession {
             records: Arc::new(Mutex::new(FxHashMap::default())),
             cache_trace: CacheTrace::shared(),
             view_context: Arc::new(()),
+            fact_slots: Arc::new(std::sync::OnceLock::new()),
         }
     }
 
@@ -82,6 +84,7 @@ impl CheckSession {
             Some(entry_source_id),
         );
         view.entry_context = Some(Arc::clone(&self.view_context));
+        view.fact_slots = Arc::clone(&self.fact_slots);
         view
     }
 
@@ -132,6 +135,9 @@ impl Checker {
         let program = view.program;
         program.symbol_owner().with_current(|| {
             let args_domain = records.checked_entry_domain(view).unwrap_or_else(|| {
+                if !Self::entry_declares_main(view) {
+                    return ArgsDomain::Str;
+                }
                 let module_headers = Self::module_type_headers(
                     view,
                     options,
@@ -176,7 +182,7 @@ impl Checker {
                     ..options
                 };
                 let effect_probe = Self::solve_file_effect_probes(
-                    |provisional, provisional_origins| {
+                    |provisional, origin_probe| {
                         let mut probe = Self::session_effect_checker(
                             record_options,
                             byte_script_arguments,
@@ -186,7 +192,7 @@ impl Checker {
                             true,
                         );
                         probe.effect_summaries.extend(provisional);
-                        probe.stream_origin_inputs = super::stream_origins::StreamOriginInputs::new(Arc::clone(&origin_summaries), provisional_origins);
+                        probe.stream_origin_inputs = super::stream_origins::StreamOriginInputs::for_probe(Arc::clone(&origin_summaries), origin_probe);
                         probe.check_program_arena_with_type_program_and_sources(
                             view,
                             source,
@@ -391,12 +397,13 @@ impl Checker {
         dependency_origins: &Arc<super::stream_origins::StreamOriginSummaries>,
     ) -> CheckedModuleFacts {
         let program = view.program;
-        let module_view = CheckBundleView::for_module_owner(
+        let mut module_view = CheckBundleView::for_module_owner(
             program,
             module,
             sources,
             record.source_id(),
         );
+        module_view.fact_slots = Arc::clone(&view.fact_slots);
         let source = sources.map_or(entry_source, |sources| {
             sources
                 .get(record.source_id())
@@ -405,7 +412,7 @@ impl Checker {
         });
         let byte_script_arguments = record.args_domain() == ArgsDomain::Bytes;
         let effect_probe = Self::solve_file_effect_probes(
-            |provisional, provisional_origins| {
+            |provisional, origin_probe| {
                 let mut probe = Self::session_effect_checker(
                     options,
                     byte_script_arguments,
@@ -415,7 +422,10 @@ impl Checker {
                     true,
                 );
                 probe.effect_summaries.extend(provisional);
-                probe.stream_origin_inputs = super::stream_origins::StreamOriginInputs::new(Arc::clone(dependency_origins), provisional_origins);
+                probe.stream_origin_inputs = super::stream_origins::StreamOriginInputs::for_probe(Arc::clone(dependency_origins), origin_probe);
+                let slots = module_view.fact_slots();
+                probe.expr_types.attach(Arc::clone(&slots));
+                probe.propagating_error_spans.attach(slots);
                 record.prepared_facts().install(&mut probe, program);
                 probe.record_constructors.replace_instance_facts(
                     &bundle_record.prepared_facts().record_constructors,
@@ -547,15 +557,17 @@ impl Checker {
     fn solve_file_effect_probes<T>(
         mut probe: impl FnMut(
             std::collections::BTreeMap<EffectDeclarationId, EffectSummary>,
-            super::stream_origins::StreamOriginSummaries,
+            super::stream_origins::StreamOriginProbe,
         ) -> (Self, T),
         external: &std::collections::BTreeMap<EffectDeclarationId, EffectSummary>,
         external_origins: &Arc<super::stream_origins::StreamOriginSummaries>,
     ) -> Result<(Self, T), FileInferenceFailure> {
         let mut provisional = std::collections::BTreeMap::new();
         let mut provisional_origins = super::stream_origins::StreamOriginSummaries::new();
+        let mut record_transfers = true;
+        let mut closed_origins = None;
         loop {
-            let (mut checker, output) = probe(provisional.clone(), provisional_origins.clone());
+            let (mut checker, output) = probe(provisional.clone(), super::stream_origins::StreamOriginProbe { provisional: provisional_origins.clone(), record_transfers });
             if let Err(failure) = checker.bind_effect_graph() {
                 return Err(checker.failed_effect_scope(failure));
             }
@@ -565,19 +577,59 @@ impl Checker {
             checker.validate_published_stream_origins()
                 .map_err(|(owner, _)| FileInferenceFailure::StreamOrigin(owner))?;
             checker.settle_stream_origin_dependencies(external_origins);
+            let transfers = checker.take_stream_origin_transfers(external_origins);
+            if let Some(closed) = closed_origins.take() {
+                assert!(checker.stream_origin_outputs == closed, "a closed stream origin transfer fixpoint is the checked pass output");
+            }
             let effects_ready = !checker.provisional_effects_read.get() || solved == provisional;
             let declarations_ready = !checker.provisional_stream_declarations_read.get()
                 || checker.stream_origin_outputs == provisional_origins;
             let origins_ready = checker.stream_origin_outputs == provisional_origins
                 || (!checker.stream_loop_header_widened.get() && declarations_ready);
             if effects_ready && origins_ready {
-                checker.effect_summaries.extend(solved);
-                checker.stream_origin_inputs = super::stream_origins::StreamOriginInputs::new(Arc::clone(external_origins), checker.stream_origin_outputs.clone());
-                return Ok((checker, output));
+                return Ok(Self::finish_effect_probe(checker, output, solved, external_origins));
             }
+            let declarations_read = checker.provisional_stream_declarations_read.get();
+            provisional_origins = match transfers {
+                Some(transfers) if transfers.available() && effects_ready && (declarations_read || checker.diagnostics.is_empty()) => {
+                    let (origins, fixpoint) = transfers.close(&checker.stream_origin_outputs);
+                    if fixpoint && checker.diagnostics.is_empty()
+                        && transfers.resolve_checked_origins(&origins, [&mut checker.stream_expr_origins, &mut checker.stream_stmt_origins])
+                    {
+                        checker.stream_origin_outputs = origins;
+                        return Ok(Self::finish_effect_probe(checker, output, solved, external_origins));
+                    }
+                    if !declarations_read {
+                        record_transfers = false;
+                        checker.stream_origin_outputs
+                    } else {
+                        if fixpoint {
+                            record_transfers = false;
+                            closed_origins = Some(origins.clone());
+                        }
+                        origins
+                    }
+                }
+                Some(transfers) if !transfers.available() || !declarations_read => {
+                    record_transfers = false;
+                    checker.stream_origin_outputs
+                }
+                _ => checker.stream_origin_outputs,
+            };
             provisional = solved;
-            provisional_origins = checker.stream_origin_outputs;
         }
+    }
+
+    fn finish_effect_probe<T>(
+        mut checker: Self,
+        output: T,
+        solved: std::collections::BTreeMap<EffectDeclarationId, EffectSummary>,
+        external_origins: &Arc<super::stream_origins::StreamOriginSummaries>,
+    ) -> (Self, T) {
+        checker.discard_stream_origin_transfers();
+        checker.effect_summaries.extend(solved);
+        checker.stream_origin_inputs = super::stream_origins::StreamOriginInputs::new(Arc::clone(external_origins), checker.stream_origin_outputs.clone());
+        (checker, output)
     }
 
     fn publish_embedded_record(
@@ -589,9 +641,9 @@ impl Checker {
             return true;
         }
         program.module_statements(module).any(|id| {
-            let kind = match program.arena.stmt(id).kind {
+            let kind = match program.arena.stmt_kind(id) {
                 crate::syntax::arena::ArenaStmtKind::Export(inner) => {
-                    program.arena.stmt(inner).kind
+                    program.arena.stmt_kind(inner)
                 }
                 other => other,
             };
@@ -611,8 +663,8 @@ impl Checker {
             })
             .flat_map(|module| view.program.module_statements(module))
             .filter_map(|statement| {
-                let kind = match view.program.arena.stmt(statement).kind {
-                    ArenaStmtKind::Export(inner) => view.program.arena.stmt(inner).kind,
+                let kind = match view.program.arena.stmt_kind(statement) {
+                    ArenaStmtKind::Export(inner) => view.program.arena.stmt_kind(inner),
                     kind => kind,
                 };
                 match kind {
@@ -621,6 +673,20 @@ impl Checker {
                 }
             })
             .collect()
+    }
+
+    fn entry_declares_main(view: &CheckBundleView<'_>) -> bool {
+        let program = view.program;
+        let main = super::Name::intern("main");
+        view.statement_ids().any(|statement| {
+            let statement = match program.arena.stmt_kind(statement) {
+                ArenaStmtKind::Export(inner) => inner,
+                _ => statement,
+            };
+            matches!(program.arena.stmt_kind(statement),
+                ArenaStmtKind::ProcDef(definition) | ArenaStmtKind::CliMain(definition)
+                    if program.arena.function_def(definition).name == main)
+        })
     }
 
     fn entry_uses_byte_arguments(
@@ -734,7 +800,7 @@ mod tests {
         let imported = Parser::parse_source_into_arena_builder(module_id, module, &mut builder);
         assert!(imported.diagnostics.is_empty(), "{:?}", imported.diagnostics);
         let name = builder.symbol_owner().intern("effects");
-        builder.push_arena_module("effects".to_owned(), name, imported.statements);
+        builder.push_arena_module("effects".to_owned(), name, imported.source_id(), imported.statements);
         for statement in builder.statement_ids(parsed.statements) {
             if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) { builder.set_use_resolved(use_id, Arc::from("effects")); }
         }
@@ -874,7 +940,7 @@ mod tests {
         );
         assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
         let module_name = builder.symbol_owner().intern("shared");
-        builder.push_arena_module("shared".to_string(), module_name, module.statements);
+        builder.push_arena_module("shared".to_string(), module_name, module.source_id(), module.statements);
         for &(statements, _) in &roots {
             for statement in builder.statement_ids(statements) {
                 if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
@@ -925,7 +991,7 @@ mod tests {
         }
         for (index, name) in [(2, "model"), (3, "facade")] {
             let symbol = builder.symbol_owner().intern(name);
-            builder.push_arena_module(name.to_string(), symbol, parsed[index].0);
+            builder.push_arena_module(name.to_string(), symbol, parsed[index].1, parsed[index].0);
         }
         for &(statements, _) in &parsed {
             for statement in builder.statement_ids(statements) {
@@ -963,7 +1029,7 @@ mod tests {
         }
         for (index, name) in [(2, "bridge"), (3, "leaf")] {
             let symbol = builder.symbol_owner().intern(name);
-            builder.push_arena_module(name.to_string(), symbol, parsed[index].0);
+            builder.push_arena_module(name.to_string(), symbol, parsed[index].1, parsed[index].0);
         }
         for (index, name) in [(0, "bridge"), (1, "bridge"), (2, "leaf")] {
             for statement in builder.statement_ids(parsed[index].0) {
@@ -1196,7 +1262,7 @@ mod tests {
         assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
         assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
         let model_name = builder.symbol_owner().intern("model");
-        builder.push_arena_module("model".to_string(), model_name, module.statements);
+        builder.push_arena_module("model".to_string(), model_name, module.source_id(), module.statements);
         for statement in builder.statement_ids(entry.statements) {
             if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
                 builder.set_use_resolved(use_id, Arc::from("model"));
@@ -1377,7 +1443,7 @@ mod tests {
         assert!(byte.diagnostics.is_empty(), "{:?}", byte.diagnostics);
         assert!(shared.diagnostics.is_empty(), "{:?}", shared.diagnostics);
         let shared_name = builder.symbol_owner().intern("shared");
-        builder.push_arena_module("shared".to_string(), shared_name, shared.statements);
+        builder.push_arena_module("shared".to_string(), shared_name, shared.source_id(), shared.statements);
         for root in [first.statements, second.statements, byte.statements] {
             for statement in builder.statement_ids(root) {
                 if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
@@ -1474,7 +1540,7 @@ mod tests {
         assert!(second.diagnostics.is_empty(), "{:?}", second.diagnostics);
         assert!(shared.diagnostics.is_empty(), "{:?}", shared.diagnostics);
         let shared_name = builder.symbol_owner().intern("shared");
-        builder.push_arena_module("shared".to_string(), shared_name, shared.statements);
+        builder.push_arena_module("shared".to_string(), shared_name, shared.source_id(), shared.statements);
         for root in [first.statements, second.statements] {
             for statement in builder.statement_ids(root) {
                 if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
@@ -2238,7 +2304,7 @@ mod tests {
         assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
         assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
         let module_name = builder.symbol_owner().intern("shared");
-        builder.push_arena_module("shared".to_string(), module_name, module.statements);
+        builder.push_arena_module("shared".to_string(), module_name, module.source_id(), module.statements);
         for statement in builder.statement_ids(entry.statements) {
             if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
                 builder.set_use_resolved(use_id, Arc::from("shared"));
@@ -2316,7 +2382,7 @@ mod tests {
             .tail_types()
             .iter()
             .find_map(|(&statement, ty)| {
-                (program.arena.stmt(statement).span == identity_body).then_some(ty)
+                (program.arena.stmt_span(statement) == identity_body).then_some(ty)
             });
         assert!(matches!(
             identity_body_type,
@@ -2332,7 +2398,7 @@ mod tests {
             .expression_types()
             .iter()
             .find_map(|(&expression, ty)| {
-                (program.arena.expr(expression).span == name_projection).then_some(ty)
+                (program.arena.expr_span(expression) == name_projection).then_some(ty)
             });
         assert!(matches!(
             name_body_type,
@@ -2408,7 +2474,7 @@ mod tests {
         assert!(root.diagnostics.is_empty(), "{:?}", root.diagnostics);
         assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
         let module_name = builder.symbol_owner().intern("shared");
-        builder.push_arena_module("shared".to_string(), module_name, module.statements);
+        builder.push_arena_module("shared".to_string(), module_name, module.source_id(), module.statements);
         for statement in builder.statement_ids(root.statements) {
             if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
                 builder.set_use_resolved(use_id, Arc::from("shared"));
@@ -2431,7 +2497,7 @@ mod tests {
             .expect("CLI plan cache poisoned")
             .keys()
             .filter(|((expression, _), _)| {
-                program.arena.expr(*expression).span.source_id == module_source
+                program.arena.expr_span(*expression).source_id == module_source
             })
             .count();
         assert_eq!(module_plans, 1, "the imported applet plan must be published");
@@ -2523,7 +2589,7 @@ mod tests {
             .expect("CLI plan cache poisoned")
             .keys()
             .filter(|((expression, _), _)| {
-                program.arena.expr(*expression).span.source_id == module_source
+                program.arena.expr_span(*expression).source_id == module_source
             })
             .count();
         assert_eq!(module_plans, 1, "the imported applet plan must be published");
@@ -2556,7 +2622,7 @@ mod tests {
             ("shared", &shared),
         ] {
             let module_name = builder.symbol_owner().intern(key);
-            builder.push_arena_module(key.to_string(), module_name, module.statements);
+            builder.push_arena_module(key.to_string(), module_name, module.source_id(), module.statements);
         }
         for (index, statement) in builder
             .statement_ids(root.statements)
@@ -2597,7 +2663,7 @@ mod tests {
         );
         let ((expression, _), _) = published_plans.keys().next().expect("published plan");
         assert_eq!(
-            program.arena.expr(*expression).span.source_id,
+            program.arena.expr_span(*expression).source_id,
             shared_source,
             "the plan key remains owned by its canonical descriptor"
         );
@@ -2616,7 +2682,7 @@ mod tests {
         assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
         assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
         let module_name = builder.symbol_owner().intern("owned");
-        builder.push_internal_arena_module("owned".to_string(), module_name, module.statements);
+        builder.push_internal_arena_module("owned".to_string(), module_name, module.source_id(), module.statements);
 
         let program = Arc::new(builder.finish_with_statements(entry.statements));
         let sources = Arc::new(sources);
@@ -2671,7 +2737,7 @@ mod tests {
         assert!(root.diagnostics.is_empty(), "{:?}", root.diagnostics);
         assert!(shared.diagnostics.is_empty(), "{:?}", shared.diagnostics);
         let shared_name = builder.symbol_owner().intern("shared");
-        builder.push_arena_module("shared".to_string(), shared_name, shared.statements);
+        builder.push_arena_module("shared".to_string(), shared_name, shared.source_id(), shared.statements);
         for statement in builder.statement_ids(root.statements) {
             if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
                 builder.set_use_resolved(use_id, Arc::from("shared"));
@@ -2723,7 +2789,7 @@ mod tests {
         assert!(root.diagnostics.is_empty(), "{:?}", root.diagnostics);
         assert!(helper.diagnostics.is_empty(), "{:?}", helper.diagnostics);
         let helper_name = builder.symbol_owner().intern("helper");
-        builder.push_arena_module("helper".to_string(), helper_name, helper.statements);
+        builder.push_arena_module("helper".to_string(), helper_name, helper.source_id(), helper.statements);
         for statement in builder.statement_ids(root.statements) {
             if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
                 builder.set_use_resolved(use_id, Arc::from("helper"));
@@ -2772,7 +2838,7 @@ mod tests {
         assert!(root.diagnostics.is_empty(), "{:?}", root.diagnostics);
         assert!(helper.diagnostics.is_empty(), "{:?}", helper.diagnostics);
         let helper_name = builder.symbol_owner().intern("helper");
-        builder.push_arena_module("helper".to_string(), helper_name, helper.statements);
+        builder.push_arena_module("helper".to_string(), helper_name, helper.source_id(), helper.statements);
         for statement in builder.statement_ids(root.statements) {
             if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
                 builder.set_use_resolved(use_id, Arc::from("helper"));
@@ -2966,11 +3032,12 @@ mod tests {
             assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         }
         let shared_name = builder.symbol_owner().intern("shared");
-        builder.push_arena_module("shared".to_string(), shared_name, shared.statements);
+        builder.push_arena_module("shared".to_string(), shared_name, shared.source_id(), shared.statements);
         let embedded_name = builder.symbol_owner().intern("embedded_probe");
         builder.push_internal_arena_module(
             "embedded-probe".to_string(),
             embedded_name,
+            embedded.source_id(),
             embedded.statements,
         );
         for statement in builder.statement_ids(root.statements) {
@@ -3154,4 +3221,126 @@ mod tests {
         );
     }
 
+    const PROJECTION_ROTATIONS: &str = concat!(
+        "type Fields = {a: Stream[Int], b: Stream[Int], c: Stream[Int], d: Stream[Int], at: Int}\n",
+        "type Parsed = {fields: Fields, value: Int}\n",
+        "pure term(fields: Fields, depth: Int) -> Result[Parsed] {\n",
+        "  return Ok({fields: fields, value: 0}) when depth > 8\n",
+        "  let inner = expression({a: fields.b, b: fields.c, c: fields.d, d: fields.a, at: fields.at}, depth + 1)?\n",
+        "  Ok({fields: inner.fields, value: inner.value + 1})\n",
+        "}\n",
+        "pure expression(fields: Fields, depth: Int) -> Result[Parsed] {\n",
+        "  let first = term(fields, depth)?\n",
+        "  statement(first.fields, depth)\n",
+        "}\n",
+        "pure statement(fields: Fields, depth: Int) -> Result[Parsed] {\n",
+        "  return Ok({fields: fields, value: 2}) when depth > 4\n",
+        "  term(fields, depth + 1)\n",
+        "}\n",
+    );
+
+    fn converge_with_and_without_transfer_closure(source: &str) -> [usize; 2] {
+        let parsed = Parser::parse_source_arena_only(crate::source::SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        parsed.arena.symbol_owner().with_current(|| {
+            let program = &parsed.arena;
+            let view = CheckBundleView::for_root(program, program.statements, None, Some(crate::source::SourceId::new(0)));
+            let converge = |record_transfers: bool| {
+                let mut passes = 0;
+                let mut records = ModuleRecordCache::default();
+                let active = records.get_or_prepare(&view, ArgsDomain::Str);
+                let modules = Arc::new(FxHashMap::default());
+                let type_program = Arc::new(program.clone());
+                let converged = Checker::solve_file_effect_probes(|effects, mut origins: super::super::stream_origins::StreamOriginProbe| {
+                    passes += 1;
+                    origins.record_transfers &= record_transfers;
+                    let mut checker = Checker::session_effect_checker(CheckOptions::for_execution(), false, &modules,
+                        EffectGraph::declarations_for_root(&view), std::collections::BTreeMap::new(), true);
+                    checker.effect_summaries.extend(effects);
+                    checker.stream_origin_inputs = super::super::stream_origins::StreamOriginInputs::for_probe(Arc::default(), origins);
+                    checker.check_program_arena_with_type_program_and_sources(&view, source, Arc::clone(&type_program), &active);
+                    (checker, ())
+                }, &std::collections::BTreeMap::new(), &Arc::default());
+                let Ok((checker, ())) = converged else { panic!("{source}: stream origins converge") };
+                (passes, checker)
+            };
+            let (replayed_passes, replayed) = converge(false);
+            let (closed_passes, closed) = converge(true);
+            assert!(replayed.diagnostics.is_empty(), "{source}: {:?}", replayed.diagnostics);
+            assert_eq!(closed.diagnostics, replayed.diagnostics);
+            assert_eq!(closed.effect_summaries, replayed.effect_summaries);
+            assert_eq!(closed.stream_origin_outputs, replayed.stream_origin_outputs);
+            assert_eq!(closed.stream_expr_origins, replayed.stream_expr_origins);
+            assert_eq!(closed.stream_stmt_origins, replayed.stream_stmt_origins);
+            [replayed_passes, closed_passes]
+        })
+    }
+
+    #[test]
+    fn mutually_recursive_projection_rotations_close_without_a_confirming_pass() {
+        let [replayed, closed] = converge_with_and_without_transfer_closure(PROJECTION_ROTATIONS);
+        assert!(replayed >= 4, "the rotation reaches its summaries one call level per replayed pass: {replayed}");
+        assert_eq!(closed, 1);
+    }
+
+    #[test]
+    fn callers_of_recursive_components_follow_their_later_callee_summaries() {
+        let source = format!("{PROJECTION_ROTATIONS}{}", concat!(
+            "pure parse(fields: Fields) -> Result[Parsed] { expression(fields, 0) }\n",
+            "pure program(fields: Fields) -> Result[Fields] {\n",
+            "  let parsed = parse(fields)?\n",
+            "  Ok({a: parsed.fields.d, b: parsed.fields.c, c: parsed.fields.b, d: parsed.fields.a, at: 0})\n",
+            "}\n",
+        ));
+        let [replayed, closed] = converge_with_and_without_transfer_closure(&source);
+        assert!(replayed >= 4, "{replayed}");
+        assert_eq!(closed, 1);
+    }
+
+    #[test]
+    fn loop_headers_widen_across_recursive_calls_in_the_closure() {
+        let source = format!("{PROJECTION_ROTATIONS}{}", concat!(
+            "pure scan(fields: Fields) -> Result[Fields] {\n",
+            "  var current = fields\n",
+            "  var count = 0\n",
+            "  while count < 3 {\n",
+            "    var inner = current\n",
+            "    for _ in [1, 2] {\n",
+            "      let parsed = expression(inner, count)?\n",
+            "      inner = {a: parsed.fields.b, b: parsed.fields.a, c: inner.c, d: parsed.fields.d, at: count}\n",
+            "    }\n",
+            "    current = {a: inner.c, b: current.a, c: inner.b, d: current.d, at: count}\n",
+            "    count += 1\n",
+            "  }\n",
+            "  Ok(current)\n",
+            "}\n",
+        ));
+        let [replayed, closed] = converge_with_and_without_transfer_closure(&source);
+        assert!(replayed >= 4, "{replayed}");
+        assert_eq!(closed, 1);
+    }
+
+    #[test]
+    fn widened_loop_headers_without_declaration_reads_close_in_the_checked_pass() {
+        let source = concat!(
+            "pure pick(first: Stream[Int], second: Stream[Int]) -> Stream[Int] {\n",
+            "  var chosen = first\n",
+            "  var count = 0\n",
+            "  while count < 3 {\n",
+            "    for _ in [1] { let _ = chosen }\n",
+            "    chosen = second\n",
+            "    count += 1\n",
+            "  }\n",
+            "  chosen\n",
+            "}\n",
+            "pure relay(first: Stream[Int], second: Stream[Int]) -> List[Stream[Int]] {\n",
+            "  var rows = [first]\n",
+            "  for _ in [1, 2] { rows = rows + [second] }\n",
+            "  rows\n",
+            "}\n",
+        );
+        let [replayed, closed] = converge_with_and_without_transfer_closure(source);
+        assert!(replayed >= 2, "{replayed}");
+        assert_eq!(closed, 1);
+    }
 }

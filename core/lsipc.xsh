@@ -1,10 +1,11 @@
 #!/bin/xsh
-use lib.gnu
-use lib.util_linux_io as ul_io
 use core.lib.ipc_report as report
 use core.lib.sys_ipc as ipc
+use core.lib.text_a2 as text
+use lib.gnu
+use lib.util_linux_io as ul_io
 
-type IpcEntry = {values: Map[Str, Str], elements: List[report.Element]}
+type IpcEntry = {values: Map[Str, Str], raw_values: Map[Str, Bytes], elements: List[report.Element]}
 type DecimalDivision = {quotient: Str, remainder: Int}
 
 proc help_column(name: Str, description: Str) -> Str {
@@ -123,7 +124,7 @@ pure human_size(value: Int) -> Str {
   var divisor = 1
   while exponent < 60 and value >= divisor * 1024 { exponent += 10; divisor *= 1024 }
   let unit = LETTERS.byte_slice(exponent / 10, length: 1)
-  if exponent == 0 { return f"{value}B" }
+  return f"{value}B" when exponent == 0
   human_units(value / divisor, value % divisor, divisor, unit)
 }
 
@@ -142,7 +143,7 @@ pure divide_decimal_1024(value: Str) -> DecimalDivision {
 proc human_limit(value: Str) [error] -> Str {
   if let Ok(whole) = value.parse_int() { return human_size(whole) }
   let divided = divide_decimal_1024(value)
-  let quotient = divided.quotient.parse_int()?
+  let quotient = divided.quotient as Int
   const DIVISOR = 1125899906842624
   human_units(quotient / DIVISOR, quotient % DIVISOR * 1024 + divided.remainder, DIVISOR * 1024, "E")
 }
@@ -150,12 +151,12 @@ proc human_limit(value: Str) [error] -> Str {
 proc display_time(seconds: Int, format: Str) [time, env, error] -> Str? {
   return null when seconds == 0
   let ns = seconds * 1000000000
-  if format == "full" { return time.format(ns, "%a %b %e %H:%M:%S %Y")? }
-  if format == "iso" { return time.format(ns, "%Y-%m-%dT%H:%M:%S%:z")? }
+  return time.format(ns, "%a %b %e %H:%M:%S %Y")? when format == "full"
+  return time.format(ns, "%Y-%m-%dT%H:%M:%S%:z")? when format == "iso"
   let now = time.now() * 1000000
   let date = time.format(ns, "%Y-%m-%d")?
   let today = time.format(now, "%Y-%m-%d")?
-  if date == today { return time.format(ns, "%H:%M")? }
+  return time.format(ns, "%H:%M")? when date == today
   if date.byte_slice(0, length: 4) == today.byte_slice(0, length: 4) {
     return time.format(ns, "%b%d")?
   }
@@ -194,42 +195,35 @@ pure number(record: Map[Str, Str], key: Str) -> Int? {
   null
 }
 
-proc command_line(pid: Int) [fs] -> Str {
-  return "" when pid <= 0
-  let raw = if let Ok(content) = try { ipc.read_process_arguments(pid) } { content } else { b"" }
+proc command_line(pid: Int) [fs] -> Bytes {
+  return b"" when pid <= 0
+  let content = if let Ok(data) = try { ipc.read_process_arguments(pid) } { data } else { b"" }
+  let length = if content.len() > 1023 { 1023 } else { content.len() }
+  let raw = content[0..length]
   var at = 0
-  var words: List[Str] = []
-  for index in range(raw.len()) {
-    if raw.byte_at(index) == 0 {
-      if index > at {
-        let argument = raw[at..index]
-        words += [if let Ok(text) = argument.utf8() { text } else if let Ok(parsed_path) = Path.parse_bytes(argument) { parsed_path.display() } else { "?" }]
+  let words: List[Bytes] = collect {
+    for index in range(raw.len()) {
+      if raw.byte_at(index) == 0 {
+        yield raw[at..index]
+        yield b" " when index + 1 < raw.len()
+        at = index + 1
       }
-      at = index + 1
     }
+    yield raw[at..] when at < raw.len()
   }
-  if at < raw.len() {
-    let argument = raw[at..raw.len()]
-    words += [if let Ok(text) = argument.utf8() { text } else if let Ok(parsed_path) = Path.parse_bytes(argument) { parsed_path.display() } else { "?" }]
-  }
-  words.join(" ")
+  bytes.concat(words)
 }
 
 proc make_sysv_entry(kind: Str, record: ipc.SystemVRecord, selection: report.Selection) [fs, process, time, env, error] -> IpcEntry? {
-  let id = record.id
-  let identity = record.identity
-  if id == null or identity == null { return null }
-  let key = identity.key
-  let mode = identity.mode
-  let uid = identity.uid
-  let gid = identity.gid
-  let cuid = identity.creator_uid
-  let cgid = identity.creator_gid
+  let {id, identity, ..} = record
+  return null when id == null or identity == null
+  let {key, mode, uid, gid, creator_uid: cuid, creator_gid: cgid, ..} = identity
   var values: Map[Str, Str] = {}
   values = values.set("KEY", hex_key(key))
   values = values.set("ID", f"{id}")
   values = add_user_fields(values, uid, gid, cuid, cgid, mode, selection.numeric_perms, true)
   if kind == "shmems" { values = values.set("CGID", f"{cuid}") }
+  var raw_values: Map[Str, Bytes] = {}
   var elements: List[report.Element] = []
   match record.details {
     ipc.Queue(queue) => {
@@ -251,11 +245,12 @@ proc make_sysv_entry(kind: Str, record: ipc.SystemVRecord, selection: report.Sel
     ipc.SharedMemory(segment) => {
     if let byte_count = segment.size_bytes { values = values.set("SIZE", if selection.bytes { f"{byte_count}" } else { human_size(byte_count) }) }
     if let count = segment.attachments { values = values.set("NATTCH", f"{count}") }
-    var status: List[Str] = []
-    if mode.bit_and(0o1000) != 0 { status += ["dest"] }
-    if mode.bit_and(0o2000) != 0 { status += ["locked"] }
-    if mode.bit_and(0o4000) != 0 { status += ["hugetlb"] }
-    if mode.bit_and(0o10000) != 0 { status += ["noreserve"] }
+    let status: List[Str] = collect {
+      yield "dest" when mode.bit_and(0o1000) != 0
+      yield "locked" when mode.bit_and(0o2000) != 0
+      yield "hugetlb" when mode.bit_and(0o4000) != 0
+      yield "noreserve" when mode.bit_and(0o10000) != 0
+    }
     if !status.is_empty() or selection.output_mode == "pretty" {
       values = values.set("STATUS", status.join(","))
     }
@@ -270,7 +265,10 @@ proc make_sysv_entry(kind: Str, record: ipc.SystemVRecord, selection: report.Sel
     }
     if let pid = segment.creator_pid {
       values = values.set("CPID", f"{pid}")
-      if "COMMAND" in selection.columns { values = values.set("COMMAND", command_line(pid)) }
+      if "COMMAND" in selection.columns {
+        let command = command_line(pid)
+        if !command.is_empty() { raw_values = raw_values.set("COMMAND", command) }
+      }
     }
     if let pid = segment.last_pid { values = values.set("LPID", f"{pid}") }
     }
@@ -286,7 +284,7 @@ proc make_sysv_entry(kind: Str, record: ipc.SystemVRecord, selection: report.Sel
       if selected_id >= 0 {
         if let count = semaphores.elements {
           for index in range(count) {
-            let observation = linux.system_v_semaphore_element(id, index)?
+            let observation = linux.system_v_semaphore_element(id, index) ?? { |failure| gnu.error(f"semctl(GETVAL) failed: {gnu.strerror(failure)}"); exit 1 }
             elements += [{number: index, value: observation.value, waiting_for_increase: observation.waiting_for_increase, waiting_for_zero: observation.waiting_for_zero, pid: observation.pid, command: command_line(observation.pid)}]
           }
         }
@@ -294,7 +292,7 @@ proc make_sysv_entry(kind: Str, record: ipc.SystemVRecord, selection: report.Sel
     }
   }
   }
-  {values: values, elements: elements}
+  {values: values, raw_values: raw_values, elements: elements}
 }
 
 proc posix_entry(observation: ipc.PosixObject, selection: report.Selection) [fs, time, env, error] -> IpcEntry {
@@ -312,19 +310,19 @@ proc posix_entry(observation: ipc.PosixObject, selection: report.Selection) [fs,
     ipc.PosixSemaphore(value) => { values = values.set("SVAL", f"{value}") }
   }
   if let text = display_time(observation.modified_ns / 1000000000, selection.time_format) { values = values.set("MTIME", text) }
-  {values: values, elements: []}
+  {values: values, raw_values: {NAME: observation.native_name}, elements: []}
 }
 
-proc posix_entries(kind: Str, selection: report.Selection) [fs, process, time, env, error] -> List[IpcEntry] {
+proc posix_entries(kind: Str, selection: report.Selection, raw: List[gnu.RawArgument]) [fs, process, time, env, io, error] -> List[IpcEntry] {
   let family = posix_kind(kind)
   if kind == "posix_mqueues" {
-    if !ipc.posix_directory_available(family) {
+    guard ipc.posix_directory_available(family) else {
       gnu.error("/dev/mqueue does not seem to be mounted. Use 'mount -t mqueue none /dev/mqueue' to mount it.")
       return []
     }
     if let name = selection.name {
-      if !name.starts_with("/") {
-        gnu.error(f"message queue name must start with '/': {name}")
+      guard gnu.argument_bytes(name, raw).starts_with(b"/") else {
+        ul_io.write_diagnostic_bytes(bytes.concat([bytes.from_text(f"{gnu.prog()}: message queue name must start with '/': "), gnu.argument_bytes(name, raw), b"\n"]))
         return []
       }
     }
@@ -334,19 +332,21 @@ proc posix_entries(kind: Str, selection: report.Selection) [fs, process, time, e
     if kind == "posix_mqueues" { gnu.error("cannot open /dev/mqueue") } else { gnu.error("cannot open /dev/shm") }
     return []
   }
-  var entries: List[IpcEntry] = []
-  for observation in found? {
-    if let Ok(object) = observation { entries += [posix_entry(object, selection)] }
+  let entries: List[IpcEntry] = collect {
+    for observation in found? {
+      if let Ok(object) = observation { yield posix_entry(object, selection) }
+    }
   }
   if let wanted = selection.name {
     var found_name = false
     for entry in entries {
-      if let Ok(name) = entry.values.get("NAME") {
-        if name == wanted { found_name = true; break }
+      if let Ok(name) = entry.raw_values.get("NAME") {
+        if name == gnu.argument_bytes(wanted, raw) { found_name = true; break }
       }
     }
     if !found_name {
-      if kind == "posix_shmems" { gnu.error(f"shared memory segment {wanted} not found") } else { gnu.error(f"message queue {wanted} not found") }
+      let label = if kind == "posix_shmems" { "shared memory segment" } else { "message queue" }
+      ul_io.write_diagnostic_bytes(bytes.concat([bytes.from_text(f"{gnu.prog()}: {label} "), gnu.argument_bytes(wanted, raw), b" not found\n"]))
     }
   }
   entries
@@ -355,22 +355,31 @@ proc posix_entries(kind: Str, selection: report.Selection) [fs, process, time, e
 proc row_for(selection: report.Selection, entry: IpcEntry, resource: Str) -> report.Row {
   let cells: List[report.Cell] = collect {
     for column in selection.columns {
-      match entry.values.get(column) {
-        Ok(text) => yield {text: text, present: true}
-        Err(_) => yield {text: "", present: false}
+      if let Ok(raw_value) = entry.raw_values.get(column) {
+        yield {text: raw_value, present: true}
+      } else {
+        if let Ok(value) = entry.values.get(column) {
+          yield {text: bytes.from_text(value), present: true}
+        } else {
+          yield {text: b"", present: false}
+        }
       }
     }
   }
   {resource: resource, cells: cells, elements: entry.elements}
 }
 
-proc selected_rows(selection: report.Selection) [fs, process, time, env, error] -> List[report.Row] {
+type SelectedRows = {rows: List[report.Row], diagnostic_failed: Bool}
+
+proc selected_rows(selection: report.Selection, raw: List[gnu.RawArgument]) [fs, process, time, env, io, error] -> SelectedRows {
   var rows: List[report.Row] = []
+  var diagnostic_failed = false
   for kind in selection.resources {
     continue when selection.global
     var entries: List[IpcEntry] = []
     if kind in ["queues", "shmems", "semaphores"] {
-      for record in ipc.collect_system_v(system_v_kind(kind)) {
+      let records = if ipc.system_v_available() { ipc.collect_system_v(system_v_kind(kind)) } else { [] }
+      for record in records {
         if let wanted_id = selection.id {
           if wanted_id >= 0 {
             let record_id = record.id
@@ -379,8 +388,16 @@ proc selected_rows(selection: report.Selection) [fs, process, time, env, error] 
         }
         if let entry = make_sysv_entry(kind, record, selection) { entries += [entry] }
       }
+      if entries.is_empty() {
+        if let id = selection.id {
+          if id >= 0 {
+            if io.write_stderr_bytes(bytes.from_text(f"{gnu.prog()}: id {id} not found\n")) is Err(_) { diagnostic_failed = true }
+            if io.flush_stderr() is Err(_) { diagnostic_failed = true }
+          }
+        }
+      }
     } else {
-      entries = posix_entries(kind, selection)
+      entries = posix_entries(kind, selection, raw)
     }
     for entry in entries {
       if kind in ["queues", "shmems", "semaphores"] {
@@ -393,82 +410,207 @@ proc selected_rows(selection: report.Selection) [fs, process, time, env, error] 
       }
       if kind.starts_with("posix_") {
         if let wanted_name = selection.name {
-          continue when (entry.values.get("NAME") ?? "") != wanted_name
+          continue when (entry.raw_values.get("NAME") ?? b"") != gnu.argument_bytes(wanted_name, raw)
         }
       }
       rows += [row_for(selection, entry, kind)]
     }
   }
-  rows
+  {rows: rows, diagnostic_failed: diagnostic_failed}
 }
 
-proc global_row(selection: report.Selection, resource: Str, description: Str, used: Int, limit: Str, usage: Bool, byte_unit: Bool) [error] -> report.Row {
+proc global_row(selection: report.Selection, resource: Str, description: Str, used: Str, limit: Str, usage: Bool, byte_unit: Bool) [error] -> report.Row {
   var values: Map[Str, Str] = {RESOURCE: resource, DESCRIPTION: description}
   values = values.set("LIMIT", if byte_unit and !selection.bytes { human_limit(limit) } else { limit })
   if usage {
-    values = values.set("USED", if byte_unit and !selection.bytes { human_size(used) } else { f"{used}" })
-    let percentage = used.float() / limit.parse_float()? * 100.0
-    values = values.set("USE%", f"{percentage.format(precision: 2)}%")
+    values = values.set("USED", if byte_unit and !selection.bytes { human_limit(used) } else { used })
+    let percentage = used as Float / limit as Float * 100.0
+    let formatted = if limit == "0" { if used == "0" { "-nan" } else { "inf" } } else { percentage.format(precision: 2) }
+    values = values.set("USE%", f"{formatted}%")
   } else {
     values = values.set("USED", "-")
     values = values.set("USE%", "-")
   }
-  row_for(selection, {values: values, elements: []}, "global")
+  row_for(selection, {values: values, raw_values: {}, elements: []}, "global")
 }
 
-proc global_rows(selection: report.Selection) [fs, process, time, env, error] -> List[report.Row] {
-  var rows: List[report.Row] = []
-  if "queues" in selection.resources {
-    let records = ipc.collect_system_v(ipc.MessageQueues)
-    rows += [global_row(selection, "MSGMNI", "Number of System V message queues", records.len(), ipc.read_limit_text(ipc.MessageQueueCount), true, false)]
-    rows += [global_row(selection, "MSGMAX", "Max size of System V message (bytes)", 0, ipc.read_limit_text(ipc.MessageBytes), false, true)]
-    rows += [global_row(selection, "MSGMNB", "Default max size of System V queue (bytes)", 0, ipc.read_limit_text(ipc.QueueBytes), false, true)]
+proc limit_text(limit: ipc.Limit) [fs, io, error] -> Str {
+  try { ipc.read_limit_text(limit) } ?? { |failure| gnu.error(f"cannot read IPC limit: {failure.message}"); exit 1 }
+}
+
+proc semaphore_limits() [fs, io, error] -> ipc.SemaphoreLimits {
+  try { ipc.read_semaphore_limits() } ?? { |failure| gnu.error(f"cannot read IPC limit: {failure.message}"); exit 1 }
+}
+
+proc global_rows(selection: report.Selection, raw: List[gnu.RawArgument]) [fs, process, time, env, io, error] -> List[report.Row] {
+  guard ipc.system_v_available() else {
+    gnu.error("cannot read IPC limits: System V IPC tables are unavailable")
+    exit 1
   }
-  if "posix_mqueues" in selection.resources {
-    let posix = posix_entries("posix_mqueues", selection)
-    rows += [global_row(selection, "MQUMNI", "Number of POSIX message queues", posix.len(), ipc.read_limit_text(ipc.PosixQueueCount), true, false)]
-    rows += [global_row(selection, "MQUMAX", "Max size of POSIX message (bytes)", 0, ipc.read_limit_text(ipc.PosixMessageBytes), false, true)]
-    rows += [global_row(selection, "MQUMNB", "Number of messages in POSIX message queue", 0, ipc.read_limit_text(ipc.PosixQueueMessages), false, false)]
-  }
-  if "shmems" in selection.resources {
-    let records = ipc.collect_system_v(ipc.MemorySegments)
-    var bytes_used = 0
-    for record in records {
-      match record.details { ipc.SharedMemory(segment) => { bytes_used += segment.size_bytes ?? 0 }, else => {} }
+  let rows: List[report.Row] = collect {
+    if "queues" in selection.resources {
+      let records = ipc.collect_system_v(ipc.MessageQueues)
+      yield global_row(
+        selection,
+        "MSGMNI",
+        "Number of System V message queues",
+        f"{records.len()}",
+        limit_text(ipc.MessageQueueCount),
+        true,
+        false,
+      )
+      yield global_row(
+        selection,
+        "MSGMAX",
+        "Max size of System V message (bytes)",
+        "0",
+        limit_text(ipc.MessageBytes),
+        false,
+        true,
+      )
+      yield global_row(
+        selection,
+        "MSGMNB",
+        "Default max size of System V queue (bytes)",
+        "0",
+        limit_text(ipc.QueueBytes),
+        false,
+        true,
+      )
     }
-    let page_size = system.execution_units()?.page_size_bytes
-    rows += [global_row(selection, "SHMMNI", "Shared memory segments", records.len(), ipc.read_limit_text(ipc.SharedMemoryCount), true, false)]
-    rows += [global_row(selection, "SHMALL", "Shared memory pages", bytes_used / page_size, ipc.read_limit_text(ipc.SharedMemoryPages), true, false)]
-    rows += [global_row(selection, "SHMMAX", "Max size of shared memory segment (bytes)", 0, ipc.read_limit_text(ipc.SharedMemoryBytes), false, true)]
-    rows += [global_row(selection, "SHMMIN", "Min size of shared memory segment (bytes)", 0, "1", false, true)]
-  }
-  if "semaphores" in selection.resources {
-    let records = ipc.collect_system_v(ipc.SemaphoreSets)
-    var elements_used = 0
-    for record in records {
-      match record.details { ipc.SemaphoreSet(semaphores) => { elements_used += semaphores.elements ?? 0 }, else => {} }
+
+    if "posix_mqueues" in selection.resources {
+      let posix = posix_entries("posix_mqueues", selection, raw)
+      yield global_row(
+        selection,
+        "MQUMNI",
+        "Number of POSIX message queues",
+        f"{posix.len()}",
+        limit_text(ipc.PosixQueueCount),
+        true,
+        false,
+      )
+      yield global_row(
+        selection,
+        "MQUMAX",
+        "Max size of POSIX message (bytes)",
+        "0",
+        limit_text(ipc.PosixMessageBytes),
+        false,
+        true,
+      )
+      yield global_row(
+        selection,
+        "MQUMNB",
+        "Number of messages in POSIX message queue",
+        "0",
+        limit_text(ipc.PosixQueueMessages),
+        false,
+        false,
+      )
     }
-    let limits = ipc.read_semaphore_limits()
-    let semmsl = limits.elements_per_set
-    let semmns = limits.total_elements
-    let semopm = limits.operations_per_call
-    let semmni = limits.sets
-    rows += [global_row(selection, "SEMMNI", "Number of semaphore identifiers", records.len(), f"{semmni}", true, false)]
-    rows += [global_row(selection, "SEMMNS", "Total number of semaphores", elements_used, f"{semmns}", true, false)]
-    rows += [global_row(selection, "SEMMSL", "Max semaphores per semaphore set.", 0, f"{semmsl}", false, false)]
-    rows += [global_row(selection, "SEMOPM", "Max number of operations per semop(2)", 0, f"{semopm}", false, false)]
-    rows += [global_row(selection, "SEMVMX", "Semaphore max value", 0, "32767", false, false)]
+
+    if "shmems" in selection.resources {
+      let records = ipc.collect_system_v(ipc.MemorySegments)
+      let page_size = system.execution_units()?.page_size_bytes
+      var pages_high = 0
+      var pages_low = 0
+      var remaining_bytes = 0
+      for record in records {
+        if let .SharedMemory(segment) = record.details {
+          let size = segment.size_bytes ?? 0
+          let pages = size / page_size
+          pages_high += pages / 1000000000
+          pages_low += pages % 1000000000
+          remaining_bytes += size % page_size
+          pages_low += remaining_bytes / page_size
+          remaining_bytes = remaining_bytes % page_size
+          pages_high += pages_low / 1000000000
+          pages_low = pages_low % 1000000000
+        }
+      }
+
+      let pages_used = if pages_high == 0 { f"{pages_low}" } else { f"{pages_high}{pages_low:09}" }
+      yield global_row(
+        selection,
+        "SHMMNI",
+        "Shared memory segments",
+        f"{records.len()}",
+        limit_text(ipc.SharedMemoryCount),
+        true,
+        false,
+      )
+      yield global_row(
+        selection,
+        "SHMALL",
+        "Shared memory pages",
+        pages_used,
+        limit_text(ipc.SharedMemoryPages),
+        true,
+        false,
+      )
+      yield global_row(
+        selection,
+        "SHMMAX",
+        "Max size of shared memory segment (bytes)",
+        "0",
+        limit_text(ipc.SharedMemoryBytes),
+        false,
+        true,
+      )
+      yield global_row(selection, "SHMMIN", "Min size of shared memory segment (bytes)", "0", "1", false, true)
+    }
+
+    if "semaphores" in selection.resources {
+      let records = ipc.collect_system_v(ipc.SemaphoreSets)
+      var elements_used = 0
+      for record in records {
+        if let .SemaphoreSet(semaphores) = record.details {
+          elements_used += semaphores.elements ?? 0
+        }
+      }
+
+      let limits = semaphore_limits()
+      let {elements_per_set: semmsl, total_elements: semmns, operations_per_call: semopm, sets: semmni, ..} = limits
+      yield global_row(
+        selection,
+        "SEMMNI",
+        "Number of semaphore identifiers",
+        f"{records.len()}",
+        f"{semmni}",
+        true,
+        false,
+      )
+      yield global_row(selection, "SEMMNS", "Total number of semaphores", f"{elements_used}", f"{semmns}", true, false)
+      yield global_row(selection, "SEMMSL", "Max semaphores per semaphore set.", "0", f"{semmsl}", false, false)
+      yield global_row(selection, "SEMOPM", "Max number of operations per semop(2)", "0", f"{semopm}", false, false)
+      yield global_row(selection, "SEMVMX", "Semaphore max value", "0", "32767", false, false)
+    }
   }
   rows
 }
 
-pure prepare_arguments(argv: List[Bytes]) -> Result[gnu.PreparedArguments] {
-  var text: List[Str] = []
+pure prepare_arguments(argv: List[Bytes], byte_locale: Bool) -> Result[gnu.PreparedArguments] {
+  var text = []
   var raw: List[gnu.RawArgument] = []
   for index in range(argv.len()) {
     let argument = argv[index]
     if let Ok(decoded) = argument.utf8() {
-      text += [decoded]
+      var short_non_ascii = -1
+      if byte_locale and argument.starts_with(b"-") and !argument.starts_with(b"--") {
+        for at in range(1, argument.len()) {
+          let byte = argument.byte_at(at) ?? 0
+          if byte >= 128 { short_non_ascii = at; break }
+          break when byte in [105, 78, 111]
+        }
+      }
+      if short_non_ascii >= 0 {
+        let prefix = argument[0..short_non_ascii] as Str
+        text += [prefix + "\0"]
+        raw += [{marker: "\0", value: argument[short_non_ascii..short_non_ascii + 1]}]
+      } else {
+        text += [decoded]
+      }
       continue
     }
     var prefix = ""
@@ -488,16 +630,27 @@ pure prepare_arguments(argv: List[Bytes]) -> Result[gnu.PreparedArguments] {
       for at in range(1, argument.len()) {
         let byte = argument.byte_at(at) ?? 0
         if byte >= 128 {
-          prefix = argument[0..at].utf8()?
+          prefix = argument[0..at] as Str
           offset = at
           length = at + 1
           marker = "\0"
           break
         }
         if byte in [105, 78, 111] {
-          prefix = argument[0..at + 1].utf8()?
+          prefix = argument[0..at + 1] as Str
           offset = at + 1
           break
+        }
+      }
+    }
+    let output_value = (index > 0 and argv[index - 1] in [b"-o", b"--output"]) or prefix == "-o" or prefix == "--output="
+    if output_value {
+      for at in range(offset, length) {
+        if argument.byte_at(at) == 44 {
+          if let Ok(decoded) = argument[offset..at + 1].utf8() {
+            prefix += decoded
+            offset = at + 1
+          }
         }
       }
     }
@@ -509,22 +662,23 @@ pure prepare_arguments(argv: List[Bytes]) -> Result[gnu.PreparedArguments] {
 
 pure diagnostic_bytes(text: Str, raw: List[gnu.RawArgument]) -> Bytes {
   var at = 0
-  var parts: List[Bytes] = []
-  while at < text.byte_len() {
-    var next = text.byte_len()
-    var replacement = b""
-    var marker_length = 0
-    for argument in raw {
-      if let offset = text.byte_slice(at).find(argument.marker) {
-        if at + offset < next {
-          next = at + offset
-          replacement = argument.value
-          marker_length = argument.marker.byte_len()
+  let parts: List[Bytes] = collect {
+    while at < text.byte_len() {
+      var next = text.byte_len()
+      var replacement = b""
+      var marker_length = 0
+      for argument in raw {
+        if let offset = text.byte_slice(at).find(argument.marker) {
+          if at + offset < next {
+            next = at + offset
+            replacement = argument.value
+            marker_length = argument.marker.byte_len()
+          }
         }
       }
+      yield @[bytes.from_text(text.byte_slice(at, length: next - at)), replacement]
+      at = next + marker_length
     }
-    parts += [bytes.from_text(text.byte_slice(at, length: next - at)), replacement]
-    at = next + marker_length
   }
   bytes.concat(parts)
 }
@@ -545,28 +699,20 @@ proc report_failure(failure: report.OptionError, raw: List[gnu.RawArgument]) [pr
   }
 }
 
-proc missing_resource(selection: report.Selection) [process, env] {
-  if selection.resources[0] in ["queues", "shmems", "semaphores"] {
-    if let id = selection.id {
-      if id >= 0 { gnu.error(f"id {id} not found") }
-    }
-  }
-}
-
 proc output_width() [env, process] -> Int {
-  if !unix.isatty(1) { return 0 }
+  return 0 unless unix.isatty(1)
+  if let Ok(size) = unix.window_size(1) { return size.cols when size.cols > 0 }
   if let Ok(text) = env.get("COLUMNS") {
     if let Ok(width) = text.parse_int() {
-      if width > 0 { return width }
+      return width when width > 0
     }
   }
-  if let Ok(size) = unix.window_size(1) { if size.cols > 0 { return size.cols } }
   80
 }
 
 proc main(...arguments: List[Bytes]) [fs, process, env, time, io, error] {
-  if process.signal_action("PIPE")? == "default" { process.set_signal_action("PIPE", "default")? }
-  let prepared = prepare_arguments(arguments)?
+  if process.signal_action("PIPE")? == "default" { process.set_signal_action("PIPE", "default") }
+  let prepared = prepare_arguments(arguments, ul_io.byte_locale())?
   let argv = prepared.text
   let permute = env.get("POSIXLY_CORRECT") is Err(_)
   if let Err(failure) = report.validate_cli_options(argv, permute) { report_failure(failure, prepared.raw); return }
@@ -601,11 +747,9 @@ proc main(...arguments: List[Bytes]) [fs, process, env, time, io, error] {
   })?
   if options.help { ul_io.help(help_text()); return }
   if options.version { ul_io.version("lsipc"); return }
-  let selection = match report.resolve(options, argv, permute) {
-    Ok(value) => value
-    Err(failure) => { report_failure(failure, prepared.raw); return }
-  }
-  let rows = if selection.global { global_rows(selection) } else { selected_rows(selection) }
-  if rows.is_empty() { missing_resource(selection) }
-  ul_io.write_text(report.render(selection, rows, output_width()))
+  let selection = report.resolve(options, argv, permute) ?? { |failure| report_failure(failure, prepared.raw); return }
+  let result = if selection.global { {rows: global_rows(selection, prepared.raw), diagnostic_failed: false} } else { selected_rows(selection, prepared.raw) }
+  let json_mode = if let Ok(value) = env.get("LIBSMARTCOLS_JSON") { value } else { "" }
+  ul_io.write_bytes(report.render(selection, result.rows, output_width(), ul_io.byte_locale(), json_mode))
+  if result.diagnostic_failed { exit 1 }
 }

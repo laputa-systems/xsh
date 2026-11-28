@@ -1,6 +1,6 @@
-proc copy_full_inference_metamorphic_module(root: Path, name: Str) [fs, error] -> Result[Unit] {
+proc copy_full_inference_metamorphic_module(root: Path, name: Str) [fs, error] {
   let fixture = fp"tests/fixtures/modules/full-inference-metamorphic/{name}"
-  fp"{root}/{name}".write(fixture.read_text()?)?
+  fp"{root}/{name}".write(fixture.read_text()?)
   Ok()
 }
 
@@ -27,11 +27,12 @@ print $second
 """,
     },
   ]
-  var outputs: List[Str] = []
-  for case in cases {
-    let output = test.run_xsh(ctx, case.source)?
-    assert output.success, f"{case.name}: {output.stderr}"
-    outputs = outputs.push(output.stdout)
+  let outputs: List[Str] = collect {
+    for case in cases {
+      let output = test.run_xsh(ctx, case.source)?
+      assert output.success, f"{case.name}: {output.stderr}"
+      yield output.stdout
+    }
   }
   assert outputs == ["41\n42\n", "41\n42\n"]
 }
@@ -57,11 +58,12 @@ print ${batch.items[0].value[1] + batch.items[1].value[0]}
 """,
     },
   ]
-  var outputs: List[Str] = []
-  for case in cases {
-    let output = test.run_xsh(ctx, case.source)?
-    assert output.success, f"{case.name}: {output.stderr}"
-    outputs = outputs.push(output.stdout)
+  let outputs: List[Str] = collect {
+    for case in cases {
+      let output = test.run_xsh(ctx, case.source)?
+      assert output.success, f"{case.name}: {output.stderr}"
+      yield output.stdout
+    }
   }
   assert outputs == ["8\n", "8\n"]
 
@@ -101,11 +103,12 @@ print $jobs $verbose
 """,
     },
   ]
-  var outputs: List[Str] = []
-  for case in cases {
-    let output = test.run_xsh(ctx, case.source)?
-    assert output.success, f"{case.name}: {output.stderr}"
-    outputs = outputs.push(output.stdout)
+  let outputs: List[Str] = collect {
+    for case in cases {
+      let output = test.run_xsh(ctx, case.source)?
+      assert output.success, f"{case.name}: {output.stderr}"
+      yield output.stdout
+    }
   }
   assert outputs == ["6 false\n", "6 false\n"]
 
@@ -131,11 +134,12 @@ print ${combine(left: 8, right: 9)}
 print ${combine(right: 9, left: 8)}
 """,
   ]
-  var value_outputs: List[Str] = []
-  for source in value_cases {
-    let output = test.run_xsh(ctx, source)?
-    assert output.success, output.stderr
-    value_outputs = value_outputs.push(output.stdout)
+  let value_outputs: List[Str] = collect {
+    for source in value_cases {
+      let output = test.run_xsh(ctx, source)?
+      assert output.success, output.stderr
+      yield output.stdout
+    }
   }
   assert value_outputs == ["89\n", "89\n"]
 
@@ -200,11 +204,12 @@ proc render(value: Str) [io] -> Str {
 print ${render("value")}
 """,
   ]
-  var outputs: List[Str] = []
-  for source in cases {
-    let output = test.run_xsh(ctx, source)?
-    assert output.success, output.stderr
-    outputs = outputs.push(output.stdout)
+  let outputs: List[Str] = collect {
+    for source in cases {
+      let output = test.run_xsh(ctx, source)?
+      assert output.success, output.stderr
+      yield output.stdout
+    }
   }
   assert outputs == [
     "body:captured:\ncleanup:captured:\ncaptured:value\n",
@@ -214,7 +219,7 @@ print ${render("value")}
 
 test test_full_inference_exported_proc_and_stream_schemes_are_client_independent { |ctx|
   let modules = test.temp_dir(ctx, name: "full-inference-metamorphic-clients")?
-  copy_full_inference_metamorphic_module(modules, "transport.xsh")?
+  copy_full_inference_metamorphic_module(modules, "transport.xsh")
   let clients = [
     {
       name: "integer client",
@@ -258,10 +263,10 @@ print ${values[1]}
 test test_full_inference_reordering_independent_import_roots_preserves_client_bytes { |ctx|
   let transport_root = test.temp_dir(ctx, name: "full-inference-metamorphic-transport")?
   let numbers_root = test.temp_dir(ctx, name: "full-inference-metamorphic-numbers")?
-  copy_full_inference_metamorphic_module(transport_root, "transport.xsh")?
-  copy_full_inference_metamorphic_module(numbers_root, "numbers.xsh")?
-  let first_roots = f"{transport_root.display()}:{numbers_root.display()}"
-  let second_roots = f"{numbers_root.display()}:{transport_root.display()}"
+  copy_full_inference_metamorphic_module(transport_root, "transport.xsh")
+  copy_full_inference_metamorphic_module(numbers_root, "numbers.xsh")
+  let first_roots = f"{transport_root}:{numbers_root}"
+  let second_roots = f"{numbers_root}:{transport_root}"
   let cases = [
     {
       roots: first_roots,
@@ -284,11 +289,12 @@ print ${rows[1]}
 """,
     },
   ]
-  var outputs: List[Str] = []
-  for case in cases {
-    let output = test.run_xsh(ctx, case.source, env: {XSH_MODULE_PATH: case.roots})?
-    assert output.success, output.stderr
-    outputs = outputs.push(output.stdout)
+  let outputs: List[Str] = collect {
+    for case in cases {
+      let output = test.run_xsh(ctx, case.source, env: {XSH_MODULE_PATH: case.roots})?
+      assert output.success, output.stderr
+      yield output.stdout
+    }
   }
   assert outputs == ["41\n41\n", "41\n41\n"]
 }

@@ -5,9 +5,14 @@ use env
 use fixtures
 use release as releases
 use stage as stages
-use test_workflows as workflows
 use targets as target_policy
+use test_workflows as workflows
 use unix
+
+proc install_split_wrapper(root: Path) [fs, error] {
+  fp"{root}/dev/tests".mkdir()
+  fp"{root}/dev/tests/split-docker.sh".write("#!/bin/sh\nshift 2\nexec \"$@\"\n", mode: 0o755)
+}
 
 test test_linux_docker_workflows_prepare_host_writable_scratch { |ctx|
   let root = test.temp_dir(ctx, name: "linux-docker-scratch")?
@@ -16,6 +21,7 @@ test test_linux_docker_workflows_prepare_host_writable_scratch { |ctx|
   for operation in ["test-linux", "test-linux-ci", "test-linux-split", "test-linux-ci-split"] {
     let checkout = fp"{root}/{operation}"
     checkout.mkdir()
+    install_split_wrapper(checkout)
     let probe = fp"{checkout}/.work/tmp/probe"
     fp"{tools}/docker".write(f"""#!{ctx.xsh_bin}
 if args[0] == "run" {{
@@ -23,7 +29,7 @@ if args[0] == "run" {{
 }}
 """, mode: 0o755)
     env ({PATH: tools, XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "fixture"}) {
-      docker_workflows.run_internal({...fixtures.linux_context(checkout)?, host_arch: target_policy.Aarch64}, operation, false, [])?
+      docker_workflows.run_internal({...fixtures.linux_context(checkout)?, host_arch: target_policy.Aarch64}, operation, false, [])
     }
     assert probe.read_text()? == "writable"
     assert fs.stat(probe.parent())?.uid == unix.id()?.euid
@@ -93,6 +99,59 @@ test test_target_flags_native_selection_and_coverage_backend_policy {
   assert coverage_workflow.docker_target_triple(target_policy.Aarch64, "x86_64-unknown-linux-musl") == "x86_64-unknown-linux-musl"
 }
 
+test test_musl_c_compiler_selection_covers_the_native_linux_targets {
+  if let x86 = target_policy.musl_c_compiler("x86_64-unknown-linux-musl") {
+    assert x86.tool == "x86_64-linux-musl-gcc"
+    assert x86.variable == "CC_x86_64_unknown_linux_musl"
+    assert x86.linker_variable == "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER"
+    assert x86.rustflags_variable == "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS"
+  } else {
+    test.fail("x86-64 musl target has no C compiler")
+  }
+
+  if let arm = target_policy.musl_c_compiler("aarch64-unknown-linux-musl") {
+    assert arm.tool == "aarch64-linux-musl-gcc"
+    assert arm.variable == "CC_aarch64_unknown_linux_musl"
+    assert arm.linker_variable == "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER"
+    assert arm.rustflags_variable == "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS"
+  } else {
+    test.fail("aarch64 musl target has no C compiler")
+  }
+
+  assert target_policy.musl_c_compiler("aarch64-apple-darwin") == null
+  assert target_policy.musl_c_compiler("x86_64-unknown-linux-gnu") == null
+}
+
+test test_profiling_build_argv_and_environment_are_isolated {
+  let target_dir = "/repo/.work/tmp/profiling-target"
+  assert target_policy.profiling_argv("x86_64-unknown-linux-musl")? == [
+    "cargo",
+    "build",
+    "--locked",
+    "--profile",
+    "profiling",
+    "--target",
+    "x86_64-unknown-linux-musl",
+    "-p",
+    "xsh",
+    "--bin",
+    "xsh",
+    "-p",
+    "xsht",
+    "--bin",
+    "xsht",
+  ]
+  let x86 = target_policy.profiling_environment("x86_64-unknown-linux-musl", target_dir)?
+  assert x86.CARGO_TARGET_DIR == target_dir
+  assert (x86.keys() |> sort()) == ["CARGO_TARGET_DIR", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS"]
+  assert x86.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS == f"{target_policy.host_driver_rustflags} -C force-frame-pointers=yes"
+
+  let arm = target_policy.profiling_environment("aarch64-unknown-linux-musl", target_dir)?
+  assert arm.CARGO_TARGET_DIR == target_dir
+  assert (arm.keys() |> sort()) == ["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS", "CARGO_TARGET_DIR"]
+  assert arm.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS == f"{target_policy.host_driver_rustflags} -C force-frame-pointers=yes"
+}
+
 test test_docker_argv_is_direct_and_carries_mount_environment_policy {
   let ctx = fixtures.linux_aarch64_context(p"/repo", "dev")?
   let argv = docker_workflows.internal_argv(
@@ -123,12 +182,12 @@ test test_docker_argv_is_direct_and_carries_mount_environment_policy {
   assert "--memory-swap=1g" not in argv
 }
 
-test test_docker_argv_applies_split_resource_limits_before_the_image {
+test test_docker_argv_applies_split_resource_limits_before_the_image { |ctx|
   for profile in ["verification", "release"] {
-    let ctx = fixtures.linux_aarch64_context(p"/repo", profile)?
+    let linux_ctx = fixtures.linux_aarch64_context(p"/repo", profile)?
     for operation in ["test-linux-split", "test-linux-ci-split"] {
       let argv = docker_workflows.internal_argv(
-        ctx,
+        linux_ctx,
         "xsh-test",
         "linux/arm64",
         operation,
@@ -149,14 +208,29 @@ test test_docker_argv_applies_split_resource_limits_before_the_image {
         }
       }
       assert image_seen
-      assert "--cpus=0.01" in docker_options_before_image
+      assert "--cpus=0.01" not in docker_options_before_image
+      assert "PATH=/work/dev/tests/split-bin:/usr/local/bin:/root/.cargo/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/laputa/bin" in docker_options_before_image
       assert "--memory=1g" in docker_options_before_image
       assert "--memory-swap=1g" in docker_options_before_image
       assert "/tmp:rw,nodev,exec,mode=1777" in docker_options_before_image
-      assert argv[-5] == f"/work/target/{ctx.target.triple}/{profile}/xsh"
+      assert argv[-5] == f"/work/target/{linux_ctx.target.triple}/{profile}/xsh"
       assert argv[-4..] == ["dev/main.xsh", "--", "internal", operation]
     }
   }
+  let root = test.temp_dir(ctx, name: "split-quota-handshake")?
+  let tools = fp"{root}/tools"
+  tools.mkdir()
+  let log = fp"{root}/docker-log"
+  fp"{tools}/docker".write("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$DOCKER_LOG\"\n", mode: 0o755)
+  let container = fp"{root}/container"
+  container.write("#!/bin/sh\nprintf '%s' fake-id > \"$1/id\"\n: > \"$1/ready\"\nwhile [ ! -e \"$1/go\" ]; do /bin/sleep 0.01; done\n", mode: 0o755)
+  let wrapper = fp"{fs.cwd()?}/dev/tests/split-docker.sh"
+  let status = process.run(process.command_argv(wrapper,
+    [wrapper, fp"{root}/id", root, container, root],
+    env: {PATH: f"{tools}:/bin:/usr/bin", DOCKER_LOG: log}))?
+  assert status.ok
+  assert log.read_lines()? == ["update", "--cpus=0.01", "fake-id"]
+  assert fp"{root}/go".exists()?
 }
 
 test test_linux_test_docker_argv_isolates_products_and_keeps_registry_cache {
@@ -191,6 +265,7 @@ test test_linux_test_docker_argv_isolates_products_and_keeps_registry_cache {
 
 test test_linux_ci_maps_requested_architecture_and_isolates_host_products { |ctx|
   let root = test.temp_dir(ctx, name: "linux-test-product-isolation")?
+  install_split_wrapper(root)
   let tools = fp"{root}/tools"
   tools.mkdir()
   let log = fp"{root}/docker.log"
@@ -627,12 +702,12 @@ test test_dev_main_target_override_reaches_context { |ctx|
   let root = fs.cwd()?
   let output = test.temp_path(ctx, name: "dev-target.stdout")
   let stderr = test.temp_path(ctx, name: "dev-target.stderr")
-  let status = run.status ${ctx.xsh_bin} fp"{root}/dev/main.xsh" -- system-report-check --target \
-    x86_64-unknown-linux-musl > $output 2> $stderr
+  let status = run.status ${ctx.xsh_bin} fp"{root}/dev/main.xsh" -- gate --plan --json --target \
+    aarch64-unknown-linux-musl crates/xsht/src/cli/grep.rs > $output 2> $stderr
   let exited_successfully = status.exited_with(0)
   let diagnostic = stderr.read_text()?
   assert exited_successfully, diagnostic
-  assert "system-report coverage manifest" in output.read_text()?
+  assert "aarch64-unknown-linux-musl" in output.read_text()?
 }
 
 test test_rustybench_override_stays_a_direct_argv_prefix { |ctx|
@@ -685,9 +760,9 @@ test test_namespace_confinement_swaps_only_the_seccomp_profile {
   let confined = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", [], confinement: docker_workflows.Namespaces)?
   assert "seccomp=/repo/dev/gate-namespaces.seccomp.json" in confined
   assert "--privileged" not in confined and "--cap-add" not in confined
-  assert [word for word in confined if word.starts_with("systempaths=") or word == "seccomp=unconfined"].len() == 0
+  assert [word for word in confined if word.starts_with("systempaths=") or word == "seccomp=unconfined"].is_empty()
   let plain = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", [])?
-  assert [word for word in plain if word.starts_with("seccomp=")].len() == 0
+  assert [word for word in plain if word.starts_with("seccomp=")].is_empty()
 }
 
 test test_isolated_confinement_only_removes_the_network {
@@ -695,7 +770,7 @@ test test_isolated_confinement_only_removes_the_network {
   let isolated = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", [], confinement: docker_workflows.Isolated)?
   assert "--network" in isolated and "none" in isolated
   assert "--privileged" not in isolated and "--cap-add" not in isolated
-  assert [word for word in isolated if word.starts_with("seccomp=") or word.starts_with("systempaths=")].len() == 0
+  assert [word for word in isolated if word.starts_with("seccomp=") or word.starts_with("systempaths=")].is_empty()
   let plain = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", [])?
   assert "--network" not in plain
 }
@@ -749,11 +824,13 @@ test test_gate_docker_mounts_mold_and_kache_with_the_pinned_abi_flags {
     host_link_tools: {
       mold: p"/usr/local/bin/mold",
       kache: p"/host/cargo/bin/kache",
+      kache_engine: p"/host/cargo/bin/kache-engine",
     },
   )?
   assert "/repo/dev/musl-linker.sh:/usr/local/bin/xsh-mold-linker:ro" in argv
   assert "/usr/local/bin/mold:/usr/local/bin/mold:ro" in argv
   assert "/host/cargo/bin/kache:/usr/local/bin/kache:ro" in argv
+  assert "/host/cargo/bin/kache-engine:/usr/local/bin/kache-engine:ro" in argv
   assert "RUSTC_WRAPPER=/usr/local/bin/kache" in argv
   assert "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=/usr/local/bin/xsh-mold-linker" in argv
   assert "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf -C link-arg=-Wl,--defsym=__isoc23_strtol=strtol" in argv
@@ -793,6 +870,7 @@ printf '%s\\n' "$@" > "$XSH_LINKER_ARGS"
 }
 
 test test_gate_docker_uses_linked_worktree_common_dir_despite_git_overrides { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("Docker gate registry requires Linux /proc"); return }
   let repository = fs.cwd()?
   let root = test.temp_dir(ctx, name: "gate-linked-git")?
   let source = fp"{root}/source"
@@ -818,4 +896,15 @@ test test_gate_docker_uses_linked_worktree_common_dir_despite_git_overrides { |c
       assert f"{source}/.work/consolidation/infra:{source}/.work/consolidation/infra" in invocation
     }
   }
+}
+
+test test_linux_root_caller_uses_unprivileged_native_identity {
+  let ctx = fixtures.linux_context(p"/repo", "verification")?
+  let root = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "test-linux", true, 0, 0, "", [])?
+  assert "HOST_UID=1000" in root and "HOST_GID=1000" in root
+  assert "XSH_ROOT_NATIVE_TESTS=1" in root
+  assert "GIT_CONFIG_KEY_0=safe.directory" in root and "GIT_CONFIG_VALUE_0=/work" in root
+  let unprivileged = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "test-linux", true, 1001, 1001, "", [])?
+  assert "HOST_UID=1001" in unprivileged and "XSH_ROOT_NATIVE_TESTS=1" not in unprivileged
+  assert "GIT_CONFIG_KEY_0=safe.directory" not in unprivileged
 }

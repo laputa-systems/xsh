@@ -58,7 +58,7 @@ pure aggregate_delta(current: syscpu.CpuCounters, previous: syscpu.CpuCounters, 
   if current.fields.len() < 4 or previous.fields.len() < 4 {
     return {state: .Invalid, total_ticks: null, busy_ticks: null, idle_ticks: null}
   }
-  var deltas: List[Int] = []
+  var deltas = []
   for index in range(8) {
     let item = counter_delta(current.fields, previous.fields, index, correct_iowait)
     if item.state == .Reset {
@@ -141,7 +141,7 @@ export pure process_percents(
   total: ProcessTotal,
   core_count: Int,
 ) -> ProcessPercents {
-  if previous_ticks == null {
+  guard previous_ticks != null else {
     return {share: {state: .Warming, value: null}, per_core: {state: .Warming, value: null}}
   }
   if current_ticks < 0 or (previous_ticks ?? -1) < 0 or current_ticks < previous_ticks {

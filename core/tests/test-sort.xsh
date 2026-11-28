@@ -842,6 +842,51 @@ test test_sort_numeric_uses_decimal_values_and_prefixes { |ctx|
   assert stderr.read_bytes()?.is_empty()
 }
 
+test test_sort_numeric_integer_prefix_ties_and_reverse { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-numeric-integer-prefix")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let input = b"2,z\n01,z\n1,a\n10,x\n1,b\n"
+  for args in [["-n"], ["-n", "-r"], ["-n", "-s"], ["-n", "-u"]] {
+    let result = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, @args], root, {LC_ALL: "C"}, input, stdout, stderr))?
+    assert result.exit_code()? == 0
+    let expected = if args == ["-n"] { b"01,z\n1,a\n1,b\n2,z\n10,x\n" } else if args == ["-n", "-r"] {
+      b"10,x\n2,z\n1,b\n1,a\n01,z\n"
+    } else { b"01,z\n1,a\n1,b\n2,z\n10,x\n" }
+    if args == ["-n", "-u"] { assert stdout.read_bytes()? == b"01,z\n2,z\n10,x\n" } else {
+      assert stdout.read_bytes()? == expected
+    }
+    assert stderr.read_bytes()?.is_empty()
+  }
+  let keyed = process.run(process.command_argv(ctx.xsh_bin,
+    [ctx.xsh_bin, "--", script, "-t,", "-k2,2n", "-r"], root,
+    {LC_ALL: "C"}, b"b,01\na,1\nc,2\nd,10\n", stdout, stderr))?
+  assert keyed.exit_code()? == 0
+  assert stdout.read_bytes()? == b"d,10\nc,2\nb,01\na,1\n"
+  assert stderr.read_bytes()?.is_empty()
+}
+
+test test_sort_numeric_key_with_grouping_locale { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-numeric-grouped-key")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  for case in [
+    {input: b"b:01\na:1\nc:20\nd:2x\n", expected: b"a:1\nb:01\nd:2x\nc:20\n"},
+    {input: b"b:1,234\na:12\nc:2\n", expected: b"c:2\na:12\nb:1,234\n"},
+    {input: b"b:1.9\na:1.10\nc:2\n", expected: b"a:1.10\nb:1.9\nc:2\n"},
+  ] {
+    let result = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, "-t:", "-k2,2n"], root,
+      {LC_ALL: "en_US.UTF-8"}, case.input, stdout, stderr))?
+    assert result.exit_code()? == 0, stderr.read_text()?
+    assert stdout.read_bytes()? == case.expected
+    assert stderr.read_bytes()?.is_empty()
+  }
+}
+
 test test_sort_numeric_preserves_decimal_precision_and_uniqueness { |ctx|
   let root = test.temp_dir(ctx, name: "sort-numeric-precision")?
   let script = fp"{ctx.core_dir}/sort.xsh"
@@ -1415,6 +1460,7 @@ test test_sort_compress_program_wraps_batched_merge_runs { |ctx|
   assert "-d\n" in calls.read_text()?, "intermediate merge runs are read back through the decompress mode"
 }
 
+# origin: uutils test_sort::test_compress_fail
 test test_sort_compress_program_missing_is_reported_and_sorting_continues { |ctx|
   let root = test.temp_dir(ctx, name: "sort-compress-missing")?
   let script = fp"{ctx.core_dir}/sort.xsh"
@@ -1692,9 +1738,10 @@ test test_sort_locale_month_abbreviations { |ctx|
   let stdout = fp"{root}/stdout"
   let stderr = fp"{root}/stderr"
   let script = fp"{ctx.core_dir}/sort.xsh"
+  let hungarian = if system.uname()?.sysname == "Linux" { {locale: "hu_HU.UTF-8", input: "jún\njan\nfebr\n", expected: "jan\nfebr\njún\n"} } else { {locale: "hu_HU.UTF-8", input: "jún.\njan.\nfebr.\n", expected: "jan.\nfebr.\njún.\n"} }
   for case in [
     {locale: "fr_FR.UTF-8", input: "juin\nav   ril\nmars\n", expected: "av   ril\nmars\njuin\n"},
-    {locale: "hu_HU.UTF-8", input: "jún\njan\nfebr\n", expected: "jan\nfebr\njún\n"},
+    hungarian,
     {locale: "ja_JP.UTF-8", input: "12月\n2月\n1月\n", expected: "1月\n2月\n12月\n"},
   ] {
     let result = process.run(process.command_argv(ctx.xsh_bin,

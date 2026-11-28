@@ -20,7 +20,7 @@ proc landlock_available() [process, env, fs, error] -> Result[Bool] {
 proc system_paths() [fs, error] -> Result[List[Path]] {
   let found = collect {
     for dir in [fp"/bin", fp"/usr", fp"/lib", fp"/lib64"] {
-      if dir.exists()? { yield dir }
+      yield dir when dir.exists()
     }
   }
   Ok(found)
@@ -32,7 +32,7 @@ proc workspace(ctx: TestContext, name: Str) [fs, error] -> Result[Workspace] {
   let writable = fp"{root}/writable"
   let outside = fp"{root}/outside"
   for dir in [declared, writable, outside] {
-    dir.mkdir()?
+    dir.mkdir()
   }
   fp"{declared}/input".write("declared input\n")
   fp"{outside}/secret".write("outside secret\n")
@@ -41,7 +41,7 @@ proc workspace(ctx: TestContext, name: Str) [fs, error] -> Result[Workspace] {
 }
 
 test test_linux_run_confined_allows_declared_paths_and_denies_the_rest { |ctx|
-  guard landlock_available()? else { return }
+  guard landlock_available() else { return }
   let w = workspace(ctx, "confined-fs")?
   let script = f"""
 cat '{w.declared}/input' > '{w.writable}/copy' && echo read-declared ok
@@ -54,7 +54,7 @@ echo done
 """
   let out = fp"{w.writable}/out"
   let plan = process.command_argv("/bin/sh", ["sh", "-c", script], w.writable, {}, b"", out)
-  let status = linux.run_confined(plan, read: system_paths()? + [w.declared], write: [w.writable])?
+  let status = linux.run_confined(plan, read: [@system_paths()?, w.declared], write: [w.writable])?
   assert status.exited_with(0), out.read_text()?
   assert out.read_text()? == "read-declared ok\ndone\n"
   assert fp"{w.writable}/copy".read_text()? == "declared input\n"
@@ -70,13 +70,13 @@ proc connect_probe(
 ) [fs, process, error] -> Result[Str] {
   let out = fp"{w.writable}/out-{tcp}"
   let plan = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, client], w.declared, {}, b"", out)
-  let status = linux.run_confined(plan, read: system_paths()? + [ctx.xsh_bin, w.declared], tcp:)?
+  let status = linux.run_confined(plan, read: [@system_paths()?, ctx.xsh_bin, w.declared], tcp:)?
   assert status.exited_with(0), out.read_text()?
   out.read_text()
 }
 
 test test_linux_run_confined_denies_tcp_unless_allowed { |ctx|
-  guard landlock_available()? else { return }
+  guard landlock_available() else { return }
   let w = workspace(ctx, "confined-tcp")?
   let c = linux.net_constants()
   let server = linux.socket(c.AF_INET, c.SOCK_STREAM)?
@@ -99,7 +99,7 @@ match linux.connect(fd, {{family: "inet", address: "127.0.0.1", port: {port}}}) 
 }
 
 test test_linux_run_confined_closes_inherited_descriptors { |ctx|
-  guard landlock_available()? else { return }
+  guard landlock_available() else { return }
   let w = workspace(ctx, "confined-fd")?
   var read = ""
   for dir in system_paths()? {
@@ -120,11 +120,11 @@ let _ = linux.run_confined(confined, read:)?
 }
 
 test test_linux_run_confined_fails_before_exec_for_a_missing_declared_path { |ctx|
-  guard landlock_available()? else { return }
+  guard landlock_available() else { return }
   let w = workspace(ctx, "confined-missing")?
   let marker = fp"{w.writable}/ran"
   let plan = process.command_argv("/bin/sh", ["sh", "-c", f"touch '{marker}'"], w.writable)
-  match linux.run_confined(plan, read: system_paths()? + [fp"{w.outside}/missing"], write: [w.writable]) {
+  match linux.run_confined(plan, read: [@system_paths()?, fp"{w.outside}/missing"], write: [w.writable]) {
     Ok(_) => assert false, "a missing declared path must fail the call"
     Err(failure) => {
       assert "cannot confine to" in failure.message, failure.message
@@ -135,33 +135,33 @@ test test_linux_run_confined_fails_before_exec_for_a_missing_declared_path { |ct
 }
 
 test test_linux_run_confined_keeps_typed_path_lists_and_accepts_mixed_roots { |ctx|
-  guard landlock_available()? else { return }
+  guard landlock_available() else { return }
   let w = workspace(ctx, "confined-authorities")?
-  let read: List[Path] = system_paths()? + [w.declared]
-  let write: List[Path] = [w.writable]
+  let read = [@system_paths()?, w.declared]
+  let write = [w.writable]
   let plan = process.command_argv("/bin/sh", ["sh", "-c", f"cat '{w.declared}/input' > '{w.writable}/copy'"])
   assert linux.run_confined(plan, read:, write:)?.ok
   assert fp"{w.writable}/copy".read_text()? == "declared input\n"
   let readable = fs.open_root(w.declared)?
   let writable = fs.open_root(w.writable)?
   let mixed_read: List[Union[Path, FsRoot]] = [p"/bin", p"/usr", p"/lib", readable]
-  let write_roots: List[FsRoot] = [writable]
+  let write_roots = [writable]
   assert linux.run_confined(plan, read: mixed_read, write: write_roots)?.ok
   assert writable.read_text(p"copy")? == "declared input\n"
 }
 
 test test_linux_run_confined_held_roots_survive_ancestor_replacement_before_policy_setup { |ctx|
-  guard landlock_available()? else { return }
+  guard landlock_available() else { return }
   let base = test.temp_dir(ctx, name: "confined-held-swap")?
   let parent = fp"{base}/parent"
   let original = fp"{parent}/root"
-  fp"{original}/manuals".mkdir(parents: true)
+  fp"{original}/manuals".mkdir()
   fp"{original}/bin".mkdir()
   p"/bin/sh".resolve()?.copy(to: fp"{original}/bin/sh")
   fp"{original}/bin/sh".chmod(0o755)
   fp"{original}/input".write("held input\n")
   let outside = fp"{base}/outside"
-  fp"{outside}/root/manuals".mkdir(parents: true)
+  fp"{outside}/root/manuals".mkdir()
   fp"{outside}/root/input".write("outside secret\n")
   fp"{outside}/root/tool".write("#!/bin/sh\necho escaped > \"$1\"\n", mode: 0o755)
   fp"{outside}/root/manuals/sentinel".write("outside unchanged\n")
@@ -185,7 +185,7 @@ exit 0
 }
 
 test test_linux_run_confined_returns_spawn_error_for_a_closed_root { |ctx|
-  guard landlock_available()? else { return }
+  guard landlock_available() else { return }
   let root = fs.open_root(test.temp_dir(ctx, name: "confined-closed-root")?)?
   let alias: Any = root
   alias.require(FsRoot)?.close()

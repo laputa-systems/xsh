@@ -1,11 +1,11 @@
 ##! Reads Linux lock state and renders the lslocks command interface.
+use core.lib.scols_escape as scols
 use disk_usage as usage
 use gnu
 use lib.util_linux_io as ul_io
 use smart_json as smart
-use text_a2 as text
-use sys_mount as mounts
 use sys_source as src
+use text_a2 as text
 use tui
 
 const COLUMNS = ["COMMAND", "PID", "TYPE", "SIZE", "INODE", "MAJ:MIN", "MODE", "M", "START", "END", "PATH", "BLOCKER", "HOLDERS"]
@@ -46,6 +46,7 @@ type DescriptorLock = {lock: KernelLock, descriptor: LinuxOpenFile, path: Bytes,
 
 type Lock = {
   command: Str,
+  command_bytes: Bytes,
   pid: Int,
   kind: Str,
   size: Int,
@@ -59,12 +60,13 @@ type Lock = {
   path: Bytes?,
   blocker: Int?,
   holders: List[Str],
+  holders_bytes: List[Bytes],
   blocked: Bool,
 }
 
 type FilterToken = {kind: Str, value: Str}
 type FilterValue = {kind: Str, value: Str, boolean: Bool}
-enum FilterParseError { UnexpectedEnd, InvalidExpression, UnknownFilterColumn(Str) }
+enum FilterParseError { UnexpectedEnd, UnexpectedToken(Str), UnexpectedHolder, InvalidRegex(Str), InvalidExpression, UnknownFilterColumns(List[Str]) }
 type FilterLexed = {tokens: List[FilterToken], echoed: Str}
 type FilterProgram = {tokens: List[FilterToken], echoed: Str}
 type FilterFailure = {reason: FilterParseError, echoed: Str}
@@ -92,7 +94,7 @@ pure long_option_name(argument: Str) -> Str? {
   for option in LONG_OPTIONS { return option when option == name }
   let matches = collect {
     for option in LONG_OPTIONS {
-      if option.starts_with(name) { yield option }
+      yield option when option.starts_with(name)
     }
   }
   if matches.len() == 1 { matches[0] } else { null }
@@ -102,7 +104,7 @@ pure first_option_diagnostic(argv: List[Str], permute: Bool) -> Str? {
   var index = 0
   while index < argv.len() {
     let argument = argv[index]
-    if argument == "--" { return null }
+    return null when argument == "--"
     if argument.starts_with("--") {
       let name = long_option_name(argument)
       if name == null {
@@ -132,7 +134,7 @@ pure first_option_diagnostic(argv: List[Str], permute: Bool) -> Str? {
         return f"unrecognized option: {code}" when code not in SHORT_OPTIONS
         return null when code in ["h", "V"]
         if code in ["o", "p", "Q"] {
-          if offset + 1 < shorts.byte_len() { break }
+          break when offset + 1 < shorts.byte_len()
           return f"option requires an argument: {code}" when index + 1 == argv.len()
           index += 1
           break
@@ -149,7 +151,28 @@ pure first_option_diagnostic(argv: List[Str], permute: Bool) -> Str? {
 }
 
 pure human_size(value: Int) -> Str {
-  if value < 1024 { f"{value}B" } else { usage.amount(value, {block: 1, human: 1024, label: "Size"}) }
+  var unit = 1
+  var suffix_index = 0
+  while suffix_index < 6 and value / unit >= 1024 {
+    unit *= 1024
+    suffix_index += 1
+  }
+  var whole = value / unit
+  var remainder = value % unit
+  var thousandths = 0
+  for _ in range(3) {
+    var digit = 0
+    var next = 0
+    for _ in range(10) {
+      if next >= unit - remainder { next -= unit - remainder; digit += 1 } else { next += remainder }
+    }
+    thousandths = thousandths * 10 + digit
+    remainder = next
+  }
+  var tenth = (thousandths + 50) / 100
+  if tenth == 10 { whole += 1; tenth = 0 }
+  let suffix = ["B", "K", "M", "G", "T", "P", "E"][suffix_index]
+  if tenth == 0 { f"{whole}{suffix}" } else { f"{whole}.{tenth}{suffix}" }
 }
 
 pure decimal(value: Str) -> Int? {
@@ -237,72 +260,103 @@ proc descriptor_locks(files: List[LinuxOpenFile]) [fs] -> List[DescriptorLock] {
   }
 }
 
-pure file_path(files: List[LinuxOpenFile], pid: Int, inode: Int) -> LinuxOpenFile? {
+pure file_path(files: List[LinuxOpenFile], pid: Int, lock: KernelLock) -> LinuxOpenFile? {
   for file in files {
-    if file.pid == pid and file.fd >= 0 and file.inode == inode { return file }
+    return file when file.pid == pid and file.fd > 0 and file.inode == lock.inode
   }
   null
 }
 
-proc live_lock_file(pid: Int, inode: Int) [fs, process] -> LinuxOpenFile? {
+proc live_lock_file(pid: Int, lock: KernelLock) [fs, process] -> LinuxOpenFile? {
   let observed = try { linux.open_files(pid)?.collect() }
   guard let files = observed else { return null }
-  file_path(files, pid, inode)
+  file_path(files, pid, lock)
 }
 
 pure descriptor_for_lock(fallback: List[DescriptorLock], lock: KernelLock) -> DescriptorLock? {
   for item in fallback {
-    if ! item.lock.blocked and same_lock(lock, item.lock) { return item }
+    return item when ! item.lock.blocked and same_lock(lock, item.lock)
   }
   null
 }
 
-pure holders_for_lock(fallback: List[DescriptorLock], lock: KernelLock) -> List[Str] {
+proc holders_for_lock(fallback: List[DescriptorLock], lock: KernelLock) [fs] -> List[Bytes] {
   collect {
     for item in fallback {
       if same_lock(lock, item.lock) {
-        yield f"{item.descriptor.pid},{item.descriptor.command},{item.descriptor.fd}"
+        let name = fp"/proc/{item.descriptor.pid}/comm".read_bytes() ?? bytes.from_text(item.descriptor.command)
+        let command = if name.ends_with(b"\n") { name[..name.len() - 1] } else { name }
+        yield bytes.concat([bytes.from_text(f"{item.descriptor.pid},"), command, bytes.from_text(f",{item.descriptor.fd}")])
       }
     }
   }
 }
 
-proc mount_fallback(lock: KernelLock) [fs] -> Bytes? {
-  let text = fp"/proc/self/mountinfo".read_text() ?? ""
-  let device = f"{lock.major}:{lock.minor}"
-  var target: Str? = null
-  for line in text.lines() {
-    let fields = src.parse_words(line)
-    if fields.len() > 4 and fields[2] == device {
-      target = mounts.decode_mount_field(fields[4]) + "..."
+pure mount_fallback(lock: KernelLock, content: Bytes) -> Bytes? {
+  let device = bytes.from_text(f"{lock.major}:{lock.minor}")
+  var target = null
+  for line in content.lines() {
+    var fields = []
+    var start = 0
+    for index in range(line.len()) {
+      if line.byte_at(index) == 32 {
+        fields += [line[start..index]]
+        start = index + 1
+        break when fields.len() == 5
+      }
+    }
+    if fields.len() >= 5 and fields[2] == device {
+      let field = fields[4]
+      var index = 0
+      let parts: List[Bytes] = collect {
+        while index < field.len() {
+          let escape = if index + 4 <= field.len() { field[index..index + 4] } else { b"" }
+          let decoded = match escape {
+            b"\\040" => b" ",
+            b"\\011" => b"\t",
+            b"\\012" => b"\n",
+            b"\\134" => b"\\",
+            else => b"",
+          }
+          if ! decoded.is_empty() {
+            yield decoded
+            index += 4
+          } else {
+            yield field[index..index + 1]
+            index += 1
+          }
+        }
+      }
+      target = bytes.concat(parts.extend([b"..."]))
     }
   }
-  if let value = target { bytes.from_text(value) } else { null }
+  target
 }
 
 proc collect(no_inaccessible: Bool) [fs, process, error] -> List[Lock] {
+  let text = fp"/proc/locks".read_text() ?? { |_| exit 255 }
   let files: List[LinuxOpenFile] = linux.open_files()?.collect()
   let fallback = descriptor_locks(files)
-  let text = fp"/proc/locks".read_text()?
-  var locks: List[KernelLock] = []
-  for line in text.lines() {
-    if let lock = parse_kernel_lock(line) { locks += [lock] }
+  let locks: List[KernelLock] = collect {
+    for line in text.lines() {
+      if let lock = parse_kernel_lock(line) { yield lock }
+    }
   }
+  let mountinfo = if no_inaccessible or locks.is_empty() { b"" } else { fp"/proc/self/mountinfo".read_bytes() ?? b"" }
   let rows = collect {
     for lock in locks {
       let resolved = descriptor_for_lock(fallback, lock)
-      let pid = if lock.pid < 0 and ! lock.blocked and resolved != null { resolved.descriptor.pid } else { lock.pid }
-      let command = if lock.pid < 0 {
-        if pid > 0 and resolved != null { resolved.descriptor.command } else { "(undefined)" }
-      } else {
-        var name = ""
-        for file in files {
-          if file.pid == pid { name = file.command; break }
-        }
-        if name == "" { "(unknown)" } else { name }
-      }
-      let descriptor_owner = if lock.pid < 0 and ! lock.blocked { resolved } else { null }
-      let path_file = if lock.pid > 0 { live_lock_file(lock.pid, lock.inode) } else { file_path(files, pid, lock.inode) }
+      let original_command = if lock.pid > 0 { fp"/proc/{lock.pid}/comm".read_bytes() } else { Err(error.failure("no process")) }
+      let needs_owner = ! lock.blocked and original_command is Err(_) and resolved != null
+      let pid = if needs_owner { resolved.descriptor.pid } else { lock.pid }
+      let command_bytes = if pid < 0 {
+        b"(undefined)"
+      } else if let Ok(name) = fp"/proc/{pid}/comm".read_bytes() {
+        if name.ends_with(b"\n") { name[..name.len() - 1] } else { name }
+      } else { b"(unknown)" }
+      let command = command_bytes.utf8() ?? filter_byte_text(command_bytes)
+      let descriptor_owner = if needs_owner { resolved } else { null }
+      let path_file = if lock.pid > 0 { live_lock_file(lock.pid, lock) } else { file_path(files, pid, lock) }
       let lock_path: Bytes? = if descriptor_owner != null { descriptor_owner.path } else if path_file != null { path_file.path.bytes() } else { null }
       let size = if descriptor_owner != null {
         descriptor_owner.size
@@ -310,23 +364,24 @@ proc collect(no_inaccessible: Bool) [fs, process, error] -> List[Lock] {
         let metadata = fs.stat(fp"/proc/{pid}/fd/{path_file.fd}", follow_symlinks: true)
         if let Ok(value) = metadata { value.size } else { 0 }
       } else { 0 }
-      let visible_path: Bytes? = if lock_path != null { lock_path } else if no_inaccessible { null } else { mount_fallback(lock) }
+      let visible_path: Bytes? = if lock_path != null { lock_path } else if no_inaccessible { null } else { mount_fallback(lock, mountinfo) }
       continue when no_inaccessible and visible_path == null
-      var blocker: Int? = null
+      var blocker = null
       if lock.blocked {
         for held in locks {
           if held.id == lock.id and ! held.blocked {
-            let owner = if held.pid < 0 {
-              let fallback_owner = descriptor_for_lock(fallback, held)
-              if fallback_owner != null { fallback_owner.descriptor.pid } else { held.pid }
-            } else { held.pid }
+            let held_command = if held.pid > 0 { fp"/proc/{held.pid}/comm".read_text() } else { Err(error.failure("no process")) }
+            let fallback_owner = descriptor_for_lock(fallback, held)
+            let owner = if held_command is Err(_) and fallback_owner != null { fallback_owner.descriptor.pid } else { held.pid }
             blocker = if owner == 0 { null } else { owner }
             break
           }
         }
       }
+      let holder_bytes = holders_for_lock(fallback, lock)
       yield {
         command: command,
+        command_bytes: command_bytes,
         pid: pid,
         kind: lock.kind,
         size: size,
@@ -339,7 +394,8 @@ proc collect(no_inaccessible: Bool) [fs, process, error] -> List[Lock] {
         end: lock.end,
         path: visible_path,
         blocker: blocker,
-        holders: holders_for_lock(fallback, lock),
+        holders: [holder.utf8() ?? filter_byte_text(holder) for holder in holder_bytes],
+        holders_bytes: holder_bytes,
         blocked: lock.blocked,
       }
     }
@@ -350,6 +406,7 @@ proc collect(no_inaccessible: Bool) [fs, process, error] -> List[Lock] {
 }
 
 pure canonical_column(name: Str) -> Str? {
+  return null unless rx"^[A-Za-z0-9:]+$".matches(name)
   let upper = name.upper()
   for column in COLUMNS { return column when column == upper }
   null
@@ -357,7 +414,7 @@ pure canonical_column(name: Str) -> Str? {
 
 pure select_columns(output: Str?, output_all: Bool, environment: Str?) -> Result[List[Str], ColumnSelectionError] {
   var selected = if output_all { COLUMNS } else { DEFAULT_COLUMNS }
-  if output == null and environment == null { return Ok(selected) }
+  return Ok(selected) when output == null and environment == null
   let value = if output != null { output ?? "" } else { environment ?? "" }
   let extend = value.starts_with("+")
   let list = if extend { value.byte_slice(1) } else { value }
@@ -368,36 +425,34 @@ pure select_columns(output: Str?, output_all: Bool, environment: Str?) -> Result
   for index in range(names.len()) {
     let name = names[index]
     if name == "" {
-      return Err(UnknownColumn(list)) when index == names.len() - 1 and index > 0
+      return Err(UnknownColumn(",")) when index == names.len() - 2 and names[-1] == ""
+      return Err(UnknownColumn(names[index - 1] + ",")) when index == names.len() - 1 and index > 0
+      return Err(UnknownColumn(",")) when index == names.len() - 1
       return Err(EmptyColumnName)
     }
     let column = canonical_column(name)
     return Err(UnknownColumn(list.byte_slice(offset))) when column == null
-    return Err(TooManyColumns) when selected.len() == 25
+    return Err(TooManyColumns) when selected.len() == 26
     selected += [column ?? ""]
     offset += name.byte_len() + 1
   }
   Ok(selected)
 }
 
-pure too_many_columns_error() -> Str {
-  "too many columns specified, the limit is 25 columns"
-}
-
 pure column_value(lock: Lock, column: Str) -> FilterValue {
   match column {
     "PID" => {kind: "number", value: f"{lock.pid}", boolean: false}
     "TYPE" => {kind: "string", value: lock.kind, boolean: false}
-    "SIZE" => {kind: "number", value: f"{lock.size}", boolean: false}
+    "SIZE" => {kind: if lock.size == 0 { "empty" } else { "number" }, value: f"{lock.size}", boolean: false}
     "INODE" => {kind: "number", value: f"{lock.inode}", boolean: false}
     "MAJ:MIN" => {kind: "string", value: f"{lock.major}:{lock.minor}", boolean: false}
     "MODE" => {kind: "string", value: lock.mode + (if lock.blocked { "*" } else { "" }), boolean: false}
     "M" => {kind: "boolean", value: "", boolean: lock.mandatory}
     "START" => {kind: "number", value: f"{lock.start}", boolean: false}
     "END" => {kind: "number", value: f"{lock.end}", boolean: false}
-    "PATH" => {kind: "string", value: if let path_bytes = lock.path { path_bytes.utf8() ?? "" } else { "" }, boolean: false}
-    "BLOCKER" => {kind: "number", value: f"{lock.blocker ?? 0}", boolean: false}
-    "HOLDERS" => {kind: "string", value: lock.holders.join("\n"), boolean: false}
+    "PATH" => {kind: "string", value: if let path_bytes = lock.path { path_bytes.utf8() ?? filter_byte_text(path_bytes) } else { "" }, boolean: false}
+    "BLOCKER" => {kind: if lock.blocker == null { "empty" } else { "number" }, value: f"{lock.blocker ?? 0}", boolean: false}
+    "HOLDERS" => {kind: if lock.holders.is_empty() { "empty_holder" } else { "string" }, value: lock.holders.join("\n"), boolean: false}
     else => {kind: "string", value: lock.command, boolean: false}
   }
 }
@@ -406,9 +461,15 @@ pure filter_tokens(text: Str) -> Result[FilterLexed, FilterFailure] {
   var output: List[FilterToken] = []
   var echoed = ""
   var at = 0
-  let length = text.byte_len()
+  let characters = [character for character in text]
+  let length = characters.len()
   while at < length {
-    let current = text.byte_slice(at, length: 1)
+    let current = characters[at]
+    if current == "\0" and at + 3 < length and characters[at + 3] == "\0" {
+      echoed += characters[at..at + 4].join("")
+      at += 4
+      continue
+    }
     if current in [" ", "\t", "\n", "\r"] {
       at += 1
       continue
@@ -420,30 +481,30 @@ pure filter_tokens(text: Str) -> Result[FilterLexed, FilterFailure] {
     }
     if current in ["'", "\""] {
       let quote = current
+      let quote_at = at
       at += 1
       var value = ""
       var closed = false
       while at < length {
-        let part = text.byte_slice(at, length: 1)
+        let part = characters[at]
         if part == quote {
           closed = true
           at += 1
           break
         }
-        if part == "\\" and at + 1 < length {
-          at += 1
-          value += text.byte_slice(at, length: 1)
-          at += 1
-        } else {
-          value += part
-          at += 1
-        }
+        value += part
+        at += 1
       }
-      return Err({reason: InvalidExpression, echoed: echoed}) when ! closed
+      if ! closed {
+        echoed += quote
+        at = quote_at + 1
+        continue
+      }
+      if ! output.is_empty() and output[-1].kind in ["word", "literal", ")"] { return Err({reason: UnexpectedHolder, echoed: echoed}) }
       output += [{kind: "literal", value: value}]
       continue
     }
-    let pair = if at + 1 < length { text.byte_slice(at, length: 2) } else { "" }
+    let pair = if at + 1 < length { current + characters[at + 1] } else { "" }
     if pair in ["==", "!=", ">=", "<=", "=~", "!~", "&&", "||"] {
       output += [{kind: "operator", value: pair}]
       at += 2
@@ -462,18 +523,21 @@ pure filter_tokens(text: Str) -> Result[FilterLexed, FilterFailure] {
     let start = at
     let numeric_start = rx"^[0-9]$".matches(current)
     while at < length {
-      let part = text.byte_slice(at, length: 1)
+      let part = characters[at]
       break when part in [" ", "\t", "\n", "\r", "(", ")", "<", ">", "!", "=", "&", "|", "'", "\"", "[", "]"]
+      let code = bytes.from_text(part).byte_at(0) ?? 0
+      break when part.byte_len() != 1 or ! ((code >= 65 and code <= 90) or (code >= 97 and code <= 122) or (code >= 48 and code <= 57) or part in ["_", ":", ".", "-", "%", "/"])
       break when numeric_start and part == "-"
       at += 1
     }
-    let word = text.byte_slice(start, length: at - start)
+    let word = characters[start..at].join("")
     let upper = word.upper()
     if upper in ["AND", "OR", "NOT"] {
       output += [{kind: "operator", value: upper}]
     } else if upper in ["EQ", "NE", "LT", "LE", "GT", "GE"] {
       output += [{kind: "operator", value: match upper { "EQ" => "=="; "NE" => "!="; "LT" => "<"; "LE" => "<="; "GT" => ">"; else => ">=" }}]
     } else {
+      if ! output.is_empty() and output[-1].kind in ["word", "literal", ")"] { return Err({reason: UnexpectedHolder, echoed: echoed}) }
       output += [{kind: "word", value: word}]
     }
   }
@@ -486,7 +550,7 @@ pure operator_precedence(operator: Str) -> Int {
 }
 
 pure filter_integer(value: Str) -> Int? {
-  if rx"^[0-9]+$".matches(value) { return decimal(value) }
+  return decimal(value) when rx"^[0-9]+$".matches(value)
   return null when ! rx"^[0-9]+[KMGTPEZY](iB)?$".matches(value)
   usage.parse_size(value)
 }
@@ -501,11 +565,11 @@ pure filter_program(tokens: List[FilterToken]) -> Result[List[FilterToken], Filt
   var expects_value = true
   for token in tokens {
     if token.kind in ["word", "literal"] {
-      return Err(InvalidExpression) when ! expects_value
+      return Err(UnexpectedHolder) when ! expects_value
       output += [token]
       expects_value = false
     } else if token.kind == "(" {
-      return Err(InvalidExpression) when ! expects_value
+      return Err(UnexpectedToken("(")) when ! expects_value
       operators += [token]
       expects_value = true
     } else if token.kind == ")" {
@@ -517,7 +581,7 @@ pure filter_program(tokens: List[FilterToken]) -> Result[List[FilterToken], Filt
         if top.kind == "(" { found = true; break }
         output += [top]
       }
-      return Err(InvalidExpression) when ! found
+      return Err(UnexpectedToken(")")) when ! found
       expects_value = false
     } else {
       let operator = if token.value == "!" and expects_value { "NOT" } else { token.value }
@@ -542,36 +606,57 @@ pure filter_program(tokens: List[FilterToken]) -> Result[List[FilterToken], Filt
     output += [top]
   }
   var depth = 0
-  for token in output {
-    if token.kind == "word" {
-      let upper = token.value.upper()
-      if canonical_column(token.value) == null and upper not in ["TRUE", "FALSE"] and ! filter_number(token.value) {
-        return Err(UnknownFilterColumn(token.value))
+  let unknown: List[Str] = collect {
+    for token in output {
+      if token.kind == "word" {
+        let upper = token.value.upper()
+        if canonical_column(token.value) == null and upper not in ["TRUE", "FALSE"] and ! filter_number(token.value) {
+          yield token.value
+        }
       }
-    }
-    if token.kind in ["word", "literal"] {
-      depth += 1
-    } else if token.value in ["NOT", "!"] {
-      return Err(InvalidExpression) when depth < 1
-    } else {
-      return Err(InvalidExpression) when depth < 2
-      depth -= 1
+      if token.kind in ["word", "literal"] {
+        depth += 1
+      } else if token.value in ["NOT", "!"] {
+        return Err(InvalidExpression) when depth < 1
+      } else {
+        return Err(InvalidExpression) when depth < 2
+        depth -= 1
+      }
     }
   }
   return Err(InvalidExpression) when depth != 1
+  return Err(UnknownFilterColumns(unknown)) unless unknown.is_empty()
   Ok(output)
 }
 
 pure parse_filter(text: Str) -> Result[FilterProgram, FilterFailure] {
+  return Ok({tokens: [], echoed: ""}) when text == ""
   let lexed = filter_tokens(text)
   if let Err(failure) = lexed { return Err(failure) }
   let tokens = lexed ?? {tokens: [], echoed: ""}
   let parsed = filter_program(tokens.tokens)
   if let Ok(program) = parsed {
+    for index in range(program.len()) {
+      if program[index].value in ["=~", "!~"] and index > 0 and program[index - 1].kind == "literal" {
+        let pattern = program[index - 1].value
+        if let Err(failure) = regex.compile(pattern) {
+          let detail = failure.message
+          let reason = if "open group" in detail { "Missing ')'" } else if "unclosed character class" in detail { "Missing ']'" } else if "after dash" in detail { "Invalid character range" } else if "repetition operator" in detail { "Repetition not preceded by valid expression" } else { detail }
+          return Err({reason: InvalidRegex(reason), echoed: tokens.echoed})
+        }
+      }
+    }
     return Ok({tokens: program, echoed: tokens.echoed})
   }
   if let Err(reason) = parsed { return Err({reason: reason, echoed: tokens.echoed}) }
   Err({reason: InvalidExpression, echoed: tokens.echoed})
+}
+
+pure filter_echo(text: Str) -> Str {
+  match filter_tokens(text) {
+    Ok(parsed) => parsed.echoed
+    Err(failure) => failure.echoed
+  }
 }
 
 pure filter_literal(token: FilterToken) -> FilterValue {
@@ -584,15 +669,87 @@ pure filter_literal(token: FilterToken) -> FilterValue {
   {kind: "string", value: token.value, boolean: false}
 }
 
+pure regex_byte_text(value: Str) -> Str {
+  let raw = bytes.from_text(value)
+  var index = 0
+  let chunks: List[Bytes] = collect {
+    while index < raw.len() {
+      if raw.byte_at(index) == 0 and index + 3 < raw.len() and raw.byte_at(index + 3) == 0 {
+        let hex = raw[index + 1..index + 3].utf8() ?? ""
+        let byte = hexadecimal(hex) ?? 0
+        yield bytes.from_ints([238, 128 + byte / 64, 128 + byte % 64]) ?? b""
+        index += 4
+      } else {
+        yield raw[index..index + 1]
+        index += 1
+      }
+    }
+  }
+  bytes.concat(chunks).utf8() ?? ""
+}
+
+pure filter_bytes(value: Str) -> List[Int] {
+  let raw = bytes.from_text(value)
+  var index = 0
+  let result: List[Int] = collect {
+    while index < raw.len() {
+      if raw.byte_at(index) == 0 and index + 3 < raw.len() and raw.byte_at(index + 3) == 0 {
+        yield hexadecimal(raw[index + 1..index + 3].utf8() ?? "") ?? 0
+        index += 4
+      } else {
+        yield raw.byte_at(index) ?? 0
+        index += 1
+      }
+    }
+  }
+  result
+}
+
+pure filter_byte_order(left: Str, right: Str) -> Int {
+  let l = filter_bytes(left)
+  let r = filter_bytes(right)
+  let length = if l.len() < r.len() { l.len() } else { r.len() }
+  for index in range(length) {
+    return -1 when l[index] < r[index]
+    return 1 when l[index] > r[index]
+  }
+  if l.len() < r.len() { -1 } else if l.len() > r.len() { 1 } else { 0 }
+}
+
 pure compare_filter(left: FilterValue, right: FilterValue, operator: Str, lock: Lock) -> Bool {
   let l = if left.kind == "column" { column_value(lock, left.value) } else { left }
   let r = if right.kind == "column" { column_value(lock, right.value) } else { right }
   if operator in ["=~", "!~"] {
-    let pattern = regex.compile(r.value)
-    let matched = if let Ok(compiled) = pattern { compiled.matches(l.value) } else { false }
+    let pattern = regex.compile(regex_byte_text(if r.kind == "empty_holder" { "" } else { r.value }))
+    let matched = if let Ok(compiled) = pattern { compiled.matches(regex_byte_text(if l.kind == "empty_holder" { "" } else { l.value })) } else { false }
     return if operator == "=~" { matched } else { ! matched }
   }
+  if l.kind in ["empty", "empty_holder"] or r.kind in ["empty", "empty_holder"] {
+    if l.kind == "empty_holder" and r.kind == "empty_holder" { return operator in ["==", "<=", ">="] }
+    if l.kind in ["empty", "empty_holder"] and r.kind in ["empty", "empty_holder"] { return false }
+    if (l.kind in ["empty", "empty_holder"] and r.kind in ["number", "float", "boolean"]) or (r.kind in ["empty", "empty_holder"] and l.kind in ["number", "float", "boolean"]) { return false }
+    let left_empty = l.kind in ["empty", "empty_holder"]
+    let empty_numeric = if left_empty { l.kind == "empty" } else { r.kind == "empty" }
+    let other = if left_empty { r.value } else { l.value }
+    let empty_order = if empty_numeric { filter_byte_order("0", other) } else { -1 }
+    let order = if left_empty { empty_order } else { 0 - empty_order }
+    return empty_numeric and order == 0 when operator == "=="
+    return ! empty_numeric or order != 0 when operator == "!="
+    return order < 0 when operator == "<"
+    return order <= 0 when operator == "<="
+    return order > 0 when operator == ">"
+    return order >= 0 when operator == ">="
+    return false
+  }
+  if (l.kind in ["number", "float"] and r.kind == "string" and r.value == "") or (r.kind in ["number", "float"] and l.kind == "string" and l.value == "") {
+    let order = filter_byte_order(l.value, r.value)
+    return order == 0 when operator == "=="
+    return order != 0 when operator == "!="
+    return order < 0 when operator in ["<", "<="]
+    return order > 0 when operator in [">", ">="]
+  }
   if l.kind in ["number", "float"] or r.kind in ["number", "float"] {
+    if (l.kind == "string" and l.value.parse_float() is Err(_)) or (r.kind == "string" and r.value.parse_float() is Err(_)) { return operator == "!=" }
     if l.kind == "float" or r.kind == "float" {
       let left_number = if l.kind == "boolean" { if l.boolean { 1.0 } else { 0.0 } } else { l.value.parse_float() ?? 0.0 }
       let right_number = if r.kind == "boolean" { if r.boolean { 1.0 } else { 0.0 } } else { r.value.parse_float() ?? 0.0 }
@@ -617,20 +774,22 @@ pure compare_filter(left: FilterValue, right: FilterValue, operator: Str, lock: 
     return l.boolean == right_bool when operator == "=="
     return l.boolean != right_bool when operator == "!="
   }
-  return l.value == r.value when operator == "=="
-  return l.value != r.value when operator == "!="
-  return l.value > r.value when operator == ">"
-  return l.value < r.value when operator == "<"
-  return l.value >= r.value when operator == ">="
-  return l.value <= r.value when operator == "<="
+  let order = filter_byte_order(l.value, r.value)
+  return order == 0 when operator == "=="
+  return order != 0 when operator == "!="
+  return order > 0 when operator == ">"
+  return order < 0 when operator == "<"
+  return order >= 0 when operator == ">="
+  return order <= 0 when operator == "<="
   false
 }
 
 pure filter_truth(value: FilterValue, lock: Lock) -> Bool {
   let resolved = if value.kind == "column" { column_value(lock, value.value) } else { value }
-  if resolved.kind == "boolean" { return resolved.boolean }
-  if resolved.kind == "number" { return (decimal(resolved.value) ?? 0) != 0 }
-  if resolved.kind == "float" { return (resolved.value.parse_float() ?? 0.0) != 0.0 }
+  return false when resolved.kind == "empty"
+  return resolved.boolean when resolved.kind == "boolean"
+  return (decimal(resolved.value) ?? 0) != 0 when resolved.kind == "number"
+  return (resolved.value.parse_float() ?? 0.0) != 0.0 when resolved.kind == "float"
   resolved.value != ""
 }
 
@@ -674,7 +833,7 @@ pure lock_cell(lock: Lock, column: Str, as_bytes: Bool, byte_locale: Bool, path_
     "END" => lock.end
     "PATH" => if path_override != null { path_override ?? "" } else if let path_bytes = lock.path {
       if let Ok(text) = path_bytes.utf8() { text } else { safe_table_text(path_bytes, column, byte_locale) }
-    } else { "" }
+    } else { null }
     "BLOCKER" => lock.blocker
     "HOLDERS" => lock.holders
     else => null
@@ -682,7 +841,16 @@ pure lock_cell(lock: Lock, column: Str, as_bytes: Bool, byte_locale: Bool, path_
 }
 
 pure table_value(lock: Lock, column: Str, as_bytes: Bool, raw: Bool) -> Bytes {
-  if column == "PATH" { return lock.path ?? b"" }
+  return lock.path ?? b"" when column == "PATH"
+  return lock.command_bytes when column == "COMMAND"
+  if column == "HOLDERS" {
+    return bytes.concat(collect {
+      for index in range(lock.holders_bytes.len()) {
+        yield b"\n" when index > 0
+        yield lock.holders_bytes[index]
+      }
+    })
+  }
   let value = match column {
     "COMMAND" => lock.command
     "PID" => f"{lock.pid}"
@@ -701,97 +869,8 @@ pure table_value(lock: Lock, column: Str, as_bytes: Bool, raw: Bool) -> Bytes {
   bytes.from_text(value)
 }
 
-pure hex_byte(value: Int) -> Str {
-  let digits = "0123456789abcdef"
-  "\\x" + digits.byte_slice(value / 16, length: 1) + digits.byte_slice(value % 16, length: 1)
-}
-
-pure codepoint_value(value: Str) -> Int {
-  let raw = bytes.from_text(value)
-  let first = raw.byte_at(0) ?? 0
-  return first when first < 128
-  let second = (raw.byte_at(1) ?? 128) - 128
-  return (first - 192) * 64 + second when raw.len() == 2
-  let third = (raw.byte_at(2) ?? 128) - 128
-  return (first - 224) * 4096 + second * 64 + third when raw.len() == 3
-  let third_byte = (raw.byte_at(2) ?? 128) - 128
-  let fourth_byte = (raw.byte_at(3) ?? 128) - 128
-  (first - 240) * 262144 + second * 4096 + third_byte * 64 + fourth_byte
-}
-
-pure utf8_size(first: Int) -> Int {
-  return 1 when first < 128
-  return 2 when first >= 194 and first < 224
-  return 3 when first >= 224 and first < 240
-  return 4 when first >= 240 and first < 245
-  0
-}
-
 pure safe_table_text(raw: Bytes, column: Str, byte_locale: Bool) -> Str {
-  if byte_locale {
-    var output = ""
-    var at = 0
-    while at < raw.len() {
-      let byte = raw.byte_at(at) ?? 0
-      if column == "HOLDERS" and byte == 10 {
-        output += "\n"
-        at += 1
-      } else if byte == 92 and at + 1 < raw.len() and raw.byte_at(at + 1) == 120 {
-        output += hex_byte(byte)
-        at += 1
-      } else if byte >= 32 and byte < 127 {
-        output += raw[at..at + 1].utf8() ?? ""
-        at += 1
-      } else {
-        output += hex_byte(byte)
-        at += 1
-      }
-    }
-    return output
-  }
-  var output = ""
-  var at = 0
-  while at < raw.len() {
-    let byte = raw.byte_at(at) ?? 0
-    if byte == 92 and at + 1 < raw.len() and raw.byte_at(at + 1) == 120 {
-      output += hex_byte(byte)
-      at += 1
-      continue
-    }
-    let size = utf8_size(byte)
-    if size > 0 and at + size <= raw.len() {
-      if let Ok(character) = raw[at..at + size].utf8() {
-        let codepoint = codepoint_value(character)
-        if column == "HOLDERS" and codepoint == 10 {
-          output += "\n"
-        } else if codepoint <= 31 or codepoint in [127, 8232, 8233] or (codepoint >= 128 and codepoint < 160) or
-            (codepoint >= 8203 and codepoint < 8208) or (codepoint >= 8234 and codepoint < 8239) or
-            (codepoint >= 8287 and codepoint < 8304) or codepoint == 65279 {
-          for byte_index in range(size) { output += hex_byte(raw.byte_at(at + byte_index) ?? 0) }
-        } else {
-          output += character
-        }
-        at += size
-        continue
-      }
-    }
-    output += hex_byte(byte)
-    at += 1
-  }
-  output
-}
-
-pure raw_table_text(raw: Bytes, byte_locale: Bool) -> Bytes {
-  var output: List[Bytes] = []
-  for index in range(raw.len()) {
-    let byte = raw.byte_at(index) ?? 0
-    if byte == 32 or byte == 92 or byte < 32 or (byte >= 127 and byte_locale) {
-      output += [bytes.from_text(hex_byte(byte))]
-    } else {
-      output += [raw[index..index + 1]]
-    }
-  }
-  bytes.concat(output)
+  scols.safe_table_text(raw, column == "HOLDERS", byte_locale)
 }
 
 pure cell_display_width(value: Str, column: Str) -> Int {
@@ -801,6 +880,18 @@ pure cell_display_width(value: Str, column: Str) -> Int {
     if measured > width { width = measured }
   }
   width
+}
+
+pure column_width_hint(column: Str) -> Int {
+  match column {
+    "COMMAND" => 15
+    "PID" | "TYPE" | "INODE" | "MODE" => 5
+    "SIZE" => 4
+    "MAJ:MIN" => 6
+    "M" => 1
+    "START" | "END" => 10
+    else => 0
+  }
 }
 
 pure table_width(columns: List[Str], rows: List[List[Str]], headings: Bool) -> List[Int] {
@@ -813,17 +904,7 @@ pure table_width(columns: List[Str], rows: List[List[Str]], headings: Bool) -> L
         if measured > width { width = measured }
       }
       let minimum = if headings and header_width > 0 { header_width } else { 1 }
-      let hint = match columns[index] {
-        "COMMAND" => 15
-        "PID" => 5
-        "TYPE" | "INODE" => 5
-        "SIZE" => 4
-        "MAJ:MIN" => 6
-        "MODE" => 5
-        "M" => 1
-        "START" | "END" => 10
-        else => 0
-      }
+      let hint = column_width_hint(columns[index])
       let selected = if width <= minimum {
         minimum
       } else if hint > 0 and width < hint and minimum < hint {
@@ -845,8 +926,8 @@ pure pad_right(value: Str, width: Int) -> Str {
 }
 
 pure render_table(columns: List[Str], locks: List[Lock], headings: Bool, raw: Bool, as_bytes: Bool, notruncate: Bool, terminal: Bool, terminal_width: Int, byte_locale: Bool) -> Bytes {
-  let values: List[List[Bytes]] = [[table_value(lock, column, as_bytes, raw) for column in columns] for lock in locks]
-  let data: List[List[Str]] = [[safe_table_text(values[row_index][index], columns[index], byte_locale) for index in range(columns.len())] for row_index in range(values.len())]
+  let values = [[table_value(lock, column, as_bytes, raw) for column in columns] for lock in locks]
+  let data = [[safe_table_text(values[row_index][index], columns[index], byte_locale) for index in range(columns.len())] for row_index in range(values.len())]
   var widths = table_width(columns, data, headings)
   var output_width = columns.len() - 1
   for width in widths { output_width += width }
@@ -857,7 +938,24 @@ pure render_table(columns: List[Str], locks: List[Lock], headings: Bool, raw: Bo
     }
     if path_column >= 0 {
       let excess = output_width - terminal_width
-      widths[path_column] = if excess >= widths[path_column] { 0 } else { widths[path_column] - excess }
+      let minimum = if headings { tui.cell_width("PATH") } else { 1 }
+      widths[path_column] = if excess >= widths[path_column] - minimum { minimum } else { widths[path_column] - excess }
+    }
+  }
+  output_width = columns.len() - 1
+  for width in widths { output_width += width }
+  if terminal and ! raw {
+    var changed = true
+    while output_width < terminal_width and changed {
+      changed = false
+      for offset in range(columns.len()) {
+        let index = columns.len() - offset - 1
+        if widths[index] < column_width_hint(columns[index]) and output_width < terminal_width {
+          widths[index] += 1
+          output_width += 1
+          changed = true
+        }
+      }
     }
   }
   let rows: List[List[Str]] = if headings { [columns, @data] } else { data }
@@ -876,8 +974,8 @@ pure render_table(columns: List[Str], locks: List[Lock], headings: Bool, raw: Bo
       }
     }
     for line_index in range(line_count) {
-      var rendered_cells: List[Str] = []
-      var raw_cells: List[Bytes] = []
+      var rendered_cells = []
+      var raw_cells = []
       for index in range(row.len()) {
         let value = if heading {
           row[index]
@@ -896,7 +994,7 @@ pure render_table(columns: List[Str], locks: List[Lock], headings: Bool, raw: Bo
           tui.cell_right_pad(shown, widths[index])
         }
         rendered_cells += [padded]
-        raw_cells += [if heading { bytes.from_text(row[index]) } else { raw_table_text(byte_rows[row_index][index], byte_locale) }]
+        raw_cells += [if heading { bytes.from_text(row[index]) } else { scols.raw_table_text(byte_rows[row_index][index]) }]
       }
       if raw {
         var raw_line: Bytes = b""
@@ -1010,22 +1108,23 @@ pure json_string_bytes(value: Bytes) -> Bytes {
 }
 
 pure replace_json_paths(rendered: Bytes, replacements: List[JsonPathReplacement]) -> Bytes {
-  var output: List[Bytes] = []
   var at = 0
-  while at < rendered.len() {
-    var replaced = false
-    for replacement in replacements {
-      let end = at + replacement.marker.len()
-      if end <= rendered.len() and rendered[at..end] == replacement.marker {
-        output += [replacement.value]
-        at = end
-        replaced = true
-        break
+  let output: List[Bytes] = collect {
+    while at < rendered.len() {
+      var replaced = false
+      for replacement in replacements {
+        let end = at + replacement.marker.len()
+        if end <= rendered.len() and rendered[at..end] == replacement.marker {
+          yield replacement.value
+          at = end
+          replaced = true
+          break
+        }
       }
-    }
-    if ! replaced {
-      output += [rendered[at..at + 1]]
-      at += 1
+      if ! replaced {
+        yield rendered[at..at + 1]
+        at += 1
+      }
     }
   }
   bytes.concat(output)
@@ -1036,7 +1135,8 @@ pure json_output(locks: List[Lock], columns: List[Str], as_bytes: Bool, mode: St
   var replacements: List[JsonPathReplacement] = []
   for index in range(locks.len()) {
     let lock = locks[index]
-    var path_override: Str? = null
+    var rendered_lock = lock
+    var path_override = null
     if let path_bytes = lock.path {
       if path_bytes.utf8() is Err(_) {
         let marker = json_path_marker(index)
@@ -1044,14 +1144,213 @@ pure json_output(locks: List[Lock], columns: List[Str], as_bytes: Bool, mode: St
         replacements += [{marker: bytes.from_text(json.encode(marker) ?? "\"\""), value: json_string_bytes(path_bytes)}]
       }
     }
-    rows += [json_lock(lock, columns, as_bytes, byte_locale, path_override)]
+    if lock.command_bytes.utf8() is Err(_) {
+      let marker = f"\0xsh-lslocks-command-{index}\0"
+      rendered_lock.command = marker
+      replacements += [{marker: bytes.from_text(json.encode(marker) ?? "\"\""), value: json_string_bytes(lock.command_bytes)}]
+    }
+    for holder_index in range(lock.holders_bytes.len()) {
+      let holder = lock.holders_bytes[holder_index]
+      if holder.utf8() is Err(_) {
+        let marker = f"\0xsh-lslocks-holder-{index}-{holder_index}\0"
+        rendered_lock.holders[holder_index] = marker
+        replacements += [{marker: bytes.from_text(json.encode(marker) ?? "\"\""), value: json_string_bytes(holder)}]
+      }
+    }
+    rows += [json_lock(rendered_lock, columns, as_bytes, byte_locale, path_override)]
   }
   replace_json_paths(bytes.from_text(json_table(rows, "locks", mode)), replacements)
 }
 
+proc validate_early_option(name: Str, value: Str) [process, env, io, error] {
+  if name == "pid" {
+    let number = decimal(value.trim())
+    let valid = rx"^[ \t\r\n\x0b\x0c]*[+-]?[0-9]+$".matches(value)
+    if ! valid or number == null or (number ?? 0) <= 0 or (number ?? 0) > 2147483647 {
+      let suffix = if valid { ": Result not representable" } else { "" }
+      gnu.error(f"invalid PID argument: '{value}'{suffix}")
+      exit 1
+    }
+  }
+  if name == "filter" {
+    if let Err(failure) = parse_filter(value) {
+      return when failure.reason is UnknownFilterColumns(_)
+      match failure.reason {
+        UnexpectedEnd => gnu.error(f"failed to parse \"{value}\": syntax error, unexpected end of file")
+        UnexpectedToken(token) => gnu.error(f"failed to parse \"{value}\": syntax error, unexpected '{token}', expecting end of file")
+        UnexpectedHolder => gnu.error(f"failed to parse \"{value}\": syntax error, unexpected HOLDER, expecting end of file")
+        InvalidRegex(message) => gnu.error(f"failed to parse \"{value}\": {message}")
+        InvalidExpression => gnu.usage_error(f"failed to parse {gnu.quote(value)}: invalid expression")
+        UnknownFilterColumns(_) => {}
+      }
+      exit 1
+    }
+  }
+}
+
+proc validate_early(argv: List[Str], permute: Bool) [process, env, io, error] {
+  var index = 0
+  var json_seen = false
+  var raw = false
+  var first_mode = ""
+  while index < argv.len() {
+    let argument = argv[index]
+    return when argument == "--"
+    var options = []
+    var attached = ""
+    var has_attached = false
+    if argument.starts_with("--") {
+      let name = long_option_name(argument) ?? ""
+      options = [name]
+      if let equal = argument.find("=") { attached = argument.byte_slice(equal + 1); has_attached = true }
+    } else if argument.starts_with("-") and argument != "-" {
+      let shorts = argument.byte_slice(1)
+      var offset = 0
+      while offset < shorts.byte_len() {
+        let short = shorts.byte_slice(offset, length: 1)
+        let name = match short { "J" => "json"; "r" => "raw"; "p" => "pid"; "Q" => "filter"; "o" => "output"; "h" => "help"; "V" => "version"; else => short }
+        options += [name]
+        offset += 1
+        if name in ["pid", "filter", "output"] {
+          if offset < shorts.byte_len() { attached = shorts.byte_slice(offset); has_attached = true }
+          break
+        }
+      }
+    } else {
+      return when ! permute
+      index += 1
+      continue
+    }
+    for name in options {
+      return when name in ["help", "version"]
+      if name == "json" { json_seen = true; if first_mode == "" { first_mode = name } }
+      if name == "raw" { raw = true; if first_mode == "" { first_mode = name } }
+      if json_seen and raw { gnu.error(f"options --{first_mode} and --{name} cannot be combined"); exit 1 }
+      if name in ["pid", "filter", "output"] {
+        var value = attached
+        if ! has_attached { index += 1; value = argv[index] }
+        validate_early_option(name, value)
+      }
+    }
+    index += 1
+  }
+}
+
+pure filter_byte_text(value: Bytes) -> Str {
+  var result = ""
+  for index in range(value.len()) {
+    let byte = value.byte_at(index) ?? 0
+    if byte >= 128 {
+      result += "\0" + scols.hex_byte(byte).byte_slice(2) + "\0"
+    } else {
+      result += value[index..index + 1].utf8() ?? ""
+    }
+  }
+  result
+}
+
 ## Runs the lslocks command over Linux procfs state.
-export proc main(...argv: List[Str]) [fs, process, env, error, io] {
+export proc main(...arguments: List[Bytes]) [fs, process, env, error, io] {
+  let prepared = gnu.prepare_arguments(arguments)
+  var argv = prepared.text
+  for index in range(argv.len()) {
+    let original = gnu.argument_bytes(argv[index], prepared.raw)
+    if original.utf8() is Err(_) {
+      if index > 0 and argv[index - 1] in ["-Q", "--filter"] {
+        argv[index] = filter_byte_text(original)
+      } else if original.starts_with(b"--filter=") {
+        argv[index] = "--filter=" + filter_byte_text(original[9..])
+      } else if original.starts_with(b"-Q") {
+        argv[index] = "-Q" + filter_byte_text(original[2..])
+      }
+    }
+  }
   let permute = env.get("POSIXLY_CORRECT") is Err(_)
+  var echoed = ""
+  defer { if echoed != "" { ul_io.write_diagnostic_bytes(b""); ul_io.write_bytes(bytes.from_ints(filter_bytes(echoed)) ?? b"") } }
+  var raw_index = 0
+  while raw_index < arguments.len() {
+    let prefix = argv[..raw_index]
+    if let detail = first_option_diagnostic(prefix, permute) { gnu.usage_error(detail) }
+    validate_early(prefix, permute)
+    let word = arguments[raw_index]
+    let argument = argv[raw_index]
+    raw_index += 1
+    break when word == b"--"
+    if argument.starts_with("--") and long_option_name(argument) == "filter" {
+      let value = if let equal = argument.find("=") { argument.byte_slice(equal + 1) } else if raw_index < argv.len() { argv[raw_index] } else { "" }
+      echoed += filter_echo(value)
+    } else if argument.starts_with("-") and ! argument.starts_with("--") {
+      for position in range(1, argument.byte_len()) {
+        break when (word.byte_at(position) ?? 0) >= 128
+        let flag = argument.byte_slice(position, length: 1)
+        if flag in ["o", "p", "Q"] {
+          if flag == "Q" {
+            let value = if position + 1 < argument.byte_len() { argument.byte_slice(position + 1) } else if raw_index < argv.len() { argv[raw_index] } else { "" }
+            echoed += filter_echo(value)
+          }
+          break
+        }
+        break when flag in ["h", "V"] or flag not in SHORT_OPTIONS
+      }
+    }
+    if word.starts_with(b"--") and word.utf8() is Err(_) {
+      if ! word.starts_with(b"--output=") and ! word.starts_with(b"--pid=") and ! word.starts_with(b"--filter=") {
+        ul_io.write_diagnostic_bytes(bytes.concat([bytes.from_text(f"{gnu.prog()}: unrecognized option: "), word[2..], bytes.from_text(f"\nTry '{gnu.phrase()} --help' for more information.\n")]))
+        exit 1
+      }
+    }
+    var value_kind = ""
+    var raw_value = null
+    if word.starts_with(b"--output=") { value_kind = "output"; raw_value = word[9..] }
+    if word.starts_with(b"--pid=") { value_kind = "pid"; raw_value = word[6..] }
+    if word in [b"--output", b"--pid"] and raw_index < arguments.len() {
+      value_kind = if word == b"--pid" { "pid" } else { "output" }
+      raw_value = arguments[raw_index]
+    }
+    if word.starts_with(b"-") and ! word.starts_with(b"--") {
+      var stop_options = false
+      for position in range(1, word.len()) {
+        let flag = word.byte_at(position) ?? 0
+        if flag >= 128 {
+          if let detail = first_option_diagnostic(argv[..raw_index - 1], permute) { gnu.usage_error(detail) }
+          let length = if ul_io.byte_locale() { 1 } else if flag >= 194 and flag < 224 { 2 } else if flag >= 224 and flag < 240 { 3 } else if flag >= 240 and flag < 245 { 4 } else { 1 }
+          let available = word.len() - position
+          let character = if length <= available and word.slice(position, length:).utf8() is Ok(_) { word.slice(position, length:) } else { word.slice(position, length: 1) }
+          ul_io.write_diagnostic_bytes(bytes.concat([bytes.from_text(f"{gnu.prog()}: unrecognized option: "), character, bytes.from_text(f"\nTry '{gnu.phrase()} --help' for more information.\n")]))
+          exit 1
+        }
+        if flag in [111, 112, 81] {
+          if flag in [111, 112] {
+            value_kind = if flag == 112 { "pid" } else { "output" }
+            if position + 1 < word.len() { raw_value = word[position + 1..] } else if raw_index < arguments.len() { raw_value = arguments[raw_index] }
+          }
+          if position + 1 == word.len() { raw_index += 1 }
+          break
+        }
+        if flag in [104, 86] { stop_options = true; break }
+        break when flag not in [98, 105, 74, 110, 114, 117, 72]
+      }
+      break when stop_options
+    } else if word in [b"--help", b"--version"] { break } else if word in [b"--output", b"--pid", b"--filter"] { raw_index += 1 }
+    if let value = raw_value {
+      if value.utf8() is Err(_) {
+        if value_kind == "pid" {
+          ul_io.write_diagnostic_bytes(bytes.concat([bytes.from_text(f"{gnu.prog()}: invalid PID argument: '"), value, b"'\n"]))
+          exit 1
+        }
+        if value_kind == "output" {
+          var start = 0
+          for index in range(value.len()) {
+            break when (value.byte_at(index) ?? 0) >= 128
+            if value.byte_at(index) == 44 { start = index + 1 }
+          }
+          ul_io.write_diagnostic_bytes(bytes.concat([bytes.from_text(f"{gnu.prog()}: unknown column: "), value[start..], b"\n"]))
+          exit 1
+        }
+      }
+    }
+  }
   if let detail = first_option_diagnostic(argv, permute) {
     gnu.usage_error(detail)
     return
@@ -1073,26 +1372,47 @@ export proc main(...argv: List[Str]) [fs, process, env, error, io] {
     filter: {form: "-Q --filter EXPR"},
     operands: {form: "...ARG"},
   })?
-  if opts.help {
-    ul_io.help("\nUsage:\n lslocks [options]\n\nList local system locks.\n\nOptions:\n -b, --bytes            print SIZE in bytes rather than in human readable format\n -J, --json             use JSON output format\n -i, --noinaccessible   ignore locks without read permissions\n -n, --noheadings       don't print headings\n -o, --output <list>    output columns (see --list-columns)\n     --output-all       output all columns\n -p, --pid <pid>        display only locks held by this process\n -Q, --filter <expr>    apply display filter\n -r, --raw              use the raw output format\n -u, --notruncate       don't truncate text in columns\n\n -H, --list-columns     list the available columns\n -h, --help             display this help\n -V, --version          display version\n\nFor more details see lslocks(8).\n")
-    return
-  }
-  if opts.version { ul_io.version("lslocks"); return }
+  validate_early(argv, permute)
   if opts.json and opts.raw {
     gnu.error("options --json and --raw cannot be combined")
     exit 1
   }
   if opts.pid != null {
-    let value = decimal(opts.pid ?? "")
-    if value == null or (value ?? 0) <= 0 or (value ?? 0) > 2147483647 {
-      let suffix = if rx"^[+-]?[0-9]+$".matches(opts.pid ?? "") { ": Result not representable" } else { "" }
-      gnu.error(f"invalid PID argument: {gnu.quote(opts.pid ?? "")}{suffix}")
+    let value = decimal((opts.pid ?? "").trim())
+    let valid = rx"^[ \t\r\n\x0b\x0c]*[+-]?[0-9]+$".matches(opts.pid ?? "")
+    if ! valid or value == null or (value ?? 0) <= 0 or (value ?? 0) > 2147483647 {
+      let suffix = if valid { ": Result not representable" } else { "" }
+      gnu.error(f"invalid PID argument: '{opts.pid ?? ""}'{suffix}")
       exit 1
     }
   }
+  var program: List[FilterToken]? = null
+  if let expression = if opts.help or opts.version or opts.list_columns { null } else { opts.filter } {
+    match parse_filter(expression) {
+      Ok(parsed) => { program = parsed.tokens }
+      Err(failure) => {
+        match failure.reason {
+          UnexpectedEnd => gnu.error(f"failed to parse \"{expression}\": syntax error, unexpected end of file")
+          UnexpectedToken(token) => gnu.error(f"failed to parse \"{expression}\": syntax error, unexpected '{token}', expecting end of file")
+          UnexpectedHolder => gnu.error(f"failed to parse \"{expression}\": syntax error, unexpected HOLDER, expecting end of file")
+          InvalidRegex(message) => gnu.error(f"failed to parse \"{expression}\": {message}")
+          InvalidExpression => gnu.usage_error(f"failed to parse {gnu.quote(expression)}: invalid expression")
+          UnknownFilterColumns(names) => { for name in names { gnu.error(f"unknown column: {name}") }; gnu.error("failed to initialize filter") }
+        }
+        exit 1
+      }
+    }
+  }
+  if opts.help {
+    if echoed != "" { ul_io.write_bytes(bytes.from_ints(filter_bytes(echoed)) ?? b""); echoed = "" }
+    ul_io.help("\nUsage:\n lslocks [options]\n\nList local system locks.\n\nOptions:\n -b, --bytes            print SIZE in bytes rather than in human readable format\n -J, --json             use JSON output format\n -i, --noinaccessible   ignore locks without read permissions\n -n, --noheadings       don't print headings\n -o, --output <list>    output columns (see --list-columns)\n     --output-all       output all columns\n -p, --pid <pid>        display only locks held by this process\n -Q, --filter <expr>    apply display filter\n -r, --raw              use the raw output format\n -u, --notruncate       don't truncate text in columns\n\n -H, --list-columns     list the available columns\n -h, --help             display this help\n -V, --version          display version\n\nFor more details see lslocks(8).\n")
+    return
+  }
+  if opts.version { if echoed != "" { ul_io.write_bytes(bytes.from_ints(filter_bytes(echoed)) ?? b""); echoed = "" }; ul_io.version("lslocks"); return }
   let output_environment: Str? = if let Ok(value) = env.get("LSLOCKS_COLUMNS") { value } else { null }
   let json_mode = if let Ok(value) = env.get("LIBSMARTCOLS_JSON") { value } else { "" }
   if opts.list_columns {
+    if echoed != "" { ul_io.write_bytes(bytes.from_ints(filter_bytes(echoed)) ?? b""); echoed = "" }
     let names = COLUMNS
     let json_types = ["<string>", "<integer>", "<string>", "<string|number>", "<integer>", "<string>", "<string>", "<boolean>", "<integer>", "<integer>", "<string>", "<integer>", "<string>"]
     let rows = collect {
@@ -1110,7 +1430,7 @@ export proc main(...argv: List[Str]) [fs, process, env, error, io] {
       }
       let rendered_rows = collect {
         for row in rows {
-          let description = if opts.raw { raw_table_text(bytes.from_text(row[2]), false).utf8() ?? "" } else { row[2] }
+          let description = if opts.raw { scols.raw_table_text(bytes.from_text(row[2])).utf8() ?? "" } else { row[2] }
           yield (if opts.raw { row[0] } else { pad_left(row[0], holder_width) }) + " " +
             (if opts.raw { row[1] } else { pad_right(row[1], type_width) }) + " " + description
         }
@@ -1125,43 +1445,30 @@ export proc main(...argv: List[Str]) [fs, process, env, error, io] {
       EmptyColumnList => exit 1
       EmptyColumnName => exit 1
       UnknownColumn(name) => { gnu.error(f"unknown column: {name}"); exit 1 }
-      TooManyColumns => gnu.usage_error(too_many_columns_error())
+      TooManyColumns => exit 1
     }
-    return
   }
   let chosen = selection ?? []
-  var program: List[FilterToken]? = null
-  if let expression = opts.filter {
-    match parse_filter(expression) {
-      Ok(parsed) => { ul_io.write_text(parsed.echoed); program = parsed.tokens }
-      Err(failure) => {
-        ul_io.write_text(failure.echoed)
-        match failure.reason {
-          UnexpectedEnd => gnu.error(f"failed to parse \"{expression}\": syntax error, unexpected end of file")
-          InvalidExpression => gnu.usage_error(f"failed to parse {gnu.quote(expression)}: invalid expression")
-          UnknownFilterColumn(name) => { gnu.error(f"unknown column: {name}"); gnu.error("failed to initialize filter") }
-        }
-        exit 1
-      }
-    }
-  }
   let all = collect(opts.no_inaccessible)
   return when all.is_empty()
   var rows = all
   if opts.pid != null {
-    let selected_pid = decimal(opts.pid ?? "") ?? 0
+    let selected_pid = decimal((opts.pid ?? "").trim()) ?? 0
     rows = rows |> where .pid == selected_pid |> collect
   }
   if program != null {
-    rows = rows |> where filter_matches(program ?? [], .) |> collect
+    if ! (program ?? []).is_empty() { rows = rows |> where filter_matches(program ?? [], .) |> collect }
   }
-  let byte_locale = text.byte_columns()
+  return when rows.is_empty() and ! opts.json
+  let byte_locale = ul_io.byte_locale()
+  if echoed != "" { ul_io.write_bytes(bytes.from_ints(filter_bytes(echoed)) ?? b""); echoed = "" }
   if opts.json {
     ul_io.write_bytes(json_output(rows, chosen, opts.bytes, json_mode, byte_locale))
   } else {
     let terminal = unix.isatty(1)
     let terminal_width = if terminal {
-      if let Ok(size) = unix.window_size(1) { if size.cols > 0 { size.cols } else { 80 } } else { 80 }
+      let fallback = if let Ok(value) = env.get("COLUMNS") { decimal(value) ?? 80 } else { 80 }
+      if let Ok(size) = unix.window_size(1) { if size.cols > 0 { size.cols } else if fallback > 0 { fallback } else { 80 } } else if fallback > 0 { fallback } else { 80 }
     } else { 80 }
     ul_io.write_bytes(render_table(chosen, rows, ! opts.noheadings, opts.raw, opts.bytes, opts.notruncate, terminal, terminal_width, byte_locale))
   }

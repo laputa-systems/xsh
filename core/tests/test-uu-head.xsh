@@ -1,3 +1,4 @@
+use support.requires
 use support.uu
 
 # origin: uutils test_head::test_stdin_default
@@ -446,6 +447,7 @@ test test_uu_head_all_but_last_lines_large_file { |ctx|
 
 # origin: uutils test_head::test_read_backwards_bytes_proc_fs_version
 test test_uu_head_read_backwards_bytes_proc_fs_version { |ctx|
+  requires.linux_kernel("macOS has no Linux procfs or sysfs virtual files")
   let s = uu.scene(ctx)?
   let r = uu.invoke(s, "head", ["-c", "-1", "/proc/version"], stdin: b"")?
   uu.succeeds(r)
@@ -454,6 +456,7 @@ test test_uu_head_read_backwards_bytes_proc_fs_version { |ctx|
 
 # origin: uutils test_head::test_read_backwards_bytes_proc_fs_modules
 test test_uu_head_read_backwards_bytes_proc_fs_modules { |ctx|
+  requires.linux_kernel("macOS has no Linux procfs or sysfs virtual files")
   let s = uu.scene(ctx)?
   let r = uu.invoke(s, "head", ["-c", "-1", "/proc/modules"], stdin: b"")?
   uu.succeeds(r)
@@ -462,6 +465,7 @@ test test_uu_head_read_backwards_bytes_proc_fs_modules { |ctx|
 
 # origin: uutils test_head::test_read_backwards_lines_proc_fs_modules
 test test_uu_head_read_backwards_lines_proc_fs_modules { |ctx|
+  requires.linux_kernel("macOS has no Linux procfs or sysfs virtual files")
   let s = uu.scene(ctx)?
   let r = uu.invoke(s, "head", ["--lines", "-1", "/proc/modules"], stdin: b"")?
   uu.succeeds(r)
@@ -470,6 +474,7 @@ test test_uu_head_read_backwards_lines_proc_fs_modules { |ctx|
 
 # origin: uutils test_head::test_read_backwards_bytes_sys_kernel_profiling
 test test_uu_head_read_backwards_bytes_sys_kernel_profiling { |ctx|
+  requires.linux_kernel("macOS has no Linux procfs or sysfs virtual files")
   let s = uu.scene(ctx)?
   if p"/sys/kernel/profiling".is_file() {
   let r = uu.invoke(s, "head", ["-c", "-1", "/sys/kernel/profiling"], stdin: b"")?
@@ -489,6 +494,7 @@ test test_uu_head_value_too_large { |ctx|
 
 # origin: uutils test_head::test_write_to_dev_full
 test test_uu_head_write_to_dev_full { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   uu.fixture(s, "head", "lorem_ipsum.txt", "lorem_ipsum.txt")
   for append in [true, false] {
@@ -500,6 +506,7 @@ test test_uu_head_write_to_dev_full { |ctx|
 
 # origin: uutils test_head::test_head_non_utf8_paths
 test test_uu_head_head_non_utf8_paths { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   let file_path = uu.at_bytes(s, b"test_\xff\xfe.txt")?
   file_path.write("line1\nline2\nline3\n")
@@ -562,6 +569,7 @@ test test_uu_head_directory_header_with_multiple_files_zero_output { |ctx|
 
 # origin: uutils test_head::test_unreadable_file_prints_no_header
 test test_uu_head_unreadable_file_prints_no_header { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = uu.scene(ctx)?
   uu.write(s, "unreadable", "secret\n")
   uu.write(s, "readable", "hello\n")
@@ -576,6 +584,7 @@ test test_uu_head_unreadable_file_prints_no_header { |ctx|
 
 # origin: uutils test_head::test_verbose_header_write_error_long_filename
 test test_uu_head_verbose_header_write_error_long_filename { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   let long = "/dev/" + ["./" for _ in range(512)].join("") + "null"
   let r = uu.invoke(s, "head", ["-v", long], stdout: p"/dev/full")?

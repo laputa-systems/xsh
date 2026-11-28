@@ -77,12 +77,9 @@ test ssh_session_cannot_be_shown_or_read_as_a_record { |ctx|
 }
 
 test ssh_session_is_not_json_and_leaves_no_token_in_values { |_|
-  let fixture = match open_fixture("A") {
-    Ok(value) => value,
-    Err(_) => {
-      test.skip("fixture environment is absent")?
-      return
-    }
+  let fixture = open_fixture("A") ?? { |_|
+    test.skip("fixture environment is absent")
+    return
   }
   let options = {
     host: fixture.host,
@@ -105,12 +102,9 @@ test ssh_session_is_not_json_and_leaves_no_token_in_values { |_|
 }
 
 test ssh_session_passed_to_a_worker_still_works { |_|
-  let fixture = match open_fixture("A") {
-    Ok(value) => value,
-    Err(_) => {
-      test.skip("fixture environment is absent")?
-      return
-    }
+  let fixture = open_fixture("A") ?? { |_|
+    test.skip("fixture environment is absent")
+    return
   }
   let options = {
     host: fixture.host,
@@ -125,7 +119,7 @@ test ssh_session_passed_to_a_worker_still_works { |_|
       let command = f"exit {index}"
       match ssh.exec(session, command, {timeout_ms: 5000}) {
         Ok(result) => result.exit_code,
-        Err(SshError.Busy {..}) => 0,
+        Err(.Busy {..}) => 0,
         Err(_) => -1,
       }
     }

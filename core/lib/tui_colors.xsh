@@ -31,17 +31,17 @@ export type PatternColor = {pattern: Bytes, style: Style}
 export type LsColors = {dir: Style, file: Style, symlink: Style, patterns: List[PatternColor]}
 
 ## The style with no attributes set.
-export const PLAIN: Style = {fg: null, bg: null, bold: false, dim: false, reversed: false}
+export const PLAIN: Style = Style(fg: null, bg: null, bold: false, dim: false, reversed: false)
 ## The bold style without a color.
-export const BOLD: Style = {fg: null, bg: null, bold: true, dim: false, reversed: false}
+export const BOLD: Style = Style(fg: null, bg: null, bold: true, dim: false, reversed: false)
 ## The dim style without a color.
-export const DIM: Style = {fg: null, bg: null, bold: false, dim: true, reversed: false}
+export const DIM: Style = Style(fg: null, bg: null, bold: false, dim: true, reversed: false)
 ## The reversed style without a color.
-export const REVERSED: Style = {fg: null, bg: null, bold: false, dim: false, reversed: true}
+export const REVERSED: Style = Style(fg: null, bg: null, bold: false, dim: false, reversed: true)
 ## The yellow foreground used for incomplete or stale entries.
-export const YELLOW: Style = {fg: Yellow, bg: null, bold: false, dim: false, reversed: false}
+export const YELLOW: Style = Style(fg: Yellow, bg: null, bold: false, dim: false, reversed: false)
 ## The red foreground used for marked and excluded entries.
-export const RED: Style = {fg: Red, bg: null, bold: false, dim: false, reversed: false}
+export const RED: Style = Style(fg: Red, bg: null, bold: false, dim: false, reversed: false)
 
 ## Returns the built-in directory, file, and symlink colors.
 export pure default_ls_colors() -> LsColors {
@@ -58,8 +58,9 @@ export pure parse_ls_colors(value: Str) -> LsColors {
   var colors = default_ls_colors()
   for entry in value.split(":") {
     let separator = entry.find("=")
-    continue when separator == null
-    let at = separator ?? 0
+    guard let at = separator else {
+      continue
+    }
     let key = entry[..at]
     continue when key == ""
     let style = parse_sgr(entry[at + 1..])
@@ -140,9 +141,7 @@ pure foreground_code(color: Color, foreground: Bool) -> Str {
 }
 
 pure parse_sgr(value: Str) -> Style? {
-  if value == "" or value == "target" {
-    return null
-  }
+  return null when value == "" or value == "target"
   var style = PLAIN
   var seen = false
   let parts = value.split(";")
@@ -248,7 +247,7 @@ pure bright(index: Int) -> Color {
 pure glob_match(pattern: Bytes, name: Bytes) -> Bool {
   var px = 0
   var nx = 0
-  var star: Int? = null
+  var star = null
   var mark = 0
   while nx < name.len() {
     if px < pattern.len() and (pattern.byte_at(px) ?? 0) == 42 {

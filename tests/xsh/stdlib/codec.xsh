@@ -11,13 +11,15 @@ test test_codec_dispatch_preserves_values_and_rejects_wrong_boundaries {
   test.error_kind(codec.encode_all_bytes("cbor", [1]), "CodecError.UnsupportedFormat")
   test.error_kind(codec.decode("JSON", "null"), "CodecError.UnsupportedFormat")
   test.error_kind(codec.decode("pickle", ""), "CodecError.UnsupportedFormat")
-  match codec.decode_bytes("toml", b"a=\xff") {
-    Err(CodecError.Encoding {format: format, offset: offset, input_path: input_path, ..}) => {
-      assert format == "toml"
-      assert offset == 2
-      assert input_path == null
-    }
-    else => return test.fail("expected strict UTF-8 failure")
+  if let Err(.Encoding {format: format, offset: offset, input_path: input_path, ..}) = codec.decode_bytes(
+    "toml",
+    b"a=\xff",
+  ) {
+    assert format == "toml"
+    assert offset == 2
+    assert input_path == null
+  } else {
+    return test.fail("expected strict UTF-8 failure")
   }
 }
 
@@ -32,16 +34,18 @@ test test_codec_file_writes_encode_before_atomic_no_clobber { |ctx|
   codec.write("json", config_path, {value: 2}, overwrite: true)
   assert codec.read("json", config_path)? == json.decode("{\"value\":2}")?
   config_path.write(b"\xff")
-  match codec.read("json", config_path) {
-    Err(CodecError.Encoding {input_path: input_path, ..}) => assert input_path == config_path
-    else => return test.fail("expected codec input path")
+  if let Err(CodecError.Encoding {input_path: input_path, ..}) = codec.read("json", config_path) {
+    assert input_path == config_path
+  } else {
+    return test.fail("expected codec input path")
   }
 }
 
 test test_codec_read_host_failure_names_the_path { |ctx|
   let missing = test.temp_path(ctx, name: "missing.yaml")
-  match codec.read("yaml", missing) {
-    Err(error) => assert missing.display() in error.message
-    else => return test.fail("expected missing file failure")
+  if let Err(error) = codec.read("yaml", missing) {
+    assert missing.display() in error.message
+  } else {
+    return test.fail("expected missing file failure")
   }
 }

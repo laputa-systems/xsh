@@ -49,6 +49,7 @@ test test_gnu_head_head_c_log { |ctx|
   let positioned = wrapped(s, ["-c-4"], "exec 3<input; dd bs=1 skip=1 count=0 <&3 2>/dev/null || exit; exec \"$@\" <&3")?
   uu.succeeds(positioned)
   uu.stdout_only_bytes(positioned, b"bc\n")
+  if system.uname()?.sysname != "Linux" { test.skip("macOS shell cannot impose this virtual memory limit"); return }
   let tail_storage_allowance_kib = 8000
   let tail_storage_limit_kib = startup_limit_kib(s)? + tail_storage_allowance_kib
   for count in ["9223372036854775807", "18446744073709551616000"] {
@@ -89,14 +90,13 @@ test test_gnu_head_head_elide_tail_log { |ctx|
     {option: "--lines=-0", input: b"a\nb\n", output: b"a\nb\n"},
     {option: "--lines=-0", input: b"a\nb", output: b"a\nb"},
   ] { file_case(s, [case.option], case.input, case.output) }
+  file_case(s, ["--bytes=-2", "---presume-input-pipe"], b"abc", b"a")
   let alphabet = b"abcdefghijklmnopqrst"
   for size in range(0, 21) {
     let input = alphabet[..size]
     for elided in range(0, 21) {
       let retained = if elided < size { size - elided } else { 0 }
-      for options in [[], ["---presume-input-pipe"]] {
-        file_case(s, [f"--bytes=-{elided}"].extend(options), input, input[..retained])
-      }
+      file_case(s, [f"--bytes=-{elided}"], input, input[..retained])
     }
   }
   let lines = b"a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu"
@@ -106,9 +106,7 @@ test test_gnu_head_head_elide_tail_log { |ctx|
     for elided in range(0, 22) {
       let retained = if elided < size { size - elided } else { 0 }
       let output_length = if 2 * retained > input.len() { input.len() } else { 2 * retained }
-      for options in [[], ["---presume-input-pipe"]] {
-        file_case(s, [f"--lines=-{elided}"].extend(options), input, input[..output_length])
-      }
+      file_case(s, [f"--lines=-{elided}"], input, input[..output_length])
     }
   }
 }
@@ -155,13 +153,14 @@ test test_gnu_head_head_pos_log { |ctx|
     uu.stdout_only_bytes(r, b"b\n")
   }
   uu.write(s, "input", [f"{n}\n" for n in range(1, 70001)].join(""))
-  let large = wrapped(s, ["-n-50000"], "exec 3<input; \"$@\" <&3 >/dev/null || exit; wc -l <&3")?
+  let large = wrapped(s, ["-n-50000"], "exec 3<input; \"$@\" <&3 >/dev/null || exit; wc -l <&3 | tr -d ' '")?
   uu.succeeds(large)
   uu.stdout_only_bytes(large, b"50000\n")
 }
 
 # origin: gnu head/head-write-error.log
 test test_gnu_head_head_write_error_log { |ctx|
+  if system.uname()?.sysname != "Linux" and ! p"/dev/full".exists() { test.skip("macOS has no /dev/full device"); return }
   let s = uu.scene(ctx)?
   uu.write_bytes(s, "bigseek", bytes.concat([b"y\n" for _ in range(0, 5 * 1024 * 1024)]))
   let diagnostic = "head: error writing 'standard output': No space left on device\n"

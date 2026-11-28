@@ -90,6 +90,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     // The shared arena can contain one physical namespace under several module-root contexts.
     // Resolve import aliases only among modules reachable from this lowering root.
     pub(super) fn compact_imported_module_owner(&self, alias: Name) -> Option<Name> {
+        let key = (self.current_namespace, alias);
+        if let Some(&owner) = self.pass_memo.borrow().imported_module_owners.get(&key) {
+            return owner;
+        }
+        let owner = self.find_imported_module_owner(alias);
+        self.pass_memo.borrow_mut().imported_module_owners.insert(key, owner);
+        owner
+    }
+
+    fn find_imported_module_owner(&self, alias: Name) -> Option<Name> {
         let module_owner = |use_id| {
             let use_stmt = self.program.arena.use_stmt(use_id);
             let imported_as = use_stmt
@@ -109,7 +119,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return self
                 .program
                 .module_statements(module)
-                .find_map(|statement| match self.program.arena.stmt(statement).kind {
+                .find_map(|statement| match self.program.arena.stmt_kind(statement) {
                     ArenaStmtKind::Use(use_id) => module_owner(use_id),
                     _ => None,
                 });
@@ -119,7 +129,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .arena
             .stmt_ids(self.scope.root_statements())
             .find_map(|statement| {
-                match self.program.arena.stmt(statement).kind {
+                match self.program.arena.stmt_kind(statement) {
                     ArenaStmtKind::Use(use_id) => module_owner(use_id),
                     _ => None,
                 }
@@ -148,7 +158,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         name: Name,
         slots: &SlotScope,
     ) -> Option<BuildExprId> {
-        let span = self.program.arena.stmt(statement).span;
+        let span = self.program.arena.stmt_span(statement);
         self.lower_bare_function_value_at(span, name, slots)
     }
 
@@ -406,13 +416,15 @@ mod tests {
             stdlib_linkage: super::super::StdlibLowerLinkage::Local,
             function_defs: Rc::new(std::cell::RefCell::new(None)),
             scratch: Rc::new(std::cell::RefCell::new(super::super::BuildScratch::default())),
+            global_bindings: None,
+            pass_memo: Default::default(),
         }
     }
 
     fn identifier(parsed: &ArenaParseOutput, name: Name) -> ExprId {
         (0..parsed.arena.arena.expr_tags.len())
             .map(ExprId::from_index)
-            .find(|&id| matches!(parsed.arena.arena.expr(id).kind, ArenaExprKind::Ident(found) if found == name))
+            .find(|&id| matches!(parsed.arena.arena.expr_kind(id), ArenaExprKind::Ident(found) if found == name))
             .expect("the fixture contains the requested identifier")
     }
 
@@ -430,7 +442,7 @@ mod tests {
     fn tail_statement(parsed: &ArenaParseOutput, name: Name) -> StmtId {
         (0..parsed.arena.arena.stmt_tags.len())
             .map(StmtId::from_index)
-            .find(|&id| matches!(parsed.arena.arena.stmt(id).kind, ArenaStmtKind::TailBareIdent(found) if found == name))
+            .find(|&id| matches!(parsed.arena.arena.stmt_kind(id), ArenaStmtKind::TailBareIdent(found) if found == name))
             .expect("the fixture contains the requested tail")
     }
 
@@ -452,7 +464,7 @@ mod tests {
         (0..parsed.arena.arena.expr_tags.len())
             .map(ExprId::from_index)
             .find_map(|id| {
-                let ArenaExprKind::Record(fields) = parsed.arena.arena.expr(id).kind else {
+                let ArenaExprKind::Record(fields) = parsed.arena.arena.expr_kind(id) else {
                     return None;
                 };
                 parsed
@@ -561,7 +573,7 @@ mod tests {
         let (source, sources, parsed, declarations) = checked_program();
         let name = function_name(&parsed, "render_defaulted");
         let statement = tail_statement(&parsed, name);
-        let span = parsed.arena.arena.stmt(statement).span;
+        let span = parsed.arena.arena.stmt_span(statement);
         let (target, checked_type) = declarations
             .bodies
             .selected_function_references
@@ -590,7 +602,7 @@ mod tests {
         let (source, sources, parsed, mut declarations) = checked_program();
         let name = function_name(&parsed, "render_defaulted");
         let statement = tail_statement(&parsed, name);
-        let span = parsed.arena.arena.stmt(statement).span;
+        let span = parsed.arena.arena.stmt_span(statement);
         let factory_span = function_body_span(&parsed, function_name(&parsed, "factory"));
         let checked_return_type = declarations
             .function_return_types
@@ -639,10 +651,10 @@ mod tests {
         ));
         let matching_exprs: Vec<_> = (0..parsed.arena.arena.expr_tags.len())
             .map(ExprId::from_index)
-            .filter(|&id| parsed.arena.arena.expr(id).span == span)
+            .filter(|&id| parsed.arena.arena.expr_span(id) == span)
             .map(|id| {
                 (
-                    format!("{:?}", parsed.arena.arena.expr(id).kind),
+                    format!("{:?}", parsed.arena.arena.expr_kind(id)),
                     declarations.bodies.selected_function_calls.get(&id).copied(),
                 )
             })

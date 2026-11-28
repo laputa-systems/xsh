@@ -71,7 +71,7 @@ pure classify_subtree(tree: model.Tree, id: Int, initial: Work) -> Work {
     var any_planned = false
     var child = node.first_child
     while child != null {
-      let at = child ?? 0
+      let at = child
       work = classify_subtree(tree, at, work)
       let outcome = work.disposition[at]
       all_removed = all_removed and outcome == Remove
@@ -105,7 +105,7 @@ pure classify_subtree(tree: model.Tree, id: Int, initial: Work) -> Work {
 pure has_selected_ancestor(tree: model.Tree, selected: Set[Int], id: Int) -> Bool {
   var current = tree.nodes[id].parent
   while current != null {
-    let at = current ?? 0
+    let at = current
     return true when at in selected
     current = tree.nodes[at].parent
   }
@@ -113,12 +113,13 @@ pure has_selected_ancestor(tree: model.Tree, selected: Set[Int], id: Int) -> Boo
 }
 
 pure unique_selection(selected: List[Int]) -> List[Int] {
-  var unique: List[Int] = []
   var seen: Set[Int] = set.empty()
-  for id in selected {
-    if id not in seen {
-      unique += [id]
-      seen = seen.add(id)
+  let unique: List[Int] = collect {
+    for id in selected {
+      if id not in seen {
+        yield id
+        seen = seen.add(id)
+      }
     }
   }
   unique
@@ -143,7 +144,7 @@ export pure browser_plan(tree: model.Tree, selected: List[Int]) -> PlanResult {
   }
   if !unique.is_empty() {
     let root_state = tree.nodes[tree.root].state
-    if root_state != model.Complete and root_state != model.Incomplete and root_state != model.Pending {
+    if root_state != .Complete and root_state != .Incomplete and root_state != .Pending {
       rejected += [{node: null, reason: "root totals are stale; rescan first"}]
     }
   }
@@ -151,16 +152,15 @@ export pure browser_plan(tree: model.Tree, selected: List[Int]) -> PlanResult {
     return {ok: false, plan: empty_plan(tree.nodes.len()), rejected: rejected}
   }
 
-  var work: Work = {
+  var work: Work = Work(
     disposition: [Retain for _ in range(tree.nodes.len())],
     targets: [],
     skipped: [],
-  }
-  var roots: List[Int] = []
-  for id in unique {
-    work = classify_subtree(tree, id, work)
-    if work.disposition[id] != Retain {
-      roots += [id]
+  )
+  let roots: List[Int] = collect {
+    for id in unique {
+      work = classify_subtree(tree, id, work)
+      yield id when work.disposition[id] != Retain
     }
   }
   if work.targets.is_empty() {
@@ -204,23 +204,24 @@ export proc execute(tree: model.Tree, plan: Plan) [fs, error] -> Result[Executed
   var current = tree
   var deleted = 0
   var failed = 0
-  var messages: List[Str] = []
-  for target in plan.targets {
-    let node = current.nodes[target]
-    let removed = if node.kind == .Directory {
-      node.absolute.remove_dir()
-    } else {
-      node.absolute.unlink()
-    }
-    match removed {
-      Ok(_) => {
-        deleted += 1
-        current = model.tombstone(current, target)
+  let messages: List[Str] = collect {
+    for target in plan.targets {
+      let node = current.nodes[target]
+      let removed = if node.kind == .Directory {
+        node.absolute.remove_dir()
+      } else {
+        node.absolute.unlink()
       }
-      Err(failure) => {
-        failed += 1
-        messages += [f"{node.absolute.display()}: {failure.message}"]
-        current = model.mark_stale(current, target)
+      match removed {
+        Ok(_) => {
+          deleted += 1
+          current = model.tombstone(current, target)
+        }
+        Err(failure) => {
+          failed += 1
+          yield f"{node.absolute}: {failure.message}"
+          current = model.mark_stale(current, target)
+        }
       }
     }
   }

@@ -1,5 +1,5 @@
 test test_checked_list_storage_accepts_conditional_arms_with_null_and_empty_lists { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""proc fuzz_main() [] -> Result[List[Str]] {
   try {
@@ -15,13 +15,13 @@ test test_checked_list_storage_accepts_conditional_arms_with_null_and_empty_list
 }
 for line in fuzz_main()? { print ${line} }
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "1\n1\n0\n2\n2\n"
 }
 
 test test_negated_float_literal_in_list_receiver_lowers_as_float { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""const C0: Int = 18
 enum E0 { E0V0(Int, Int), E0V1(Float, Int), E0V2 }
@@ -38,13 +38,13 @@ proc fuzz_main() [] -> Result[List[Str]] {
 }
 for line in fuzz_main()? { print ${line} }
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "-7.75\n"
 }
 
 test test_optional_field_guard_inside_optional_record_guard_narrows_the_read { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""type R0 = {f0: Int?, f1: Str}
 proc fuzz_main() [] -> Result[List[Str]] {
@@ -61,13 +61,13 @@ proc fuzz_main() [] -> Result[List[Str]] {
 }
 for line in fuzz_main()? { print ${line} }
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "4\nnone\nnull\n"
 }
 
 test test_noncompleting_block_statements_discard_no_value { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""proc fuzz_main() [] -> Result[List[Str]] {
   try {
@@ -85,13 +85,13 @@ test test_noncompleting_block_statements_discard_no_value { |ctx|
 }
 for line in fuzz_main()? { print ${line} }
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "2\n"
 }
 
 test test_map_comprehension_arguments_and_membership_containers_have_a_producer_contract { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""proc measure(counts: Map[Int, Str], bonus: Int = 1) -> Int { counts.len() + bonus }
 proc fuzz_main() [] -> Result[List[Str]] {
@@ -105,13 +105,13 @@ proc fuzz_main() [] -> Result[List[Str]] {
 }
 for line in fuzz_main()? { print ${line} }
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "2\n13\ntrue\n"
 }
 
 test test_conditional_method_receiver_uses_each_arms_narrowed_type { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""proc fuzz_main() [] -> Result[List[Str]] {
   try {
@@ -126,13 +126,13 @@ test test_conditional_method_receiver_uses_each_arms_narrowed_type { |ctx|
 }
 for line in fuzz_main()? { print ${line} }
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "SS\nAB\n"
 }
 
 test test_empty_map_call_survives_argument_reordering_and_conditional_storage { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""proc keyed(counts: Map[Str], bonus: Int = 9) -> Int { counts.len() + bonus }
 proc fuzz_main() [] -> Result[List[Str]] {
@@ -146,13 +146,13 @@ proc fuzz_main() [] -> Result[List[Str]] {
 }
 for line in fuzz_main()? { print ${line} }
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "3\n2\n"
 }
 
 test test_type_tested_dynamic_receiver_resolves_its_method { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""pure refine(value: Any) -> Str {
   guard value is Str else {
@@ -169,13 +169,13 @@ proc fuzz_main() [] -> Result[List[Str]] {
 }
 for line in fuzz_main()? { print ${line} }
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "a\nunknown\n"
 }
 
 test test_narrowed_optional_conditions_are_boolean_controls { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""proc fuzz_main() [] -> Result[List[Str]] {
   try {
@@ -191,13 +191,13 @@ test test_narrowed_optional_conditions_are_boolean_controls { |ctx|
 }
 for line in fuzz_main()? { print ${line} }
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "1\n15\n"
 }
 
 test test_plain_run_value_is_a_status { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""proc check() [process] -> Result[Unit] {
   let status = run true
@@ -208,13 +208,13 @@ test test_plain_run_value_is_a_status { |ctx|
 }
 check()?
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "ok\n"
 }
 
 test test_returned_conditional_tails_check_each_arm_against_the_result_contract { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""type R0 = {weight: Float, f1: Int, f2: Bool?}
 proc rows(pick: Bool) [] -> Result[List[R0?]] {
@@ -240,13 +240,13 @@ proc fuzz_main() [] -> Result[List[Str]] {
 }
 for line in fuzz_main()? { print ${line} }
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "2\n2\n"
 }
 
 test test_returned_context_tail_checks_its_map_literal_against_the_function_contract { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""pure labels(flag: Bool) -> Map[Str?] {
   if flag {
@@ -266,13 +266,13 @@ proc fuzz_main() [] -> Result[List[Str]] {
 }
 for line in fuzz_main()? { print ${line} }
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "2\n1\n"
 }
 
 test test_comprehension_over_a_context_block_of_a_narrowed_optional_iterates_the_payload { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""proc fuzz_main() [] -> Result[List[Str]] {
   try {
@@ -286,13 +286,13 @@ test test_comprehension_over_a_context_block_of_a_narrowed_optional_iterates_the
 }
 for line in fuzz_main()? { print ${line} }
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "2\n"
 }
 
 test test_empty_list_argument_reaches_an_optional_list_parameter_by_name { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""pure first_word(words: List[Str]? = null) -> Bool {
   words != null
@@ -309,13 +309,13 @@ assert first_word(words: [])
 assert held(holder: {words: []})
 print f"{named} {positional} {absent} {nested}"
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "true true false true\n"
 }
 
 test test_narrowed_optional_enum_field_of_a_pattern_binding_is_readable { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""enum Ordering: Str { Older = "lt", Same = "eq" }
 type Installed = {version: Str, ordering: Ordering?}
@@ -357,13 +357,13 @@ print classify(.There(Installed(version: "1", ordering: .Older)))
 print guarded(.There(Installed(version: "1", ordering: .Same)))
 print guarded(.There(Installed(version: "1", ordering: null)))
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "gone\nnone\nholds\nno\ntrue\nfalse\n"
 }
 
 test test_empty_map_literal_reaches_a_map_of_any_in_every_argument_position { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""type Host = {name: Str, vars: Map[Str, Any]}
 pure size(vars: Map[Str, Any]) -> Int {
@@ -392,13 +392,13 @@ print fallback(table).vars.len()
 print conditional(false, table)
 print conditional(true, table)
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "0\n0\n0\n1\n0\n1\n0\n1\n"
 }
 
 test test_match_arm_block_without_a_tail_finishes_a_unit_result_function { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""proc ready(x: Int) -> Result[Int, Error] {
   Ok(x)
@@ -441,13 +441,13 @@ print $rejected
 print $skipped
 print $finished
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "doubled 4\nfine\ntrue\ntrue\ntrue\n"
 }
 
 test test_populated_map_argument_reaches_a_dynamic_map_parameter_by_name { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""pure size(w: Map[Str, Any]) -> Int {
   w.len()
@@ -456,7 +456,7 @@ let named = size(w: {["a"]: 1})
 let positional = size({["a"]: 1})
 print f"{named} {positional}"
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "1 1\n"
 }

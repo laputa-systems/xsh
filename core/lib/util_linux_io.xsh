@@ -2,6 +2,17 @@
 
 use lib.gnu
 
+## Whether musl's character-type locale is byte-oriented: the first non-empty of
+## LC_ALL, LC_CTYPE and LANG decides, only C and POSIX count bytes, and an unset
+## locale is C.UTF-8.
+export proc byte_locale() [env] -> Bool {
+  for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+    let value = env.get(name) ?? ""
+    return value in ["C", "POSIX"] when value != ""
+  }
+  false
+}
+
 proc write_error() [process] -> Unit {
   gnu.error("write error")
   exit 1
@@ -9,6 +20,13 @@ proc write_error() [process] -> Unit {
 
 proc flush_output() [process, io] -> Unit {
   if let Err(_) = io.flush_stdout() { write_error() }
+}
+
+## Names a relative path through the kernel's working directory, which still
+## reaches a directory whose mount was later covered; the evaluator's own
+## working directory is resolved by name.
+export pure process_cwd_path(relative: Bytes) -> Result[Path, Error] {
+  Path.parse_bytes(bytes.concat([b"/proc/self/cwd/", relative]))
 }
 
 ## Writes bytes and flushes stdout; a failed write reports NAME: write error and exits 1.

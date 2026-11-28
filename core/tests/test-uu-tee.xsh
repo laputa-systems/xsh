@@ -5,15 +5,16 @@ pure numbered_input(count: Int) -> Bytes {
 }
 
 # Wait for the temporary reader to close before exec so stdout is already
-# broken. Shell status preserves signal deaths as well as ordinary exits.
+# broken. The reader exits only after the writer's open has returned, because
+# macOS sh does not restart a FIFO open interrupted by SIGCHLD. Shell status preserves signal deaths as well as ordinary exits.
 proc broken_stdout(s: uu.Scene, args: List[Str], input: Bytes, idle = false) [fs, process, env, error] -> Result[uu.Ran] {
   uu.mkfifo(s, "broken-stdout")
   let words = uu.argv(s, "tee", [fp"{word}" for word in args])?
   let setup = if idle {
     uu.mkfifo(s, "idle-input")
-    r"""exec 3<>idle-input; (exec 4<broken-stdout) & reader=$!; exec 4>broken-stdout; wait "$reader"; exec "$@" <idle-input >&4 """
+    r"""exec 3<>idle-input; (exec 4<broken-stdout; read -r _ <&4) & reader=$!; exec 4>broken-stdout; echo >&4; wait "$reader"; exec "$@" <idle-input >&4 """
   } else {
-    r"""(exec 4<broken-stdout) & reader=$!; exec 4>broken-stdout; wait "$reader"; exec "$@" >&4 """
+    r"""(exec 4<broken-stdout; read -r _ <&4) & reader=$!; exec 4>broken-stdout; echo >&4; wait "$reader"; exec "$@" >&4 """
   }
   let out = uu.at(s, "capture-out")
   let err = uu.at(s, "capture-err")
@@ -102,6 +103,8 @@ proc streaming(s: uu.Scene, short_read: Bool) [fs, process, net, env, error, tim
 
 # origin: uutils test_tee::linux_only::test_permission_denied_clean
 test test_uu_tee_linux_only_permission_denied_clean { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no Linux /dev/mem device"); return }
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = uu.scene(ctx)?
   let r = uu.invoke(s, "tee", ["/dev/mem"])?
   uu.fails_with_code(r, 1)
@@ -217,6 +220,7 @@ test test_uu_tee_linux_only_pipe_mode_broken_pipe_only { |ctx|
 
 # origin: uutils test_tee::linux_only::test_space_error_default
 test test_uu_tee_linux_only_space_error_default { |ctx|
+  guard p"/dev/full".exists() else { test.skip("macOS has no /dev/full device"); return }
   let s = uu.scene(ctx)?
   let input = numbered_input(100000)
   let r = uu.invoke(s, "tee", ["tee_file_out_a", "/dev/full"], stdin: input)?
@@ -227,6 +231,7 @@ test test_uu_tee_linux_only_space_error_default { |ctx|
 
 # origin: uutils test_tee::linux_only::test_space_error_exit
 test test_uu_tee_linux_only_space_error_exit { |ctx|
+  guard p"/dev/full".exists() else { test.skip("macOS has no /dev/full device"); return }
   let s = uu.scene(ctx)?
   let input = numbered_input(100000)
   let r = broken_stdout(s, ["--output-error=exit", "tee_file_out_a", "/dev/full"], input)?
@@ -238,6 +243,7 @@ test test_uu_tee_linux_only_space_error_exit { |ctx|
 
 # origin: uutils test_tee::linux_only::test_space_error_exit_nopipe
 test test_uu_tee_linux_only_space_error_exit_nopipe { |ctx|
+  guard p"/dev/full".exists() else { test.skip("macOS has no /dev/full device"); return }
   let s = uu.scene(ctx)?
   let input = numbered_input(100000)
   let r = broken_stdout(s, ["--output-error=exit-nopipe", "tee_file_out_a", "/dev/full"], input)?
@@ -248,6 +254,7 @@ test test_uu_tee_linux_only_space_error_exit_nopipe { |ctx|
 
 # origin: uutils test_tee::linux_only::test_space_error_warn
 test test_uu_tee_linux_only_space_error_warn { |ctx|
+  guard p"/dev/full".exists() else { test.skip("macOS has no /dev/full device"); return }
   let s = uu.scene(ctx)?
   let input = numbered_input(100000)
   let r = broken_stdout(s, ["--output-error=warn", "tee_file_out_a", "/dev/full"], input)?
@@ -258,6 +265,7 @@ test test_uu_tee_linux_only_space_error_warn { |ctx|
 
 # origin: uutils test_tee::linux_only::test_space_error_warn_nopipe_1
 test test_uu_tee_linux_only_space_error_warn_nopipe_1 { |ctx|
+  guard p"/dev/full".exists() else { test.skip("macOS has no /dev/full device"); return }
   let s = uu.scene(ctx)?
   let input = numbered_input(100000)
   let r = broken_stdout(s, ["-p", "tee_file_out_a", "/dev/full"], input)?
@@ -268,6 +276,7 @@ test test_uu_tee_linux_only_space_error_warn_nopipe_1 { |ctx|
 
 # origin: uutils test_tee::linux_only::test_space_error_warn_nopipe_2
 test test_uu_tee_linux_only_space_error_warn_nopipe_2 { |ctx|
+  guard p"/dev/full".exists() else { test.skip("macOS has no /dev/full device"); return }
   let s = uu.scene(ctx)?
   let input = numbered_input(100000)
   let r = broken_stdout(s, ["--output-error", "tee_file_out_a", "/dev/full"], input)?
@@ -278,6 +287,7 @@ test test_uu_tee_linux_only_space_error_warn_nopipe_2 { |ctx|
 
 # origin: uutils test_tee::linux_only::test_space_error_warn_nopipe_3
 test test_uu_tee_linux_only_space_error_warn_nopipe_3 { |ctx|
+  guard p"/dev/full".exists() else { test.skip("macOS has no /dev/full device"); return }
   let s = uu.scene(ctx)?
   let input = numbered_input(100000)
   let r = broken_stdout(s, ["--output-error=warn-nopipe", "tee_file_out_a", "/dev/full"], input)?
@@ -288,6 +298,7 @@ test test_uu_tee_linux_only_space_error_warn_nopipe_3 { |ctx|
 
 # origin: uutils test_tee::linux_only::test_tee_no_more_writeable_1
 test test_uu_tee_linux_only_tee_no_more_writeable_1 { |ctx|
+  guard p"/dev/full".exists() else { test.skip("macOS has no /dev/full device"); return }
   let s = uu.scene(ctx)?
   let input = numbered_input(10)
   let r = uu.invoke(s, "tee", ["/dev/full", "tee_file_out"], stdin: input)?
@@ -299,6 +310,7 @@ test test_uu_tee_linux_only_tee_no_more_writeable_1 { |ctx|
 
 # origin: uutils test_tee::linux_only::test_tee_no_more_writeable_2
 test test_uu_tee_linux_only_tee_no_more_writeable_2 { |ctx|
+  guard p"/dev/full".exists() else { test.skip("macOS has no /dev/full device"); return }
   let s = uu.scene(ctx)?
   let input = numbered_input(10)
   let r = uu.invoke(s, "tee", ["tee_file_out_a", "tee_file_out_b"], stdin: input, stdout: p"/dev/full", stdout_append: true)?
@@ -348,6 +360,7 @@ test test_uu_tee_output_error_presence_only_broken_pipe_unix { |ctx|
 
 # origin: uutils test_tee::test_readonly
 test test_uu_tee_readonly { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = uu.scene(ctx)?
   uu.write(s, "tee_file_out", "world")
   uu.set_mode(s, "tee_file_out", 0o444)

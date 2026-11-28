@@ -1,8 +1,6 @@
 ##! Collects memory block data from a rooted sysfs tree and renders lsmem output.
-##!
-##! All inventory reads stay beneath the supplied root. Rendering preserves
-##! util-linux column, summary, and serialization behavior for the selected mode.
-use lib.gnu as gnu
+use lib.gnu
+use lib.util_linux_io as ul_io
 
 const MEMORY_PATH: RelPath = p"sys/devices/system/memory"
 const CONFIG_PATH: RelPath = p"sys/firmware/memory"
@@ -67,9 +65,7 @@ proc u64_add_small(value: U64, amount: UInt) [error] -> U64 {
 }
 
 proc u64_subtract_one(value: U64) [error] -> U64 {
-  if value.low != 0 {
-    return {high: value.high, low: (value.low - 1) as Word32}
-  }
+  return {high: value.high, low: (value.low - 1) as Word32} when value.low != 0
   let high = if value.high == 0 { WORD_MAX } else { value.high - 1 }
   {high: high as Word32, low: WORD_MAX as Word32}
 }
@@ -94,10 +90,8 @@ pure u32_product_low(left: UInt, right: UInt) -> UInt {
 
 proc u64_multiply(left: U64, right: U64) [error] -> U64 {
   let base: UInt = 65536
-  let left_low = left.low
-  let left_high = left.high
-  let right_low = right.low
-  let right_high = right.high
+  let {low: left_low, high: left_high, ..} = left
+  let {low: right_low, high: right_high, ..} = right
   let left0 = left_low % base
   let left1 = left_low / base
   let right0 = right_low % base
@@ -128,6 +122,10 @@ proc u64_divide(value: U64, divisor: UInt) [error] -> U64Division {
 }
 
 proc u64_from_int(value: Int) [error] -> U64 {
+  guard value >= 0 else {
+    let offset = (value + 9223372036854775807 + 1) as UInt
+    return {high: (2147483648 + offset / WORD_BASE) as Word32, low: (offset % WORD_BASE) as Word32}
+  }
   let number = value as UInt
   {high: (number / WORD_BASE) as Word32, low: (number % WORD_BASE) as Word32}
 }
@@ -154,7 +152,7 @@ proc fail(message: Str) [process, env] -> Unit {
 pure decimal_digits(value: Str) -> Bool {
   return false when value == ""
   for digit in value {
-    if "0123456789".find(digit) == null { return false }
+    return false when "0123456789".find(digit) == null
   }
   true
 }
@@ -163,8 +161,17 @@ pure block_entry(name: Str, prefix: Str) -> Entry? {
   return null when ! name.starts_with(prefix)
   let suffix = name.byte_slice(prefix.byte_len())
   return null when ! decimal_digits(suffix)
-  if let Ok(index) = suffix.parse_int() { return {name: name, index: index} }
-  null
+  var high = 0
+  var low = 0
+  for digit in suffix {
+    let value = "0123456789".find(digit) ?? 0
+    let next = low * 10 + value
+    low = next % 4294967296
+    high = high * 10 + next / 4294967296
+    if high > 4294967295 { high = 4294967295; low = 4294967295; break }
+  }
+  let index = if high < 2147483648 { high * 4294967296 + low } else { -9223372036854775807 - 1 + (high - 2147483648) * 4294967296 + low }
+  {name: name, index: index}
 }
 
 pure memory_version_digit(byte: Int) -> Bool {
@@ -203,10 +210,10 @@ pure memory_version_compare(left: Str, right: Str) -> Int {
   if left_start != 48 and right_start != 48 {
     var tail = index
     while memory_version_digit(memory_byte_at(left_bytes, tail)) {
-      if ! memory_version_digit(memory_byte_at(right_bytes, tail)) { return 1 }
+      return 1 unless memory_version_digit(memory_byte_at(right_bytes, tail))
       tail += 1
     }
-    if memory_version_digit(memory_byte_at(right_bytes, tail)) { return -1 }
+    return -1 when memory_version_digit(memory_byte_at(right_bytes, tail))
   } else if zero_prefix and digit_start < index and (memory_version_digit(left_byte) or memory_version_digit(right_byte)) {
     return memory_version_digit_offset(left_byte) - memory_version_digit_offset(right_byte)
   }
@@ -249,9 +256,9 @@ pure memory_entries(paths: List[RelPath]) -> List[Entry] {
 }
 
 pure hex_digit_byte(value: Int) -> Int? {
-  if value >= 48 and value <= 57 { return value - 48 }
-  if value >= 65 and value <= 70 { return value - 55 }
-  if value >= 97 and value <= 102 { return value - 87 }
+  return value - 48 when value >= 48 and value <= 57
+  return value - 55 when value >= 65 and value <= 70
+  return value - 87 when value >= 97 and value <= 102
   null
 }
 
@@ -267,13 +274,13 @@ proc block_size_value(text: Bytes) [process, env, error] -> U64 {
     negative = (text.byte_at(position) ?? 0) == 45
     position += 1
   }
-  if position + 1 < length and (text.byte_at(position) ?? 0) == 48 and (text.byte_at(position + 1) ?? 0) in [88, 120] { position += 2 }
-  var number: U64 = {high: 0, low: 0}
+  if position + 2 < length and (text.byte_at(position) ?? 0) == 48 and (text.byte_at(position + 1) ?? 0) in [88, 120] and hex_digit_byte(text.byte_at(position + 2) ?? 0) != null { position += 2 }
+  var number: U64 = U64(high: 0, low: 0)
   var found = false
   while position < length {
     let digit = hex_digit_byte(text.byte_at(position) ?? 0)
-    if digit == null { break }
-    let value = (digit ?? 0) as UInt
+    break when digit == null
+    let value = digit as UInt
     let low = number.low * 16 + value
     let carry = low / WORD_BASE
     let high = number.high * 16 + carry
@@ -290,19 +297,44 @@ proc block_size_value(text: Bytes) [process, env, error] -> U64 {
 }
 
 pure decimal_value(text: Str?) -> Int {
-  return 0 when text == null
-  let value = text ?? ""
+  guard let value = text else {
+    return 0
+  }
   var start = 0
   while start < value.byte_len() and " \t\n\r\u{000b}\u{000c}".find(value.byte_slice(start, length: 1)) != null { start += 1 }
   let digits_start = start + (if value.byte_slice(start, length: 1) in ["+", "-"] { 1 } else { 0 })
   var end = digits_start
   while end < value.byte_len() and "0123456789".find(value.byte_slice(end, length: 1)) != null { end += 1 }
   return 0 when end == digits_start
-  if let Ok(parsed) = value.byte_slice(start, length: end - start).parse_int() { parsed } else { 0 }
+  if let Ok(parsed) = value.byte_slice(start, length: end - start).parse_int() {
+    var wrapped = parsed % 4294967296
+    if wrapped < 0 { wrapped += 4294967296 }
+    if wrapped >= 2147483648 { wrapped -= 4294967296 }
+    wrapped
+  } else { 0 }
+}
+
+proc read_attribute(root: FsRoot, attr_path: RelPath) [fs, error] -> Result[Bytes, Error] {
+  let result = root.read_bytes(attr_path)
+  if let Err(failure) = result {
+    if gnu.strerror(failure) == "Invalid cross-device link" {
+      let host = root.host_path()?
+      return fp"{host}/{attr_path}".read_bytes()
+    }
+  }
+  result
 }
 
 proc optional_text(root: FsRoot, attr_path: RelPath) [fs, error] -> Str? {
-  if let Ok(text) = root.read_text(attr_path) { return without_final_newline(text) }
+  if let Ok(raw) = read_attribute(root, attr_path) {
+    var length = raw.len()
+    for at in range(length) { if raw.byte_at(at) == 0 { length = at; break } }
+    let data = raw.slice(0, length:)
+    if let Ok(text) = data.utf8() { return without_final_newline(text) }
+    var ascii_length = 0
+    while ascii_length < data.len() and (data.byte_at(ascii_length) ?? 0) < 128 { ascii_length += 1 }
+    return (data.slice(0, length: ascii_length).utf8() ?? "") + "?"
+  }
   null
 }
 
@@ -310,8 +342,18 @@ pure without_final_newline(text: Str) -> Str {
   if text.ends_with("\n") { text.byte_slice(0, length: text.byte_len() - 1) } else { text }
 }
 
-proc children(root: FsRoot, directory_path: RelPath, label: Str) [fs, process, env, error] -> List[RelPath] {
+type Listing = {children: List[RelPath], enumeration_succeeded: Bool, errno: Int?, error_kind: Str?, state: Str}
+
+proc rooted_listing(root: FsRoot, directory_path: RelPath) [fs, error] -> Result[Listing, Error] {
   let listing = root.children(directory_path, max_entries: 65536)?
+  return Ok(listing) when listing.errno != 18
+  let host = root.host_path()?
+  let target = fs.open_root(fp"{host}/{directory_path}")?
+  target.children(p".", max_entries: 65536)
+}
+
+proc children(root: FsRoot, directory_path: RelPath, label: Str) [fs, process, env, error] -> List[RelPath] {
+  let listing = rooted_listing(root, directory_path)?
   if listing.state != "complete" {
     let detail = if listing.error_kind == null { "" } else { f": {listing.error_kind}" }
     fail(f"Failed to read {label}{detail}")
@@ -320,29 +362,43 @@ proc children(root: FsRoot, directory_path: RelPath, label: Str) [fs, process, e
 }
 
 proc node_id(root: FsRoot, block_path: RelPath, block_name: Str) [fs, process, env, error] -> Int {
-  let block_root = match root.open_root(block_path) {
-    Ok(directory) => directory
-    Err(failure) => {
-      fail(f"Failed to open {block_name}: {gnu.strerror(failure)}")
-      return -1
-    }
+  let host = root.host_path()?
+  let block_root = fs.open_root(fp"{host}/{block_path}") ?? { |failure|
+    fail(f"Failed to open {block_name}: {gnu.strerror(failure)}")
+    return -1
   }
   defer block_root.close()
-  let entries = children(block_root, p".", block_name)
-  for entry_path in entries {
+  let listing = block_root.children(p".", max_entries: 65536)?
+  if listing.state != "complete" {
+    if listing.errno == 13 { fail(f"Failed to open {block_name}: Permission denied") }
+    let detail = if listing.error_kind == null { "" } else { f": {listing.error_kind}" }
+    fail(f"Failed to read {block_name}{detail}")
+  }
+  for entry_path in listing.children {
     let name = entry_path.name()
     continue when ! name.starts_with("node")
     let digits = name.byte_slice(4)
     continue when ! decimal_digits(digits)
-    if let Ok(value) = digits.parse_int() { return value }
+    if let Ok(_) = digits.parse_int() { return decimal_value(digits) }
   }
   -1
 }
 
 proc zone_values(root: FsRoot, block_path: RelPath) [fs, error] -> List[Str] {
   let zones_path: RelPath = fp"{block_path}/valid_zones"
-  match root.read_bytes(zones_path) {
-    Ok(raw) => {
+  let snapshot = root.read_result(zones_path, max_bytes: 1023)?
+  var data = snapshot.data
+  if data == null and snapshot.errno == 18 {
+    let host = root.host_path()?
+    if let Ok(resolved) = fp"{host}/{zones_path}".resolve() {
+      if let Ok(parent) = fs.open_root(resolved.parent()) {
+        defer parent.close()
+        let name = fp"{resolved.name()}".require(RelPath)?
+        data = parent.read_result(name, max_bytes: 1023)?.data
+      }
+    }
+  }
+  if let raw = data {
       var length = raw.len()
       for at in range(length) {
         if (raw.byte_at(at) ?? 0) == 0 { length = at; break }
@@ -351,11 +407,12 @@ proc zone_values(root: FsRoot, block_path: RelPath) [fs, error] -> List[Str] {
       var zones = []
       var start = 0
       for at in range(length + 1) {
-        if at < length and (raw.byte_at(at) ?? 0) != 32 { continue }
+        continue when at < length and (raw.byte_at(at) ?? 0) != 32
         if at > start {
-          let token = match raw.slice(start, length: at - start).utf8() {
-            Ok(text) => text.lower()
-            Err(_) => ""
+          let token = if let Ok(text) = raw.slice(start, length: at - start).utf8() {
+            text.lower()
+          } else {
+            ""
           }
           var zone = "Unknown"
           for known in ZONE_NAMES {
@@ -366,9 +423,7 @@ proc zone_values(root: FsRoot, block_path: RelPath) [fs, error] -> List[Str] {
         start = at + 1
       }
       zones
-    }
-    Err(_) => []
-  }
+  } else { [] }
 }
 
 proc block_attributes(root: FsRoot, entry: Entry, have_config: Bool, have_nodes: Bool, have_zones: Bool) [fs, process, env, error] -> Block {
@@ -378,7 +433,7 @@ proc block_attributes(root: FsRoot, entry: Entry, have_config: Bool, have_nodes:
   var state = "?"
   var removable = false
   var node = -1
-  var zones: List[Str] = []
+  var zones = []
   var configured = false
   var memmap_on_memory = false
   if have_config {
@@ -402,27 +457,32 @@ proc block_attributes(root: FsRoot, entry: Entry, have_config: Bool, have_nodes:
 }
 
 pure mergeable(current: Block, next: Block, inventory: Inventory, split: List[Str], all: Bool) -> Bool {
-  return false when all or current.index + current.count != next.index
-  if "STATE" in split and current.state != next.state { return false }
-  if "REMOVABLE" in split and current.removable != next.removable { return false }
-  if "NODE" in split and inventory.have_nodes and current.node != next.node { return false }
+  return false when all or current.index > 9223372036854775807 - current.count or current.index + current.count != next.index
+  return false when "STATE" in split and current.state != next.state
+  return false when "REMOVABLE" in split and current.removable != next.removable
+  return false when "NODE" in split and inventory.have_nodes and current.node != next.node
   if "ZONES" in split and inventory.have_zones {
     return false when current.zones.len() != next.zones.len()
     for index in range(current.zones.len()) {
       if current.zones[index] == "Unknown" or current.zones[index] != next.zones[index] { return false }
     }
   }
-  if "CONFIGURED" in split and current.configured != next.configured { return false }
+  return false when "CONFIGURED" in split and current.configured != next.configured
   if "MEMMAP-ON-MEMORY" in split and current.memmap_on_memory != next.memmap_on_memory { return false }
   true
 }
 
 proc inventory_blocks(root: FsRoot, entries: List[Entry], config_entries: List[Entry], block_size: U64, have_config: Bool, have_nodes: Bool, have_zones: Bool, split: List[Str], all: Bool, include_summary: Bool) [fs, process, env, error] -> Inventory {
-  var inventory: Inventory = {
-    block_size: block_size, online_bytes: {high: 0, low: 0}, offline_bytes: {high: 0, low: 0},
-    have_nodes: have_nodes, have_zones: have_zones, have_config: have_config,
-    memmap_parameter: null, blocks: [],
-  }
+  var inventory: Inventory = Inventory(
+    block_size:,
+    online_bytes: {high: 0, low: 0},
+    offline_bytes: {high: 0, low: 0},
+    have_nodes:,
+    have_zones:,
+    have_config:,
+    memmap_parameter: null,
+    blocks: [],
+  )
   let selected = if have_config { config_entries } else { entries }
   for entry in selected {
     let block = block_attributes(root, entry, have_config, have_nodes, have_zones)
@@ -442,41 +502,69 @@ proc inventory_blocks(root: FsRoot, entries: List[Entry], config_entries: List[E
   inventory
 }
 
-## Reads the memory block inventory and optional summary parameter beneath root.
-export proc collect(root: FsRoot, split: List[Str], all: Bool, include_summary: Bool) [fs, process, env, error] -> Inventory {
-  let memory_path = MEMORY_PATH
-  let directory = match root.metadata(memory_path) {
-    Ok(metadata) => metadata
+## Exits with util-linux's diagnostic unless root holds a readable memory block directory.
+export proc require_memory_root(root_path: Path) [fs, process, env, error] {
+  let root = fs.open_root(root_path) ?? { |failure| gnu.error(f"cannot open /{MEMORY_PATH}: {gnu.strerror(failure)}"); exit 1 }
+  let rooted_directory = root.metadata(MEMORY_PATH)
+  let directory = if let Err(failure) = rooted_directory {
+    if gnu.strerror(failure) == "Invalid cross-device link" { match fp"{root_path}/{MEMORY_PATH}".resolve() { Ok(target) => target.metadata(), Err(resolve_failure) => Err(resolve_failure) } } else { rooted_directory }
+  } else { rooted_directory }
+  root.close()
+  match directory {
     Err(failure) => {
-      fail(f"cannot open /sys/devices/system/memory: {gnu.strerror(failure)}")
-      return {block_size: {high: 0, low: 0}, online_bytes: {high: 0, low: 0}, offline_bytes: {high: 0, low: 0}, have_nodes: false, have_zones: false, have_config: false, memmap_parameter: null, blocks: []}
+      let detail = gnu.strerror(failure)
+      if detail == "Permission denied" { gnu.error("This system does not support memory blocks"); exit 1 }
+      gnu.error(f"cannot open /{MEMORY_PATH}: {detail}"); exit 1
     }
+    Ok(value) => { guard value.kind == "dir" else { gnu.error(f"cannot open /{MEMORY_PATH}: Not a directory"); exit 1 } }
+  }
+}
+
+## Reads the memory block inventory and optional summary parameter beneath root.
+export proc collect(root_path: Path, split: List[Str], all: Bool, include_summary: Bool) [fs, process, env, error] -> Inventory {
+  let root = fs.open_root(root_path) ?? { |failure| fail(f"cannot open /{MEMORY_PATH}: {gnu.strerror(failure)}"); return {block_size: {high: 0, low: 0}, online_bytes: {high: 0, low: 0}, offline_bytes: {high: 0, low: 0}, have_nodes: false, have_zones: false, have_config: false, memmap_parameter: null, blocks: []} }
+  defer root.close()
+  let memory_path = MEMORY_PATH
+  let rooted_directory = root.metadata(memory_path)
+  let memory_directory = if let Err(failure) = rooted_directory {
+    if gnu.strerror(failure) == "Invalid cross-device link" { match fp"{root_path}/{memory_path}".resolve() { Ok(target) => target.metadata(), Err(resolve_failure) => Err(resolve_failure) } } else { rooted_directory }
+  } else { rooted_directory }
+  let directory = memory_directory ?? { |failure|
+    fail(f"cannot open /sys/devices/system/memory: {gnu.strerror(failure)}")
+    return {block_size: {high: 0, low: 0}, online_bytes: {high: 0, low: 0}, offline_bytes: {high: 0, low: 0}, have_nodes: false, have_zones: false, have_config: false, memmap_parameter: null, blocks: []}
   }
   if directory.kind != "dir" { fail("cannot open /sys/devices/system/memory: Not a directory") }
   let block_size_path: RelPath = fp"{MEMORY_PATH}/block_size_bytes"
-  let supports_memory_blocks = match root.exists(block_size_path) {
-    Ok(exists) => exists
-    Err(_) => false
+  let block_size_contents = read_attribute(root, block_size_path) ?? { |failure|
+    let detail = gnu.strerror(failure)
+    if detail in ["No such file or directory", "Invalid cross-device link"] { fail("This system does not support memory blocks") }
+    fail(f"failed to read memory block size: {detail}")
+    b""
   }
-  if ! supports_memory_blocks { fail("This system does not support memory blocks") }
-  let block_size_contents = match root.read_bytes(block_size_path) {
-    Ok(text) => text
-    Err(failure) => {
-      fail(f"failed to read memory block size: {gnu.strerror(failure)}")
-      b""
-    }
+  var no_digits = true
+  for at in range(block_size_contents.len()) {
+    let byte = block_size_contents.byte_at(at) ?? 0
+    break when byte == 0
+    if byte not in [9, 10, 11, 12, 13, 32] { no_digits = false; break }
   }
-  if block_size_contents.is_empty() { fail("failed to read memory block size") }
+  if no_digits {
+    let zones = fp"{root_path}/{MEMORY_PATH}/memory0/valid_zones"
+    let detail = if zones.exists() ?? false { "No error information" } else { "No such file or directory" }
+    fail(f"failed to read memory block size: {detail}")
+  }
   let block_size = block_size_value(block_size_contents)
   let memory_paths = children(root, memory_path, "/sys/devices/system/memory")
   let entries = memory_entries(memory_paths)
   if entries.is_empty() {
-    let root_path = root.host_path()?.display()
-    let separator = if root_path.ends_with("/") { "" } else { "/" }
-    fail(f"Failed to read {root_path}{separator}{MEMORY_PATH}: no numeric memory entries")
+    let host_root = root.host_path()?.display()
+    let separator = if host_root.ends_with("/") { "" } else { "/" }
+    fail(f"Failed to read {host_root}{separator}{MEMORY_PATH}: no numeric memory entries")
   }
-  let have_config = root.exists(p"sys/firmware/memory/memory0")?
-  let config_paths = if have_config { children(root, p"sys/firmware/memory", "/sys/firmware/memory") } else { [] }
+  let firmware_listing = rooted_listing(root, p"sys/firmware/memory")
+  let firmware_root = root.host_path()?
+  let config_zero = fp"{firmware_root}/sys/firmware/memory/memory0"
+  let have_config = (config_zero.is_dir() ?? false) and (if let Ok(listing) = firmware_listing { listing.state == "complete" } else { false })
+  let config_paths = if have_config { if let Ok(listing) = firmware_listing { listing.children } else { [] } } else { [] }
   let config_entries = memory_entries(config_paths)
   if have_config and config_entries.is_empty() { fail("Failed to read /sys/firmware/memory") }
   var have_nodes = false
@@ -485,40 +573,42 @@ export proc collect(root: FsRoot, split: List[Str], all: Bool, include_summary: 
     let entry_path = fp"{entry.name}".require(RelPath)?
     let block_path: RelPath = fp"{MEMORY_PATH}/{entry_path}"
     if ! have_nodes and node_id(root, block_path, entry.name) != -1 { have_nodes = true }
-    if ! have_zones and root.exists(fp"{block_path}/valid_zones")? { have_zones = true }
+    if ! have_zones and (fp"{root_path}/{block_path}/valid_zones".exists() ?? false) { have_zones = true }
   }
   inventory_blocks(root, entries, config_entries, block_size, have_config, have_nodes, have_zones, split, all, include_summary)
 }
 
 pure exclusive_options(argv: List[Str]) -> List[Str] {
-  var names: List[Str] = []
   var index = 0
   var end_options = false
-  while index < argv.len() {
-    let word = argv[index]
-    index += 1
-    if end_options { continue }
-    if word == "--" { end_options = true; continue }
-    if word.starts_with("--") {
-      let parts = word.byte_slice(2).split("=", maxsplit: 1)
-      let name = parts[0]
-      if name == "all" { names += ["all"] }
-      if name == "split" { names += ["split"]; if parts.len() == 1 { index += 1 } }
-      if name == "json" { names += ["json"] }
-      if name == "pairs" { names += ["pairs"] }
-      if name == "raw" { names += ["raw"] }
-      if name in ["output", "sysroot"] and parts.len() == 1 { index += 1 }
-      continue
-    }
-    if word.starts_with("-") and word != "-" {
-      let flags = word.byte_slice(1)
-      for flag in flags {
-        if flag == "a" { names += ["all"] }
-        if flag == "J" { names += ["json"] }
-        if flag == "P" { names += ["pairs"] }
-        if flag == "r" { names += ["raw"] }
-        if flag == "S" { names += ["split"]; if flags.byte_len() == 1 { index += 1 }; break }
-        if flag in ["o", "s"] { if flags.byte_len() == 1 { index += 1 }; break }
+  let names: List[Str] = collect {
+    while index < argv.len() {
+      let word = argv[index]
+      index += 1
+      continue when end_options
+      if word == "--" { end_options = true; continue }
+      if word.starts_with("--") {
+        let parts = word.byte_slice(2).split("=", maxsplit: 1)
+        let name = parts[0]
+        yield "all" when name == "all"
+        if name == "split" { yield "split"; if parts.len() == 1 { index += 1 } }
+        yield "json" when name == "json"
+        yield "pairs" when name == "pairs"
+        yield "raw" when name == "raw"
+        if name in ["output", "sysroot"] and parts.len() == 1 { index += 1 }
+        continue
+      }
+      if word.starts_with("-") and word != "-" {
+        let flags = word.byte_slice(1)
+        for flag in flags {
+          break when flag in ["h", "V"]
+          yield "all" when flag == "a"
+          yield "json" when flag == "J"
+          yield "pairs" when flag == "P"
+          yield "raw" when flag == "r"
+          if flag == "S" { yield "split"; if flags.byte_len() == 1 { index += 1 }; break }
+          if flag in ["o", "s"] { if flags.byte_len() == 1 { index += 1 }; break }
+        }
       }
     }
   }
@@ -541,7 +631,7 @@ export proc check_exclusive(argv: List[Str]) [process, env] {
 }
 
 ## Resolves table and summary emission from the original argument order.
-export proc modes(argv: List[Str]) [process, env] -> Modes {
+export proc modes(argv: List[Str]) [process, env, error] -> Modes {
   var table = true
   var summary = true
   var index = 0
@@ -549,8 +639,10 @@ export proc modes(argv: List[Str]) [process, env] -> Modes {
   while index < argv.len() {
     let word = argv[index]
     index += 1
-    if end_options { continue }
+    continue when end_options
     if word == "--" { end_options = true; continue }
+    break when word in ["--help", "--version", "-h", "-V"]
+    check_exclusive(argv[..index])
     if word.starts_with("--") {
       let parts = word.byte_slice(2).split("=", maxsplit: 1)
       let name = parts[0]
@@ -575,46 +667,56 @@ export proc modes(argv: List[Str]) [process, env] -> Modes {
   {table: table, summary: summary}
 }
 
-## Selects output columns from explicit output, environment output, or defaults.
-export proc columns(opts: Options, env_columns: Str?) [process, env] -> List[Str] {
-  var selected = if opts.output_all { COLUMN_NAMES } else { DEFAULT_COLUMNS }
-  var output = ""
-  if opts.output != null { output = opts.output ?? "" } else if env_columns != null { output = env_columns ?? "" } else { return selected }
-  let text = output
-  let append = text.starts_with("+")
-  let names = if append { text.byte_slice(1).split(",") } else { text.split(",") }
-  if names.is_empty() or names[0] == "" { gnu.error("unknown column: "); exit 1 }
-  if ! append { selected = [] }
-  for name in names {
+proc column_list(text: Bytes, initial: List[Str], limit: Int) [process, env, io] -> List[Str] {
+  if text.is_empty() { exit 1 }
+  var selected = initial
+  var begin = null
+  let length = text.len()
+  for position in range(length) {
+    let start = begin ?? position
+    begin = start
+    var end = null
+    if text.byte_at(position) == 44 { end = position }
+    if position + 1 == length { end = length }
+    let stop = end ?? -1
+    continue when stop < 0
+    if stop <= start { exit 1 }
+    if selected.len() >= limit { exit 1 }
+    let name = text.slice(start, length: stop - start).utf8() ?? ""
     var found = false
     for column in COLUMN_NAMES {
-      if name.upper() == column { selected += [column]; found = true; break }
+      if name.byte_len() == name.count_chars() and name.upper() == column { selected += [column]; found = true; break }
     }
-    if ! found { gnu.error(f"unknown column: {name}"); exit 1 }
-    if selected.len() > 17 { gnu.error("too many columns specified, the limit is 17"); exit 1 }
+    if ! found {
+      ul_io.write_diagnostic_bytes(bytes.concat([bytes.from_text(f"{gnu.prog()}: unknown column: "), text.slice(start, length: length - start), b"\n"]))
+      exit 1
+    }
+    begin = null
   }
   selected
+}
+
+## Selects output columns from explicit output, environment output, or defaults.
+export proc columns(opts: Options, env_columns: Bytes?, raw: List[gnu.RawArgument]) [process, env, io] -> List[Str] {
+  let selected = if opts.output_all { COLUMN_NAMES } else { DEFAULT_COLUMNS }
+  let data: Bytes = if opts.output != null { gnu.argument_bytes(opts.output, raw) } else if env_columns != null { env_columns } else { return selected }
+  if data.is_empty() { exit 1 }
+  let append = data.starts_with(b"+")
+  column_list(if append { data.slice(1, length: data.len() - 1) } else { data }, if append { selected } else { [] }, 18)
 }
 
 ## Selects which attributes prevent adjacent memory blocks from merging.
-export proc split_columns(opts: Options, output_columns: List[Str]) [process, env] -> List[Str] {
-  if opts.split == null { return output_columns }
-  let text = opts.split ?? ""
-  return [] when text.lower() == "none"
-  var selected = []
-  for name in text.split(",") {
-    var found = false
-    for column in COLUMN_NAMES {
-      if name.upper() == column { selected += [column]; found = true; break }
-    }
-    if ! found { gnu.error(f"unknown column: {name}"); exit 1 }
-    if selected.len() > 8 { gnu.error("too many columns specified, the limit is 8 columns"); exit 1 }
+export proc split_columns(opts: Options, output_columns: List[Str], raw: List[gnu.RawArgument]) [process, env, io] -> List[Str] {
+  guard let text = opts.split else {
+    return output_columns
   }
-  selected
+  return [] when text.lower() == "none"
+  let data = gnu.argument_bytes(text, raw)
+  column_list(if text.starts_with("+") { data.slice(1, length: data.len() - 1) } else { data }, [], 9)
 }
 
 pure block_number(block: Block) -> Str {
-  if block.count == 1 { return f"{block.index}" }
+  return f"{block.index}" when block.count == 1
   f"{block.index}-{block.index + block.count - 1}"
 }
 
@@ -634,7 +736,7 @@ pure hex_value(value: UInt, width: Int) -> Str {
   var text = ""
   let digits = "0123456789abcdef"
   while number > 0 {
-    let digit: Int = number % 16
+    let digit = number % 16
     text = digits.byte_slice(digit, length: 1) + text
     number /= 16
   }
@@ -647,7 +749,7 @@ pure u64_hex(value: U64) -> Str {
 }
 
 proc u64_decimal(value: U64) [error] -> Str {
-  if value.high == 0 and value.low == 0 { return "0" }
+  return "0" when value.high == 0 and value.low == 0
   var number = value
   var text = ""
   while number.high != 0 or number.low != 0 {
@@ -660,7 +762,7 @@ proc u64_decimal(value: U64) [error] -> Str {
 }
 
 proc u64_signed_decimal(value: U64) [error] -> Str {
-  if value.high < 2147483648 { return u64_decimal(value) }
+  return u64_decimal(value) when value.high < 2147483648
   let magnitude = u64_add_small({high: (WORD_MAX - value.high) as Word32, low: (WORD_MAX - value.low) as Word32}, 1)
   "-" + u64_decimal(magnitude)
 }
@@ -668,7 +770,7 @@ proc u64_signed_decimal(value: U64) [error] -> Str {
 proc lsmem_size(value: U64) [error] -> Str {
   var whole = value
   var exponent = 0
-  var fraction: U64 = {high: 0, low: 0}
+  var fraction: U64 = U64(high: 0, low: 0)
   var place: UInt = 1
   while exponent < 6 and (whole.high != 0 or whole.low >= 1024) {
     let division = u64_divide(whole, 1024)
@@ -679,9 +781,14 @@ proc lsmem_size(value: U64) [error] -> Str {
   }
   var tenths: UInt = 0
   if exponent > 0 {
-    var fractional_digit = fraction
-    for _ in range(exponent - 1) { fractional_digit = u64_divide(fractional_digit, 1024).quotient }
-    tenths = (fractional_digit.low + 50) / 100
+    var scaled = u64_multiply_small(fraction, 10)
+    var remainder: UInt = 0
+    for _ in range(exponent) {
+      let division = u64_divide(scaled, 1024)
+      scaled = division.quotient
+      remainder = division.remainder
+    }
+    tenths = scaled.low + (if remainder >= 512 { 1 } else { 0 })
   }
   if tenths == 10 { whole = u64_add_small(whole, 1); tenths = 0 }
   let integer = u64_decimal(whole)
@@ -707,11 +814,12 @@ proc block_value(inventory: Inventory, block: Block, column: Str, byte_mode: Boo
 
 proc block_json_value(inventory: Inventory, block: Block, column: Str, byte_mode: Bool) [error] -> Str? {
   if column == "REMOVABLE" { return if block.state == "online" and block.removable { "true" } else { "false" } }
-  if column == "ZONES" and inventory.have_zones and block.zones.is_empty() { return null }
+  return null when column == "ZONES" and inventory.have_zones and block.zones.is_empty()
   let value = block_value(inventory, block, column, byte_mode)
-  if value == null { return null }
-  let text = value ?? ""
-  if column == "NODE" or (column == "SIZE" and byte_mode) { return text }
+  guard let text = value else {
+    return null
+  }
+  return text when column == "NODE" or (column == "SIZE" and byte_mode)
   json.encode(text)?
 }
 
@@ -734,11 +842,15 @@ proc table_text(inventory: Inventory, output_columns: List[Str], opts: Options) 
   for row in rows {
     for index in range(shown.len()) { widths[index] = wider(widths[index], row[index].byte_len()) }
   }
+  for index in range(shown.len()) {
+    if opts.noheadings and shown[index] == "SIZE" { widths[index] = wider(widths[index], 5) }
+  }
   var natural_width = 0
   for width in widths { natural_width += width }
   if widths.len() > 1 { natural_width += widths.len() - 1 }
   if unix.tty_attrs(1) is Ok(_) {
-    let terminal_width = unix.window_size(1)?.cols
+    let cols = unix.window_size(1)?.cols
+    let terminal_width = if cols == 0 { 80 } else { cols }
     if natural_width < terminal_width {
       for index in range(shown.len()) {
         if shown[index] == "SIZE" { widths[index] = wider(widths[index], 5) }
@@ -747,19 +859,31 @@ proc table_text(inventory: Inventory, output_columns: List[Str], opts: Options) 
   }
   var output = ""
   if ! opts.noheadings {
-    var headings = []
-    for index in range(shown.len()) {
-      let column = shown[index]
-      headings += [if column == "RANGE" { if index == shown.len() - 1 { column } else { pad_right(column, widths[index]) } } else { pad_left(column, widths[index]) }]
+    let headings = collect {
+      for index in range(shown.len()) {
+        let column = shown[index]
+        yield if column == "RANGE" {
+          if index == shown.len() - 1 { column } else { pad_right(column, widths[index]) }
+        } else {
+          pad_left(column, widths[index])
+        }
+      }
     }
     output += headings.join(" ") + "\n"
   }
   for row in rows {
-    var cells = []
-    for index in range(shown.len()) {
-      let column = shown[index]
-      let cell = if column == "RANGE" { if index == shown.len() - 1 { row[index] } else { pad_right(row[index], widths[index]) } } else if index == shown.len() - 1 and row[index] == "" { "" } else { pad_left(row[index], widths[index]) }
-      cells += [cell]
+    let cells = collect {
+      for index in range(shown.len()) {
+        let column = shown[index]
+        let cell = if column == "RANGE" {
+          if index == shown.len() - 1 { row[index] } else { pad_right(row[index], widths[index]) }
+        } else if index == shown.len() - 1 and row[index] == "" {
+          ""
+        } else {
+          pad_left(row[index], widths[index])
+        }
+        yield cell
+      }
     }
     output += cells.join(" ") + "\n"
   }
@@ -792,19 +916,35 @@ proc pairs_text(inventory: Inventory, output_columns: List[Str], opts: Options) 
   output
 }
 
-proc json_text(inventory: Inventory, output_columns: List[Str], opts: Options) [error] -> Str {
+proc json_text(inventory: Inventory, output_columns: List[Str], opts: Options, mode: Str) [error] -> Str {
   let shown = [column for column in output_columns if inventory.have_config or column not in ["CONFIGURED", "MEMMAP-ON-MEMORY"]]
+  if mode in ["compact", "lines"] {
+    var rows = []
+    for block in inventory.blocks {
+      let fields: List[Str] = collect {
+        for column in shown {
+          let key = json.encode(column.lower())?
+          let value = block_json_value(inventory, block, column, opts.bytes) ?? "null"
+          yield f"{key}:{value}"
+        }
+      }
+      rows += ["{" + fields.join(",") + "}"]
+    }
+    return rows.join("\n") + (if rows.is_empty() { "" } else { "\n" }) when mode == "lines"
+    return "{\"memory\":[\n" + rows.join(",\n") + (if rows.is_empty() { "" } else { "\n" }) + "]}\n"
+  }
   var output = "{\n   \"memory\": ["
   if ! inventory.blocks.is_empty() { output += "\n" }
   for block_index in range(inventory.blocks.len()) {
     let block = inventory.blocks[block_index]
     if block_index == 0 { output += "      {\n" } else { output += "{\n" }
-    var fields = []
-    for column in shown {
-      let value = block_json_value(inventory, block, column, opts.bytes)
-      let key = json.encode(column.lower())?
-      let encoded = value ?? "null"
-      fields += [f"         {key}: {encoded}"]
+    let fields = collect {
+      for column in shown {
+        let value = block_json_value(inventory, block, column, opts.bytes)
+        let key = json.encode(column.lower())?
+        let encoded = value ?? "null"
+        yield f"         {key}: {encoded}"
+      }
     }
     output += fields.join(",\n") + "\n      }"
     if block_index + 1 < inventory.blocks.len() { output += "," } else { output += "\n" }
@@ -814,7 +954,7 @@ proc json_text(inventory: Inventory, output_columns: List[Str], opts: Options) [
 }
 
 proc summary_value(value: U64, byte_mode: Bool) [error] -> Str {
-  if byte_mode { return u64_signed_decimal(value) }
+  return u64_signed_decimal(value) when byte_mode
   lsmem_size(value)
 }
 
@@ -830,7 +970,7 @@ proc summary_text(inventory: Inventory, byte_mode: Bool) [error] -> Str {
   }
   if inventory.memmap_parameter != null {
     let label = "Memmap on memory parameter:"
-    let value = inventory.memmap_parameter ?? ""
+    let value = inventory.memmap_parameter
     let width = if byte_mode { 15 } else { 5 }
     output += f"{pad_right(label, 32)} {pad_left(value, width)}\n"
   }
@@ -838,10 +978,13 @@ proc summary_text(inventory: Inventory, byte_mode: Bool) [error] -> Str {
 }
 
 ## Renders the requested table format and summary as one output string.
-export proc render(inventory: Inventory, opts: Options, columns: List[Str], modes: Modes) [process, error] -> Str {
+export proc render(inventory: Inventory, opts: Options, columns: List[Str], modes: Modes) [process, env, error] -> Str {
   var output = ""
   if modes.table {
-    if opts.json { output = json_text(inventory, columns, opts) } else if opts.pairs { output = pairs_text(inventory, columns, opts) } else if opts.raw { output = raw_text(inventory, columns, opts) } else { output = table_text(inventory, columns, opts) }
+    let shown = [column for column in columns if inventory.have_config or column not in ["CONFIGURED", "MEMMAP-ON-MEMORY"]]
+    if ! shown.is_empty() {
+      if opts.json { output = json_text(inventory, columns, opts, env.get("LIBSMARTCOLS_JSON") ?? "") } else if opts.pairs { output = pairs_text(inventory, columns, opts) } else if opts.raw { output = raw_text(inventory, columns, opts) } else { output = table_text(inventory, columns, opts) }
+    }
     if modes.summary { output += "\n" }
   }
   if modes.summary { output += summary_text(inventory, opts.bytes) }
