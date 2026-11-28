@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 199
+Next: 200
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,42 +10,6 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
-
-### XSH-198 · P2 · macOS children inherit descriptors other threads are creating
-
-- **Area:** Runtime processes, macOS
-- **Where:** `Command::spawn` in `src/runtime/spawn.rs` (the macOS `pre_exec` + `execve` path); descriptor creation through the standard library and `src/modules/net`
-- **Problem:** macOS has no atomic close-on-exec for `pipe` or `socket`, so a descriptor created on one thread is inheritable until its `FD_CLOEXEC` is set. A child forked on another thread in that window inherits it. Reproduced at `1f738519f` on macOS 27.2 arm64: running `core/tests/test-uu-sort-2.xsh::test_uu_sort_merge_batch_size_with_limit` (a `sort` under `ulimit -n 7`) beside the network tests with `xsht test --exact-ids-file` failed in one of three runs with `sort: cannot read: ...: Too many open files`, and in the full native suite in three of four runs; alone it passed 10 of 10, and beside 528 process tests without sockets 3 of 3. A diagnostic `ls -l /dev/fd` in that child showed an inherited socket at descriptor 12. Linux creates these descriptors with `O_CLOEXEC` and is unaffected.
-- **Recommendation:** Spawn on macOS with `posix_spawn` and `POSIX_SPAWN_CLOEXEC_DEFAULT`, mapping the intended stdio and any explicitly passed descriptors through file actions, so nothing else crosses `exec`; keep the `pre_exec` path only where hooks require it and close inherited descriptors there. Regression: the sort limit test beside the network tests, repeated, and a child that lists `/dev/fd` while another thread opens sockets.
-- **Fix with:** root-cause
-- **Effort:** M
-
-### XSH-193 · P2 · Errors raised inside a `module.load` program render against the loading program's sources
-
-- **Area:** Runtime modules, diagnostics
-- **Where:** `DynamicLoadWorkspace` in `src/loader.rs` (fresh `SourceMap` per workspace, so loaded source IDs restart at 0); `indexed_assertion_failed` in `src/runtime/eval/lowered_run/indexed_run/values.rs` (formats the expression text from `Evaluator::sources`, the entry program's map)
-- **Problem:** A failure inside a loaded module is reported with the entry file's name and line, and assertion messages quote the entry file's text at the loaded file's offsets. Reproduction: `loaded.xsh` holds `##! Fails at run time.` / `## Asserts a false condition.` / `export proc execute() -> Int { assert 1 > 2, "too small"; 1 }` (on separate lines); `main.xsh` declares `type Runner = module { export proc execute() -> Int }`, then `let loaded = module.load(p"DIR/loaded.xsh")?.require(Runner)?` and `print ${loaded.execute()}`. It prints `assertion failed: repos: too small` at `main.xsh:4:39`; it should print `assertion failed: 1 > 2: too small` at `loaded.xsh:5`.
-- **Recommendation:** Give loaded programs source IDs disjoint from the entry program's and register their sources where runtime errors are rendered, and format assertion text from the running frame's program (`execution.program().sources()`). Add a native test asserting the message and the reported file and line.
-- **Fix with:** error-model
-- **Effort:** M
-
-### XSH-194 · P2 · A callable-valued export required through a module contract fails to build
-
-- **Area:** Runtime modules, lowering
-- **Where:** module-call lowering (`ExprModuleCall`) in `src/runtime/eval/lower.rs`
-- **Problem:** `q.xsh` exports `export let quadrupler = quadruple` for a private `pure quadruple(value: Int) -> Int`. `type Quadrupling = module { export let quadrupler: pure(value: Int) -> Int }`, `let loaded = module.load(p"DIR/q.xsh")?.require(Quadrupling)?` and `print ${loaded.quadrupler(3)}` fails with `compact.indexed-build ... ground callable has no resolved lexical function identity for ExprModuleCall`; it should print `12`.
-- **Recommendation:** Lower a call through a required callable-valued export as a call of the exported value, or resolve its lexical identity from the loaded program's export, with a native test calling the export through the contract.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-195 · P3 · Records from an earlier `module.load` call into the reloaded program
-
-- **Area:** Runtime modules, semantics
-- **Where:** dynamic function table in `src/runtime/eval/lowered_run.rs` (entries are keyed by `dynamic:{key}` and overwritten on reload)
-- **Problem:** Loading a module, rewriting its file, and loading it again makes the first record's functions call the new program: with `version()` returning 1 and then 2, `print "${first.version()} ${second.version()}"` prints `2 2`. The SPEC says only that a changed file is loaded again, so whether an earlier record keeps its program is unspecified.
-- **Recommendation:** Keep each record bound to the program it was loaded from (`1 2`), since a record is a value and should not change after it is created; state the rule in the SPEC's module-loading section and add a native test.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-145 · P2 · Credential and module paths come from the caller's environment in shipped code
 
@@ -187,8 +151,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Runtime modules, performance
 - **Where:** `prepare_dynamic_module` in `src/runtime/eval/lowered_run.rs`
-- **Problem:** Distinct `module.load` preparations reuse unchanged imports' parsed and checked forms, but still lower each import's top level and functions for every importing program. O4 measurement gate (2026-11-24, busy host): Verification build at `fadb38504`, temporary `Instant` instrumentation, one successful run per workload. `load3 with 10`: imported function lowering 0.021240 s of 0.092873 s total lower (22.9%); function index 0.000753 s, encoding 0.006767 s, top level 0.000340 s, driver encoding 0.000541 s, finish 0.054995 s. `load2 20 distinct`: imports 0.031572 s of 0.164049 s (19.2%); root functions 0.003128 s, index 0.001353 s, encoding 0.012529 s, top level 0.001371 s, driver encoding 0.001687 s, finish 0.096638 s. Other preparation, including selection, is in the unclassified remainder. M1 fetch completed with 104 of 104 dynamic loads having empty scheme-callable tables; its import lowering was 0.101004 s of 0.539133 s. Both probes miss the required 35% import-lowering gate, so O4 body caching was not implemented. Finish dominates these measurements; investigate its verifier and decoding work before revisiting the design. Measurements: docs/measurements/XSH-188.md. O4 scheme attribution (2026-11-24): At `f4357dc0`, a host verification build with temporary counters loaded `load3 with 10` successfully in five processes. Each of the 50 dynamic loads had 69 ground functions, **zero schemes, zero scheme instantiations, zero generic body facts and zero scheme callable relationships**. The earlier 56.693 µs per function is the enclosing `verify_schemes::verify` phase, not a cost per inferred scheme. The `pm/make.xsh` functions use concrete parameter types. Per load, the instrumented phase counted 43,244 charged work units, 726 charged type-clone traversals, 9,255 explicit `Arc::clone` calls in producer verification, four instrumented type-match calls, zero instrumented module signature-index lookups, and 6,028 decoder owner-range comparisons. These counts do not cover every type comparison, clone or signature lookup. In a further process, the first `ProducerProof::finish` obligation drain took 3.50–4.37 ms of 3.81–4.71 ms in `producers::verify` per load. Timings include instrumentation and host noise. The probe has no schemes to reverify; a per-scheme cost is undefined. Real-workload attribution (2026-11-24, master `9dab2ab3c` verification build): `xsht profile` of Laputa's offline `pm repo plan --all` charges 1.78 s of a 3.04 s critical path to `load_recipe_module`; its 104 `module.load` preparations spent 646 ms checking, 820 ms lowering and verifying and 86 ms parsing. Twenty one-constant probe modules that import `pm.make`, `pm.target`, `pm.types` and `pm.util` cost 6.6 ms checking and 21.3 ms lowering each, against 0.1 ms and 0.02 ms for the same modules without imports, so nearly all of a small recipe's preparation is its imports. A frame-pointer profile of eighty such loads puts 73% in `FullBuilder::build_compact`: 41% in verification (25% in `ProducerProof::finish`) and 29% in function lowering; checking is 22%. Reusing verified imports therefore needs to cover verification, not only import lowering.
-- **Progress (2026-11-24):** `64f8d4040` lowers and verifies only the import functions a loaded module can reach (name words in reachable code, `alias.name` references, whole modules whose namespace escapes as a value), and keeps earlier entries out of the dynamic load workspace: Laputa world plan -20.4% instructions, 80-load probe -70.6%, identical plan. Linking imports to cached prepared programs is blocked by the verifier: `ExternalCall` accepts only stdlib-registry effects, and each import's callables must be functions of the same program.
+- **Problem:** Distinct `module.load` preparations reuse unchanged imports' parsed and checked forms, but still lower each import's top level and functions for every importing program. O4 measurement gate (2026-11-24, busy host): Verification build at `fadb38504`, temporary `Instant` instrumentation, one successful run per workload. `load3 with 10`: imported function lowering 0.021240 s of 0.092873 s total lower (22.9%); function index 0.000753 s, encoding 0.006767 s, top level 0.000340 s, driver encoding 0.000541 s, finish 0.054995 s. `load2 20 distinct`: imports 0.031572 s of 0.164049 s (19.2%); root functions 0.003128 s, index 0.001353 s, encoding 0.012529 s, top level 0.001371 s, driver encoding 0.001687 s, finish 0.096638 s. Other preparation, including selection, is in the unclassified remainder. M1 fetch completed with 104 of 104 dynamic loads having empty scheme-callable tables; its import lowering was 0.101004 s of 0.539133 s. Both probes miss the required 35% import-lowering gate, so O4 body caching was not implemented. Finish dominates these measurements; investigate its verifier and decoding work before revisiting the design. Measurements: docs/measurements/XSH-188.md. O4 scheme attribution (2026-11-24): At `f4357dc0`, a host verification build with temporary counters loaded `load3 with 10` successfully in five processes. Each of the 50 dynamic loads had 69 ground functions, **zero schemes, zero scheme instantiations, zero generic body facts and zero scheme callable relationships**. The earlier 56.693 µs per function is the enclosing `verify_schemes::verify` phase, not a cost per inferred scheme. The `pm/make.xsh` functions use concrete parameter types. Per load, the instrumented phase counted 43,244 charged work units, 726 charged type-clone traversals, 9,255 explicit `Arc::clone` calls in producer verification, four instrumented type-match calls, zero instrumented module signature-index lookups, and 6,028 decoder owner-range comparisons. These counts do not cover every type comparison, clone or signature lookup. In a further process, the first `ProducerProof::finish` obligation drain took 3.50–4.37 ms of 3.81–4.71 ms in `producers::verify` per load. Timings include instrumentation and host noise. The probe has no schemes to reverify; a per-scheme cost is undefined. Real-workload attribution (2026-11-24, master `9dab2ab3c` verification build): `xsht profile` of Laputa's offline `pm repo plan --all` charges 1.78 s of a 3.04 s critical path to `load_recipe_module`; its 104 `module.load` preparations spent 646 ms checking, 820 ms lowering and verifying and 86 ms parsing. Twenty one-constant probe modules that import `pm.make`, `pm.target`, `pm.types` and `pm.util` cost 6.6 ms checking and 21.3 ms lowering each, against 0.1 ms and 0.02 ms for the same modules without imports, so nearly all of a small recipe's preparation is its imports. A frame-pointer profile of eighty such loads puts 73% in `FullBuilder::build_compact`: 41% in verification (25% in `ProducerProof::finish`) and 29% in function lowering; checking is 22%. Reusing verified imports therefore needs to cover verification, not only import lowering. Progress (2026-11-24): `64f8d4040` lowers and verifies only the import functions a loaded module can reach (name words in reachable code, `alias.name` references, whole modules whose namespace escapes as a value), and keeps earlier entries out of the dynamic load workspace: Laputa world plan -20.4% instructions, 80-load probe -70.6%, identical plan. Linking imports to cached prepared programs is blocked by the verifier: `ExternalCall` accepts only stdlib-registry effects, and each import's callables must be functions of the same program.
 - **Recommendation:** Remove the remaining per-load checking costs in `src/sema/check` (merging imported outputs in `module_driver.rs`, `infer_default_parameter_types` re-checking root statements, `CompactBodyFacts::collect` walking the whole program); then decide whether the verifier should accept cross-program user-function calls. Measure with the O4 load probe and the Laputa world plan.
 - **Fix with:** make-it-fast
 - **Effort:** M
@@ -201,6 +164,42 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Add a typed integer and boolean value form for expression positions (a value or return statement, or an argument) so helper bodies over typed parameters lower to the typed in-place operands, updating the in-place proof and its formal model; then skip caller publication around calls whose bodies read only slots. Compare interleaved cycle counts on the abstraction suite and preserve call, pruning and traceback behavior.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
+
+### XSH-193 · P2 · Errors raised inside a `module.load` program render against the loading program's sources
+
+- **Area:** Runtime modules, diagnostics
+- **Where:** `DynamicLoadWorkspace` in `src/loader.rs` (fresh `SourceMap` per workspace, so loaded source IDs restart at 0); `indexed_assertion_failed` in `src/runtime/eval/lowered_run/indexed_run/values.rs` (formats the expression text from `Evaluator::sources`, the entry program's map)
+- **Problem:** A failure inside a loaded module is reported with the entry file's name and line, and assertion messages quote the entry file's text at the loaded file's offsets. Reproduction: `loaded.xsh` holds `##! Fails at run time.` / `## Asserts a false condition.` / `export proc execute() -> Int { assert 1 > 2, "too small"; 1 }` (on separate lines); `main.xsh` declares `type Runner = module { export proc execute() -> Int }`, then `let loaded = module.load(p"DIR/loaded.xsh")?.require(Runner)?` and `print ${loaded.execute()}`. It prints `assertion failed: repos: too small` at `main.xsh:4:39`; it should print `assertion failed: 1 > 2: too small` at `loaded.xsh:5`.
+- **Recommendation:** Give loaded programs source IDs disjoint from the entry program's and register their sources where runtime errors are rendered, and format assertion text from the running frame's program (`execution.program().sources()`). Add a native test asserting the message and the reported file and line.
+- **Fix with:** error-model
+- **Effort:** M
+
+### XSH-194 · P2 · A callable-valued export required through a module contract fails to build
+
+- **Area:** Runtime modules, lowering
+- **Where:** module-call lowering (`ExprModuleCall`) in `src/runtime/eval/lower.rs`
+- **Problem:** `q.xsh` exports `export let quadrupler = quadruple` for a private `pure quadruple(value: Int) -> Int`. `type Quadrupling = module { export let quadrupler: pure(value: Int) -> Int }`, `let loaded = module.load(p"DIR/q.xsh")?.require(Quadrupling)?` and `print ${loaded.quadrupler(3)}` fails with `compact.indexed-build ... ground callable has no resolved lexical function identity for ExprModuleCall`; it should print `12`.
+- **Recommendation:** Lower a call through a required callable-valued export as a call of the exported value, or resolve its lexical identity from the loaded program's export, with a native test calling the export through the contract.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-198 · P2 · macOS children inherit descriptors other threads are creating
+
+- **Area:** Runtime processes, macOS
+- **Where:** `Command::spawn` in `src/runtime/spawn.rs` (the macOS `pre_exec` + `execve` path); descriptor creation through the standard library and `src/modules/net`
+- **Problem:** macOS has no atomic close-on-exec for `pipe` or `socket`, so a descriptor created on one thread is inheritable until its `FD_CLOEXEC` is set. A child forked on another thread in that window inherits it. Reproduced at `1f738519f` on macOS 27.2 arm64: running `core/tests/test-uu-sort-2.xsh::test_uu_sort_merge_batch_size_with_limit` (a `sort` under `ulimit -n 7`) beside the network tests with `xsht test --exact-ids-file` failed in one of three runs with `sort: cannot read: ...: Too many open files`, and in the full native suite in three of four runs; alone it passed 10 of 10, and beside 528 process tests without sockets 3 of 3. A diagnostic `ls -l /dev/fd` in that child showed an inherited socket at descriptor 12. Linux creates these descriptors with `O_CLOEXEC` and is unaffected.
+- **Recommendation:** Spawn on macOS with `posix_spawn` and `POSIX_SPAWN_CLOEXEC_DEFAULT`, mapping the intended stdio and any explicitly passed descriptors through file actions, so nothing else crosses `exec`; keep the `pre_exec` path only where hooks require it and close inherited descriptors there. Regression: the sort limit test beside the network tests, repeated, and a child that lists `/dev/fd` while another thread opens sockets.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-199 · P2 · syslogd sender eviction scans every historical sequence number
+
+- **Area:** Core
+- **Where:** `core/lib/syslog_limit.xsh:137-145` (`evict_oldest`), `core/lib/syslog_limit.xsh:147-166` (`admitted`), `core/syslogd.xsh` receive loop, `core/tests/test-syslog-limit.xsh`
+- **Problem:** The limiter keeps at most 256 senders, ordered by a monotonically increasing `tick`. A known sender's re-admission removes its old tick and inserts a new one, but the `oldest` cursor moves only during eviction. With a stable set of 256 active senders the gap between `oldest` and the oldest live tick grows with all accepted traffic, and the next new sender makes `evict_oldest` step through every missing number: about one million iterations after one million accepted messages (external algorithmic model, not a measured XSH run). The scan runs inside the synchronous receive loop, so one eviction can stall reception. Memory stays bounded; per-message work does not. Existing tests cover capacity, eviction order, churn and rate accounting but not a long gap before eviction.
+- **Recommendation:** Choose the eviction victim from the live entries instead of the historical range: take the minimum key of `order` (at most 256 entries) or the first entry of an ordered map if XSH provides one, and drop the `oldest` cursor. Add a test that fills the table, re-admits the same senders many times, then admits a new sender, and asserts that the true least-recently-used sender is evicted with work bounded by the live table size (for example by exposing the step count to the test, not by timing). Keep the existing accounting, rate and churn tests.
+- **Fix with:** none
+- **Effort:** S
 
 ### XSH-148 · P3 · The checker rejects validated callable returns inside collections
 
@@ -309,6 +308,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Decide between reusing threads across stages and making shared-state construction cheaper using the parent-side attribution. Preserve ordering, failure selection and cleanup.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
+
+### XSH-195 · P3 · Records from an earlier `module.load` call into the reloaded program
+
+- **Area:** Runtime modules, semantics
+- **Where:** dynamic function table in `src/runtime/eval/lowered_run.rs` (entries are keyed by `dynamic:{key}` and overwritten on reload)
+- **Problem:** Loading a module, rewriting its file, and loading it again makes the first record's functions call the new program: with `version()` returning 1 and then 2, `print "${first.version()} ${second.version()}"` prints `2 2`. The SPEC says only that a changed file is loaded again, so whether an earlier record keeps its program is unspecified.
+- **Recommendation:** Keep each record bound to the program it was loaded from (`1 2`), since a record is a value and should not change after it is created; state the rule in the SPEC's module-loading section and add a native test.
+- **Fix with:** none
+- **Effort:** S
 
 ### XSH-166 · P4 · A user type named like a built-in record cascades into a misleading mismatch
 
