@@ -1,6 +1,6 @@
 ##! Selects monitor telemetry from the shared Linux report readers.
-use system_report as report
 use monitor_sources as monitor
+use system_report as report
 
 ## Retains a CPU temperature in Celsius and maps labeled core sensors to logical IDs.
 export type CpuTemperature = {

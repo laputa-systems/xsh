@@ -90,7 +90,7 @@ CPU capability queries.
 
 Ed25519 signature verification.
 
-- `crypto.ed25519_verify(message: Bytes, public_key: Bytes, signature: Bytes) -> Result[Bool, Error]` — Verifies a detached RFC 8032 Ed25519 signature.
+- `crypto.ed25519_verify(message: Bytes, public_key: Bytes, signature: Bytes) -> Result[Bool, Error]` — Verifies a detached RFC 8032 Ed25519 signature. Small-order public keys are accepted, as in OpenSSH; callers taking untrusted keys must check them.
 
 ### `csv`
 
@@ -431,13 +431,13 @@ HTTP request, transfer, and connection-pool helpers.
 
 - `net.close_all_pools() -> Result[Unit, Error]` — Closes one or all evaluator-owned HTTP connection pools.
 - `net.close_pool(name: Str = default) -> Result[Unit, Error]` — Closes one or all evaluator-owned HTTP connection pools.
-- `net.download(request: Record) -> Result[{bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}, Error]` — Downloads one HTTP response to a destination path.
+- `net.download(request: Record) -> Result[{bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}, Error]` — Downloads one HTTP response to a destination path; timeouts must be positive.
 - `net.download_many(batch: Record) -> Result[List[Result[{bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}, Error]], Error]` — Executes a bounded batch of network operations with ordered results.
-- `net.pool(name: Str = default, max_idle_per_host: Int = default, idle_timeout: Duration = default) -> Result[{idle_timeout_ms: Int, max_idle_per_host: Int, name: Str}, Error]` — Creates a named HTTP connection pool.
-- `net.request(request: Record) -> Result[{body: Bytes, bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}, Error]` — Performs one structured HTTP request.
+- `net.pool(name: Str = default, max_idle_per_host: Int = default, idle_timeout: Duration = default) -> Result[{idle_timeout_ms: Int, max_idle_per_host: Int, name: Str}, Error]` — Creates a named HTTP connection pool; idle_timeout must be positive.
+- `net.request(request: Record) -> Result[{body: Bytes, bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}, Error]` — Performs one structured HTTP request; timeouts must be positive.
 - `net.request_many(batch: Record) -> Result[List[Result[{body: Bytes, bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}, Error]], Error]` — Executes a bounded batch of network operations with ordered results.
 - `net.start(request: Record) -> Result[NetJob, Error]` — Starts an owned HTTP request and returns its NetJob handle.
-- `net.upload(request: Record) -> Result[{bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}, Error]` — Uploads a path or byte source in one structured HTTP request.
+- `net.upload(request: Record) -> Result[{bytes: Int, effective_url: Str, headers: List[{name: Str, value: Str}], reason: Str, redirect_count: Int, status: Int, url: Str}, Error]` — Uploads a path or byte source in one structured HTTP request; timeouts must be positive.
 - `net.validate_root_bundle(pem: Bytes) -> Result[Unit, Error]` — Validate a PEM certificate bundle without changing trust.
 
 ### `patch`
@@ -524,6 +524,13 @@ POSIX-like shell word rendering helpers.
 
 - `shlex.join(argv: List[Str]) -> Str` — Renders argv values as a shell-safe command string.
 - `shlex.quote(value: Str) -> Str` — Renders one value as a shell-safe word.
+
+### `sqlite`
+
+Embedded SQLite databases and transactions.
+
+- `sqlite.memory(busy_timeout: Duration = default) -> Result[SqliteDb, SqliteError]` — Opens a private in-memory database.
+- `sqlite.open(path: Path, mode: sqlite.OpenMode = default, busy_timeout: Duration = default) -> Result[SqliteDb, SqliteError]` — Opens a file database in the current working-directory scope.
 
 ### `ssh`
 
@@ -650,6 +657,7 @@ Unix process-group, PID 1, hostname, uptime, exec, and reaping helpers.
 - `unix.exec(command: Command) -> Result[Unit, Error]` — Replaces the current Unix process with a typed command.
 - `unix.exec_env(command: Command, environment: Map[Str], argv0: Str? = default, block_signals: List[Str] = default) -> Result[Unit, Error] (+1 overloads)` — Replaces the current process with an explicit environment and optional argv0.
 - `unix.fadvise(fd: Int, offset: Int, length: Int, advice: Str) -> Result[Unit, Error]` — Tells the kernel how a byte range of an open descriptor will be used.
+- `unix.fd_info(fd: Int) -> Result[{access: Str, dev: Int, flags: List[Str], ino: Int}, Error]` — Reads a descriptor's access mode, status flags and identity.
 - `unix.foreground_group(fd: Int = default) -> Result[Int, Error]` — Reads or changes the foreground process group of a terminal, or its session.
 - `unix.id() -> Result[{egid: Int, euid: Int, gid: Int, groups: List[{gid: Int, name: Str}], supplementary: List[Int], uid: Int}, Error]` — Returns Unix identity information for the selected process or user.
 - `unix.isatty(fd: Int = default) -> Bool` — Identifies a terminal: whether a descriptor is one, its device name, or the controlling one.
@@ -669,6 +677,7 @@ Unix process-group, PID 1, hostname, uptime, exec, and reaping helpers.
 - `unix.redirect_fd(fd: Int, path: Path, write: Bool = default, append: Bool = default, mode: Int = default, exact_create_mode: Bool = default) -> Result[Unit, Error]` — Replaces a current process descriptor with an opened path.
 - `unix.seek_fd(fd: Int, offset: Int, whence: Str = default) -> Result[Int, Error]` — Moves a descriptor relative to its start, current position, or end.
 - `unix.set_credentials(uid: Int, gid: Int, groups: List[Int]) -> Result[Unit, Error]` — Changes current process credentials using explicit numeric UID, GID and supplementary groups.
+- `unix.set_fd_flags(fd: Int, flags: List[Str]) -> Result[Unit, Error]` — Sets descriptor status flags by name.
 - `unix.set_foreground_group(pgid: Int, fd: Int = default) -> Result[Unit, Error]` — Reads or changes the foreground process group of a terminal, or its session.
 - `unix.set_gid(gid: Int) -> Result[Unit, Error]` — Changes an explicit current process user or primary group ID.
 - `unix.set_groups(groups: List[Int]) -> Result[Unit, Error]` — Replaces the current process supplementary groups with explicit numeric IDs.
@@ -932,6 +941,16 @@ YAML 1.2 decoding, encoding, and files.
 - `Set[T].len() -> Int` — Returns the number of elements in a set.
 - `Set[T].remove(item: T) -> Set[T]` — Returns the set without one element.
 - `Set[T].to_list() -> List[T]` — Lists the elements of a set in its iteration order.
+
+### SqliteDb
+
+- `SqliteDb.begin(mode: sqlite.TransactionMode = default) -> Result[Unit, SqliteError]` — Begins a transaction.
+- `SqliteDb.close() -> Result[Unit, SqliteError]` — Closes the database and rolls back unfinished work.
+- `SqliteDb.commit() -> Result[Unit, SqliteError]` — Commits the active transaction.
+- `SqliteDb.execute(sql: Str, params: List[Union[Int, Float, Str, Bytes, Bool]?] = default) -> Result[Int, SqliteError]` — Executes one statement without result columns.
+- `SqliteDb.in_transaction() -> Result[Bool, SqliteError]` — Reports SQLite's actual transaction state.
+- `SqliteDb.query(sql: Str, params: List[Union[Int, Float, Str, Bytes, Bool]?] = default) -> Result[{columns: List[Str], rows: List[List[Union[Int, Float, Str, Bytes]?]]}, SqliteError]` — Executes one statement with result columns and materializes its rows.
+- `SqliteDb.rollback() -> Result[Unit, SqliteError]` — Rolls back the active transaction.
 
 ### Status
 

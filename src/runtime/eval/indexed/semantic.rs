@@ -86,6 +86,36 @@ impl TypeMaterializationBudget {
     }
 }
 
+pub(super) struct MaterializedTypes<'a> {
+    pools: &'a SemanticPools,
+    types: Box<[std::cell::OnceCell<(std::sync::Arc<Type>, usize)>]>,
+}
+
+impl<'a> MaterializedTypes<'a> {
+    pub(super) fn new(pools: &'a SemanticPools) -> Self {
+        Self { pools, types: std::iter::repeat_with(std::cell::OnceCell::new).take(pools.type_tags.len()).collect() }
+    }
+
+    pub(super) fn to_type(&self, id: TypeId) -> Result<std::sync::Arc<Type>, IrVerifyError> {
+        self.to_type_with_budget(id, &mut TypeMaterializationBudget::default())
+    }
+
+    pub(super) fn to_type_with_budget(&self, id: TypeId, budget: &mut TypeMaterializationBudget) -> Result<std::sync::Arc<Type>, IrVerifyError> {
+        let cell = self.types.get(id.index());
+        if let Some((ty, work)) = cell.and_then(std::cell::OnceCell::get)
+            && let Some(expanded) = budget.expanded_nodes.checked_add(*work).filter(|expanded| *expanded <= budget.limit)
+        {
+            budget.expanded_nodes = expanded;
+            return Ok(std::sync::Arc::clone(ty));
+        }
+        let start = budget.expanded_nodes;
+        let ty = std::sync::Arc::new(self.pools.to_type_with_budget(id, budget)?);
+        let Some(cell) = cell else { return Ok(ty) };
+        let work = budget.expanded_nodes - start;
+        Ok(std::sync::Arc::clone(&cell.get_or_init(|| (ty, work)).0))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(u8)]
 pub(super) enum TypeTag {
@@ -146,6 +176,7 @@ pub(super) enum TypeTag {
     FsLock,
     SchemeCallable,
     SshSession,
+    SqliteDb,
 }
 
 impl TypeTag {
@@ -176,6 +207,7 @@ impl TypeTag {
                 | Self::FsRoot
                 | Self::FsLock
                 | Self::SshSession
+                | Self::SqliteDb
                 | Self::Unit
         )
     }
@@ -911,6 +943,7 @@ impl SemanticPools {
             TypeTag::FsRoot => Type::FsRoot,
             TypeTag::FsLock => Type::FsLock,
             TypeTag::SshSession => Type::SshSession,
+            TypeTag::SqliteDb => Type::SqliteDb,
             TypeTag::Unit => Type::Unit,
             TypeTag::Tag => Type::Tag(Name::from_symbol(Symbol::from_raw(data.lhs))),
             TypeTag::Optional => {
@@ -1052,6 +1085,7 @@ impl SemanticPools {
             TypeTag::FsRoot => Some("FsRoot"),
             TypeTag::FsLock => Some("FsLock"),
             TypeTag::SshSession => Some("SshSession"),
+            TypeTag::SqliteDb => Some("SqliteDb"),
             TypeTag::Unit => Some("Unit"),
             _ => None,
         };
@@ -1507,6 +1541,32 @@ pub(super) struct SemanticPoolBuilder {
     types: FxHashMap<TypeKey, TypeId>,
     signatures: FxHashMap<SignatureKey, SignatureId>,
     shapes: FxHashMap<Box<[Name]>, ShapeId>,
+    shared_types: FxHashMap<usize, (SharedTypeNode, TypeId)>,
+}
+
+enum SharedTypeNode {
+    Record(std::sync::Arc<BTreeMap<Name, Type>>),
+    Module(std::sync::Arc<crate::sema::types::ModuleType>),
+    Callable(std::sync::Arc<crate::sema::types::TypedCallable>),
+}
+
+impl SharedTypeNode {
+    fn of(ty: &Type) -> Option<Self> {
+        match ty {
+            Type::Record(fields) => Some(Self::Record(std::sync::Arc::clone(fields))),
+            Type::Module(module) => Some(Self::Module(std::sync::Arc::clone(module))),
+            Type::Callable(callable) => Some(Self::Callable(std::sync::Arc::clone(callable))),
+            _ => None,
+        }
+    }
+
+    fn address(&self) -> usize {
+        match self {
+            Self::Record(fields) => std::sync::Arc::as_ptr(fields) as usize,
+            Self::Module(module) => std::sync::Arc::as_ptr(module) as usize,
+            Self::Callable(callable) => std::sync::Arc::as_ptr(callable) as usize,
+        }
+    }
 }
 
 impl SemanticPoolBuilder {
@@ -1532,12 +1592,30 @@ impl SemanticPoolBuilder {
         pools.shapes.truncate(checkpoint.shapes);
         pools.shape_fields.truncate(checkpoint.shape_fields);
         self.types.retain(|_, id| id.index() < checkpoint.types);
+        self.shared_types.retain(|_, (_, id)| id.index() < checkpoint.types);
         self.signatures
             .retain(|_, id| id.index() < checkpoint.signatures);
         self.shapes.retain(|_, id| id.index() < checkpoint.shapes);
     }
 
     pub(super) fn intern_type(
+        &mut self,
+        pools: &mut SemanticPools,
+        ty: &Type,
+    ) -> Result<TypeId, IrBuildError> {
+        let Some(node) = SharedTypeNode::of(ty) else {
+            return self.intern_type_structure(pools, ty);
+        };
+        let address = node.address();
+        if let Some((_, id)) = self.shared_types.get(&address) {
+            return Ok(*id);
+        }
+        let id = self.intern_type_structure(pools, ty)?;
+        self.shared_types.insert(address, (node, id));
+        Ok(id)
+    }
+
+    fn intern_type_structure(
         &mut self,
         pools: &mut SemanticPools,
         ty: &Type,
@@ -1643,6 +1721,7 @@ impl SemanticPoolBuilder {
             Type::FsRoot => scalar(TypeTag::FsRoot),
             Type::FsLock => scalar(TypeTag::FsLock),
             Type::SshSession => scalar(TypeTag::SshSession),
+            Type::SqliteDb => scalar(TypeTag::SqliteDb),
             Type::Unit => scalar(TypeTag::Unit),
             Type::Tag(name) => named(TypeTag::Tag, *name),
             Type::Optional(inner) => self.unary(pools, TypeTag::Optional, inner)?,

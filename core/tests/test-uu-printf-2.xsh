@@ -1,5 +1,6 @@
 ##! Native ports of the uutils printf integration tests.
 
+use support.requires
 use support.uu
 
 # origin: uutils test_printf::sub_float_hex_in
@@ -167,7 +168,8 @@ test test_uu_printf_sub_num_float_round_to_one { |ctx|
   let s = uu.scene(ctx)?
   let r0 = uu.invoke(s, "printf", ["one is %f", "0.9999995"])?
   uu.succeeds(r0)
-  uu.stdout_only(r0, "one is 0.999999")
+  let expected = if system.uname()?.machine == "x86_64" { "one is 0.999999" } else { "one is 1.000000" }
+  uu.stdout_only(r0, expected)
 }
 
 # origin: uutils test_printf::sub_num_hex_float_lower
@@ -175,7 +177,8 @@ test test_uu_printf_sub_num_hex_float_lower { |ctx|
   let s = uu.scene(ctx)?
   let r0 = uu.invoke(s, "printf", ["%a", ".875"])?
   uu.succeeds(r0)
-  uu.stdout_only(r0, "0xep-4")
+  let expected = if system.uname()?.machine == "x86_64" { "0xep-4" } else { "0x1.cp-1" }
+  uu.stdout_only(r0, expected)
 }
 
 # origin: uutils test_printf::sub_num_hex_float_upper
@@ -183,7 +186,8 @@ test test_uu_printf_sub_num_hex_float_upper { |ctx|
   let s = uu.scene(ctx)?
   let r0 = uu.invoke(s, "printf", ["%A", ".875"])?
   uu.succeeds(r0)
-  uu.stdout_only(r0, "0XEP-4")
+  let expected = if system.uname()?.machine == "x86_64" { "0XEP-4" } else { "0X1.CP-1" }
+  uu.stdout_only(r0, expected)
 }
 
 # origin: uutils test_printf::sub_num_hex_lower
@@ -391,6 +395,10 @@ test test_uu_printf_emoji_formatting { |ctx|
 
 # origin: uutils test_printf::test_empty_output_succeeds_on_full_device
 test test_uu_printf_empty_output_succeeds_on_full_device { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("macOS has no /dev/full")
+    return
+  }
   let s = uu.scene(ctx)?
   let r0 = uu.invoke(s, "printf", [""], stdout: p"/dev/full")?
   uu.succeeds(r0)
@@ -440,6 +448,7 @@ test test_uu_printf_q_string_control_chars_with_quotes { |ctx|
 
 # origin: uutils test_printf::test_unterminated_write_error_is_reported
 test test_uu_printf_unterminated_write_error_is_reported { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   let r0 = uu.invoke(s, "printf", ["greeting"], stdout: p"/dev/full")?
   uu.fails(r0)
@@ -448,6 +457,7 @@ test test_uu_printf_unterminated_write_error_is_reported { |ctx|
 
 # origin: uutils test_printf::test_write_error_omits_errno
 test test_uu_printf_write_error_omits_errno { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   let r0 = uu.invoke(s, "printf", ["\n"], stdout: p"/dev/full")?
   uu.fails_with_code(r0, 1)

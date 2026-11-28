@@ -1,3 +1,5 @@
+use support.requires
+
 type Ran = {status: Int, stdout: Str, stderr: Str, elapsed_ms: Int}
 
 # Every probe stays on this host's loopback: the destination is 127.0.0.1 or
@@ -57,6 +59,10 @@ proc assert_hop(line: Str, index: Int, address: Str, probes: Int) [error] {
 }
 
 test test_traceroute_default_udp_reaches_loopback_in_one_hop { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("traceroute needs Linux socket primitives")
+    return
+  }
   let ran = traceroute(ctx, ["-n", "127.0.0.1"])?
   let lines = ran.stdout.lines()
 
@@ -69,6 +75,7 @@ test test_traceroute_default_udp_reaches_loopback_in_one_hop { |ctx|
 }
 
 test test_traceroute_prints_names_unless_numeric { |ctx|
+  requires.linux_kernel("traceroute socket options are Linux-only")
   let named = traceroute(ctx, ["-q1", "127.0.0.1"])?
   let hop = named.stdout.lines()[1]
 
@@ -152,6 +159,10 @@ test test_traceroute_ipv6_loopback { |ctx|
 }
 
 test test_traceroute_address_family_flags_follow_the_literal { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("traceroute needs Linux socket primitives")
+    return
+  }
   let v6_only = traceroute(ctx, ["-4", "::1"])?
   assert v6_only.status == 2
   assert v6_only.stdout == ""
@@ -166,6 +177,10 @@ test test_traceroute_address_family_flags_follow_the_literal { |ctx|
 }
 
 test test_traceroute_hop_range_and_probe_count { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("traceroute needs Linux socket primitives")
+    return
+  }
   let ran = traceroute(ctx, ["-n", "-q1", "-m3", "-f2", "127.0.0.1"])?
   let lines = ran.stdout.lines()
 
@@ -185,6 +200,7 @@ test test_traceroute_hop_range_and_probe_count { |ctx|
 }
 
 test test_traceroute_packet_length_sets_the_payload { |ctx|
+  requires.linux_kernel("Linux socket families are unavailable on this host")
   let listener = open_udp("inet", "127.0.0.1", 0)?
   defer unix.close_fd(listener)
   let port = local_port(listener)?
@@ -209,6 +225,7 @@ test test_traceroute_packet_length_sets_the_payload { |ctx|
 }
 
 test test_traceroute_udp_port_advances_per_probe_unless_fixed { |ctx|
+  requires.linux_kernel("Linux socket families are unavailable on this host")
   let first = open_udp("inet", "127.0.0.1", 0)?
   defer unix.close_fd(first)
   let port = local_port(first)?
@@ -239,6 +256,10 @@ test test_traceroute_udp_port_advances_per_probe_unless_fixed { |ctx|
 }
 
 test test_traceroute_applies_source_tos_ttl_and_port { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("traceroute needs Linux socket primitives")
+    return
+  }
   let c = linux.net_constants()
   let listener = open_udp("inet", "127.0.0.1", 0)?
   defer unix.close_fd(listener)
@@ -267,6 +288,10 @@ test test_traceroute_applies_source_tos_ttl_and_port { |ctx|
 }
 
 test test_traceroute_gateway_adds_a_source_route { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("traceroute needs Linux socket primitives")
+    return
+  }
   let ran = traceroute(ctx, ["-n", "-q1", "-m1", "-w", "0.2", "-g", "127.0.0.1", "127.0.0.1"])?
 
   if ran.status != 0 {
@@ -293,6 +318,7 @@ test test_traceroute_gateway_option_validation { |ctx|
 }
 
 test test_traceroute_wait_and_sendwait_pace_the_probes { |ctx|
+  requires.linux_kernel("Linux socket families are unavailable on this host")
   let listener = open_udp("inet", "127.0.0.1", 0)?
   defer unix.close_fd(listener)
   let port = f"{local_port(listener)?}"
@@ -314,6 +340,7 @@ test test_traceroute_wait_and_sendwait_pace_the_probes { |ctx|
 }
 
 test test_traceroute_tcp_syn_reaches_open_and_closed_ports { |ctx|
+  requires.linux_kernel("Linux socket families are unavailable on this host")
   let c = linux.net_constants()
   let server = linux.socket(c.AF_INET, c.SOCK_STREAM)?
   defer unix.close_fd(server)
@@ -397,6 +424,7 @@ test test_traceroute_refuses_unsupported_options_by_name { |ctx|
 }
 
 test test_traceroute_reports_socket_setup_failures_after_the_header { |ctx|
+  requires.linux_kernel("traceroute socket options are Linux-only")
   let device = traceroute(ctx, ["-n", "-i", "nosuch0", "127.0.0.1"])?
   assert device.status == 1
   assert device.stdout == "traceroute to 127.0.0.1 (127.0.0.1), 30 hops max, 60 byte packets"
@@ -413,6 +441,7 @@ test test_traceroute_reports_socket_setup_failures_after_the_header { |ctx|
 }
 
 test test_traceroute_socket_flags_are_applied_or_refused_by_the_kernel { |ctx|
+  requires.linux_kernel("traceroute socket options are Linux-only")
   let plain = traceroute(ctx, ["-n", "-q1", "-F", "-r", "127.0.0.1"])?
   assert plain.status == 0, plain.stderr
   assert_hop(plain.stdout.lines()[1], 1, "127\\.0\\.0\\.1", 1)

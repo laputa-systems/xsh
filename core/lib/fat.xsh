@@ -107,7 +107,7 @@ export proc fatlabel(argv: List[Str]) {
 }
 
 ## Format a FAT image with all geometry and boot-record policy owned by XSH.
-export proc format(image: Path, size: UInt, bits: UInt = 0, sector: UInt = 512, cluster: UInt = 0, reserved: UInt = 0, fats: UInt = 2, label: Str = "", serial: UInt = 0, create = false) -> Result[Info, Error] {
+export proc format(image: Path, size: UInt, bits: UInt = 0, sector: UInt = 512, cluster: UInt = 0, reserved: UInt = 0, fats: UInt = 2, label = "", serial: UInt = 0, create = false) -> Result[Info, Error] {
   let layout = geom.geometry(size, bits, sector, cluster, reserved, fats)?
   let name = geom.label_bytes(label)?
   guard serial <= 4294967295 else { return Err(error.failure("volume ID must fit 32 bits")) }

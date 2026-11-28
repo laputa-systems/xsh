@@ -1,5 +1,5 @@
 #!/bin/xsh
-use lib.gnu as gnu
+use lib.gnu
 use lib.util_linux_io as ul_io
 
 const USAGE = """Usage:
@@ -21,6 +21,15 @@ Options:
 For more details see mountpoint(1).
 """
 
+pure util_strerror(failure: Error) -> Str {
+  let text = failure.message
+  let segments = text.split(" (os error ")
+  let at = if segments.len() > 1 { text.byte_len() - segments[-1].byte_len() - " (os error ".byte_len() } else { -1 }
+  return text when at < 0
+  let parts = text.byte_slice(0, at).split(": ")
+  parts[-1]
+}
+
 type Options = {
   quiet: Bool,
   nofollow: Bool,
@@ -41,7 +50,7 @@ proc bad_usage() [process, env] {
 proc report_path_error(name: Bytes, failure: Error) [process, env, io] {
   ul_io.write_diagnostic_bytes(bytes.concat([
     bytes.from_text(f"{gnu.prog()}: "), name,
-    bytes.from_text(f": {gnu.strerror(failure)}\n"),
+    bytes.from_text(f": {util_strerror(failure)}\n"),
   ]))
 }
 
@@ -56,30 +65,36 @@ pure device_number(device: Int) -> Str {
   f"{fs.dev_major(device)}:{fs.dev_minor(device)}"
 }
 
-proc parse_options(argv: List[Str]) [process, env] -> Options {
-  var opts: Options = {quiet: false, nofollow: false, fs_devno: false, devno: false, show: false, help: false, version: false, operands: []}
+proc unrecognized_option(value: Bytes) [process, env, io] -> Unit {
+  ul_io.write_diagnostic_bytes(bytes.concat([bytes.from_text(f"{gnu.prog()}: unrecognized option: "), value, b"\n"]))
+  gnu.try_help()
+  exit 1
+}
+
+proc parse_options(argv: List[Str], raw: List[gnu.RawArgument]) [process, env, io] -> Options {
+  var opts: Options = Options(quiet: false, nofollow: false, fs_devno: false, devno: false, show: false, help: false, version: false, operands: [])
   var at = 0
   while at < argv.len() {
     let word = argv[at]
     at += 1
-    if word == "--" {
-      return {...opts, operands: opts.operands.extend(argv[at..])}
-    }
+    return {...opts, operands: opts.operands.extend(argv[at..])} when word == "--"
     if ! word.starts_with("-") or word == "-" {
       opts = {...opts, operands: opts.operands.extend([word])}
       continue
     }
-    var flags: List[Str] = []
+    var flags = []
     if word.starts_with("--") {
       let body = word.byte_slice(2)
       let typed = body.split("=")[0]
       let matches = [name for name in ["quiet", "nofollow", "fs-devno", "devno", "show", "help", "version"] if name.starts_with(typed)]
-      if matches.is_empty() { gnu.usage_error(f"unrecognized option: {body}") }
+      if matches.is_empty() { unrecognized_option(gnu.argument_bytes(body, raw)) }
       if matches.len() > 1 { gnu.usage_error(f"option is ambiguous: {body}") }
       if "=" in body { gnu.usage_error(f"option does not take an argument: {matches[0]}") }
       flags = matches
     } else {
-      flags = [flag for flag in word.byte_slice(1)]
+      let marker_at = word.find("\0") ?? word.byte_len()
+      flags = [flag for flag in word.byte_slice(1, length: marker_at - 1)]
+      if marker_at < word.byte_len() { flags += [word.byte_slice(marker_at)] }
     }
     for flag in flags {
       match flag {
@@ -90,7 +105,10 @@ proc parse_options(argv: List[Str]) [process, env] -> Options {
         "show" => opts = {...opts, show: true}
         "h" | "help" => return {...opts, help: true}
         "V" | "version" => return {...opts, version: true}
-        else => gnu.usage_error(f"unrecognized option: {flag}")
+        else => {
+          let value = gnu.argument_bytes(flag, raw)
+          unrecognized_option(if flag.starts_with("\0") or (ul_io.byte_locale() and ! word.starts_with("--")) { value[..1] } else { value })
+        }
       }
     }
   }
@@ -103,7 +121,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   }
 
   let prepared = gnu.prepare_arguments(argv)
-  let opts = parse_options(prepared.text)
+  let opts = parse_options(prepared.text, prepared.raw)
 
   if opts.help { ul_io.help(f"\n{USAGE}"); return }
   if opts.version { ul_io.version("mountpoint"); return }
@@ -114,17 +132,14 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   }
 
   let name = gnu.argument_bytes(opts.operands[0], prepared.raw)
-  let path_value = Path.parse_bytes(name)?
-  let metadata = match fs.stat(path_value, follow_symlinks: ! opts.nofollow) {
-    Ok(value) => value
-    Err(failure) => {
-      if ! opts.quiet { report_path_error(name, failure) }
-      exit 1
-    }
+  let path_value = name as Path
+  let metadata = fs.stat(path_value, follow_symlinks: ! opts.nofollow) ?? { |failure|
+    if ! opts.quiet { report_path_error(name, failure) }
+    exit 1
   }
 
   if opts.devno {
-    if metadata.kind != "block" {
+    guard metadata.kind == "block" else {
       if ! opts.quiet { report_non_block(name) }
       exit 32
     }
@@ -139,31 +154,57 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
     exit 32
   }
 
-  let resolved = match path_value.resolve() {
-    Ok(value) => value
-    Err(failure) => {
-      if ! opts.quiet { report_path_error(name, failure) }
+  if opts.show {
+    let direct_mount = fs.mount_for(path_value)
+    let mount_result = if direct_mount is Err(_) and ! name.starts_with(b"/") {
+      fs.mount_for(ul_io.process_cwd_path(name)?)
+    } else { direct_mount }
+    if let Ok(mount) = mount_result {
+      if direct_mount is Err(_) and fs.stat(mount.mounted_on) is Err(_) {
+        gnu.error("--show is not supported on this system")
+        exit 1
+      }
+
+      ul_io.write_bytes(bytes.concat([mount.mounted_on.bytes(), b"\n"]))
+    } else {
+      gnu.error("--show is not supported on this system")
       exit 1
     }
+
+    return
   }
-  let mount = match fs.mount_for(resolved) {
-    Ok(value) => value
-    Err(failure) => {
-      if ! opts.quiet { report_path_error(name, failure) }
-      exit 1
+
+  let resolved = path_value.resolve()
+  var is_mountpoint = false
+  var mount_device = metadata.dev
+  if let Ok(value) = resolved {
+    match fs.mount_for(value) {
+      Ok(mount) => {
+        is_mountpoint = value == mount.mounted_on
+        mount_device = mount.device
+      }
+      Err(failure) => {
+        guard failure.message == "mount not found" else {
+          if ! opts.quiet { report_path_error(name, failure) }
+          exit 1
+        }
+      }
+    }
+  } else {
+    if metadata.kind == "dir" {
+      let parent = bytes.concat([name, b"/.."]) as Path
+      if let Ok(parent_stat) = fs.stat(parent) {
+        is_mountpoint = metadata.dev != parent_stat.dev
+      }
     }
   }
 
-  if opts.show {
-    ul_io.write_bytes(bytes.concat([mount.mounted_on.bytes(), b"\n"]))
-    return
-  }
-  if resolved != mount.mounted_on {
+  if ! is_mountpoint {
     if ! opts.quiet { ul_io.write_bytes(bytes.concat([name, b" is not a mountpoint\n"])) }
     exit 32
   }
   if opts.fs_devno {
-    ul_io.write_text(f"{device_number(mount.device)}\n")
+    ul_io.write_text(f"{device_number(mount_device)}\n")
   } else if ! opts.quiet {
     ul_io.write_bytes(bytes.concat([name, b" is a mountpoint\n"]))
   }

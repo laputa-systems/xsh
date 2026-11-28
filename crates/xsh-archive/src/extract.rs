@@ -820,6 +820,10 @@ impl State<'_> {
             .make_node(&path, kind, mode, major, minor)
             .map_err(|error| io_error(&error, &meta.name))?;
         self.apply_owner(meta, &path)?;
+        if self.policy.ownership == Ownership::Apply && mode & 0o6000 != 0 {
+            self.stage.root.set_node_mode(&path, mode)
+                .map_err(|error| io_error(&error, &meta.name))?;
+        }
         self.files.insert(components.clone());
         Ok(())
     }

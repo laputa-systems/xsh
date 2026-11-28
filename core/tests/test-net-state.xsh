@@ -1,6 +1,30 @@
 use core.lib.net_state
 use tests.support.netlink_replay as replay
 
+const OBSERVE_CHANGE_OBSERVE = """proc show(result: Result[net_state.State, net_state.ObserveFailure]) [io] {
+  match result {
+    Ok(state) => print f"v0 {net_state.addresses_of(state, 2).len()} addresses"
+    Err(net_state.ObserveFailure.Denied {object, ..}) => print f"denied {object}"
+    Err(net_state.ObserveFailure.Malformed {object, ..}) => print f"malformed {object}"
+    Err(net_state.ObserveFailure.Limited {object, ..}) => print f"limited {object}"
+    Err(net_state.ObserveFailure.Failed {object, errno, message}) => print f"failed {object} {errno ?? -1}: {message}"
+    Err(_) => print "other"
+  }
+}
+
+proc main() [process, env, net, io, error] {
+  show(net_state.observe())
+  match net_state.apply(net_state.AddAddress({ifindex: 2, family: .Inet, local: "192.0.2.2", prefix: 24, peer: null, broadcast: null, scope: 0, flags: 0})) {
+    Ok(_) => print "applied"
+    Err(net_state.ChangeFailure.Refused {errno, ..}) => print f"refused {errno}"
+    Err(net_state.ChangeFailure.Transport {message}) => print f"transport: {message}"
+    Err(_) => print "unencodable"
+  }
+  show(net_state.observe())
+}
+main()?
+"""
+
 pure link_entry(ifindex: Int, name: Str?) -> LinuxNetworkLink {
   {address: b"\x02\x00\x00\x00\x00\x07", attributes: [], broadcast: null, flags: 65603, hardware_type: 1, ifindex, kind: "veth", lower_ifindex: 8, master_ifindex: null, mtu: 1500, name, name_bytes: null, operstate: 6, rx_bytes: 0, tx_bytes: 0}
 }
@@ -151,31 +175,31 @@ test test_unmodeled_families_are_counted_not_dropped_and_unmodeled_route_attribu
 }
 
 test test_address_requests_name_the_exact_local_prefix_and_link [error] {
-  let add = net_state.request(net_state.AddAddress(address("192.0.3.3", 24)))?
+  let add = net_state.request(.AddAddress(address("192.0.3.3", 24)))?
   assert add.message_type == 20 and add.flags == 1541
   assert add.payload == b"\x02\x18\x00\x00\x07\x00\x00\x00\x08\x00\x01\x00\xc0\x00\x03\x03\x08\x00\x02\x00\xc0\x00\x03\x03"
-  let remove = net_state.request(net_state.RemoveAddress({...address("192.0.2.2", 24), broadcast: "192.0.2.255"}))?
+  let remove = net_state.request(.RemoveAddress({...address("192.0.2.2", 24), broadcast: "192.0.2.255"}))?
   assert remove.message_type == 21 and remove.flags == 5
   assert remove.payload == b"\x02\x18\x00\x00\x07\x00\x00\x00\x08\x00\x01\x00\xc0\x00\x02\x02\x08\x00\x02\x00\xc0\x00\x02\x02"
-  let six = net_state.request(net_state.AddAddress({...address("2001:db8::1", 64), family: .Inet6}))?
+  let six = net_state.request(.AddAddress({...address("2001:db8::1", 64), family: .Inet6}))?
   assert six.payload.len() == 8 + 20 + 20 and six.payload[0..2] == b"\x0a\x40"
 }
 
 test test_route_requests_carry_the_hop_priority_and_table_and_removal_keeps_the_observed_selectors [error] {
-  let add = net_state.request(net_state.AddRoute(default_route("192.0.2.1", 101)))?
+  let add = net_state.request(.AddRoute(default_route("192.0.2.1", 101)))?
   assert add.message_type == 24 and add.flags == 1541
   assert add.payload == b"\x02\x00\x00\x00\xfe\x03\x00\x01\x00\x00\x00\x00\x08\x00\x05\x00\xc0\x00\x02\x01\x08\x00\x04\x00\x07\x00\x00\x00\x08\x00\x06\x00\x65\x00\x00\x00\x08\x00\x0f\x00\xfe\x00\x00\x00"
-  let remove = net_state.request(net_state.RemoveRoute({...default_route("192.0.2.1", 0), other_attributes: [8]}))?
+  let remove = net_state.request(.RemoveRoute({...default_route("192.0.2.1", 0), other_attributes: [8]}))?
   assert remove.message_type == 25 and remove.flags == 5
   assert remove.payload == b"\x02\x00\x00\x00\xfe\x03\x00\x01\x00\x00\x00\x00\x08\x00\x05\x00\xc0\x00\x02\x01\x08\x00\x04\x00\x07\x00\x00\x00\x08\x00\x0f\x00\xfe\x00\x00\x00"
 }
 
 test test_changes_the_library_cannot_express_exactly_are_refused_before_any_request [error] {
-  assert unencodable(net_state.AddRoute({...default_route("192.0.2.1", 0), other_attributes: [8]}))
-  assert unencodable(net_state.AddRoute({...default_route("192.0.2.1", 0), hops: [{ifindex: 7, gateway: "192.0.2.1"}, {ifindex: 9, gateway: "192.0.2.9"}]}))
-  assert unencodable(net_state.AddRoute({...default_route("192.0.2.1", 0), prefix: 24}))
-  assert unencodable(net_state.AddAddress(address("192.0.2.300", 24)))
-  assert unencodable(net_state.AddAddress({...address("192.0.2.3", 24), family: .Inet6}))
+  assert unencodable(.AddRoute({...default_route("192.0.2.1", 0), other_attributes: [8]}))
+  assert unencodable(.AddRoute({...default_route("192.0.2.1", 0), hops: [{ifindex: 7, gateway: "192.0.2.1"}, {ifindex: 9, gateway: "192.0.2.9"}]}))
+  assert unencodable(.AddRoute({...default_route("192.0.2.1", 0), prefix: 24}))
+  assert unencodable(.AddAddress(address("192.0.2.300", 24)))
+  assert unencodable(.AddAddress({...address("192.0.2.3", 24), family: .Inet6}))
 }
 
 pure header(length: Int, kind: Int) -> Bytes {
@@ -315,30 +339,6 @@ proc main() [fs, process, env, net, io, error] {
   assert listing == "quiet\nchanged\nquiet\nlost: kernel dropped notifications (ENOBUFS)\nreobserved 64\n", listing
 }
 
-const OBSERVE_CHANGE_OBSERVE = """proc show(result: Result[net_state.State, net_state.ObserveFailure]) [io] {
-  match result {
-    Ok(state) => print f"v0 {net_state.addresses_of(state, 2).len()} addresses"
-    Err(net_state.ObserveFailure.Denied {object, ..}) => print f"denied {object}"
-    Err(net_state.ObserveFailure.Malformed {object, ..}) => print f"malformed {object}"
-    Err(net_state.ObserveFailure.Limited {object, ..}) => print f"limited {object}"
-    Err(net_state.ObserveFailure.Failed {object, errno, message}) => print f"failed {object} {errno ?? -1}: {message}"
-    Err(_) => print "other"
-  }
-}
-
-proc main() [process, env, net, io, error] {
-  show(net_state.observe())
-  match net_state.apply(net_state.AddAddress({ifindex: 2, family: .Inet, local: "192.0.2.2", prefix: 24, peer: null, broadcast: null, scope: 0, flags: 0})) {
-    Ok(_) => print "applied"
-    Err(net_state.ChangeFailure.Refused {errno, ..}) => print f"refused {errno}"
-    Err(net_state.ChangeFailure.Transport {message}) => print f"transport: {message}"
-    Err(_) => print "unencodable"
-  }
-  show(net_state.observe())
-}
-main()?
-"""
-
 type ReplayedDump = {op: Str, links: Any, addresses: Any, routes: Any, rules: Any}
 type ReplayedChange = {op: Str, type: Int, datagrams: List[Str]}
 type Replayed = {success: Bool, stdout: Str, stderr: Str, calls: Str}
@@ -376,10 +376,11 @@ proc replayed(ctx: TestContext, name: Str, lines: List[Any]) [fs, process, error
   let log = fp"{root}/calls.jsonl"
   test.linux_fake(ctx, {network_replay: file, log})
   let ran = test.run_script(ctx, f"use lib.net_state\n\n{OBSERVE_CHANGE_OBSERVE}", [], {XSH_MODULE_PATH: ctx.core_dir}, b"", name)?
-  {success: ran.success, stdout: ran.stdout, stderr: ran.stderr, calls: if log.exists()? { log.read_text()? } else { "" }}
+  {success: ran.success, stdout: ran.stdout, stderr: ran.stderr, calls: if log.exists() { log.read_text()? } else { "" }}
 }
 
 test test_a_fixed_replay_drives_observe_change_observe_without_the_host { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("network replay requires Linux netlink support"); return }
   let lines: List[Any] = [before_dump()?, address_change_reply(0)?, after_dump()?]
   let first = replayed(ctx, "replay-ok", lines)?
   assert first.success, first.stderr
@@ -391,6 +392,7 @@ test test_a_fixed_replay_drives_observe_change_observe_without_the_host { |ctx|
 }
 
 test test_an_omitted_reordered_or_stale_observation_fails_explicitly { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("net-state observes Linux netlink"); return }
   let omitted = replayed(ctx, "replay-omitted", [before_dump()?, address_change_reply(0)?])?
   assert "`network_dump` after all 2 replayed observations were consumed" in omitted.stdout, omitted.stdout
 
@@ -406,6 +408,7 @@ test test_an_omitted_reordered_or_stale_observation_fails_explicitly { |ctx|
 }
 
 test test_injected_denials_short_reads_and_refusals_never_become_a_state { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("net-state observes Linux netlink"); return }
   let denied = replayed(ctx, "replay-denied", [{...before_dump()?, links: 1}, address_change_reply(0)?, after_dump()?])?
   assert denied.stdout.starts_with("denied link\n"), denied.stdout
 

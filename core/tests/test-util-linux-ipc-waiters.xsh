@@ -1,5 +1,5 @@
-use support.uu as uu
 use support.util_linux as ul
+use support.uu
 
 type SemaphoreElement = {
   value: Int,
@@ -54,19 +54,13 @@ proc observe_element(s: uu.Scene, identity: Int, index: Int) [fs, process, env, 
   let status = process.run(plan)?
   assert status.exited_with(0), errors.read_text()?
   assert errors.read_bytes()? == b""
-  json.decode(output.read_text()?)?.require(ApiReport)
+  json.decode(output.read_text()?)?.require()
 }
 
 proc assert_element_reads(report: ApiReport, expected: SemaphoreElement) [error] {
   assert report.before == report.after, f"API call leaked a descriptor: {report.before} -> {report.after}"
   assert report.observations.len() == 8
-  let observation: ApiObservation = {
-    errno: null,
-    value: expected.value,
-    waiting_for_increase: expected.waiting_for_increase,
-    waiting_for_zero: expected.waiting_for_zero,
-    pid: expected.pid,
-  }
+  let observation: ApiObservation = ApiObservation(errno: null, ...expected)
   for actual in report.observations {
     assert actual == observation
   }
@@ -95,7 +89,7 @@ proc probe_kernel(s: uu.Scene, script: Path, identity: Int) [fs, process, error]
   let status = process.run(plan)?
   assert status.exited_with(0), errors.read_text()?
   assert errors.read_bytes()? == b""
-  json.decode(output.read_text()?)?.require(KernelProbe)
+  json.decode(output.read_text()?)?.require()
 }
 
 proc assert_waiters_reaped(snapshot: WaiterSnapshot) [fs, error] {
@@ -118,18 +112,18 @@ test test_linux_system_v_semaphore_waiter_counts_and_pid_match_kernel { |ctx|
   assert ready.waiters[0] != ready.pid and ready.waiters[1] != ready.pid
   assert ready.elements.len() == 2
 
-  let increase_waiter: SemaphoreElement = {
+  let increase_waiter: SemaphoreElement = SemaphoreElement(
     value: 0,
     waiting_for_increase: 1,
     waiting_for_zero: 0,
     pid: ready.waiters[0],
-  }
-  let zero_waiter: SemaphoreElement = {
+  )
+  let zero_waiter: SemaphoreElement = SemaphoreElement(
     value: 1,
     waiting_for_increase: 0,
     waiting_for_zero: 1,
     pid: ready.waiters[1],
-  }
+  )
   assert ready.elements[0] == increase_waiter
   assert ready.elements[1] == zero_waiter
 
@@ -142,7 +136,7 @@ test test_linux_system_v_semaphore_waiter_counts_and_pid_match_kernel { |ctx|
 
   ul.keeper_send(keeper, "DONE")
   ul.finish_keeper(keeper)
-  assert_waiters_reaped(ready)?
+  assert_waiters_reaped(ready)
   let missing = probe_kernel(s, script, ready.semaphore_id)?
   assert missing == {exists: false, errno: 22, value: null}
 
@@ -150,7 +144,7 @@ test test_linux_system_v_semaphore_waiter_counts_and_pid_match_kernel { |ctx|
   defer ul.stop_keeper(cancelled_keeper)
   let cancelled_ready = json.decode(cancelled_keeper.ready)?.require(WaiterSnapshot)?
   cancelled_keeper.child.cancel(signal: "TERM", kill_after: 2s)
-  assert_waiters_reaped(cancelled_ready)?
+  assert_waiters_reaped(cancelled_ready)
   let missing_after_cancel = probe_kernel(s, script, cancelled_ready.semaphore_id)?
   assert missing_after_cancel == {exists: false, errno: 22, value: null}
 }

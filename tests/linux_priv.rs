@@ -262,6 +262,7 @@ fn mount_visible_in_parent(path: &Path) -> bool {
 // The mount and its optional bind-mounted fstab exist only in a child mount
 // namespace. TempDir removes the fixture after the child exits or on panic.
 #[test]
+#[ignore = "requires root; run by the privileged test stage"]
 fn linux_priv_tmpfs_mount_is_mountpoint_disk_usage_and_cleanup() {
     if !is_root() {
         eprintln!("skipped: private mount namespace requires root and CAP_SYS_ADMIN");
@@ -318,6 +319,7 @@ let target = Path({})
 // The failing calls run after private mount propagation is established in the
 // child. TempDir removes the fixture even if an assertion fails.
 #[test]
+#[ignore = "requires root; run by the privileged test stage"]
 fn linux_priv_mount_and_switch_root_fail_within_private_namespace() {
     if !is_root() {
         eprintln!("skipped: private mount namespace requires root and CAP_SYS_ADMIN");
@@ -396,6 +398,7 @@ let missing_root = Path({})
 // Character-device creation is limited to a private temporary directory in
 // the pinned container; TempDir removes the node on success and on panic.
 #[test]
+#[ignore = "requires root; run by the privileged test stage"]
 fn linux_priv_mknod_creates_character_device_when_permitted() {
     if !is_root() {
         eprintln!("skipped: character-device creation requires root and CAP_MKNOD");
@@ -432,6 +435,7 @@ let node = Path({})
 // LoopGuard detaches a loop device still backed by the temporary image on
 // success or panic; its TempDir then removes that image.
 #[test]
+#[ignore = "requires root; run by the privileged test stage"]
 fn linux_priv_loop_attach_list_and_detach_release_device() {
     if !is_root() {
         eprintln!("skipped: loop device access requires root and CAP_SYS_ADMIN");
@@ -444,25 +448,24 @@ fn linux_priv_loop_attach_list_and_detach_release_device() {
             "\
 let device = Path({})
 let image = Path({})
+proc listed_until_released(device: Path) -> Bool {{
+  var tries = 0
+  while tries < 100 {{
+    return false unless linux.loop_list()?.collect() |> any .device == device
+    time.sleep(10ms)?
+    tries += 1
+  }}
+  true
+}}
   test.ok(linux.loop_list()?.collect() |> any .device == device)?
   linux.loop_detach(device)?
-  test.ok(! (linux.loop_list()?.collect() |> any .device == device))?
+  test.ok(! listed_until_released(device))?
   let attached = linux.loop_attach(image, device)?
   test.ok(attached == device)?
   test.ok(! linux.blockdev_info(attached)?.read_only)?
   test.ok(linux.loop_list()?.collect() |> any .device == attached)?
   linux.loop_detach(attached)?
-  var gone = false
-  var tries = 0
-  while tries < 100 {{
-    if ! (linux.loop_list()?.collect() |> any .device == attached) {{
-      gone = true
-      break
-    }}
-    time.sleep(10ms)?
-    tries += 1
-  }}
-  test.ok(gone)?
+  test.ok(! listed_until_released(attached))?
   print \"detached\"
 ",
             xsh_string_literal(device.to_str().unwrap()),
@@ -483,6 +486,7 @@ let image = Path({})
 // signal. The test harness is its init, so neither concurrent tests nor the
 // container's supervising process can be signalled by the fixture.
 #[test]
+#[ignore = "requires root; run by the privileged test stage"]
 fn linux_priv_kill_all_signals_contained_new_session_process() {
     if !is_root() {
         eprintln!("skipped: kill_all fixture requires root in an isolated PID namespace");
@@ -496,6 +500,7 @@ fn linux_priv_kill_all_signals_contained_new_session_process() {
             .args([
                 "--exact",
                 "linux_priv_kill_all_signals_contained_new_session_process",
+                "--ignored",
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -507,8 +512,8 @@ fn linux_priv_kill_all_signals_contained_new_session_process() {
             return;
         }
         assert!(
-            output.status.success(),
-            "stdout: {}\nstderr: {}",
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "isolated rerun did not pass exactly this test\nstdout: {}\nstderr: {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
@@ -579,6 +584,7 @@ fn linux_priv_kill_all_signals_contained_new_session_process() {
 }
 
 #[test]
+#[ignore = "requires root; run by the privileged test stage"]
 fn linux_priv_fuser_separates_six_digit_holder_pids() {
     if !is_root() {
         eprintln!("skipped: fuser PID namespace fixture requires root");
@@ -592,6 +598,7 @@ fn linux_priv_fuser_separates_six_digit_holder_pids() {
             .args([
                 "--exact",
                 "linux_priv_fuser_separates_six_digit_holder_pids",
+                "--ignored",
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -603,8 +610,8 @@ fn linux_priv_fuser_separates_six_digit_holder_pids() {
             return;
         }
         assert!(
-            output.status.success(),
-            "stdout: {}\nstderr: {}",
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "isolated rerun did not pass exactly this test\nstdout: {}\nstderr: {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
@@ -683,6 +690,7 @@ fn linux_priv_fuser_separates_six_digit_holder_pids() {
 }
 
 #[test]
+#[ignore = "requires root; run by the privileged test stage"]
 fn system_report_sysctl_denial_as_unprivileged_reader_creates_no_child() {
     assert_eq!(
         unsafe { libc::geteuid() },
@@ -792,6 +800,7 @@ fn system_report_sysctl_denial_as_unprivileged_reader_creates_no_child() {
 }
 
 #[test]
+#[ignore = "requires root; run by the privileged test stage"]
 fn system_report_pci_keeps_numeric_ids_without_a_label_database_or_helper() {
     let fixture = tempfile::Builder::new()
         .prefix("xsh-system-report-no-ids-")

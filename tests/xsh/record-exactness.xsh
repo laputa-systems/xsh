@@ -13,12 +13,12 @@ test record_unknown_fields_preserve_reject_strip {
   let preserved = raw.require(ExactnessLeaf)?
   assert json.encode(preserved)? == r"""{"future":{"v":1},"name":"ok","state":"ready"}"""
   test.error_kind(raw.require_exact(ExactnessLeaf), "schema")
-  match raw.require_exact(ExactnessLeaf) {
-    Err(error) => {
-      assert "future: unexpected field future" in error.message, error.message
-    }
-    Ok(_) => assert false, "reject unknown fields"
+  if let Err(error) = raw.require_exact(ExactnessLeaf) {
+    assert "future: unexpected field future" in error.message, error.message
+  } else {
+    assert false, "reject unknown fields"
   }
+
   let stripped: ExactnessLeaf = raw.require_stripped()?
   assert stripped.state == Ready
   assert json.encode(stripped)? == r"""{"name":"ok","state":"ready"}"""
@@ -33,10 +33,12 @@ test record_unknown_fields_recurse_and_keep_opaque_slots {
   assert json.encode(stripped)? == r"""{"child":{"name":"a","state":"ready"},"opaque":{"anything":3},"rows":[{"name":"b","state":"ready"},null]}"""
   assert stripped.rows[0]?.state == Ready
   let nested: Any = {child: {name: "a", state: "ready", future: 1}, rows: [], opaque: null}
-  match nested.require_exact(ExactnessTree) {
-    Err(error) => assert "child.future: unexpected field future" in error.message, error.message
-    Ok(_) => assert false, "reject nested unknown field"
+  if let Err(error) = nested.require_exact(ExactnessTree) {
+    assert "child.future: unexpected field future" in error.message, error.message
+  } else {
+    assert false, "reject nested unknown field"
   }
+
   let erased = raw.require_stripped(Record)?
   assert json.encode(erased)? == json.encode(raw)?
   let opaque = raw.require_exact(Any)?
@@ -89,18 +91,22 @@ test record_unknown_fields_map_values_and_optional_targets {
   assert json.encode(typed_preserved)? == r"""{"first":{"extra":1,"name":"ok"}}"""
   let typed_stripped = typed.require_stripped(Map[Str, ExactnessShape])?
   assert json.encode(typed_stripped)? == r"""{"first":{"name":"ok"}}"""
-  match typed.require_exact(Map[Str, ExactnessShape]) {
-    Err(error) => assert "[\"first\"].extra" in error.message, error.message
-    Ok(_) => assert false, "reject unknown fields in typed map values"
+  if let Err(error) = typed.require_exact(Map[Str, ExactnessShape]) {
+    assert "[\"first\"].extra" in error.message, error.message
+  } else {
+    assert false, "reject unknown fields in typed map values"
   }
+
   let raw = json.decode(r"""{"first":{"name":"ok","state":"ready","extra":1}}""")?
   let values = raw.require_stripped(Map[Str, ExactnessLeaf])?
   assert values.get("first")?.state == Ready
   assert json.encode(values)? == r"""{"first":{"name":"ok","state":"ready"}}"""
-  match raw.require_exact(Map[Str, ExactnessLeaf]) {
-    Err(error) => assert "[\"first\"].extra" in error.message, error.message
-    Ok(_) => assert false, "reject unknown fields in map values"
+  if let Err(error) = raw.require_exact(Map[Str, ExactnessLeaf]) {
+    assert "[\"first\"].extra" in error.message, error.message
+  } else {
+    assert false, "reject unknown fields in map values"
   }
+
   let optional: Any = null
   let checked: ExactnessLeaf? = optional.require_exact()?
   assert checked == null

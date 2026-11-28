@@ -19,7 +19,8 @@ rebuilds the standard library (`-Z build-std=std`) with
 `xsh/net xsh/tools xsht/native-tests`, and selects the target CPU in
 `dev/targets.xsh`: `x86-64-v3` for x86_64 and `neoverse-n2` without SVE for
 aarch64. `xsht/native-tests` enables `xsh/default`, including SSH, through
-Cargo feature unification. Linux products link statically against musl with mold.
+Cargo feature unification. Linux products link statically against musl: with the
+host's mold on x86_64 Linux hosts, and with `rust-lld` (the image default) elsewhere.
 
 Darwin products link through the system C compiler driver without ICF: Apple's
 `ld` has no ICF option, and the pinned `rust-lld` cannot read the macOS 27 SDK
@@ -157,6 +158,17 @@ musl (`vfprintf`, the regex engine, the crypt functions); the `xshi` stub's
 
 ## Size record
 
+SQLite adds `rusqlite` 0.43.0 with the `bundled` and `hooks` features and
+default features disabled. Its bundled engine is SQLite 3.54.1. Both builds
+below used the pinned Linux test image and `cargo dev dist --docker never`
+for stripped x86_64 musl `dist` products. The baseline is `6ab55223c`.
+
+| Product | Baseline bytes | SQLite bytes | Change |
+|---|---:|---:|---:|
+| `xsh` | 27,023,152 | 28,820,816 | +1,797,664 |
+| `xsht` | 39,356,784 | 41,178,320 | +1,821,536 |
+| `xshi` | 44,240 | 44,240 | 0 |
+
 | Date | Source | Product | Stripped `dist` bytes |
 |---|---|---|---|
 | 2026-10-29 | `e0f3028ce` | `xsh` | 25,945,608 |
@@ -168,6 +180,91 @@ musl (`vfprintf`, the regex engine, the crypt functions); the `xshi` stub's
 | 2026-11-07 | `73ade365f` | `xsht` | 38,358,728 |
 | 2026-11-07 | `73ade365f` | `xshi` | 48,112 |
 
-The performance campaign's binary-size gate allows each release product at
-most 5% growth over its baseline; this record is the current baseline for that
-comparison.
+On 2026-11-16 the pinned x86_64 Linux image built source
+`12827bb0be864a42747ec82f60560fda1b8578cd` with the `release` profile,
+`xsh/net xsh/tools xsht/native-tests`, and static musl. GNU `strip --strip-all`
+produced these sizes. These are release-profile sizes, not `dist` sizes.
+
+| Product | Stripped `release` bytes |
+|---|---:|
+| `xsh` | 37,262,856 |
+| `xsht` | 47,003,080 |
+| `xshi` | 403,400 |
+
+The existing 5% size gate compares like profiles and targets. The last `dist`
+rows above remain its `dist` reference until a current `dist` build is measured.
+[Testing](TESTING.md#performance-baseline) records the CPU measurements.
+
+## Linux test image lock
+
+`dev/images.lock` contains the published image reference and the SHA-256 of
+its `Dockerfile.test`, on separate lines. The all-zero digest is a placeholder
+until the image is published. Consumers reject a stale Dockerfile hash.
+
+To rebuild and repin, select a multi-platform Docker buildx builder and run
+`cargo dev image build`. This produces `.work/test-image.oci`. The publisher
+publishes that layout, replaces the placeholder with the published index digest,
+and updates the second line with `sha256sum Dockerfile.test`. Do not repin
+the Dockerfile hash to an image built from different contents. Alpine packages
+are fixed by the published image, not by rebuilding the rolling edge repository.
+For local troubleshooting, `XSH_TEST_IMAGE` selects an already loaded image;
+`XSH_TEST_IMAGE_BUILD=1` explicitly builds a local image.
+
+## G0 release candidate
+
+G0 is complete. The candidate is the single immutable XSH commit `b268b5007`,
+tagged `xsh-g0-rc1`, with its xsh, xsht, xshi, and core script products.
+
+The G0 freeze admitted only these changes:
+
+- correctness, data-loss, and resource-ownership repairs;
+- fixes that Laputa's G0 consumers need;
+- test and documentation corrections;
+- verification repairs without which a result cannot be trusted.
+
+New APIs, codecs, language changes, speculative optimization, and verification
+features waited for a later milestone. An inference failure belonged to G0 only
+when it breaks a documented language guarantee or a Laputa program.
+
+XSH-53 and XSH-54 (supervised DHCPv4 and syslog) add APIs on `master` under the
+owner's campaign authorization. They are outside the frozen G0 candidate.
+
+A result counts only for the executable and source it ran. Any later executable
+change reruns the affected qualification. A later commit whose diff touches only
+planning records carries its qualification results forward.
+
+### Scope exclusions
+
+- Performance and resource gates do not block G0. The owner waived the quiet-host requirement on 2026-10-28, and
+  no G0 claim depends on a timing.
+- The graphical profile is outside G0, so Laputa's Muon build blocker does not
+  gate it.
+- macOS, Linux aarch64, and Asterinas are outside the G0 claim.
+
+### Recorded result
+
+All four completion criteria hold for `b268b5007`.
+
+1. **Native failures.** Every failing selector in the last full native run has a
+   recorded cause, a focused reproducer, and a repair or an out-of-scope reason.
+2. **Combined run.** A privileged run on `8d7330542`, whose products and tests
+   are identical to the candidate's, passed 14,588 tests with 151 skips and one
+   incomplete. The incomplete gate test saw commits land on the checkout during
+   the run and passes on a quiet tree. Of the skips, 72 are the
+   private-namespace lane's tests, which pass 72 of 72 on the same products. The
+   other 79 need root, external network or TLS fixtures, or tools absent from
+   the image.
+3. **Laputa suites.** Laputa's check, test, PM, xinit, and system suites pass
+   with the candidate's products, with recipes that rebuild rather than reuse
+   cached artifacts.
+4. **Laputa qualification.** An earlier `make verify` with the candidate's
+   seed found no XSH defect and eight Laputa defects, fixed through Laputa
+   `9485988`. One uninterrupted run at Laputa `7d550bc` then passed every step.
+
+Identities of the passing run:
+
+- **Seed:** XSH `b268b5007`, clean, `release, lto=false`, x86_64-musl. Product
+  sha256 prefixes: `xsh` `abb9e5cffd31e9ec`, `xsht` `4e964e4271999830`, `xshi`
+  `f6355b0fca563977`.
+- **Kernel:** artifact `3c602079f1ed…`, rebuilt from clean.
+- **Profile:** `qemu-dwl-foot` generation `d37ec0bbb131…`.

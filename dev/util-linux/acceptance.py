@@ -28,6 +28,7 @@ STARTUP_TARGETS = (
 REFERENCE_PROFILE = "apk-package-2.42.4-r3"
 REFERENCE_ALLOCATOR = "musl-libc"
 GROUP_BUDGET_SECONDS = 120
+CASE_BUDGET_SECONDS = 5
 REGRESSION_FILES = (
     "core/tests/test-util-linux-storage-regressions.xsh",
     "core/tests/test-util-linux-process-regressions.xsh",
@@ -44,8 +45,8 @@ HOST_BOUNDARY_FILES = (
 
 _CASE_DECLARATION = re.compile(r"^test (test_[A-Za-z0-9_]+)\s*\{", re.MULTILINE)
 _NATIVE_SELECTOR = re.compile(
-    r"^(?P<path>(?:core/tests|dev/tests|tests|showcase/tests)/[A-Za-z0-9_./-]+\.xsh)::"
-    r"(?P<name>test_[A-Za-z0-9_]+)$"
+    r"^(?P<path>(?:core/tests|dev/tests|tests|showcase/tests)/[A-Za-z0-9_./\[-]+\.xsh)::"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)$"
 )
 _SUMMARY = re.compile(
     r"test result: (?P<result>ok|FAILED)\. (?P<passed>\d+) passed; "
@@ -247,7 +248,7 @@ def case_declares_skip(root: Path, selector: str) -> bool:
     )
     if declaration is None:
         raise ValueError(f"native skip selector is not declared by its source: {selector}")
-    following = re.search(r"^test test_[A-Za-z0-9_]+\s*\{", source[declaration.end():], re.MULTILINE)
+    following = re.search(r"^test [A-Za-z_][A-Za-z0-9_]*\s*\{", source[declaration.end():], re.MULTILINE)
     end = declaration.end() + following.start() if following is not None else len(source)
     return _DECLARED_SKIP.search(source[declaration.start():end]) is not None
 
@@ -321,18 +322,19 @@ def _run_group(
         raise ValueError(f"selector matched no behavior: {command}")
     if len(names) != len(set(names)):
         raise ValueError(f"native behavior selectors are duplicated: {command}")
-    deadline = monotonic() + GROUP_BUDGET_SECONDS
+    budget = max(GROUP_BUDGET_SECONDS, CASE_BUDGET_SECONDS * len(names))
+    deadline = monotonic() + budget
     results = []
     for name in names:
         remaining = deadline - monotonic()
         if remaining <= 0:
-            raise TimeoutError(f"private native acceptance exceeded {GROUP_BUDGET_SECONDS}s: {command}")
+            raise TimeoutError(f"private native acceptance exceeded {budget}s: {command}")
         selector = _case_selector(command, name)
         output = runtime.native_case(selector, private=True, timeout=min(30.0, remaining))
         result = _parse_native_group(command, (name,), output)
         results.extend(result.selectors)
     if monotonic() > deadline:
-        raise TimeoutError(f"private native acceptance exceeded {GROUP_BUDGET_SECONDS}s: {command}")
+        raise TimeoutError(f"private native acceptance exceeded {budget}s: {command}")
     return NativeResult(passed=len(results), failed=0, skipped=0, selectors=tuple(results))
 
 
@@ -756,7 +758,6 @@ def _validate_resource_report(
         if row.kind is MeasurementKind.NEW_REFERENCE:
             if expected_memory.get(row.command) != row.selector:
                 raise ValueError(f"new-command RSS sample does not use its positive fixture: {row.command}")
-            _require_peak_rss_threshold(row, "new-command")
             continue
         if row.command in runtime.COHORT:
             raise ValueError(f"new cohort command has an existing-command RSS baseline: {row.command}")

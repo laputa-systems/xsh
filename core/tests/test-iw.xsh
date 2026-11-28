@@ -1,4 +1,5 @@
 use core.lib.nl80211 as nl
+use support.requires
 
 type IwRun = {success: Bool, status: Int, stdout: Str, stderr: Str, calls: Str}
 
@@ -211,6 +212,7 @@ test test_version_unknown_commands_and_misplaced_arguments { |ctx|
 }
 
 test test_reg_get_prints_the_recorded_kernel_domain { |ctx|
+  requires.linux_kernel("nl80211 netlink is Linux-only")
   # The reply is the kernel's own answer to GET_REG on a host without
   # wireless hardware, and the expected text is what iw 6.17 printed for it.
   let recorded = "HwEAAAcAIQAwMAAA5AEiADwAAAAIAAEAAAAAAAgAAgDQpiQACAADAEC4JQAIAAQAQJwAAAgABQBYAgAACAAGANAHAAAIAAcAAAAAADwAAQAIAAEAgAgAAAgAAgCofSUACAADAFDfJQAIAAQAIE4AAAgABQBYAgAACAAGANAHAAAIAAcAAAAAADwAAgAIAAEAgQAAAAgAAgAQwCUACAADADAOJgAIAAQAIE4AAAgABQBYAgAACAAGANAHAAAIAAcAAAAAADwAAwAIAAEAgAgAAAgAAgBQ404ACAADANAbUAAIAAQAgDgBAAgABQBYAgAACAAGANAHAAAIAAcAAAAAADwABAAIAAEAkAgAAAgAAgDQG1AACAADAFBUUQAIAAQAgDgBAAgABQBYAgAACAAGANAHAAAIAAcAAAAAADwABQAIAAEAkAAAAAgAAgBQxVMACAADANBuVwAIAAQAAHECAAgABQBYAgAACAAGANAHAAAIAAcAAAAAADwABgAIAAEAgAAAAAgAAgBYglcACAADAPgIWQAIAAQAgDgBAAgABQBYAgAACAAGANAHAAAIAAcAAAAAADwABwAIAAEAAAAAAAgAAgDAaWkDCAADAEBKzAMIAAQAgPUgAAgABQAAAAAACAAGAAAAAAAIAAcAAAAAAA=="
@@ -237,6 +239,7 @@ test test_reg_get_prints_the_recorded_kernel_domain { |ctx|
 }
 
 test test_reg_get_for_a_wiphy_names_it_and_a_self_managed_domain { |ctx|
+  requires.linux_kernel("nl80211 netlink is Linux-only")
   let rule = nl.attr_nested(
     1,
     [nl.attr_u32(1, 0)?, nl.attr_u32(2, 2402000)?, nl.attr_u32(3, 2472000)?, nl.attr_u32(4, 40000)?, nl.attr_u32(5, 300)?, nl.attr_u32(6, 1500)?],
@@ -262,6 +265,7 @@ test test_reg_get_for_a_wiphy_names_it_and_a_self_managed_domain { |ctx|
 }
 
 test test_reg_set_sends_the_alpha2_and_reports_a_kernel_refusal { |ctx|
+  requires.linux_kernel("nl80211 netlink is Linux-only")
   let alpha2 = nl.attr_str(A_REG_ALPHA2, "US")?
   let accepted: List[Record] = [family_line(), single_line(27, [alpha2], [])?]
   let ok = run_iw(ctx, "reg-set", accepted, ["reg", "set", "US"])?
@@ -281,6 +285,7 @@ test test_reg_set_sends_the_alpha2_and_reports_a_kernel_refusal { |ctx|
 }
 
 test test_reg_reload_sends_one_request { |ctx|
+  requires.linux_kernel("nl80211 netlink is Linux-only")
   let lines: List[Record] = [family_line(), single_line(126, [], [])?]
   let output = run_iw(ctx, "reg-reload", lines, ["reg", "reload"])?
   assert output.success and output.stdout == "", output.stderr
@@ -288,6 +293,10 @@ test test_reg_reload_sends_one_request { |ctx|
 }
 
 test test_dev_lists_interfaces_under_their_phy { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("iw needs Linux nl80211 sockets")
+    return
+  }
   let lines: List[Record] = [
     family_line(),
     dump_line(
@@ -324,6 +333,10 @@ test test_dev_lists_interfaces_under_their_phy { |ctx|
 }
 
 test test_dev_info_resolves_the_name_and_unknown_names_fail_like_iw { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("iw needs Linux nl80211 sockets")
+    return
+  }
   let by_index = single_line(5, [nl.attr_u32(A_IFINDEX, 3)?], [wlan0_reply()?])?
   let lines: List[Record] = [
     family_line(),
@@ -406,6 +419,10 @@ proc phy_messages() [error] -> Result[List[Record], Error] {
 }
 
 test test_list_and_phy_info_merge_a_split_wiphy_dump { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("iw needs Linux nl80211 sockets")
+    return
+  }
   let split = nl.attr_flag(A_SPLIT_WIPHY_DUMP)?
   let by_index = nl.attr_u32(A_WIPHY, 0)?
   let lines = [
@@ -509,6 +526,7 @@ proc beacon_elements() [error] -> Result[Bytes, Error] {
 }
 
 test test_scan_dump_prints_bss_blocks_in_iw_layout { |ctx|
+  requires.linux_kernel("nl80211 netlink is Linux-only")
   let scan_request = nl.attr_u32(A_IFINDEX, 3)?
   let lines: List[Record] = [
     family_line(),
@@ -549,6 +567,7 @@ test test_scan_dump_prints_bss_blocks_in_iw_layout { |ctx|
 }
 
 test test_scan_dump_reports_both_element_sets_and_status { |ctx|
+  requires.linux_kernel("nl80211 netlink is Linux-only")
   let beacon = ie(0, [32, 66])?
   let response = bytes.concat([ie(0, [32, 66])?, ie(3, [11])?])
   let fields = [
@@ -577,6 +596,7 @@ test test_scan_dump_reports_both_element_sets_and_status { |ctx|
 }
 
 test test_scan_triggers_subscribes_waits_and_dumps { |ctx|
+  requires.linux_kernel("nl80211 netlink is Linux-only")
   let trigger = [
     nl.attr_u32(A_IFINDEX, 3)?,
     nl.attr_nested(A_SCAN_SSIDS, [nl.attr(0, bytes.from_text("MyNet"))?])?,
@@ -607,6 +627,7 @@ test test_scan_triggers_subscribes_waits_and_dumps { |ctx|
 }
 
 test test_scan_abort_event_and_abort_command { |ctx|
+  requires.linux_kernel("nl80211 netlink is Linux-only")
   let trigger = [nl.attr_u32(A_IFINDEX, 3)?, nl.attr_nested(A_SCAN_SSIDS, [nl.attr(0, b"")?])?]
   let lines: List[Record] = [
     family_line(),
@@ -656,6 +677,7 @@ proc sta_info_reply(last: Int) [error] -> Result[Record, Error] {
 }
 
 test test_station_dump_and_get_print_every_decoded_field { |ctx|
+  requires.linux_kernel("nl80211 netlink is Linux-only")
   let expected = [
     "Station 02:00:00:00:00:02 (on wlan0)",
     "\tinactive time:\t1520 ms",
@@ -697,7 +719,7 @@ test test_station_dump_and_get_print_every_decoded_field { |ctx|
   assert stations[0..expected.len()] == expected
   assert stations[expected.len() + 1..2 * expected.len() + 1] == expected
   assert rx"^\tcurrent time:\t\d+ ms$".matches(stations[expected.len()])
-  let current_ms = stations[expected.len()].split("\t")[2].split(" ")[0].parse_uint()?
+  let current_ms = stations[expected.len()].split("\t")[2].split(" ")[0] as UInt
   assert current_ms > 1000000000000
   let one = run_iw(ctx, "station-get", lines, ["dev", "wlan0", "station", "get", "02:00:00:00:00:02"])?
   assert one.success and one.stdout.lines()[0..expected.len()] == expected, one.stderr
@@ -706,6 +728,10 @@ test test_station_dump_and_get_print_every_decoded_field { |ctx|
 }
 
 test test_link_reports_connection_and_not_connected { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("iw needs Linux nl80211 sockets")
+    return
+  }
   let ssid = ie(0, [77, 121, 78, 101, 116])?
   let associated = bss_reply(10, 1, ssid, null)?
   let neighbour = bss_reply(11, null, ssid, null)?
@@ -744,6 +770,7 @@ test test_link_reports_connection_and_not_connected { |ctx|
 }
 
 test test_set_commands_send_one_request_each { |ctx|
+  requires.linux_kernel("nl80211 netlink is Linux-only")
   let device = nl.attr_u32(A_IFINDEX, 3)?
   let lines: List[Record] = [
     family_line(),
@@ -799,6 +826,7 @@ test test_set_commands_send_one_request_each { |ctx|
 }
 
 test test_scan_trigger_builds_the_request_from_every_option { |ctx|
+  requires.linux_kernel("nl80211 netlink is Linux-only")
   let request = [
     nl.attr_u32(A_IFINDEX, 3)?,
     nl.attr_nested(A_SCAN_FREQUENCIES, [nl.attr_u32(0, 2412)?])?,
@@ -825,6 +853,7 @@ test test_scan_trigger_builds_the_request_from_every_option { |ctx|
 }
 
 test test_scan_u_flag_reaches_the_results_of_a_waited_scan { |ctx|
+  requires.linux_kernel("nl80211 netlink is Linux-only")
   let trigger = [nl.attr_u32(A_IFINDEX, 3)?, nl.attr_nested(A_SCAN_SSIDS, [nl.attr(0, b"")?])?]
   let lines: List[Record] = [
     family_line(),
@@ -841,6 +870,7 @@ test test_scan_u_flag_reaches_the_results_of_a_waited_scan { |ctx|
 }
 
 test test_phy_selectors_by_index_by_name_and_implicit_form { |ctx|
+  requires.linux_kernel("nl80211 netlink is Linux-only")
   let split = nl.attr_flag(A_SPLIT_WIPHY_DUMP)?
   let by_index = nl.attr_u32(A_WIPHY, 0)?
   let domain = reply_of(
@@ -866,6 +896,10 @@ test test_phy_selectors_by_index_by_name_and_implicit_form { |ctx|
 }
 
 test test_event_prints_subscribed_events_until_the_stream_ends { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("iw needs Linux nl80211 sockets")
+    return
+  }
   let lines: List[Record] = [
     family_line(),
     groups_line()?,
@@ -908,7 +942,7 @@ test test_event_prints_subscribed_events_until_the_stream_ends { |ctx|
   let before_s = time.now() / 1000
   let stamped = run_iw(ctx, "event-t", lines, ["event", "-t"])?
   assert rx"^\d+\.\d{6}: wlan0 \(phy #0\): scan started$".matches(stamped.stdout.lines()[0])
-  let stamped_s = stamped.stdout.lines()[0].split(".")[0].parse_uint()?
+  let stamped_s = stamped.stdout.lines()[0].split(".")[0] as UInt
   assert stamped_s >= before_s and stamped_s <= time.now() / 1000
   let calendar = run_iw(ctx, "event-T", lines, ["event", "-T"])?
   assert rx"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}\]: wlan0 \(phy #0\): scan started$".matches(calendar.stdout.lines()[0])
@@ -920,6 +954,10 @@ test test_event_prints_subscribed_events_until_the_stream_ends { |ctx|
 }
 
 test test_missing_nl80211_family_and_unrecorded_requests_fail_loudly { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("iw needs Linux nl80211 sockets")
+    return
+  }
   let absent: List[Record] = [{op: "genl_family", name: "nl80211", errno: 2}]
   let missing = run_iw(ctx, "no-family", absent, ["dev"])?
   assert missing.status == 1 and missing.stderr == "nl80211 not found.\n"

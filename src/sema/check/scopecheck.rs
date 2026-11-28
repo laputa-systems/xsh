@@ -1,5 +1,6 @@
 use super::{CheckBundleView, FxHashMap, FxHashSet, Name, Span, assignment_facts::AssignmentFacts};
 use crate::source::SourceId;
+use std::collections::BTreeMap;
 use crate::syntax::arena::{
     ArenaAssignTargetKind, ArenaBindingTargetKind, ArenaChild, ArenaCompQualifier, ArenaExprKind, ArenaPatternKind,
     ArenaProgram, ArenaRange, ArenaRecordFieldKind, ArenaStmtKind, ArenaSugarOperand, ArenaTypeDefBody,
@@ -151,51 +152,73 @@ impl ResolvedBindings {
         );
     }
 
-    pub(super) fn resolve_module_fields(
-        &mut self,
-        program: &ArenaProgram,
-        declarations: &FxHashMap<BindingId, BindingDeclaration>,
-    ) {
-        let globals = declarations
-            .iter()
-            .filter_map(|(&id, declaration)| {
-                declaration
-                    .global
-                    .then_some(((declaration.namespace, declaration.name), id))
-            })
-            .collect::<FxHashMap<_, _>>();
-        for &expression in self.expression_namespaces.keys() {
-            let ArenaExprKind::Field { base, name } = program.arena.expr(expression).kind else {
-                continue;
-            };
-            let Some(binding) = self.expressions.get(&base).copied() else {
-                continue;
-            };
-            let Some(BindingDeclaration {
-                kind: BindingKind::Module(namespace),
-                ..
-            }) = declarations.get(&binding)
-            else {
-                continue;
-            };
-            if let Some(&target) = globals.get(&(Some(*namespace), name)) {
-                if let Some(existing) = self.expressions.get(&expression) {
-                    assert_eq!(
-                        *existing, target,
-                        "qualified module field resolved to conflicting declarations"
-                    );
-                } else {
-                    self.expressions.insert(expression, target);
-                }
+    pub(super) fn merge_command_sites(&mut self, sites: &BTreeMap<(Span, Name), BindingId>) {
+        for (&key, &value) in sites {
+            if let Some(existing) = self.value_sites.get(&key) {
+                assert_eq!(
+                    *existing, value,
+                    "binding fact {key:?} has conflicting owner records"
+                );
+            } else {
+                self.value_sites.insert(key, value);
             }
         }
     }
 
+    pub(super) fn extends_with_command_sites(
+        &self,
+        base: &Self,
+        sites: &BTreeMap<(Span, Name), BindingId>,
+    ) -> bool {
+        self.declarations.len() == base.declarations.len()
+            && self.declaration_sites.len() == base.declaration_sites.len()
+            && self.expressions.len() == base.expressions.len()
+            && self.tails.len() == base.tails.len()
+            && self.immutable_value_sources.len() == base.immutable_value_sources.len()
+            && self.expression_namespaces.len() == base.expression_namespaces.len()
+            && self.value_sites.len()
+                == base.value_sites.len()
+                    + sites.keys().filter(|key| !base.value_sites.contains_key(key)).count()
+    }
+
+    #[cfg(test)]
+    pub(super) fn same_facts(&self, other: &Self) -> bool {
+        fn same<K: Eq + std::hash::Hash, V: std::fmt::Debug>(
+            left: &FxHashMap<K, V>,
+            right: &FxHashMap<K, V>,
+        ) -> bool {
+            left.len() == right.len()
+                && left.iter().all(|(key, value)| {
+                    right
+                        .get(key)
+                        .is_some_and(|other| format!("{value:?}") == format!("{other:?}"))
+                })
+        }
+        same(&self.declarations, &other.declarations)
+            && same(&self.declaration_sites, &other.declaration_sites)
+            && same(&self.expressions, &other.expressions)
+            && same(&self.tails, &other.tails)
+            && same(&self.value_sites, &other.value_sites)
+            && same(&self.immutable_value_sources, &other.immutable_value_sources)
+            && same(&self.expression_namespaces, &other.expression_namespaces)
+    }
+
+    pub(super) fn resolve_owner_module_fields(
+        &mut self,
+        owner: &mut Self,
+        program: &ArenaProgram,
+    ) {
+        let globals = module_globals(&self.declarations);
+        let expressions = owner.expression_namespaces.keys().copied();
+        resolve_module_field_expressions(&mut owner.expressions, expressions.clone(), program, &self.declarations, &globals);
+        resolve_module_field_expressions(&mut self.expressions, expressions, program, &self.declarations, &globals);
+    }
+
     pub(super) fn immutable_value_source(&self, program: &ArenaProgram, expression: ExprId) -> Option<ExprId> {
-        let ArenaExprKind::Ident(name) = program.arena.expr(expression).kind else { return None; };
+        let ArenaExprKind::Ident(name) = program.arena.expr_kind(expression) else { return None; };
         let binding = self.expressions.get(&expression)?;
         let statement = *self.immutable_value_sources.get(&expression)?;
-        let ArenaStmtKind::Let { target, initializer: crate::syntax::arena::ArenaExprOrRun::Expr(value), .. } = program.arena.stmt(statement).kind else { return None; };
+        let ArenaStmtKind::Let { target, initializer: crate::syntax::arena::ArenaExprOrRun::Expr(value), .. } = program.arena.stmt_kind(statement) else { return None; };
         let ArenaBindingTargetKind::Name(declared) = program.arena.binding_target(target).kind else { return None; };
         if name != declared || self.target(target) != Some(*binding)
             || self.declarations.get(binding)?.kind != BindingKind::Runtime
@@ -217,6 +240,53 @@ impl ResolvedBindings {
         match self.declarations[&id].kind {
             BindingKind::Constant(statement) => Some(statement),
             BindingKind::Runtime | BindingKind::Module(_) => None,
+        }
+    }
+}
+
+fn module_globals(
+    declarations: &FxHashMap<BindingId, BindingDeclaration>,
+) -> FxHashMap<(Option<Name>, Name), BindingId> {
+    declarations
+        .iter()
+        .filter_map(|(&id, declaration)| {
+            declaration
+                .global
+                .then_some(((declaration.namespace, declaration.name), id))
+        })
+        .collect()
+}
+
+fn resolve_module_field_expressions(
+    resolved: &mut FxHashMap<ExprId, BindingId>,
+    expressions: impl Iterator<Item = ExprId>,
+    program: &ArenaProgram,
+    declarations: &FxHashMap<BindingId, BindingDeclaration>,
+    globals: &FxHashMap<(Option<Name>, Name), BindingId>,
+) {
+    for expression in expressions {
+        let ArenaExprKind::Field { base, name } = program.arena.expr_kind(expression) else {
+            continue;
+        };
+        let Some(binding) = resolved.get(&base).copied() else {
+            continue;
+        };
+        let Some(BindingDeclaration {
+            kind: BindingKind::Module(namespace),
+            ..
+        }) = declarations.get(&binding)
+        else {
+            continue;
+        };
+        if let Some(&target) = globals.get(&(Some(*namespace), name)) {
+            if let Some(existing) = resolved.get(&expression) {
+                assert_eq!(
+                    *existing, target,
+                    "qualified module field resolved to conflicting declarations"
+                );
+            } else {
+                resolved.insert(expression, target);
+            }
         }
     }
 }
@@ -269,21 +339,21 @@ impl ScopeChecker<'_> {
     fn predeclare(&mut self, statements: impl IntoIterator<Item = StmtId>, global: bool) {
         for statement in statements {
             let mut inner = statement;
-            while let ArenaStmtKind::Export(exported) = self.program.arena.stmt(inner).kind {
+            while let ArenaStmtKind::Export(exported) = self.program.arena.stmt_kind(inner) {
                 inner = exported;
             }
-            if let ArenaStmtKind::TypeDef(definition) = self.program.arena.stmt(inner).kind
+            if let ArenaStmtKind::TypeDef(definition) = self.program.arena.stmt_kind(inner)
                 && let ArenaTypeDefBody::TagUnion(variants) = self.program.arena.type_def(definition).body
             {
                 for variant in self.program.arena.tag_variants(variants) {
                     if variant.fields.is_empty() { self.zero_variants.insert((self.namespace, variant.name)); }
                 }
             }
-            if global && let ArenaStmtKind::Use(import) = self.program.arena.stmt(inner).kind {
-                self.import(import, self.program.arena.stmt(inner).span, true);
+            if global && let ArenaStmtKind::Use(import) = self.program.arena.stmt_kind(inner) {
+                self.import(import, self.program.arena.stmt_span(inner), true);
             }
-            if let ArenaStmtKind::Const { target, .. } = self.program.arena.stmt(inner).kind {
-                self.target(target, self.program.arena.stmt(inner).span,
+            if let ArenaStmtKind::Const { target, .. } = self.program.arena.stmt_kind(inner) {
+                self.target(target, self.program.arena.stmt_span(inner),
                     BindingKind::Constant(inner), global, inner != statement);
             }
         }
@@ -371,7 +441,7 @@ impl ScopeChecker<'_> {
     }
 
     fn condition_bindings(&mut self, condition: ExprId) {
-        if let ArenaExprKind::PatternCondition { arms, .. } = self.program.arena.expr(condition).kind {
+        if let ArenaExprKind::PatternCondition { arms, .. } = self.program.arena.expr_kind(condition) {
             for arm in self.program.arena.match_expr_arms(arms) { self.pattern(arm.pattern); }
         }
     }
@@ -630,7 +700,7 @@ impl ScopeChecker<'_> {
                     self.facts.value_sites.insert((node.span, name), id);
                     if let Some(&(owner, statement)) = self.immutable_definitions.get(&id)
                         && self.callable == owner && (owner.is_some() || self.scopes.len() == 1
-                            && self.program.arena.stmt(statement).span.source_id == node.span.source_id)
+                            && self.program.arena.stmt_span(statement).source_id == node.span.source_id)
                     { self.facts.immutable_value_sources.insert(expression, statement); }
                 }
             }
@@ -641,7 +711,7 @@ impl ScopeChecker<'_> {
             }
             ArenaExprKind::Binary { op: crate::syntax::node::BinaryOp::ResultFallback, left, right } => {
                 self.expr(left);
-                if let ArenaExprKind::ValueBlock(block) = self.program.arena.expr(right).kind {
+                if let ArenaExprKind::ValueBlock(block) = self.program.arena.expr_kind(right) {
                     self.facts.expression_namespaces.insert(right, self.namespace);
                     self.block_with_item(block, true);
                 } else { self.expr(right); }
@@ -738,16 +808,16 @@ impl ScopeChecker<'_> {
     }
 
     fn expr_children(&mut self, expression: ExprId) {
-        if let ArenaExprKind::StructuredPipeline { stages, .. } = self.program.arena.expr(expression).kind {
+        if let ArenaExprKind::StructuredPipeline { stages, .. } = self.program.arena.expr_kind(expression) {
             for (position, stage) in self.program.arena.stream_stages(stages).iter().enumerate() {
                 if let Ok(Some((_, callee))) = crate::sema::stage_arguments::stage_callable_argument(self.program, stage, |_| Some(crate::sema::types::Type::Unknown)) {
-                    self.declare(BindingOrigin::StageItem(expression, u32::try_from(position).expect("a stage position fits its arena range")), super::item_binding(), self.program.arena.expr(callee).span, BindingKind::Runtime, false, false);
+                    self.declare(BindingOrigin::StageItem(expression, u32::try_from(position).expect("a stage position fits its arena range")), super::item_binding(), self.program.arena.expr_span(callee), BindingKind::Runtime, false, false);
                 }
             }
         }
         let mut children = Vec::new();
         self.program.arena.for_each_expr_child(expression, |child| children.push(child));
-        let callback = matches!(self.program.arena.expr(expression).kind,
+        let callback = matches!(self.program.arena.expr_kind(expression),
             ArenaExprKind::Pipeline { .. } | ArenaExprKind::StructuredPipeline { .. });
         for child in children {
             if callback && let ArenaChild::Block(block) = child {
@@ -816,19 +886,19 @@ mod tests {
         parsed.arena.symbol_owner().with_current(|| {
             let bindings = ResolvedBindings::collect(&parsed.arena);
             let mut reads = bindings.expressions.keys().copied().filter(|&id|
-                matches!(parsed.arena.arena.expr(id).kind, ArenaExprKind::Ident(name) if name == "rows")
+                matches!(parsed.arena.arena.expr_kind(id), ArenaExprKind::Ident(name) if name == "rows")
             ).collect::<Vec<_>>();
-            reads.sort_by_key(|&id| parsed.arena.arena.expr(id).span);
+            reads.sort_by_key(|&id| parsed.arena.arena.expr_span(id));
             assert_eq!(reads.len(), 3);
             let outer = bindings.immutable_value_source(&parsed.arena, reads[0]).unwrap();
             let shadow = bindings.immutable_value_source(&parsed.arena, reads[1]).unwrap();
-            assert!(matches!(parsed.arena.arena.expr(outer).kind, ArenaExprKind::List(items) if items.len() == 1));
-            assert!(matches!(parsed.arena.arena.expr(shadow).kind, ArenaExprKind::List(items) if items.is_empty()));
+            assert!(matches!(parsed.arena.arena.expr_kind(outer), ArenaExprKind::List(items) if items.len() == 1));
+            assert!(matches!(parsed.arena.arena.expr_kind(shadow), ArenaExprKind::List(items) if items.is_empty()));
             assert_eq!(bindings.expressions[&reads[0]], bindings.expressions[&reads[2]]);
             assert_ne!(bindings.expressions[&reads[0]], bindings.expressions[&reads[1]]);
             assert!(bindings.immutable_value_source(&parsed.arena, reads[2]).is_none());
             let mutable = bindings.expressions.keys().copied().find(|&id|
-                matches!(parsed.arena.arena.expr(id).kind, ArenaExprKind::Ident(name) if name == "mutable_rows")
+                matches!(parsed.arena.arena.expr_kind(id), ArenaExprKind::Ident(name) if name == "mutable_rows")
             ).unwrap();
             assert!(bindings.immutable_value_source(&parsed.arena, mutable).is_none());
             let mut forged = bindings.clone();
@@ -845,16 +915,16 @@ mod tests {
         parsed.arena.symbol_owner().with_current(|| {
             let bindings = ResolvedBindings::collect(&parsed.arena);
             let mut reads = bindings.expressions.keys().copied().filter(|&id|
-                matches!(parsed.arena.arena.expr(id).kind, ArenaExprKind::Ident(name) if name == "values")
+                matches!(parsed.arena.arena.expr_kind(id), ArenaExprKind::Ident(name) if name == "values")
             ).collect::<Vec<_>>();
-            reads.sort_by_key(|&id| parsed.arena.arena.expr(id).span);
+            reads.sort_by_key(|&id| parsed.arena.arena.expr_span(id));
             assert_eq!(reads.len(), 4);
             assert!(bindings.immutable_value_source(&parsed.arena, reads[0]).is_some());
             assert!(bindings.immutable_value_source(&parsed.arena, reads[1]).is_none());
             assert!(bindings.immutable_value_source(&parsed.arena, reads[2]).is_none());
             assert!(bindings.immutable_value_source(&parsed.arena, reads[3]).is_none());
             let mutable = bindings.expressions.keys().copied().find(|&id|
-                matches!(parsed.arena.arena.expr(id).kind, ArenaExprKind::Ident(name) if name == "mutable")
+                matches!(parsed.arena.arena.expr_kind(id), ArenaExprKind::Ident(name) if name == "mutable")
             ).unwrap();
             assert!(bindings.immutable_value_source(&parsed.arena, mutable).is_none());
         });
@@ -913,12 +983,14 @@ mod tests {
         builder.push_internal_arena_module(
             "internal-key".to_owned(),
             internal_name,
+            internal_source.source_id(),
             internal_source.statements,
         );
         let empty_internal_name = builder.name("empty_internal");
         builder.push_internal_arena_module(
             "empty-internal-key".to_owned(),
             empty_internal_name,
+            empty_internal_source.source_id(),
             empty_internal_source.statements,
         );
         let program = builder.finish_with_statements(parsed.statements);
@@ -1041,14 +1113,14 @@ mod tests {
             .stmt_ids(root.statements)
             .next()
             .expect("root import statement");
-        let ArenaStmtKind::Use(use_id) = builder.ast_arena().stmt(use_statement).kind else {
+        let ArenaStmtKind::Use(use_id) = builder.ast_arena().stmt_kind(use_statement) else {
             panic!("first root statement is the helper import");
         };
         builder.set_use_resolved(use_id, std::sync::Arc::from("helper-key"));
         let module_name = builder.name("helper");
         let module =
             Parser::parse_source_into_arena_builder(module_id, module_source, &mut builder);
-        builder.push_arena_module("helper-key".to_owned(), module_name, module.statements);
+        builder.push_arena_module("helper-key".to_owned(), module_name, module.source_id(), module.statements);
         let program = builder.finish_with_statements(root.statements);
 
         program.symbol_owner().with_current(|| {
@@ -1080,14 +1152,14 @@ mod tests {
             .stmt_ids(root.statements)
             .next()
             .expect("root import statement");
-        let ArenaStmtKind::Use(use_id) = builder.ast_arena().stmt(use_statement).kind else {
+        let ArenaStmtKind::Use(use_id) = builder.ast_arena().stmt_kind(use_statement) else {
             panic!("first root statement is the empty module import");
         };
         builder.set_use_resolved(use_id, std::sync::Arc::from("empty-key"));
         let empty_module = Parser::parse_source_into_arena_builder(empty_module_id, "", &mut builder);
         assert!(empty_module.diagnostics.is_empty(), "{:?}", empty_module.diagnostics);
         let empty_name = builder.name("empty");
-        builder.push_arena_module("empty-key".to_owned(), empty_name, empty_module.statements);
+        builder.push_arena_module("empty-key".to_owned(), empty_name, empty_module.source_id(), empty_module.statements);
         let program = builder.finish_with_statements(root.statements);
 
         program.symbol_owner().with_current(|| {

@@ -390,6 +390,23 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         examples: &["xsht grammar --format json"],
     },
     CommandSpec {
+        name: "profile",
+        summary: "Profile a script's calls and waits",
+        quick_label: "Profile a script",
+        args: "SCRIPT [-- ARGS...] | --compare BASE.json NEW.json [--threshold PCT]",
+        usage: &[&[UsagePart::Opt("--json"), UsagePart::Opt("--folded"), UsagePart::Opt("--compare"), UsagePart::Opt("--threshold"), UsagePart::Args]],
+        options: &[
+            OptionSpec { names: &["--json"], arg: OptionArg::value_or_equals("PATH"), repeatable: false, description: "Write a versioned JSON report to PATH" },
+            OptionSpec { names: &["--folded"], arg: OptionArg::value_or_equals("PATH"), repeatable: false, description: "Write folded stacks to PATH" },
+            OptionSpec { names: &["--compare"], arg: OptionArg::Flag, repeatable: false, description: "Compare two JSON profiles" },
+            OptionSpec { names: &["--threshold"], arg: OptionArg::value_or_equals("PCT"), repeatable: false, description: "Regression threshold in percent (default 10)" },
+        ],
+        removed: &[],
+        options_end_at_first_argument: true,
+        notes: &[],
+        examples: &["xsht profile --json profile.json script.xsh", "xsht profile --compare base.json new.json --threshold 10"],
+    },
+    CommandSpec {
         name: "trace",
         summary: "Run a script with trace output",
         quick_label: "Run with tracing",
@@ -402,6 +419,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
             UsagePart::Opt("--syscalls"),
             UsagePart::Opt("--trace-top-syscalls"),
             UsagePart::Break,
+            UsagePart::Opt("--trace-limit"),
             UsagePart::Args,
         ]],
         options: &[
@@ -434,6 +452,12 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
                 arg: OptionArg::value("N"),
                 repeatable: false,
                 description: "Show N syscall rows; default: 8",
+            },
+            OptionSpec {
+                names: &["--trace-limit"],
+                arg: OptionArg::value("N"),
+                repeatable: false,
+                description: "Keep at most N events and report the rest as dropped; default: 1000000",
             },
         ],
         removed: &[],
@@ -564,7 +588,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
                 names: &["-j", "--jobs"],
                 arg: OptionArg::value("N"),
                 repeatable: false,
-                description: "Run N tests concurrently (default: one per CPU core capped at 32; max 8 per file)",
+                description: "Run N tests concurrently (default: one per CPU core capped at 32; per file half of N, 8 to 16)",
             },
             OptionSpec {
                 names: &["--timeout"],
@@ -867,7 +891,7 @@ mod tests {
             [
                 "xsht trace [--raw] [--trace-format text|jsonl|flamegraph]",
                 "           [--trace-file PATH] [--syscalls] [--trace-top-syscalls N]",
-                "           SCRIPT [ARGS...]",
+                "           [--trace-limit N] SCRIPT [ARGS...]",
             ]
         );
         assert_eq!(

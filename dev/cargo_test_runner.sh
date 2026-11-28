@@ -40,7 +40,7 @@ fi
 
 unset XSH_CARGO_TEST_LOCK_FILE
 unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUNNER CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER
-if ! flock -u "$lock_fd"; then
+if ! python3 "$(dirname "$0")/unlock_cargo_lock.py" "$lock_fd"; then
   printf '%s\n' 'cargo test runner: failed to release the inherited Cargo lock' >&2
   exit 125
 fi
@@ -92,8 +92,26 @@ for argument do
   esac
 done
 
-if [ "$passthrough_request" -eq 1 ] || [ "$test_filter" -eq 0 ]; then
+run_test() {
+  if [ -z "${XSH_CARGO_TIMINGS_DIR-}" ]; then
+    exec "$test_executable" "$@"
+  fi
+  timing_file=$(mktemp "$XSH_CARGO_TIMINGS_DIR/cargo-$(basename "$test_executable").XXXXXX")
+  status_file="$timing_file.status"
+  { "$test_executable" "$@" -Z unstable-options --report-time || printf '%s\n' "$?" > "$status_file"; } | tee "$timing_file"
+  status=0
+  if [ -e "$status_file" ]; then
+    status=$(cat "$status_file")
+    rm -f "$status_file"
+  fi
+  exit "$status"
+}
+
+if [ "$passthrough_request" -eq 1 ]; then
   exec "$test_executable" "$@"
+fi
+if [ "$test_filter" -eq 0 ]; then
+  run_test "$@"
 fi
 
 if [ "$unsupported_option" -eq 1 ]; then
@@ -123,4 +141,4 @@ case "$listing" in
     ;;
 esac
 
-exec "$test_executable" "$@"
+run_test "$@"

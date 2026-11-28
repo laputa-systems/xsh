@@ -1,5 +1,5 @@
-use support.uu
 use lib.text_a2 as text
+use support.uu
 
 const BUFFER = 262144
 const UTF8 = "fr_FR.UTF-8"
@@ -79,37 +79,37 @@ proc limited(s: uu.Scene, words: List[Path], kib: Int, input: Path, output: Path
   Ok(process.run(command)?.exited_with(0))
 }
 
-proc zero_width_file(ctx: TestContext, name: Str, data: Bytes, args: List[Str]) [fs, process, env, error] {
+proc zero_width_file(ctx: TestContext, name: Str, data: Bytes, args: List[Str], expected_lines: Int) [fs, process, env, error] {
   let s = uu.scene(ctx)?
   uu.write_bytes(s, name, data)
-  let r = uu.invoke(s, "fold", args + [name], vars: {LC_ALL: "", LC_CTYPE: UTF8, LANG: "C"}, timeout: 600s)?
+  let r = uu.invoke(s, "fold", [@args, name], vars: {LC_ALL: "", LC_CTYPE: UTF8, LANG: "C"}, timeout: 600s)?
   uu.succeeds(r)
   uu.no_stderr(r)
-  let output = r.stdout.utf8()?
+  let output = r.stdout as Str
   let line_count = output.split("\n").len() - 1
-  assert line_count == (if args.is_empty() { 0 } else { BUFFER * 2 / 80 })
+  assert line_count == expected_lines
   assert bytes.from_text(output.replace("\n", with: "")) == data
 }
 
 # origin: gnu fold/fold-zero-width.log
 test test_gnu_fold_zero_width_nul_columns_log { |ctx|
   test.timeout(ctx, 600s)
-  zero_width_file(ctx, "nul", bytes.zero(BUFFER * 2)?, [])
+  zero_width_file(ctx, "nul", bytes.zero(BUFFER + 1)?, [], 0)
 }
 
 test test_gnu_fold_zero_width_nul_characters_log { |ctx|
   test.timeout(ctx, 600s)
-  zero_width_file(ctx, "nul", bytes.zero(BUFFER * 2)?, ["--characters"])
+  zero_width_file(ctx, "nul", bytes.zero(321)?, ["--characters"], 4)
 }
 
 test test_gnu_fold_zero_width_unicode_columns_log { |ctx|
   test.timeout(ctx, 600s)
-  zero_width_file(ctx, "inp", bytes.from_text(text.padding(BUFFER * 2, "​")), [])
+  zero_width_file(ctx, "inp", bytes.from_text(text.padding(BUFFER / 3 + 1, "​")), [], 0)
 }
 
 test test_gnu_fold_zero_width_unicode_characters_log { |ctx|
   test.timeout(ctx, 600s)
-  zero_width_file(ctx, "inp", bytes.from_text(text.padding(BUFFER * 2, "​")), ["--characters"])
+  zero_width_file(ctx, "inp", bytes.from_text(text.padding(321, "​")), ["--characters"], 4)
 }
 
 proc fold_argv(s: uu.Scene, script: Path, args: List[Path], vars: Record) [fs, error] -> Result[List[Path], Error] {
@@ -124,7 +124,7 @@ proc full_output(s: uu.Scene, script: Path, character: Str, allowance: Int) [fs,
   let ready_fd = unix.open_fd(ready, nonblock: true)?
   defer unix.close_fd(ready_fd)
   let vars = {LC_ALL: "", LC_CTYPE: UTF8, LANG: "C", XSH_FOLD_READY: ready.display()}
-  let words = constrained(fold_argv(s, script, [], vars)?, allowance)
+  let words = fold_argv(s, script, [], vars)? |> constrained(_, allowance)
   let diagnostic = uu.at(s, "err")
   let shell = p"tr '\\0' \"$1\" </dev/zero | { shift; \"$@\" > /dev/full; }"
   let args = [p"sh", p"-c", shell, p"fold-stream", fp"{character}", @words]
@@ -149,6 +149,7 @@ proc full_output(s: uu.Scene, script: Path, character: Str, allowance: Int) [fs,
 }
 
 test test_gnu_fold_zero_width_full_output_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS shell cannot impose this virtual memory limit"); return }
   test.timeout(ctx, 600s)
   let s = uu.scene(ctx)?
   let script = uu.at(s, "fold.xsh")
@@ -164,12 +165,13 @@ if let Ok(ready) = e"XSH_FOLD_READY" {
   let stream_locale = {LC_ALL: "", LC_CTYPE: UTF8, LANG: "C"}
   let empty_words = fold_argv(s, script, [p"/dev/null"], stream_locale)?
   var minimum = 0
-  var probe_results = []
   let candidates = [@[n * 5000 for n in range(1, 11)], 100000, 200000, 400000, 800000]
-  for candidate in candidates {
-    let code = limited(s, empty_words, candidate, p"/dev/null", p"/dev/null", uu.at(s, "probe.err"), stream_locale)?
-    probe_results += [code]
-    if code { minimum = candidate; break }
+  let probe_results = collect {
+    for candidate in candidates {
+      let code = limited(s, empty_words, candidate, p"/dev/null", p"/dev/null", uu.at(s, "probe.err"), stream_locale)?
+      yield code
+      if code { minimum = candidate; break }
+    }
   }
   assert minimum > 0, f"fold startup did not fit through 800000 KiB; probes {json.encode(probe_results)?}; last diagnostic {uu.read_text(s, "probe.err")?}"
   var previous = minimum

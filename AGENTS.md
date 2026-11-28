@@ -6,7 +6,11 @@ the topic owner below. For capability or architecture work, apply the
 [design principles](docs/DESIGN.md): keep the core/substrate small and make
 userspace growth remove machinery rather than duplicate its responsibilities.
 
+For Ubuntu bootstrap and default verification, see [Development](docs/DEVELOPMENT.md).
+
 ## Commands and invariants
+
+`make clean` removes this checkout’s build output in `./target`. It refuses symlinks and ordinary files at those paths.
 
 - Build: `cargo dev build`; run the narrowest applicable check with `cargo dev gate PATH...`.
 - Run Linux verification with `cargo dev test linux` through `Dockerfile.test`; see [Testing](docs/TESTING.md) for manual commands and profiles.
@@ -15,7 +19,7 @@ userspace growth remove machinery rather than duplicate its responsibilities.
 - Run one full native suite at a time; bound ad-hoc probes and clean up owned processes.
 - Linux verification uses the pinned container and target flags.
 - Edit generated-doc sources before `make docs`; update the SPEC when language behavior changes.
-- Do not run formatters or autofixers.
+- Do not run formatters. `xsht lint --fix` may apply lint migrations; review each rule's fixes and commit them on their own.
 
 ## Topic owners
 
@@ -32,8 +36,10 @@ userspace growth remove machinery rather than duplicate its responsibilities.
 | formatter policy | [XSHT-FMT](docs/XSHT-FMT.md) |
 | core commands and system reporting | [Core](docs/CORE.md), [system report](docs/SYSTEM-REPORT.md), [btop](docs/BTOP.md) |
 | substantial example and showcase programs | [Examples](examples/README.md), [Showcase](docs/SHOWCASE.md) |
+| writing XSH programs (compact agent context, getting started) | [Agent context](docs/agent-context.md), [Getting started](docs/getting-started.md) |
+| code mode authoring experiment | [bench/codemode](bench/codemode/README.md) |
 | formal models and proof coverage | [Formal verification](formal/README.md) |
-| campaign status and open milestones | [Roadmap](docs/ROADMAP.md) |
-| performance qualification, inference evidence | [TODO](TODO.md) XSH-3, [inference evidence](docs/PERFORMANCE-INFERENCE.md) |
+| all current and future work; Status is the resume point | [Roadmap](docs/roadmap.md) |
+| performance baseline, inference evidence | [Testing](docs/TESTING.md#performance-baseline), [inference evidence](docs/PERFORMANCE-INFERENCE.md) |
 | open work and design drafts | [TODO](TODO.md) |
 | generated documentation sources | [Templates](docs/templates/), [generation commands](docs/TESTING.md) |

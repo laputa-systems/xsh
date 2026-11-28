@@ -1,6 +1,7 @@
 ##! Transcribed from the uutils coreutils integration suite, tests/by-util/test_basenc.rs.
 ##! Each test names its origin; expected values are the original assertions.
 
+use support.requires
 use support.uu
 
 # origin: uutils test_basenc::test_base16
@@ -37,6 +38,10 @@ test test_uu_basenc_base16_decode_lowercase { |ctx|
 
 # origin: uutils test_basenc::test_base16_write_error_is_reported
 test test_uu_basenc_base16_write_error_is_reported { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("macOS has no /dev/full")
+    return
+  }
   let s = uu.scene(ctx)?
   # Buffered output must report the write error when it is flushed.
   let r = uu.invoke(s, "basenc", ["--base16"], stdin: b"Hello, World!", stdout: p"/dev/full")?
@@ -267,6 +272,7 @@ test test_uu_basenc_file { |ctx|
 
 # origin: uutils test_basenc::test_file_with_non_utf8_name
 test test_uu_basenc_file_with_non_utf8_name { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   let file = uu.at_bytes(s, b"\xff\xfe")?
   file.write(b"foo")

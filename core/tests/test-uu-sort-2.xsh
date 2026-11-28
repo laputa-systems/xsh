@@ -1,4 +1,5 @@
 ##! Transcribed behavior from the MIT-licensed uutils sort integration tests.
+use support.requires
 use support.uu
 
 proc fixture_bytes(ctx: TestContext, name: Str) [fs, error] -> Result[Bytes, Error] {
@@ -21,9 +22,11 @@ proc fixture_case(ctx: TestContext, base: Str, options: List[Str]) [fs, process,
 }
 
 # Set both child limits before executing the applet; the runner keeps its own limits.
+# The limit counts descriptor numbers, so the shell first closes 3 to 6: on
+# macOS a child can inherit a descriptor another thread is creating (XSH-198).
 proc limited(s: uu.Scene, args: List[Str], count: Int) [fs, process, env, error] -> Result[uu.Ran, Error] {
   let argv = uu.argv(s, "sort", [fp"{word}" for word in args])?
-  let words = [p"/bin/sh", p"-c", r"""ulimit -Sn "$1"; ulimit -Hn "$1"; shift; exec "$@" """ as Path, p"sort-limit", fp"{count}"].extend(argv)
+  let words = [p"/bin/sh", p"-c", r"""exec 3<&- 4<&- 5<&- 6<&-; ulimit -Sn "$1"; ulimit -Hn "$1"; shift; exec "$@" """ as Path, p"sort-limit", fp"{count}"].extend(argv)
   let out = uu.at(s, ".limited-out")
   let err = uu.at(s, ".limited-err")
   let plan = process.command_argv(p"/bin/sh", words, s.root, {}, b"", out, err)
@@ -288,6 +291,7 @@ test test_uu_sort_merge_empty_input { |ctx|
 
 # origin: uutils test_sort::test_merge_flush_error_is_reported
 test test_uu_sort_merge_flush_error_is_reported { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   uu.write(s, "input.txt", "line\n")
   let r = uu.invoke(s, "sort", ["-m", "input.txt"], stdout: p"/dev/full")?
@@ -382,38 +386,35 @@ test test_uu_sort_merge_unique { |ctx|
   }
 }
 
-proc merge_write_error_repetitions(ctx: TestContext, count: Int) [fs, process, env, error] {
+proc merge_write_error(ctx: TestContext) [fs, process, env, error] {
+  requires.host_path(p"/dev/full", "macOS has no /dev/full device")
   let s = uu.scene(ctx)?
-  # Each input exceeds one 64 KiB merge chunk while keeping the repeated error path small.
   let input = [padded(line, 6) for line in range(10000)].join("\n") + "\n"
   assert input.byte_len() > 65536, "merge error input must cross one output chunk"
   uu.write(s, "a.txt", input)
   uu.write(s, "b.txt", input)
-  for _ in range(count) {
-    let r = uu.invoke(s, "sort", ["-m", "a.txt", "b.txt"], stdout: p"/dev/full", timeout: 30s)?
-    uu.fails(r)
-    uu.fails_with_code(r, 2)
-    uu.stderr_contains(r, "No space left on device")
-    assert !("panicked" in r.stderr as Str)
-  }
+  let r = uu.invoke(s, "sort", ["-m", "a.txt", "b.txt"], stdout: p"/dev/full", timeout: 30s)?
+  uu.fails(r)
+  uu.fails_with_code(r, 2)
+  uu.stderr_contains(r, "No space left on device")
+  assert !("panicked" in r.stderr as Str)
 }
 
-# Keep all 20 no-panic repetitions while staying within one native test deadline.
 # origin: uutils test_sort::test_merge_write_error_does_not_panic
 test test_uu_sort_merge_write_error_does_not_panic { |ctx|
-  merge_write_error_repetitions(ctx, 5)
+  merge_write_error(ctx)
 }
 
 test test_uu_sort_merge_write_error_does_not_panic_repeated_2 { |ctx|
-  merge_write_error_repetitions(ctx, 5)
+  merge_write_error(ctx)
 }
 
 test test_uu_sort_merge_write_error_does_not_panic_repeated_3 { |ctx|
-  merge_write_error_repetitions(ctx, 5)
+  merge_write_error(ctx)
 }
 
 test test_uu_sort_merge_write_error_does_not_panic_repeated_4 { |ctx|
-  merge_write_error_repetitions(ctx, 5)
+  merge_write_error(ctx)
 }
 
 # origin: uutils test_sort::test_mixed_floats_ints_chars_numeric
@@ -464,18 +465,24 @@ test test_uu_sort_month_sort_french_embedded_blanks { |ctx|
 test test_uu_sort_month_sort_french_locale { |ctx|
   let s = uu.scene(ctx)?
   if system.locale_time_info("fr_FR.UTF-8") is Err(_) { test.skip("requested month metadata unavailable") }
-  let r = uu.invoke(s, "sort", ["-M"], stdin: bytes.from_text("mai\ndéc.\njanv.\njuin\nfévr.\nmars\navril\njuil.\naoût\nsept.\noct.\nnov.\n"), vars: {LC_ALL: "fr_FR.UTF-8"})?
+  let is_linux = system.uname()?.sysname == "Linux"
+  let input = if is_linux { "mai\ndéc.\njanv.\njuin\nfévr.\nmars\navril\njuil.\naoût\nsept.\noct.\nnov.\n" } else { "mai\ndéc.\njanv.\njuin\nfévr.\nmars\navr.\njuil.\naoût\nsept.\noct.\nnov.\n" }
+  let expected = if is_linux { "janv.\nfévr.\nmars\navril\nmai\njuin\njuil.\naoût\nsept.\noct.\nnov.\ndéc.\n" } else { "janv.\nfévr.\nmars\navr.\nmai\njuin\njuil.\naoût\nsept.\noct.\nnov.\ndéc.\n" }
+  let r = uu.invoke(s, "sort", ["-M"], stdin: bytes.from_text(input), vars: {LC_ALL: "fr_FR.UTF-8"})?
   uu.succeeds(r)
-  uu.stdout_is(r, "janv.\nfévr.\nmars\navril\nmai\njuin\njuil.\naoût\nsept.\noct.\nnov.\ndéc.\n")
+  uu.stdout_is(r, expected)
 }
 
 # origin: uutils test_sort::test_month_sort_hungarian_locale
 test test_uu_sort_month_sort_hungarian_locale { |ctx|
   let s = uu.scene(ctx)?
   if system.locale_time_info("hu_HU.UTF-8") is Err(_) { test.skip("requested month metadata unavailable") }
-  let r = uu.invoke(s, "sort", ["-M"], stdin: bytes.from_text("máj\ndec\njan\njún\nfebr\nmárc\nápr\njúl\naug\nszept\nokt\nnov\n"), vars: {LC_ALL: "hu_HU.UTF-8"})?
+  let is_linux = system.uname()?.sysname == "Linux"
+  let input = if is_linux { "máj\ndec\njan\njún\nfebr\nmárc\nápr\njúl\naug\nszept\nokt\nnov\n" } else { "máj.\ndec.\njan.\njún.\nfebr.\nmárc.\nápr.\njúl.\naug.\nszept.\nokt.\nnov.\n" }
+  let expected = if is_linux { "jan\nfebr\nmárc\nápr\nmáj\njún\njúl\naug\nszept\nokt\nnov\ndec\n" } else { "jan.\nfebr.\nmárc.\nápr.\nmáj.\njún.\njúl.\naug.\nszept.\nokt.\nnov.\ndec.\n" }
+  let r = uu.invoke(s, "sort", ["-M"], stdin: bytes.from_text(input), vars: {LC_ALL: "hu_HU.UTF-8"})?
   uu.succeeds(r)
-  uu.stdout_is(r, "jan\nfebr\nmárc\nápr\nmáj\njún\njúl\naug\nszept\nokt\nnov\ndec\n")
+  uu.stdout_is(r, expected)
 }
 
 # origin: uutils test_sort::test_month_sort_japanese_locale

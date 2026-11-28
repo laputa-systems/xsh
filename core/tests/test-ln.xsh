@@ -1,3 +1,5 @@
+use support.requires
+
 test test_ln_symbolic_force { |ctx|
   let root = test.temp_dir(ctx, name: "ln")?
   let src = fp"{root}/src.txt"
@@ -25,8 +27,9 @@ test test_ln_failed_force_preserves_destination { |ctx|
   let root = test.temp_dir(ctx)?
   let dest = fp"{root}/dest"
   dest.write("keep")
-  let status = run.status ${ctx.xsh_bin} fp"{ctx.core_dir}/ln.xsh" -- -f fp"{root}/missing" $dest
-  assert status.exited_with(1)
+  let result = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/ln.xsh" -- -f fp"{root}/missing" $dest
+  assert result.status.exited_with(1)
+  assert result.stderr == f"ln: failed to access '{root}/missing': No such file or directory\n", result.stderr
   assert dest.read_text()? == "keep"
 }
 
@@ -46,16 +49,18 @@ test test_ln_backup_restored_on_failed_link { |ctx|
   let root = test.temp_dir(ctx)?
   let dest = fp"{root}/dest"
   dest.write("keep")
-  let status = run.status ${ctx.xsh_bin} fp"{ctx.core_dir}/ln.xsh" -- -b fp"{root}/missing" $dest
-  assert status.exited_with(1)
+  let result = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/ln.xsh" -- -b fp"{root}/missing" $dest
+  assert result.status.exited_with(1)
+  assert result.stderr == f"ln: failed to access '{root}/missing': No such file or directory\n", result.stderr
   assert dest.read_text()? == "keep"
   assert ! fp"{dest}~".exists()?
 }
 
 test test_ln_force_same_entry_keeps_source { |ctx|
   let source = test.temp_file(ctx, contents: b"keep")?
-  let status = run.status ${ctx.xsh_bin} fp"{ctx.core_dir}/ln.xsh" -- -sf $source $source
-  assert status.exited_with(1)
+  let result = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/ln.xsh" -- -sf $source $source
+  assert result.status.exited_with(1)
+  assert result.stderr == f"ln: '{source}' and '{source}' are the same file\n", result.stderr
   assert fs.stat(source)?.kind == "file"
   assert source.read_text()? == "keep"
 }
@@ -114,8 +119,9 @@ test test_ln_no_dereference_does_not_imply_force { |ctx|
   let dest = fp"{root}/dest"
   source.write("new")
   dest.write("old")
-  let status = run.status ${ctx.xsh_bin} fp"{ctx.core_dir}/ln.xsh" -- -sn $source $dest
-  assert status.exited_with(1)
+  let result = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/ln.xsh" -- -sn $source $dest
+  assert result.status.exited_with(1)
+  assert result.stderr == f"ln: failed to create symbolic link '{dest}': File exists\n", result.stderr
   assert dest.read_text()? == "old"
 }
 
@@ -135,6 +141,7 @@ test test_ln_verbose_reports_backup_before_the_link { |ctx|
 }
 
 test test_ln_preserves_non_utf8_source_and_destination_names { |ctx|
+  requires.raw_filenames(ctx)
   let root = test.temp_dir(ctx)?
   let source = bytes.concat([root.bytes(), b"/source\xff\xfe"]) as Path
   let hard_link = bytes.concat([root.bytes(), b"/hard\xff\xfe"]) as Path
@@ -155,6 +162,7 @@ test test_ln_preserves_non_utf8_source_and_destination_names { |ctx|
 }
 
 test test_ln_target_directory_accepts_non_utf8_source_name { |ctx|
+  requires.raw_filenames(ctx)
   let root = test.temp_dir(ctx)?
   let source = bytes.concat([root.bytes(), b"/source\xff\xfe"]) as Path
   let directory = fp"{root}/links"
@@ -450,7 +458,8 @@ test test_ln_directory_option_keeps_existing_destination { |ctx|
   let script = fp"{ctx.core_dir}/ln.xsh"
   let existing = run.capture --text ${ctx.xsh_bin} $script -- -d $directory $dest
   assert existing.status.exited_with(1)
-  assert existing.stderr == f"ln: failed to create hard link '{dest}': File exists\n", existing.stderr
+  let existing_error = if system.uname()?.sysname == "Linux" { f"ln: failed to create hard link '{dest}': File exists\n" } else { f"ln: failed to create hard link '{dest}' => '{directory}': Operation not permitted\n" }
+  assert existing.stderr == existing_error, existing.stderr
 
   let forced = run.capture --text ${ctx.xsh_bin} $script -- -fd $directory $dest
   assert forced.status.exited_with(1)
@@ -494,7 +503,8 @@ test test_ln_directory_option_with_implicit_destination_reports_existing_name { 
   cd (root) {
     let plain = run.capture --text ${ctx.xsh_bin} $script -- -d dir
     assert plain.status.exited_with(1)
-    assert plain.stderr == "ln: failed to create hard link './dir': File exists\n", plain.stderr
+    let plain_error = if system.uname()?.sysname == "Linux" { "ln: failed to create hard link './dir': File exists\n" } else { "ln: failed to create hard link './dir' => 'dir': Operation not permitted\n" }
+    assert plain.stderr == plain_error, plain.stderr
 
     let forced = run.capture --text ${ctx.xsh_bin} $script -- -fd dir
     assert forced.status.exited_with(1)

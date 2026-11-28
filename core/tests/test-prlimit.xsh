@@ -272,6 +272,7 @@ test test_prlimit_sets_limits_before_running_a_command { |ctx|
 }
 
 test test_prlimit_unlimited_values_and_verbose_reports { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("cross-process resource limits require Linux prlimit"); return }
   let handle = spawn run sleep 60 ?
   let child = handle.pid
   defer handle.cancel(signal: "KILL", kill_after: 0ms)
@@ -300,6 +301,7 @@ test test_prlimit_unlimited_values_and_verbose_reports { |ctx|
 }
 
 test test_prlimit_shows_a_command_the_limits_it_will_run_with { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("the complete resource limit table requires Linux resource types"); return }
   # With no limit named and a command, the full table is printed first.
   let result = prlimit_run(ctx, ["echo", "ran"])?
   assert result.status == 0, result.stderr
@@ -315,6 +317,7 @@ test test_prlimit_shows_a_command_the_limits_it_will_run_with { |ctx|
 }
 
 test test_prlimit_limit_text_errors { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("prlimit limit checks require Linux /proc/sys/fs/nr_open"); return }
   let ceiling = fp"/proc/sys/fs/nr_open".read_text()?.trim()
 
   let cases = [
@@ -375,6 +378,7 @@ test test_prlimit_process_and_column_errors { |ctx|
   ]
 
   for case in cases {
+    if system.uname()?.sysname != "Linux" and case.args == ["-p", "2147483647"] { test.skip("prlimit requires Linux process resource-limit APIs"); return }
     let result = prlimit_run(ctx, case.args)?
     assert result.status in [1, 127], case.args.join(" ")
     assert result.stdout == "", case.args.join(" ")
@@ -388,6 +392,7 @@ test test_prlimit_process_and_column_errors { |ctx|
 }
 
 test test_prlimit_raising_a_hard_limit_needs_privilege { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("the NICE resource limit requires Linux"); return }
   if unix.id()?.euid == 0 {
     test.skip("root may raise hard limits")
   }

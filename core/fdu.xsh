@@ -1,14 +1,14 @@
 #!/bin/xsh
+use core.lib.fdu_delete
+use core.lib.fdu_model as model
+use core.lib.fdu_scan
+use core.lib.fdu_ui as ui
+use core.lib.monotonic
 use core.lib.tui_browser as browser
 use core.lib.tui_colors as colors
 use core.lib.tui_input as input
 use core.lib.tui_surface
 use core.lib.tui_terminal
-use core.lib.fdu_delete as fdu_delete
-use core.lib.fdu_model as model
-use core.lib.fdu_scan as fdu_scan
-use core.lib.fdu_ui as ui
-use core.lib.monotonic
 use lib.gnu
 
 type Options = {
@@ -57,60 +57,61 @@ proc parse_options(argv: List[Str]) [process, error] -> Result[Options, Error] {
   var apparent = false
   var interactive_mode = false
   var summary = false
-  var excludes: List[Path] = []
-  var target: Path? = null
-  var target_name: Bytes = b"."
+  var target = null
+  var target_name = b"."
   var positional_only = false
   var index = 0
-  while index < argv.len() {
-    let raw = argv[index]
-    index += 1
-    if ! positional_only {
-      if raw == "--" {
-        positional_only = true
-        continue
-      }
-      if raw == "-h" or raw == "--help" {
-        print $USAGE
-        exit 0
-      }
-      if raw == "-a" or raw == "--apparent" {
-        apparent = true
-        continue
-      }
-      if raw == "--read-only" {
-        read_only = true
-        continue
-      }
-      if raw == "--summary" {
-        summary = true
-        continue
-      }
-      if raw == "--interactive" {
-        interactive_mode = true
-        continue
-      }
-      if raw == "-x" or raw == "--exclude" {
-        guard index < argv.len() else {
-          return Err(error.failure(f"option '{raw}' requires an argument"))
+  let excludes: List[Path] = collect {
+    while index < argv.len() {
+      let raw = argv[index]
+      index += 1
+      if ! positional_only {
+        if raw == "--" {
+          positional_only = true
+          continue
         }
-        excludes += [fp"{argv[index]}"]
-        index += 1
-        continue
+        if raw == "-h" or raw == "--help" {
+          print $USAGE
+          exit 0
+        }
+        if raw == "-a" or raw == "--apparent" {
+          apparent = true
+          continue
+        }
+        if raw == "--read-only" {
+          read_only = true
+          continue
+        }
+        if raw == "--summary" {
+          summary = true
+          continue
+        }
+        if raw == "--interactive" {
+          interactive_mode = true
+          continue
+        }
+        if raw == "-x" or raw == "--exclude" {
+          guard index < argv.len() else {
+            return Err(error.failure(f"option '{raw}' requires an argument"))
+          }
+          yield fp"{argv[index]}"
+          index += 1
+          continue
+        }
+        if raw.starts_with("-x") and raw.byte_len() > 2 {
+          yield fp"{raw.byte_slice(2)}"
+          continue
+        }
+        if raw.starts_with("-") and raw.byte_len() > 1 {
+          return Err(error.failure(f"unrecognized option '{raw}'"))
+        }
       }
-      if raw.starts_with("-x") and raw.byte_len() > 2 {
-        excludes += [fp"{raw.byte_slice(2)}"]
-        continue
+      guard target == null else {
+        return Err(error.failure(f"unexpected argument '{raw}'"))
       }
-      if raw.starts_with("-") and raw.byte_len() > 1 {
-        return Err(error.failure(f"unrecognized option '{raw}'"))
-      }
+      target = fp"{raw}"
+      target_name = bytes.from_text(raw)
     }
-    guard target == null else {
-      return Err(error.failure(f"unexpected argument '{raw}'"))
-    }
-    target = fp"{raw}"
-    target_name = bytes.from_text(raw)
   }
   {
     read_only: read_only,
@@ -200,10 +201,9 @@ pure refresh_rows(app: App, columns: Int, rows: Int) -> App {
 
 pure toggle_mark(app: App, columns: Int, rows: Int) -> App {
   let selected = app.browser.cursor
-  if selected == null {
+  guard let cursor = selected else {
     return app
   }
-  let cursor = selected ?? 0
   var next = app
   if cursor in app.browser.marked_set {
     next.browser = with_marks(app.browser, [id for id in app.browser.marks if id != cursor])
@@ -212,7 +212,7 @@ pure toggle_mark(app: App, columns: Int, rows: Int) -> App {
     return next
   } else {
     let kept = [id for id in app.browser.marks if ! model.is_inside(app.tree, id, cursor)]
-    next.browser = with_marks(app.browser, kept + [cursor])
+    next.browser = with_marks(app.browser, [@kept, cursor])
   }
   next.message = null
   next.browser = browser.move_cursor(next.browser, rows_of(next), 1)
@@ -221,14 +221,12 @@ pure toggle_mark(app: App, columns: Int, rows: Int) -> App {
 }
 
 pure switch_pane(app: App, columns: Int, rows: Int) -> App {
-  if app.browser.marks.is_empty() {
-    return {...app, message: "Nothing is marked."}
-  }
+  return {...app, message: "Nothing is marked."} when app.browser.marks.is_empty()
   let focus = match app.browser.focus {
     browser.Browser => browser.Marked
     browser.Marked => browser.Browser
   }
-  let next = {...app, browser: {...app.browser, focus: focus}}
+  let next = {...app, browser.focus: focus}
   {...next, browser: browser.normalize(next.browser, columns, rows)}
 }
 
@@ -275,9 +273,7 @@ pure enter_cursor(app: App, columns: Int, rows: Int) -> App {
     return app
   }
   let node = app.tree.nodes[cursor]
-  if node.kind != .Directory {
-    return {...app, message: "This entry is not a directory."}
-  }
+  return {...app, message: "This entry is not a directory."} when node.kind != .Directory
   match node.state {
     model.Mount => {...app, message: "This directory is an excluded mount boundary."}
     model.Alias => {...app, message: "This directory is an unsupported filesystem alias."}
@@ -296,18 +292,16 @@ pure begin_delete(app: App) -> App {
   if app.read_only {
     return {...app, message: "This session is read only; deletion is disabled."}
   }
-  if app.browser.focus != browser.Marked {
+  if app.browser.focus != .Marked {
     return {...app, message: "Press Tab to review marks, then Ctrl-R."}
   }
-  if app.browser.marks.is_empty() {
-    return {...app, message: "Nothing is marked."}
-  }
+  return {...app, message: "Nothing is marked."} when app.browser.marks.is_empty()
   let result = fdu_delete.browser_plan(app.tree, app.browser.marks)
   if ! result.ok {
     let first = result.rejected[0]
     let more = result.rejected.len() - 1
     let detail = if first.node != null {
-      f"{model.relative_display(app.tree, first.node ?? 0)}: {first.reason}"
+      f"{model.relative_display(app.tree, first.node)}: {first.reason}"
     } else {
       first.reason
     }
@@ -347,7 +341,7 @@ proc execute_delete(app: App, columns: Int, rows: Int) [fs, error] -> App {
 pure live_entries(tree: model.Tree) -> Int {
   var count = 0
   for index in range(tree.nodes.len()) {
-    if index != tree.root and tree.nodes[index].state != model.Tombstone {
+    if index != tree.root and tree.nodes[index].state != .Tombstone {
       count += 1
     }
   }
@@ -355,19 +349,13 @@ pure live_entries(tree: model.Tree) -> Int {
 }
 
 pure keeps_mark(tree: model.Tree, id: Int) -> Bool {
-  if tree.nodes[id].state == model.Tombstone {
-    return false
-  }
-  if tree.nodes[id].state == model.Stale {
-    return true
-  }
+  return false when tree.nodes[id].state == .Tombstone
+  return true when tree.nodes[id].state == .Stale
   var pending = [id]
   while ! pending.is_empty() {
-    let at = pending[pending.len() - 1]
+    let at = pending[-1]
     pending = pending[..pending.len() - 1]
-    if tree.nodes[at].state == model.Stale {
-      return true
-    }
+    return true when tree.nodes[at].state == .Stale
     for child in model.children(tree, at) {
       pending += [child]
     }
@@ -392,14 +380,14 @@ proc rescan(app: App, columns: Int, rows: Int) [fs, error] -> App {
 
 pure action_for(key: input.Key) -> Action {
   match key {
-    input.Up | input.Text("k") => MoveUp
-    input.Down | input.Text("j") => MoveDown
+    input.Up | .Text("k") => MoveUp
+    input.Down | .Text("j") => MoveDown
     input.PageUp => PageUp
     input.PageDown => PageDown
     input.Home => Home
     input.End => End
-    input.Enter | input.Right | input.Text("l") => Enter
-    input.Left | input.Backspace | input.Text("h") => Parent
+    input.Enter | .Right | .Text("l") => Enter
+    input.Left | .Backspace | .Text("h") => Parent
     input.Tab => Switch
     input.Text("d") => Mark
     input.Text("v") => Range
@@ -412,20 +400,16 @@ pure action_for(key: input.Key) -> Action {
     input.Text("?") => Help
     input.Control(18) => DeleteStart
     input.Text("r") => Rescan
-    input.Text("q") | input.Cancel => Quit
+    input.Text("q") | .Cancel => Quit
     input.Escape => Cancel
     else => None
   }
 }
 
 proc apply_action(app: App, action: Action, columns: Int, rows: Int) [fs, error] -> Handled {
-  if app.pending != null {
-    if action == Enter {
-      return {app: execute_delete(app, columns, rows), quit: false}
-    }
-    if action == Cancel {
-      return {app: {...app, pending: null}, quit: false}
-    }
+  guard app.pending == null else {
+    return {app: execute_delete(app, columns, rows), quit: false} when action == Enter
+    return {app: {...app, pending: null}, quit: false} when action == Cancel
     return {app: app, quit: false}
   }
   match app.dialog {
@@ -443,9 +427,9 @@ proc apply_action(app: App, action: Action, columns: Int, rows: Int) [fs, error]
     Quit => return {app: app, quit: true}
     None => {}
     Cancel => next.message = null
-    Help => next.dialog = ui.Help(app.browser.focus)
-    FilterStart => if app.browser.focus == browser.Browser {
-      next.dialog = ui.Filter(app.filter)
+    Help => next.dialog = .Help(app.browser.focus)
+    FilterStart => if app.browser.focus == .Browser {
+      next.dialog = .Filter(app.filter)
       next.message = null
     } else {
       next.message = "That applies to the list; press Tab."
@@ -458,13 +442,13 @@ proc apply_action(app: App, action: Action, columns: Int, rows: Int) [fs, error]
     Size => next = toggle_size(app, columns, rows)
     Rescan => next = rescan(app, columns, rows)
     DeleteStart => next = begin_delete(app)
-    Enter => next = if app.browser.focus == browser.Marked {
+    Enter => next = if app.browser.focus == .Marked {
       reveal_marked(app, columns, rows)
     } else {
       enter_cursor(app, columns, rows)
     }
     Parent => next = go_parent(app, columns, rows)
-    Mark => next = if app.browser.focus == browser.Marked {
+    Mark => next = if app.browser.focus == .Marked {
       unmark_at_cursor(app, columns, rows)
     } else {
       toggle_mark(app, columns, rows)
@@ -474,12 +458,12 @@ proc apply_action(app: App, action: Action, columns: Int, rows: Int) [fs, error]
       next.message = null
       next.browser = browser.normalize(next.browser, columns, rows)
     }
-    Range => if app.browser.focus == browser.Marked {
+    Range => if app.browser.focus == .Marked {
       next.message = "That applies to the list; press Tab."
     } else {
       next.browser = browser.toggle_range(app.browser)
     }
-    MarkAll => if app.browser.focus == browser.Marked {
+    MarkAll => if app.browser.focus == .Marked {
       next.message = "That applies to the list; press Tab."
     } else {
       next.browser = browser.mark_all(app.browser, rows_of(app))
@@ -497,9 +481,7 @@ proc apply_action(app: App, action: Action, columns: Int, rows: Int) [fs, error]
 
 pure unmark_at_cursor(app: App, columns: Int, rows: Int) -> App {
   let at = app.browser.marked_cursor ?? 0
-  if at < 0 or at >= app.browser.marks.len() {
-    return app
-  }
+  return app when at < 0 or at >= app.browser.marks.len()
   let marks = [app.browser.marks[index] for index in range(app.browser.marks.len()) if index != at]
   var next = {...app, browser: with_marks(app.browser, marks)}
   next.browser = browser.normalize(next.browser, columns, rows)
@@ -508,9 +490,7 @@ pure unmark_at_cursor(app: App, columns: Int, rows: Int) -> App {
 
 pure reveal_marked(app: App, columns: Int, rows: Int) -> App {
   let at = app.browser.marked_cursor ?? 0
-  if at < 0 or at >= app.browser.marks.len() {
-    return app
-  }
+  return app when at < 0 or at >= app.browser.marks.len()
   let id = app.browser.marks[at]
   guard let parent = app.tree.nodes[id].parent else {
     return app
@@ -540,11 +520,11 @@ proc apply_key(app: App, key: input.Key, columns: Int, rows: Int) [fs, error] ->
   match app.dialog {
     ui.Filter(value) => {
       match key {
-        input.Text(text) => {app: {...app, dialog: ui.Filter(value + text)}, quit: false}
+        input.Text(text) => {app: {...app, dialog: .Filter(value + text)}, quit: false}
         input.Backspace => {
           let characters = value.count_chars()
           let shorter = if characters == 0 { "" } else { value.split("") |> take(characters - 1).join("") }
-          {app: {...app, dialog: ui.Filter(shorter)}, quit: false}
+          {app: {...app, dialog: .Filter(shorter)}, quit: false}
         }
         input.Enter => {app: apply_filter(app, value, columns, rows), quit: false}
         input.Escape => {app: {...app, dialog: ui.None}, quit: false}
@@ -553,9 +533,9 @@ proc apply_key(app: App, key: input.Key, columns: Int, rows: Int) [fs, error] ->
       }
     }
     ui.Help(_) => {
-      if key == input.Escape or key == input.Text("?") {
+      if key == .Escape or key == input.Text("?") {
         {app: {...app, dialog: ui.None}, quit: false}
-      } else if key == input.Cancel {
+      } else if key == .Cancel {
         {app: app, quit: true}
       } else {
         {app: app, quit: false}
@@ -577,7 +557,7 @@ proc draw(app: App, previous: tui_surface.CellScreen, columns: Int, rows: Int, n
   })
 }
 
-proc interactive(app: App) [env, fs, process, io, time, error] -> Result[Unit, Error] {
+proc interactive(app: App) [env, fs, process, io, time, error] {
   let session = tui_terminal.enter()?
   var current = app
   var size = unix.window_size(1)?
@@ -605,13 +585,9 @@ proc interactive(app: App) [env, fs, process, io, time, error] -> Result[Unit, E
         input.Paste(_) => {}
         input.Eof => quit = true
       }
-      if quit {
-        break
-      }
+      break when quit
     }
-    if quit {
-      break
-    }
+    break when quit
     let measured = unix.window_size(1)?
     if measured.cols != columns or measured.rows != rows {
       columns = measured.cols
@@ -647,9 +623,7 @@ proc interactive(app: App) [env, fs, process, io, time, error] -> Result[Unit, E
           input.Paste(_) => {}
           input.Eof => quit = true
         }
-        if quit {
-          break
-        }
+        break when quit
       }
     }
   }
@@ -671,7 +645,7 @@ proc main(...argv: List[Str]) [env, fs, process, io, time, error] {
   if options.summary {
     let root = tree.nodes[tree.root]
     let size = if options.apparent { root.apparent } else { root.allocated }
-    print f"{tui_surface.format_size(size)}\t{options.target.display()}"
+    print f"{tui_surface.format_size(size)}\t{options.target}"
     return
   }
   if ! unix.isatty(0) or ! unix.isatty(1) {
@@ -679,5 +653,5 @@ proc main(...argv: List[Str]) [env, fs, process, io, time, error] {
     exit 1
   }
   let app = initial_app(tree, options.target, options.target_name, options.excludes, options.read_only, options.apparent)
-  interactive(app)?
+  interactive(app)
 }

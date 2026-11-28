@@ -1,6 +1,6 @@
 ##! Native SSH session example.
 
-let options = {
+const options = {
   host: "example.invalid",
   port: 22,
   user: "root",

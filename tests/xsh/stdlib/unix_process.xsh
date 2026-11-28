@@ -230,9 +230,7 @@ test test_unix_poll_fd_fifo_timeout_and_writer_error { |ctx|
     defer unix.close_fd(writer)
     assert unix.poll_fd(writer, ["writable"])? == ["writable"]
   }
-  if system.uname()?.sysname != "Darwin" {
-    assert "hangup" in unix.poll_fd(reader, ["readable"])?
-  }
+  assert "hangup" in unix.poll_fd(reader, ["readable"])?
   run sh -c "printf payload > \"$1\"" sh $fifo
   let ready = unix.poll_fd(reader, ["readable"])?
   if system.uname()?.sysname == "Darwin" {
@@ -250,13 +248,41 @@ test test_unix_poll_fd_fifo_timeout_and_writer_error { |ctx|
   defer { if writer_open { unix.close_fd(100) } }
   unix.close_fd(error_reader)
   error_reader_open = false
-  if system.uname()?.sysname == "Darwin" {
-    assert "writable" in unix.poll_fd(100, ["writable"])?
-  } else {
-    assert "error" in unix.poll_fd(100, ["writable"])?
-  }
+  assert "error" in unix.poll_fd(100, ["writable"])?
+  assert "error" in unix.poll_fd(100, [])?
   unix.close_fd(100)
   writer_open = false
+}
+""", status: 0)?
+  assert result.stdout == "" and result.stderr == ""
+}
+
+test test_unix_poll_fd_wakes_for_a_fifo_write_larger_than_its_buffer { |ctx|
+  let result = test.expect(ctx, r"""tempdir root {
+  let fifo = fp"{root}/pipe"
+  fs.mkfifo(fifo, mode: 384)
+  let reader = unix.open_fd(fifo, nonblock: true)?
+  defer unix.close_fd(reader)
+  let writer = process.command_argv(p"/bin/sh", ["sh", "-c", "sleep 0.3; dd if=/dev/zero bs=65536 count=1 of=\"$1\" 2>/dev/null", "sh", fifo.display()], root, {PATH: "/usr/bin:/bin"}, b"", fp"{root}/out", fp"{root}/err")
+  let child = spawn writer?
+  defer child.cancel(signal: "KILL", kill_after: 0ms)
+  assert "readable" in unix.poll_fd(reader, ["readable"], timeout_ms: 5000)?
+}
+""", status: 0)?
+  assert result.stdout == "" and result.stderr == ""
+}
+
+test test_unix_poll_fd_hangs_up_once_the_last_writer_closes { |ctx|
+  let result = test.expect(ctx, r"""tempdir dir {
+  let fifo = fp"{dir}/pipe"
+  fs.mkfifo(fifo, mode: 384)
+  let reader = unix.open_fd(fifo, nonblock: true)?
+  defer unix.close_fd(reader)
+  let writer = unix.open_fd(fifo, write: true, nonblock: true)?
+  assert unix.poll_fd(reader, ["readable"])? == []
+  unix.close_fd(writer)?
+  assert "hangup" in unix.poll_fd(reader, ["readable"], timeout_ms: 5000)?
+  assert unix.read_fd(reader, 1)? == b""
 }
 """, status: 0)?
   assert result.stdout == "" and result.stderr == ""
@@ -527,4 +553,23 @@ test test_unix_exec_env_rejects_invalid_strings_before_redirection { |ctx|
   test.error_kind(unix.exec_env(command, bad_value), "unix-exec-env")
   test.error_kind(unix.exec_env(command, empty, argv0: "bad\u{0}name"), "unix-exec-env")
   assert ! output.exists()?
+}
+
+test test_unix_dup_fd_validates_source_and_replaces_closed_and_open_targets { |ctx|
+  let input = test.temp_file(ctx, contents: b"abcdef")?
+  let other = test.temp_file(ctx, contents: b"other")?
+  let result = test.expect(ctx, r"""let source = unix.open_fd(Path(args[0]))?
+let other = unix.open_fd(Path(args[1]))?
+assert unix.dup_fd(2147483647, 100) is Err(is HostIo)
+assert unix.duplicate_fd(2147483647) is Err(is HostIo)
+unix.dup_fd(source, 100)?
+assert unix.read_fd(100, 2)? == b"ab"
+unix.dup_fd(other, 101)?
+unix.dup_fd(source, 101)?
+assert unix.read_fd(101, 2)? == b"cd"
+unix.dup_fd(100, 0)?
+unix.exec(process.command_argv("cat", ["cat"]))?
+""", status: 0, args: [input, other])?
+  assert result.stdout == "ef"
+  assert result.stderr == ""
 }

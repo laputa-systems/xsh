@@ -1,5 +1,6 @@
 from contextlib import nullcontext
 from pathlib import Path
+import json
 import signal
 import subprocess
 import sys
@@ -44,6 +45,57 @@ class ContainerTests(unittest.TestCase):
                 check.container("true")
         self.stack[1].assert_called_once()
         self.assertTrue(self.scratch.exists())
+
+    def test_removal_already_in_progress_waits_for_the_container_to_vanish(self):
+        with patch("check.subprocess.run", side_effect=[
+            subprocess.CompletedProcess([], 0, b"result", b""),
+            subprocess.CompletedProcess([], 1, b"", b"Error response from daemon: removal of container x is already in progress\n"),
+            subprocess.CompletedProcess([], 0, b"[{}]", b""),
+            subprocess.CompletedProcess([], 1, b"", b"Error: No such container: x\n"),
+        ]), patch("check.time.sleep"):
+            self.assertEqual(check.container("true"), b"result")
+        self.stack[1].assert_not_called()
+        self.assertFalse(self.scratch.exists())
+
+    def test_removal_in_progress_that_never_finishes_is_unresolved(self):
+        responses = [subprocess.CompletedProcess([], 0, b"result", b""),
+                     subprocess.CompletedProcess([], 1, b"", b"removal of container x is already in progress")]
+        responses += [subprocess.CompletedProcess([], 0, b"[{}]", b"")] * 200
+        with patch("check.subprocess.run", side_effect=responses), patch("check.time.sleep"):
+            with self.assertRaisesRegex(RuntimeError, "cleanup failed"):
+                check.container("true")
+        self.stack[1].assert_called_once()
+        self.assertTrue(self.scratch.exists())
+
+    def test_timeout_removes_a_container_the_daemon_creates_after_the_first_removal(self):
+        with patch("check.subprocess.run", side_effect=[
+            subprocess.TimeoutExpired(["docker", "run"], 30),
+            subprocess.CompletedProcess([], 1, b"", b"Error: No such container: x\n"),
+            subprocess.CompletedProcess([], 1, b"", b"Error: No such container: x\n"),
+            subprocess.CompletedProcess([], 0, b"[{}]", b""),
+            subprocess.CompletedProcess([], 0, b"x\n", b""),
+        ]) as run, patch("check.time.sleep"):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                check.container("true")
+        commands = [call.args[0][:3] for call in run.call_args_list[1:]]
+        self.assertEqual(commands, [
+            ["docker", "rm", "--force"],
+            ["docker", "container", "inspect"],
+            ["docker", "container", "inspect"],
+            ["docker", "rm", "--force"],
+        ])
+        self.stack[1].assert_not_called()
+        self.assertFalse(self.scratch.exists())
+
+    def test_timeout_without_a_late_container_still_cleans_up(self):
+        responses = [subprocess.TimeoutExpired(["docker", "run"], 30),
+                     subprocess.CompletedProcess([], 1, b"", b"Error: No such container: x\n")]
+        responses += [subprocess.CompletedProcess([], 1, b"", b"Error: No such container: x\n")] * 200
+        with patch("check.subprocess.run", side_effect=responses), patch("check.time.sleep"):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                check.container("true")
+        self.stack[1].assert_not_called()
+        self.assertFalse(self.scratch.exists())
 
     def test_cancellation_runs_cleanup_before_returning(self):
         with patch("check.subprocess.run", side_effect=[
@@ -103,7 +155,7 @@ class LaputaCorpusCliTests(unittest.TestCase):
                         self.assertIs(runtime, check)
                         observed.append(resources._selected_laputa_corpus())
 
-                    with patch.object(sys, "argv", ["check.py", mode, "--check", "--laputa-corpus", str(root)]), patch.object(check, "campaign_leases", return_value=nullcontext()), patch.object(acceptance, mode, side_effect=dispatch):
+                    with patch.object(sys, "argv", ["check.py", mode, "--check", "--laputa-corpus", str(root), "--baseline-products", str(root)]), patch.object(check, "campaign_leases", return_value=nullcontext()), patch.object(check, "baseline_scope", return_value=nullcontext()), patch.object(acceptance, mode, side_effect=dispatch):
                         self.assertEqual(check.main(), 0)
                     self.assertEqual(observed, [root])
 
@@ -114,6 +166,44 @@ class LaputaCorpusCliTests(unittest.TestCase):
         with patch.object(sys, "argv", ["check.py", "parity", "--command", "lslocks"]), patch.object(check, "campaign_leases", return_value=nullcontext()), patch.object(check, "parity") as parity:
             self.assertEqual(check.main(), 0)
         self.assertEqual(parity.call_args.args[0].command, "lslocks")
+
+
+class BaselineScopeTests(unittest.TestCase):
+    def test_receipt_and_products_are_checked_for_the_scope(self):
+        import resources
+        with tempfile.TemporaryDirectory(dir=check.ROOT / ".work/tmp") as temporary:
+            directory = Path(temporary)
+            for name in resources.PRODUCTS:
+                path = directory / name
+                path.write_bytes(name.encode())
+                path.chmod(0o755)
+            source = check.source_identity()
+            signature = resources._product_signature(directory)
+            receipt = {"schema": 1, "commit": source.commit, "tree": source.tree, "image": check.IMAGE,
+                       "profile": {"name": "release", "opt_level": 3, "lto": "thin", "codegen_units": 16},
+                       "target": resources.TARGET,
+                       "products": {row[0]: row[-1].hex() for row in signature}}
+            (directory / "receipt.json").write_text(json.dumps(receipt))
+            receipt["profile"]["opt_level"] = 2
+            (directory / "receipt.json").write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, "release opt3"):
+                with check.baseline_scope(directory):
+                    pass
+            receipt["profile"]["opt_level"] = 3
+            (directory / "receipt.json").write_text(json.dumps(receipt))
+            with check.baseline_scope(directory):
+                self.assertEqual(check.baseline_products()[0], directory)
+                (directory / "xsh").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    check.baseline_products()
+            with self.assertRaisesRegex(ValueError, "hashes differ"):
+                with check.baseline_scope(directory):
+                    pass
+            receipt["tree"] = "wrong"
+            (directory / "receipt.json").write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, "source or image"):
+                with check.baseline_scope(directory):
+                    pass
 
 
 class NativeCaseDispatchTests(unittest.TestCase):
@@ -337,6 +427,106 @@ class OwnedCleanupTests(unittest.TestCase):
         with patch("check.subprocess.check_output", side_effect=self.results):
             with self.assertRaisesRegex(ValueError, "uncommitted campaign work"):
                 check.owned_cleanup(self.source)
+
+
+class RuntimeProductTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(dir=check.ROOT / ".work/tmp")
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name) / "checkout"
+        (self.root / "src").mkdir(parents=True)
+        (self.root / "core").mkdir()
+        self.git("init", "-q")
+        (self.root / "src/lib.rs").write_text("fn a() {}\n")
+        self.rust_source = self.commit("rust")
+        (self.root / "core/tool.xsh").write_text("print 1\n")
+        self.commit("core")
+        self.built = Path(self.directory.name) / "built"
+        self.built.mkdir()
+        for name in check.RUNTIME_PRODUCTS:
+            (self.built / name).write_bytes(f"{name} product\n".encode())
+            (self.built / name).chmod(0o755)
+        root_patch = patch("check.ROOT", new=self.root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+        self.destination = self.root / ".work/protected-products" / f"util-linux-runtime-{self.rust_source}"
+
+    def git(self, *arguments):
+        return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *arguments],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def test_qualified_products_bind_the_last_rust_input_commit_and_their_hashes(self):
+        self.assertEqual(check.runtime_source(), self.rust_source)
+        self.assertEqual(check.qualify_runtime(self.built), self.destination)
+        receipt = json.loads((self.destination / "receipt.json").read_text())
+        self.assertEqual(receipt["source"], self.rust_source)
+        self.assertEqual(set(receipt["products"]), set(check.RUNTIME_PRODUCTS))
+        self.assertEqual(self.destination.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(check.protected_products(), self.destination)
+        self.assertEqual(check.qualify_runtime(self.built), self.destination)
+
+    def test_changed_or_untracked_rust_inputs_refuse_qualified_products(self):
+        check.qualify_runtime(self.built)
+        (self.root / "src/lib.rs").write_text("fn b() {}\n")
+        with self.assertRaisesRegex(ValueError, "changed Rust inputs"):
+            check.protected_products()
+        with self.assertRaisesRegex(ValueError, "changed Rust inputs"):
+            check.qualify_runtime(self.built)
+        self.git("checkout", "--", "src/lib.rs")
+        (self.root / "src/new.rs").write_text("fn c() {}\n")
+        with self.assertRaisesRegex(ValueError, "changed Rust inputs"):
+            check.protected_products()
+
+    def test_a_new_rust_commit_requires_new_products(self):
+        check.qualify_runtime(self.built)
+        (self.root / "src/lib.rs").write_text("fn b() {}\n")
+        self.commit("rust again")
+        with self.assertRaisesRegex(ValueError, "no qualified runtime products"):
+            check.protected_products()
+
+    def test_changed_product_or_receipt_cannot_qualify(self):
+        check.qualify_runtime(self.built)
+        receipt_path = self.destination / "receipt.json"
+        receipt = json.loads(receipt_path.read_text())
+        (self.destination / "xsh").write_bytes(b"changed\n")
+        with self.assertRaisesRegex(ValueError, "qualified product changed: xsh"):
+            check.protected_products()
+        for changed in ({**receipt, "source": "0" * 40}, {**receipt, "products": {"xsh": receipt["products"]["xsh"]}}, {**receipt, "schema": True}):
+            receipt_path.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, "does not qualify"):
+                check.protected_products()
+        receipt_path.unlink()
+        with self.assertRaisesRegex(ValueError, "no qualified runtime products"):
+            check.protected_products()
+
+    def test_qualification_refuses_unsafe_products_and_replacement(self):
+        (self.built / "xsht").unlink()
+        (self.built / "xsht").symlink_to(self.built / "xsh")
+        with self.assertRaisesRegex(ValueError, "regular executable"):
+            check.qualify_runtime(self.built)
+        self.assertFalse(self.destination.exists())
+        (self.built / "xsht").unlink()
+        (self.built / "xsht").write_bytes(b"xsht product\n")
+        (self.built / "xsht").chmod(0o755)
+        check.qualify_runtime(self.built)
+        (self.built / "xsh").write_bytes(b"rebuilt\n")
+        with self.assertRaisesRegex(ValueError, "already qualifies other products"):
+            check.qualify_runtime(self.built)
+
+    def test_an_existing_product_directory_is_qualified_in_place(self):
+        self.destination.mkdir(parents=True)
+        for name in check.RUNTIME_PRODUCTS:
+            (self.destination / name).write_bytes((self.built / name).read_bytes())
+            (self.destination / name).chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "exists without a receipt"):
+            check.qualify_runtime(self.built)
+        self.assertEqual(check.qualify_runtime(self.destination), self.destination)
+        self.assertEqual(check.protected_products(), self.destination)
 
 
 if __name__ == "__main__":

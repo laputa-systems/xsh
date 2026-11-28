@@ -1,5 +1,6 @@
 ##! Transcribed from the uutils coreutils integration tests for od.
 
+use support.requires
 use support.uu
 
 const ALPHA_OUT = "0000000 061141 062143 063145 064147 065151 066153 067155 070157\n0000020 071161 072163 073165 074167 075171 000012\n0000033\n"
@@ -574,6 +575,7 @@ test test_uu_od_skip_bytes_prints_after_consuming_multiple_inputs { |ctx|
 
 # origin: uutils test_od::test_skip_bytes_proc_file_without_seeking
 test test_uu_od_skip_bytes_proc_file_without_seeking { |ctx|
+  requires.linux_kernel("macOS has no Linux procfs version file")
   let s = od_scene(ctx)?
   let contents = p"/proc/version".read_bytes()?
   assert ! contents.is_empty()
@@ -765,6 +767,7 @@ test test_uu_od_width_without_value { |ctx|
 
 # origin: uutils test_od::test_write_error_dev_full
 test test_uu_od_write_error_dev_full { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = od_scene(ctx)?
   let r1 = uu.invoke(s, "od", ["-An"], stdin: bytes.from_text("abcd"), stdout: p"/dev/full")?
   uu.fails(r1)

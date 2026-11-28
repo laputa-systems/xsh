@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from fixtures import generate
 from prepare import prepare
-from run import MEMORY_LIMIT_BYTES, equivalent, invoke, order_for, summarize_samples, validate_close, validate_container_resources, validate_fixtures
+from run import MEMORY_LIMIT_BYTES, equivalent, invoke, order_for, summarize_samples, validate_container_resources, validate_fixtures
 
 HERE = Path(__file__).resolve().parent
 
@@ -54,16 +54,6 @@ class HarnessTests(unittest.TestCase):
         for changed in ({"status": 1}, {"stderr_base64": "ZXJyb3I="}, {"effects": {"file": {"after": "new"}}}, {"timed_out": True}):
             self.assertFalse(equivalent(observation | changed, b"ok\n"))
 
-    def test_measurement_requires_completion_at_the_measured_commit(self):
-        commit = "a" * 40
-        close = self.root / "close.json"
-        close.write_text(json.dumps({"functional_complete": True, "commit": commit}))
-        self.assertEqual(validate_close(close, commit)["commit"], commit)
-        with self.assertRaisesRegex(ValueError, "measured source commit"):
-            validate_close(close, "b" * 40)
-        with self.assertRaisesRegex(ValueError, "requires --functional-close"):
-            validate_close(None, commit)
-
     def test_every_counterbalanced_sample_contains_every_tool_once(self):
         tools = ("a", "b", "c", "d", "e", "f", "g")
         for round_index in range(3):
@@ -86,6 +76,8 @@ class HarnessTests(unittest.TestCase):
 
         self.assertEqual(summary["median_ns"], 20)
         self.assertEqual(summary["round_medians_ns"], [3, 20, 200])
+        single_round = summarize_samples(samples[:3], "dash", "pipeline")
+        self.assertEqual(single_round["round_medians_ns"], [3])
 
     def test_container_resource_limits_must_match_the_recorded_cpuset_and_memory(self):
         resources = validate_container_resources(3, MEMORY_LIMIT_BYTES, [3], MEMORY_LIMIT_BYTES, 0)
@@ -357,15 +349,34 @@ class HarnessTests(unittest.TestCase):
             if pid_path.exists():
                 os.kill(int(pid_path.read_text()), signal.SIGKILL)
 
+    def test_prepare_pulls_missing_published_digest_and_records_local_id(self):
+        source = self.root / "suite"
+        source.mkdir()
+        base = "registry.example/test@sha256:" + "a" * 64
+        base_id = "sha256:" + "b" * 64
+        (source / "versions.lock.json").write_text(json.dumps({"base_images": {"amd64": base}}))
+        (source / "sources.lock.json").write_text("{}")
+        (source / "Dockerfile").write_text("FROM scratch\n")
+        args = argparse.Namespace(destination=self.root / "context", base_image=None, arch="amd64", build=False, tag="unused")
+        missing = subprocess.CompletedProcess([], 1, stdout="")
+        found = subprocess.CompletedProcess([], 0, stdout=json.dumps([{"Architecture": "amd64", "Id": base_id}]))
+        with patch("prepare.HERE", source), patch("prepare.subprocess.run", side_effect=[missing, subprocess.CompletedProcess([], 0), found, subprocess.CompletedProcess([], 0)]) as run, redirect_stdout(io.StringIO()):
+            prepare(args)
+        self.assertEqual(run.call_args_list[1].args[0], ["docker", "pull", "--platform", "linux/amd64", base])
+        receipt = json.loads((args.destination / "preparation.json").read_text())
+        self.assertEqual((receipt["base_image"], receipt["base_image_id"]), (base, base_id))
+
     def test_overlay_does_not_build_if_base_alias_resolves_to_another_image(self):
         source = self.root / "suite"
         source.mkdir()
         base = "sha256:" + "a" * 64
-        (source / "versions.lock.json").write_text(json.dumps({"base_images": {"amd64": base}, "sources": {}}))
+        (source / "versions.lock.json").write_text(json.dumps({"base_images": {"amd64": base}}))
+        (source / "sources.lock.json").write_text(json.dumps({"schema_version": 1, "inputs": []}))
         (source / "Dockerfile").write_text("ARG BASE_REFERENCE\nFROM ${BASE_REFERENCE}\n")
         args = argparse.Namespace(destination=self.root / "context", base_image=None, arch="amd64", build=True, tag="xsh-comparative:test")
-        inspect = json.dumps([{"Architecture": "amd64", "Id": base}]).encode()
-        with patch("prepare.HERE", source), patch("prepare.subprocess.run") as run, patch("prepare.subprocess.check_output", side_effect=[inspect, "sha256:" + "b" * 64]):
+        inspect = subprocess.CompletedProcess([], 0, stdout=json.dumps([{"Architecture": "amd64", "Id": base}]))
+        with patch("prepare.HERE", source), patch("prepare.subprocess.run") as run, patch("prepare.subprocess.check_output", side_effect=["sha256:" + "b" * 64]):
+            run.return_value = inspect
             with self.assertRaisesRegex(ValueError, "base alias differs"):
                 prepare(args)
         self.assertFalse(any(call.args[0][1] == "build" for call in run.call_args_list))
@@ -374,12 +385,16 @@ class HarnessTests(unittest.TestCase):
         source = self.root / "suite"
         source.mkdir()
         base = "sha256:" + "a" * 64
-        (source / "versions.lock.json").write_text(json.dumps({"base_images": {"amd64": base}, "sources": {}}))
+        (source / "versions.lock.json").write_text(json.dumps({"base_images": {"amd64": base}}))
+        (source / "sources.lock.json").write_text(json.dumps({"schema_version": 1, "inputs": []}))
         (source / "Dockerfile").write_text("ARG BASE_REFERENCE\nFROM ${BASE_REFERENCE}\n")
         args = argparse.Namespace(destination=self.root / "context", base_image=None, arch="amd64", build=True, tag="xsh-comparative:test")
-        inspect = json.dumps([{"Architecture": "amd64", "Id": base}]).encode()
-        with patch("prepare.HERE", source), patch("prepare.subprocess.run") as run, patch("prepare.subprocess.check_output", side_effect=[inspect, base, "sha256:" + "c" * 64]), redirect_stdout(io.StringIO()):
+        inspect = subprocess.CompletedProcess([], 0, stdout=json.dumps([{"Architecture": "amd64", "Id": base}]))
+        with patch("prepare.HERE", source), patch("prepare.subprocess.run") as run, patch("prepare.subprocess.check_output", side_effect=[base, "sha256:" + "c" * 64]), redirect_stdout(io.StringIO()):
+            run.return_value = inspect
             prepare(args)
+        fetch = next(call.args[0] for call in run.call_args_list if call.args[0][1] == str(source / "fetch.xsh"))
+        self.assertEqual(fetch[3:], [str(source / "sources.lock.json"), str(args.destination.resolve()), "amd64"])
         build = next(call.args[0] for call in run.call_args_list if call.args[0][1] == "build")
         self.assertIn("BASE_REFERENCE=xsh-comparative-base:amd64-" + "a" * 64, build)
         self.assertIn("BASE_IMAGE=" + base, build)

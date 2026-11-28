@@ -1,3 +1,4 @@
+use crate::runtime::eval::CoverageOutcome;
 use crate::runtime::eval::indexed::full::decode::ValueCheckView;
 use super::{
     Arc, AssignOp, BTreeMap, BinaryOp, Binding, ControlFlow, Duration,
@@ -13,7 +14,7 @@ use super::{
     append_lowered_list_element, append_lowered_map_literal, assign_lowered_bytes_view,
     assign_lowered_str_view, bind_indexed_comp_target, bind_lowered_comp_target, btree_map,
     bytes_contains, bytes_module,
-    check_env_name, checked_int_binary, compare_lowered_sort_keys, compound_assignment_value,
+    check_env_name, checked_int_binary, compare_lowered_extrema, compare_lowered_sort_keys, compound_assignment_value,
     error_constructor, execute_run_with_policy, exit_status, fs_module,
     lowered_assign_value, lowered_binary_value, lowered_bool_arg_or,
     lowered_bytes_parts, lowered_bytes_value,
@@ -160,6 +161,7 @@ enum AssertionFailure {
 
 enum AssertionWork {
     Expr(u32),
+    CoverageOperand(Span),
     Left {
         op: BinaryOp,
         right: u32,
@@ -305,7 +307,7 @@ fn indexed_eager_atom_value<'e>(
         ExprView::PreparedConstant(value) => value.0.clone(),
         ExprView::Path(value) => LoweredValue::Path(
             PathValue::new(value.to_vec())
-                .map_err(|error| indexed_error(IrVerifyError::at(None, error.message), span))?,
+                .map_err(|error| indexed_error(IrVerifyError::at(None, error.message.clone()), span))?,
         ),
         ExprView::Param(slot) => {
             lowered_freeze_large_slot_list(&mut slots[slot]);
@@ -408,6 +410,11 @@ pub(super) fn indexed_value_check(check: ValueCheckView<'_>, span: Span) -> Resu
         ValueCheckView::Materialization(id) => Ok(IndexedValueCheck::Materialization(id)),
         ValueCheckView::RecordConstructor(_) => Ok(IndexedValueCheck::RecordConstructor),
     }
+}
+
+fn integer_record_matches(fields: &[Name], value: &LoweredValue) -> bool {
+    let LoweredValue::RecordVec(record) = value else { return false; };
+    fields.iter().all(|name| record.iter().find(|(field, _)| field == name).is_some_and(|(_, value)| matches!(value, LoweredValue::Int(_))))
 }
 
 pub(super) enum CheckedValueOutcome {
@@ -1376,6 +1383,37 @@ pub(super) fn indexed_frame_apply_value(
 
 impl Evaluator {
 
+    fn cover_expression_selection(&self, execution: &FullExecution<'_>, instruction: u32, selected: u32, span: Span) -> Result<(), RuntimeError> {
+        let Some(coverage) = &self.coverage else { return Ok(()); };
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        match ExprView::decode(execution, tag, payload).map_err(|error| indexed_error(error, span))? {
+            ExprView::IfExpr { branches, else_value, span: source_span } => {
+                for (ordinal, branch) in branches.enumerate() {
+                    let (_, value) = branch.map_err(|error| indexed_error(error, span))?;
+                    crate::runtime::eval::coverage_count(coverage, execution.sources(), source_span, Some(CoverageOutcome::IfArm(ordinal)), u64::from(value.raw() == selected));
+                }
+                crate::runtime::eval::coverage_count(coverage, execution.sources(), source_span, Some(CoverageOutcome::IfElse), u64::from(else_value.raw() == selected));
+            }
+            ExprView::MatchExpr { arms, span: source_span, .. } => {
+                for (ordinal, arm) in arms.enumerate() {
+                    let (_, _, value) = arm.map_err(|error| indexed_error(error, span))?;
+                    crate::runtime::eval::coverage_count(coverage, execution.sources(), source_span, Some(CoverageOutcome::MatchArm(ordinal)), u64::from(value.raw() == selected));
+                }
+            }
+            ExprView::StrMatchExpr { arms, fallback, span: source_span, .. } | ExprView::TagMatchExpr { arms, fallback, span: source_span, .. } => {
+                for arm in arms {
+                    let (key, value) = arm.map_err(|error| indexed_error(error, span))?;
+                    crate::runtime::eval::coverage_count(coverage, execution.sources(), source_span, Some(CoverageOutcome::MatchKey(std::borrow::Cow::Borrowed(key))), u64::from(value.raw() == selected));
+                }
+                if let Some(value) = fallback {
+                    crate::runtime::eval::coverage_count(coverage, execution.sources(), source_span, Some(CoverageOutcome::MatchFallback), u64::from(value.raw() == selected));
+                }
+            }
+            _ => unreachable!("selection coverage requires a selection expression"),
+        }
+        Ok(())
+    }
+
     pub(super) fn eval_indexed_expr(
         &mut self,
         execution: &FullExecution<'_>,
@@ -1383,13 +1421,21 @@ impl Evaluator {
         slots: &mut [LoweredValue],
         call_span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
-        self.sync_indexed_root_slots(slots, call_span)?;
-        let result = if self.force_frames || !execution.is_in_place(instruction) {
-            self.eval_indexed_expr_with_frames(execution, instruction, slots, call_span)
-        } else {
+        let in_place = !self.force_frames && execution.is_in_place(instruction);
+        let publish = !in_place || self.indexed_root_publication_pending();
+        if publish {
+            self.sync_indexed_root_slots(slots, call_span)?;
+        }
+        let result = if in_place {
             self.eval_indexed_expr_inner(execution, instruction, slots, call_span)
+        } else {
+            self.eval_indexed_expr_with_frames(execution, instruction, slots, call_span)
         };
-        let publication = self.sync_indexed_root_slots(slots, call_span);
+        let publication = if publish {
+            self.sync_indexed_root_slots(slots, call_span)
+        } else {
+            Ok(())
+        };
         let flow = result?;
         publication?;
         let mut flow = match flow {
@@ -1408,6 +1454,14 @@ impl Evaluator {
         call_plan: Option<&crate::runtime::eval::call_plan::ModuleCallPlan>,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let cli_descriptor = call_plan.and_then(ModuleCallPlan::cli_descriptor);
+        if self.profile.is_some() && !self.trace_enabled && op != RuntimeOp::ModuleLoad {
+            self.profile_enter(crate::runtime::eval::SiteKind::Module, None, Some(span));
+            let result = self.eval_lowered_module_call_values(op, values, span, cli_descriptor);
+            self.profile_exit();
+            let mut result = result?;
+            self.register_returned_lowered_streams(&mut result, span)?;
+            return Ok(result);
+        }
         if !self.trace_enabled {
             let mut result = self.eval_lowered_module_call_values(op, values, span, cli_descriptor)?;
             self.register_returned_lowered_streams(&mut result, span)?;
@@ -1418,7 +1472,7 @@ impl Evaluator {
             .map(str::to_string);
         let rooted = trace_name
             .as_deref()
-            .is_some_and(|name| name.starts_with("FsRoot."));
+            .is_some_and(|name| name.starts_with("FsRoot.") || name.starts_with("SqliteDb."));
         self.trace_enter(
             if rooted {
                 TraceKind::MethodCall
@@ -1492,6 +1546,7 @@ impl Evaluator {
                             branch.map_err(|error| indexed_error(error, span))?;
                         match self.eval_indexed_bool(execution, condition.raw(), slots, span)? {
                             ControlFlow::Continue(true) => {
+                                if self.coverage.is_some() { self.cover_expression_selection(execution, instruction, value.raw(), span)?; }
                                 return self.eval_indexed_expr(
                                     execution,
                                     value.raw(),
@@ -1505,6 +1560,7 @@ impl Evaluator {
                             }
                         }
                     }
+                    if self.coverage.is_some() { self.cover_expression_selection(execution, instruction, else_value.raw(), span)?; }
                     self.eval_indexed_expr(execution, else_value.raw(), slots, span)
                 }
                 ExprView::MatchExpr { value, arms, span } => {
@@ -1541,6 +1597,7 @@ impl Evaluator {
                                 }
                             }
                         }
+                        if self.coverage.is_some() { self.cover_expression_selection(execution, instruction, body.raw(), span)?; }
                         return self.eval_indexed_expr(execution, body.raw(), slots, span);
                     }
                     Err(lowered_match_no_arm(span))
@@ -1787,6 +1844,31 @@ impl Evaluator {
                 else {
                     unreachable!("checked-value tag has a checked-value view")
                 };
+                let integer_fields = if let ValueCheckView::Ground(ref ground) = check
+                    && ground.schema.is_none()
+                    && execution.program().scheme_callable_site(instruction).is_none()
+                {
+                    ground.ty.integer_record_fields().map_err(|error| indexed_error(error, call_span))?
+                } else {
+                    None
+                };
+                if let Some(fields) = integer_fields {
+                    let value = match self.eval_indexed_expr(execution, value.raw(), slots, span)? {
+                        ControlFlow::Continue(value) => value,
+                        ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                    };
+                    if integer_record_matches(fields, &value) {
+                        return Ok(ControlFlow::Continue(value));
+                    }
+                    let check = indexed_value_check(check, call_span)?;
+                    return match finish_checked_value(self, execution, &crate::runtime::eval::indexed::full::PreparedInvocationBindings::default(), instruction, &check, value, span)? {
+                        CheckedValueOutcome::Value(value) => Ok(ControlFlow::Continue(value)),
+                        CheckedValueOutcome::Propagate(value) => match self.indexed_question_value(value, span)? {
+                            Ok(value) => Ok(ControlFlow::Continue(value)),
+                            Err(value) => Ok(self.preserve_lexical_expression_flow(StmtFlow::Propagate(value))),
+                        },
+                    };
+                }
                 let check = indexed_value_check(check, call_span)?;
                 let value = value.raw();
                 match self.eval_indexed_expr(execution, value, slots, span)? {
@@ -1898,8 +1980,10 @@ impl Evaluator {
                 self.pending_traceback = None;
                 return match self.eval_indexed_expr(execution, value.raw(), slots, call_span)? {
                     ControlFlow::Break(value) => Ok(ControlFlow::Break(value)),
-                    ControlFlow::Continue(value) => match self
-                        .indexed_question_value(value, span)?
+                    ControlFlow::Continue(value) => match {
+                        if self.coverage.is_some() { self.coverage_try(execution.sources(), span, &value); }
+                        self.indexed_question_value(value, span)?
+                    }
                     {
                         Ok(value) => Ok(ControlFlow::Continue(value)),
                         // Statement consumers must distinguish propagation from lexical return.
@@ -2033,6 +2117,27 @@ mod tests {
     use crate::sema::check::Checker;
     use crate::source::SourceMap;
     use crate::syntax::parser::Parser;
+
+    #[test]
+    fn integer_record_fast_check_matches_storage_validation() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let first = Name::intern("first");
+            let second = Name::intern("second");
+            let fields = [first, second];
+            let ty = Type::Record(BTreeMap::from([(first, Type::Int), (second, Type::Int)]).into());
+            let values = [
+                LoweredValue::RecordVec(Arc::new(vec![(second, LoweredValue::Int(2)), (first, LoweredValue::Int(1))])),
+                LoweredValue::RecordVec(Arc::new(vec![(first, LoweredValue::Int(1))])),
+                LoweredValue::RecordVec(Arc::new(vec![(first, LoweredValue::Bool(true)), (second, LoweredValue::Int(2))])),
+                LoweredValue::RecordVec(Arc::new(vec![(first, LoweredValue::Bool(true)), (first, LoweredValue::Int(1)), (second, LoweredValue::Int(2))])),
+                LoweredValue::RecordVec(Arc::new(vec![(first, LoweredValue::Int(1)), (second, LoweredValue::Int(2)), (Name::intern("third"), LoweredValue::Int(3))])),
+                LoweredValue::Int(1),
+            ];
+            for value in values {
+                assert_eq!(integer_record_matches(&fields, &value), value_matches_static_type(ValueView::Lowered(&value), &ty));
+            }
+        });
+    }
 
     #[test]
     fn frame_apply_dispatch_tags_have_matching_schema_routes() {

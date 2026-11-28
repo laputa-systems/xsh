@@ -340,6 +340,8 @@ fn reconciled_native_events(path: &Path, status: u64) -> (std::collections::BTre
     let first = events.first().unwrap();
     assert_eq!(native_event_text(native_event_field(first, "event")), "run_started");
     let run_id = native_event_text(native_event_field(first, "run_id"));
+    let workers = native_event_number(native_event_field(first, "workers"));
+    assert!(workers > 0);
     let Some(selected) = (native_event_field(first, "selected")).as_seq() else { panic!("run selection is not frozen") };
     let selected = selected.iter().map(|id| native_event_text(id).to_owned()).collect::<std::collections::BTreeSet<_>>();
     let mut active = std::collections::BTreeSet::new();
@@ -352,6 +354,8 @@ fn reconciled_native_events(path: &Path, status: u64) -> (std::collections::BTre
             "run_started" => assert_eq!(index, 0),
             "case_started" => {
                 let id = native_event_text(native_event_field(event, "case_id"));
+                assert!(native_event_number(native_event_field(event, "worker")) < workers);
+                native_event_number(native_event_field(event, "start_offset_ns"));
                 assert!(selected.contains(id) && !outcomes.contains_key(id));
                 assert!(active.insert(id.to_owned()));
             }
@@ -458,7 +462,7 @@ fn test_coverage_output_failure_preserves_case_results_and_run_failure() {
     fs::create_dir(&destination).unwrap();
     for structured in [false, true] {
         let events = root.path().join("coverage-events.jsonl");
-        let mut command = Command::new(test_bin!("xsht"));
+        let mut command = Command::new(coverage_xsht_binary());
         command.args(["test", "--exact-id", "tests/pass.xsh::pass", "--cov-json"]).arg(&destination).current_dir(root.path());
         if structured { command.arg("--events-jsonl").arg(&events); }
         let output = command.output().unwrap();
@@ -649,7 +653,7 @@ fn lint_trace_validator_accepts_two_roots_reusing_one_shared_module() {
     );
 
     let trace_text = fs::read_to_string(&trace).expect("read real cache trace");
-    let validator = repository.join("dev/consolidation/w9-cache-trace-validate.awk");
+    let validator = repository.join("crates/xsht/tests/fixtures/w9-cache-trace-validate.awk");
     let validation = Command::new("awk")
         .args(["-F", "\t", "-f"])
         .arg(validator)
@@ -868,7 +872,7 @@ fn test_help_describes_native_test_concurrency_bounds() {
     assert!(output.stderr.is_empty());
     assert!(String::from_utf8(output.stdout)
         .expect("UTF-8 test help")
-        .contains("default: one per CPU core capped at 32; max 8 per file"));
+        .contains("default: one per CPU core capped at 32; per file half of N, 8 to 16"));
 }
 
 #[test]
@@ -882,13 +886,13 @@ fn test_runner_admits_another_file_while_one_file_is_at_its_active_limit() {
     let mut hot_tests = String::new();
     for index in 1..=12 {
         hot_tests.push_str(&format!(
-            "test hot_{index:02} [fs, time, error] {{\n  p\"markers/hot-{index:02}\".write(\"\")?\n  var checks = 0\n  while checks < 500 and ! p\"markers/release\".exists()? {{\n    time.sleep(10ms)?\n    checks += 1\n  }}\n  assert p\"markers/release\".exists()?, \"the cold file must release hot tests\"\n}}\n"
+            "test hot_{index:02} [fs, time, error] {{\n  p\"markers/hot-{index:02}\".write(\"\")?\n  wait until p\"markers/release\".exists()? within 5s every 10ms\n}}\n"
         ));
     }
     fs::write(tests.join("hot.xsh"), hot_tests).expect("write hot test file");
     fs::write(
         tests.join("cold.xsh"),
-        "test cold_file_progresses_while_hot_file_runs [fs, time, error] {\n  var checks = 0\n  while checks < 500 and ! p\"markers/hot-08\".exists()? {\n    time.sleep(10ms)?\n    checks += 1\n  }\n  assert p\"markers/hot-08\".exists()?, \"the hot file must reach its eighth active test\"\n  checks = 0\n  while checks < 200 and ! p\"markers/hot-09\".exists()? {\n    time.sleep(10ms)?\n    checks += 1\n  }\n  let exceeded_active_limit = p\"markers/hot-09\".exists()?\n  p\"markers/release\".write(\"\")?\n  assert ! exceeded_active_limit, \"the hot file must not exceed its active limit\"\n}\n",
+        "test cold_file_progresses_while_hot_file_runs [fs, time, error] {\n  wait until p\"markers/hot-08\".exists()? within 5s every 10ms\n  let ninth = try {\n    wait until p\"markers/hot-09\".exists()? within 2s every 10ms\n  }\n  p\"markers/release\".write(\"\")?\n  assert ninth is Err(_), \"the hot file must not exceed its active limit\"\n}\n",
     )
     .expect("write cold test file");
 
@@ -1051,6 +1055,19 @@ run sh -c \"sleep 300; : {marker}-grandchild\"
     }
 }
 
+/// macOS assesses a newly linked executable on its first launch, which can
+/// take seconds, so a signal sent a fixed delay after that launch can land
+/// before xsht has installed its handlers.
+fn launch_once() {
+    let status = Command::new(test_bin!("xsht"))
+        .arg("help")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("launch xsht once");
+    assert!(status.success(), "{status:?}");
+}
+
 /// A signal during a long `xsht lint --fix` ends the run between files or
 /// fix rounds. Fixed files are written only after every file is done, so an
 /// interrupted run leaves each file exactly as it was.
@@ -1074,6 +1091,7 @@ fn lint_fix_cancellation_writes_no_file() {
             fs::write(root.path().join(format!("module_{file}.xsh")), &functions)
                 .expect("write lint fixture");
         }
+        launch_once();
         let mut lint = Command::new(test_bin!("xsht"))
             .args(["lint", "--fix", "."])
             .current_dir(root.path())
@@ -1148,6 +1166,7 @@ fn fmt_cancellation_during_one_large_file_is_prompt_and_writes_no_file() {
         let root = TempDir::new().expect("temporary format fixture");
         let file = root.path().join("large.xsh");
         fs::write(&file, &functions).expect("write format fixture");
+        launch_once();
         let mut format = Command::new(test_bin!("xsht"))
             .args(["fmt", "large.xsh"])
             .current_dir(root.path())
@@ -1849,6 +1868,438 @@ fn xsht_check_compare_rejects_changed_required_effects_with_same_interface() {
 }
 
 #[test]
+fn coverage_reports_executed_lines_short_circuit_and_killed_child_gap() {
+    let root = cli_tempdir();
+    fs::create_dir(root.path().join("tests")).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage");
+    for name in ["calibration.xsh", "dynamic.xsh", "plugin.xsh", "suffixless", "killed.xsh", "child_test.xsh"] {
+        let target = if name == "calibration.xsh" || name == "dynamic.xsh" || name == "child_test.xsh" { root.path().join("tests").join(name) } else { root.path().join(name) };
+        fs::copy(fixtures.join(name), target).unwrap();
+    }
+    let report = root.path().join("report.json");
+    let output = Command::new(coverage_xsht_binary()).args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let text = fs::read_to_string(report).unwrap();
+    let parsed = xsh::host::json::parse(&text).unwrap();
+    let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
+    let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/calibration.xsh").unwrap();
+    let executable = native_event_field(file, "executable_line_numbers").as_seq().unwrap().iter().map(native_event_number).collect::<std::collections::BTreeSet<_>>();
+    let hits = native_event_field(file, "line_tests");
+    let covered = executable.iter().copied().filter(|line| hits.get(&line.to_string()).is_some()).collect::<Vec<_>>();
+    let uncovered = executable.iter().copied().filter(|line| hits.get(&line.to_string()).is_none()).collect::<Vec<_>>();
+    assert_eq!(covered, [2, 5, 6, 9, 13, 17, 22, 23, 24, 25, 26, 27, 28, 29]);
+    assert_eq!(uncovered, [7, 10, 11, 14, 15, 18, 19, 20]);
+    for (start, end, expected_covered, expected_uncovered) in [
+        (1, 3, &[2][..], &[][..]),
+        (4, 7, &[5, 6][..], &[7][..]),
+        (8, 11, &[9][..], &[10, 11][..]),
+        (12, 15, &[13][..], &[14, 15][..]),
+        (16, 20, &[17][..], &[18, 19, 20][..]),
+    ] {
+        assert_eq!(covered.iter().copied().filter(|line| (start..=end).contains(line)).collect::<Vec<_>>(), expected_covered);
+        assert_eq!(uncovered.iter().copied().filter(|line| (start..=end).contains(line)).collect::<Vec<_>>(), expected_uncovered);
+    }
+    let source = fs::read_to_string(fixtures.join("calibration.xsh")).unwrap();
+    let branches = native_event_field(file, "branches").as_seq().unwrap();
+    let branch = |kind: &str, start: usize| branches.iter().find(|entry| {
+        native_event_text(native_event_field(entry, "kind")) == kind
+            && native_event_number(native_event_field(entry, "start_offset")) == start as u64
+    }).unwrap();
+    let if_start = source.find("if a and").unwrap();
+    let condition = native_event_field(branch("bool", if_start + 3), "arms");
+    assert_eq!(native_event_number(native_event_field(condition, "false")), 1);
+    assert_eq!(native_event_number(native_event_field(condition, "true")), 0);
+    let skipped = native_event_field(branch("bool", source.find("b or c").unwrap()), "arms");
+    assert_eq!(native_event_number(native_event_field(skipped, "false")), 0);
+    assert_eq!(native_event_number(native_event_field(skipped, "true")), 0);
+    let chosen = native_event_field(branch("if", if_start), "arms");
+    assert_eq!(native_event_number(native_event_field(chosen, "arm:0")), 0);
+    assert_eq!(native_event_number(native_event_field(chosen, "else")), 1);
+    let plain = Command::new(coverage_xsht_binary()).arg("test").current_dir(root.path()).output().unwrap();
+    assert!(plain.status.success(), "{}", String::from_utf8_lossy(&plain.stderr));
+    let status = native_event_field(&parsed, "test_collection");
+    assert_eq!(native_event_text(native_event_field(status, "tests/child_test.xsh::killed_child")), "complete");
+    let killed = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "killed.xsh").unwrap();
+    assert_eq!(native_event_number(native_event_field(killed, "covered_lines")), 0);
+    let dynamic = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/dynamic.xsh").unwrap();
+    assert_eq!(coverage_line_sets(dynamic), (vec![3, 4], vec![]));
+    let plugin = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "plugin.xsh").unwrap();
+    assert_eq!(coverage_line_sets(plugin), (vec![4], vec![5]));
+    let suffixless = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "suffixless").unwrap();
+    assert_eq!(coverage_line_sets(suffixless), (vec![2, 3], vec![4, 5]));
+}
+
+fn coverage_xsht_binary() -> PathBuf {
+    let cargo_binary = Path::new(env!("CARGO_BIN_EXE_xsht"));
+    let profile = cargo_binary.parent().unwrap();
+    if profile.file_name().is_some_and(|name| name == "verification" || name == "release") {
+        cargo_binary.to_path_buf()
+    } else {
+        profile.parent().unwrap().join("verification").join("xsht")
+    }
+}
+
+#[test]
+fn coverage_reports_match_loop_and_assertion_decisions() {
+    let root = cli_tempdir();
+    fs::create_dir(root.path().join("tests")).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/branches.xsh");
+    let source = fs::read_to_string(&fixture).unwrap();
+    fs::copy(fixture, root.path().join("tests/branches.xsh")).unwrap();
+    let report = root.path().join("report.json");
+    let output = Command::new(coverage_xsht_binary()).args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let parsed = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
+    let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
+    let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/branches.xsh").unwrap();
+    let branches = native_event_field(file, "branches").as_seq().unwrap();
+    let branch = |kind: &str, offset: usize| branches.iter().find(|entry| {
+        native_event_text(native_event_field(entry, "kind")) == kind
+            && native_event_number(native_event_field(entry, "start_offset")) == offset as u64
+    }).unwrap();
+    let matched = native_event_field(branch("match", source.find("match s").unwrap()), "arms");
+    assert_eq!(native_event_number(native_event_field(matched, "arm:0")), 0);
+    assert_eq!(native_event_number(native_event_field(matched, "arm:1")), 1);
+    assert_eq!(native_event_number(native_event_field(matched, "arm:2")), 0);
+    let condition = native_event_field(branch("loop", source.find("n < 2").unwrap()), "arms");
+    assert_eq!(native_event_number(native_event_field(condition, "true")), 2);
+    assert_eq!(native_event_number(native_event_field(condition, "false")), 1);
+    let left = native_event_field(branch("bool", source.find("false or").unwrap()), "arms");
+    assert_eq!(native_event_number(native_event_field(left, "false")), 1);
+    let right = native_event_field(branch("bool", source.find("or true").unwrap() + 3), "arms");
+    assert_eq!(native_event_number(native_event_field(right, "true")), 1);
+}
+
+#[test]
+fn coverage_reports_fused_line_scan_decisions() {
+    let root = cli_tempdir();
+    fs::create_dir(root.path().join("tests")).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/scan-lines.xsh");
+    fs::copy(fixture, root.path().join("tests/scan-lines.xsh")).unwrap();
+    let report = root.path().join("report.json");
+    let output = Command::new(coverage_xsht_binary()).args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let parsed = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
+    let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
+    let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/scan-lines.xsh").unwrap();
+    let branches = native_event_field(file, "branches").as_seq().unwrap();
+    let branch = |kind: &str| branches.iter().find(|entry| native_event_text(native_event_field(entry, "kind")) == kind).unwrap();
+    for kind in ["if", "loop"] {
+        let arms = native_event_field(branch(kind), "arms");
+        assert_eq!(native_event_number(native_event_field(arms, "fused")), 1);
+        for arm in if kind == "if" { &["arm:0", "arm:1", "else"][..] } else { &["true", "false"][..] } {
+            assert_eq!(native_event_number(native_event_field(arms, arm)), 0);
+        }
+    }
+    assert_eq!(native_event_number(native_event_field(file, "fused_branch_points")), 2);
+    let totals = native_event_field(native_event_field(&parsed, "source_totals_by_basis"), "ast");
+    assert_eq!(native_event_number(native_event_field(totals, "fused_branch_points")), 2);
+    let (covered, uncovered) = coverage_line_sets(file);
+    for line in 4..=9 { assert!(covered.contains(&line), "line {line}: {covered:?} {uncovered:?}"); }
+}
+
+#[test]
+fn coverage_reports_fused_byte_scanner_without_selecting_branch_arms() {
+    let root = cli_tempdir();
+    fs::create_dir(root.path().join("tests")).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/coverage/scan-bytes.xsh");
+    let source = fs::read_to_string(&fixture).unwrap();
+    fs::copy(fixture, root.path().join("tests/scan-bytes.xsh")).unwrap();
+    let report = root.path().join("report.json");
+    let output = Command::new(coverage_xsht_binary()).args(["test", "--cov-json"]).arg(&report).current_dir(root.path()).output().unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let parsed = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
+    let files = native_event_field(&parsed, "source_coverage").as_seq().unwrap();
+    let file = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "tests/scan-bytes.xsh").unwrap();
+    let start = source.find("while index < line_len").unwrap() as u64;
+    let end = source.find("\n    any_code =").unwrap() as u64;
+    let branches = native_event_field(file, "branches").as_seq().unwrap();
+    let fused = branches.iter().filter(|entry| {
+        let offset = native_event_number(native_event_field(entry, "start_offset"));
+        offset >= start && offset < end
+    }).collect::<Vec<_>>();
+    assert!(!fused.is_empty());
+    for entry in &fused {
+        let arms = native_event_field(entry, "arms");
+        assert_eq!(native_event_number(native_event_field(arms, "fused")), 1);
+    }
+    assert!(native_event_number(native_event_field(file, "fused_branch_points")) >= fused.len() as u64);
+    let (covered, uncovered) = coverage_line_sets(file);
+    let first_line = source[..start as usize].matches('\n').count() as u64 + 1;
+    let last_line = source[..end as usize].matches('\n').count() as u64 + 1;
+    assert!(covered.contains(&first_line));
+    assert!(uncovered.iter().all(|line| !(first_line..=last_line).contains(line)), "{uncovered:?}");
+}
+
+fn coverage_line_sets(file: &xsh::host::json::Value) -> (Vec<u64>, Vec<u64>) {
+    let lines = native_event_field(file, "executable_line_numbers").as_seq().unwrap();
+    let hits = native_event_field(file, "line_tests");
+    let mut covered = Vec::new();
+    let mut uncovered = Vec::new();
+    for line in lines.iter().map(native_event_number) {
+        if hits.get(&line.to_string()).is_some() { covered.push(line); } else { uncovered.push(line); }
+    }
+    (covered, uncovered)
+}
+
+#[derive(deser::Deserialize)]
+struct ProfileTestReport {
+    format: String,
+    complete: bool,
+    completeness: ProfileTestCompleteness,
+    sites: Vec<ProfileTestSite>,
+    edges: Vec<ProfileTestEdge>,
+    stages: Vec<ProfileTestStage>,
+    critical_path: Vec<ProfileTestCritical>,
+    unobserved: Vec<String>,
+}
+
+#[derive(deser::Deserialize)]
+struct ProfileTestStage { span: Option<ProfileTestLocation>, executions: u64, parent_setup_ns: u64, parent_spawn_ns: u64, parent_wait_ns: u64, items: u64, workers: u64, worker: Vec<ProfileTestWorker>, critical_ns: u64, imbalance: f64, buffered_results: u64, buffered_bytes: u64, buffered_item_max_bytes: u64, input_bytes: u64 }
+#[derive(deser::Deserialize, PartialEq, Eq)]
+struct ProfileTestLocation { file: String, start: usize, end: usize }
+#[derive(deser::Deserialize)]
+struct ProfileTestWorker { items: u64, busy_ns: u64 }
+#[derive(deser::Deserialize)]
+struct ProfileTestCritical { kind: String }
+
+#[derive(deser::Deserialize)]
+struct ProfileTestCompleteness {
+    overhead_ns_per_hook: u64,
+    dropped: u64,
+    blocked_time_rule: String,
+    opaque_regions: Vec<ProfileTestOpaque>,
+}
+
+#[derive(deser::Deserialize)]
+struct ProfileTestOpaque { kind: String, overlapping: bool, wall_ns: u64, count: u64 }
+
+#[derive(deser::Deserialize)]
+struct ProfileTestSite { call_site_span: Option<ProfileTestLocation>, kind: String, name: String, calls: u64, inclusive_ns: u64, exclusive_ns: u64, blocked_ns: u64, alloc_count: u64, alloc_bytes: u64 }
+
+#[derive(deser::Deserialize)]
+struct ProfileTestEdge { caller: usize, callee: usize, calls: u64 }
+
+fn run_profile_fixture(name: &str) -> ProfileTestReport {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile");
+    let temp = cli_tempdir();
+    let json = temp.path().join("profile.json");
+    let folded = temp.path().join("profile.folded");
+    let output = Command::new(test_bin!("xsht")).arg("profile").arg("--json").arg(&json).arg("--folded").arg(&folded).arg(fixtures.join(name)).output().expect("run profile");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!fs::read_to_string(folded).expect("folded stacks").is_empty());
+    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).expect("read profile")).expect("parse profile");
+    assert_eq!(report.format, "xsht-profile/1");
+    assert!(report.complete);
+    assert_eq!(report.completeness.dropped, 0);
+    assert!(report.completeness.overhead_ns_per_hook > 0);
+    assert!(report.completeness.blocked_time_rule.contains("overlapping"));
+    report
+}
+
+fn profile_site<'a>(report: &'a ProfileTestReport, name: &str) -> (usize, &'a ProfileTestSite) {
+    report.sites.iter().enumerate().find(|(_, site)| site.name == name).unwrap_or_else(|| panic!("missing {name}: {:?}", report.sites.iter().map(|site| &site.name).collect::<Vec<_>>()))
+}
+
+#[test]
+fn profile_dynamic_module_preparation_and_cache() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile");
+    for (script, paths, calls) in [("modules.xsh", vec!["one.xsh", "two.xsh", "three.xsh"], 1), ("modules-repeated.xsh", vec!["one.xsh"], 3)] {
+        let temp = cli_tempdir();
+        let json = temp.path().join("profile.json");
+        let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg(script).current_dir(&fixtures).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
+        assert!(report.complete);
+        assert!(report.sites.iter().any(|site| site.name == "answer" && site.kind == "pure"));
+        for path in &paths {
+            let find = |kind: &str| report.sites.iter().enumerate().find(|(_, site)| site.kind == kind && site.name == *path).unwrap_or_else(|| panic!("missing {kind} {path}: {:?}", report.sites.iter().map(|s| (&s.kind, &s.name)).collect::<Vec<_>>()));
+            let (load, load_site) = find("module");
+            let (prepare, prepared) = find("module-prepare");
+            let (init, initialized) = find("module-init");
+            assert_eq!(load_site.calls, calls);
+            assert_eq!(prepared.calls, 1);
+            assert_eq!(initialized.calls, 1);
+            assert!(prepared.inclusive_ns > 0 && prepared.alloc_bytes > 0);
+            for child in [prepare, init] { assert!(report.edges.iter().any(|edge| edge.caller == load && edge.callee == child && edge.calls == 1)); }
+            for phase in ["parse", "check", "lower"] {
+                let (index, site) = report.sites.iter().enumerate().find(|(i, site)| site.kind == "prepare-phase" && site.name == phase && report.edges.iter().any(|edge| edge.caller == prepare && edge.callee == *i)).unwrap();
+                assert_eq!(site.calls, 1, "{index} {phase}");
+            }
+        }
+        assert_eq!(report.sites.iter().filter(|s| s.kind == "module-prepare").map(|s| s.calls).sum::<u64>(), paths.len() as u64);
+        assert_eq!(report.sites.iter().filter(|s| s.kind == "module-init").map(|s| s.calls).sum::<u64>(), paths.len() as u64);
+    }
+}
+
+#[test]
+fn profile_scalar_helper_allocations_do_not_scale_with_calls() {
+    let small = run_profile_fixture("scalar-calls.xsh");
+    let large = run_profile_fixture("scalar-calls-many.xsh");
+    let (_, small_caller) = profile_site(&small, "caller");
+    let (_, large_caller) = profile_site(&large, "caller");
+    assert_eq!(profile_site(&small, "step").1.calls, 1000);
+    assert_eq!(profile_site(&large, "step").1.calls, 10000);
+    assert!(large_caller.alloc_count <= small_caller.alloc_count + 64,
+        "{} allocations for 1000 calls, {} for 10000 calls", small_caller.alloc_count, large_caller.alloc_count);
+}
+
+#[test]
+fn profile_nested_calls_reconcile() {
+    let report = run_profile_fixture("nested.xsh");
+    for (caller, callee, calls) in [("outer", "middle", 3), ("middle", "leaf", 12)] {
+        let (parent, _) = profile_site(&report, caller);
+        let (child, _) = profile_site(&report, callee);
+        assert!(report.edges.iter().any(|edge| edge.caller == parent && edge.callee == child && edge.calls == calls));
+    }
+    let (_, leaf) = profile_site(&report, "leaf");
+    assert!(leaf.alloc_count > 0 && leaf.alloc_bytes > 0);
+    for (name, calls) in [("outer", 1), ("middle", 3), ("leaf", 12)] {
+        let (index, site) = profile_site(&report, name);
+        assert_eq!(site.calls, calls);
+        assert!(site.inclusive_ns >= site.exclusive_ns);
+        let children: u64 = report.edges.iter().filter(|edge| edge.caller == index).map(|edge| { assert!(edge.calls > 0); report.sites[edge.callee].inclusive_ns }).sum();
+        let remainder = site.inclusive_ns.abs_diff(site.exclusive_ns.saturating_add(children).saturating_add(site.blocked_ns));
+        assert!(remainder <= report.completeness.overhead_ns_per_hook.saturating_mul(1000) + 2_000_000, "{name}: remainder {remainder}");
+    }
+}
+
+#[test]
+fn profile_sleep_and_compute_are_distinguished() {
+    let sleep = run_profile_fixture("sleep.xsh");
+    let compute = run_profile_fixture("compute.xsh");
+    let (_, sleep) = profile_site(&sleep, "sleeper");
+    let (_, compute) = profile_site(&compute, "compute");
+    assert!(sleep.blocked_ns * 100 >= sleep.inclusive_ns * 80);
+    assert!(compute.exclusive_ns * 100 >= compute.inclusive_ns * 80);
+    assert!(sleep.inclusive_ns < compute.inclusive_ns.saturating_mul(4));
+    assert!(compute.inclusive_ns < sleep.inclusive_ns.saturating_mul(4));
+}
+
+#[test]
+fn profile_stream_lifetime_does_not_hide_consumer_work() {
+    let report = run_profile_fixture("stream.xsh");
+    let (_, consumer) = profile_site(&report, "consumer");
+    assert!(consumer.exclusive_ns * 2 > consumer.inclusive_ns);
+    assert!(report.completeness.opaque_regions.iter().any(|region| region.kind == "external-stream" && region.overlapping && region.wall_ns > 0));
+}
+
+#[test]
+fn profile_synchronous_external_wait_is_blocked() {
+    let report = run_profile_fixture("external.xsh");
+    let (_, call) = profile_site(&report, "external_wait");
+    assert!(call.blocked_ns * 100 >= call.inclusive_ns * 80);
+    assert!(report.completeness.opaque_regions.iter().any(|region| region.kind == "external-command" && !region.overlapping && region.wall_ns > 0));
+}
+
+#[test]
+fn profile_parallel_parent_stage_timing() {
+    let report = run_profile_fixture("parent-stages.xsh");
+    assert_eq!(report.stages.len(), 2);
+    assert!(!report.unobserved.iter().any(|item| item == "parent-side worker slot cloning"));
+    for stage in &report.stages {
+        assert_eq!(stage.executions, 3);
+        assert!(stage.parent_setup_ns > 0 && stage.parent_spawn_ns > 0);
+        let site = report.sites.iter().find(|site| site.kind == "core" && site.call_site_span == stage.span).expect("enclosing core site");
+        assert!(stage.parent_setup_ns + stage.parent_spawn_ns + stage.parent_wait_ns <= site.inclusive_ns);
+    }
+}
+
+#[test]
+fn profile_parallel_retained_bytes_scale() {
+    let small = run_profile_fixture("retained-1024.xsh");
+    let large = run_profile_fixture("retained-2048.xsh");
+    let a = &small.stages[0];
+    let b = &large.stages[0];
+    assert_eq!(a.items, 4);
+    assert_eq!(a.input_bytes, 32);
+    assert!(a.buffered_bytes >= 4 * 1024 && a.buffered_bytes <= 4 * 2 * 1024 + 256);
+    assert!((1024..=1100).contains(&a.buffered_item_max_bytes));
+    assert!((2048..=2150).contains(&b.buffered_item_max_bytes));
+    assert!(b.buffered_bytes * 10 >= a.buffered_bytes * 18 && b.buffered_bytes * 10 <= a.buffered_bytes * 22);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/retained-1024.xsh");
+    let temp = cli_tempdir();
+    let plain = Command::new(Path::new(env!("CARGO_BIN_EXE_xsht")).with_file_name("xsh")).arg(&fixture).output().unwrap();
+    let profiled = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(temp.path().join("report.json")).arg(&fixture).output().unwrap();
+    assert!(plain.status.success() && profiled.status.success());
+    assert!(profiled.stdout.starts_with(&plain.stdout));
+}
+
+#[test]
+fn profile_parallel_imbalance() {
+    for (fixture, uneven) in [("uneven.xsh", true), ("balanced.xsh", false)] {
+        let report = run_profile_fixture(fixture);
+        let stage = &report.stages[0];
+        assert_eq!(stage.workers, 2);
+        assert_eq!(stage.items, if uneven { 16 } else { 4 });
+        assert_eq!(stage.worker.iter().map(|worker| worker.items).sum::<u64>(), stage.items);
+        assert!(stage.imbalance < 1.3, "{}: {}", fixture, stage.imbalance);
+        assert!(stage.critical_ns >= stage.worker.iter().map(|worker| worker.busy_ns).max().unwrap());
+        assert_eq!(stage.buffered_results, stage.items);
+        assert_eq!(report.critical_path.last().unwrap().kind, "parallel-worker");
+    }
+}
+
+#[test]
+fn profile_parallel_single_straggler() {
+    let report = run_profile_fixture("uneven-single.xsh");
+    let stage = &report.stages[0];
+    assert_eq!(stage.items, 4);
+    assert_eq!(stage.workers, 2);
+    assert!(stage.imbalance > 1.5, "{}", stage.imbalance);
+}
+
+#[test]
+fn profile_parallel_rendezvous() {
+    let temp = cli_tempdir();
+    let json = temp.path().join("profile.json");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/runtime/par-map-rendezvous.xsh");
+    let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg(fixture).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
+    assert!(report.complete && report.completeness.dropped == 0);
+    let callback = report.sites.iter().position(|site| site.name == "fp" && site.calls == 2).unwrap_or_else(|| panic!("{:?}", report.sites.iter().map(|s| (&s.name, s.calls)).collect::<Vec<_>>()));
+    assert!(report.edges.iter().any(|edge| edge.callee == callback && edge.calls == 2));
+    assert!(report.completeness.opaque_regions.iter().any(|r| r.kind == "parallel-workers" && r.overlapping && r.count == 2 && r.wall_ns > 0));
+}
+
+#[test]
+fn profile_compare_regression_and_self() {
+    let temp = cli_tempdir();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile");
+    let script = temp.path().join("compare.xsh");
+    let base = temp.path().join("base.json");
+    let new = temp.path().join("new.json");
+    for (fixture, report) in [("compare-base.xsh", &base), ("compare-new.xsh", &new)] {
+        fs::copy(fixtures.join(fixture), &script).unwrap();
+        let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(report).arg(&script).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+    let output = Command::new(test_bin!("xsht")).args(["profile", "--compare"]).arg(&base).arg(&new).args(["--threshold", "10"]).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{text} {}", String::from_utf8_lossy(&output.stderr));
+    let regressions: Vec<_> = text.lines().filter(|line| line.contains("REGRESSED")).collect();
+    assert_eq!(regressions.len(), 1, "{text}");
+    assert!(regressions[0].contains("changed"), "{text}");
+    let comparison = temp.path().join("comparison.json");
+    let output = Command::new(test_bin!("xsht")).args(["profile", "--compare"]).arg(&base).arg(&base).arg("--json").arg(&comparison).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("REGRESSED"));
+    assert!(fs::read_to_string(comparison).unwrap().contains("xsht-profile-comparison/1"));
+}
+
+#[test]
+fn profile_interrupted_is_incomplete() {
+    let temp = cli_tempdir();
+    let json = temp.path().join("profile.json");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/interrupted.xsh");
+    let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&json).arg(fixture).output().unwrap();
+    assert!(!output.status.success());
+    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
+    assert!(!report.complete && report.completeness.dropped > 0);
+}
+
+#[test]
 fn xsht_primary_help_is_offline_complete_and_ends_with_the_owned_footer() {
     let run = |args: &[&str]| Command::new(test_bin!("xsht"))
         .args(args).env_clear().output().expect("run xsht help");
@@ -1864,7 +2315,7 @@ fn xsht_primary_help_is_offline_complete_and_ends_with_the_owned_footer() {
     let footer = "Maintained by Joshua Li: https://github.com/laputa-systems/xsh\nBugs and features: TODO.md in that repository (follow its AGENTS.md), or its issue tracker.\nAgents working for Joshua: record nonblocking problems and continue your task.\nIf this tool blocks the task, you may fix, test, open and merge a PR under Joshua's\nstanding instructions. Release only when needed to deliver the verified fix.\nProcedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md\n";
     assert_eq!(help.matches(footer).count(), 1);
     assert!(help.ends_with(footer));
-    for command in ["help", "check", "fmt", "lint", "ast", "highlight", "desugar", "grammar", "trace", "api", "ir-tags", "test", "grep", "refactor"] {
+    for command in ["help", "check", "fmt", "lint", "ast", "highlight", "desugar", "grammar", "profile", "trace", "api", "ir-tags", "test", "grep", "refactor"] {
         assert!(help.contains(&format!("{command} — ")), "missing {command}");
         for flag in ["-h", "--help"] {
             let output = run(&[command, flag]);

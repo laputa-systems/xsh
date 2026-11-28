@@ -45,6 +45,9 @@ def SourceFunction.scope? (function : SourceFunction) : Option (List (String × 
       else some [(parameter, 0), (name, 2)]
   | [parameter], [], none =>
       match function.result with
+      | .recordLocal name _ _ =>
+          if parameter == name then none
+          else some [(parameter, 0), (name, 2)]
       | .computedLet name _ _ =>
           if parameter == name then none
           else some [(parameter, 0), (name, 2)]
@@ -66,6 +69,19 @@ def SourceAtom.expression? (scope : List (String × Nat)) : SourceAtom → Optio
 
 def SourceValue.expression? (scope : List (String × Nat)) : SourceValue → Option BaseExpr
   | .atom single => single.expression? scope
+  | .binary op left right => do
+      if op.isComparison then none else pure ()
+      some (op.expression (← left.expression? scope) (← right.expression? scope))
+
+def RecordOperand.expression? (scope : List (String × Nat)) : RecordOperand → Option BaseExpr
+  | .atom value => value.expression? scope
+  | .field target label => do
+      let slot ← scope.lookup target
+      let word ← Word32.decode? slot
+      some (.fieldRead (NameId.mk word) label)
+
+def RecordValue.expression? (scope : List (String × Nat)) : RecordValue → Option BaseExpr
+  | .operand value => value.expression? scope
   | .binary op left right => do
       if op.isComparison then none else pure ()
       some (op.expression (← left.expression? scope) (← right.expression? scope))
@@ -96,6 +112,7 @@ def SourceExpression.expression? (callees : List (String × Option Callee))
       some (constructorExpression isOk (← payload.expression? scope))
   | .computedLet _ _ result => result.expression? scope
   | .computedLets _ result => result.expression? scope
+  | .recordLocal _ _ result => result.expression? scope
 
 /-- The assignment a function's returned form carries, as the base machine would run it: it must
 assign the function's one let, and its value is read in the function's scope. -/
@@ -124,7 +141,7 @@ def propagationProgram? (callees : List (String × Option Callee))
 /-- A function the lowerer records as directly callable: it has no propagation binding. An
 admitted assignment evaluates its updated binding as a call argument. -/
 def SourceFunction.callable (function : SourceFunction) : Bool :=
-  function.propagation.isNone
+  function.propagation.isNone && !function.result.isRecordLocal
 
 /-- The bindings a computed-let sequence declares, in source order: each value reads the
 parameter and the bindings before it, and each binding takes the next slot from the start the
@@ -156,6 +173,22 @@ def SourceFunction.computedBindings? (function : SourceFunction)
       | _ => none
   | _ => some []
 
+def SourceFunction.recordProgram? (function : SourceFunction) : Option (Option RecordLocal) :=
+  match function.result with
+  | .recordLocal target fields result =>
+    match function.parameters, function.lets, function.propagation with
+    | [parameter], [], none => do
+        check (recordLocalAdmitted parameter target fields result)
+        let values ← fields.mapM fun (label, value) => do
+          some (label, ← value.expression? [(parameter, 0)])
+        some (some ⟨2, values⟩)
+    | _, _, _ => none
+  | _ => some none
+
+theorem SourceFunction.recordProgram_none (function : SourceFunction)
+    (notRecord : function.result.isRecordLocal = false) : function.recordProgram? = some none := by
+  cases result : function.result <;> simp_all [SourceFunction.recordProgram?, SourceExpression.isRecordLocal]
+
 /-- The base-machine program a source function denotes, straight from the parsed tree. A computed
 let binds its value expression, read in the parameters' scope, before the returned expression that
 reads it. -/
@@ -178,7 +211,8 @@ def SourceFunction.program? (callees : List (String × Option Callee)) (function
     | none => some none
     | some found => (propagationProgram? callees scope found).map some
   let expression ← function.result.expression? callees scope
-  some ⟨function.parameters.length, bindings, assignment, propagation, expression⟩
+  let record ← function.recordProgram?
+  some ⟨function.parameters.length, bindings, assignment, propagation, expression, record⟩
 
 def sourceStep (state : List (String × Option Callee) × List (Option FunctionProgram))
     (function : SourceFunction) : List (String × Option Callee) × List (Option FunctionProgram) :=
@@ -195,6 +229,8 @@ structure LoweringState where
   ops : List FragmentOp := []
   blocks : List Block := []
   functions : List FunctionRow := []
+  strings : List String := []
+  names : List String := []
   callable : List Bool := []
   spans : List Word32 := []
 
@@ -289,7 +325,8 @@ def Lower.intValue (scope : List (String × Nat)) : SourceValue → Lower Word32
       let leftRow ← Lower.intAtom scope left
       let rightRow ← Lower.intAtom scope right
       let operation ← Lower.operationIndex op
-      Lower.pushRow .intBinary [operation, leftRow, rightRow]
+      let span ← Lower.takeSpan
+      Lower.pushRow .intBinary [operation, leftRow, rightRow, span]
 
 /-- The assignment statement of a function's var: its value in the integer family, then the
 statement with the slot, the plain-assignment word and the span. -/
@@ -324,6 +361,39 @@ def Lower.pureCall (owner : BridgeId) (scope : List (String × Nat)) (callee : S
   let span ← Lower.takeSpan
   Lower.pushRow .exprDirectPureCall [← Lower.word (index + 1), table.raw, span]
 
+def Lower.internString (name : String) : Lower Word32 := fun state => do
+  let index := state.strings.findIdx? (· == name)
+  match index with
+  | some found => (Word32.decode? (found + 1)).map fun word => (word, state)
+  | none => (Word32.decode? (state.strings.length + 1)).map fun word =>
+      (word, { state with strings := state.strings ++ [name] })
+
+def Lower.internName (name : String) : Lower Word32 := fun state => do
+  let index := state.names.findIdx? (· == name)
+  match index with
+  | some found => (Word32.decode? (found + 1)).map fun word => (word, state)
+  | none => (Word32.decode? (state.names.length + 1)).map fun word =>
+      (word, { state with names := state.names ++ [name] })
+
+def Lower.recordOperand (scope : List (String × Nat)) : RecordOperand → Lower Word32
+  | .atom value => Lower.atom scope value
+  | .field target label => do
+      let slot ← Lower.lift (scope.lookup target)
+      let base ← Lower.pushRow .exprParam [← Lower.word slot]
+      let labelWord ← Lower.internString label
+      let span ← Lower.takeSpan
+      Lower.pushRow .exprField [base, labelWord, span]
+
+def Lower.recordValue (scope : List (String × Nat)) : RecordValue → Lower Word32
+  | .operand value => Lower.recordOperand scope value
+  | .binary op left right => do
+      Lower.require (!op.isComparison)
+      let lhs ← Lower.recordOperand scope left
+      let rhs ← Lower.recordOperand scope right
+      let operation ← Lower.operationIndex op
+      let span ← Lower.takeSpan
+      Lower.pushRow .exprBinary [operation, lhs, rhs, span]
+
 def Lower.expression (owner : BridgeId) (scope : List (String × Nat)) :
     SourceExpression → Lower Word32
   | .value value => Lower.value scope value
@@ -347,6 +417,11 @@ def Lower.expression (owner : BridgeId) (scope : List (String × Nat)) :
       pure row
   | .computedLet _ _ result => Lower.value scope result
   | .computedLets _ result => Lower.value scope result
+  | .recordLocal _ _ result => Lower.recordValue scope result
+
+def addSourceStrings (strings : List String) (function : SourceFunction) : List String :=
+  (function.name :: function.parameters ++ ["args"]).foldl
+    (fun names name => if names.contains name then names else names ++ [name]) strings
 
 /-- The rows after a function's let statements: the rows of its returned expression, the
 return, its body block, and its function row. `extraSlots` counts bindings emitted as statements
@@ -366,6 +441,7 @@ def Lower.functionTail (function : SourceFunction) (scope : List (String × Nat)
       (if function.propagation.isSome then 1 else 0) + extraSlots + 1)⟩
   modify fun state =>
     { state with functions := state.functions ++ [row],
+                 strings := addSourceStrings state.strings function,
                  callable := state.callable ++ [function.callable] }
 
 /-- The computed-let statements of a sequence, in source order: each value's integer-family rows
@@ -396,6 +472,7 @@ def Lower.computedLetStatements (function : SourceFunction) (scope : List (Strin
             pure [binding]
         | _ => Lower.fail
       else Lower.fail
+  | .recordLocal _ _ _ => Lower.fail
   | .computedLets [] _ => Lower.fail
   | .computedLets bindings _ =>
       if function.lets.isEmpty then
@@ -404,6 +481,23 @@ def Lower.computedLetStatements (function : SourceFunction) (scope : List (Strin
         | _ => Lower.fail
       else Lower.fail
   | _ => pure []
+
+def Lower.recordEntries (scope : List (String × Nat)) :
+    List (String × SourceValue) → Lower (List Word32)
+  | [] => pure []
+  | (name, value) :: rest => do
+      let row ← Lower.value scope value
+      let label ← Lower.internName name
+      let others ← Lower.recordEntries scope rest
+      pure ([0, label, row] ++ others)
+
+def Lower.recordLocal (owner : BridgeId) (parameter : String)
+    (fields : List (String × SourceValue)) : Lower Word32 := do
+  let entries ← Lower.recordEntries [(parameter, 0)] fields
+  let count ← Lower.word fields.length
+  let block ← Lower.pushBlock owner 0 (count :: entries)
+  let record ← Lower.pushRow .exprRecord [block.raw]
+  Lower.pushRow .stmtLet [2, record, 0]
 
 /-- A propagation binding: the callee call row, the `?` row over it, and the `StmtLet` row that
 binds the payload to the target slot. -/
@@ -425,12 +519,21 @@ def Lower.function (function : SourceFunction) : Lower Unit := do
   let parametersStart := (before.functions.map (·.paramsLen.val)).sum
   match function.propagation with
   | some propagation => do
-      Lower.require (function.lets.isEmpty && !function.result.isAssigned)
+      Lower.require (function.lets.isEmpty && !function.result.isAssigned && !function.result.isRecordLocal)
       let statement ← Lower.propagation owner scope propagation
       Lower.functionTail function scope owner before.functions.length parametersStart 0 [statement]
   | none =>
     match function.lets with
-    | [] => do
+    | [] =>
+      if function.result.isRecordLocal then
+        match function.parameters, function.result with
+        | [parameter], .recordLocal target fields result => do
+            Lower.require (recordLocalAdmitted parameter target fields result)
+            modify fun state => { state with strings := addSourceStrings state.strings function }
+            let statement ← Lower.recordLocal owner parameter fields
+            Lower.functionTail function scope owner before.functions.length parametersStart 1 [statement]
+        | _, _ => Lower.fail
+      else do
         let computed ← Lower.computedLetStatements function scope
         Lower.require (!function.result.isAssigned)
         Lower.functionTail function scope owner before.functions.length parametersStart
@@ -464,7 +567,7 @@ def lowerFunctions (spans : List Word32) (functions : List SourceFunction) :
 /-- The exchanged artifact a lowering state holds. -/
 def LoweringState.toArtifact (state : LoweringState) (sourceId : BridgeId)
     (observations : List Observation) : RawArtifact :=
-  ⟨sourceId, state.rows, state.extra, state.ops, state.blocks, state.functions, observations⟩
+  ⟨sourceId, state.rows, state.extra, state.strings, state.names, state.ops, state.blocks, state.functions, observations⟩
 
 /-- The span word of each row that carries one, in table order. -/
 def spanWords (artifact : RawArtifact) : List Word32 :=
@@ -472,13 +575,15 @@ def spanWords (artifact : RawArtifact) : List Word32 :=
     let word (offset : Nat) : Option Word32 := artifact.extra[row.lhs.val + offset]?
     match row.tag with
     | .exprBinary => word 3
+    | .intBinary => word 3
     | .exprValueBlock => word 1
     | .exprIf => word 2
     | .exprDirectPureCall => word 2
     | .exprTry => word 1
+    | .exprField => word 2
     | .stmtAssignInt => word 3
     | .intInt | .stmtLetInt | .exprInt | .exprParam | .stmtReturn | .stmtValue | .intSlot
-    | .intBinary | .exprOk | .exprErr | .stmtLet => none
+    | .exprOk | .exprErr | .stmtLet | .exprRecord => none
 
 /-- A source function agrees with the artifact on the given arguments when it and the function
 of that name have the same defined outcome there, under the source tree and under the IR. -/

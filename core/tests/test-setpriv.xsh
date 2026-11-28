@@ -1,4 +1,5 @@
 use core.lib.capability
+use support.requires
 
 type Ran = {status: Int, stdout: Str, stderr: Str}
 
@@ -126,6 +127,7 @@ test test_setpriv_command_line_errors_use_getopt_wording { |ctx|
 }
 
 test test_setpriv_option_conflicts_and_duplicates_name_the_options { |ctx|
+  requires.linux_kernel("Linux process privileges and parent-death signals are Linux-only")
   let cases = [
     {args: ["--nnp", "--no-new-privs", "id"], text: "duplicate --no-new-privs option"},
     {args: ["--ruid=1", "--ruid=2", "id"], text: "duplicate ruid"},
@@ -158,6 +160,7 @@ test test_setpriv_option_conflicts_and_duplicates_name_the_options { |ctx|
 }
 
 test test_setpriv_values_are_validated_before_anything_changes { |ctx|
+  requires.linux_kernel("Linux process privileges and parent-death signals are Linux-only")
   let cases = [
     {args: ["--inh-caps=", "id"], text: "bad capability string"},
     {args: ["--inh-caps=chown", "id"], text: "bad capability string"},
@@ -192,6 +195,10 @@ test test_setpriv_values_are_validated_before_anything_changes { |ctx|
 }
 
 test test_setpriv_dump_layout_matches_util_linux { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("setpriv needs Linux capabilities")
+    return
+  }
   # The layout util-linux prints, down to labels, "[none]" and comma lists.
   let child = shared_script(ctx, "state.xsh", STATE_SCRIPT)?
   let me = unix.id()?
@@ -228,6 +235,7 @@ test test_setpriv_dump_layout_matches_util_linux { |ctx|
 }
 
 test test_setpriv_sets_no_new_privs_and_the_parent_death_signal { |ctx|
+  requires.linux_kernel("Linux process privileges and parent-death signals are Linux-only")
   let child = shared_script(ctx, "state.xsh", STATE_SCRIPT)?
   let plain = setpriv(ctx, [ctx.xsh_bin.display(), child])?
   assert plain.status == 0, plain.stderr
@@ -247,6 +255,7 @@ test test_setpriv_sets_no_new_privs_and_the_parent_death_signal { |ctx|
 }
 
 test test_setpriv_pdeathsig_keep_and_clear_act_on_an_inherited_signal { |ctx|
+  requires.linux_kernel("Linux process privileges and parent-death signals are Linux-only")
   let child = shared_script(ctx, "state.xsh", STATE_SCRIPT)?
   let tail = [ctx.xsh_bin.display()].extend(applet_words(ctx)[1..])
   let inherited = setpriv(ctx, ["--pdeathsig=TERM", @tail, ctx.xsh_bin.display(), child])?
@@ -258,6 +267,10 @@ test test_setpriv_pdeathsig_keep_and_clear_act_on_an_inherited_signal { |ctx|
 }
 
 test test_setpriv_inheritable_and_ambient_edits_start_from_the_current_sets { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("setpriv needs Linux capabilities")
+    return
+  }
   let child = shared_script(ctx, "state.xsh", STATE_SCRIPT)?
   let emptied = setpriv(ctx, ["--inh-caps=-all", "--ambient-caps=-all", ctx.xsh_bin.display(), child])?
   assert emptied.status == 0, emptied.stderr
@@ -312,6 +325,7 @@ test test_setpriv_reset_env_rebuilds_the_environment_from_the_account { |ctx|
 }
 
 test test_setpriv_reports_the_kernel_refusal_in_its_own_words { |ctx|
+  requires.linux_kernel("Linux process privileges and parent-death signals are Linux-only")
   let me = unix.id()?
   if has_capability(8) or has_capability(7) or has_capability(6) { test.skip("the process holds CAP_SETPCAP, CAP_SETUID or CAP_SETGID") }
   let cases = [
@@ -386,9 +400,10 @@ test test_setpriv_supplementary_groups_are_cleared_listed_or_initialized { |ctx|
   let listed = ids_after(ctx, ["--groups=3,4,3"])?
   assert listed.status == 0, listed.stderr
   assert list_after(listed.stdout, "Groups:") == [3, 3, 4]
-  let by_name = ids_after(ctx, ["--groups=root"])?
+  let group_fields = p"/etc/group".read_lines()?[0].split(":")
+  let by_name = ids_after(ctx, [f"--groups={group_fields[0]}"])?
   assert by_name.status == 0, by_name.stderr
-  assert list_after(by_name.stdout, "Groups:") == [0]
+  assert list_after(by_name.stdout, "Groups:") == [group_fields[2] as Int]
   # The root account always exists; its groups come from the group database.
   let initialized = ids_after(ctx, ["--reuid=0", "--regid=0", "--init-groups"])?
   assert initialized.status == 0, initialized.stderr

@@ -49,7 +49,7 @@ test test_stream_producers_are_lazy_and_stop_where_the_consumer_stops { |ctx|
 test test_process_stream_is_stopped_before_its_scope_defers { |ctx|
   let pidfile = test.temp_path(ctx, name: "owned-process-stream-pid")
   {
-    let owned = run.stream --text --accept=[0] sh -c "echo $$ > $1; exec sleep 30" sh $pidfile
+    let owned = run.stream --text --accept=[0] sh -c "echo $$ > $1.tmp && mv $1.tmp $1; exec sleep 30" sh $pidfile
     for _ in range(100) {
       break when pidfile.exists()
       time.sleep(10ms)
@@ -65,12 +65,12 @@ test test_process_stream_is_stopped_before_its_scope_defers { |ctx|
 
 test test_default_process_byte_stream_yields_before_child_completion { |ctx|
   let acknowledged = test.temp_path(ctx, name: "default-process-byte-stream-ack")
-  let rows = run.stream --bytes --timeout=2s sh -c "printf '\\001\\002'; while [ ! -e \"$1\" ]; do sleep 0.01; done; printf '\\003'" sh $acknowledged ?
+  let rows = run.stream --bytes --timeout=2s sh -c "printf '\\001\\002'; while [ ! -e \"$1\" ]; do sleep 0.01; done; printf '\\003'" sh $acknowledged
   var chunks = []
   for chunk in rows {
     chunks += [chunk]
     if chunks.len() == 1 {
-      acknowledged.write("received")?
+      acknowledged.write("received")
     }
   }
   assert bytes.concat(chunks) == b"\x01\x02\x03"
@@ -90,7 +90,7 @@ test test_discarded_process_streams_remain_owned_until_scope_exit { |ctx|
   }
   {
     var current = null
-    current = run.stream --text --accept=[0] sh -c "echo $$ > $1; exec sleep 30" sh $first_pidfile
+    current = run.stream --text --accept=[0] sh -c "echo $$ > $1.tmp && mv $1.tmp $1; exec sleep 30" sh $first_pidfile
     for _ in range(100) {
       break when first_pidfile.exists()
       time.sleep(10ms)
@@ -101,7 +101,7 @@ test test_discarded_process_streams_remain_owned_until_scope_exit { |ctx|
     current = null
     let first_survived_discard = process.kill(first_pid, signal: "0") is Ok(_)
 
-    current = run.stream --text --accept=[0] sh -c "echo $$ > $1; exec sleep 30" sh $second_pidfile
+    current = run.stream --text --accept=[0] sh -c "echo $$ > $1.tmp && mv $1.tmp $1; exec sleep 30" sh $second_pidfile
     for _ in range(100) {
       break when second_pidfile.exists()
       time.sleep(10ms)

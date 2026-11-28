@@ -1,3 +1,5 @@
+use support.requires
+
 type PermRan = {status: Int, stdout: Str, stderr: Str}
 
 proc perm_run(ctx: TestContext, args: List[Union[Str, Path]]) [fs, process, error] -> Result[PermRan] {
@@ -142,6 +144,13 @@ test test_chown_numeric_owner_dot_is_invalid_user { |ctx|
 }
 
 test test_chown_accepts_non_utf8_operand_bytes { |ctx|
+  let utf8_probe_dir = test.temp_dir(ctx, name: "utf8-probe")?
+  let utf8_probe = bytes.concat([utf8_probe_dir.bytes(), b"/probe-\xff"]) as Path
+  if let Err(failure) = utf8_probe.write(b"") {
+    assert (failure.errno ?? 0) in [84, 92], failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
   let root = test.temp_dir(ctx, name: "raw-owner-operand")?
   let file = bytes.concat([root.bytes(), b"/file\xff"]) as Path
   file.write("x")
@@ -152,6 +161,7 @@ test test_chown_accepts_non_utf8_operand_bytes { |ctx|
 }
 
 test test_chown_reference_accepts_non_utf8_path_bytes { |ctx|
+  requires.raw_filenames(ctx)
   let root = test.temp_dir(ctx, name: "raw-reference")?
   let reference = bytes.concat([root.bytes(), b"/reference\xff"]) as Path
   let target = fp"{root}/target"
@@ -195,12 +205,13 @@ test test_chown_verbose_failure_preserves_operand_names_and_streams { |ctx|
   let before = fs.stat(target)?
   let old_user = user.by_uid(before.uid)?.name
   let old_group = group.by_gid(before.gid)?.name
+  let root_group = group.by_gid(0)?.name
   for item in [
     {spec: "root", noun: "ownership", old: old_user, new: "root", error_noun: "ownership"},
     {spec: "0", noun: "ownership", old: old_user, new: "0", error_noun: "ownership"},
-    {spec: ":root", noun: "ownership", old: f"{old_user}:{old_group}", new: ":root", error_noun: "group"},
+    {spec: f":{root_group}", noun: "ownership", old: f"{old_user}:{old_group}", new: f":{root_group}", error_noun: "group"},
     {spec: ":0", noun: "group", old: old_group, new: "0", error_noun: "group"},
-    {spec: "0:root", noun: "ownership", old: f"{old_user}:{old_group}", new: ":root", error_noun: "ownership"},
+    {spec: f"0:{root_group}", noun: "ownership", old: f"{old_user}:{old_group}", new: f":{root_group}", error_noun: "ownership"},
   ] {
     let result = perm_run(ctx, ["-v", item.spec, target])?
     assert result.status == 1

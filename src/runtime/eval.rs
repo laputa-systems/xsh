@@ -18,7 +18,7 @@ use crate::runtime::signal::{
 };
 use xsh_registry::managed_resource::ResourceKind;
 use crate::runtime::value::{
-    AbortSignal, CommandPlan, DigestValue, DurationValue, ErrorContext, FloatValue, FsLockValue, FsRootValue, SshSessionValue,
+    AbortSignal, CommandPlan, DigestValue, DurationValue, ErrorContext, FloatValue, FsLockValue, FsRootValue, SshSessionValue, SqliteDbValue,
     CallableValue, EnvPathListSnapshot, FunctionName, NetJobValue, PathValue, ProcessHandleValue, RecordMap, RegexValue, ResultValue,
     RuntimeError, StreamOwner, StreamSource, StreamValue, Value,
 };
@@ -30,7 +30,7 @@ use crate::symbol::{Name, QualifiedName};
 use crate::syntax::arena::{
     ArenaCallArg, ArenaCallArgKind, ArenaExprKind, ArenaProgram, ArenaStmtKind, ExprId, StmtId,
 };
-use crate::syntax::node::{AssignOp, FormatSpec, RedirectionKind, RunKind};
+use crate::syntax::node::{AssignOp, BinaryOp, FormatSpec, RedirectionKind, RunKind};
 use crate::trace::{
     TraceArg, TraceEnv, TraceError, TraceEvent, TraceKind, TracePayload, TraceStatus,
     TraceStatusKind, TraceTiming, Traceback, TracebackFrame,
@@ -48,6 +48,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use xsh_root::Root;
+
+#[path = "profile.rs"]
+pub mod profile;
+use profile::{ProfileState, SiteKey, SiteKind};
 
 mod body_contract;
 pub use body_contract::{CheckedBodyContract, CheckedBodyContractError, checked_body_contracts};
@@ -133,6 +137,8 @@ pub struct EvalOutput {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub trace_events: Vec<TraceEvent>,
+    pub trace_dropped_events: u64,
+    pub profile: Option<ProfileState>,
     pub diagnostics: Vec<Diagnostic>,
     pub traceback: Option<Traceback>,
     pub sources: Arc<SourceMap>,
@@ -577,14 +583,44 @@ struct Binding {
     identity: Option<RuntimeBindingIdentity>,
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug)]
 pub(super) struct RuntimeBindingIdentity {
     namespace: u64,
-    name: Arc<str>,
-    source: Arc<str>,
     start: u32,
     len: u32,
+    name: Arc<str>,
+    source: Arc<str>,
     owner: Option<Arc<str>>,
+}
+
+fn same_text(left: &Arc<str>, right: &Arc<str>) -> bool {
+    Arc::ptr_eq(left, right) || left == right
+}
+
+impl PartialEq for RuntimeBindingIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.namespace == other.namespace
+            && self.start == other.start
+            && self.len == other.len
+            && same_text(&self.name, &other.name)
+            && same_text(&self.source, &other.source)
+            && match (&self.owner, &other.owner) {
+                (Some(left), Some(right)) => same_text(left, right),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for RuntimeBindingIdentity {}
+
+impl std::hash::Hash for RuntimeBindingIdentity {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.namespace.hash(state);
+        self.start.hash(state);
+        self.len.hash(state);
+        self.name.hash(state);
+    }
 }
 
 impl RuntimeBindingIdentity {
@@ -612,6 +648,19 @@ impl RuntimeBindingIdentity {
     }
 }
 
+/// What the last prune left behind: the binding key namespaces that neither
+/// the global namespace, the running program nor a dynamic function keeps
+/// live. Keys and dynamic functions change only through their counted sites
+/// or a prune, so while the revisions, length and program match, only these
+/// namespaces can have died, through a released lease.
+struct PrunedBindings {
+    uncovered: Vec<u64>,
+    keys_revision: u64,
+    dynamic_functions_revision: u64,
+    program_namespace: Option<u64>,
+    len: usize,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct BindingNamespaceLeases {
     active: Arc<Mutex<FxHashMap<u64, usize>>>,
@@ -636,13 +685,12 @@ impl BindingNamespaceLeases {
         }
     }
 
-    fn namespaces(&self) -> FxHashSet<u64> {
-        self.active
+    fn retain_unleased(&self, namespaces: &mut Vec<u64>) {
+        let active = self
+            .active
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .copied()
-            .collect()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        namespaces.retain(|namespace| !active.contains_key(namespace));
     }
 }
 
@@ -703,6 +751,7 @@ struct LiveProcessHandle {
     owner_scope: u64,
     child: ManagedChild,
     span: Span,
+    profile_start: Option<Instant>,
 }
 
 struct OwnedStream {
@@ -810,6 +859,7 @@ struct BuildScratch {
     prepared_schemas: Vec<(Type, Arc<require::PreparedSchema>)>,
     prepared_constants: FxHashMap<crate::syntax::arena::ExprId, PreparedConstantValue>,
     expressions: Vec<BuildExprRow>,
+    expression_spans: Vec<Option<Span>>,
     checked_expr_types: Vec<Option<CheckedExprType>>,
     /// Lowered identities of checker-selected declarations, aligned with
     /// expressions until instruction encoding.
@@ -834,12 +884,23 @@ struct BuildScratch {
     int_record_slot_field_reads: FxHashSet<usize>,
     int_list_slot_index_reads: FxHashSet<usize>,
     statements: Vec<BuildStmtRow>,
+    statement_spans: Vec<Option<Span>>,
     resource_transfers: Vec<bool>,
     patterns: Vec<BuildPatternRow>,
     checked_pattern_variants: BTreeMap<CheckedPatternVariantKey, Vec<CheckedPatternField>>,
     ints: Vec<BuildIntRow>,
     bools: Vec<BuildBoolRow>,
+    bool_spans: Vec<Option<Span>>,
     top_statements: Vec<BuildTopStmtRow>,
+    read_type_facts: FxHashMap<usize, (Type, ReadTypeFacts)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ReadTypeFacts {
+    inference: bool,
+    recovery: bool,
+    any: bool,
+    canonical: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1049,6 +1110,7 @@ impl BuildScratch {
     fn expr(&mut self, row: BuildExprRow) -> BuildExprId {
         let id = BuildExprId::new(self.expressions.len());
         self.expressions.push(row);
+        self.expression_spans.push(None);
         self.checked_expr_types.push(None);
         self.checked_call_targets.push(None);
         self.call_instantiations.push(None);
@@ -1180,6 +1242,7 @@ impl BuildScratch {
     fn stmt(&mut self, row: BuildStmtRow) -> BuildStmtId {
         let id = BuildStmtId::new(self.statements.len());
         self.statements.push(row);
+        self.statement_spans.push(None);
         self.resource_transfers.push(false);
         id
     }
@@ -1203,6 +1266,7 @@ impl BuildScratch {
     fn bool(&mut self, row: BuildBoolRow) -> BuildBoolId {
         let id = BuildBoolId::new(self.bools.len());
         self.bools.push(row);
+        self.bool_spans.push(None);
         id
     }
 
@@ -1740,6 +1804,7 @@ enum LoweredType {
     FsRoot,
     FsLock,
     SshSession,
+    SqliteDb,
     Stream,
     Function(CallableKind),
     SchemeCallable,
@@ -2274,6 +2339,7 @@ enum LoweredValue {
     FsRoot(FsRootValue),
     FsLock(Box<FsLockValue>),
     SshSession(SshSessionValue),
+    SqliteDb(SqliteDbValue),
     Stream(Box<StreamValue>),
     Callable(CallableValue),
     Error(Box<Value>),
@@ -2297,6 +2363,35 @@ enum LoweredValue {
     Tag(Box<LoweredTagValue>),
     ResultOk(Box<LoweredValue>),
     ResultErr(Box<Value>),
+}
+
+fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>) -> u64 {
+    fn arc<T: ?Sized>(value: &Arc<T>, seen: &mut rustc_hash::FxHashSet<usize>) -> bool {
+        seen.insert(Arc::as_ptr(value) as *const () as usize)
+    }
+    fn key(value: &MapKey, seen: &mut rustc_hash::FxHashSet<usize>) -> u64 {
+        match value {
+            MapKey::Str(s) if arc(s, seen) => s.len() as u64,
+            MapKey::Bytes(s) | MapKey::Path(s) if arc(s, seen) => s.len() as u64,
+            _ => 0,
+        }
+    }
+    match value {
+        LoweredValue::Str(s) if arc(s, seen) => s.len() as u64,
+        LoweredValue::StrView(s) if arc(&s.text, seen) => s.text.len() as u64,
+        LoweredValue::Bytes(s) if arc(s, seen) => s.len() as u64,
+        LoweredValue::BytesView(s) if arc(&s.bytes, seen) => s.bytes.len() as u64,
+        LoweredValue::Path(p) => p.bytes.capacity() as u64,
+        LoweredValue::List(v) => (v.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + v.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
+        LoweredValue::SharedList(v) if arc(v, seen) => (v.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + v.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
+        LoweredValue::Record(v) | LoweredValue::Module(v) if arc(v, seen) => v.iter().map(|(k, v)| (std::mem::size_of::<(Arc<str>, LoweredValue)>() as u64) + if arc(k, seen) { k.len() as u64 } else { 0 } + retained_bytes(v, seen)).sum(),
+        LoweredValue::RecordVec(v) if arc(v, seen) => (v.capacity() * std::mem::size_of::<(Name, LoweredValue)>()) as u64 + v.iter().map(|(_, v)| retained_bytes(v, seen)).sum::<u64>(),
+        LoweredValue::Map(v) if arc(v, seen) => v.iter().map(|(k, v)| std::mem::size_of::<(MapKey, LoweredValue)>() as u64 + key(k, seen) + retained_bytes(v, seen)).sum(),
+        LoweredValue::Set(v) if arc(v, seen) => v.iter().map(|k| std::mem::size_of::<MapKey>() as u64 + key(k, seen)).sum(),
+        LoweredValue::Tag(v) => std::mem::size_of::<LoweredTagValue>() as u64 + (v.fields.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + if arc(&v.name, seen) { v.name.len() as u64 } else { 0 } + v.fields.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
+        LoweredValue::ResultOk(v) => std::mem::size_of::<LoweredValue>() as u64 + retained_bytes(v, seen),
+        _ => 0,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2617,6 +2712,7 @@ impl PartialEq for LoweredValue {
             (Self::ProcessHandle(left), Self::ProcessHandle(right)) => left == right,
             (Self::NetJob(left), Self::NetJob(right)) => left == right,
             (Self::FsRoot(left), Self::FsRoot(right)) => left == right,
+            (Self::SqliteDb(left), Self::SqliteDb(right)) => left == right,
             (Self::FsLock(left), Self::FsLock(right)) => left == right,
             (Self::Stream(left), Self::Stream(right)) => left == right,
             (Self::Callable(left), Self::Callable(right)) => left == right,
@@ -2780,6 +2876,13 @@ fn lowered_semantic_map_eq<K: Ord>(
         })
 }
 
+fn runtime_records_semantically_equal(left: &RecordMap, right: &RecordMap) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .all(|(key, value)| right.get(key).is_some_and(|other| runtime_values_semantically_equal(value, other)))
+}
+
 fn runtime_values_semantically_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::EnvPathList(paths), Value::List(items)) | (Value::List(items), Value::EnvPathList(paths)) => {
@@ -2800,14 +2903,8 @@ fn runtime_values_semantically_equal(left: &Value, right: &Value) -> bool {
                 })
         }
         (Value::Record(left), Value::Record(right))
-        | (Value::Module(left), Value::Module(right)) => {
-            left.len() == right.len()
-                && left.iter().all(|(key, value)| {
-                    right
-                        .get(key)
-                        .is_some_and(|other| runtime_values_semantically_equal(value, other))
-                })
-        }
+        | (Value::Module(left), Value::Module(right)) => runtime_records_semantically_equal(left, right),
+        (Value::Error(left), Value::Error(right)) => left.eq_with_payload(right, runtime_records_semantically_equal),
         (Value::Result(ResultValue::Ok(left)), Value::Result(ResultValue::Ok(right)))
         | (Value::Result(ResultValue::Err(left)), Value::Result(ResultValue::Err(right))) => {
             runtime_values_semantically_equal(left, right)
@@ -2919,6 +3016,7 @@ impl LoweredValue {
             Self::FsRoot(value) => Value::FsRoot(value),
             Self::FsLock(value) => Value::FsLock(value),
             Self::SshSession(value) => Value::SshSession(value),
+            Self::SqliteDb(value) => Value::SqliteDb(value),
             Self::Stream(value) => Value::Stream(value),
             Self::Callable(value) => Value::Callable(value),
             Self::Error(value) => *value,
@@ -3235,6 +3333,10 @@ pub struct Evaluator {
     exe_path: String,
     scopes: Vec<FxHashMap<Name, Binding>>,
     binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
+    binding_keys_revision: u64,
+    dynamic_functions_revision: u64,
+    prunable_binding_namespaces: FxHashSet<u64>,
+    pruned_bindings: Option<PrunedBindings>,
     binding_namespace_leases: BindingNamespaceLeases,
     // Signatures of functions exported by dynamically loaded modules
     // (`module.load`), keyed by the export's `FunctionName`. Captured from the
@@ -3268,12 +3370,16 @@ pub struct Evaluator {
     interactive_command_dispatcher: Option<InteractiveCommandDispatcher>,
     last_status: Option<ProcessStatus>,
     trace_enabled: bool,
+    profile: Option<Box<ProfileState>>,
+    coverage: Option<CoverageCounts>,
     pending_value_block_flow: Option<StmtFlow>,
     // An eager stage error was wrapped before it entered explicit unwinding.
     // Consume this once so an outer pending map callback does not wrap it too.
     pending_stream_item_error_unwind: bool,
     cleanup_error_contexts: Vec<ErrorContext>,
     trace_events: Vec<TraceEvent>,
+    trace_limit: Option<usize>,
+    trace_dropped_events: u64,
     event_stack: Vec<TraceFrame>,
     call_stack: Vec<TracebackFrame>,
     // The traceback of the failure that is still unwinding: recorded where a
@@ -3366,12 +3472,104 @@ impl Drop for Evaluator {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+enum CoverageOutcome<'a> {
+    IfArm(usize), IfElse, MatchArm(usize), MatchKey(std::borrow::Cow<'a, str>), MatchFallback,
+    Bool(bool), Loop(bool), TryContinue, TryExit, FusedSpan,
+}
+
+impl CoverageOutcome<'_> {
+    fn owned(&self) -> CoverageOutcome<'static> {
+        match self {
+            Self::IfArm(n) => CoverageOutcome::IfArm(*n),
+            Self::IfElse => CoverageOutcome::IfElse,
+            Self::MatchArm(n) => CoverageOutcome::MatchArm(*n),
+            Self::MatchKey(key) => CoverageOutcome::MatchKey(std::borrow::Cow::Owned(key.to_string())),
+            Self::MatchFallback => CoverageOutcome::MatchFallback,
+            Self::Bool(v) => CoverageOutcome::Bool(*v),
+            Self::Loop(v) => CoverageOutcome::Loop(*v),
+            Self::TryContinue => CoverageOutcome::TryContinue,
+            Self::TryExit => CoverageOutcome::TryExit,
+            Self::FusedSpan => CoverageOutcome::FusedSpan,
+        }
+    }
+
+    fn render(&self) -> String {
+        match self {
+            Self::IfArm(n) => format!("if:arm:{n}"), Self::IfElse => "if:else".into(),
+            Self::MatchArm(n) => format!("match:arm:{n}"), Self::MatchKey(key) => format!("match:key:{key}"),
+            Self::MatchFallback => "match:fallback".into(), Self::Bool(v) => format!("bool:{v}"),
+            Self::Loop(v) => format!("loop:{v}"), Self::TryContinue => "try:continue".into(),
+            Self::TryExit => "try:exit".into(), Self::FusedSpan => "fused:span".into(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct CoverageSpan {
+    statement: Option<u64>,
+    outcomes: BTreeMap<CoverageOutcome<'static>, u64>,
+    match_keys: BTreeMap<String, u64>,
+}
+
+struct CoverageData {
+    sources: SourceMap,
+    source_ids: FxHashMap<usize, SourceId>,
+    source_snapshots: Vec<SourceMap>,
+    hits: BTreeMap<Span, CoverageSpan>,
+}
+
+type CoverageCounts = Arc<Mutex<CoverageData>>;
+
+thread_local! {
+    static COVERAGE_REGISTERED: RefCell<(std::sync::Weak<Mutex<CoverageData>>, FxHashSet<(usize, Span, CoverageOutcome<'static>)>)> = RefCell::new((std::sync::Weak::new(), FxHashSet::default()));
+}
+
+fn coverage_count(coverage: &CoverageCounts, sources: &SourceMap, span: Span, outcome: Option<CoverageOutcome<'_>>, count: u64) {
+    let file = sources.get(span.source_id).expect("coverage span source is missing");
+    let identity = file as *const _ as usize;
+    if count == 0 && let Some(outcome) = &outcome {
+        let registered = COVERAGE_REGISTERED.with_borrow_mut(|cache| {
+            if !std::sync::Weak::ptr_eq(&cache.0, &Arc::downgrade(coverage)) {
+                cache.0 = Arc::downgrade(coverage);
+                cache.1.clear();
+            }
+            if cache.1.contains(&(identity, span, outcome.clone())) { true } else {
+                cache.1.insert((identity, span, outcome.owned()));
+                false
+            }
+        });
+        if registered { return; }
+    }
+    let mut coverage = coverage.lock().expect("coverage collector poisoned");
+    let id = if let Some(&id) = coverage.source_ids.get(&identity) { id } else {
+        let id = match coverage.sources.files().iter().find(|candidate| candidate.name() == file.name() && candidate.text() == file.text()) {
+            Some(candidate) => candidate.id(),
+            None => coverage.sources.add_file(file.name(), file.text()),
+        };
+        coverage.source_snapshots.push(sources.clone());
+        coverage.source_ids.insert(identity, id);
+        id
+    };
+    let span = Span::new(id, span.start(), span.end());
+    let hits = coverage.hits.entry(span).or_default();
+    match outcome {
+        None => *hits.statement.get_or_insert(0) += count,
+        Some(CoverageOutcome::MatchKey(key)) => {
+            if let Some(value) = hits.match_keys.get_mut(key.as_ref()) { *value += count; }
+            else { hits.match_keys.insert(key.into_owned(), count); }
+        }
+        Some(outcome) => *hits.outcomes.entry(outcome.owned()).or_default() += count,
+    }
+}
+
 struct LoweredSharedState {
     /// The `within` scopes open where the workers were started. A worker
     /// obeys them too, and its timeout error unwinds in the evaluator that
     /// owns the scope.
     within_deadlines: Vec<WithinDeadline>,
     sources: Arc<SourceMap>,
+    coverage: Option<CoverageCounts>,
     command_name: String,
     exe_path: String,
     scopes: Vec<FxHashMap<Name, Binding>>,
@@ -3474,10 +3672,15 @@ impl PreparedTestProgram {
                 evaluator.force_frames |= force_frames;
                 evaluator.capture_process_output = true;
                 evaluator.test_cancellation = Some(cancellation);
+                let coverage_enabled = env_overlay.iter().any(|(name, _)|
+                    name == crate::execution::script::XSH_COVERAGE_TRACE_DIR.as_bytes());
                 for (name, value) in env_overlay {
                     evaluator = evaluator.with_env_var(name, value);
                 }
                 evaluator = evaluator.without_harness_control_env();
+                if coverage_enabled {
+                    evaluator = evaluator.with_coverage();
+                }
                 if trace_enabled {
                     evaluator = evaluator.with_tracing();
                     evaluator.eval_installed_indexed_test_inner(
@@ -3511,7 +3714,7 @@ impl OwnedHostCounts {
 struct OwnedFsCapability { owner_scope: u64, value: FsCapability }
 
 // Root payloads are larger than files; keep released capability slots compact.
-enum FsCapability { Root(Box<FsRootHandle>), Lock(std::fs::File) }
+enum FsCapability { Root(Box<FsRootHandle>), Lock(std::fs::File), Sqlite(crate::modules::sqlite::Database) }
 
 #[derive(Clone)]
 enum OwnedHostResource { Process(u64), Net(u64), Capability(usize), Ssh(u64) }
@@ -3623,6 +3826,10 @@ impl Evaluator {
                 .unwrap_or_default(),
             scopes: vec![FxHashMap::default()],
             binding_values: Arc::new(FxHashMap::default()),
+            binding_keys_revision: 0,
+            dynamic_functions_revision: 0,
+            prunable_binding_namespaces: FxHashSet::default(),
+            pruned_bindings: None,
             binding_namespace_leases: BindingNamespaceLeases::default(),
             module_export_signatures: Arc::new(FxHashMap::default()),
             indexed_program: None,
@@ -3647,10 +3854,14 @@ impl Evaluator {
             interactive_command_dispatcher: None,
             last_status: None,
             trace_enabled: false,
+            profile: None,
+            coverage: None,
             pending_value_block_flow: None,
             pending_stream_item_error_unwind: false,
             cleanup_error_contexts: Vec::new(),
             trace_events: Vec::new(),
+            trace_limit: None,
+            trace_dropped_events: 0,
             event_stack: Vec::new(),
             call_stack: Vec::new(),
             pending_traceback: None,
@@ -3764,9 +3975,104 @@ impl Evaluator {
         }
     }
 
+    pub fn profile_calibration_ns() -> u64 {
+        let mut state = ProfileState::default();
+        let key = SiteKey { kind: SiteKind::Proc, definition: None, call_site: None, module: None, function_name: None };
+        state.enter(key.clone());
+        state.exit();
+        let start = Instant::now();
+        for _ in 0..10_000 { state.enter(key.clone()); state.exit(); }
+        std::hint::black_box(&state);
+        profile::nanos(start) / 20_000
+    }
+
+    pub fn with_profiling(mut self) -> Self {
+        self.profile = Some(Box::new(ProfileState::default()));
+        self
+    }
+
+    fn profile_enter(&mut self, kind: SiteKind, definition: Option<Span>, call_site: Option<Span>) {
+        if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind, definition, call_site, module: None, function_name: None }); }
+    }
+
+    fn profile_exit(&mut self) {
+        if let Some(profile) = &mut self.profile { profile.exit(); }
+    }
+
+    fn profile_opaque(&mut self, kind: &'static str, span: Span, start: Option<Instant>, overlapping: bool) {
+        if let (Some(profile), Some(start)) = (&mut self.profile, start) { profile.opaque(kind, Some(span), profile::nanos(start), overlapping); }
+    }
+
     pub fn with_tracing(mut self) -> Self {
         self.trace_enabled = true;
         self
+    }
+
+    pub fn with_coverage(mut self) -> Self {
+        self.coverage = Some(Arc::new(Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new() })));
+        self
+    }
+
+    fn coverage_hit(&mut self, sources: &SourceMap, span: Span, outcome: Option<CoverageOutcome<'_>>) {
+        if let Some(coverage) = &self.coverage {
+            coverage_count(coverage, sources, span, outcome, 1);
+        }
+    }
+
+    fn coverage_decision(&self, sources: &SourceMap, span: Span, kind: &str, taken: bool) {
+        if let Some(coverage) = &self.coverage {
+            for value in [false, true] {
+                coverage_count(coverage, sources, span, Some(match kind { "bool" => CoverageOutcome::Bool(value), "loop" => CoverageOutcome::Loop(value), _ => unreachable!() }), u64::from(taken == value));
+            }
+        }
+    }
+
+    fn coverage_try(&self, sources: &SourceMap, span: Span, value: &LoweredValue) {
+        if let Some(coverage) = &self.coverage
+            && sources.span_text(span).is_some_and(|text| text.trim_end().ends_with('?'))
+        {
+            for (outcome, taken) in [
+                (CoverageOutcome::TryContinue, matches!(value, LoweredValue::ResultOk(_))),
+                (CoverageOutcome::TryExit, matches!(value, LoweredValue::ResultErr(_))),
+            ] {
+                coverage_count(coverage, sources, span, Some(outcome), u64::from(taken));
+            }
+        }
+    }
+
+    fn take_trace_events(&mut self) -> Vec<TraceEvent> {
+        if let Some(coverage) = self.coverage.take() {
+            let mut coverage = coverage.lock().expect("coverage collector poisoned");
+            self.sources = Arc::new(coverage.sources.clone());
+            let mut hits = Vec::new();
+            for (span, counts) in std::mem::take(&mut coverage.hits) {
+                if let Some(count) = counts.statement { hits.push(((span, None), count)); }
+                hits.extend(counts.outcomes.into_iter().map(|(outcome, count)| ((span, Some(outcome.render())), count)));
+                hits.extend(counts.match_keys.into_iter().map(|(key, count)| ((span, Some(format!("match:key:{key}"))), count)));
+            }
+            hits.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            for ((span, outcome), count) in hits {
+                let kind = if outcome.is_some() { TraceKind::CoverageBranch } else { TraceKind::CoverageStatement };
+                let event = TraceEvent::new(next_event_id(&self.trace_events), kind)
+                    .with_span(span)
+                    .with_payload(TracePayload::Coverage { count, outcome });
+                self.trace_events.push(event);
+            }
+        }
+        std::mem::take(&mut self.trace_events)
+    }
+
+    pub fn with_trace_limit(mut self, limit: usize) -> Self {
+        self.trace_limit = Some(limit);
+        self
+    }
+
+    fn record_trace_event(&mut self, event: TraceEvent) {
+        if self.trace_limit.is_some_and(|limit| self.trace_events.len() >= limit) {
+            self.trace_dropped_events += 1;
+        } else {
+            self.trace_events.push(event);
+        }
     }
 
     pub fn with_module_roots(mut self, roots: Vec<PathBuf>) -> Self {
@@ -3835,6 +4141,7 @@ impl Evaluator {
         Arc::new(LoweredSharedState {
             within_deadlines: self.within_deadlines.clone(),
             sources: self.sources.clone(),
+            coverage: self.coverage.clone(),
             command_name: self.command_name.clone(),
             exe_path: self.exe_path.clone(),
             scopes: self.scopes.clone(),
@@ -3871,6 +4178,10 @@ impl Evaluator {
             exe_path: shared.exe_path.clone(),
             scopes: shared.scopes.clone(),
             binding_values: shared.binding_values.clone(),
+            binding_keys_revision: 0,
+            dynamic_functions_revision: 0,
+            prunable_binding_namespaces: FxHashSet::default(),
+            pruned_bindings: None,
             binding_namespace_leases: shared.binding_namespace_leases.clone(),
             module_export_signatures: shared.module_export_signatures.clone(),
             indexed_program: shared.indexed_program.clone(),
@@ -3901,10 +4212,14 @@ impl Evaluator {
             interactive_command_dispatcher: None,
             last_status: None,
             trace_enabled: false,
+            profile: None,
+            coverage: shared.coverage.clone(),
             pending_value_block_flow: None,
             pending_stream_item_error_unwind: false,
             cleanup_error_contexts: Vec::new(),
             trace_events: Vec::new(),
+            trace_limit: None,
+            trace_dropped_events: 0,
             event_stack: Vec::new(),
             call_stack: Vec::new(),
             pending_traceback: None,
@@ -4208,7 +4523,12 @@ impl Evaluator {
         if self.signal_state.hook_started || self.signal_state.shutdown_complete {
             return Ok(());
         }
-        let Some(hook) = self.signal_hooks.get(&primary.name).cloned() else {
+        let hook = self
+            .signal_hooks
+            .get(&primary.name)
+            .cloned()
+            .filter(|hook| !hook.ignore_pending_primary);
+        let Some(hook) = hook else {
             if !self.process_handles.is_empty()
                 || self.live_process_streams > 0
                 || !self.net_jobs.is_empty()
@@ -4233,9 +4553,6 @@ impl Evaluator {
             self.signal_state.shutdown_complete = true;
             return Ok(());
         };
-        if hook.ignore_pending_primary {
-            return Ok(());
-        }
 
         self.signal_state.hook_started = true;
         self.signal_state.hook_span = Some(hook.span);
@@ -4312,8 +4629,10 @@ impl Evaluator {
         let saved_root_slots = self.indexed_root_slots.take();
         let saved_binding_values =
             std::mem::replace(&mut self.binding_values, Arc::clone(&hook.binding_values));
+        self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         let result = self.execute_signal_hook_body(hook);
         self.binding_values = saved_binding_values;
+        self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         self.indexed_root_slots = saved_root_slots;
         self.scopes = saved_scopes;
         result
@@ -4642,7 +4961,9 @@ impl Evaluator {
                         return EvalOutput {
                             stdout: std::mem::take(&mut self.stdout),
                             stderr: std::mem::take(&mut self.stderr),
-                            trace_events: std::mem::take(&mut self.trace_events),
+                            trace_events: self.take_trace_events(),
+                            trace_dropped_events: self.trace_dropped_events,
+                            profile: self.profile.take().map(|mut state| { state.finish(); *state }),
                             diagnostics: vec![diagnostic],
                             traceback: None,
                             sources: Arc::clone(&self.sources),
@@ -5354,7 +5675,9 @@ impl Evaluator {
             return Ok(EvalOutput {
                 stdout: std::mem::take(&mut self.stdout),
                 stderr: std::mem::take(&mut self.stderr),
-                trace_events: std::mem::take(&mut self.trace_events),
+                trace_events: self.take_trace_events(),
+                trace_dropped_events: self.trace_dropped_events,
+                profile: self.profile.take().map(|mut state| { state.finish(); *state }),
                 diagnostics,
                 traceback,
                 sources: Arc::clone(&self.sources),
@@ -5891,7 +6214,9 @@ impl Evaluator {
         Ok(EvalOutput {
             stdout: std::mem::take(&mut self.stdout),
             stderr: std::mem::take(&mut self.stderr),
-            trace_events: std::mem::take(&mut self.trace_events),
+            trace_events: self.take_trace_events(),
+            trace_dropped_events: self.trace_dropped_events,
+            profile: self.profile.take().map(|mut state| { state.finish(); *state }),
             diagnostics,
             traceback,
             sources: Arc::clone(&self.sources),
@@ -6269,7 +6594,9 @@ impl Evaluator {
             output: EvalOutput {
                 stdout: std::mem::take(&mut self.stdout),
                 stderr: std::mem::take(&mut self.stderr),
-                trace_events: std::mem::take(&mut self.trace_events),
+                trace_events: self.take_trace_events(),
+                trace_dropped_events: self.trace_dropped_events,
+                profile: self.profile.take().map(|mut state| { state.finish(); *state }),
                 diagnostics,
                 traceback,
                 sources: Arc::clone(&self.sources),
@@ -6383,7 +6710,8 @@ impl Evaluator {
         if error.kind == "cli-parse"
             && matches!(error.payload.get("cli_usage"), Some(Value::Bool(true)))
         {
-            self.write_stderr_line(&error.message);
+            self.stderr.extend_from_slice(&expand_cli_raw_arguments(&error.message));
+            self.stderr.push(b'\n');
             // GNU-mode diagnostics carry the utility's own usage-error status.
             return Some(match error.payload.get("cli_status") {
                 Some(Value::Int(status)) => u8::try_from(*status).unwrap_or(2),
@@ -6436,7 +6764,7 @@ impl Evaluator {
             start_time_us,
             started_at,
         });
-        self.trace_events.push(event);
+        self.record_trace_event(event);
     }
 
     fn trace_exit(
@@ -6488,7 +6816,20 @@ impl Evaluator {
                 },
             )
             .with_timing(timing);
-        self.trace_events.push(event);
+        self.record_trace_event(event);
+    }
+
+    pub(super) fn adopt_worker_trace(&mut self, events: Vec<TraceEvent>, dropped: u64) {
+        self.trace_dropped_events += dropped;
+        let offset = next_event_id(&self.trace_events) - 1;
+        let parent = self.event_stack.last().map(|frame| frame.event_id);
+        let depth = self.event_stack.len() as u32;
+        for mut event in events {
+            event.event_id += offset;
+            event.parent_event_id = event.parent_event_id.map(|id| id + offset).or(parent);
+            event.depth += depth;
+            self.record_trace_event(event);
+        }
     }
 
     pub(super) fn trace_leaf(
@@ -6515,7 +6856,7 @@ impl Evaluator {
                 },
             )
             .with_timing(TraceTiming::new(Some(trace_epoch_us()), None));
-        self.trace_events.push(event);
+        self.record_trace_event(event);
     }
 
     /// Materializes a driver-recorded leaf event without replacing its actual
@@ -6545,7 +6886,7 @@ impl Evaluator {
                 },
             )
             .with_timing(timing);
-        self.trace_events.push(event);
+        self.record_trace_event(event);
     }
 
     fn make_trace_event(
@@ -6611,6 +6952,7 @@ impl Evaluator {
             let mut binding = binding;
             binding.identity = None;
             Arc::make_mut(&mut self.binding_values).insert(identity, binding);
+            self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
             return;
         }
         self.publish_binding_identity(&binding);
@@ -6622,6 +6964,7 @@ impl Evaluator {
 
     fn publish_binding_identity(&mut self, binding: &Binding) {
         if let Some(identity) = binding.identity.clone() {
+            self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
             Arc::make_mut(&mut self.binding_values).insert(
                 identity,
                 Binding {
@@ -6641,24 +6984,72 @@ impl Evaluator {
     }
 
     fn prune_binding_values(&mut self) {
-        let mut namespaces = FxHashSet::default();
-        namespaces.insert(0);
-        if let Some(program) = &self.indexed_program {
-            namespaces.insert(program.binding_namespace());
+        let program_namespace = self.indexed_program.as_ref().map(|program| program.binding_namespace());
+        let current = self.pruned_bindings.as_ref().is_some_and(|pruned| {
+            pruned.keys_revision == self.binding_keys_revision
+                && pruned.dynamic_functions_revision == self.dynamic_functions_revision
+                && pruned.program_namespace == program_namespace
+                && pruned.len == self.binding_values.len()
+        });
+        if !current {
+            let namespaces = &mut self.prunable_binding_namespaces;
+            namespaces.clear();
+            namespaces.extend(self.binding_values.keys().map(|identity| identity.namespace).filter(|&namespace| {
+                namespace != 0 && Some(namespace) != program_namespace
+            }));
+            if !namespaces.is_empty() {
+                for function in self.indexed_dynamic_functions.values() {
+                    namespaces.remove(&function.program.binding_namespace());
+                }
+            }
+            self.pruned_bindings = Some(PrunedBindings {
+                uncovered: namespaces.iter().copied().collect(),
+                keys_revision: self.binding_keys_revision,
+                dynamic_functions_revision: self.dynamic_functions_revision,
+                program_namespace,
+                len: self.binding_values.len(),
+            });
         }
+        let Some(pruned) = &self.pruned_bindings else { return };
+        if pruned.uncovered.is_empty() {
+            return;
+        }
+        let mut dead = pruned.uncovered.clone();
         for hook in self.signal_hooks.values() {
-            namespaces.insert(hook.indexed_body.program.binding_namespace());
+            let namespace = hook.indexed_body.program.binding_namespace();
+            dead.retain(|&candidate| candidate != namespace);
         }
-        for function in self.indexed_dynamic_functions.values() {
-            namespaces.insert(function.program.binding_namespace());
+        self.binding_namespace_leases.retain_unleased(&mut dead);
+        if dead.is_empty() {
+            return;
         }
-        namespaces.extend(self.binding_namespace_leases.namespaces());
-        Arc::make_mut(&mut self.binding_values)
-            .retain(|identity, _| namespaces.contains(&identity.namespace));
+        Arc::make_mut(&mut self.binding_values).retain(|identity, _| !dead.contains(&identity.namespace));
+        let len = self.binding_values.len();
+        if let Some(pruned) = &mut self.pruned_bindings {
+            pruned.uncovered.retain(|namespace| !dead.contains(namespace));
+            pruned.len = len;
+        }
+    }
+
+    fn dynamic_functions_mut(&mut self) -> &mut FxHashMap<QualifiedName, DynamicFunction> {
+        self.dynamic_functions_revision = self.dynamic_functions_revision.wrapping_add(1);
+        Arc::make_mut(&mut self.indexed_dynamic_functions)
     }
 
     pub(super) fn retain_binding_namespace(&self, namespace: u64) -> BindingNamespaceLease {
         self.binding_namespace_leases.acquire(namespace)
+    }
+
+    /// A call frame's lease on its program's binding namespace, or `None` when
+    /// pruning always keeps that namespace: the global one and the running
+    /// program's own.
+    pub(super) fn retain_call_binding_namespace(&self, namespace: u64) -> Option<BindingNamespaceLease> {
+        let always_live = namespace == 0
+            || self
+                .indexed_program
+                .as_ref()
+                .is_some_and(|program| program.binding_namespace() == namespace);
+        (!always_live).then(|| self.binding_namespace_leases.acquire(namespace))
     }
 
     pub(super) fn assign_binding_identity(
@@ -6792,6 +7183,7 @@ impl Evaluator {
 
     fn take_process_handle(&mut self, id: &u64) -> Option<LiveProcessHandle> {
         let live = self.process_handles.remove(id)?;
+        self.profile_opaque("spawned-child-observed", live.span, live.profile_start, true);
         self.forget_owned_resource(live.owner_scope, ResourceKind::Activity);
         Some(live)
     }
@@ -7038,6 +7430,9 @@ impl Evaluator {
             LoweredValue::FsRoot(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                 self.collect_capability(handle.id, worklist);
             }
+            LoweredValue::SqliteDb(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
+                self.collect_capability(handle.id, worklist);
+            }
             LoweredValue::FsLock(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                 self.collect_capability(handle.id, worklist);
             }
@@ -7084,6 +7479,9 @@ impl Evaluator {
                     worklist.resources.push(OwnedHostResource::Net(handle.id));
                 }
                 Value::FsRoot(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
+                    self.collect_capability(handle.id, worklist);
+                }
+                Value::SqliteDb(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                     self.collect_capability(handle.id, worklist);
                 }
                 Value::FsLock(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
@@ -7681,7 +8079,7 @@ fn runtime_error_from_value(value: Value, span: Span) -> RuntimeError {
             let variant_name = symbols.intern(&variant);
             let facets = error.facets();
             let payload = error.payload();
-            RuntimeError {
+            RuntimeError::from_data(crate::runtime::value::RuntimeErrorData {
                 family: "ProcessError".to_string(),
                 variant,
                 kind: error.kind,
@@ -7701,7 +8099,7 @@ fn runtime_error_from_value(value: Value, span: Span) -> RuntimeError {
                 variant_name,
                 _symbols: symbols,
                 stream_item_attribution: None,
-            }
+            })
         }
         value => RuntimeError::new(
             "stream-stage-error",
@@ -7939,6 +8337,47 @@ fn normalize_path_value(path: &PathValue) -> Result<PathValue, RuntimeError> {
     PathValue::new(bytes)
 }
 
+fn expand_cli_raw_arguments(message: &str) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut rest = message;
+    const PREFIX: &str = "\0gnu-raw-argument-";
+    while let Some(start) = rest.find(PREFIX) {
+        output.extend_from_slice(&rest.as_bytes()[..start]);
+        let marker = &rest[start + PREFIX.len()..];
+        let Some(end) = marker.find('\0') else {
+            output.extend_from_slice(&rest.as_bytes()[start..]);
+            return output;
+        };
+        let candidate = &marker[..end];
+        let decoded = candidate.split_once('-').and_then(|(index, hex)| {
+            if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) || hex.is_empty() || hex.len() % 2 != 0 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok()).collect::<Option<Vec<_>>>()
+        });
+        if let Some(decoded) = decoded {
+            output.extend_from_slice(&decoded);
+        } else {
+            output.extend_from_slice(&rest.as_bytes()[start..start + PREFIX.len() + end + 1]);
+        }
+        rest = &marker[end + 1..];
+    }
+    output.extend_from_slice(rest.as_bytes());
+    output
+}
+
+#[cfg(test)]
+mod cli_raw_diagnostic_tests {
+    use super::expand_cli_raw_arguments;
+
+    #[test]
+    fn restores_only_complete_raw_markers() {
+        assert_eq!(expand_cli_raw_arguments("a\0gnu-raw-argument-12-ff8061\0z"), b"a\xff\x80az");
+        assert_eq!(expand_cli_raw_arguments("a\0gnu-raw-argument-x-ff\0z"), b"a\0gnu-raw-argument-x-ff\0z");
+        assert_eq!(expand_cli_raw_arguments("a\0gnu-raw-argument-1-ff"), b"a\0gnu-raw-argument-1-ff");
+    }
+}
+
 fn splice_to_argv(value: Value, span: Span) -> Result<Vec<Vec<u8>>, RuntimeError> {
     match value {
         Value::List(items) => items
@@ -8058,72 +8497,74 @@ fn reject_nul(bytes: &[u8], kind: &str, message: &str, span: Span) -> Result<(),
     }
 }
 
+/// A top-level `name OP= value`. Int and Duration operands take the shared
+/// decisions through the adapters that the lowered routes use.
 fn compound_assignment_value(
     op: AssignOp,
     left: Value,
     right: Value,
     span: Span,
 ) -> Result<Value, RuntimeError> {
-    match (op, left, right) {
-        (AssignOp::Add, Value::List(left), Value::List(right)) => {
+    let binary = match op {
+        AssignOp::Set => None,
+        AssignOp::Add => Some(BinaryOp::Add),
+        AssignOp::Sub => Some(BinaryOp::Sub),
+        AssignOp::Mul => Some(BinaryOp::Mul),
+        AssignOp::Div => Some(BinaryOp::Div),
+        AssignOp::Rem => Some(BinaryOp::Rem),
+    };
+    let duration_operand = |value: &Value| match value {
+        Value::Duration(value) => Some(crate::duration::DurationOperand::Millis(value.millis)),
+        Value::Int(value) => Some(crate::duration::DurationOperand::Count(*value)),
+        _ => None,
+    };
+    match (binary, left, right) {
+        (Some(BinaryOp::Add), Value::List(left), Value::List(right)) => {
             let mut items = left;
             items.extend(right);
             Ok(Value::List(items))
         }
-        (AssignOp::Add, Value::Int(left), Value::Int(right)) => {
-            left.checked_add(right).map(Value::Int).ok_or_else(|| {
-                RuntimeError::new("integer-overflow", "integer overflow").with_span(span)
+        (Some(binary), Value::Int(left), Value::Int(right)) => {
+            lowered_ops::checked_int_binary(binary, left, right, span).map(Value::Int)
+        }
+        (Some(binary), left, right)
+            if matches!(left, Value::Duration(_)) || matches!(right, Value::Duration(_)) =>
+        {
+            let (Some(left_operand), Some(right_operand)) = (duration_operand(&left), duration_operand(&right)) else {
+                return Err(compound_assignment_type_error(op, &left, &right, span));
+            };
+            Ok(match lowered_ops::checked_duration_binary(binary, left_operand, right_operand, span)? {
+                crate::duration::DurationResult::Millis(millis) => Value::Duration(DurationValue { millis }),
+                crate::duration::DurationResult::Count(count) => Value::Int(count),
             })
         }
-        (AssignOp::Sub, Value::Int(left), Value::Int(right)) => {
-            left.checked_sub(right).map(Value::Int).ok_or_else(|| {
-                RuntimeError::new("integer-overflow", "integer overflow").with_span(span)
-            })
-        }
-        (AssignOp::Mul, Value::Int(left), Value::Int(right)) => {
-            left.checked_mul(right).map(Value::Int).ok_or_else(|| {
-                RuntimeError::new("integer-overflow", "integer overflow").with_span(span)
-            })
-        }
-        (AssignOp::Div, Value::Int(_), Value::Int(0)) => {
-            Err(RuntimeError::new("division-by-zero", "division by zero").with_span(span))
-        }
-        (AssignOp::Div, Value::Int(left), Value::Int(right)) => {
-            left.checked_div(right).map(Value::Int).ok_or_else(|| {
-                RuntimeError::new("integer-overflow", "integer overflow").with_span(span)
-            })
-        }
-        (AssignOp::Rem, Value::Int(_), Value::Int(0)) => {
-            Err(RuntimeError::new("division-by-zero", "division by zero").with_span(span))
-        }
-        (AssignOp::Rem, Value::Int(left), Value::Int(right)) => {
-            left.checked_rem(right).map(Value::Int).ok_or_else(|| {
-                RuntimeError::new("integer-overflow", "integer overflow").with_span(span)
-            })
-        }
-        (AssignOp::Add, Value::Float(left), Value::Float(right)) => Ok(Value::Float(
+        (Some(BinaryOp::Add), Value::Float(left), Value::Float(right)) => Ok(Value::Float(
             crate::runtime::value::FloatValue::new(left.0 + right.0),
         )),
-        (AssignOp::Sub, Value::Float(left), Value::Float(right)) => Ok(Value::Float(
+        (Some(BinaryOp::Sub), Value::Float(left), Value::Float(right)) => Ok(Value::Float(
             crate::runtime::value::FloatValue::new(left.0 - right.0),
         )),
-        (AssignOp::Mul, Value::Float(left), Value::Float(right)) => Ok(Value::Float(
+        (Some(BinaryOp::Mul), Value::Float(left), Value::Float(right)) => Ok(Value::Float(
             crate::runtime::value::FloatValue::new(left.0 * right.0),
         )),
-        (AssignOp::Div, Value::Float(left), Value::Float(right)) => Ok(Value::Float(
+        (Some(BinaryOp::Div), Value::Float(left), Value::Float(right)) => Ok(Value::Float(
             crate::runtime::value::FloatValue::new(left.0 / right.0),
         )),
-        (op, left, right) => Err(RuntimeError::new(
-            "type-error",
-            format!(
-                "{} assignment cannot combine {} and {}",
-                assign_op_runtime_text(op),
-                left.type_name(),
-                right.type_name()
-            ),
-        )
-        .with_span(span)),
+        (_, left, right) => Err(compound_assignment_type_error(op, &left, &right, span)),
     }
+}
+
+fn compound_assignment_type_error(op: AssignOp, left: &Value, right: &Value, span: Span) -> RuntimeError {
+    RuntimeError::new(
+        "type-error",
+        format!(
+            "{} assignment cannot combine {} and {}",
+            assign_op_runtime_text(op),
+            left.type_name(),
+            right.type_name()
+        ),
+    )
+    .with_span(span)
 }
 
 fn assign_op_runtime_text(op: AssignOp) -> &'static str {
@@ -8756,6 +9197,22 @@ fn restore_parent_death_signal(signal: libc::c_int) {
 #[cfg(not(target_os = "linux"))]
 fn restore_parent_death_signal(_signal: libc::c_int) {}
 
+/// Darwin leaves a signal that arrives while every thread blocks it pending on
+/// the main thread, and unblocking it on another thread never delivers it. A
+/// daemon worker starts with its startup signals blocked and receives them that
+/// way, so on macOS the script runs on the main thread when that stack is large
+/// enough; the xsh executable links a main stack of that size.
+#[cfg(target_os = "macos")]
+fn main_thread_stack_holds(size: usize) -> bool {
+    // SAFETY: both calls only read attributes of the calling thread.
+    unsafe { libc::pthread_main_np() == 1 && libc::pthread_get_stacksize_np(libc::pthread_self()) >= size }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main_thread_stack_holds(_size: usize) -> bool {
+    false
+}
+
 fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     const EVAL_STACK_SIZE: usize = 12 * 1024 * 1024;
     let parent_death_signal = inherited_parent_death_signal();
@@ -8771,9 +9228,13 @@ fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
         crate::mem_track::record_eval_traffic(crate::mem_track::end_stage());
         result
     };
+    let stack_size = debug_test_eval_stack_size(EVAL_STACK_SIZE);
+    if main_thread_stack_holds(stack_size) {
+        return execute();
+    }
     std::thread::scope(|scope| {
         match std::thread::Builder::new()
-            .stack_size(debug_test_eval_stack_size(EVAL_STACK_SIZE))
+            .stack_size(stack_size)
             .spawn_scoped(scope, execute)
         {
             Ok(worker) => worker.join()
@@ -8966,6 +9427,33 @@ mod capture_transfer_tests {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn unrelated_call_prunes_binding_after_last_lease_drops() {
+        let source = "pure inner() -> Int { 1 }\npure outer() -> Int { inner() }\n";
+        let mut sources = crate::source::SourceMap::new();
+        let source_id = sources.add_file("lease-release.xsh", source);
+        let parsed = crate::syntax::parser::Parser::parse_source_arena_only(source_id, source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let declarations = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+        let name = parsed.arena.symbol_owner().with_current(|| Name::intern("outer"));
+        let program = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), source_id).unwrap();
+        let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+        evaluator.install_compact_runtime_declarations(&declarations);
+        evaluator.indexed_program = Some(Arc::new(program));
+        let namespace = u64::MAX;
+        let lease = evaluator.retain_binding_namespace(namespace);
+        let value: Arc<str> = Arc::from("retained binding");
+        let weak = Arc::downgrade(&value);
+        let identity = RuntimeBindingIdentity { namespace, name: Arc::from("binding"), source: Arc::from(""), start: 0, len: 0, owner: None };
+        Arc::make_mut(&mut evaluator.binding_values).insert(identity, Binding { value: Value::Str(value), mutable: false, identity: None });
+        evaluator.prune_binding_values();
+        assert!(weak.upgrade().is_some());
+        drop(lease);
+        evaluator.call_indexed_direct(LoweredFunctionKey::Name(name), CallableKind::Pure, &[], Span::new(source_id, 0, 0)).unwrap().unwrap();
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]

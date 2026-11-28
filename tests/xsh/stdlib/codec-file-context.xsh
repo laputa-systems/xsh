@@ -1,25 +1,28 @@
 test test_codec_unknown_file_format_keeps_the_input_path { |ctx|
   let config_path = test.temp_path(ctx, name: "missing.data")
-  match codec.read("unavailable", config_path) {
-    Err(CodecError.UnsupportedFormat {input_path: actual, ..}) => assert actual == config_path
-    else => return test.fail("expected unsupported format before opening the file")
+  if let Err(CodecError.UnsupportedFormat {input_path: actual, ..}) = codec.read("unavailable", config_path) {
+    assert actual == config_path
+  } else {
+    return test.fail("expected unsupported format before opening the file")
   }
 }
 
 test test_csv_invalid_file_options_keep_the_input_path { |ctx|
   let config_path = test.temp_path(ctx, name: "missing.csv")
-  match csv.read(config_path, delimiter: "\n") {
-    Err(CodecError.Options {input_path: actual, ..}) => assert actual == config_path
-    else => return test.fail("expected invalid options before opening the file")
+  if let Err(CodecError.Options {input_path: actual, ..}) = csv.read(config_path, delimiter: "\n") {
+    assert actual == config_path
+  } else {
+    return test.fail("expected invalid options before opening the file")
   }
 }
 
 test test_codec_file_sequences_reject_formats_before_opening { |ctx|
   let config_path = test.temp_path(ctx, name: "missing.ini")
   for format in ["unavailable", "ini", "toml"] {
-    match codec.read_all(format, config_path) {
-      Err(CodecError.UnsupportedFormat {input_path: actual, ..}) => assert actual == config_path
-      else => return test.fail("expected sequence format rejection before opening the file")
+    if let Err(CodecError.UnsupportedFormat {input_path: actual, ..}) = codec.read_all(format, config_path) {
+      assert actual == config_path
+    } else {
+      return test.fail("expected sequence format rejection before opening the file")
     }
   }
 }
@@ -44,7 +47,7 @@ test test_codec_files_roundtrip_each_format_and_preserve_failed_destinations { |
   for format in ["json", "yaml", "toml", "ini", "csv", "tsv"] {
     let config_path = test.temp_path(ctx, name: f"roundtrip-{format}.data")
     let value: Any = if format == "csv" or format == "tsv" { [record] } else { record }
-    codec.write(format, config_path, value)?
+    codec.write(format, config_path, value)
     assert codec.read(format, config_path)? == value
     let original = config_path.read_bytes()?
     test.error_kind(codec.write(format, config_path, value), "fs-write")
@@ -64,12 +67,12 @@ test test_codec_file_sequences_preserve_non_utf8_paths { |ctx|
   input.write("bad\n2\n")
   let values = codec.read_all("json", input)? |> collect()
   assert values.len() == 2
-  match values[0] {
-    Err(CodecError.Syntax {input_path: actual, ..}) => {
-      assert actual == input
-    }
-    else => return test.fail("expected the byte-safe input path")
+  if let Err(.Syntax {input_path: actual, ..}) = values[0] {
+    assert actual == input
+  } else {
+    return test.fail("expected the byte-safe input path")
   }
+
   assert values[1]? == 2
 }
 
@@ -78,9 +81,10 @@ test test_codec_file_sequence_host_read_failure_names_the_path { |ctx|
   let consumed: Result[Unit] = try {
     for item in codec.read_all("json", directory)? { let _ = item? }
   }
-  match consumed {
-    Err(error) => assert directory.display() in error.message
-    else => return test.fail("expected a host read failure from the directory")
+  if let Err(error) = consumed {
+    assert directory.display() in error.message
+  } else {
+    return test.fail("expected a host read failure from the directory")
   }
 }
 
@@ -88,7 +92,7 @@ test test_codec_file_boundaries_follow_existing_symlink_policy { |ctx|
   let root = test.temp_dir(ctx, name: "codec-file-links")?
   let target = fp"{root}/target.json"
   let link = fp"{root}/input.json"
-  codec.write("json", target, 1)?
+  codec.write("json", target, 1)
   link.symlink(to: target)
   assert codec.read("json", link)? == 1
   let values = codec.read_all("json", link)? |> collect()
@@ -96,7 +100,7 @@ test test_codec_file_boundaries_follow_existing_symlink_policy { |ctx|
   assert values[0]? == 1
   test.error_kind(codec.write("json", link, 2), "fs-write")
   assert codec.read("json", target)? == 1
-  codec.write("json", link, 2, overwrite: true)?
+  codec.write("json", link, 2, overwrite: true)
   assert link.readlink()? == target
   assert codec.read("json", target)? == 2
   let missing = fp"{root}/missing.json"
@@ -114,7 +118,7 @@ test test_codec_file_writes_preserve_read_only_destinations { |ctx|
     return
   }
   let input = test.temp_path(ctx, name: "codec-read-only.json")
-  codec.write("json", input, {value: 1})?
+  codec.write("json", input, {value: 1})
   input.chmod(0o400)
   defer input.chmod(0o600)
   assert codec.read("json", input)? == {value: 1}

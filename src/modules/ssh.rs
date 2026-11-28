@@ -67,9 +67,10 @@ fn int_field(record: &RecordMap, name: &str, span: Span) -> Result<i64, RuntimeE
 #[cfg(feature = "ssh")]
 fn path_field(record: &RecordMap, name: &str, span: Span) -> Result<PathBuf, RuntimeError> {
     match record_field(record, name, span)? {
-        Value::Path(path) => String::from_utf8(path.bytes.clone())
-            .map(PathBuf::from)
-            .map_err(|_| failure("Options", format!("{name} is not UTF-8")).with_span(span)),
+        Value::Path(path) => {
+            use std::os::unix::ffi::OsStrExt;
+            Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&path.bytes)))
+        }
         _ => Err(failure("Options", format!("{name} must be Path")).with_span(span)),
     }
 }
@@ -147,7 +148,19 @@ fn failure(variant: &'static str, message: impl Into<String>) -> RuntimeError {
 
 #[cfg(feature = "ssh")]
 fn ssh_error(error: SshError, span: Span) -> RuntimeError {
-    let variant = match &error {
+    let variant = ssh_variant(&error);
+    let certainty = match error.certainty() {
+        Certainty::NotSubmitted => "NotSubmitted",
+        Certainty::Submitted => "Submitted",
+    };
+    structured(variant, error.to_string(), certainty).with_span(span)
+}
+
+/// The `SshError` variant of a client failure; a failure after submission keeps its cause's variant.
+#[cfg(feature = "ssh")]
+fn ssh_variant(error: &SshError) -> &'static str {
+    match error {
+        SshError::AfterSubmission { cause } => ssh_variant(cause),
         SshError::InvalidFingerprint { .. }
         | SshError::UnsupportedTrust { .. }
         | SshError::InvalidTrust { .. } => "TrustMaterial",
@@ -168,12 +181,7 @@ fn ssh_error(error: SshError, span: Span) -> RuntimeError {
         SshError::Cancelled { .. } => "Canceled",
         SshError::OutputLimit { .. } => "OutputLimit",
         SshError::Unusable => "Unusable",
-    };
-    let certainty = match error.certainty() {
-        Certainty::NotSubmitted => "NotSubmitted",
-        Certainty::Submitted => "Submitted",
-    };
-    structured(variant, error.to_string(), certainty).with_span(span)
+    }
 }
 
 #[cfg(feature = "ssh")]
@@ -631,4 +639,34 @@ pub(crate) fn transfer(id: u64, owner: &Arc<()>, target: u64) -> Option<u64> {
 #[cfg(not(feature = "ssh"))]
 pub(crate) fn transfer(_id: u64, _owner: &Arc<()>, _target: u64) -> Option<u64> {
     None
+}
+
+#[cfg(all(test, feature = "ssh"))]
+mod tests {
+    use super::*;
+    use crate::source::SourceId;
+
+    #[test]
+    fn a_failure_after_submission_keeps_its_variant_and_reports_submitted() {
+        let mismatch = SshError::HostKeyMismatch { expected: "SHA256:a".into(), actual: "SHA256:b".into() };
+        let error = ssh_error(SshError::AfterSubmission { cause: Box::new(mismatch) }, Span::new(SourceId::new(0), 0, 0));
+        assert_eq!(error.variant, "HostKeyMismatch");
+        assert!(matches!(
+            error.payload.get("certainty"),
+            Some(Value::Tag { name, .. }) if name.as_ref() == "Submitted"
+        ));
+        assert!(error.message.contains("host key mismatch"), "{}", error.message);
+    }
+
+    #[test]
+    fn path_options_keep_native_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = b"/tmp/keys/id-\xff\xfe".to_vec();
+        let record = RecordMap::from([(
+            Arc::from("key"),
+            Value::Path(crate::runtime::value::PathValue::new(bytes.clone()).unwrap()),
+        )]);
+        let path = path_field(&record, "key", Span::new(SourceId::new(0), 0, 0)).unwrap();
+        assert_eq!(path.as_os_str().as_bytes(), bytes.as_slice());
+    }
 }

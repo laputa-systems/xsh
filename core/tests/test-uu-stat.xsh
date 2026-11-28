@@ -1,5 +1,6 @@
 ##! Transcribed file metadata and formatting tests from the uutils suite.
 
+use support.requires
 use support.uu
 
 const NORMAL = "%a %A %b %B %d %D %f %F %g %G %h %i %m %n %o %s %u %U %x %X %y %Y %z %Z"
@@ -194,6 +195,7 @@ test test_uu_stat_fs_default_format_quotes_name { |ctx|
 
 # origin: uutils test_stat::test_fs_format
 test test_uu_stat_fs_format { |ctx|
+  requires.host_path(p"/dev/shm", "the cross-filesystem fixture needs a /dev/shm tmpfs")
   let s = uu.scene(ctx)?
   let expected = filesystem_output(p"/dev/shm", "/dev/shm")?
   let r = uu.invoke(s, "stat", ["-f", "-c", FILESYSTEM, "/dev/shm"])?
@@ -203,6 +205,7 @@ test test_uu_stat_fs_format { |ctx|
 
 # origin: uutils test_stat::test_terse_fs_format
 test test_uu_stat_terse_fs_format { |ctx|
+  requires.linux_kernel("macOS lacks Linux procfs and filesystem magic numbers")
   let s = uu.scene(ctx)?
   let data = fs.statvfs(p"/proc")?
   guard let magic = data.type_magic else { assert false; return }
@@ -224,8 +227,9 @@ test test_uu_stat_normal_format { |ctx|
 # origin: uutils test_stat::test_char
 test test_uu_stat_char { |ctx|
   let s = uu.scene(ctx)?
-  let expected = normal_output(p"/dev/pts/ptmx", "/dev/pts/ptmx", device: true)?
-  let r = uu.invoke(s, "stat", ["-c", DEVICE, "/dev/pts/ptmx"])?
+  let device = if system.uname()?.sysname == "Linux" { "/dev/pts/ptmx" } else { "/dev/null" }
+  let expected = normal_output(fp"{device}", device, device: true)?
+  let r = uu.invoke(s, "stat", ["-c", DEVICE, device])?
   uu.succeeds(r)
   uu.stdout_is(r, expected)
 }
@@ -246,7 +250,7 @@ test test_uu_stat_date { |ctx|
 # origin: uutils test_stat::test_multi_files
 test test_uu_stat_multi_files { |ctx|
   let s = uu.scene(ctx)?
-  let targets = ["/dev", "/usr/lib", "/etc/fstab", "/var"]
+  let targets = if system.uname()?.sysname == "Linux" { ["/dev", "/usr/lib", "/etc/fstab", "/var"] } else { ["/dev", "/usr/lib", "/etc/hosts", "/var"] }
   var expected = ""
   for name in targets { expected += normal_output(fp"{name}", name)? }
   let r = uu.invoke(s, "stat", ["-c", NORMAL].extend(targets))?
@@ -328,9 +332,11 @@ test test_uu_stat_format_created_seconds { |ctx|
 # origin: uutils test_stat::test_printf_atime_ctime_mtime_precision
 test test_uu_stat_printf_atime_ctime_mtime_precision { |ctx|
   let s = uu.scene(ctx)?
-  let meta = fs.stat(p"/dev/pts/ptmx")?
+  if system.uname()?.sysname != "Linux" { uu.write(s, "precision-fixture", "x") }
+  let terminal = if system.uname()?.sysname == "Linux" { p"/dev/pts/ptmx" } else { uu.at(s, "precision-fixture") }
+  let meta = fs.stat(terminal)?
   let expected = f"{meta.mtime_ns / 1000000000} {meta.mtime_ns / 1000000000}.{time.format(meta.mtime_ns, "%1N", utc: true)?} {meta.atime_ns / 1000000000}.{time.format(meta.atime_ns, "%2N", utc: true)?} {meta.mtime_ns / 1000000000}.{time.format(meta.mtime_ns, "%2N", utc: true)?} {meta.ctime_ns / 1000000000}.{time.format(meta.ctime_ns, "%2N", utc: true)?}\n"
-  let r = uu.invoke(s, "stat", ["-c", "%.0Y %.1Y %.2X %.2Y %.2Z", "/dev/pts/ptmx"])?
+  let r = uu.invoke(s, "stat", ["-c", "%.0Y %.1Y %.2X %.2Y %.2Z", terminal.display()])?
   uu.succeeds(r)
   uu.stdout_is(r, expected)
 }

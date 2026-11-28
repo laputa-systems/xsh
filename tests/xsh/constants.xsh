@@ -5,6 +5,10 @@ const protocol_pattern = rx"^static$"
 const protocol_bytes = b"static"
 const empty_numbers: List[Int] = []
 
+const STEP = 3
+const TOP = 9223372036854775807
+const ENABLED = true
+
 test test_constants_prepare_data_and_keep_aliases {
   const count = 2 + 3
   const values = [count, 9]
@@ -292,10 +296,6 @@ inner()
   assert rejected.stderr.split("err[").len() - 1 == 3, rejected.stderr
   assert "err[check.const]" not in rejected.stderr, rejected.stderr
 }
-
-const STEP = 3
-const TOP = 9223372036854775807
-const ENABLED = true
 
 pure step_total(count: Int) -> Int {
   var total = 0

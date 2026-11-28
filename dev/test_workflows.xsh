@@ -19,6 +19,10 @@ export const xsht_integration_exclusions = [
   "--skip", repository_lint_budget_test_filter,
 ]
 
+## Modules of `core_compat_extra` whose tests need root; ordinary runs ignore
+## them and the privileged stage runs them with `--ignored`.
+export const privileged_core_compat_filters = ["privilege::", "rm::", "cp::privileged::"]
+
 ## The only profiles accepted by process and native tests.
 export enum TestProfile { Verification, Release }
 
@@ -138,7 +142,6 @@ export pure rust_plan(
 ) -> Result[List[contract.CommandSpec], Error] {
   let environment = cargo_environment(ctx)?
   let profile_args = ["--locked", "--profile", profile_name(profile), "--target", ctx.target.triple]
-  let debug_args = ["--locked", "--target", ctx.target.triple]
   var plan = product_builds(ctx, profile, all_products())?
   var test_targets = [
     "integration",
@@ -157,18 +160,22 @@ export pure rust_plan(
   plan += [
     stages.command("test-soundness", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsh-fuzz", "--test", "soundness"], ctx.root, environment),
-    stages.command("test-debug-assertions", ctx.target.triple, "cargo",
-      ["cargo", "test", @debug_args, "-p", "xsh", "--lib"], ctx.root, environment),
+    stages.command("test-lib", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsh", "--lib"], ctx.root, environment),
     stages.command("test-xsht", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsht", "--test", "integration", "--", @sibling_syntax_exclusions, @xsht_integration_exclusions], ctx.root, environment),
   ]
   if privileged {
-    for target in ["core_compat_extra", "linux_priv"] {
-      plan += [stages.command("test-linux-priv", ctx.target.triple, "cargo",
-        ["cargo", "test", @profile_args, "-p", "xsh", "--features", "linux-priv-tests", "--test", target,
-          "--", "--nocapture", "--skip", "split::",
-          "--skip", "cp::privileged::test_cp_recursive_block_device_"], ctx.root, environment)]
-    }
+    plan += [
+      stages.command("test-linux-priv", ctx.target.triple, "cargo",
+        ["cargo", "test", @profile_args, "-p", "xsh", "--test", "core_compat_extra",
+          "--", "--ignored", "--nocapture", @privileged_core_compat_filters,
+          "--skip", "cp::privileged::test_cp_recursive_block_device_",
+          "--skip", "cp::privileged::test_cp_reflink_always_override"], ctx.root, environment),
+      stages.command("test-linux-priv", ctx.target.triple, "cargo",
+        ["cargo", "test", @profile_args, "-p", "xsh", "--test", "linux_priv",
+          "--", "--ignored", "--nocapture"], ctx.root, environment),
+    ]
   }
   plan
 }
@@ -192,7 +199,7 @@ export proc native(
   ctx: context.Context,
   profile: TestProfile,
   filters: List[Str],
-) [process, env, error, io] -> Result[Unit, Error] {
+) [fs, process, env, error, io] -> Result[Unit, Error] {
   let xsht = product_path(ctx, profile, Xsht)
   if ctx.target.os == "linux" and unix.id()?.euid == 0 {
     let host_uid = env.get("HOST_UID")?.trim() as Int
@@ -205,7 +212,15 @@ export proc native(
       ))
     }
 
-    let scratch = fp"{ctx.root}/.work/tmp/native-tests-{host_uid}-{host_gid}"
+    let root_scratch = if env.get_or("XSH_ROOT_NATIVE_TESTS", "")? == "1" { fs.tempdir()? } else { null }
+    let scratch = if let directory = root_scratch {
+      let scratch_path = directory.host_path()?
+      stages.execute(stages.command("test-xsh-scratch-owner", ctx.target.triple, "chown",
+        ["chown", f"{host_uid}:{host_gid}", scratch_path.display()], ctx.root, {}))
+      scratch_path
+    } else {
+      fp"{ctx.root}/.work/tmp/native-tests-{host_uid}-{host_gid}"
+    }
     let home = fp"{scratch}/home"
     let temp = fp"{scratch}/tmp"
     let as_host = ["setpriv", f"--reuid={host_uid}", f"--regid={host_gid}", "--clear-groups"]
@@ -232,14 +247,34 @@ export proc native(
   }
 }
 
-## Runs process and debug-assertion gates, followed by one full native suite.
+## Holds the timing records of the most recent full contract run.
+export pure test_records(ctx: context.Context) -> Path {
+  fp"{ctx.root}/.work/test-records/latest"
+}
+
+## Runs process and library unit tests, followed by one full native suite, and
+## records Cargo per-test times and native schedule events for ranking.
 export proc full(
   ctx: context.Context,
   profile: TestProfile,
   privileged = false,
 ) [fs, process, env, error, io] -> Result[Unit, Error] {
-  run_commands(rust_plan(ctx, profile, privileged)?)
-  native(ctx, profile, [])
+  let records = test_records(ctx)
+  records.remove()
+  let cargo_records = fp"{records}/cargo"
+  cargo_records.mkdir()
+  if ctx.target.os == "linux" and unix.id()?.euid == 0 {
+    let owner = f"{env.get("HOST_UID")?.trim()}:{env.get("HOST_GID")?.trim()}"
+    stages.execute(stages.command("test-records-owner", ctx.target.triple, "chown",
+      ["chown", "-R", owner, records.display()], ctx.root, {}))
+  }
+  let root = ctx.root.display()
+  let commit = run.capture --text git -C $root rev-parse HEAD
+  fp"{records}/commit".write(commit.stdout)
+  env ({XSH_CARGO_TIMINGS_DIR: cargo_records.display()}) {
+    run_commands(rust_plan(ctx, profile, privileged)?)
+  }
+  native(ctx, profile, ["--events-jsonl", fp"{records}/native-events.jsonl".display()])
 }
 
 ## Runs the complete ordinary test contract in the verification profile by

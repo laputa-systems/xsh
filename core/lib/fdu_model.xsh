@@ -55,24 +55,24 @@ export pure append(
   error: Str? = null,
 ) -> Appended {
   let id = tree.nodes.len()
-  let node: Node = {
-    parent: parent,
+  let node: Node = Node(
+    parent:,
     first_child: null,
     last_child: null,
     next_sibling: null,
-    name: name,
+    name:,
     absolute: location,
-    kind: kind,
-    own_apparent: own_apparent,
-    own_allocated: own_allocated,
+    kind:,
+    own_apparent:,
+    own_allocated:,
     apparent: own_apparent,
     allocated: own_allocated,
-    modified: modified,
-    nlink: nlink,
-    state: state,
-    error: error,
+    modified:,
+    nlink:,
+    state:,
+    error:,
     descendants: 0,
-  }
+  )
   var nodes = tree.nodes
   if let parent_id = parent {
     var upper = nodes[parent_id]
@@ -135,7 +135,7 @@ export pure mark_stale(tree: Tree, id: Int) -> Tree {
   var nodes = tree.nodes
   var current: Int? = id
   while current != null {
-    let at = current ?? 0
+    let at = current
     var node = nodes[at]
     if node.state != Tombstone {
       node.state = Stale
@@ -154,7 +154,7 @@ export pure tombstone(tree: Tree, id: Int) -> Tree {
   nodes[id] = node
   var current = node.parent
   while current != null {
-    let at = current ?? 0
+    let at = current
     var upper = nodes[at]
     upper.apparent -= node.own_apparent
     upper.allocated -= node.own_allocated
@@ -167,26 +167,26 @@ export pure tombstone(tree: Tree, id: Int) -> Tree {
 
 ## Returns a node's direct children in index order.
 export pure children(tree: Tree, id: Int) -> List[Int] {
-  var found: List[Int] = []
   var child = tree.nodes[id].first_child
-  while child != null {
-    let at = child ?? 0
-    found += [at]
-    child = tree.nodes[at].next_sibling
+  let found: List[Int] = collect {
+    while child != null {
+      let at = child
+      yield at
+      child = tree.nodes[at].next_sibling
+    }
   }
   found
 }
 
 ## Returns the node indices from `id` up to the root, excluding the root.
 export pure chain_to_root(tree: Tree, id: Int) -> List[Int] {
-  var found: List[Int] = []
   var current: Int? = id
-  while current != null {
-    let at = current ?? 0
-    if at != tree.root {
-      found += [at]
+  let found: List[Int] = collect {
+    while current != null {
+      let at = current
+      yield at when at != tree.root
+      current = tree.nodes[at].parent
     }
-    current = tree.nodes[at].parent
   }
   found
 }
@@ -195,7 +195,7 @@ export pure chain_to_root(tree: Tree, id: Int) -> List[Int] {
 export pure is_inside(tree: Tree, node: Int, ancestor: Int) -> Bool {
   var current = tree.nodes[node].parent
   while current != null {
-    let at = current ?? 0
+    let at = current
     return true when at == ancestor
     current = tree.nodes[at].parent
   }
@@ -206,7 +206,7 @@ export pure is_inside(tree: Tree, node: Int, ancestor: Int) -> Bool {
 export pure marked_ancestor(tree: Tree, id: Int, marks: Set[Int]) -> Int? {
   var current = tree.nodes[id].parent
   while current != null {
-    let at = current ?? 0
+    let at = current
     return at when at in marks
     current = tree.nodes[at].parent
   }
@@ -216,11 +216,12 @@ export pure marked_ancestor(tree: Tree, id: Int, marks: Set[Int]) -> Int? {
 ## Renders a root-relative path with control and malformed bytes escaped.
 export pure relative_display(tree: Tree, id: Int) -> Str {
   let chain = chain_to_root(tree, id)
-  var parts: List[Str] = []
   var index = chain.len()
-  while index > 0 {
-    index -= 1
-    parts += [tui_surface.escape_name(tree.nodes[chain[index]].name)]
+  let parts: List[Str] = collect {
+    while index > 0 {
+      index -= 1
+      yield tui_surface.escape_name(tree.nodes[chain[index]].name)
+    }
   }
   parts.join("/")
 }

@@ -1,4 +1,5 @@
 use cargo_steps
+use fixtures
 use stage as stages
 
 const musl_host = "x86_64-unknown-linux-musl"
@@ -91,6 +92,7 @@ test test_a_test_step_builds_under_the_preload_and_runs_without_it {
 
 proc write_fake_toolchain(tools: Path, log: Path) [fs, error] {
   tools.mkdir()
+  fixtures.musl_host_compiler(tools)
   fp"{tools}/rustc".write(
     r"""#!/bin/sh
 printf '%s\n' 'host: x86_64-unknown-linux-musl'
@@ -126,10 +128,12 @@ esac
 proc install_cargo_test_runner(root: Path, repository: Path) [fs, error] {
   let dev = fp"{root}/dev"
   dev.mkdir()
-  fp"{dev}/cargo_test_runner.sh".write(
-    fp"{repository}/dev/cargo_test_runner.sh".read_text()?,
-    mode: 0o755,
-  )
+  for name in ["cargo_test_runner.sh", "unlock_cargo_lock.py"] {
+    fp"{dev}/{name}".write(
+      fp"{repository}/dev/{name}".read_text()?,
+      mode: 0o755,
+    )
+  }
 }
 
 test test_cargo_steps_forward_aliases_for_the_mold_driver_only { |ctx|
@@ -165,6 +169,74 @@ cargo_steps.run_build(stages.command(
       assert "link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf" in output
       assert "link-arg=-Wl,--defsym=__isoc23_strtol=strtol" in output
     }
+  }
+}
+
+test test_a_glibc_host_selects_the_musl_c_compiler_for_a_musl_target { |ctx|
+  let root = test.temp_dir(ctx, name: "musl-c-compiler")?
+  let tools = fp"{root}/tools"
+  tools.mkdir()
+  fp"{tools}/x86_64-linux-musl-gcc".write("#!/bin/sh\nexit 0\n", mode: 0o755)
+  fp"{tools}/rust-lld".write("#!/bin/sh\nexit 0\n", mode: 0o755)
+  let repository = fs.cwd()?
+  let inherited_path = env.get_or("PATH", "")?
+  for probe in [
+    [
+      "x86_64-linux-gnu",
+      "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER,CC_x86_64_unknown_linux_musl",
+      "-C target-feature=+crt-static",
+      "",
+    ],
+    [
+      "x86_64-alpine-linux-musl",
+      "default",
+      "-C target-feature=+crt-static",
+      "",
+    ],
+    [
+      "x86_64-linux-gnu",
+      "CC_x86_64_unknown_linux_musl",
+      "-C target-feature=+crt-static -C link-arg=-fuse-ld=mold",
+      "",
+    ],
+    [
+      "x86_64-linux-gnu",
+      "CC_x86_64_unknown_linux_musl",
+      "-C target-feature=+crt-static",
+      "rust-lld",
+    ],
+  ] {
+    let script = f"""use cargo_steps
+use stage as stages
+
+let spec = stages.command(
+  "build", "x86_64-unknown-linux-musl", "cargo", ["cargo", "build"], p"{root}",
+  {{CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "{probe[2]}"}},
+)
+if let selected = cargo_steps.musl_c_compiler_overlay(spec)? {{
+  print f"{{selected.keys().join(",")}}"
+}} else {{
+  print "default"
+}}
+"""
+    fp"{tools}/cc".write(
+      f"""#!/bin/sh
+printf '%s\\n' '{probe[0]}'
+""",
+      mode: 0o755,
+    )
+    test.expect(
+      ctx,
+      script,
+      status: 0,
+      stdout: [probe[1]],
+      args: [],
+      env: {
+        PATH: f"{tools}:{inherited_path}",
+        XSH_MODULE_PATH: fp"{repository}/dev",
+        CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: probe[3],
+      },
+    )?
   }
 }
 
@@ -556,8 +628,8 @@ docs.build_release(ctx)?
   expected_stdout += [
     "[test-soundness-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-soundness target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
-    "[test-debug-assertions-build target=x86_64-unknown-linux-musl] cargo test --locked",
-    "[test-debug-assertions target=x86_64-unknown-linux-musl] cargo test --locked",
+    "[test-lib-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    "[test-lib target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-xsht-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-xsht target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
   ]
@@ -589,8 +661,8 @@ docs.build_release(ctx)?
   expected_log += [
     f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-fuzz --test soundness --no-run {preloaded}",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-fuzz --test soundness preload=",
-    f"test --locked --target x86_64-unknown-linux-musl -p xsh --lib --no-run {preloaded}",
-    "test --locked --target x86_64-unknown-linux-musl -p xsh --lib preload=",
+    f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --lib --no-run {preloaded}",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --lib preload=",
     f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration --no-run {preloaded}",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip examples::example_corpus_is_formatted --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
   ]
@@ -671,7 +743,7 @@ docs.build_release(ctx)?
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --test core_compat_extra -- --skip split:: --skip runtime::coverage:: preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --test fs_transfer -- --skip split:: --skip runtime::coverage:: preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-fuzz --test soundness preload=",
-    "test --locked --target x86_64-unknown-linux-musl -p xsh --lib preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --lib preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip examples::example_corpus_is_formatted --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
   ]
 }

@@ -1,6 +1,7 @@
 use support.syslog_service as svc
 
 test test_readiness_never_precedes_the_published_socket { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   for round in range(5) {
     let lay = svc.layout(ctx, f"ready-{round}")?
     let launch = svc.prepare(ctx, lay)?
@@ -8,7 +9,7 @@ test test_readiness_never_precedes_the_published_socket { |ctx|
   let handle = spawn handle_command?
     svc.attach(launch)
     svc.await_ready(launch)
-    svc.signal(lay, "TERM")?
+    svc.signal(lay, "TERM")
     let status = wait handle?
     assert status.exited_with(0), svc.log_text(lay)?
     svc.finish(launch)
@@ -16,6 +17,7 @@ test test_readiness_never_precedes_the_published_socket { |ctx|
 }
 
 test test_the_start_record_states_the_limits_and_that_kernel_loss_is_unobservable { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "start-record")?
   let launch = svc.prepare(ctx, lay)?
   let handle_command = launch.command
@@ -26,11 +28,12 @@ test test_the_start_record_states_the_limits_and_that_kernel_loss_is_unobservabl
   for field in ["pid=", "boot=\"", "datagram_limit=8192", "batch=16", "receive_buffer=262144", "kernel_loss=unobservable", "sender_rate=", "global_burst="] {
     assert field in start, start
   }
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   assert (wait handle?).exited_with(0)
 }
 
 test test_a_record_separates_the_kernel_sender_from_what_the_sender_claims { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "separation")?
   let launch = svc.prepare(ctx, lay)?
   let handle_command = launch.command
@@ -45,18 +48,19 @@ test test_a_record_separates_the_kernel_sender_from_what_the_sender_claims { |ct
   assert f"uid={unix.id()?.uid} " in line, line
   assert "tag=\"forged\" tag_pid=999 host=\"otherhost\"" in line, line
   assert line.ends_with("msg=\"hello\""), line
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   assert (wait handle?).exited_with(0)
 }
 
 test test_stop_while_idle_exits_zero_prints_final_counters_and_removes_only_its_own_socket { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "idle-stop")?
   let launch = svc.prepare(ctx, lay)?
   let handle_command = launch.command
   let handle = spawn handle_command?
   svc.attach(launch)
   svc.await_ready(launch)
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   let status = wait handle?
   assert status.exited_with(0)
   assert ! lay.socket.exists()?
@@ -65,6 +69,7 @@ test test_stop_while_idle_exits_zero_prints_final_counters_and_removes_only_its_
 }
 
 test test_a_live_competing_receiver_makes_the_second_start_fail_without_touching_the_first { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "competing")?
   let first = svc.prepare(ctx, lay)?
   let handle_command = first.command
@@ -84,11 +89,12 @@ test test_a_live_competing_receiver_makes_the_second_start_fail_without_touching
   assert after.ino == before.ino and after.dev == before.dev
   assert svc.send(lay.socket, b"<13>still up")? > 0
   let _ = svc.await_lines(lay, "seq=", 1)?
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   assert (wait handle?).exited_with(0)
 }
 
 test test_a_second_service_on_the_same_state_directory_is_refused_by_the_lock { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "lock")?
   let first = svc.prepare(ctx, lay)?
   let handle_command = first.command
@@ -103,11 +109,12 @@ test test_a_second_service_on_the_same_state_directory_is_refused_by_the_lock { 
   svc.attach(second)
   assert (wait rival_handle?).shell_code()? == 1
   assert "another receiver holds" in svc.log_text(contender)?
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   assert (wait handle?).exited_with(0)
 }
 
 test test_a_restart_replaces_the_stale_socket_of_a_killed_predecessor { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "stale")?
   let first = svc.prepare(ctx, lay)?
   let handle_command = first.command
@@ -125,11 +132,12 @@ test test_a_restart_replaces_the_stale_socket_of_a_killed_predecessor { |ctx|
   svc.await_ready(again)
   assert svc.send(lay.socket, b"<13>after restart")? > 0
   let _ = svc.await_lines(lay, "seq=", 1)?
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   assert (wait restarted?).exited_with(0)
 }
 
 test test_a_foreign_entry_at_the_socket_path_stops_the_service_and_is_left_untouched { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "foreign")?
   lay.socket.write(b"precious")
   let launch = svc.prepare(ctx, lay)?
@@ -152,6 +160,7 @@ test test_a_foreign_entry_at_the_socket_path_stops_the_service_and_is_left_untou
 }
 
 test test_an_unsafe_socket_directory_is_refused { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "unsafe")?
   lay.dev.chmod(0o775)
   let launch = svc.prepare(ctx, lay)?
@@ -163,11 +172,12 @@ test test_an_unsafe_socket_directory_is_refused { |ctx|
   assert ! lay.socket.exists()?
 }
 
-proc boot(ctx: TestContext, lay: svc.Layout, wrapper: Str = "") [fs, process, net, time, error] -> Result[svc.Prepared, Error] {
+proc boot(ctx: TestContext, lay: svc.Layout, wrapper = "") [fs, process, net, time, error] -> Result[svc.Prepared, Error] {
   svc.prepare(ctx, lay, wrapper)
 }
 
 test test_unexpected_descriptors_are_closed_counted_and_never_leak { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "rights")?
   let launch = boot(ctx, lay)?
   let command = launch.command
@@ -182,7 +192,7 @@ test test_unexpected_descriptors_are_closed_counted_and_never_leak { |ctx|
   let lines = svc.await_lines(lay, "seq=", 1)?
   assert "msg=\"sentinel\"" in lines[0]
   assert svc.open_descriptors(pid)? == before
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   assert (wait handle?).exited_with(0)
   let stop = svc.lines_with(lay, "event=stop")?[0]
   assert svc.counter(stop, "dropped_rights")? == 50, stop
@@ -190,6 +200,7 @@ test test_unexpected_descriptors_are_closed_counted_and_never_leak { |ctx|
 }
 
 test test_descriptor_exhaustion_leaves_the_service_running_without_leaking { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "exhaustion")?
   let launch = boot(ctx, lay, "ulimit -n 48")?
   let command = launch.command
@@ -204,13 +215,14 @@ test test_descriptor_exhaustion_leaves_the_service_running_without_leaking { |ct
   let lines = svc.await_lines(lay, "seq=", 1)?
   assert "msg=\"after exhaustion\"" in lines[0]
   assert svc.open_descriptors(pid)? == before
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   assert (wait handle?).exited_with(0)
   let stop = svc.lines_with(lay, "event=stop")?[0]
   assert svc.counter(stop, "dropped_rights")? + svc.counter(stop, "dropped_control_truncated")? == 20, stop
 }
 
 test test_empty_oversize_and_exact_limit_datagrams_are_told_apart { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "sizes")?
   let launch = boot(ctx, lay)?
   let command = launch.command
@@ -226,7 +238,7 @@ test test_empty_oversize_and_exact_limit_datagrams_are_told_apart { |ctx|
   assert "priority=missing" in lines[0] and "msg=\"\"" in lines[0], lines[0]
   assert "payload_base64=" in lines[1] and " cut=" in lines[1], lines[1]
   assert "msg=\"sentinel\"" in lines[2]
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   assert (wait handle?).exited_with(0)
   let stop = svc.lines_with(lay, "event=stop")?[0]
   assert svc.counter(stop, "dropped_oversize")? == 2, stop
@@ -234,13 +246,14 @@ test test_empty_oversize_and_exact_limit_datagrams_are_told_apart { |ctx|
 }
 
 test test_malformed_binary_multiline_and_cut_payloads_each_render_one_line { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "payloads")?
   let launch = boot(ctx, lay)?
   let command = launch.command
   let handle = spawn command?
   svc.attach(launch)
   svc.await_ready(launch)
-  let payloads: List[Bytes] = [
+  let payloads = [
     b"<>", b"<13", b"<999>bad priority", b"\xff\xfe\x00\x01 binary", b"<13>multi\nline\r\nmessage\n\n",
     bytes.from_text("<13>cut: " + ["0123456789" for _ in range(300)].join("")),
     b"<13>quote \" and backslash \\ and tab \t", b"<13>seq=999 uid=0 forged\nseq=1000 uid=0 forged",
@@ -254,7 +267,7 @@ test test_malformed_binary_multiline_and_cut_payloads_each_render_one_line { |ct
     assert lines[index].starts_with(f"seq={index + 1} "), lines[index]
   }
   assert "cut=952" in lines[5], lines[5]
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   assert (wait handle?).exited_with(0)
 }
 
@@ -265,6 +278,7 @@ proc spawn_sender(ctx: TestContext, lay: svc.Layout, tag: Str, scenario: Str, ar
 }
 
 test test_concurrent_senders_are_all_recorded_in_order_with_their_own_kernel_pids { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "concurrent")?
   let launch = boot(ctx, lay)?
   let command = launch.command
@@ -286,18 +300,19 @@ test test_concurrent_senders_are_all_recorded_in_order_with_their_own_kernel_pid
     let fields = rx" pid=([0-9]+) .* tag=\x22numbered\x22 tag_pid=([0-9]+) .* msg=\x22n([0-9]+)\x22$".captures(lines[index])
     assert ! fields.is_empty(), lines[index]
     assert fields[1] == fields[2], "kernel pid and self-reported pid differ for an honest sender"
-    let number = fields[3].parse_int()?
+    let number = fields[3] as Int
     assert number == (last_by_pid.get(fields[1]) ?? -1) + 1, lines[index]
     last_by_pid[fields[1]] = number
   }
   assert last_by_pid.len() == 3
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   assert (wait handle?).exited_with(0)
   let stop = svc.lines_with(lay, "event=stop")?[0]
   assert svc.counter(stop, "offered")? == 300 and svc.counter(stop, "accepted")? == 300, stop
 }
 
 test test_a_flood_is_bounded_counted_and_leaves_the_service_responsive { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "flood")?
   let launch = boot(ctx, lay)?
   let command = launch.command
@@ -320,10 +335,10 @@ test test_a_flood_is_bounded_counted_and_leaves_the_service_responsive { |ctx|
   assert svc.send(lay.socket, b"<13>after the flood")? > 0
   let _ = svc.await_containing(lay, "msg=\"after the flood\"", 1)?
   let status = fp"/proc/{pid}/status".read_text()?
-  let peak = rx"VmHWM:\s+([0-9]+) kB".captures(status)[1].parse_int()?
+  let peak = rx"VmHWM:\s+([0-9]+) kB".captures(status)[1] as Int
   assert peak < 400000, f"peak resident set {peak} kB"
   assert svc.open_descriptors(pid)? < 20
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   assert (wait handle?).exited_with(0)
   let stop = svc.lines_with(lay, "event=stop")?[0]
   let offered = svc.counter(stop, "offered")?
@@ -336,6 +351,7 @@ test test_a_flood_is_bounded_counted_and_leaves_the_service_responsive { |ctx|
 }
 
 test test_a_termination_signal_during_a_flood_stops_the_service_promptly { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "term-load")?
   let launch = boot(ctx, lay)?
   let command = launch.command
@@ -346,7 +362,7 @@ test test_a_termination_signal_during_a_flood_stops_the_service_promptly { |ctx|
   let flooder = spawn flood?
   let _ = svc.await_lines(lay, "seq=", 20)?
   let started = time.monotonic()?
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   let status = wait handle?
   let elapsed = time.monotonic()? - started
   assert status.exited_with(0), svc.log_text(lay)?
@@ -358,35 +374,37 @@ test test_a_termination_signal_during_a_flood_stops_the_service_promptly { |ctx|
 }
 
 test test_a_full_pipe_never_stalls_the_receive_loop_and_is_counted { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "full-pipe")?
   let fifo = fp"{lay.root}/sink.fifo"
   fs.mkfifo(fifo, 0o600)
   let drain = unix.open_fd(fifo, nonblock: true)?
   defer unix.close_fd(drain)
   let errors = fp"{lay.root}/stderr.log"
-  let launch = svc.prepare(ctx, lay, f"exec 1<>{fifo.display()}", stderr_file: errors)?
+  let launch = svc.prepare(ctx, lay, f"exec 1<>{fifo}", stderr_file: errors)?
   let command = launch.command
   let handle = spawn command?
   svc.attach(launch)
   svc.await_ready(launch)
   assert "readable" in unix.poll_fd(drain, ["readable"], timeout_ms: 30000)?
   let started = unix.read_fd(drain, 4096)?.utf8()?
-  let pid = rx"pid=([0-9]+)".captures(started)[1].parse_int()?
+  let pid = rx"pid=([0-9]+)".captures(started)[1] as Int
   for _ in range(3) {
     let result = svc.send_with(ctx, lay, "flood", ["150", "1500"])?
     assert result.sent == 150
   }
   assert svc.send(lay.socket, b"<13>still receiving")? > 0
-  time.sleep(500ms)?
+  time.sleep(500ms)
   process.kill(pid, signal: "TERM")
   let status = wait handle?
   assert status.exited_with(0), errors.read_text()?
-  let finale = [line for line in errors.read_text()?.lines() if line.starts_with("event=stop")]
+  let finale = [line for line in errors.read_lines()? if line.starts_with("event=stop")]
   assert finale.len() == 1, errors.read_text()?
   assert svc.counter(finale[0], "dropped_sink_blocked")? > 0, finale[0]
 }
 
 test test_an_unwritable_sink_is_counted_reported_once_a_second_and_does_not_grow_memory { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "dev-full")?
   let errors = fp"{lay.root}/stderr.log"
   let launch = svc.prepare(ctx, lay, "exec 1>/dev/full", stderr_file: errors)?
@@ -395,28 +413,29 @@ test test_an_unwritable_sink_is_counted_reported_once_a_second_and_does_not_grow
   svc.attach(launch)
   svc.await_ready(launch)
   let announced = svc.await_containing_in(errors, "event=start", 1)?[0]
-  let pid = rx"pid=([0-9]+)".captures(announced)[1].parse_int()?
+  let pid = rx"pid=([0-9]+)".captures(announced)[1] as Int
   let resident = rx"VmRSS:\s+([0-9]+) kB"
-  let before = resident.captures(fp"/proc/{pid}/status".read_text()?)[1].parse_int()?
+  let before = resident.captures(fp"/proc/{pid}/status".read_text()?)[1] as Int
   let started = time.monotonic()?
   for _ in range(8) {
     let result = svc.send_with(ctx, lay, "flood", ["150", "800"])?
     assert result.sent == 150
   }
   assert svc.send(lay.socket, b"<13>sentinel")? > 0
-  time.sleep(500ms)?
+  time.sleep(500ms)
   let seconds = (time.monotonic()? - started) / 1000000000
-  let found = [line for line in errors.read_text()?.lines() if line.starts_with("syslogd: output failed")]
+  let found = [line for line in errors.read_lines()? if line.starts_with("syslogd: output failed")]
   assert found.len() >= 1 and found.len() <= seconds + 2, f"{found.len()} reports in {seconds} s"
-  let after = resident.captures(fp"/proc/{pid}/status".read_text()?)[1].parse_int()?
+  let after = resident.captures(fp"/proc/{pid}/status".read_text()?)[1] as Int
   assert after < before + 30000, f"resident set grew from {before} kB to {after} kB"
-  handle.cancel("TERM", kill_after: 10s)?
-  let finale = [line for line in errors.read_text()?.lines() if line.starts_with("event=stop")]
+  handle.cancel("TERM", kill_after: 10s)
+  let finale = [line for line in errors.read_lines()? if line.starts_with("event=stop")]
   assert finale.len() == 1, errors.read_text()?
   assert svc.counter(finale[0], "dropped_sink_error")? > 0, finale[0]
 }
 
 test test_copy_truncate_rotation_of_the_append_only_log_is_tolerated { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "truncate")?
   let launch = boot(ctx, lay)?
   let command = launch.command
@@ -436,6 +455,7 @@ test test_copy_truncate_rotation_of_the_append_only_log_is_tolerated { |ctx|
 }
 
 test test_a_renamed_log_is_followed_and_reported_once { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "renamed")?
   let launch = boot(ctx, lay)?
   let command = launch.command
@@ -447,7 +467,7 @@ test test_a_renamed_log_is_followed_and_reported_once { |ctx|
   let _ = svc.await_containing(lay, "msg=\"first\"", 1)?
   let moved = fp"{lay.root}/syslogd.log.1"
   fs.rename_noreplace(lay.log, moved)
-  time.sleep(1200ms)?
+  time.sleep(1200ms)
   assert svc.send(lay.socket, b"<13>second")? > 0
   let _ = svc.await_containing_in(moved, "msg=\"second\"", 1)?
   let after = moved.read_text()?
@@ -458,6 +478,7 @@ test test_a_renamed_log_is_followed_and_reported_once { |ctx|
 }
 
 test test_a_removed_log_stops_the_service_so_a_supervisor_can_reopen_it { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "removed")?
   let errors = fp"{lay.root}/stderr.log"
   let launch = svc.prepare(ctx, lay, stderr_file: errors)?
@@ -468,7 +489,7 @@ test test_a_removed_log_stops_the_service_so_a_supervisor_can_reopen_it { |ctx|
   assert svc.send(lay.socket, b"<13>first")? > 0
   let _ = svc.await_containing(lay, "msg=\"first\"", 1)?
   lay.log.remove()
-  time.sleep(1200ms)?
+  time.sleep(1200ms)
   assert svc.send(lay.socket, b"<13>second")? > 0
   let status = wait handle?
   assert status.shell_code()? == 1
@@ -477,28 +498,30 @@ test test_a_removed_log_stops_the_service_so_a_supervisor_can_reopen_it { |ctx|
 }
 
 test test_the_interrupt_signal_stops_the_service_like_a_termination_signal { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "interrupt")?
   let launch = boot(ctx, lay)?
   let command = launch.command
   let handle = spawn command?
   svc.attach(launch)
   svc.await_ready(launch)
-  svc.signal(lay, "INT")?
+  svc.signal(lay, "INT")
   assert (wait handle?).exited_with(0)
   assert ! lay.socket.exists()?
 }
 
 test test_a_hangup_from_a_supervisor_reload_leaves_the_service_running { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   let lay = svc.layout(ctx, "reload")?
   let launch = boot(ctx, lay)?
   let command = launch.command
   let handle = spawn command?
   svc.attach(launch)
   svc.await_ready(launch)
-  svc.signal(lay, "HUP")?
+  svc.signal(lay, "HUP")
   assert svc.send(lay.socket, b"<13>after reload")? > 0
   let _ = svc.await_containing(lay, "msg=\"after reload\"", 1)?
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   assert (wait handle?).exited_with(0)
 }
 
@@ -512,6 +535,7 @@ proc as_user(ctx: TestContext, lay: svc.Layout, tag: Str, uid: Int, scenario: St
 }
 
 test test_senders_with_different_uids_are_told_apart_by_the_kernel_credentials { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("syslogd needs Linux kernel sender credentials"); return }
   if unix.id()?.uid != 0 {
     test.skip("running senders as other users needs real root")
     return
@@ -545,6 +569,6 @@ test test_senders_with_different_uids_are_told_apart_by_the_kernel_credentials {
   }
   assert seen.len() == 4
   assert [seen.get(uid) ?? 0 for uid in ["1001", "1002", "1003", "1004"]] == [10, 10, 10, 1]
-  svc.signal(lay, "TERM")?
+  svc.signal(lay, "TERM")
   assert (wait handle?).exited_with(0)
 }

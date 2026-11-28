@@ -320,10 +320,11 @@ test test_nvme_device_failures_are_reported_as_nvme_cli_reports_them { |ctx|
   assert status.stderr == "NVMe status: Invalid Field in Command: A reserved coded value or an unsupported value in a defined field(0x4002)\n", status.stderr
   let errno = nvme(ctx, [admin_line(6, cdw10: 1, direction: "from_device", data_len: 4096, errno: 25)], ["id-ctrl", "/dev/null"], log)?
   assert errno.status == 1
-  assert errno.stderr == "identify controller: Not a tty\n"
+  let tty_error = if system.uname()?.sysname == "Linux" { "Not a tty" } else { "Inappropriate ioctl for device" }
+  assert errno.stderr == f"identify controller: {tty_error}\n"
   let printed = nvme(ctx, [admin_line(6, cdw10: 1, direction: "from_device", data_len: 4096, errno: 25)], ["id-ctrl", "-o", "json", "/dev/null"], log)?
   assert printed.status == 1
-  assert printed.stdout == "{\n  \"error\":\"identify controller: Not a tty\"\n}\n"
+  assert printed.stdout == f"{{\n  \"error\":\"identify controller: {tty_error}\"\n}}\n"
   # A command the fixture does not know is the fake's own refusal.
   let unmatched = nvme(ctx, [], ["id-ctrl", "/dev/null"], log)?
   assert unmatched.status == 1
@@ -352,7 +353,8 @@ test test_nvme_id_ns_uses_the_device_namespace_and_decodes_formats { |ctx|
   let forced = ran_ok(nvme(ctx, [identify_line(7, 17, ns_page()?)], ["id-ns", "-n", "7", "--force", "/dev/null"], log)?)
   assert forced.stdout.starts_with("NVME Identify Namespace 7:\n")
   let missing = nvme(ctx, [{op: "nvme_namespace_id", errno: 25}], ["id-ns", "/dev/null"], log)?
-  assert missing.stderr == "get-namespace-id: Not a tty\n"
+  let expected = if system.uname()?.sysname == "Linux" { "get-namespace-id: Not a tty\n" } else { "get-namespace-id: Inappropriate ioctl for device\n" }
+  assert missing.stderr == expected
 
   let human = ran_ok(nvme(ctx, [identify_line(7, 0, ns_page()?)], ["id-ns", "-n", "7", "-H", "/dev/null"], log)?)
   assert "  [1:1] : 0x1\tNamespace uses NAWUN, NAWUPF, and NACWU" in human.stdout.lines()

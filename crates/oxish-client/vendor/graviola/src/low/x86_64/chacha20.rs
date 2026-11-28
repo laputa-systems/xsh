@@ -16,21 +16,28 @@ impl ChaCha20 {
     }
 
     pub(crate) fn cipher(&mut self, buffer: &mut [u8]) {
-        let mut by8 = buffer.chunks_exact_mut(512);
+        let (by8, remainder) = buffer.as_chunks_mut::<512>();
 
-        for block in by8.by_ref() {
+        for block in by8 {
             // SAFETY: this crate requires the `avx2` cpu feature
             unsafe {
                 core_8x(self.z07, &mut self.z8f, block);
             }
         }
 
-        for block in by8.into_remainder().chunks_mut(128) {
+        for block in remainder.chunks_mut(128) {
             // SAFETY: this crate requires the `avx2` cpu feature
             unsafe {
                 core_2x(self.z07, &mut self.z8f, block);
             }
         }
+    }
+}
+
+impl Drop for ChaCha20 {
+    fn drop(&mut self) {
+        crate::low::zeroise_value(&mut self.z07);
+        crate::low::zeroise_value(&mut self.z8f);
     }
 }
 
@@ -463,6 +470,7 @@ fn core_2x(t07: __m256i, z8f: &mut __m256i, xor_out: &mut [u8]) {
         for (o, k) in xor_out.iter_mut().zip(ks.iter()) {
             *o ^= *k;
         }
+        crate::low::zeroise(&mut ks);
     }
 }
 
@@ -530,6 +538,10 @@ fn hchacha(key: &[u8; 32], nonce: &[u8; 24]) -> ChaCha20 {
         _mm_lddqu_si128(chacha_nonce.as_ptr().cast())
     });
 
+    crate::low::zeroise_value(&mut z03);
+    crate::low::zeroise_value(&mut z47);
+    crate::low::zeroise_value(&mut z8b);
+    crate::low::zeroise_value(&mut zcf);
     ChaCha20 { z07, z8f }
 }
 

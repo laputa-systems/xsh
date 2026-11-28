@@ -1,1072 +1,1312 @@
+import Xsh.Conformance.Vertical.SourceAdmissionBase
 import Xsh.Conformance.Vertical.LoweringSound
 
 namespace Xsh.Conformance.Vertical
 
 namespace SourceAdmission
 
-inductive AtomSyntax : List Token → SourceAtom → List Token → Prop where
-  | number (value : Nat) (rest : List Token) :
-      AtomSyntax (.number value :: rest) (.int value) rest
-  | name (text : String) (rest : List Token) : isKeyword text = false →
-      AtomSyntax (.word text :: rest) (.var text) rest
+theorem take_codes_complete (keep : Nat → Bool) (leading rest : List Nat)
+    (kept : leading.all keep = true) (boundary : Boundary keep rest) :
+    takeCodesWhile keep (leading ++ rest) = (leading, rest) := by
+  induction leading with
+  | nil =>
+    cases rest with
+    | nil => rfl
+    | cons head tail =>
+      have stopped := boundary head tail rfl
+      simp [takeCodesWhile, stopped]
+  | cons head tail ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at kept
+    simp [takeCodesWhile, kept.1, ih kept.2]
 
-inductive ValueSyntax : List Token → SourceValue → List Token → Prop where
-  | atom {tokens rest : List Token} {atom : SourceAtom} :
-      AtomSyntax tokens atom rest → ValueSyntax tokens (.atom atom) rest
-  | binary {tokens afterLeft rest : List Token} {left right : SourceAtom} {op : FragmentOp} :
-      AtomSyntax tokens left (.operator op :: afterLeft) →
-      op.isComparison = false → AtomSyntax afterLeft right rest →
-      ValueSyntax tokens (.binary op left right) rest
-
-inductive ArgumentsSyntax : List Token → List SourceAtom → List Token → Prop where
-  | empty (rest : List Token) : ArgumentsSyntax (.rightParen :: rest) [] rest
-  | single {tokens rest : List Token} {atom : SourceAtom} :
-      AtomSyntax tokens atom (.rightParen :: rest) → ArgumentsSyntax tokens [atom] rest
-  | cons {tokens afterFirst rest : List Token} {atom : SourceAtom} {others : List SourceAtom} :
-      AtomSyntax tokens atom (.comma :: afterFirst) → ArgumentsSyntax afterFirst others rest →
-      others ≠ [] → ArgumentsSyntax tokens (atom :: others) rest
-
-inductive ExpressionSyntax : List Token → SourceExpression → List Token → Prop where
-  | value {tokens rest : List Token} {value : SourceValue} :
-      ValueSyntax tokens value rest → ExpressionSyntax tokens (.value value) rest
-  | comparison {tokens afterLeft rest : List Token} {left right : SourceAtom} {op : FragmentOp} :
-      AtomSyntax tokens left (.operator op :: afterLeft) → op.isComparison = true →
-      AtomSyntax afterLeft right rest → ExpressionSyntax tokens (.comparison op left right) rest
-  | call {name : String} {tokens rest : List Token} {arguments : List SourceAtom} :
-      isKeyword name = false → ArgumentsSyntax tokens arguments rest →
-      ExpressionSyntax (.word name :: .leftParen :: tokens) (.call name arguments) rest
-  | ok {tokens rest : List Token} {value : SourceValue} :
-      ValueSyntax tokens value (.rightParen :: rest) →
-      ExpressionSyntax (.word "Ok" :: .leftParen :: tokens) (.constructed true value) rest
-  | err {tokens rest : List Token} {value : SourceValue} :
-      ValueSyntax tokens value (.rightParen :: rest) →
-      ExpressionSyntax (.word "Err" :: .leftParen :: tokens) (.constructed false value) rest
-  | conditional {tokens afterLeft afterRight afterThen rest : List Token}
-      {left right : SourceAtom} {op : FragmentOp} {thenValue elseValue : SourceValue} :
-      AtomSyntax tokens left (.operator op :: afterLeft) → op.isComparison = true →
-      AtomSyntax afterLeft right (.leftBrace :: afterRight) →
-      ValueSyntax afterRight thenValue (.rightBrace :: .word "else" :: .leftBrace :: afterThen) →
-      ValueSyntax afterThen elseValue (.rightBrace :: rest) →
-      ExpressionSyntax (.word "if" :: tokens) (.conditional op left right thenValue elseValue) rest
-
- theorem atom_syntax {tokens rest : List Token} {atom : SourceAtom}
-    (parsed : parseAtom tokens = some (atom, rest)) : AtomSyntax tokens atom rest := by
-  unfold parseAtom at parsed
-  split at parsed
-  · cases parsed
-    exact .number _ _
-  · split at parsed
-    · cases parsed
-    · cases parsed
-      exact .name _ _ (by simpa using (show ¬ _ = true from by assumption))
-  · cases parsed
-
- theorem value_syntax {tokens rest : List Token} {value : SourceValue}
-    (parsed : parseValue tokens = some (value, rest)) : ValueSyntax tokens value rest := by
-  unfold parseValue at parsed
-  cases first : parseAtom tokens with
-  | none => simp [first] at parsed
-  | some pair =>
-    rcases pair with ⟨left, afterLeft⟩
-    simp only [first, Option.bind_some, Option.bind_eq_bind] at parsed
-    split at parsed
-    · split at parsed
-      · cases parsed
-      · rename_i ignored op more notComparison
-        cases second : parseAtom more with
-        | none => simp [second] at parsed
-        | some pair =>
-          rcases pair with ⟨right, remaining⟩
-          simp only [second, Option.bind_some, Option.some.injEq, Prod.mk.injEq] at parsed
-          rcases parsed with ⟨rfl, rfl⟩
-          exact .binary (atom_syntax first) (by simpa using notComparison)
-            (atom_syntax second)
-    · cases parsed
-      exact .atom (atom_syntax first)
-
- theorem argument_list_syntax (fuel : Nat) {tokens rest : List Token} {arguments : List SourceAtom}
-    (parsed : parseArgumentList fuel tokens = some (arguments, rest)) :
-    ArgumentsSyntax tokens arguments rest ∧ arguments ≠ [] := by
-  induction fuel generalizing tokens arguments rest with
-  | zero => simp [parseArgumentList] at parsed
-  | succ fuel ih =>
-    unfold parseArgumentList at parsed
-    cases first : parseAtom tokens with
-    | none => simp [first] at parsed
-    | some pair =>
-      rcases pair with ⟨atom, afterFirst⟩
-      simp only [first, Option.bind_some, Option.bind_eq_bind] at parsed
-      split at parsed
-      · cases parsed
-        exact ⟨.single (atom_syntax first), by simp⟩
-      · rename_i ignored more
-        cases others : parseArgumentList fuel more with
-        | none => simp [others] at parsed
-        | some pair =>
-          rcases pair with ⟨tail, remaining⟩
-          simp only [others, Option.bind_some, Option.some.injEq, Prod.mk.injEq] at parsed
-          rcases parsed with ⟨rfl, rfl⟩
-          exact ⟨.cons (atom_syntax first) (ih others).1 (ih others).2, by simp⟩
-      · cases parsed
-
- theorem arguments_syntax (fuel : Nat) {tokens rest : List Token} {arguments : List SourceAtom}
-    (parsed : parseArguments fuel tokens = some (arguments, rest)) :
-    ArgumentsSyntax tokens arguments rest := by
-  unfold parseArguments at parsed
-  split at parsed
-  · cases parsed
-    exact .empty _
-  · exact (argument_list_syntax fuel parsed).1
-
-
-theorem constructor_syntax {tokens rest : List Token} {expression : SourceExpression}
-    (parsed : parseConstructor tokens = some (expression, rest)) :
-    ExpressionSyntax tokens expression rest := by
-  unfold parseConstructor at parsed
-  split at parsed
-  · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
-    rcases parsed with ⟨⟨value, after⟩, valueParsed, parsed⟩
-    dsimp only [Prod.fst, Prod.snd] at parsed
-    split at parsed
-    · cases parsed
-      exact .ok (value_syntax valueParsed)
-    · cases parsed
-  · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
-    rcases parsed with ⟨⟨value, after⟩, valueParsed, parsed⟩
-    dsimp only [Prod.fst, Prod.snd] at parsed
-    split at parsed
-    · cases parsed
-      exact .err (value_syntax valueParsed)
-    · cases parsed
-  · cases parsed
-
-theorem expression_syntax {tokens rest : List Token} {expression : SourceExpression}
-    (parsed : parseExpression tokens = some (expression, rest)) :
-    ExpressionSyntax tokens expression rest := by
-  unfold parseExpression at parsed
-  split at parsed
-  · exact constructor_syntax parsed
-  · exact constructor_syntax parsed
-  · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
-    rcases parsed with ⟨⟨left, afterLeft⟩, leftParsed, parsed⟩
-    dsimp only [Prod.fst, Prod.snd] at parsed
-    split at parsed
-    · split at parsed
-      · simp only [Option.bind_eq_some_iff] at parsed
-        rcases parsed with ⟨⟨right, afterRight⟩, rightParsed, parsed⟩
-        dsimp only [Prod.fst, Prod.snd] at parsed
-        split at parsed
-        · simp only [Option.bind_eq_some_iff] at parsed
-          rcases parsed with ⟨⟨thenValue, afterThen⟩, thenParsed, parsed⟩
-          dsimp only [Prod.fst, Prod.snd] at parsed
-          split at parsed
-          · simp only [Option.bind_eq_some_iff] at parsed
-            rcases parsed with ⟨⟨elseValue, afterElse⟩, elseParsed, parsed⟩
-            dsimp only [Prod.fst, Prod.snd] at parsed
-            split at parsed
-            · cases parsed
-              exact .conditional (atom_syntax leftParsed) (by assumption)
-                (atom_syntax rightParsed) (value_syntax thenParsed) (value_syntax elseParsed)
-            · cases parsed
-          · cases parsed
-        · cases parsed
-      · cases parsed
-    · cases parsed
-  · split at parsed
-    · cases parsed
-    · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
-      rcases parsed with ⟨⟨arguments, remaining⟩, argumentsParsed, parsed⟩
-      dsimp only [Prod.fst, Prod.snd] at parsed
-      cases parsed
-      exact .call (by simpa using (show ¬ _ = true from by assumption))
-        (arguments_syntax _ argumentsParsed)
-  · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
-    rcases parsed with ⟨⟨first, afterFirst⟩, firstParsed, parsed⟩
-    dsimp only [Prod.fst, Prod.snd] at parsed
-    split at parsed
-    · simp only [Option.bind_eq_some_iff] at parsed
-      rcases parsed with ⟨⟨second, remaining⟩, secondParsed, parsed⟩
-      dsimp only [Prod.fst, Prod.snd] at parsed
-      split at parsed
-      · cases parsed
-        exact .comparison (atom_syntax firstParsed) (by assumption) (atom_syntax secondParsed)
-      · cases parsed
-        exact .value (.binary (atom_syntax firstParsed)
-          (by simpa using (show ¬ _ = true from by assumption)) (atom_syntax secondParsed))
-    · cases parsed
-      exact .value (.atom (atom_syntax firstParsed))
-
-
-inductive LetsSyntax : List Token → List (String × Nat) → List String → List Token → Prop where
-  | empty (tokens : List Token) : LetsSyntax tokens [] [] tokens
-  | immutable {name : String} {value : Nat} {tokens rest : List Token}
-      {lets : List (String × Nat)} {vars : List String} :
-      LetsSyntax tokens lets vars rest →
-      LetsSyntax (.word "let" :: .word name :: .equals :: .number value :: .newline :: tokens)
-        ((name, value) :: lets) vars rest
-  | mutable {name : String} {value : Nat} {tokens rest : List Token}
-      {lets : List (String × Nat)} {vars : List String} :
-      LetsSyntax tokens lets vars rest →
-      LetsSyntax (.word "var" :: .word name :: .equals :: .number value :: .newline :: tokens)
-        ((name, value) :: lets) (name :: vars) rest
-
-inductive ComputedSyntax : List Token → List (String × SourceValue) → List Token → Prop where
-  | empty (tokens : List Token) : ComputedSyntax tokens [] tokens
-  | cons {name : String} {op : FragmentOp} {left right : SourceAtom}
-      {tokens afterValue rest : List Token} {others : List (String × SourceValue)} :
-      isKeyword name = false → ValueSyntax tokens (.binary op left right) (.newline :: afterValue) →
-      ComputedSyntax afterValue others rest →
-      ComputedSyntax (.word "let" :: .word name :: .equals :: tokens)
-        ((name, .binary op left right) :: others) rest
-
-inductive PropagationSyntax : List Token → Option SourcePropagation → List Token → Prop where
-  | empty (tokens : List Token) : PropagationSyntax tokens none tokens
-  | call {target callee : String} {tokens rest : List Token} {arguments : List SourceAtom} :
-      isKeyword target = false → isKeyword callee = false →
-      ArgumentsSyntax tokens arguments (.question :: .newline :: rest) →
-      PropagationSyntax (.word "let" :: .word target :: .equals :: .word callee :: .leftParen :: tokens)
-        (some ⟨target, callee, arguments⟩) rest
-
-inductive AssignmentSyntax (vars : List String) :
-    List Token → Option (String × SourceValue) → List Token → Prop where
-  | empty (tokens : List Token) : AssignmentSyntax vars tokens none tokens
-  | assign {target : String} {tokens rest : List Token} {value : SourceValue} :
-      target ∈ vars → ValueSyntax tokens value (.newline :: rest) →
-      AssignmentSyntax vars (.word target :: .equals :: tokens) (some (target, value)) rest
-
-inductive ParametersSyntax : List Token → List String → List Token → Prop where
-  | empty (rest : List Token) : ParametersSyntax (.rightParen :: rest) [] rest
-  | single {name : String} {rest : List Token} : isKeyword name = false →
-      ParametersSyntax (.word name :: .colon :: .word "Int" :: .rightParen :: rest) [name] rest
-  | cons {name : String} {tokens rest : List Token} {others : List String} :
-      isKeyword name = false → ParametersSyntax tokens others rest → others ≠ [] →
-      ParametersSyntax (.word name :: .colon :: .word "Int" :: .comma :: tokens)
-        (name :: others) rest
-
-inductive ReturnTypeSyntax : List Token → ResultShape → List Token → Prop where
-  | integer (rest : List Token) : ReturnTypeSyntax (.arrow :: .word "Int" :: rest) .integer rest
-  | boolean (rest : List Token) : ReturnTypeSyntax (.arrow :: .word "Bool" :: rest) .boolean rest
-  | result (rest : List Token) :
-      ReturnTypeSyntax (.arrow :: .word "Result" :: .leftBracket :: .word "Int" :: .comma ::
-        .word "Int" :: .rightBracket :: rest) .result rest
-
-theorem lets_syntax (fuel : Nat) {tokens rest : List Token} {lets : List (String × Nat)}
-    {vars : List String} (parsed : parseLets fuel tokens = some (lets, vars, rest)) :
-    LetsSyntax tokens lets vars rest := by
-  induction fuel generalizing tokens lets vars rest with
-  | zero => simp [parseLets] at parsed
-  | succ fuel ih =>
-    unfold parseLets at parsed
-    split at parsed
-    · split at parsed
-      · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
-        rcases parsed with ⟨⟨more, foundVars, remaining⟩, moreParsed, parsed⟩
-        rename_i tail keyword name value _ keywordAllowed
-        have keywordCases : keyword = "let" ∨ keyword = "var" := by simpa using keywordAllowed
-        rcases keywordCases with rfl | rfl
-        · simp only [Option.some.injEq, Prod.mk.injEq] at parsed
-          rcases parsed with ⟨rfl, rfl, rfl⟩
-          exact .immutable (ih moreParsed)
-        · simp only [beq_self_eq_true, ↓reduceIte, List.singleton_append,
-            Option.some.injEq, Prod.mk.injEq] at parsed
-          rcases parsed with ⟨rfl, rfl, rfl⟩
-          exact .mutable (ih moreParsed)
-      · cases parsed
-        exact .empty _
-    · cases parsed
-      exact .empty _
-
-theorem computed_syntax (fuel : Nat) {tokens rest : List Token}
-    {bindings : List (String × SourceValue)}
-    (parsed : parseComputedLets fuel tokens = some (bindings, rest)) :
-    ComputedSyntax tokens bindings rest := by
-  induction fuel generalizing tokens rest bindings with
-  | zero => simp [parseComputedLets] at parsed
-  | succ fuel ih =>
-    unfold parseComputedLets at parsed
-    split at parsed
-    · split at parsed
-      · cases parsed
-        exact .empty _
-      · split at parsed
-        · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
-          rcases parsed with ⟨⟨more, remaining⟩, moreParsed, parsed⟩
-          dsimp only [Prod.fst, Prod.snd] at parsed
-          cases parsed
-          exact .cons (by simpa using (show ¬ _ = true from by assumption))
-            (value_syntax (by assumption)) (ih moreParsed)
-        · cases parsed
-          exact .empty _
-    · cases parsed
-      exact .empty _
-
-theorem propagation_syntax {tokens rest : List Token} {propagation : Option SourcePropagation}
-    (parsed : parsePropagation tokens = some (propagation, rest)) :
-    PropagationSyntax tokens propagation rest := by
-  unfold parsePropagation at parsed
-  split at parsed
-  · split at parsed
-    · cases parsed
-    · rename_i afterParen target callee _ validNames
-      have names : isKeyword target = false ∧ isKeyword callee = false := by
-        simpa using validNames
-      simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
-      rcases parsed with ⟨⟨arguments, afterArguments⟩, argumentsParsed, parsed⟩
-      dsimp only [Prod.fst, Prod.snd] at parsed
-      split at parsed
-      · cases parsed
-        exact .call names.1 names.2 (arguments_syntax _ argumentsParsed)
-      · cases parsed
-  · cases parsed
-    exact .empty _
-
-theorem assignment_syntax {vars : List String} {tokens rest : List Token}
-    {assignment : Option (String × SourceValue)}
-    (parsed : parseAssignment vars tokens = some (assignment, rest)) :
-    AssignmentSyntax vars tokens assignment rest := by
-  unfold parseAssignment at parsed
-  split at parsed
-  · split at parsed
-    · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
-      rcases parsed with ⟨⟨value, afterValue⟩, valueParsed, parsed⟩
-      dsimp only [Prod.fst, Prod.snd] at parsed
-      split at parsed
-      · cases parsed
-        exact .assign (by simpa using (show vars.contains _ = true from by assumption))
-          (value_syntax valueParsed)
-      · cases parsed
-    · cases parsed
-  · cases parsed
-    exact .empty _
-
-theorem parameter_list_syntax (fuel : Nat) {tokens rest : List Token} {parameters : List String}
-    (parsed : parseParameterList fuel tokens = some (parameters, rest)) :
-    ParametersSyntax tokens parameters rest ∧ parameters ≠ [] := by
-  induction fuel generalizing tokens rest parameters with
-  | zero => simp [parseParameterList] at parsed
-  | succ fuel ih =>
-    unfold parseParameterList at parsed
-    split at parsed
-    · cases parsed
-    · rename_i ignoredNat ignoredTokens ignoredFuel name afterType equalFuel
-      have sameFuel : ignoredFuel = fuel := by omega
-      subst ignoredFuel
-      split at parsed
-      · cases parsed
-      · rename_i validName
-        have valid : isKeyword name = false := by simpa using validName
-        split at parsed
-        · cases parsed
-          exact ⟨.single valid, by simp⟩
-        · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
-          rcases parsed with ⟨⟨others, remaining⟩, othersParsed, parsed⟩
-          dsimp only [Prod.fst, Prod.snd] at parsed
-          cases parsed
-          exact ⟨.cons valid (ih othersParsed).1 (ih othersParsed).2, by simp⟩
-        · cases parsed
-    · cases parsed
-
-theorem parameters_syntax (fuel : Nat) {tokens rest : List Token} {parameters : List String}
-    (parsed : parseParameters fuel tokens = some (parameters, rest)) :
-    ParametersSyntax tokens parameters rest := by
-  unfold parseParameters at parsed
-  split at parsed
-  · cases parsed
-    exact .empty _
-  · exact (parameter_list_syntax fuel parsed).1
-
-theorem return_type_syntax {tokens rest : List Token} {shape : ResultShape}
-    (parsed : parseReturnType tokens = some (shape, rest)) :
-    ReturnTypeSyntax tokens shape rest := by
-  unfold parseReturnType at parsed
-  split at parsed
-  · cases parsed; exact .integer _
-  · cases parsed; exact .boolean _
-  · cases parsed; exact .result _
-  · cases parsed
-
-
-inductive AssignedResult : Option (String × SourceValue) → SourceExpression → SourceExpression → Prop where
-  | absent (expression : SourceExpression) : AssignedResult none expression expression
-  | present (target : String) (value result : SourceValue) :
-      AssignedResult (some (target, value)) (.value result) (.assigned target value result)
-
-inductive ComputedResult : List (String × SourceValue) → SourceExpression → SourceExpression → Prop where
-  | absent (expression : SourceExpression) : ComputedResult [] expression expression
-  | single (name : String) (value result : SourceValue) :
-      ComputedResult [(name, value)] (.value result) (.computedLet name value result)
-  | several (first second : String × SourceValue) (others : List (String × SourceValue))
-      (result : SourceValue) :
-      ComputedResult (first :: second :: others) (.value result)
-        (.computedLets (first :: second :: others) result)
-
-def PropagationAllowed (parameters : List String) (lets : List (String × Nat))
-    (assignment : Option (String × SourceValue)) (shape : ResultShape) :
-    Option SourcePropagation → Prop
-  | none => True
-  | some _ => lets = [] ∧ assignment = none ∧ shape = .result ∧ parameters.length = 1
-
-def ComputedAllowed (parameters : List String) (lets : List (String × Nat))
-    (assignment : Option (String × SourceValue)) (propagation : Option SourcePropagation)
-    (shape : ResultShape) : List (String × SourceValue) → Prop
-  | [] => True
-  | bindings@(_ :: _) => lets = [] ∧ assignment = none ∧ propagation = none ∧
-      shape = .integer ∧ parameters.length = 1 ∧ computedBindingsAdmitted parameters bindings = true
-
-inductive ClosingSyntax : List Token → List Token → Prop where
-  | endOfInput : ClosingSyntax [.newline, .rightBrace] []
-  | more (rest : List Token) : ClosingSyntax (.newline :: .rightBrace :: .newline :: rest) rest
-
-inductive BodySyntax (shape : ResultShape) (name : String) (parameters : List String) :
-    List Token → SourceFunction → List Token → Prop where
-  | body {tokens afterLets afterComputed afterPropagation afterAssignment expressionTokens closing rest : List Token}
-      {lets : List (String × Nat)} {vars : List String} {computed : List (String × SourceValue)}
-      {propagation : Option SourcePropagation} {assignment : Option (String × SourceValue)}
-      {returned assigned result : SourceExpression} :
-      LetsSyntax tokens lets vars afterLets → ComputedSyntax afterLets computed afterComputed →
-      PropagationSyntax afterComputed propagation afterPropagation →
-      AssignmentSyntax vars afterPropagation assignment afterAssignment →
-      PropagationAllowed parameters lets assignment shape propagation →
-      ComputedAllowed parameters lets assignment propagation shape computed →
-      afterAssignment = .word "return" :: expressionTokens →
-      ExpressionSyntax expressionTokens returned closing → AssignedResult assignment returned assigned →
-      ComputedResult computed assigned result → admitsResult shape result.shape = true →
-      (∀ found, propagation = some found → found.target ∉ parameters) → ClosingSyntax closing rest →
-      BodySyntax shape name parameters tokens ⟨name, parameters, lets, propagation, result⟩ rest
-
-inductive FunctionSyntax : List Token → SourceFunction → List Token → Prop where
-  | function {name : String} {parameters : List String} {shape : ResultShape}
-      {tokens afterParameters bodyTokens rest : List Token} {function : SourceFunction} :
-      ParametersSyntax tokens parameters afterParameters →
-      ReturnTypeSyntax afterParameters shape (.leftBrace :: .newline :: bodyTokens) →
-      BodySyntax shape name parameters bodyTokens function rest →
-      FunctionSyntax (.word "pure" :: .word name :: .leftParen :: tokens) function rest
-
-inductive FunctionsSyntax : List Token → List SourceFunction → Prop where
-  | empty : FunctionsSyntax [] []
-  | newline {tokens : List Token} {functions : List SourceFunction} :
-      FunctionsSyntax tokens functions → FunctionsSyntax (.newline :: tokens) functions
-  | cons {tokens rest : List Token} {function : SourceFunction} {functions : List SourceFunction} :
-      FunctionSyntax tokens function rest → FunctionsSyntax rest functions →
-      FunctionsSyntax tokens (function :: functions)
-
-theorem assigned_result {assignment : Option (String × SourceValue)} {returned result : SourceExpression}
-    (attached : attachAssignment assignment returned = some result) :
-    AssignedResult assignment returned result := by
-  unfold attachAssignment at attached
-  split at attached
-  · cases attached; exact .absent _
-  · cases attached; exact .present _ _ _
-  · cases attached
-
-theorem computed_result {computed : List (String × SourceValue)} {returned result : SourceExpression}
-    (built : buildComputedResult computed returned = some result) :
-    ComputedResult computed returned result := by
-  unfold buildComputedResult at built
-  split at built
-  · cases built; exact .absent _
-  · cases built; exact .single _ _ _
-  · cases built; exact .several _ _ _ _
-  · cases built
-
-theorem body_syntax {shape : ResultShape} {name : String} {parameters : List String}
-    {tokens rest : List Token} {function : SourceFunction}
-    (parsed : parseFunctionBody shape name parameters tokens = some (function, rest)) :
-    BodySyntax shape name parameters tokens function rest := by
-  unfold parseFunctionBody at parsed
-  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
-  rcases parsed with ⟨⟨lets, vars, afterLets⟩, letsParsed,
-    ⟨⟨computed, afterComputed⟩, computedParsed,
-    ⟨⟨propagation, afterPropagation⟩, propagationParsed,
-    ⟨⟨assignment, afterAssignment⟩, assignmentParsed, parsed⟩⟩⟩⟩
-  dsimp only [Prod.fst, Prod.snd] at *
-  simp only [Option.bind_none] at parsed
-  have propAllowed : PropagationAllowed parameters lets assignment shape propagation := by
-    cases propagation with
-    | none => trivial
-    | some found =>
-      by_cases valid : (lets.isEmpty && assignment.isNone && shape == .result && parameters.length == 1) = true
-      · simpa [PropagationAllowed, ComputedAllowed, and_assoc] using valid
-      · simp only [valid] at parsed
-        cases parsed
-  cases propCase : propagation
-  all_goals
-    simp only [propCase] at parsed propAllowed propagationParsed
-    try
-      have guard : (lets.isEmpty && assignment.isNone && shape == .result && parameters.length == 1) = true := by
-        simpa [PropagationAllowed, and_assoc] using propAllowed
-      simp only [guard, ↓reduceIte] at parsed
-    try dsimp only at parsed
-  all_goals
-    have compAllowed : ComputedAllowed parameters lets assignment propagation shape computed := by
-      cases computed with
-      | nil => trivial
-      | cons first others =>
-        by_cases valid : (lets.isEmpty && assignment.isNone &&
-            propagation.isNone && shape == .integer &&
-            parameters.length == 1 && computedBindingsAdmitted parameters (first :: others)) = true
-        · simpa [ComputedAllowed, and_assoc] using valid
-        · simp only [propCase] at valid
-          simp only [valid] at parsed
-          cases parsed
-    have compGuard : (match computed with
-      | [] => true
-      | bindings => lets.isEmpty && assignment.isNone && propagation.isNone && shape == .integer &&
-          parameters.length == 1 && computedBindingsAdmitted parameters bindings) = true := by
-      cases computed with
-      | nil => rfl
-      | cons first others => simpa [ComputedAllowed, and_assoc] using compAllowed
-    cases computed
-    all_goals
-      simp only [propCase] at compGuard
-      try dsimp only at compGuard
-      try simp only [compGuard, ↓reduceIte] at parsed
-      try dsimp only at parsed
-      split at parsed
-      · rename_i expressionTokens _
-        simp only [Option.bind_eq_some_iff] at parsed
-        rcases parsed with ⟨⟨returned, afterResult⟩, returnedParsed,
-          ⟨assigned, assignedBuilt, ⟨result, resultBuilt, parsed⟩⟩⟩
-        dsimp only [Prod.fst, Prod.snd] at *
-        split at parsed
-        · rename_i shapeAdmitted
-          have fresh : ∀ target, propagation = some target → parameters.contains target.target = false := by
-            intro target same
-            simp only [propCase] at same
-            cases flag : parameters.contains target.target <;> cases same
-            all_goals
-              first
-              | rfl
-              | simp only [flag, ↓reduceIte] at parsed
-                cases parsed
-          have freshNames : ∀ target, propagation = some target → target.target ∉ parameters := by
-            intro target same
-            simpa using fresh target same
-          have noShadow := fresh
-          simp [propCase] at noShadow
-          try simp [noShadow] at parsed
-          split at parsed
-          · cases parsed
-            exact .body (lets_syntax _ letsParsed) (computed_syntax _ computedParsed)
-              (propagation_syntax propagationParsed) (assignment_syntax assignmentParsed)
-              propAllowed (by simpa [propCase] using compAllowed) rfl (expression_syntax returnedParsed)
-              (assigned_result assignedBuilt) (computed_result resultBuilt) shapeAdmitted
-              (by simpa only [propCase] using freshNames)
-              .endOfInput
-          · cases parsed
-            exact .body (lets_syntax _ letsParsed) (computed_syntax _ computedParsed)
-              (propagation_syntax propagationParsed) (assignment_syntax assignmentParsed)
-              propAllowed (by simpa [propCase] using compAllowed) rfl (expression_syntax returnedParsed)
-              (assigned_result assignedBuilt) (computed_result resultBuilt) shapeAdmitted
-              (by simpa only [propCase] using freshNames)
-              (.more _)
-          · cases parsed
-        · cases parsed
-      · cases parsed
-
-theorem function_syntax {tokens rest : List Token} {function : SourceFunction}
-    (parsed : parseFunction tokens = some (function, rest)) : FunctionSyntax tokens function rest := by
-  unfold parseFunction at parsed
-  split at parsed
-  · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
-    rcases parsed with ⟨⟨parameters, afterParameters⟩, parametersParsed,
-      ⟨⟨shape, afterShape⟩, shapeParsed, parsed⟩⟩
-    dsimp only [Prod.fst, Prod.snd] at parsed
-    split at parsed
-    · exact .function (parameters_syntax _ parametersParsed) (return_type_syntax shapeParsed)
-        (body_syntax parsed)
-    · cases parsed
-  · cases parsed
-
-theorem skip_newlines_syntax {tokens : List Token} {functions : List SourceFunction}
-    (derivation : FunctionsSyntax (skipNewlines tokens) functions) : FunctionsSyntax tokens functions := by
-  induction tokens with
-  | nil => exact derivation
-  | cons token tokens ih =>
-    cases token <;> try exact derivation
-    exact .newline (ih derivation)
-
-theorem functions_syntax (fuel : Nat) {tokens : List Token} {functions : List SourceFunction}
-    (parsed : parseFunctions fuel tokens = some functions) : FunctionsSyntax tokens functions := by
-  induction fuel generalizing tokens functions with
-  | zero =>
-    cases tokens with
-    | nil => cases parsed; exact .empty
-    | cons token tokens => simp [parseFunctions] at parsed
-  | succ fuel ih =>
-    cases tokens with
-    | nil => cases parsed; exact .empty
-    | cons token tokens =>
-      simp only [parseFunctions] at parsed
-      split at parsed
-      · cases parsed
-        apply skip_newlines_syntax
-        simpa only [show skipNewlines (token :: tokens) = [] from by assumption] using FunctionsSyntax.empty
-      · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
-        rcases parsed with ⟨⟨function, rest⟩, functionParsed, ⟨others, othersParsed, parsed⟩⟩
-        cases parsed
-        apply skip_newlines_syntax
-        exact .cons (function_syntax functionParsed) (ih othersParsed)
-
-
-def Punctuation (codes : List Nat) (token : Token) : Prop :=
-  (codes, token) ∈ [([10], .newline), ([40], .leftParen), ([41], .rightParen),
-    ([123], .leftBrace), ([125], .rightBrace), ([91], .leftBracket), ([93], .rightBracket),
-    ([61], .equals), ([58], .colon), ([44], .comma), ([63], .question),
-    ([62], .operator .gt), ([60], .operator .lt), ([43], .operator .add),
-    ([42], .operator .mul), ([47], .operator .div), ([37], .operator .rem),
-    ([45], .operator .sub), ([45, 62], .arrow)]
-
-def Boundary (keep : Nat → Bool) (rest : List Nat) : Prop :=
-  ∀ head tail, rest = head :: tail → keep head = false
-
-inductive Lexeme (rest : List Nat) : List Nat → Token → Prop where
-  | punctuation {codes : List Nat} {token : Token} : Punctuation codes token →
-      (codes = [45] → rest.head? ≠ some 62) → Lexeme rest codes token
-  | decimal {digits : List Nat} : digits ≠ [] → digits.all isDigitCode = true →
-      Boundary isDigitCode rest → Lexeme rest digits (.number (digitsValue digits))
-  | word {head : Nat} {tail : List Nat} : isWordStartCode head = true →
-      (head :: tail).all isWordPartCode = true → Boundary isWordPartCode rest →
-      Lexeme rest (head :: tail) (.word (String.ofList ((head :: tail).map Char.ofNat)))
-
-inductive Lexed : List Nat → List Token → Prop where
-  | empty : Lexed [] []
-  | space {codes : List Nat} {tokens : List Token} : Lexed codes tokens → Lexed (32 :: codes) tokens
-  | token {leading rest : List Nat} {token : Token} {tokens : List Token} :
-      Lexeme rest leading token → Lexed rest tokens → Lexed (leading ++ rest) (token :: tokens)
-
-theorem taken_codes (keep : Nat → Bool) (codes : List Nat) :
-    (takeCodesWhile keep codes).1 ++ (takeCodesWhile keep codes).2 = codes ∧
-      (takeCodesWhile keep codes).1.all keep = true ∧ Boundary keep (takeCodesWhile keep codes).2 := by
-  induction codes with
-  | nil => exact ⟨rfl, rfl, by intro head tail impossible; cases impossible⟩
-  | cons code rest ih =>
-    simp only [takeCodesWhile]
-    split
-    · rename_i kept
-      rcases taken : takeCodesWhile keep rest with ⟨leading, remaining⟩
-      simp only [taken] at ih ⊢
-      refine ⟨?_, ?_, ih.2.2⟩
-      · exact congrArg (code :: ·) ih.1
-      · simpa [kept] using ih.2.1
-    · rename_i stopped
-      refine ⟨rfl, rfl, ?_⟩
-      intro head tail same
-      cases same
-      simpa using stopped
-
-theorem lexed_from_token {fuel : Nat} {leading rest : List Nat} {token : Token} {tokens : List Token}
-    (continuation : ∀ {codes : List Nat} {tokens : List Token},
-      tokenize fuel codes = some tokens → Lexed codes tokens)
-    (lexeme : Lexeme rest leading token)
-    (parsed : (tokenize fuel rest).map (token :: ·) = some tokens) :
-    Lexed (leading ++ rest) tokens := by
-  cases tailParsed : tokenize fuel rest with
-  | none => simp [tailParsed] at parsed
-  | some others =>
-    simp only [tailParsed, Option.map_some, Option.some.injEq] at parsed
-    subst tokens
-    exact .token lexeme (continuation tailParsed)
-
-theorem tokenizer_syntax (fuel : Nat) {codes : List Nat} {tokens : List Token}
-    (parsed : tokenize fuel codes = some tokens) : Lexed codes tokens := by
-  induction fuel generalizing codes tokens with
-  | zero =>
-    cases codes with
-    | nil => cases parsed; exact .empty
-    | cons code rest => simp [tokenize] at parsed
-  | succ fuel ih =>
-    cases codes with
-    | nil => cases parsed; exact .empty
-    | cons code rest =>
-      unfold tokenize at parsed
-      dsimp only at parsed
-      by_cases same : code = 32
-      · subst code
-        change tokenize fuel rest = some tokens at parsed
-        exact .space (ih parsed)
-      · rw [ite_eq_right (by simpa using same)] at parsed
-        by_cases same : code = 10
-        · subst code
-          change (tokenize fuel rest).map (fun tail => (.newline : Token) :: tail) = some tokens at parsed
-          change Lexed ([10] ++ rest) tokens
-          exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-        · rw [ite_eq_right (by simpa using same)] at parsed
-          by_cases same : code = 40
-          · subst code
-            change (tokenize fuel rest).map (fun tail => (.leftParen : Token) :: tail) = some tokens at parsed
-            change Lexed ([40] ++ rest) tokens
-            exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-          · rw [ite_eq_right (by simpa using same)] at parsed
-            by_cases same : code = 41
-            · subst code
-              change (tokenize fuel rest).map (fun tail => (.rightParen : Token) :: tail) = some tokens at parsed
-              change Lexed ([41] ++ rest) tokens
-              exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-            · rw [ite_eq_right (by simpa using same)] at parsed
-              by_cases same : code = 123
-              · subst code
-                change (tokenize fuel rest).map (fun tail => (.leftBrace : Token) :: tail) = some tokens at parsed
-                change Lexed ([123] ++ rest) tokens
-                exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-              · rw [ite_eq_right (by simpa using same)] at parsed
-                by_cases same : code = 125
-                · subst code
-                  change (tokenize fuel rest).map (fun tail => (.rightBrace : Token) :: tail) = some tokens at parsed
-                  change Lexed ([125] ++ rest) tokens
-                  exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-                · rw [ite_eq_right (by simpa using same)] at parsed
-                  by_cases same : code = 91
-                  · subst code
-                    change (tokenize fuel rest).map (fun tail => (.leftBracket : Token) :: tail) = some tokens at parsed
-                    change Lexed ([91] ++ rest) tokens
-                    exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-                  · rw [ite_eq_right (by simpa using same)] at parsed
-                    by_cases same : code = 93
-                    · subst code
-                      change (tokenize fuel rest).map (fun tail => (.rightBracket : Token) :: tail) = some tokens at parsed
-                      change Lexed ([93] ++ rest) tokens
-                      exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-                    · rw [ite_eq_right (by simpa using same)] at parsed
-                      by_cases same : code = 61
-                      · subst code
-                        change (tokenize fuel rest).map (fun tail => (.equals : Token) :: tail) = some tokens at parsed
-                        change Lexed ([61] ++ rest) tokens
-                        exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-                      · rw [ite_eq_right (by simpa using same)] at parsed
-                        by_cases same : code = 58
-                        · subst code
-                          change (tokenize fuel rest).map (fun tail => (.colon : Token) :: tail) = some tokens at parsed
-                          change Lexed ([58] ++ rest) tokens
-                          exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-                        · rw [ite_eq_right (by simpa using same)] at parsed
-                          by_cases same : code = 44
-                          · subst code
-                            change (tokenize fuel rest).map (fun tail => (.comma : Token) :: tail) = some tokens at parsed
-                            change Lexed ([44] ++ rest) tokens
-                            exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-                          · rw [ite_eq_right (by simpa using same)] at parsed
-                            by_cases same : code = 63
-                            · subst code
-                              change (tokenize fuel rest).map (fun tail => (.question : Token) :: tail) = some tokens at parsed
-                              change Lexed ([63] ++ rest) tokens
-                              exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-                            · rw [ite_eq_right (by simpa using same)] at parsed
-                              by_cases same : code = 62
-                              · subst code
-                                change (tokenize fuel rest).map (fun tail => (.operator .gt : Token) :: tail) = some tokens at parsed
-                                change Lexed ([62] ++ rest) tokens
-                                exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-                              · rw [ite_eq_right (by simpa using same)] at parsed
-                                by_cases same : code = 60
-                                · subst code
-                                  change (tokenize fuel rest).map (fun tail => (.operator .lt : Token) :: tail) = some tokens at parsed
-                                  change Lexed ([60] ++ rest) tokens
-                                  exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-                                · rw [ite_eq_right (by simpa using same)] at parsed
-                                  by_cases same : code = 43
-                                  · subst code
-                                    change (tokenize fuel rest).map (fun tail => (.operator .add : Token) :: tail) = some tokens at parsed
-                                    change Lexed ([43] ++ rest) tokens
-                                    exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-                                  · rw [ite_eq_right (by simpa using same)] at parsed
-                                    by_cases same : code = 42
-                                    · subst code
-                                      change (tokenize fuel rest).map (fun tail => (.operator .mul : Token) :: tail) = some tokens at parsed
-                                      change Lexed ([42] ++ rest) tokens
-                                      exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-                                    · rw [ite_eq_right (by simpa using same)] at parsed
-                                      by_cases same : code = 47
-                                      · subst code
-                                        change (tokenize fuel rest).map (fun tail => (.operator .div : Token) :: tail) = some tokens at parsed
-                                        change Lexed ([47] ++ rest) tokens
-                                        exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-                                      · rw [ite_eq_right (by simpa using same)] at parsed
-                                        by_cases same : code = 37
-                                        · subst code
-                                          change (tokenize fuel rest).map (fun tail => (.operator .rem : Token) :: tail) = some tokens at parsed
-                                          change Lexed ([37] ++ rest) tokens
-                                          exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-                                        · rw [ite_eq_right (by simpa using same)] at parsed
-                                          by_cases same : code = 45
-                                          · subst code
-                                            rw [ite_eq_left (show (45 == 45) = true by decide)] at parsed
-                                            split at parsed
-                                            · rename_i ignored remaining
-                                              change Lexed ([45, 62] ++ remaining) tokens
-                                              exact lexed_from_token ih (.punctuation (by unfold Punctuation; decide) (by intro impossible; cases impossible)) parsed
-                                            · change Lexed ([45] ++ rest) tokens
-                                              apply lexed_from_token ih (Lexeme.punctuation (by unfold Punctuation; decide) ?_) parsed
-                                              intro _ headEq
-                                              cases rest with
-                                              | nil => cases headEq
-                                              | cons head tail =>
-                                                simp only [List.head?_cons, Option.some.injEq] at headEq
-                                                subst head
-                                                simp_all
-                                          · rw [ite_eq_right (by simpa using same)] at parsed
-                                            by_cases digit : isDigitCode code = true
-                                            · rw [ite_eq_left digit] at parsed
-                                              rcases trailing : takeCodesWhile isDigitCode rest with ⟨digits, remaining⟩
-                                              have taken : takeCodesWhile isDigitCode (code :: rest) = (code :: digits, remaining) := by
-                                                simp only [takeCodesWhile, digit, ↓reduceIte, trailing]
-                                              have spec := taken_codes isDigitCode (code :: rest)
-                                              simp only [taken] at spec parsed
-                                              rw [← spec.1]
-                                              exact lexed_from_token ih (.decimal (by simp) spec.2.1 spec.2.2) parsed
-                                            · rw [ite_eq_right digit] at parsed
-                                              by_cases word : isWordStartCode code = true
-                                              · rw [ite_eq_left word] at parsed
-                                                have part : isWordPartCode code = true := by simp [isWordPartCode, word]
-                                                rcases trailing : takeCodesWhile isWordPartCode rest with ⟨letters, remaining⟩
-                                                have taken : takeCodesWhile isWordPartCode (code :: rest) = (code :: letters, remaining) := by
-                                                  simp only [takeCodesWhile, part, ↓reduceIte, trailing]
-                                                have spec := taken_codes isWordPartCode (code :: rest)
-                                                simp only [taken] at spec parsed
-                                                rw [← spec.1]
-                                                exact lexed_from_token ih (.word word spec.2.1 spec.2.2) parsed
-                                              · rw [ite_eq_right word] at parsed
-                                                cases parsed
-
-
-theorem lexeme_ascii {rest leading : List Nat} {token : Token}
-    (lexeme : Lexeme rest leading token) : ∀ code, code ∈ leading → code < 128 := by
+theorem lexeme_nonempty {rest leading : List Nat} {token : Token}
+    (lexeme : Lexeme rest leading token) : leading ≠ [] := by
   cases lexeme with
   | punctuation punctuation maximal =>
     simp [Punctuation] at punctuation
-    rcases punctuation with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h
-    all_goals
-      rcases h with ⟨rfl, rfl⟩
-      intro code member
-      simp at member
-      omega
-  | decimal nonempty digits boundary =>
-    intro code member
-    have digit := List.all_eq_true.mp digits code member
-    simp only [isDigitCode, Bool.and_eq_true, decide_eq_true_eq] at digit
-    omega
-  | word first letters boundary =>
-    intro code member
-    have letter := List.all_eq_true.mp letters code member
-    simp only [isWordPartCode, isWordStartCode, isDigitCode, Bool.or_eq_true, Bool.and_eq_true,
-      decide_eq_true_eq, beq_iff_eq] at letter
-    omega
+    rcases punctuation with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h
+    all_goals rcases h with ⟨rfl, rfl⟩ <;> simp
+  | decimal nonempty digits boundary => exact nonempty
+  | word first letters boundary => simp
 
-theorem lexed_ascii {codes : List Nat} {tokens : List Token}
-    (lexical : Lexed codes tokens) : ∀ code, code ∈ codes → code < 128 := by
-  induction lexical with
+theorem lexed_tokens_fit_in_source {codes : List Nat} {tokens : List Token}
+    (lexed : Lexed codes tokens) : tokens.length ≤ codes.length := by
+  induction lexed with
   | empty => simp
-  | space previous ih =>
-    intro code member
-    simp only [List.mem_cons] at member
-    rcases member with rfl | member
-    · decide
-    · exact ih code member
-  | token lexeme previous ih =>
-    intro code member
-    simp only [List.mem_append] at member
-    rcases member with member | member
-    · exact lexeme_ascii lexeme code member
-    · exact ih code member
+  | space lexed ih => simp only [List.length_cons]; omega
+  | @token leading rest token tokens lexical tail ih =>
+    have positive : 0 < leading.length := List.length_pos_iff.mpr (lexeme_nonempty lexical)
+    simp only [List.length_cons, List.length_append]
+    omega
 
-inductive FunctionsInOrder : List SourceFunction → List SourceFunction → Prop where
-  | empty (earlier : List SourceFunction) : FunctionsInOrder earlier []
-  | cons {earlier : List SourceFunction} {function : SourceFunction} {rest : List SourceFunction} :
-      (∀ propagation, function.propagation = some propagation →
-        ∃ callee, earlier.find? (fun found => found.name == propagation.callee) = some callee ∧
-          callee.callableShape = true ∧ callee.parameters.length = propagation.arguments.length) →
-      FunctionsInOrder (earlier ++ [function]) rest → FunctionsInOrder earlier (function :: rest)
+theorem lexeme_consumes_source {rest leading : List Nat} {token : Token}
+    (lexeme : Lexeme rest leading token) : rest.length < (leading ++ rest).length := by
+  have positive := List.length_pos_iff.mpr (lexeme_nonempty lexeme)
+  simp only [List.length_append]
+  omega
 
-theorem functions_in_order {earlier functions : List SourceFunction}
-    (admitted : functionsAdmitted.go earlier functions = true) : FunctionsInOrder earlier functions := by
-  induction functions generalizing earlier with
-  | nil => exact .empty _
-  | cons function rest ih =>
-    simp only [functionsAdmitted.go, Bool.and_eq_true] at admitted
-    refine .cons ?_ (ih admitted.2)
-    intro propagation same
-    rw [same] at admitted
-    cases found : earlier.find? (fun callee => callee.name == propagation.callee) with
-    | none => simp [found] at admitted
-    | some callee =>
-      simp only [found, Bool.and_eq_true, beq_iff_eq] at admitted
-      exact ⟨callee, rfl, admitted.1.1, admitted.1.2⟩
+theorem tokenizer_complete_fuel {codes : List Nat} {tokens : List Token}
+    (lexical : Lexed codes tokens) : ∀ fuel, codes.length < fuel →
+      tokenize fuel codes = some tokens := by
+  induction lexical with
+  | empty => intro fuel enough; cases fuel <;> rfl
+  | @space codes tokens tail ih =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel =>
+      have bound : codes.length < fuel := by simp at enough; omega
+      simpa [tokenize] using ih fuel bound
+  | @token leading rest token tokens lexeme tail ih =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel =>
+      have bound : rest.length < fuel := by
+        have consumed := lexeme_consumes_source lexeme
+        omega
+      have parsed := ih fuel bound
+      cases lexeme with
+      | punctuation punctuation maximal =>
+        simp [Punctuation] at punctuation
+        rcases punctuation with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h
+        all_goals rcases h with ⟨rfl, rfl⟩
+        all_goals simp [tokenize, parsed] at *
+        all_goals cases rest with
+          | nil => simp [tokenize, parsed]
+          | cons head tail =>
+            cases head with
+            | zero => simp [tokenize, parsed]
+            | succ head =>
+              cases head <;> simp_all [tokenize]
+      | decimal nonempty allDigits boundary =>
+        cases leading with
+        | nil => contradiction
+        | cons head more =>
+          have digit : isDigitCode head = true := (List.all_eq_true.mp allDigits) head (by simp)
+          have bounds : 48 ≤ head ∧ head ≤ 57 := by simpa [isDigitCode] using digit
+          have taken := take_codes_complete isDigitCode (head :: more) rest allDigits boundary
+          simp only [List.cons_append] at taken ⊢
+          simp [tokenize, digit, taken, parsed, show head ≠ 32 by omega, show head ≠ 10 by omega, show head ≠ 40 by omega, show head ≠ 41 by omega, show head ≠ 123 by omega, show head ≠ 125 by omega, show head ≠ 91 by omega, show head ≠ 93 by omega, show head ≠ 61 by omega, show head ≠ 58 by omega, show head ≠ 44 by omega, show head ≠ 63 by omega, show head ≠ 62 by omega, show head ≠ 60 by omega, show head ≠ 43 by omega, show head ≠ 42 by omega, show head ≠ 47 by omega, show head ≠ 37 by omega, show head ≠ 45 by omega, show head ≠ 46 by omega]
+      | @word head more first letters boundary =>
+        have bounds : ((97 ≤ head ∧ head ≤ 122) ∨ (65 ≤ head ∧ head ≤ 90)) ∨ head = 95 := by
+          simpa [isWordStartCode, Bool.or_eq_true, Bool.and_eq_true] using first
+        have nondigit : isDigitCode head = false := by simp [isDigitCode]; omega
+        have taken := take_codes_complete isWordPartCode (head :: more) rest letters boundary
+        simp only [List.cons_append] at taken ⊢
+        simp [tokenize, first, nondigit, taken, parsed, show head ≠ 32 by omega, show head ≠ 10 by omega, show head ≠ 40 by omega, show head ≠ 41 by omega, show head ≠ 123 by omega, show head ≠ 125 by omega, show head ≠ 91 by omega, show head ≠ 93 by omega, show head ≠ 61 by omega, show head ≠ 58 by omega, show head ≠ 44 by omega, show head ≠ 63 by omega, show head ≠ 62 by omega, show head ≠ 60 by omega, show head ≠ 43 by omega, show head ≠ 42 by omega, show head ≠ 47 by omega, show head ≠ 37 by omega, show head ≠ 45 by omega, show head ≠ 46 by omega]
 
-inductive AdmittedSource (codes : List Nat) (functions : List SourceFunction) : Prop where
-  | admitted (tokens : List Token) : Lexed codes tokens → FunctionsSyntax tokens functions →
-      FunctionsInOrder [] functions → AdmittedSource codes functions
+theorem tokenizer_complete {codes : List Nat} {tokens : List Token}
+    (lexical : Lexed codes tokens) : tokenize (codes.length + 1) codes = some tokens :=
+  tokenizer_complete_fuel lexical _ (by omega)
 
-theorem parse_source_admitted {codes : List Nat} {functions : List SourceFunction}
-    (parsed : parseSourceCodes codes = some functions) : AdmittedSource codes functions := by
-  unfold parseSourceCodes at parsed
-  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
-  rcases parsed with ⟨tokens, tokenized, ⟨found, parsedFunctions, parsed⟩⟩
-  split at parsed
-  · cases parsed
-    exact ⟨tokens, tokenizer_syntax _ tokenized, functions_syntax _ parsedFunctions,
-      functions_in_order (by assumption)⟩
-  · cases parsed
+theorem atom_syntax_complete {tokens rest : List Token} {atom : SourceAtom}
+    (derivation : AtomSyntax tokens atom rest) : parseAtom tokens = some (atom, rest) := by
+  cases derivation with
+  | number => rfl
+  | name text rest valid => simp [parseAtom, valid]
 
-inductive ComputedScope (parameter : String) :
-    Nat → List (String × SourceValue) → List (String × Nat) → Prop where
-  | empty (slot : Nat) : ComputedScope parameter slot [] []
-  | cons {slot : Nat} {name : String} {value : SourceValue}
-      {rest : List (String × SourceValue)} {scope : List (String × Nat)} :
-      name ≠ parameter → name ∉ rest.map (·.1) → ComputedScope parameter (slot + 1) rest scope →
-      ComputedScope parameter slot ((name, value) :: rest) ((name, slot) :: scope)
+theorem value_syntax_complete {tokens rest : List Token} {value : SourceValue}
+    (derivation : ValueSyntax tokens value rest)
+    (boundary : ∀ op more, rest ≠ .operator op :: more) :
+    parseValue tokens = some (value, rest) := by
+  cases derivation with
+  | atom atom =>
+    have parsed := atom_syntax_complete atom
+    cases rest with
+    | nil => simp [parseValue, parsed]
+    | cons head tail =>
+      cases head <;> simp_all [parseValue]
+  | binary left valid right =>
+    simp [parseValue, atom_syntax_complete left, valid, atom_syntax_complete right]
 
-def OrdinaryResult : SourceExpression → Prop
-  | .computedLet _ _ _ => False
-  | .computedLets _ _ => False
-  | _ => True
-
-inductive ScopeProjection : SourceFunction → List (String × Nat) → Prop where
-  | propagated (name parameter : String) (propagation : SourcePropagation) (result : SourceExpression) :
-      parameter ≠ propagation.target →
-      ScopeProjection ⟨name, [parameter], [], some propagation, result⟩
-        [(parameter, 0), (propagation.target, 2)]
-  | literal (name localName : String) (value : Nat) (result : SourceExpression) :
-      ScopeProjection ⟨name, [], [(localName, value)], none, result⟩ [(localName, letSlot)]
-  | parameterLiteral (name parameter localName : String) (value : Nat) (result : SourceExpression) :
-      result.isAssigned = false → parameter ≠ localName →
-      ScopeProjection ⟨name, [parameter], [(localName, value)], none, result⟩
-        [(parameter, 0), (localName, 2)]
-  | computed (name parameter localName : String) (value result : SourceValue) :
-      parameter ≠ localName →
-      ScopeProjection ⟨name, [parameter], [], none, .computedLet localName value result⟩
-        [(parameter, 0), (localName, 2)]
-  | computedSeveral (name parameter : String) (bindings : List (String × SourceValue))
-      (result : SourceValue) (scope : List (String × Nat)) :
-      ComputedScope parameter 2 bindings scope →
-      ScopeProjection ⟨name, [parameter], [], none, .computedLets bindings result⟩
-        ((parameter, 0) :: scope)
-  | single (name parameter : String) (result : SourceExpression) : OrdinaryResult result →
-      ScopeProjection ⟨name, [parameter], [], none, result⟩ [(parameter, 0)]
-  | several (name first second : String) (rest : List String) (result : SourceExpression) :
-      (first :: second :: rest).Nodup →
-      ScopeProjection ⟨name, first :: second :: rest, [], none, result⟩
-        ((first :: second :: rest).zip (List.range (first :: second :: rest).length))
-
-theorem computed_scope_projection {parameter : String} {slot : Nat}
-    {bindings : List (String × SourceValue)} {scope : List (String × Nat)}
-    (projected : computedLetsScope? parameter slot bindings = some scope) :
-    ComputedScope parameter slot bindings scope := by
-  induction bindings generalizing slot scope with
-  | nil => cases projected; exact .empty _
-  | cons binding rest ih =>
-    rcases binding with ⟨name, value⟩
-    simp only [computedLetsScope?] at projected
-    split at projected
-    · cases projected
-    · rename_i fresh
-      have distinct : name ≠ parameter ∧ name ∉ rest.map (·.1) := by simpa using fresh
-      simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at projected
-      rcases projected with ⟨others, othersProjected, projected⟩
-      cases projected
-      exact .cons distinct.1 distinct.2 (ih othersProjected)
-
-theorem scope_projection {function : SourceFunction} {scope : List (String × Nat)}
-    (projected : function.scope? = some scope) : ScopeProjection function scope := by
-  rcases function with ⟨name, parameters, lets, propagation, result⟩
-  unfold SourceFunction.scope? at projected
-  split at projected <;> simp_all only <;> subst_vars
-  · split at projected
-    · cases projected
-    · cases projected
-      apply ScopeProjection.propagated
-      simp_all
-  · cases projected
-    exact .literal _ _ _ _
-  · split at projected
-    · cases projected
-    · split at projected
-      · cases projected
-      · cases projected
-        apply ScopeProjection.parameterLiteral <;> simp_all
-  · split at projected
-    · split at projected
-      · cases projected
-      · cases projected
-        apply ScopeProjection.computed
-        simp_all
-    · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at projected
-      rcases projected with ⟨bindings, bindingsProjected, projected⟩
-      cases projected
-      exact .computedSeveral _ _ _ _ _ (computed_scope_projection bindingsProjected)
-    · cases projected
-      exact .single _ _ _ (by cases result <;> simp_all [OrdinaryResult])
-  · split at projected
-    · cases projected
-      rename_i first rest nonempty distinct
+theorem record_operand_complete {tokens rest : List Token} {value : RecordOperand}
+    (derivation : RecordOperandSyntax tokens value rest)
+    (boundary : ∀ label more, rest ≠ .dot :: .word label :: more) :
+    parseRecordOperand tokens = some (value, rest) := by
+  cases derivation with
+  | atom atom =>
+    cases atom with
+    | number value rest => simp [parseRecordOperand, parseAtom]
+    | name name rest valid =>
       cases rest with
-      | nil => exact False.elim (nonempty rfl)
-      | cons second others => exact .several _ _ _ _ _ distinct
-    · cases projected
-  · cases projected
+      | nil => simp [parseRecordOperand, parseAtom, valid]
+      | cons head tail =>
+        cases head <;> simp_all [parseRecordOperand, parseAtom]
+  | field target label rest validTarget validLabel =>
+    simp [parseRecordOperand, validTarget, validLabel]
 
+theorem record_value_line_complete {tokens rest : List Token} {value : RecordValue}
+    (derivation : RecordValueSyntax tokens value (.newline :: rest)) :
+    parseRecordValue tokens = some (value, .newline :: rest) := by
+  cases derivation with
+  | operand operand =>
+    have parsed := record_operand_complete operand (by intro label more impossible; cases impossible)
+    simp [parseRecordValue, parsed]
+  | binary left valid right =>
+    have parsedLeft := record_operand_complete left (by intro label more impossible; cases impossible)
+    have parsedRight := record_operand_complete right (by intro label more impossible; cases impossible)
+    simp [parseRecordValue, parsedLeft, valid, parsedRight]
 
-inductive ScopesProjection : List SourceFunction → List (List (String × Nat)) → Prop where
-  | empty : ScopesProjection [] []
-  | cons {function : SourceFunction} {functions : List SourceFunction}
-      {scope : List (String × Nat)} {scopes : List (List (String × Nat))} :
-      ScopeProjection function scope → ScopesProjection functions scopes →
-      ScopesProjection (function :: functions) (scope :: scopes)
+theorem value_consumes_tokens {tokens rest : List Token} {value : SourceValue}
+    (derivation : ValueSyntax tokens value rest) : rest.length < tokens.length := by
+  cases derivation with
+  | atom atom => cases atom <;> simp
+  | binary left valid right => cases left <;> cases right <;> simp <;> omega
 
-theorem scopes_projection {functions : List SourceFunction} {scopes : List (List (String × Nat))}
-    (projected : functions.mapM SourceFunction.scope? = some scopes) : ScopesProjection functions scopes := by
-  induction functions generalizing scopes with
-  | nil => cases projected; exact .empty
-  | cons function rest ih =>
-    rw [List.mapM_cons] at projected
-    simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at projected
-    rcases projected with ⟨scope, scopeProjected, ⟨others, othersProjected, projected⟩⟩
-    cases projected
-    exact .cons (scope_projection scopeProjected) (ih othersProjected)
+theorem record_fields_fit_tokens {tokens rest : List Token} {fields : List (String × SourceValue)}
+    (derivation : RecordFieldsSyntax tokens fields rest) : fields.length ≤ tokens.length := by
+  induction derivation with
+  | single => simp
+  | cons valid value tail ih =>
+    have consumed := value_consumes_tokens value
+    simp_all <;> omega
 
-/-- A witness checker for one module with no imported inputs. The submitted trees and slot
-projections are candidates; both are reconstructed from the original byte list. -/
-def check (bytes : List UInt8) (moduleInputs : List (List UInt8))
-    (functions : List SourceFunction) (scopes : List (List (String × Nat))) : Bool :=
-  moduleInputs.isEmpty && decide (functions.map (·.name)).Nodup &&
-    match parseSourceCodes (bytes.map UInt8.toNat) with
-    | none => false
-    | some parsed => parsed == functions && parsed.mapM SourceFunction.scope? == some scopes
+theorem record_fields_complete {tokens rest : List Token} {fields : List (String × SourceValue)}
+    (derivation : RecordFieldsSyntax tokens fields rest) :
+    ∀ fuel, fields.length ≤ fuel → parseRecordFields fuel tokens = some (fields, rest) := by
+  induction derivation with
+  | @single name value tokens rest valid field =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel =>
+      have parsed := value_syntax_complete field (by intro op more impossible; cases impossible)
+      simp [parseRecordFields, valid, parsed]
+  | @cons name value tokens afterValue rest others valid field tail ih =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel =>
+      have bound : others.length ≤ fuel := by simp at enough; omega
+      have parsed := value_syntax_complete field (by intro op more impossible; cases impossible)
+      simp [parseRecordFields, valid, parsed, ih fuel bound]
 
-/-- Accepted bytes have a complete derivation in the independent grammar, including decimal
-interpretation and ordered propagation targets; every submitted slot table has an independent
-projection derivation. This statement concerns the Lean grammar, not Rust parser agreement. -/
-theorem check_sound {bytes : List UInt8} {moduleInputs : List (List UInt8)}
+theorem record_let_complete {tokens rest : List Token} {target : String}
+    {fields : List (String × SourceValue)} (derivation : RecordLetSyntax tokens target fields rest) :
+    parseRecordLet tokens = some ((target, fields), rest) := by
+  cases derivation with
+  | @record target fields tokens rest valid fieldSyntax =>
+    have bound := record_fields_fit_tokens fieldSyntax
+    have parsed := record_fields_complete fieldSyntax (tokens.length + 1) (by omega)
+    simp [parseRecordLet, valid, parsed]
+
+theorem arguments_fit_tokens {tokens rest : List Token} {arguments : List SourceAtom}
+    (derivation : ArgumentsSyntax tokens arguments rest) : arguments.length ≤ tokens.length := by
+  induction derivation with
+  | empty => simp
+  | single first => cases first <;> simp
+  | cons first tail nonempty ih => cases first <;> simp_all <;> omega
+
+theorem parameters_fit_tokens {tokens rest : List Token} {parameters : List String}
+    (derivation : ParametersSyntax tokens parameters rest) : parameters.length ≤ tokens.length := by
+  induction derivation with
+  | empty => simp
+  | single valid => simp
+  | cons valid tail nonempty ih => simp_all <;> omega
+
+theorem argument_list_complete {tokens rest : List Token} {arguments : List SourceAtom}
+    (derivation : ArgumentsSyntax tokens arguments rest) (nonempty : arguments ≠ []) :
+    ∀ fuel, arguments.length ≤ fuel → parseArgumentList fuel tokens = some (arguments, rest) := by
+  induction derivation with
+  | empty rest => contradiction
+  | @single tokens rest atom first =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel => simp [parseArgumentList, atom_syntax_complete first]
+  | @cons tokens afterFirst rest atom others first tail othersNonempty ih =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel =>
+      have bound : others.length ≤ fuel := by simp at enough; omega
+      simp [parseArgumentList, atom_syntax_complete first, ih othersNonempty fuel bound]
+
+theorem arguments_complete {tokens rest : List Token} {arguments : List SourceAtom}
+    (derivation : ArgumentsSyntax tokens arguments rest) :
+    ∀ fuel, arguments.length ≤ fuel → parseArguments fuel tokens = some (arguments, rest) := by
+  intro fuel enough
+  cases derivation with
+  | empty rest => rfl
+  | @single tokens rest atom first =>
+    have parsed := argument_list_complete (ArgumentsSyntax.single first) (by simp) fuel enough
+    cases first <;> simpa [parseArguments] using parsed
+  | @cons tokens afterFirst rest atom others first tail othersNonempty =>
+    have parsed := argument_list_complete (ArgumentsSyntax.cons first tail othersNonempty) (by simp) fuel enough
+    cases first <;> simpa [parseArguments] using parsed
+
+theorem parameter_list_complete {tokens rest : List Token} {parameters : List String}
+    (derivation : ParametersSyntax tokens parameters rest) (nonempty : parameters ≠ []) :
+    ∀ fuel, parameters.length ≤ fuel → parseParameterList fuel tokens = some (parameters, rest) := by
+  induction derivation with
+  | empty rest => contradiction
+  | @single name rest valid =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel => simp [parseParameterList, valid]
+  | @cons name tokens rest others valid tail othersNonempty ih =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel =>
+      have bound : others.length ≤ fuel := by simp at enough; omega
+      simp [parseParameterList, valid, ih othersNonempty fuel bound]
+
+theorem parameters_complete {tokens rest : List Token} {parameters : List String}
+    (derivation : ParametersSyntax tokens parameters rest) :
+    ∀ fuel, parameters.length ≤ fuel → parseParameters fuel tokens = some (parameters, rest) := by
+  intro fuel enough
+  cases derivation with
+  | empty rest => rfl
+  | @single name rest valid =>
+    simpa [parseParameters] using parameter_list_complete (ParametersSyntax.single valid) (by simp) fuel enough
+  | @cons name tokens rest others valid tail othersNonempty =>
+    simpa [parseParameters] using parameter_list_complete (ParametersSyntax.cons valid tail othersNonempty) (by simp) fuel enough
+
+theorem expression_line_complete {tokens rest : List Token} {expression : SourceExpression}
+    (derivation : ExpressionSyntax tokens expression (.newline :: rest)) :
+    parseExpression tokens = some (expression, .newline :: rest) := by
+  cases derivation with
+  | value value =>
+    cases value with
+    | atom atom => cases atom <;> simp_all [parseExpression, parseAtom, isKeyword]
+    | binary left valid right =>
+      cases left <;> cases right <;> simp_all [parseExpression, parseAtom, isKeyword]
+  | comparison left valid right =>
+    cases left <;> cases right <;> simp_all [parseExpression, parseAtom, isKeyword]
+  | @call name ts _ arguments valid notOk notErr args =>
+    have parsed := arguments_complete args (ts.length + 1) (by have := arguments_fit_tokens args; omega)
+    unfold parseExpression
+    split <;> simp_all [isKeyword]
+  | ok value =>
+    have parsed := value_syntax_complete value (by intro op more impossible; cases impossible)
+    simp [parseExpression, parseConstructor, parsed]
+  | err value =>
+    have parsed := value_syntax_complete value (by intro op more impossible; cases impossible)
+    simp [parseExpression, parseConstructor, parsed]
+  | conditional left valid right thenValue elseValue =>
+    have parsedThen := value_syntax_complete thenValue (by intro op more impossible; cases impossible)
+    have parsedElse := value_syntax_complete elseValue (by intro op more impossible; cases impossible)
+    simp [parseExpression, atom_syntax_complete left, valid, atom_syntax_complete right, parsedThen, parsedElse]
+
+def beginsLiteralLet : List Token → Bool
+  | .word keyword :: .word _ :: .equals :: .number _ :: .newline :: _ =>
+      keyword == "let" || keyword == "var"
+  | _ => false
+
+theorem lets_complete {tokens rest : List Token} {lets : List (String × Nat)} {vars : List String}
+    (derivation : LetsSyntax tokens lets vars rest) (boundary : beginsLiteralLet rest = false) :
+    ∀ fuel, lets.length < fuel → parseLets fuel tokens = some (lets, vars, rest) := by
+  induction derivation with
+  | empty tokens =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel =>
+      unfold beginsLiteralLet at boundary
+      unfold parseLets
+      split <;> simp_all
+  | @immutable name value tokens rest lets vars tail ih =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel =>
+      have bound : lets.length < fuel := by simp at enough; omega
+      simp [parseLets, ih boundary fuel bound]
+  | @mutable name value tokens rest lets vars tail ih =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel =>
+      have bound : lets.length < fuel := by simp at enough; omega
+      simp [parseLets, ih boundary fuel bound]
+
+def ComputedBoundary (tokens : List Token) : Prop :=
+  ∀ name op left right valueTokens after,
+    tokens = .word "let" :: .word name :: .equals :: valueTokens →
+    isKeyword name = false →
+    ValueSyntax valueTokens (.binary op left right) (.newline :: after) → False
+
+theorem computed_complete {tokens rest : List Token} {bindings : List (String × SourceValue)}
+    (derivation : ComputedSyntax tokens bindings rest) (boundary : ComputedBoundary rest) :
+    ∀ fuel, bindings.length < fuel → parseComputedLets fuel tokens = some (bindings, rest) := by
+  induction derivation with
+  | empty tokens =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel =>
+      unfold parseComputedLets
+      split
+      · rename_i tail name same
+        split
+        · rfl
+        · rename_i valid
+          split
+          · rename_i op left right after parsed
+            exfalso
+            exact boundary name op left right same after rfl (by simpa using valid) (value_syntax parsed)
+          · rfl
+      · rfl
+  | @cons name op left right tokens afterValue rest others valid value tail ih =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel =>
+      have bound : others.length < fuel := by simp at enough; omega
+      have parsed := value_syntax_complete value (by intro op more impossible; cases impossible)
+      simp [parseComputedLets, valid, parsed, ih boundary fuel bound]
+
+theorem lets_fit_tokens {tokens rest : List Token} {lets : List (String × Nat)} {vars : List String}
+    (derivation : LetsSyntax tokens lets vars rest) : lets.length ≤ tokens.length := by
+  induction derivation with
+  | empty => simp
+  | immutable tail ih => simp_all <;> omega
+  | mutable tail ih => simp_all <;> omega
+
+theorem computed_fit_tokens {tokens rest : List Token} {bindings : List (String × SourceValue)}
+    (derivation : ComputedSyntax tokens bindings rest) : bindings.length ≤ tokens.length := by
+  induction derivation with
+  | empty => simp
+  | cons valid value tail ih =>
+    have consumed := value_consumes_tokens value
+    simp_all <;> omega
+
+theorem propagation_complete {tokens rest : List Token} {propagation : Option SourcePropagation}
+    (derivation : PropagationSyntax tokens propagation rest)
+    (boundary : propagation = none → ∀ target callee more,
+      tokens ≠ .word "let" :: .word target :: .equals :: .word callee :: .leftParen :: more) :
+    parsePropagation tokens = some (propagation, rest) := by
+  cases derivation with
+  | empty tokens =>
+    unfold parsePropagation
+    split
+    · rename_i after target callee same
+      exact False.elim (boundary rfl target callee same rfl)
+    · rfl
+  | @call target callee tokens rest arguments validTarget validCallee args =>
+    have bound := arguments_fit_tokens args
+    have parsed := arguments_complete args (tokens.length + 1) (by omega)
+    simp [parsePropagation, validTarget, validCallee, parsed]
+
+theorem assignment_complete {vars : List String} {tokens rest : List Token}
+    {assignment : Option (String × SourceValue)}
+    (derivation : AssignmentSyntax vars tokens assignment rest)
+    (boundary : assignment = none → ∀ target more, tokens ≠ .word target :: .equals :: more) :
+    parseAssignment vars tokens = some (assignment, rest) := by
+  cases derivation with
+  | empty tokens =>
+    unfold parseAssignment
+    split
+    · rename_i more target same
+      exact False.elim (boundary rfl target same rfl)
+    · rfl
+  | assign member value =>
+    have parsed := value_syntax_complete value (by intro op more impossible; cases impossible)
+    simp [parseAssignment, List.contains_iff_mem, member, parsed]
+
+theorem record_body_complete {name parameter target : String} {fields : List (String × SourceValue)}
+    {value : RecordValue} {tokens afterLet afterValue rest : List Token}
+    (record : RecordLetSyntax tokens target fields (.word "return" :: afterLet))
+    (returned : RecordValueSyntax afterLet value afterValue)
+    (admitted : recordLocalAdmitted parameter target fields value = true)
+    (closing : ClosingSyntax afterValue rest) :
+    parseRecordBody .integer name [parameter] tokens =
+      some (⟨name, [parameter], [], none, .recordLocal target fields value⟩, rest) := by
+  have parsedRecord := record_let_complete record
+  cases closing with
+  | endOfInput =>
+    have parsedValue := record_value_line_complete returned
+    simp [parseRecordBody, parsedRecord, parsedValue, admitted]
+  | more rest =>
+    have parsedValue := record_value_line_complete returned
+    simp [parseRecordBody, parsedRecord, parsedValue, admitted]
+
+theorem assigned_result_complete {assignment : Option (String × SourceValue)}
+    {returned result : SourceExpression} (derivation : AssignedResult assignment returned result) :
+    attachAssignment assignment returned = some result := by
+  cases derivation <;> rfl
+
+theorem computed_result_complete {bindings : List (String × SourceValue)}
+    {returned result : SourceExpression} (derivation : ComputedResult bindings returned result) :
+    buildComputedResult bindings returned = some result := by
+  cases derivation <;> rfl
+
+theorem return_type_complete {tokens rest : List Token} {shape : ResultShape}
+    (derivation : ReturnTypeSyntax tokens shape rest) :
+    parseReturnType tokens = some (shape, rest) := by
+  cases derivation <;> rfl
+
+theorem ordinary_body_complete {shape : ResultShape} {name : String} {parameters : List String}
+    {tokens afterLets afterComputed afterPropagation afterAssignment expressionTokens closing rest : List Token}
+    {lets : List (String × Nat)} {vars : List String} {computed : List (String × SourceValue)}
+    {propagation : Option SourcePropagation} {assignment : Option (String × SourceValue)}
+    {returned assigned result : SourceExpression}
+    (literalSyntax : LetsSyntax tokens lets vars afterLets)
+    (computedSyntax : ComputedSyntax afterLets computed afterComputed)
+    (propagationSyntax : PropagationSyntax afterComputed propagation afterPropagation)
+    (assignmentSyntax : AssignmentSyntax vars afterPropagation assignment afterAssignment)
+    (propagationAllowed : PropagationAllowed parameters lets assignment shape propagation)
+    (computedAllowed : ComputedAllowed parameters lets assignment propagation shape computed)
+    (returnLine : afterAssignment = .word "return" :: expressionTokens)
+    (expressionSyntax : ExpressionSyntax expressionTokens returned closing)
+    (assignedSyntax : AssignedResult assignment returned assigned)
+    (computedResult : ComputedResult computed assigned result)
+    (resultAllowed : admitsResult shape result.shape = true)
+    (fresh : ∀ found, propagation = some found → found.target ∉ parameters)
+    (closingSyntax : ClosingSyntax closing rest)
+    (literalBoundary : beginsLiteralLet afterLets = false)
+    (computedBoundary : ComputedBoundary afterComputed)
+    (propagationBoundary : propagation = none → ∀ target callee more,
+      afterComputed ≠ .word "let" :: .word target :: .equals :: .word callee :: .leftParen :: more)
+    (assignmentBoundary : assignment = none → ∀ target more,
+      afterPropagation ≠ .word target :: .equals :: more) :
+    parseOrdinaryFunctionBody shape name parameters tokens =
+      some (⟨name, parameters, lets, propagation, result⟩, rest) := by
+  have parsedLets := lets_complete literalSyntax literalBoundary (tokens.length + 1)
+    (by have := lets_fit_tokens literalSyntax; omega)
+  have parsedComputed := computed_complete computedSyntax computedBoundary (afterLets.length + 1)
+    (by have := computed_fit_tokens computedSyntax; omega)
+  have parsedPropagation := propagation_complete propagationSyntax propagationBoundary
+  have parsedAssignment := assignment_complete assignmentSyntax assignmentBoundary
+  have parsedAssigned := assigned_result_complete assignedSyntax
+  have parsedResult := computed_result_complete computedResult
+  cases closingSyntax <;> have parsedExpression := expression_line_complete expressionSyntax <;>
+    cases propagation <;> cases computed
+  all_goals simp only [PropagationAllowed, ComputedAllowed, Option.some_ne_none, false_and, and_false,
+      true_and, and_true] at propagationAllowed computedAllowed
+  all_goals try contradiction
+  all_goals try rcases propagationAllowed with ⟨rfl, rfl, rfl, pLen⟩
+  all_goals try rcases computedAllowed with ⟨rfl, rfl, rfl, cLen, cBindings⟩
+  all_goals simp [parseOrdinaryFunctionBody, parsedLets, parsedComputed, parsedPropagation,
+      parsedAssignment, returnLine, parsedExpression, parsedAssigned, parsedResult,
+      resultAllowed, fresh, List.contains_iff_mem]
+  all_goals try assumption
+  all_goals constructor <;> assumption
+
+theorem assignment_boundary_from_return {vars : List String} {tokens afterAssignment expressionTokens : List Token}
+    {assignment : Option (String × SourceValue)}
+    (derivation : AssignmentSyntax vars tokens assignment afterAssignment)
+    (returnLine : afterAssignment = .word "return" :: expressionTokens)
+    {returned : SourceExpression} {closing : List Token}
+    (expressionSyntax : ExpressionSyntax expressionTokens returned closing) :
+    assignment = none → ∀ target more, tokens ≠ .word target :: .equals :: more := by
+  cases derivation with
+  | empty tokens =>
+    intro _ target more same
+    rw [returnLine] at same
+    cases same
+    cases expressionSyntax with
+    | value value =>
+      cases value with
+      | atom atom => cases atom
+      | binary left valid right => cases left
+    | comparison left valid right => cases left
+  | assign member value => simp
+
+theorem propagation_boundary_from_return {vars : List String}
+    {tokens afterPropagation afterAssignment expressionTokens : List Token}
+    {propagation : Option SourcePropagation} {assignment : Option (String × SourceValue)}
+    (propagationSyntax : PropagationSyntax tokens propagation afterPropagation)
+    (assignmentSyntax : AssignmentSyntax vars afterPropagation assignment afterAssignment)
+    (returnLine : afterAssignment = .word "return" :: expressionTokens) :
+    propagation = none → ∀ target callee more,
+      tokens ≠ .word "let" :: .word target :: .equals :: .word callee :: .leftParen :: more := by
+  cases propagationSyntax with
+  | empty tokens =>
+    intro _ target callee more same
+    cases assignmentSyntax with
+    | empty => rw [returnLine] at same; simp at same
+    | assign member value => cases same
+  | call validTarget validCallee args => simp
+
+theorem computed_boundary_from_return {vars : List String}
+    {tokens afterPropagation afterAssignment expressionTokens : List Token}
+    {propagation : Option SourcePropagation} {assignment : Option (String × SourceValue)}
+    (propagationSyntax : PropagationSyntax tokens propagation afterPropagation)
+    (assignmentSyntax : AssignmentSyntax vars afterPropagation assignment afterAssignment)
+    (returnLine : afterAssignment = .word "return" :: expressionTokens) :
+    ComputedBoundary tokens := by
+  intro name op left right valueTokens after same valid value
+  cases propagationSyntax with
+  | empty tokens =>
+    cases assignmentSyntax with
+    | empty => rw [returnLine] at same; simp at same
+    | assign member value => cases same
+  | call validTarget validCallee args =>
+    simp only [List.cons.injEq, Token.word.injEq, true_and] at same
+    rcases same with ⟨_, _, _, _, rfl⟩
+    cases value with
+    | binary first valid second => cases first
+
+theorem literal_boundary_from_return {vars : List String}
+    {tokens afterComputed afterPropagation afterAssignment expressionTokens : List Token}
+    {bindings : List (String × SourceValue)} {propagation : Option SourcePropagation}
+    {assignment : Option (String × SourceValue)}
+    (computedSyntax : ComputedSyntax tokens bindings afterComputed)
+    (propagationSyntax : PropagationSyntax afterComputed propagation afterPropagation)
+    (assignmentSyntax : AssignmentSyntax vars afterPropagation assignment afterAssignment)
+    (returnLine : afterAssignment = .word "return" :: expressionTokens) :
+    beginsLiteralLet tokens = false := by
+  cases computedSyntax with
+  | empty tokens =>
+    cases propagationSyntax with
+    | empty =>
+      cases assignmentSyntax with
+      | empty =>
+        rw [returnLine]
+        unfold beginsLiteralLet
+        split
+        · rename_i tail keyword label value same
+          simp only [List.cons.injEq, Token.word.injEq, true_and] at same
+          rcases same with ⟨rfl, _⟩
+          decide
+        · rfl
+      | assign member value => simp [beginsLiteralLet]
+    | call validTarget validCallee args => simp [beginsLiteralLet]
+  | cons valid value tail =>
+    cases value with
+    | binary first valid right => cases first <;> simp [beginsLiteralLet]
+
+theorem ordinary_body_not_record {vars : List String}
+    {tokens afterLets afterComputed afterPropagation afterAssignment expressionTokens : List Token}
+    {lets : List (String × Nat)} {bindings : List (String × SourceValue)}
+    {propagation : Option SourcePropagation} {assignment : Option (String × SourceValue)}
+    (literalSyntax : LetsSyntax tokens lets vars afterLets)
+    (computedSyntax : ComputedSyntax afterLets bindings afterComputed)
+    (propagationSyntax : PropagationSyntax afterComputed propagation afterPropagation)
+    (assignmentSyntax : AssignmentSyntax vars afterPropagation assignment afterAssignment)
+    (returnLine : afterAssignment = .word "return" :: expressionTokens) :
+    ∀ target more, tokens ≠ .word "let" :: .word target :: .equals :: .leftBrace :: more := by
+  intro target more same
+  cases literalSyntax with
+  | empty =>
+    cases computedSyntax with
+    | empty =>
+      cases propagationSyntax with
+      | empty =>
+        cases assignmentSyntax with
+        | empty => rw [returnLine] at same; simp at same
+        | assign member value => cases same
+      | call validTarget validCallee args => cases same
+    | cons valid value tail =>
+      simp only [List.cons.injEq, Token.word.injEq, true_and] at same
+      rcases same with ⟨_, rfl⟩
+      cases value with
+      | binary left valid right => cases left
+  | immutable tail => cases same
+  | mutable tail => simp at same
+
+theorem body_syntax_complete {shape : ResultShape} {name : String} {parameters : List String}
+    {tokens rest : List Token} {function : SourceFunction}
+    (derivation : BodySyntax shape name parameters tokens function rest) :
+    parseFunctionBody shape name parameters tokens = some (function, rest) := by
+  cases derivation with
+  | body literal computed propagation assignment propAllowed compAllowed returnLine expression assigned result resultAllowed fresh closing =>
+    have parsed := ordinary_body_complete (name := name) literal computed propagation assignment propAllowed compAllowed
+      returnLine expression assigned result resultAllowed fresh closing
+      (literal_boundary_from_return computed propagation assignment returnLine)
+      (computed_boundary_from_return propagation assignment returnLine)
+      (propagation_boundary_from_return propagation assignment returnLine)
+      (assignment_boundary_from_return assignment returnLine expression)
+    unfold parseFunctionBody
+    split
+    · rename_i more target same
+      exact False.elim (ordinary_body_not_record literal computed propagation assignment returnLine target same rfl)
+    · exact parsed
+  | record shape parameters record returned admitted closing =>
+    subst shape
+    subst parameters
+    have parsed := record_body_complete (name := name) record returned admitted closing
+    cases record with
+    | record valid fields => simpa [parseFunctionBody] using parsed
+
+theorem function_syntax_complete {tokens rest : List Token} {function : SourceFunction}
+    (derivation : FunctionSyntax tokens function rest) :
+    parseFunction tokens = some (function, rest) := by
+  cases derivation with
+  | @function name parameters shape tokens afterParameters bodyTokens rest function params result body =>
+    have bound := parameters_fit_tokens params
+    have parsedParameters := parameters_complete params (tokens.length + 1) (by omega)
+    have parsedType := return_type_complete result
+    have parsedBody := body_syntax_complete body
+    simp [parseFunction, parsedParameters, parsedType, parsedBody]
+
+theorem functions_syntax_complete {tokens : List Token} {functions : List SourceFunction}
+    (derivation : FunctionsSyntax tokens functions) :
+    ∀ fuel, functions.length < fuel → parseFunctions fuel tokens = some functions := by
+  induction derivation with
+  | empty =>
+    intro fuel enough
+    cases fuel <;> rfl
+  | @newline tokens functions tail ih =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel =>
+      have parsed := ih (fuel + 1) enough
+      cases tokens with
+      | nil => simpa [parseFunctions, skipNewlines] using parsed
+      | cons token tokens =>
+        simpa [parseFunctions, skipNewlines] using parsed
+  | @cons tokens rest function functions first tail ih =>
+    intro fuel enough
+    cases fuel with
+    | zero => simp at enough
+    | succ fuel =>
+      have bound : functions.length < fuel := by simp at enough; omega
+      have parsed := function_syntax_complete first
+      cases first with
+      | function params result body =>
+        simp [parseFunctions, skipNewlines, parsed, ih fuel bound]
+
+theorem atom_consumes_tokens {tokens rest : List Token} {atom : SourceAtom}
+    (derivation : AtomSyntax tokens atom rest) : rest.length < tokens.length := by
+  cases derivation <;> simp
+
+theorem arguments_consume_tokens {tokens rest : List Token} {arguments : List SourceAtom}
+    (derivation : ArgumentsSyntax tokens arguments rest) : rest.length < tokens.length := by
+  induction derivation with
+  | empty => simp
+  | single first => cases first <;> simp <;> omega
+  | cons first tail nonempty ih => cases first <;> simp_all <;> omega
+
+theorem expression_consumes_tokens {tokens rest : List Token} {expression : SourceExpression}
+    (derivation : ExpressionSyntax tokens expression rest) : rest.length < tokens.length := by
+  cases derivation with
+  | value value => exact value_consumes_tokens value
+  | comparison left valid right =>
+    have l := atom_consumes_tokens left
+    have r := atom_consumes_tokens right
+    simp at l
+    omega
+  | call valid notOk notErr args =>
+    have length := arguments_consume_tokens args
+    simp
+    omega
+  | ok value =>
+    have length := value_consumes_tokens value
+    simp at length ⊢
+    omega
+  | err value =>
+    have length := value_consumes_tokens value
+    simp at length ⊢
+    omega
+  | conditional left valid right thenValue elseValue =>
+    have a := atom_consumes_tokens left
+    have b := atom_consumes_tokens right
+    have c := value_consumes_tokens thenValue
+    have d := value_consumes_tokens elseValue
+    simp at a b c d ⊢
+    omega
+
+theorem parameters_consume_tokens {tokens rest : List Token} {parameters : List String}
+    (derivation : ParametersSyntax tokens parameters rest) : rest.length ≤ tokens.length := by
+  induction derivation with
+  | empty => simp
+  | single valid => simp <;> omega
+  | cons valid tail nonempty ih => simp_all <;> omega
+
+theorem lets_consume_tokens {tokens rest : List Token} {lets : List (String × Nat)} {vars : List String}
+    (derivation : LetsSyntax tokens lets vars rest) : rest.length ≤ tokens.length := by
+  induction derivation with
+  | empty => simp
+  | immutable tail ih => simp_all <;> omega
+  | mutable tail ih => simp_all <;> omega
+
+theorem computed_consume_tokens {tokens rest : List Token} {bindings : List (String × SourceValue)}
+    (derivation : ComputedSyntax tokens bindings rest) : rest.length ≤ tokens.length := by
+  induction derivation with
+  | empty => simp
+  | cons valid value tail ih =>
+    have consumed := value_consumes_tokens value
+    simp_all <;> omega
+
+theorem propagation_consumes_tokens {tokens rest : List Token} {propagation : Option SourcePropagation}
+    (derivation : PropagationSyntax tokens propagation rest) : rest.length ≤ tokens.length := by
+  cases derivation with
+  | empty => simp
+  | call validTarget validCallee args =>
+    have consumed := arguments_consume_tokens args
+    simp at consumed ⊢
+    omega
+
+theorem assignment_consumes_tokens {vars : List String} {tokens rest : List Token}
+    {assignment : Option (String × SourceValue)}
+    (derivation : AssignmentSyntax vars tokens assignment rest) : rest.length ≤ tokens.length := by
+  cases derivation with
+  | empty => simp
+  | assign member value =>
+    have consumed := value_consumes_tokens value
+    simp at consumed ⊢
+    omega
+
+theorem record_operand_consumes_tokens {tokens rest : List Token} {value : RecordOperand}
+    (derivation : RecordOperandSyntax tokens value rest) : rest.length < tokens.length := by
+  cases derivation with
+  | atom atom => exact atom_consumes_tokens atom
+  | field => simp <;> omega
+
+theorem record_value_consumes_tokens {tokens rest : List Token} {value : RecordValue}
+    (derivation : RecordValueSyntax tokens value rest) : rest.length < tokens.length := by
+  cases derivation with
+  | operand operand => exact record_operand_consumes_tokens operand
+  | binary left valid right =>
+    have a := record_operand_consumes_tokens left
+    have b := record_operand_consumes_tokens right
+    simp at a
+    omega
+
+theorem record_fields_consume_tokens {tokens rest : List Token} {fields : List (String × SourceValue)}
+    (derivation : RecordFieldsSyntax tokens fields rest) : rest.length < tokens.length := by
+  induction derivation with
+  | single valid value =>
+    have consumed := value_consumes_tokens value
+    simp at consumed ⊢
+    omega
+  | cons valid value tail ih =>
+    have consumed := value_consumes_tokens value
+    simp at consumed ⊢
+    omega
+
+theorem record_let_consumes_tokens {tokens rest : List Token} {target : String}
+    {fields : List (String × SourceValue)} (derivation : RecordLetSyntax tokens target fields rest) :
+    rest.length < tokens.length := by
+  cases derivation with
+  | record valid fields =>
+    have consumed := record_fields_consume_tokens fields
+    simp at consumed ⊢
+    omega
+
+theorem closing_consumes_tokens {tokens rest : List Token}
+    (derivation : ClosingSyntax tokens rest) : rest.length < tokens.length := by
+  cases derivation <;> simp <;> omega
+
+theorem body_consumes_tokens {shape : ResultShape} {name : String} {parameters : List String}
+    {tokens rest : List Token} {function : SourceFunction}
+    (derivation : BodySyntax shape name parameters tokens function rest) : rest.length < tokens.length := by
+  cases derivation with
+  | body literal computed propagation assignment propAllowed compAllowed returnLine expression assigned result resultAllowed fresh closing =>
+    have a := lets_consume_tokens literal
+    have b := computed_consume_tokens computed
+    have c := propagation_consumes_tokens propagation
+    have d := assignment_consumes_tokens assignment
+    have e := expression_consumes_tokens expression
+    have f := closing_consumes_tokens closing
+    simp [returnLine] at d
+    omega
+  | record shape parameters record returned admitted closing =>
+    have a := record_let_consumes_tokens record
+    have b := record_value_consumes_tokens returned
+    have c := closing_consumes_tokens closing
+    simp at a
+    omega
+
+theorem function_consumes_tokens {tokens rest : List Token} {function : SourceFunction}
+    (derivation : FunctionSyntax tokens function rest) : rest.length < tokens.length := by
+  cases derivation with
+  | function params result body =>
+    have a := parameters_consume_tokens params
+    have b := body_consumes_tokens body
+    cases result <;> simp at a ⊢ <;> omega
+
+theorem functions_fit_tokens {tokens : List Token} {functions : List SourceFunction}
+    (derivation : FunctionsSyntax tokens functions) : functions.length ≤ tokens.length := by
+  induction derivation with
+  | empty => simp
+  | newline tail ih => simp_all <;> omega
+  | cons first tail ih =>
+    have consumed := function_consumes_tokens first
+    simp only [List.length_cons]
+    omega
+
+theorem functions_syntax_complete_with_token_fuel {tokens : List Token} {functions : List SourceFunction}
+    (derivation : FunctionsSyntax tokens functions) :
+    parseFunctions (tokens.length + 1) tokens = some functions := by
+  apply functions_syntax_complete derivation
+  have bound := functions_fit_tokens derivation
+  omega
+
+theorem functions_in_order_complete {earlier functions : List SourceFunction}
+    (derivation : FunctionsInOrder earlier functions) : functionsAdmitted.go earlier functions = true := by
+  induction derivation with
+  | empty => rfl
+  | @cons earlier function rest allowed tail ih =>
+    simp only [functionsAdmitted.go, Bool.and_eq_true]
+    refine ⟨?_, ih⟩
+    cases found : function.propagation with
+    | none => simp [found]
+    | some propagation =>
+      obtain ⟨callee, foundCallee, callable, arity⟩ := allowed propagation found
+      simp [found, foundCallee, callable, arity]
+
+theorem record_calls_in_order_complete {earlier functions : List SourceFunction}
+    (derivation : RecordCallsInOrder earlier functions) : functionsAvoidRecordCalls.go earlier functions = true := by
+  induction derivation with
+  | empty => rfl
+  | @cons earlier function rest allowed tail ih =>
+    simp only [functionsAvoidRecordCalls.go, Bool.and_eq_true]
+    refine ⟨?_, ih⟩
+    cases result : function.result <;> simp only [result]
+    case call callee arguments =>
+      cases found : earlier.find? (fun previous => previous.name == callee) with
+      | none => simp [found]
+      | some previous => simp [found, allowed callee arguments previous result found]
+
+theorem record_calls_anywhere_complete {functions : List SourceFunction}
+    (derivation : RecordCallsAnywhere functions) : functionsAvoidRecordCallsAnywhere functions = true := by
+  unfold functionsAvoidRecordCallsAnywhere
+  apply List.all_eq_true.mpr
+  intro caller member
+  cases result : caller.result <;> simp only [result]
+  case call callee arguments =>
+    apply List.all_eq_true.mpr
+    intro found foundMember
+    by_cases same : found.name = callee
+    · simp [same, derivation caller member callee arguments result found foundMember same]
+    · simp [same]
+
+theorem quote_byte_outside_domain : ¬ Domain [34] [] := by
+  intro domain
+  obtain ⟨functions, scopes, admitted⟩ := domain
+  rcases admitted with ⟨_, _, _, _, _, _, tokens, lexical, _⟩
+  have parsed := tokenizer_complete lexical
+  simp [tokenize, isDigitCode, isWordStartCode] at parsed
+
+theorem constructor_is_not_an_ordinary_call :
+    ¬ ExpressionSyntax [.word "Ok", .leftParen, .word "x", .rightParen]
+        (.call "Ok" [.var "x"]) [] ∧
+      parseExpression [.word "Ok", .leftParen, .word "x", .rightParen] =
+        some (.constructed true (.atom (.var "x")), []) := by
+  constructor
+  · intro derivation
+    have callName {tokens rest : List Token} {name : String} {arguments : List SourceAtom}
+        (parsed : ExpressionSyntax tokens (.call name arguments) rest) : name ≠ "Ok" := by
+      cases parsed with
+      | call _ notOk _ _ => exact notOk
+    exact callName derivation rfl
+  · decide +kernel
+
+theorem computed_scope_complete {parameter : String} {slot : Nat}
+    {bindings : List (String × SourceValue)} {scope : List (String × Nat)}
+    (projection : ComputedScope parameter slot bindings scope) :
+    computedLetsScope? parameter slot bindings = some scope := by
+  induction projection with
+  | empty => rfl
+  | cons distinct fresh tail ih =>
+    simp [computedLetsScope?, distinct, fresh, ih]
+
+theorem scope_projection_complete {function : SourceFunction} {scope : List (String × Nat)}
+    (projection : ScopeProjection function scope) : function.scope? = some scope := by
+  cases projection with
+  | record name parameter target fields value distinct =>
+    simp [SourceFunction.scope?, distinct]
+  | propagated name parameter propagation result distinct =>
+    simp [SourceFunction.scope?, distinct]
+  | literal => rfl
+  | parameterLiteral name parameter localName value result unassigned distinct =>
+    simp [SourceFunction.scope?, unassigned, distinct]
+  | computed name parameter localName value result distinct =>
+    simp [SourceFunction.scope?, distinct]
+  | computedSeveral name parameter bindings result scope projected =>
+    simp [SourceFunction.scope?, computed_scope_complete projected]
+  | single name parameter result ordinary =>
+    cases result <;> simp_all [SourceFunction.scope?, OrdinaryResult]
+  | several name first second rest result distinct =>
+    simp [SourceFunction.scope?, distinct]
+
+theorem scopes_projection_complete {functions : List SourceFunction}
+    {scopes : List (List (String × Nat))} (projection : ScopesProjection functions scopes) :
+    functions.mapM SourceFunction.scope? = some scopes := by
+  induction projection with
+  | empty => rfl
+  | cons head tail ih =>
+    simp [List.mapM_cons, scope_projection_complete head, ih]
+
+theorem declarative_domain_complete {bytes : List UInt8} {moduleInputs : List (List UInt8)}
+    {functions : List SourceFunction} {scopes : List (List (String × Nat))}
+    (domain : DeclarativeDomain bytes moduleInputs functions scopes) :
+    check bytes moduleInputs functions scopes = true := by
+  rcases domain with ⟨rfl, adjacency, decimal, distinct, names, projection,
+    tokens, lexical, grammar, order, records, anywhere, words⟩
+  have tokenized := tokenizer_complete lexical
+  simp only [List.length_map] at tokenized
+  have fuelBound := functions_fit_tokens grammar
+  have parsed := functions_syntax_complete grammar (tokens.length + 1) (by omega)
+  have ordered := functions_in_order_complete order
+  have recordOrdered := record_calls_in_order_complete records
+  have recordAnywhere := record_calls_anywhere_complete anywhere
+  have projected := scopes_projection_complete projection
+  simp [check, adjacency, decimal, supportedWords, tokenized, words, names, distinct,
+    parseSourceCodes, parsed, functionsAdmitted, ordered, functionsAvoidRecordCalls,
+    recordOrdered, recordAnywhere, projected]
+
+theorem decimal_step_preserves_failure (state : Nat × Bool) (code : Nat)
+    (successful : (decimalRunStep state code).2 = true) : state.2 = true := by
+  unfold decimalRunStep at successful
+  split at successful
+  · simp only [Bool.and_eq_true] at successful
+    exact successful.1
+  · exact successful
+
+theorem decimal_fold_preserves_failure (codes : List Nat) (state : Nat × Bool)
+    (successful : (codes.foldl decimalRunStep state).2 = true) : state.2 = true := by
+  induction codes generalizing state with
+  | nil => exact successful
+  | cons code rest ih =>
+    apply decimal_step_preserves_failure state code
+    exact ih (decimalRunStep state code) successful
+
+theorem decimal_digits_fold_value (digits : List Nat) (value : Nat) (ok : Bool)
+    (decimal : digits.all isDigitCode = true) :
+    (digits.foldl decimalRunStep (value, ok)).1 =
+      digits.foldl (fun current digit => current * 10 + (digit - 48)) value := by
+  induction digits generalizing value ok with
+  | nil => rfl
+  | cons digit rest ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at decimal
+    simp only [List.foldl_cons, decimalRunStep, decimal.1, ↓reduceIte]
+    exact ih _ _ decimal.2
+
+theorem decimal_digits_fold_monotone (digits : List Nat) (left right : Nat)
+    (ordered : left ≤ right) :
+    digits.foldl (fun current digit => current * 10 + (digit - 48)) left ≤
+      digits.foldl (fun current digit => current * 10 + (digit - 48)) right := by
+  induction digits generalizing left right with
+  | nil => exact ordered
+  | cons digit rest ih =>
+    simp only [List.foldl_cons]
+    apply ih
+    omega
+
+theorem nonempty_has_last {α : Type} (items : List α) (nonempty : items ≠ []) :
+    ∃ front last, items = front ++ [last] := by
+  induction items with
+  | nil => exact False.elim (nonempty rfl)
+  | cons head tail ih =>
+    cases tail with
+    | nil => exact ⟨[], head, rfl⟩
+    | cons second rest =>
+      obtain ⟨front, last, same⟩ := ih (by simp)
+      exact ⟨head :: front, last, by simp [same]⟩
+
+theorem decimal_digit_segment_bounded (before digits after : List Nat)
+    (nonempty : digits ≠ []) (decimal : digits.all isDigitCode = true)
+    (safe : decimalRunsInRange (before ++ digits ++ after) = true) :
+    digitsValue digits ≤ maxIntLiteral := by
+  unfold decimalRunsInRange at safe
+  simp only [List.foldl_append] at safe
+  let state := before.foldl decimalRunStep (0, true)
+  have middle : (digits.foldl decimalRunStep state).2 = true := by
+    exact decimal_fold_preserves_failure after _ safe
+  obtain ⟨front, last, same⟩ := nonempty_has_last digits nonempty
+  subst digits
+  have lastDigit : isDigitCode last = true := by
+    simpa using (List.all_eq_true.mp decimal last (by simp))
+  have bound : ((front ++ [last]).foldl decimalRunStep state).1 ≤ maxIntLiteral := by
+    simp only [List.foldl_append, List.foldl_cons, List.foldl_nil, decimalRunStep,
+      lastDigit, ↓reduceIte, Bool.and_eq_true, decide_eq_true_eq] at middle ⊢
+    exact middle.2
+  have lower := decimal_digits_fold_monotone (front ++ [last]) 0 state.1 (Nat.zero_le _)
+  rw [← decimal_digits_fold_value (front ++ [last]) state.1 state.2 decimal] at lower
+  exact Nat.le_trans lower bound
+
+theorem no_conflicting_adjacency_tail {head : Nat} {rest : List Nat}
+    (safe : noConflictingAdjacency (head :: rest) = true) : noConflictingAdjacency rest = true := by
+  cases rest with
+  | nil => rfl
+  | cons next tail =>
+    simp only [noConflictingAdjacency, Bool.and_eq_true] at safe
+    exact safe.2
+
+theorem no_conflicting_adjacency_suffix (before rest : List Nat)
+    (safe : noConflictingAdjacency (before ++ rest) = true) : noConflictingAdjacency rest = true := by
+  induction before with
+  | nil => exact safe
+  | cons head tail ih =>
+    apply ih
+    exact no_conflicting_adjacency_tail safe
+
+theorem no_word_hyphen_in_guarded_source {codes before after : List Nat} {head : Nat}
+    (safe : noConflictingAdjacency codes = true)
+    (location : codes = before ++ head :: 45 :: after) : isWordPartCode head = false := by
+  subst codes
+  have suffix := no_conflicting_adjacency_suffix before (head :: 45 :: after) safe
+  simp only [noConflictingAdjacency, Bool.and_eq_true, Bool.not_eq_true, beq_self_eq_true,
+    Bool.and_true] at suffix
+  simpa using suffix.1.1.1.1.1.1.1
+
+inductive PositionedLexed : Nat → List Nat → List (Token × Nat × Nat) → Prop where
+  | empty (offset : Nat) : PositionedLexed offset [] []
+  | space {offset : Nat} {codes : List Nat} {tokens : List (Token × Nat × Nat)} :
+      PositionedLexed (offset + 1) codes tokens → PositionedLexed offset (32 :: codes) tokens
+  | token {offset : Nat} {leading rest : List Nat} {token : Token}
+      {tokens : List (Token × Nat × Nat)} :
+      Lexeme rest leading token → PositionedLexed (offset + leading.length) rest tokens →
+      PositionedLexed offset (leading ++ rest) ((token, offset, offset + leading.length) :: tokens)
+
+theorem lexed_has_positions {codes : List Nat} {tokens : List Token}
+    (lexed : Lexed codes tokens) (offset : Nat) :
+    ∃ positioned, PositionedLexed offset codes positioned ∧
+      positioned.map (fun entry => entry.1) = tokens := by
+  induction lexed generalizing offset with
+  | empty => exact ⟨[], .empty offset, rfl⟩
+  | space lexical ih =>
+    obtain ⟨positioned, positions, projection⟩ := ih (offset + 1)
+    exact ⟨positioned, .space positions, projection⟩
+  | token lexical tail ih =>
+    obtain ⟨positioned, positions, projection⟩ := ih (offset + _)
+    exact ⟨_ :: positioned, .token lexical positions, by simp [projection]⟩
+
+theorem positioned_spans_bounded {offset : Nat} {codes : List Nat}
+    {tokens : List (Token × Nat × Nat)} (lexed : PositionedLexed offset codes tokens) :
+    ∀ token start stop, (token, start, stop) ∈ tokens →
+      offset ≤ start ∧ start ≤ stop ∧ stop ≤ offset + codes.length := by
+  induction lexed with
+  | empty => simp
+  | space lexed ih =>
+    intro token start stop member
+    have bounds := ih token start stop member
+    simp only [List.length_cons]
+    omega
+  | @token offset leading rest head tokens lexical tail ih =>
+    intro token start stop member
+    simp only [List.mem_cons, Prod.mk.injEq] at member
+    rcases member with ⟨rfl, rfl, rfl⟩ | member
+    · simp only [List.length_append]
+      omega
+    · have bounds := ih token start stop member
+      simp only [List.length_append]
+      omega
+
+theorem positioned_span_lexeme {offset : Nat} {codes : List Nat}
+    {tokens : List (Token × Nat × Nat)} (lexed : PositionedLexed offset codes tokens) :
+    ∀ token start stop, (token, start, stop) ∈ tokens →
+      ∃ before leading rest, codes = before ++ leading ++ rest ∧
+        start = offset + before.length ∧ stop = start + leading.length ∧ Lexeme rest leading token := by
+  induction lexed with
+  | empty => simp
+  | @space offset codes tokens lexical ih =>
+    intro token start stop member
+    obtain ⟨before, leading, rest, same, first, last, lexeme⟩ := ih token start stop member
+    refine ⟨32 :: before, leading, rest, ?_, ?_, last, lexeme⟩
+    · simp [same]
+    · simp only [List.length_cons]
+      omega
+  | @token offset leading rest head tokens lexical tail ih =>
+    intro token start stop member
+    simp only [List.mem_cons, Prod.mk.injEq] at member
+    rcases member with ⟨rfl, rfl, rfl⟩ | member
+    · exact ⟨[], leading, rest, by simp, by simp, rfl, lexical⟩
+    · obtain ⟨before, tokenBytes, remaining, same, first, last, lexeme⟩ :=
+        ih token start stop member
+      refine ⟨leading ++ before, tokenBytes, remaining, ?_, ?_, last, lexeme⟩
+      · simp [same, List.append_assoc]
+      · simp only [List.length_append]
+        omega
+
+theorem positioned_decimal_interpretation {offset : Nat} {codes : List Nat}
+    {tokens : List (Token × Nat × Nat)} (lexed : PositionedLexed offset codes tokens)
+    {value start stop : Nat} (member : (Token.number value, start, stop) ∈ tokens) :
+    ∃ before digits rest, codes = before ++ digits ++ rest ∧
+      start = offset + before.length ∧ stop = start + digits.length ∧
+      digits ≠ [] ∧ digits.all isDigitCode = true ∧ Boundary isDigitCode rest ∧
+      value = digitsValue digits := by
+  obtain ⟨before, digits, rest, same, first, last, lexeme⟩ :=
+    positioned_span_lexeme lexed (.number value) start stop member
+  cases lexeme with
+  | punctuation punctuation maximal => simp [Punctuation] at punctuation
+  | decimal nonempty digitCodes boundary =>
+    exact ⟨before, digits, rest, same, first, last, nonempty, digitCodes, boundary, rfl⟩
+
+theorem guarded_positioned_decimal_bounded {codes : List Nat}
+    {tokens : List (Token × Nat × Nat)} (lexed : PositionedLexed 0 codes tokens)
+    (safe : decimalRunsInRange codes = true) {value start stop : Nat}
+    (member : (Token.number value, start, stop) ∈ tokens) : value ≤ maxIntLiteral := by
+  obtain ⟨before, digits, rest, same, _, _, nonempty, decimal, _, value⟩ :=
+    positioned_decimal_interpretation lexed member
+  rw [value]
+  apply decimal_digit_segment_bounded before digits rest nonempty decimal
+  simpa [same] using safe
+
+theorem ascii_byte_valid_utf8 (byte : UInt8) (ascii : byte.toNat < 128) :
+    [byte].toByteArray.IsValidUTF8 := by
+  let c := Char.ofNat byte.toNat
+  have valid : byte.toNat.isValidChar := by
+    left
+    omega
+  have bound : byte.toNat < UInt32.size := by
+    simp [UInt32.size]
+    omega
+  have value : c.val = UInt32.ofNatLT byte.toNat bound := by
+    simp only [c, Char.ofNat, dif_pos valid, Char.ofNatAux, UInt32.ofNatLT]
+  have size : c.utf8Size = 1 := by
+    apply Char.utf8Size_eq_one_iff.mpr
+    rw [value, UInt32.le_iff_toNat_le, UInt32.toNat_ofNatLT]
+    simp
+    omega
+  have encoded := Char.isValidUTF8_toByteArray_utf8EncodeChar (c := c)
+  rw [String.utf8EncodeChar_eq_singleton size, value, UInt32.toUInt8_ofNatLT,
+    UInt8.ofNat_toNat] at encoded
+  exact encoded
+
+theorem ascii_bytes_valid_utf8 (bytes : List UInt8)
+    (ascii : ∀ byte, byte ∈ bytes → byte.toNat < 128) : bytes.toByteArray.IsValidUTF8 := by
+  induction bytes with
+  | nil => simpa using ByteArray.isValidUTF8_empty
+  | cons byte rest ih =>
+    have first := ascii_byte_valid_utf8 byte (ascii byte (by simp))
+    have tail := ih (by intro value member; exact ascii value (by simp [member]))
+    simpa [← List.toByteArray_append] using first.append tail
+
+theorem check_has_token_positions {bytes : List UInt8} {moduleInputs : List (List UInt8)}
     {functions : List SourceFunction} {scopes : List (List (String × Nat))}
     (accepted : check bytes moduleInputs functions scopes = true) :
-    moduleInputs = [] ∧ (functions.map (·.name)).Nodup ∧
-      AdmittedSource (bytes.map UInt8.toNat) functions ∧ ScopesProjection functions scopes := by
+    ∃ tokens positioned, PositionedLexed 0 (bytes.map UInt8.toNat) positioned ∧
+      positioned.map (fun entry => entry.1) = tokens ∧ FunctionsSyntax tokens functions ∧
+      ScopesProjection functions scopes := by
+  have sound := check_sound accepted
+  cases sound.2.2.1 with
+  | admitted tokens lexical grammar earlier recordCalls allRecordCalls =>
+    obtain ⟨positioned, positions, projection⟩ := lexed_has_positions lexical 0
+    exact ⟨tokens, positioned, positions, projection, grammar, sound.2.2.2⟩
+
+theorem check_has_valid_utf8 {bytes : List UInt8} {moduleInputs : List (List UInt8)}
+    {functions : List SourceFunction} {scopes : List (List (String × Nat))}
+    (accepted : check bytes moduleInputs functions scopes = true) :
+    bytes.toByteArray.IsValidUTF8 := by
+  apply ascii_bytes_valid_utf8
+  have admitted := (check_sound accepted).2.2.1
+  cases admitted with
+  | admitted tokens lexical grammar earlier recordCalls allRecordCalls =>
+    intro byte member
+    exact lexed_ascii lexical byte.toNat (List.mem_map.mpr ⟨byte, member, rfl⟩)
+
+theorem check_sound_with_positions {bytes : List UInt8} {moduleInputs : List (List UInt8)}
+    {functions : List SourceFunction} {scopes : List (List (String × Nat))}
+    (accepted : check bytes moduleInputs functions scopes = true) :
+    moduleInputs = [] ∧ bytes.toByteArray.IsValidUTF8 ∧
+      (functions.map (·.name)).Nodup ∧
+      AdmittedSource (bytes.map UInt8.toNat) functions ∧ ScopesProjection functions scopes ∧
+      ∃ tokens positioned, PositionedLexed 0 (bytes.map UInt8.toNat) positioned ∧
+        positioned.map (fun entry => entry.1) = tokens ∧ FunctionsSyntax tokens functions := by
+  have sound := check_sound accepted
+  obtain ⟨tokens, positioned, positions, projection, grammar, _⟩ :=
+    check_has_token_positions accepted
+  exact ⟨sound.1, check_has_valid_utf8 accepted, sound.2.1, sound.2.2.1, sound.2.2.2,
+    tokens, positioned, positions, projection, grammar⟩
+
+theorem check_in_declarative_domain {bytes : List UInt8} {moduleInputs : List (List UInt8)}
+    {functions : List SourceFunction} {scopes : List (List (String × Nat))}
+    (accepted : check bytes moduleInputs functions scopes = true) :
+    DeclarativeDomain bytes moduleInputs functions scopes := by
+  have wordGuard : supportedWords (bytes.map UInt8.toNat) = true := by
+    unfold check at accepted
+    simp only [Bool.and_eq_true] at accepted
+    exact accepted.1.1.1.1.2
+  have namesGuard : functions.all supportedFunctionNames = true := by
+    unfold check at accepted
+    simp only [Bool.and_eq_true] at accepted
+    exact accepted.1.1.1.2
+  have parsed : parseSourceCodes (bytes.map UInt8.toNat) = some functions := by
+    unfold check at accepted
+    simp only [Bool.and_eq_true] at accepted
+    cases found : parseSourceCodes (bytes.map UInt8.toNat) with
+    | none => simp [found] at accepted
+    | some tree =>
+      simp only [found, Bool.and_eq_true, beq_iff_eq] at accepted
+      exact congrArg some accepted.2.1
+  have sound := check_sound accepted
+  have safeAdjacency := accepted_has_no_conflicting_adjacency accepted
+  have safeDecimals := accepted_decimal_runs_in_range accepted
+  have trees := parse_source_admitted parsed
+  unfold parseSourceCodes at parsed
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at parsed
+  obtain ⟨tokens, tokenized, ⟨found, functionsParsed, parsed⟩⟩ := parsed
+  split at parsed
+  · cases parsed
+    unfold supportedWords at wordGuard
+    rw [tokenized] at wordGuard
+    cases trees with
+    | admitted _ _ _ ordered recordOrdered recordAnywhere =>
+      exact ⟨sound.1, safeAdjacency, safeDecimals, sound.2.1, namesGuard, sound.2.2.2,
+        tokens, tokenizer_syntax _ tokenized, functions_syntax _ functionsParsed,
+        ordered, recordOrdered, recordAnywhere, wordGuard⟩
+  · cases parsed
+
+theorem check_iff_declarative_domain {bytes : List UInt8} {moduleInputs : List (List UInt8)}
+    {functions : List SourceFunction} {scopes : List (List (String × Nat))} :
+    check bytes moduleInputs functions scopes = true ↔
+      DeclarativeDomain bytes moduleInputs functions scopes :=
+  ⟨check_in_declarative_domain, declarative_domain_complete⟩
+
+def reconstruct (bytes : List UInt8) (moduleInputs : List (List UInt8)) :
+    Option (List SourceFunction × List (List (String × Nat))) := do
+  let functions ← parseSourceCodes (bytes.map UInt8.toNat)
+  let scopes ← functions.mapM SourceFunction.scope?
+  if check bytes moduleInputs functions scopes then some (functions, scopes) else none
+
+theorem reconstruct_complete {bytes : List UInt8} {moduleInputs : List (List UInt8)}
+    {functions : List SourceFunction} {scopes : List (List (String × Nat))}
+    (domain : DeclarativeDomain bytes moduleInputs functions scopes) :
+    reconstruct bytes moduleInputs = some (functions, scopes) := by
+  have accepted := declarative_domain_complete domain
+  have acceptedCheck := accepted
   unfold check at accepted
-  simp only [Bool.and_eq_true, List.isEmpty_iff, decide_eq_true_eq] at accepted
-  rcases accepted with ⟨⟨noModules, distinct⟩, accepted⟩
+  simp only [Bool.and_eq_true] at accepted
   cases parsed : parseSourceCodes (bytes.map UInt8.toNat) with
   | none => simp [parsed] at accepted
-  | some found =>
+  | some tree =>
     simp only [parsed, Bool.and_eq_true, beq_iff_eq] at accepted
-    rcases accepted with ⟨rfl, projected⟩
-    exact ⟨noModules, distinct, parse_source_admitted parsed, scopes_projection projected⟩
+    have same : tree = functions := accepted.2.1
+    subst tree
+    have projected : functions.mapM SourceFunction.scope? = some scopes := accepted.2.2
+    simp [reconstruct, parsed, projected, acceptedCheck]
 
-theorem accepted_projection_unique {bytes : List UInt8} {moduleInputs : List (List UInt8)}
-    {first second : List SourceFunction} {firstScopes secondScopes : List (List (String × Nat))}
-    (firstAccepted : check bytes moduleInputs first firstScopes = true)
-    (secondAccepted : check bytes moduleInputs second secondScopes = true) :
-    first = second ∧ firstScopes = secondScopes := by
-  unfold check at firstAccepted secondAccepted
-  simp only [Bool.and_eq_true] at firstAccepted secondAccepted
-  cases parsed : parseSourceCodes (bytes.map UInt8.toNat) with
-  | none => simp [parsed] at firstAccepted
-  | some functions =>
-    simp only [parsed, Bool.and_eq_true, beq_iff_eq] at firstAccepted secondAccepted
-    have firstTree := firstAccepted.2.1
-    have secondTree := secondAccepted.2.1
-    subst first
-    subst second
-    refine ⟨rfl, ?_⟩
-    exact Option.some.inj (firstAccepted.2.2.symm.trans secondAccepted.2.2)
+theorem reconstruct_sound {bytes : List UInt8} {moduleInputs : List (List UInt8)}
+    {functions : List SourceFunction} {scopes : List (List (String × Nat))}
+    (reconstructed : reconstruct bytes moduleInputs = some (functions, scopes)) :
+    DeclarativeDomain bytes moduleInputs functions scopes := by
+  unfold reconstruct at reconstructed
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at reconstructed
+  obtain ⟨tree, _, foundScopes, _, reconstructed⟩ := reconstructed
+  split at reconstructed
+  · cases reconstructed
+    exact check_in_declarative_domain (by assumption)
+  · cases reconstructed
+
+theorem reconstruct_some_iff_domain (bytes : List UInt8) (moduleInputs : List (List UInt8)) :
+    (reconstruct bytes moduleInputs).isSome = true ↔ Domain bytes moduleInputs := by
+  constructor
+  · intro found
+    cases result : reconstruct bytes moduleInputs with
+    | none => simp [result] at found
+    | some pair =>
+      rcases pair with ⟨functions, scopes⟩
+      exact ⟨functions, scopes, reconstruct_sound result⟩
+  · rintro ⟨functions, scopes, domain⟩
+    simp [reconstruct_complete domain]
+
+theorem reconstruct_none_iff_outside_domain (bytes : List UInt8) (moduleInputs : List (List UInt8)) :
+    reconstruct bytes moduleInputs = none ↔ ¬ Domain bytes moduleInputs := by
+  rw [← reconstruct_some_iff_domain]
+  cases reconstruct bytes moduleInputs <;> simp
+
+theorem domain_has_valid_utf8 {bytes : List UInt8} {moduleInputs : List (List UInt8)}
+    (domain : Domain bytes moduleInputs) : bytes.toByteArray.IsValidUTF8 := by
+  obtain ⟨functions, scopes, admitted⟩ := domain
+  exact check_has_valid_utf8 (declarative_domain_complete admitted)
+
+theorem invalid_utf8_outside_domain {bytes : List UInt8} {moduleInputs : List (List UInt8)}
+    (invalid : ¬ bytes.toByteArray.IsValidUTF8) : ¬ Domain bytes moduleInputs := by
+  intro domain
+  exact invalid (domain_has_valid_utf8 domain)
+
+theorem invalid_utf8_witness_outside_domain : ¬ Domain [255] [] := by
+  apply invalid_utf8_outside_domain
+  decide +kernel
 
 /-- The source admission boundary composes with the existing universal lowerer theorem. The
 artifact's entire function meaning is the meaning of the tree derived from these exact bytes. -/
@@ -1105,11 +1345,9 @@ theorem admitted_bytes_are_ascii {bytes : List UInt8} {moduleInputs : List (List
     ∀ byte, byte ∈ bytes → byte.toNat < 128 := by
   have admission := (check_sound accepted).2.2.1
   cases admission with
-  | admitted tokens lexical productions earlier =>
+  | admitted tokens lexical productions earlier recordCalls allRecordCalls =>
     intro byte member
     exact lexed_ascii lexical byte.toNat (List.mem_map.mpr ⟨byte, member, rfl⟩)
-
-def witnessBytes (text : String) : List UInt8 := text.toUTF8.toList
 
 def arithmeticTree : List SourceFunction :=
   [⟨"f", ["x"], [], none, .value (.binary .add (.var "x") (.int 1))⟩]
@@ -1176,6 +1414,12 @@ theorem admitted_byte_domain_nonempty :
   exact ⟨arithmeticBytes, arithmeticTree, [[("x", 0)]], by decide +kernel, by decide +kernel,
     arithmetic_bytes_admitted⟩
 
+theorem declarative_domain_nonempty :
+    ∃ bytes functions scopes, bytes ≠ [] ∧ functions ≠ [] ∧
+      DeclarativeDomain bytes [] functions scopes := by
+  exact ⟨arithmeticBytes, arithmeticTree, [[("x", 0)]], by decide +kernel, by decide +kernel,
+    check_in_declarative_domain arithmetic_bytes_admitted⟩
+
 theorem substituted_source_and_projection_refused :
     check (witnessBytes "pure f(x: Int) -> Int {\n  return x - 1\n}\n") []
       arithmeticTree [[("x", 0)]] = false ∧
@@ -1184,6 +1428,45 @@ theorem substituted_source_and_projection_refused :
     check arithmeticBytes [] arithmeticTree [] = false ∧
     check arithmeticBytes [arithmeticBytes] arithmeticTree [[("x", 0)]] = false := by
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+
+def substitutedSourceMutant (_bytes : List UInt8) (moduleInputs : List (List UInt8))
+    (functions : List SourceFunction) (scopes : List (List (String × Nat))) : Bool :=
+  check arithmeticBytes moduleInputs functions scopes
+
+theorem substituted_source_mutant_exposed :
+    let other := witnessBytes "pure f(x: Int) -> Int {\n  return x - 1\n}\n"
+    substitutedSourceMutant other [] arithmeticTree [[("x", 0)]] = true ∧
+    check other [] arithmeticTree [[("x", 0)]] = false := by
+  decide +kernel
+
+theorem reserved_word_source_refused :
+    check (witnessBytes "pure f(x: Int) -> Int {\n  return while\n}\n") []
+      [⟨"f", ["x"], [], none, .value (.atom (.var "while"))⟩] [[("x", 0)]] = false := by
+  decide +kernel
+
+theorem reserved_literal_binding_refused :
+    check (witnessBytes "pure f(x: Int) -> Int {\n  let if = 1\n  return x\n}\n") []
+      [⟨"f", ["x"], [("if", 1)], none, .value (.atom (.var "x"))⟩]
+      [[("x", 0), ("if", 2)]] = false := by
+  decide +kernel
+
+theorem adjacent_word_hyphen_refused :
+    check (witnessBytes "pure f(x: Int) -> Int {\n  return x-1\n}\n") []
+      [⟨"f", ["x"], [], none, .value (.binary .sub (.var "x") (.int 1))⟩]
+      [[("x", 0)]] = false := by
+  decide +kernel
+
+theorem adjacent_error_redirect_refused :
+    check (witnessBytes "pure f(E: Int) -> Bool {\n  return E>1\n}\n") []
+      [⟨"f", ["E"], [], none, .comparison .gt (.var "E") (.int 1)⟩]
+      [[("E", 0)]] = false := by
+  decide +kernel
+
+theorem out_of_range_decimal_refused :
+    check (witnessBytes "pure f(x: Int) -> Int {\n  return 9223372036854775808\n}\n") []
+      [⟨"f", ["x"], [], none, .value (.atom (.int 9223372036854775808))⟩]
+      [[("x", 0)]] = false := by
+  decide +kernel
 
 theorem unsupported_trailing_bytes_refused :
     check (arithmeticBytes ++ [0]) [] arithmeticTree [[("x", 0)]] = false ∧

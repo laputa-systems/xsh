@@ -16,6 +16,8 @@ type RouteRow = {destination: Str?, prefix: Int, gateway: Str?, ifindex: Int?, t
 
 type Snapshot = {state: Str, links: List[LinkRow], addresses: List[AddressRow], routes: List[RouteRow]}
 
+const SERVER_MAC = b"\x02\x00\x00\x00\x00\x02"
+
 proc write_rules(ctx: TestContext, rules: List[types.Rule]) [fs, process, error] -> Result[Path, Error] {
   test.temp_file(ctx, name: "server-script.json", contents: bytes.from_text(json.encode({rules: rules})?))
 }
@@ -94,8 +96,6 @@ test test_the_supervised_client_acquires_a_lease_and_leaves_foreign_state_alone 
   let announces = [frame for frame in frames if frame.ethertype == 2054 and frame.arp?.sender_ip == OFFERED and frame.arp?.target_ip == OFFERED]
   assert probes.len() == 3 and announces.len() == 2, f"{probes.len()} probes, {announces.len()} announcements"
 }
-
-const SERVER_MAC = b"\x02\x00\x00\x00\x00\x02"
 
 test test_renewal_is_unicast_at_t1_rebinding_is_broadcast_at_t2_and_expiry_withdraws_the_lease { |ctx|
   let rules = [
@@ -399,7 +399,7 @@ test test_classless_static_routes_replace_the_router_are_owned_and_follow_the_re
       scenario.sleep(500),
     ],
   )? else { return }
-  let initial = owned_by_client(json.read(fp"{dir}/first.json")?.require(Snapshot)?)
+  let initial = owned_by_client(json.read(fp"{dir}/first.json")?.require()?)
   let shapes = [f"{route.destination ?? "default"}/{route.prefix} via {route.gateway ?? "link"}" for route in initial]
   assert shapes.len() == 4, shapes.join(",")
   for expected in ["10.77.0.0/16 via 192.168.50.1", "192.0.2.9/32 via link", "198.51.100.0/24 via 192.0.2.9", "default/0 via 192.168.50.1"] {

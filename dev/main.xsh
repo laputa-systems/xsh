@@ -3,15 +3,18 @@
 # script; each lifecycle operation below uses typed policy and direct argv.
 use bench as benchmarks
 use build as builds
+use cargo_steps
 use context as lifecycle
 use coverage as coverage_workflow
 use dist as distributions
 use docs as documentation
 use gates
+use images
 use install as installations
 use internal as container_internal
 use release as releases
-use system_report_check as system_reports
+use stage as stages
+use targets as target_policy
 use test_workflows as tests
 
 type GlobalOptions = {target: Str, rest: List[Str]}
@@ -27,7 +30,6 @@ type TestOptions = {kind: TestKind, ci: Bool}
 
 type CoverageOptions = {backend: Str}
 
-type BenchOptions = {fast: Bool, syscalls: Bool}
 
 type DistOptions = {docker: Str, ci: Bool}
 
@@ -68,7 +70,6 @@ enum InternalOperation {
     TestLinuxCiSplit,
     GateLane,
     GateFull,
-    GateValidateFull,
     Coverage,
 }
 
@@ -81,7 +82,6 @@ pure internal_operation(value: Str) -> Result[InternalOperation] {
     "test-linux-ci-split" => TestLinuxCiSplit
     "gate-lane" => GateLane
     "gate-full" => GateFull
-    "gate-validate-full" => GateValidateFull
     "coverage" => Coverage
     else => Err(usage(f"unsupported internal operation {value}"))
   }
@@ -94,6 +94,9 @@ usage: cargo dev COMMAND [OPTIONS]
 
 commands:
   build
+  image build  build the Linux OCI layout under .work/ (cargo dev image build)
+  profile  build xsh and xsht with line tables and frame pointers
+  test-health [--record]  rank the timings of the latest full test run
   check [lint]
   gate [PATH...] [--tier edit|change] [--case ID] [--plan [--json]]
   gate [PATH...] [--case ID] --status
@@ -102,60 +105,11 @@ commands:
   lint --fix
   test [xsh|linux|macos] [--ci]
   coverage [--backend native|docker]
-  bench [--fast|--syscalls]
+  bench --list | --check|--dry-run [--tier TIER] [--workload NAME] [--area AREA] [--skip NAME]
+  bench --tier TIER | --workload NAME [--full] | --fast | --syscalls
   dist [--target TRIPLE] [--docker auto|always|never] [--ci]
   install
   release smoke|package|core|validate [--tag RELEASE-TAG]
-  system-report-check [--manifest FILE] [--run-fixtures --xsh-bin FILE --xsht-bin FILE --cargo-bin FILE]
-                      [--run-macos-fixtures --xsh-bin FILE --xsht-bin FILE]
-                      [--capture-cpu-bundle NEW_DIRECTORY | --replay-cpu-bundle DIRECTORY]
-                      [--capture-cpufreq-bundle NEW_DIRECTORY | --replay-cpufreq-bundle DIRECTORY]
-                      [--capture-cpu-topology-bundle NEW_DIRECTORY | --replay-cpu-topology-bundle DIRECTORY]
-                      [--capture-memory-bundle NEW_DIRECTORY | --replay-memory-bundle DIRECTORY]
-                      [--capture-pressure-bundle NEW_DIRECTORY | --replay-pressure-bundle DIRECTORY]
-                      [--capture-swaps-bundle NEW_DIRECTORY | --replay-swaps-bundle DIRECTORY]
-                      [--capture-os-release-bundle NEW_DIRECTORY | --replay-os-release-bundle DIRECTORY]
-                      [--capture-uptime-bundle NEW_DIRECTORY | --replay-uptime-bundle DIRECTORY]
-                      [--capture-dmi-identity-bundle NEW_DIRECTORY | --replay-dmi-identity-bundle DIRECTORY]
-                      [--capture-device-tree-bundle NEW_DIRECTORY | --replay-device-tree-bundle DIRECTORY]
-                      [--capture-kernel-command-line-bundle NEW_DIRECTORY | --replay-kernel-command-line-bundle DIRECTORY]
-                      [--capture-kernel-modules-bundle NEW_DIRECTORY | --replay-kernel-modules-bundle DIRECTORY]
-                      [--capture-vulnerabilities-bundle NEW_DIRECTORY | --replay-vulnerabilities-bundle DIRECTORY]
-                      [--capture-mountinfo-bundle NEW_DIRECTORY | --replay-mountinfo-bundle DIRECTORY]
-                      [--capture-kernel-parameters-bundle NEW_DIRECTORY | --replay-kernel-parameters-bundle DIRECTORY]
-                      [--capture-thermal-bundle NEW_DIRECTORY | --replay-thermal-bundle DIRECTORY]
-                      [--capture-hwmon-bundle NEW_DIRECTORY | --replay-hwmon-bundle DIRECTORY]
-                      [--capture-block-bundle NEW_DIRECTORY | --replay-block-bundle DIRECTORY]
-                      [--capture-cgroup2-bundle NEW_DIRECTORY | --replay-cgroup2-bundle DIRECTORY]
-                      [--capture-process-bundle NEW_DIRECTORY | --replay-process-bundle DIRECTORY]
-                      [--capture-power-supply-bundle NEW_DIRECTORY | --replay-power-supply-bundle DIRECTORY]
-                      [--capture-powercap-bundle NEW_DIRECTORY | --replay-powercap-bundle DIRECTORY]
-                      [--capture-pci-bundle NEW_DIRECTORY | --replay-pci-bundle DIRECTORY]
-                      [--capture-usb-bundle NEW_DIRECTORY | --replay-usb-bundle DIRECTORY]
-                      [--capture-smbios-bundle NEW_DIRECTORY | --replay-smbios-bundle DIRECTORY]
-                      [--corroborate-smbios-bundle DIRECTORY --dmidecode-bin FILE]
-                      [--compare-cpu] [--compare-cpu-topology] [--compare-cpu-cache]
-                      [--compare-cpufreq] [--compare-cpuidle]
-                      [--compare-cpupower --cpupower-bin FILE]
-                      [--compare-cpu-scope] [--compare-cgroup-v2]
-                      [--compare-vulnerabilities] [--compare-huge-pages]
-                      [--compare-pressure]
-                      [--compare-swaps] [--compare-storage] [--compare-queue]
-                      [--compare-mounts] [--compare-mount-usage] [--compare-modules]
-                      [--compare-command-line] [--compare-parameters]
-                      [--compare-identity] [--compare-namespaces]
-                      [--compare-pci] [--compare-pci-bindings] [--compare-pci-links]
-                      [--compare-usb-topology] [--compare-usb-ids] [--compare-usb-power]
-                      [--compare-usb-interfaces]
-                      [--compare-lsusb --lsusb-bin FILE]
-                      [--compare-power-supplies]
-                      [--compare-powercap]
-                      [--compare-device-classes]
-                      [--compare-hwmon]
-                      [--compare-sensors-json --sensors-bin FILE]
-                      [--compare-smbios]
-                      [--compare-thermal]
-                      [--no-subprocess --xsh-bin FILE --script FILE]
 
 internal container commands are intentionally omitted from public help.
 """
@@ -201,12 +155,57 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
   let ctx = lifecycle.create()?
 
   match command {
+    "image" => {
+      guard args == ["build"] else { return Err(usage("image requires build")) }
+      return images.build(ctx.root)
+    }
     "build" => {
       guard args.is_empty() else {
         return Err(usage("build accepts no arguments"))
       }
 
       return builds.build(ctx)
+    }
+    "profile" => {
+      guard args.is_empty() else {
+        return Err(usage("profile accepts no arguments"))
+      }
+
+      let target_dir = fp"{ctx.root}/.work/tmp/profiling-target"
+      let environment = target_policy.profiling_environment(ctx.target.triple, target_dir.display())?
+      return cargo_steps.run_build(
+        stages.command(
+          "profile-build",
+          ctx.target.triple,
+          "cargo",
+          target_policy.profiling_argv(ctx.target.triple)?,
+          ctx.root,
+          environment,
+        ),
+      )
+    }
+    "test-health" => {
+      guard args.is_empty() or args == ["--record"] else {
+        return Err(usage("test-health accepts only --record"))
+      }
+
+      let records = tests.test_records(ctx)
+      let native_events = fp"{records}/native-events.jsonl"
+      guard native_events.exists() else {
+        return Err(usage(f"no recorded full run at {records}; run cargo dev test linux first"))
+      }
+      let cargo_records = [entry.path.display() for entry in fs.children(fp"{records}/cargo")? if entry.name.starts_with("cargo-")]
+      var argv = ["python3", "-B", "dev/performance/rank.py", "--limit", "15"]
+      if args == ["--record"] {
+        let recorded = fp"{records}/commit"
+        guard recorded.exists() else {
+          return Err(usage(f"the run at {records} did not record its commit"))
+        }
+        let day = time.format(time.now() * 1000000, "%Y-%m-%d", utc: true)?
+        argv += ["--json", fp"{ctx.root}/bench/test-suite-health-{day}.json".display(), "--label", recorded.read_text()?.trim()]
+      }
+      return stages.execute(stages.command("test-health", ctx.target.triple, "python3",
+        [@argv, native_events.display(), @cargo_records], ctx.root, {}))
     }
     "check" => {
       return builds.check_lint(ctx) when args == ["lint"]
@@ -271,25 +270,10 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
       return coverage_workflow.coverage(ctx, coverage_workflow.parse_request(options.backend)?)
     }
     "bench" => {
-      let options: BenchOptions = cli.parse(
-        args,
-        {
-          fast: {
-            form: "--fast",
-            default: false,
-            conflicts: "syscalls",
-          },
-          syscalls: {
-            form: "--syscalls",
-            default: false,
-            conflicts: "fast",
-          },
-        },
-      )?
+      return benchmarks.benchmark(ctx, true) when args == ["--fast"]
+      return benchmarks.syscalls(ctx) when args == ["--syscalls"]
+      return benchmarks.pyramid(ctx, args)
 
-      return benchmarks.syscalls(ctx) when options.syscalls
-
-      return benchmarks.benchmark(ctx, options.fast)
     }
     "dist" => {
       let parsed = cli.parse(
@@ -316,7 +300,6 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
 
       return installations.install(ctx)
     }
-    "system-report-check" => return system_reports.validate_and_run(ctx, args)
     "release" => {
       let default_tag = env.get_or("RELEASE_TAG", "")?
       let parsed = cli.parse(
@@ -358,7 +341,6 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
           return container_internal.gate_lane(ctx, rest)
         }
         GateFull => return container_internal.gate_full(ctx, args[0])
-        GateValidateFull => return gates.validate_full(ctx)
         Coverage => return container_internal.container_coverage(ctx)
       }
     }
@@ -384,7 +366,7 @@ proc main(...raw: List[Str]) [fs, process, env, time, error, io] {
 
 pure gate_request(arguments: List[Str]) -> Bool {
   ! arguments.is_empty() and (arguments[0] == "gate" or
-    (arguments.len() > 1 and arguments[0] == "internal" and arguments[1] in ["gate-lane", "gate-full", "gate-validate-full"]))
+    (arguments.len() > 1 and arguments[0] == "internal" and arguments[1] in ["gate-lane", "gate-full"]))
 }
 
 pure cancel_grace_ms(arguments: List[Str]) -> Int {

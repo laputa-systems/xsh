@@ -1,15 +1,16 @@
 # XSH-55: Native SSH client
 
-Status: delivered on Linux x86-64 as an experimental client, with the open items
-listed under [Open](#open). Native macOS qualification is deferred by the owner
-because no macOS host is available. The Rust crate is `crates/oxish-client`, vendored from ssh-build's `client/`
+Status: delivered and qualified on Linux x86-64 musl and native macOS arm64,
+with the limits listed under [Open](#open). Two independent reviews cover it: one of
+the [protocol and its implementation](#independent-review-xsh-111), and one of the
+[Graviola primitives](../reviews/XSH-111-graviola-review.md) it calls. The Rust crate is `crates/oxish-client`, vendored from ssh-build's `client/`
 (formerly the XSH-owned `crates/xsh-ssh`, which ssh-build absorbed and extended);
 the interface is [Native SSH](../ssh.md).
 
 ## Audit
 
-Every row of the RFC and of the roadmap's
-[Stage 1 contract](../ROADMAP.md#stage-1-the-remote-execution-contract-over-the-native-client)
+Every row of the RFC and of the
+[remote execution contract](../ssh.md#remote-execution-contract)
 is classified against evidence on `master` with a test that fails without the
 behavior (D delivered, P partial, M missing). "2026-10-31" is the state the
 seven earlier commits left; "Now" is after this campaign. Interop means a real
@@ -48,13 +49,13 @@ OpenSSH 10.0 server in the loopback fixture, and Dropbear 2026.94 for the VM dri
 | Public API docs, compatibility matrix, threat model, residual limits | P | D | `docs/ssh.md` |
 | Provenance and dependency-graph checks; reproducible interop commands | P no Linux fixture | D | `scripts/check-ssh-crypto.sh`, `crates/oxish-client/fixture/ssh-fixture.sh` |
 | Before and after size, startup, memory and throughput | P macOS only | D build time deferred: host busy | [Measurements](#measurements) |
-| Linux musl and macOS arm64 lanes, distinguishing cross-compilation from execution | P | P x86-64 musl executed: the `oxish-client` fixture suites and the native `tests/xsh/ssh-` suite; macOS arm64 and aarch64 cross-checked only | [Measurements](#measurements), [review](#protocol-and-security-review) |
+| Linux musl and macOS arm64 lanes, distinguishing cross-compilation from execution | P | D x86-64 musl and native macOS arm64 executed: the `oxish-client` fixture suites and the native `tests/xsh/ssh-` suite; aarch64 Linux cross-checked only | [Measurements](#measurements), [Native SSH](../ssh.md#qualification) |
 | Stage 1: host identity, pinned verification, changed key fails closed, no agent forwarding or secrets in logs | D | D | as above |
 | Stage 1: structured argv, environment, working directory, byte-preserving paths | M | P Laputa `run` takes a UTF-8 argv and a timeout; no environment, working directory or non-UTF-8 path | `tests/system/remote_guest.xsh` in Laputa |
 | Stage 1: fixed remote entrypoint with bounded versioned data; one audited quoting helper | M | D | Laputa `system/remote_guest.xsh`, `ssh-argv.xsh` |
 | Stage 1: streaming, exit status versus transport failure, backpressure, deadlines, owned cleanup | P | D | above |
 | Stage 1: safe staging, digest verification, no-replace publication, cleanup | M | D | Laputa drill; durability and authenticity are not claimed |
-| Stage 1: not submitted, completed and unknown outcomes; no replay; remote cancellation needs an acknowledged action | P | P outcomes and reconciliation are delivered; no remote cancellation action exists | `certainty`, `remote_staged` |
+| Stage 1: not submitted, completed and unknown outcomes; no replay; remote cancellation needs an acknowledged action | P | D outcomes and reconciliation are delivered; cancellation sends the `signal` request and reports `RemoteStop::Acknowledged` when the server reports the exit within 2 s, never past the deadline (XSH-110) | `certainty`, `remote_staged` |
 | Stage 1 acceptance: real client and server, host-key refusal, slow reader, cancellation, interrupted transfer, uncertain mutation, malformed and oversized requests, changed protocol version | M | D | Laputa `tests/integration/remote_admin.py` and `tests/system/remote_guest.xsh` |
 | First consumer: one headless Laputa VM | M | D Linux x86-64 under KVM | Laputa `docs/REMOTE-ADMIN.md` |
 | xsh-infra: typed errors carrying certainty | P message text | D `SshError` variants with a `certainty` field | `ssh_exec_timeout_carries_certainty`, `ssh_lost_connection_after_submission_is_a_submitted_transport_error` |
@@ -107,7 +108,9 @@ its fix.
 Corrections to the earlier review: padding under 4 bytes was already refused by
 the vendored decoder (`padding_under_four_bytes_is_refused` now guards it), and
 Graviola already wipes its signing-key, key-agreement, AES, GHASH and ChaCha
-state on drop; its SHA-256 contexts are now wiped as well.
+state on drop; its SHA-256 contexts are now wiped as well (on finish and fork too
+since ssh-build `789d4cd`, after the Graviola review found the finished state
+freed unwiped).
 
 Two untested thresholds now have tests: the packet-count and elapsed-time
 rekey limits (`the_packet_count_alone_starts_a_rekey`,
@@ -122,15 +125,15 @@ its change.
 
 | Severity | Defect | Fix and test |
 |---|---|---|
-| Medium | A server could send channel data, extended data, EOF, close or a completion before its reply to the `exec` request, and the command failed as a protocol error after submission. RFC 4254 section 5.4 lets the sender continue without waiting for a reply, and section 6.5 orders neither the reply nor the command's traffic; OpenSSH and Dropbear reply first, but the RFC does not require it. | `Channel::exec` holds those messages, bounded by the receive window and 1024 packets, and delivers them in order once the reply succeeds. `output_and_completion_before_the_exec_reply_are_delivered` |
-| Medium | `Connection::exec_stream` called the caller's writers synchronously, so one that blocked stopped the connection from answering keepalives, key exchanges and other requests, as a stalled output file once did. | The connection runs on one bounded scoped thread with nonblocking pipes for stdin and both outputs; the calling thread, which owns the non-`Send` writers and input source, feeds and drains them, holding at most the pipe capacity and the receive window. A writer that never returns still keeps the call from returning, but no longer stops service. `a_stalled_writer_does_not_stop_the_connection_from_being_served` |
+| Medium | A server could send channel data, extended data, EOF, close or a completion before its reply to the `exec` request, and the command failed as a protocol error after submission. RFC 4254 section 5.4 lets the sender continue without waiting for a reply, and section 6.5 orders neither the reply nor the command's traffic; OpenSSH and Dropbear reply first, but the RFC does not require it. | `Channel::exec` holds those messages, bounded by 1024 packets and, since XSH-111, by a byte budget of the receive window plus 256 KiB across every held message, and delivers them in order once the reply succeeds. `output_and_completion_before_the_exec_reply_are_delivered` |
+| Medium | `Connection::exec_stream` called the caller's writers synchronously, so one that blocked stopped the connection from answering keepalives, key exchanges and other requests, as a stalled output file once did. | The connection runs on one bounded scoped thread with nonblocking pipes for stdin and both outputs; the calling thread, which owns the non-`Send` writers and input source, feeds and drains them, holding at most the pipe capacity and the receive window. Since XSH-109 the writers are owned and run on their own threads, so a writer that never returns no longer keeps the call from returning either. `a_stalled_writer_does_not_stop_the_connection_from_being_served` |
 
 ### Agent establishment and private-key buffers
 
 2026-11-12, Linux x86-64 musl. A separate review reproduced two gaps in the
 previous bounds, then independently verified the fixes with the original
 backlog and allocator probes and 35 focused tests. The full 144-test OpenSSH
-fixture suite and package clippy pass. The client remains experimental.
+fixture suite and package clippy pass. The client remained experimental.
 
 | Defect | Fix and regression |
 |---|---|
@@ -153,6 +156,28 @@ connection; `Connection::exec_stream` takes `Option<&mut dyn InputSource>`
 `Transport::peer_closed`, replaces `Transport::recv_newkeys` with
 `Transport::accept_newkeys`, and changes `Packet::payload` to
 `Zeroizing<Vec<u8>>`.
+
+### Independent review (XSH-111)
+
+2026-11-18, Linux x86-64 musl, ssh-build `c9733b5`. A reviewer outside the
+implementation lanes covered key exchange, rekeying, authentication, channel
+handling and host verification in the client, `oxish-proto`, the
+`oxish-graviola` glue and `src/modules/ssh.rs`; Graviola's primitives were out
+of scope. It found no peer-reachable panic and no flaw in key exchange or trust
+decisions. [The report](../reviews/XSH-111-ssh-client-review.md) lists each
+finding and the areas it cleared. ssh-build `6201a5a` fixes findings 1 to 5;
+each probe failed before its fix and is kept in `tests/review_probes.rs`.
+
+| Severity | Defect | Fix |
+|---|---|---|
+| Medium | A TCP end after `exit-status` and before `CHANNEL_EOF` returned truncated output as a complete success, which an on-path attacker could force. | A transport end completes a command only after `CHANNEL_EOF`. |
+| Low | Requests held before the `exec` reply were bounded by count only; a hostile server made the client hold 64 MB. | Every held message counts against the byte budget above. |
+| Low | A client rekey that started during authentication dropped an in-flight `SERVICE_ACCEPT`. XSH's defaults cannot reach it. | The rekey queue holds every non-transport message. |
+| Low | A failure after submission became `SshError.Transport`, so a host key changed at a mid-command rekey read as a lost connection. | The client keeps the cause (`Error::AfterSubmission`); XSH reports its variant with `certainty = .Submitted`. |
+| Low | The client never closed a channel first, so a server waiting for it ended a finished command in `Timeout`. | The client sends `CHANNEL_CLOSE` once EOF was sent and received and held output drained. |
+| Low | `docs/ssh.md` said cancel sends no signal and that every failure ends the session. | Corrected. |
+
+Contract change: `oxish_client::Error` gains `AfterSubmission { cause }`.
 
 ### Checked and held
 
@@ -187,10 +212,11 @@ connection; `Connection::exec_stream` takes `Option<&mut dyn InputSource>`
   it came from, the receive buffer while it grows, and whatever a caller's writer
   keeps after the bounded pipe copies it. Swap and core dumps are outside any
   guarantee.
-- A writer passed to `Connection::exec_stream` that never returns still keeps
-  the call from returning, although it no longer stops the connection from
-  serving the command; a writer that is merely slow holds up to the bounded
-  pipe and the receive window.
+- `Connection::exec_stream` takes owned writers, each driven by its own thread,
+  and returns them on success. A writer that never returns no longer keeps the
+  call from returning: the deadline or interrupt returns the typed outcome, and
+  that writer's thread stays blocked until its write returns (XSH-109). A writer
+  that is merely slow holds up to the bounded pipe and the receive window.
 - An output FIFO whose reader opens later than the command start is refused
   (`ENXIO`) rather than waited for.
 - The session handle is a counter into a process-wide registry, and `ssh.exec`
@@ -237,25 +263,32 @@ the glibc host and `x86_64-unknown-linux-musl` against the loopback fixture
 x86_64-unknown-linux-musl]`). On 2026-11-08, on an x86-64 musl host, the
 third round's tree passed the whole `oxish-client` suite for
 `x86_64-unknown-linux-musl` and all 34 native `tests/xsh/ssh-` tests with
-`verification` products, both against the loopback fixture. Cross-checked only, not executed:
-`aarch64-apple-darwin` and `aarch64-unknown-linux-musl` (`cargo check -p oxish-client`).
+`verification` products, both against the loopback fixture. On 2026-11-20 on
+m1-max (macOS arm64), ssh-build `789d4cd` passed 143 `oxish-client` tests
+natively against the fixture's OpenSSH 10.0p2 servers, skipping the 5
+procfs-only memory probes. It also passed the 34 native `tests/xsh/ssh-` tests
+and `cargo test -p oxish-graviola`. `aarch64-unknown-linux-musl` is
+cross-checked only (`cargo check -p oxish-client`).
 
 ## Open
 
-- Native macOS arm64 qualification, deferred by the owner; no macOS host exists.
-  The code that already compiled there compiles by cross-check only.
-- An independent protocol and security review before any claim beyond
-  experimental. The [source review](#protocol-and-security-review) above found and
-  fixed five defects, a second round fixed seven more that it could only support
-  from the code, a third internal pass fixed four with failing-first tests, and
-  a fourth fixed two; the risks that remain are listed. None of them is the independent review, and
-  the tests, fuzz loops and fixtures are not formal verification.
+- The [independent review](#independent-review-xsh-111) found six defects,
+  all fixed. The [Graviola review](../reviews/XSH-111-graviola-review.md)
+  (2026-11-20) found no blocking defect. ssh-build `789d4cd` fixes G-1 and the
+  client's half of G-3, and `143f500` fixes G-4 and G-5 with Graviola 0.4.5.
+  The remaining Graviola findings are fixed in the
+  [laputa-systems/graviola](https://github.com/laputa-systems/graviola) fork,
+  vendored through ssh-build `899b8e5`, with upstream drafts in its tracker. With the native
+  macOS arm64 interop run recorded in [Native SSH](../ssh.md#qualification),
+  the experimental label is lifted. The remaining listed risks stand; the
+  tests, fuzz loops and fixtures are not formal verification.
 - One command at a time per session, with no channel multiplexing. A session is dead after
-  any failure; a timeout does not keep the transport reusable.
+  any failure once the request reached the connection; a timeout does not keep the transport reusable.
 - Hashed `known_hosts` names (Graviola has no SHA-1) and `@cert-authority` entries
   are refused. Only Ed25519 host and user keys, no password or
   keyboard-interactive authentication, no PTY or forwarding.
-- An acknowledged remote cancellation action; closing a channel does not prove
+- A remote command that ignores `TERM`, or a server without `signal` support,
+  leaves a cancelled outcome `Unacknowledged`; closing a channel does not prove
   that a remote process stopped. Laputa's `run` takes no environment or working
   directory and carries only UTF-8 paths. `ssh.exec` takes no working directory
   and no stream timeout separate from the whole-command timeout.
@@ -489,7 +522,7 @@ from executed platform tests. Report unavailable hardware and unexecuted lanes.
 - The concrete API contract xsh-infra and Laputa's administration library
   consume.
 
-The client is labeled experimental. Passing tests is not production security
+The client stays labeled experimental until the reviews this asks for are done. Passing tests is not production security
 or formal verification of the protocol; name the protocol and security review
 required before stronger claims. Commit coherent changes; do not rewrite
 unrelated history, retag the G0 candidate, submit upstream PRs or deploy to real

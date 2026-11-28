@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -714,7 +715,7 @@ class FullNativeProducerTests(unittest.TestCase):
 
         return Runtime()
 
-    def test_full_native_uses_private_single_job_container_and_accounts_real_skips(self):
+    def test_full_native_uses_private_whole_host_container_and_accounts_real_skips(self):
         result = resources.run_full_native(self.runtime(skip_selector=self.selectors[-1]), SOURCE)
 
         self.assertEqual(result.executed, len(self.expected))
@@ -723,8 +724,12 @@ class FullNativeProducerTests(unittest.TestCase):
         self.assertEqual(result.accounted_skips, result.skipped)
         script, options = self.dispatch
         self.assertIn("private-namespace", script)
-        self.assertIn('"/products/xsht", "test", "--jobs", "1"', script)
-        self.assertEqual((options["cpus"], options["memory_gib"]), (1, 4))
+        self.assertIn('"/products/xsht", "test"]', script)
+        self.assertNotIn("--jobs", script)
+        self.assertEqual(
+            (options["cpus"], options["memory_gib"]),
+            (resources.FULL_SUITE_CPUS, resources.FULL_SUITE_MEMORY_GIB),
+        )
         self.assertEqual(options["timeout"], resources.FULL_NATIVE_TIMEOUT_SECONDS)
 
     def test_full_native_rejects_mandatory_skips_and_product_mutation(self):
@@ -1064,10 +1069,21 @@ class MeasurementProtocolTests(unittest.TestCase):
         self.assertIn("-C link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf", environment)
         self.assertIn("-C link-arg=-Wl,--defsym=__isoc23_strtol=strtol", environment)
 
+    def test_cargo_environment_runs_the_command_that_follows_it(self):
+        with laputa_corpus_scope() as corpus:
+            for command in ("cd / && printf ran", "printf ran"):
+                result = subprocess.run(
+                    ["sh", "-c", resources._cargo_environment() + command],
+                    capture_output=True,
+                    text=True,
+                )
+                with self.subTest(command=command):
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "ran", ""))
+
     def test_cargo_environment_roundtrips_a_corpus_path_with_spaces(self):
         with laputa_corpus_scope(prefix="resource laputa spaced-") as corpus:
             result = subprocess.run(
-                ["sh", "-c", resources._cargo_environment() + '; printf "%s" "$XSH_LAPUTA_CORPUS"'],
+                ["sh", "-c", resources._cargo_environment() + 'printf "%s" "$XSH_LAPUTA_CORPUS"'],
                 check=True,
                 capture_output=True,
                 text=True,
@@ -1100,6 +1116,39 @@ class MeasurementProtocolTests(unittest.TestCase):
         ):
             with self.subTest(malformed=malformed), self.assertRaises(ValueError):
                 resources._parse_frames(malformed, ("first", "second"))
+
+    def test_signature_gate_runs_in_the_lanes_dev_profile_for_the_pinned_target(self):
+        cases = {label: command for label, command, _, _ in resources._RUST_GATE_CASES}
+        command = cases["xsh_signature"]
+        self.assertNotIn("--profile", command)
+        self.assertEqual(command[command.index("--target") + 1], resources.TARGET)
+
+    def test_rust_gate_counts_tests_its_name_filter_deselects(self):
+        def frame(label, content):
+            data = content.encode()
+            return b"@@xsh-util-linux:" + label.encode() + b":" + str(len(data)).encode() + b"@@\n" + data + b"\n"
+
+        def output(deselected):
+            parts = []
+            for label, _, name_filter, _ in resources._RUST_GATE_CASES:
+                selected = f"{name_filter or 'case'}::{label}_runs"
+                listed = [selected] + (["other::deselected"] if name_filter else [])
+                parts.append(frame(label + ".list", "".join(f"{name}: test\n" for name in listed)))
+                filtered = deselected if name_filter else 0
+                parts.append(frame(label + ".run", (
+                    "running 1 tests\n"
+                    f"test {selected} ... ok\n"
+                    f"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; {filtered} filtered out; finished in 0.01s\n"
+                )))
+            return b"".join(parts)
+
+        executed, selectors, skips = resources._parse_rust_gate(output(1))
+        self.assertEqual(executed, len(resources._RUST_GATE_CASES))
+        self.assertIn("cargo:libxsh_api::libxsh_api::libxsh_api_runs", selectors)
+        self.assertNotIn("cargo:libxsh_api::other::deselected", selectors)
+        self.assertEqual(skips, ())
+        with self.assertRaisesRegex(ValueError, "did not account for each selected and filtered test"):
+            resources._parse_rust_gate(output(0))
 
     def test_cargo_results_reconcile_lists_summaries_and_actual_skip_reasons(self):
         listed = ("api::active", "api::ignored")
@@ -1242,24 +1291,47 @@ class MeasurementProtocolTests(unittest.TestCase):
                 "product",
             )
 
-    def test_peak_rss_cap_applies_to_new_reference_and_existing_commands(self):
+    def test_peak_rss_cap_applies_to_existing_commands(self):
         context = BuildContext("source", "release", "target", "image", "allocator", "1cpu/1GiB")
         baseline = 100 * 1024 * 1024
         allowance = baseline // 10
-        for kind, comparison in (
-            (MeasurementKind.NEW_REFERENCE, "new-command"),
-            (MeasurementKind.EXISTING_BASELINE, "existing-command"),
-        ):
-            with self.subTest(kind=kind):
-                at_limit = MemorySample(
-                    "command", "selector", kind, baseline, baseline + allowance, context, context
-                )
-                acceptance._require_peak_rss_threshold(at_limit, comparison)
-                over_limit = MemorySample(
-                    "command", "selector", kind, baseline, baseline + allowance + 1, context, context
-                )
-                with self.assertRaisesRegex(ValueError, f"{comparison} limit"):
-                    acceptance._require_peak_rss_threshold(over_limit, comparison)
+        at_limit = MemorySample(
+            "command", "selector", MeasurementKind.EXISTING_BASELINE, baseline, baseline + allowance, context, context
+        )
+        acceptance._require_peak_rss_threshold(at_limit, "existing-command")
+        over_limit = MemorySample(
+            "command", "selector", MeasurementKind.EXISTING_BASELINE, baseline, baseline + allowance + 1, context, context
+        )
+        with self.assertRaisesRegex(ValueError, "existing-command limit"):
+            acceptance._require_peak_rss_threshold(over_limit, "existing-command")
+
+    def test_new_command_rss_against_the_c_reference_is_reported_without_a_limit(self):
+        source = acceptance.SourceIdentity("commit", "tree", True)
+        product = BuildContext("product", "release", "target", "image", "mimalloc", "1cpu/1GiB")
+        candidate = BuildContext(source.key, "release", "target", "image", "mimalloc", "1cpu/1GiB")
+        reference = BuildContext(
+            "package", acceptance.REFERENCE_PROFILE, "target", "image", acceptance.REFERENCE_ALLOCATOR, "1cpu/1GiB"
+        )
+        report = acceptance.ResourceReport(
+            source,
+            tuple(acceptance.BinarySize(name, 100, 100, product, candidate) for name in acceptance._PRODUCT_NAMES),
+            (acceptance.AppletSourceSize("lsmem", 1),),
+            (
+                MemorySample(
+                    "lsmem",
+                    acceptance.POSITIVE_BOUNDARIES["lsmem"],
+                    MeasurementKind.NEW_REFERENCE,
+                    1024 * 1024,
+                    44 * 1024 * 1024,
+                    reference,
+                    candidate,
+                ),
+            ),
+            acceptance.DeferredTiming("host busy"),
+        )
+        runtime = SimpleNamespace(PACKAGE_COMMIT="package", PRODUCT_SOURCE="product", COHORT=("lsmem",))
+        with self.assertRaisesRegex(ValueError, "omits existing-command peak RSS"):
+            acceptance._validate_resource_report(report, runtime, source)
 
     def test_timed_pair_requires_exact_target_completion_and_readiness(self):
         before = Readiness(0, b"", b"", True)

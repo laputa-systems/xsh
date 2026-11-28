@@ -14,7 +14,8 @@ proc compiled_client(ctx: TestContext, root: Path) [fs, process, env, error] -> 
 }
 
 proc run_scene(ctx: TestContext, name: Str, mode: Str, args: List[Str]) [fs, process, env, error] -> Result[Scene?] {
-  let root = test.temp_dir(ctx, name: name)?
+  if system.uname()?.sysname != "Linux" { test.skip("the libc syslog scenario needs Linux user and mount namespaces") }
+  let root = test.temp_dir(ctx, name:)?
   let client = compiled_client(ctx, root)?
   let state = fp"{root}/state"
   state.mkdir()
@@ -26,11 +27,11 @@ proc run_scene(ctx: TestContext, name: Str, mode: Str, args: List[Str]) [fs, pro
   let plan = process.command_argv("sh", argv, root, {PATH: e"PATH" ?? "/usr/bin:/bin", LC_ALL: "C"})
   match linux.run_in_namespaces(plan, unshare: ["user", "mnt"], map_root_user: true) {
     Err(failure) => {
-      if "unshare failed" in failure.message { return Ok(null) }
+      return Ok(null) when "unshare failed" in failure.message
       Err(failure)
     }
     Ok(status) => {
-      let text = if err.exists()? { err.read_text()? } else { "" }
+      let text = if err.exists() { err.read_text()? } else { "" }
       if status.shell_code()? == 90 or ("mount:" in text and "denied" in text) { return Ok(null) }
       assert status.exited_with(0), f"scene {mode} failed: {text}"
       Ok({log: log.read_text()?, err: text})

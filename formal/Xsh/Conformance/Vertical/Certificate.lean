@@ -5,6 +5,12 @@ import Xsh.Conformance.Vertical.Fixture
 
 namespace Xsh.Conformance.Vertical
 
+set_option maxRecDepth 10000 in
+theorem record_local_raw_ir_decodes :
+    (decodeRawDocument recordLocalRawIrDocumentCodes).isSome = true := by
+  decide +kernel
+
+
 open Xsh.Foundation
 open Xsh.Conformance.Transport
 

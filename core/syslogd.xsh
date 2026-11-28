@@ -85,10 +85,10 @@ proc writable(fd: Int) [process, net, error] -> Result[Bool, Error] {
 }
 
 proc finish_line(line: Str) [process, net, io, error] {
-  if writable(1)? {
+  if writable(1) {
     announce(line)
     if io.flush_stdout() is Err(_) { complain(line) }
-  } else if writable(2)? {
+  } else if writable(2) {
     complain(line)
   }
 }
@@ -98,7 +98,7 @@ type SinkCheck = {sink: kernel.Output?, removed: Bool}
 proc check_sink(previous: kernel.Output?) [fs, process, net, io, error] -> Result[SinkCheck, Error] {
   if let before = previous {
     if let current = kernel.output()? {
-      if ! current.linked { return Ok({sink: previous, removed: true}) }
+      return Ok({sink: previous, removed: true}) unless current.linked
       if current.target != before.target {
         finish_line(f"event=sink-moved from=\"{before.target}\" to=\"{current.target}\"")
         return Ok({sink: current, removed: false})
@@ -111,7 +111,7 @@ proc check_sink(previous: kernel.Output?) [fs, process, net, io, error] -> Resul
 type Written = {delivered: Bool, blocked: Bool, reported_at: Int}
 
 proc write_line(line: Str, last_report: Int) [process, net, io, time, error] -> Result[Written, Error] {
-  if ! writable(1)? { return Ok({delivered: false, blocked: true, reported_at: last_report}) }
+  guard writable(1) else { return Ok({delivered: false, blocked: true, reported_at: last_report}) }
   announce(line)
   if let Err(failure) = io.flush_stdout() {
     let reported = boot_clock.micros(boot_clock.now()?)
@@ -150,23 +150,17 @@ proc main(...argv: List[Str]) [fs, process, net, io, time, env, error] {
   }
   let socket_path = fp"{opts.socket}"
   process.set_signal_action("HUP", "ignore")
-  let state_dir = fp"{state ?? "/"}"
+  let state_dir = fp"{state}"
   let lock_path = fp"{state_dir}/syslog.lock"
-  let lock = match fs.lock(lock_path, nonblocking: true) {
-    Ok(held) => held
-    Err(failure) => {
-      complain(f"syslogd: another receiver holds {lock_path}: {failure.message}")
-      exit 1
-    }
+  let lock = fs.lock(lock_path, nonblocking: true) ?? { |failure|
+    complain(f"syslogd: another receiver holds {lock_path}: {failure.message}")
+    exit 1
   }
   defer fs.unlock(lock)
 
-  let published = match sock.publish(socket_path) {
-    Ok(socket) => socket
-    Err(failure) => {
-      complain(f"syslogd: cannot publish {socket_path}: {failure.message}")
-      exit 1
-    }
+  let published = sock.publish(socket_path) ?? { |failure|
+    complain(f"syslogd: cannot publish {socket_path}: {failure.message}")
+    exit 1
   }
   let boot_id = kernel.boot_id()?
   var limiter = limit.new_limiter(limit.DEFAULT_CONFIG)?
@@ -182,9 +176,9 @@ proc main(...argv: List[Str]) [fs, process, net, io, time, env, error] {
 
   let notify = e"NOTIFY_FD" ?? ""
   if ! notify.is_empty() {
-    let channel = notify.parse_int()?
+    let channel = notify as Int
     assert unix.write_fd(channel, b"r")? == 1
-    unix.close_fd(channel)?
+    unix.close_fd(channel)
   }
   let config = limit.DEFAULT_CONFIG
   finish_line(f"event=start pid={process.current_pid()?} boot=\"{boot_id}\" socket=\"{socket_path}\" state=\"{state_dir}\" receive_buffer={sock.RECEIVE_BUFFER} datagram_limit={DATAGRAM_LIMIT} batch={BATCH_LIMIT} sender_rate={config.sender_rate} sender_burst={config.sender_burst} global_rate={config.global_rate} global_burst={config.global_burst} line_limit_bytes={render.CONTENT_LIMIT} kernel_loss=unobservable")
@@ -208,7 +202,7 @@ proc main(...argv: List[Str]) [fs, process, net, io, time, env, error] {
   while true {
     let watched = if kmsg_fd >= 0 { [{fd: published.fd, events: ["readable"]}, {fd: kmsg_fd, events: ["readable"]}] } else { [{fd: published.fd, events: ["readable"]}] }
     let ready = unix.poll_fds(watched)?
-    if ready.is_empty() { continue }
+    continue when ready.is_empty()
     let checked = boot_clock.micros(boot_clock.now()?)
     if sink != null and checked - last_sink_check >= REPORT_INTERVAL_US {
       last_sink_check = checked
@@ -220,7 +214,7 @@ proc main(...argv: List[Str]) [fs, process, net, io, time, env, error] {
         exit 1
       }
     }
-    if kmsg_fd >= 0 and [entry for entry in ready if entry.fd == kmsg_fd].len() > 0 {
+    if kmsg_fd >= 0 and ! [entry for entry in ready if entry.fd == kmsg_fd].is_empty() {
       let batch = kmsg.drain({read: kmsg.device_read}, kmsg_fd, BATCH_LIMIT)?
       if batch.overruns > 0 { finish_line(f"event=kmsg-overrun count={batch.overruns}") }
       if batch.malformed > 0 { finish_line(f"event=kmsg-malformed count={batch.malformed}") }
@@ -228,9 +222,9 @@ proc main(...argv: List[Str]) [fs, process, net, io, time, env, error] {
         let now = time.boottime()?
         let admission = limit.admit(limiter, limit.Datagram(sender: null, oversize: false, control_truncated: false, rights: 0), now / 1000)
         limiter = admission.limiter
-        if ! admission.accepted { continue }
+        continue unless admission.accepted
         sequence += 1
-        let line = render.render(render.Entry(sequence: sequence, source: "kmsg", kernel_sequence: record.sequence, kernel_microseconds: record.microseconds, boot_id: boot_id, boottime_ns: now, pid: null, uid: null, gid: null, message: kernel_message(record)))
+        let line = render.render(render.Entry(sequence:, source: "kmsg", kernel_sequence: record.sequence, kernel_microseconds: record.microseconds, boot_id:, boottime_ns: now, pid: null, uid: null, gid: null, message: kernel_message(record)))
         let written = write_line(line, last_report)?
         last_report = written.reported_at
         if written.blocked { limiter = limit.sink_dropped(limiter, .SinkBlocked, 1) } else if ! written.delivered { limiter = limit.sink_dropped(limiter, .SinkError, 1) }
@@ -239,7 +233,7 @@ proc main(...argv: List[Str]) [fs, process, net, io, time, env, error] {
     var drained = 0
     while drained < BATCH_LIMIT {
       let received = receive(published.fd)?
-      if received.is_empty() { break }
+      break when received.is_empty()
       let datagram = received[0]
       drained += 1
       let sender = credentials(datagram.control)
@@ -255,9 +249,9 @@ proc main(...argv: List[Str]) [fs, process, net, io, time, env, error] {
         now / 1000,
       )
       limiter = admission.limiter
-      if ! admission.accepted { continue }
+      continue unless admission.accepted
       sequence += 1
-      let line = render.render(render.Entry(sequence: sequence, source: "socket", kernel_sequence: null, kernel_microseconds: null, boot_id: boot_id, boottime_ns: now, pid: sender?.pid, uid: sender?.uid, gid: sender?.gid, message: parse.parse(datagram.data)))
+      let line = render.render(render.Entry(sequence:, source: "socket", kernel_sequence: null, kernel_microseconds: null, boot_id:, boottime_ns: now, pid: sender?.pid, uid: sender?.uid, gid: sender?.gid, message: parse.parse(datagram.data)))
       let written = write_line(line, last_report)?
       last_report = written.reported_at
       if written.blocked { limiter = limit.sink_dropped(limiter, .SinkBlocked, 1) } else if ! written.delivered { limiter = limit.sink_dropped(limiter, .SinkError, 1) }

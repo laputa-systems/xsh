@@ -1,5 +1,6 @@
 ##! Transcribed from the uutils coreutils integration suite, tests/by-util/test_yes.rs.
 
+use support.requires
 use support.uu
 
 pure repeat_text(word: Str, count: Int) -> Str {
@@ -70,7 +71,8 @@ test test_uu_yes_long_input { |ctx|
 test test_uu_yes_long_line_exceeds_pipe_capacity { |ctx|
   let s = uu.scene(ctx)?
   let word = repeat_text("a", 60000)
-  let args = [word for _ in range(20)]
+  let count = if system.uname()?.sysname == "Linux" { 20 } else { 2 }
+  let args = [word for _ in range(count)]
   let line = args.join(" ")
   yes_prefix(s, [fp"{arg}" for arg in args], bytes.from_text(line + "\n" + line + "\n"))
 }
@@ -97,6 +99,7 @@ test test_uu_yes_non_utf8 { |ctx|
 
 # origin: uutils test_yes::test_piped_to_dev_full
 test test_uu_yes_piped_to_dev_full { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   for append in [true, false] {
     let s = uu.scene(ctx)?
     let r = uu.invoke(s, "yes", [], stdout: p"/dev/full", stdout_append: append, timeout: 60s)?

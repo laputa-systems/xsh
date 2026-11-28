@@ -46,6 +46,7 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::ProcessHandle => "ProcessHandle",
         MethodReceiver::NetJob => "NetJob",
         MethodReceiver::FsRoot => "FsRoot",
+        MethodReceiver::SqliteDb => "SqliteDb",
         MethodReceiver::NonEmpty => "NonEmpty",
         MethodReceiver::RelPath => "RelPath",
         MethodReceiver::Set => "Set",
@@ -171,6 +172,10 @@ fn module_docs(module: &str) -> ApiDocs {
         "net" => (
             "HTTP request, transfer, and connection-pool helpers.",
             "Network failures remain typed error data.",
+        ),
+        "sqlite" => (
+            "Embedded SQLite databases and transactions.",
+            "Connections are evaluator-owned resources. See the SQLite section of the language reference for values, limits, transactions and errors.",
         ),
         "ssh" => (
             "Native SSH connections and remote command execution.",
@@ -458,9 +463,19 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["hash", "digest", "bytes"],
         )),
         ("crypto", "ed25519_verify") => Some((
-            "Verifies a detached RFC 8032 Ed25519 signature.",
-            "Uses the PureEd25519 variant and passes message bytes unchanged, without text decoding or prehashing. public_key must be 32 bytes and signature must be 64 bytes. A valid signature returns Ok(true); a well-sized invalid signature returns Ok(false). Malformed lengths, invalid public-key encodings, and provider failures return Err with kinds crypto-ed25519-public-key-length, crypto-ed25519-signature-length, crypto-ed25519-public-key, and crypto-ed25519-provider respectively. The operation has no host effects.",
+            "Verifies a detached RFC 8032 Ed25519 signature. Small-order public keys are accepted, as in OpenSSH; callers taking untrusted keys must check them.",
+            "Uses the PureEd25519 variant and passes message bytes unchanged, without text decoding or prehashing. public_key must be 32 bytes and signature must be 64 bytes. A valid signature returns Ok(true); a well-sized invalid signature returns Ok(false). Malformed lengths, invalid public-key encodings, and provider failures return Err with kinds crypto-ed25519-public-key-length, crypto-ed25519-signature-length, crypto-ed25519-public-key, and crypto-ed25519-provider respectively. Missing CPU features return crypto-ed25519-hardware, naming the feature. Small-order public keys are accepted, as in OpenSSH; callers taking untrusted keys must check them. The operation has no host effects.",
             &["crypto", "ed25519", "verification", "signature"],
+        )),
+        ("sqlite", "open") => Some((
+            "Opens a file database in the current working-directory scope.",
+            "mode defaults to .Create; .ReadWrite requires an existing database and .ReadOnly cannot write or create. busy_timeout defaults to 5s and accepts zero through 2147483647ms. Paths retain native bytes and are not SQLite URIs. Foreign keys are enabled. The owning scope closes the connection and rolls back unfinished work.",
+            &["sqlite", "database", "resource"],
+        )),
+        ("sqlite", "memory") => Some((
+            "Opens a private in-memory database.",
+            "busy_timeout defaults to 5s and accepts zero through 2147483647ms. The owning scope closes the connection and rolls back unfinished work.",
+            &["sqlite", "database", "resource"],
         )),
         ("ssh", "connect") => Some((
             "Connects, verifies the host key, and authenticates one SSH user.",
@@ -498,8 +513,8 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["net", "tls", "certificate", "trust", "validation"],
         )),
         ("net", "request") => Some((
-            "Performs one structured HTTP request.",
-            "Network, timeout, and response failures remain typed error data: a NetError variant (Dns, Connect, ConnectTimeout, Timeout, Tls, Certificate, TrustStore, EmptyReply, Status, Redirect, Unsupported, Write, Io, Other) to branch on, never a boolean. redirects bounds how many redirects are followed (default 3) and redirect_limit selects what happens to a redirect that is not followed: error (default) fails with NetError.Redirect, return hands back the 3xx response with its Location header. A followed 301 or 302 answer to POST, and a 303 answer to any method but GET and HEAD, is repeated as GET without a body; 307 and 308 repeat the method and body; Authorization, Cookie and an explicit Host header are dropped when the redirect leaves the origin.",
+            "Performs one structured HTTP request; timeouts must be positive.",
+            "All request timeouts (timeout, dns_timeout, connect_timeout, tls_timeout, headers_timeout, body_idle_timeout) must be positive. Network, timeout, and response failures remain typed error data: a NetError variant (Dns, Connect, ConnectTimeout, Timeout, Tls, Certificate, TrustStore, EmptyReply, Status, Redirect, Unsupported, Write, Io, Other) to branch on, never a boolean. redirects bounds how many redirects are followed (default 3) and redirect_limit selects what happens to a redirect that is not followed: error (default) fails with NetError.Redirect, return hands back the 3xx response with its Location header. A followed 301 or 302 answer to POST, and a 303 answer to any method but GET and HEAD, is repeated as GET without a body; 307 and 308 repeat the method and body; Authorization, Cookie and an explicit Host header are dropped when the redirect leaves the origin.",
             &["net", "http", "status-data"],
         )),
         ("net", "start") => Some((
@@ -1261,18 +1276,18 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["mime", "parsing", "text"],
         )),
         ("net", "download") => Some((
-            "Downloads one HTTP response to a destination path.",
-            "The destination write and response status are explicit failures; a network response is not implicitly text. redirects, redirect_limit and fail_status behave as for net.request, and effective_url and redirect_count describe the redirects followed.",
+            "Downloads one HTTP response to a destination path; timeouts must be positive.",
+            "All request timeouts must be positive. The destination write and response status are explicit failures; a network response is not implicitly text. redirects, redirect_limit and fail_status behave as for net.request, and effective_url and redirect_count describe the redirects followed.",
             &["net", "http", "filesystem"],
         )),
         ("net", "upload") => Some((
-            "Uploads a path or byte source in one structured HTTP request.",
-            "Request, transport, and response failures remain typed error data and the source is read explicitly.",
+            "Uploads a path or byte source in one structured HTTP request; timeouts must be positive.",
+            "All request timeouts must be positive. Request, transport, and response failures remain typed error data and the source is read explicitly.",
             &["net", "http", "filesystem"],
         )),
         ("net", "pool") => Some((
-            "Creates a named HTTP connection pool.",
-            "Pool state is evaluator-owned and must be closed when the workflow ends; it is not a process-global singleton.",
+            "Creates a named HTTP connection pool; idle_timeout must be positive.",
+            "The idle_timeout must be positive. Pool state is evaluator-owned and must be closed when the workflow ends; it is not a process-global singleton.",
             &["net", "http", "ownership", "pool"],
         )),
         ("net", "close_pool" | "close_all_pools") => Some((
@@ -1792,7 +1807,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("unix", "wait_pid1_event") => Some((
             "Waits for Unix supervisor lifecycle events or a readable wake descriptor.",
-            "With wake_fd, readability returns kind poll without consuming data. The caller retains and closes the descriptor; closed, hung-up or errored descriptors fail. Pending children and signals are checked with the existing 100 ms lifecycle bound. Without wake_fd, existing timeout and one-poll behavior is preserved.",
+            "With wake_fd, readability returns kind poll without consuming data. The caller retains and closes the descriptor; closed, hung-up or errored descriptors fail, except that macOS never reports hangup for a FIFO, which there reads as idle. Pending children and signals are checked with the existing 100 ms lifecycle bound. Without wake_fd, existing timeout and one-poll behavior is preserved.",
             &["unix", "process", "lifecycle", "privileged"],
         )),
         ("unix", "pid1_setup" | "shutdown_process_groups") => Some((
@@ -1887,6 +1902,16 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         ("unix", "open_fd" | "close_fd") => Some((
             "Opens a path as a bare descriptor number, or closes one.",
             "The descriptor is for the termios, window-size, and raw read and write calls, never becomes the controlling terminal, and is closed on exec; it is not owned by any scope, so the script must close it, and the standard streams cannot be closed. flags adds open flags by name (direct, noatime, nofollow, directory, dsync, sync, append, nonblock, noctty); read_fd and write_fd move the bytes of a direct descriptor through an aligned buffer.",
+            &["unix", "fd", "host-resource"],
+        )),
+        ("unix", "fd_info") => Some((
+            "Reads a descriptor's access mode, status flags and identity.",
+            "Returns access as read, write or read_write, flags using the open_fd vocabulary, and device and inode from fstat.",
+            &["unix", "fd", "host-resource"],
+        )),
+        ("unix", "set_fd_flags") => Some((
+            "Sets descriptor status flags by name.",
+            "Uses F_SETFL with the open_fd vocabulary; the kernel determines which flags can change.",
             &["unix", "fd", "host-resource"],
         )),
         ("unix", "fadvise") => Some((
@@ -2016,6 +2041,41 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
     let docs: Option<(&'static str, &'static str, &'static [&'static str])> = match (
         receiver, method,
     ) {
+        ("SqliteDb", "execute") => Some((
+            "Executes one statement without result columns.",
+            "params defaults to an empty list. Values bind to ? and ?NNN; named placeholders and incorrect counts fail. SQLite counts through the highest parameter index, including gaps. NULL, Int, finite Float, Str, Bytes and Bool are accepted; Bool binds as 0 or 1. Result columns are rejected before stepping. The result is SQLite's latest INSERT, UPDATE or DELETE change count; other statements leave it unchanged.",
+            &["sqlite", "sql", "binding"],
+        )),
+        ("SqliteDb", "query") => Some((
+            "Executes one statement with result columns and materializes its rows.",
+            "The result is {columns: List[Str], rows: List[List[SqlCell]]}, including duplicate column names and metadata for zero rows. Rows follow SQLite order. INTEGER, REAL, TEXT, BLOB and NULL become Int, Float, Str, Bytes and null. Invalid UTF-8 and non-finite REAL fail. Results are limited to one million cells and 16 MiB of text, blob and column-name bytes. Parameter rules are the same as execute.",
+            &["sqlite", "sql", "query"],
+        )),
+        ("SqliteDb", "begin") => Some((
+            "Begins a transaction.",
+            "mode defaults to .Deferred; .Immediate and .Exclusive acquire write locks earlier. Nested begin fails. A statement failure does not necessarily end the transaction.",
+            &["sqlite", "transaction"],
+        )),
+        ("SqliteDb", "commit") => Some((
+            "Commits the active transaction.",
+            "A failed commit can leave the transaction active; check in_transaction or roll back.",
+            &["sqlite", "transaction"],
+        )),
+        ("SqliteDb", "rollback") => Some((
+            "Rolls back the active transaction.",
+            "Closing a connection with unfinished work also rolls it back.",
+            &["sqlite", "transaction"],
+        )),
+        ("SqliteDb", "in_transaction") => Some((
+            "Reports SQLite's actual transaction state.",
+            "The result is true while SQLite autocommit is off.",
+            &["sqlite", "transaction"],
+        )),
+        ("SqliteDb", "close") => Some((
+            "Closes the database and rolls back unfinished work.",
+            "Close can fail. A failed close retains the live connection. Closing an alias closes all aliases. with cleanup accepts a connection already closed explicitly.",
+            &["sqlite", "resource", "cleanup"],
+        )),
         ("Path", "resolve") => Some((
             "Resolves a path through the filesystem.",
             "Use resolve only when symlink-aware canonical host resolution is required; it may fail for missing paths.",

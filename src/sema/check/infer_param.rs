@@ -9,13 +9,42 @@ impl Checker {
         source: &str,
         statements: &[StmtId],
     ) {
+        let mut unresolved_defaults = 0;
+        let mut annotations_ready = true;
+        let mut definitions = Vec::new();
+        for &id in statements {
+            let kind = match program.arena.stmt_kind(id) {
+                ArenaStmtKind::Export(inner) => program.arena.stmt_kind(inner),
+                kind => kind,
+            };
+            let (ArenaStmtKind::ProcDef(id) | ArenaStmtKind::PureDef(id) | ArenaStmtKind::StreamDef(id)) = kind else {
+                continue;
+            };
+            let def = program.arena.function_def(id);
+            definitions.push(def);
+            for param in program.arena.params(def.params) {
+                let span = program.arena.span(param.span);
+                if param.annotation.is_some() {
+                    annotations_ready = annotations_ready && self.parameter_types.get(&span).is_some_and(parameter_type_is_concrete);
+                } else if param.default.is_some() && !self.parameter_types.contains_key(&span) {
+                    unresolved_defaults += 1;
+                }
+            }
+        }
+        let infers_defaults = unresolved_defaults != 0;
+        if !infers_defaults && annotations_ready {
+            for def in definitions {
+                self.publish_parameter_types(program, def);
+            }
+            return;
+        }
         let count = statements.len();
         for _ in 0..=count {
             let before = self.parameter_types.len();
             let mut probe = self.constraint_probe();
             for &id in statements {
-                let kind = match program.arena.stmt(id).kind {
-                    ArenaStmtKind::Export(inner) => program.arena.stmt(inner).kind,
+                let kind = match program.arena.stmt_kind(id) {
+                    ArenaStmtKind::Export(inner) => program.arena.stmt_kind(inner),
                     kind => kind,
                 };
                 match kind {
@@ -50,6 +79,7 @@ impl Checker {
                                 if parameter_type_is_concrete(&actual) {
                                     entry.insert(actual.clone());
                                     probe.parameter_types.insert(span, actual);
+                                    unresolved_defaults -= 1;
                                 }
                             }
                         }
@@ -59,7 +89,7 @@ impl Checker {
                     ArenaStmtKind::Let { .. }
                     | ArenaStmtKind::Var { .. }
                     | ArenaStmtKind::Const { .. }
-                    | ArenaStmtKind::Use(_) => {
+                    | ArenaStmtKind::Use(_) if infers_defaults => {
                         probe.boundary.current_return = None;
                         probe.boundary.in_pure = false;
                         probe.check_stmt_arena(program, source, id);
@@ -67,7 +97,7 @@ impl Checker {
                     _ => {}
                 }
             }
-            if before == self.parameter_types.len() {
+            if unresolved_defaults == 0 || before == self.parameter_types.len() {
                 break;
             }
         }

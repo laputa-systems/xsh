@@ -292,6 +292,7 @@ pub(crate) fn rooted_children(
 
 enum RootDirectoryEntries {
     Rustix(rfs::Dir),
+    #[cfg(target_os = "linux")]
     Standard(std::fs::ReadDir),
 }
 
@@ -309,10 +310,11 @@ impl RootDirectoryEntries {
                 // descriptor path refers to the already-confined directory
                 // and lets std's fdopendir-based iterator use read permission.
                 #[cfg(target_os = "linux")]
-                let descriptor_path = format!("/proc/self/fd/{}", directory.as_raw_fd());
+                return std::fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd())).map(Self::Standard);
+                // Darwin's /dev/fd entries are not directories, so the
+                // listing reads a duplicate of this listing-only descriptor.
                 #[cfg(target_os = "macos")]
-                let descriptor_path = format!("/dev/fd/{}", directory.as_raw_fd());
-                std::fs::read_dir(descriptor_path).map(Self::Standard)
+                return rfs::Dir::new(std::os::fd::OwnedFd::from(directory.try_clone()?)).map(Self::Rustix).map_err(Into::into);
             }
         }
     }
@@ -324,6 +326,7 @@ impl RootDirectoryEntries {
                     .map(|entry| OsString::from_vec(entry.file_name().to_bytes().to_vec()))
                     .map_err(Into::into)
             }),
+            #[cfg(target_os = "linux")]
             Self::Standard(entries) => entries
                 .next()
                 .map(|entry| entry.map(|entry| entry.file_name())),
@@ -1406,6 +1409,8 @@ struct MountSource {
     fstype: String,
     /// The `st_dev` of files on this mount.
     device: u64,
+    #[cfg(target_os = "linux")]
+    mount_id: Option<u64>,
 }
 
 fn df_capacity_percent(used_1k: u64, available_1k: u64) -> u64 {
@@ -1758,13 +1763,12 @@ fn fs_mount_value(mount: FsMount, span: Span) -> Result<Value, RuntimeError> {
 }
 
 pub(crate) fn mount_for(path: &Path, span: Span) -> Result<FsMount, RuntimeError> {
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let Some(source) = selected_mount(&target, mount_sources(span)?) else {
+    let Some(source) = selected_mount(path, mount_sources(span)?) else {
         return Err(RuntimeError::new("fs-mount", "mount not found").with_span(span));
     };
     // The caller named this mount, so a refusal is its answer, not a row to
     // leave out.
-    let stats = statvfs(&source.mounted_on, "fs-mount", span)?;
+    let stats = statvfs(path, "fs-mount", span)?;
     Ok(mount_record(source, &stats))
 }
 
@@ -1779,6 +1783,16 @@ fn selected_mount(target: &Path, sources: Vec<MountSource>) -> Option<MountSourc
             return Some(found.clone());
         }
     }
+    // A mount hidden under a later mount on the same target still matches the
+    // longest prefix; the kernel's mount ID names the visible one. An ID absent
+    // from mountinfo is an internal mount (pipefs, memfd), which has no target.
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = rfs::statx(CWD, target, AtFlags::empty(), rfs::StatxFlags::MNT_ID)
+        && stat.stx_mask & rfs::StatxFlags::MNT_ID.bits() != 0
+    {
+        return sources.into_iter().find(|mount| mount.mount_id == Some(stat.stx_mnt_id));
+    }
+    let target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
     sources
         .into_iter()
         .filter(|mount| target.starts_with(&mount.mounted_on))
@@ -1840,55 +1854,51 @@ fn statvfs(path: &Path, kind: &str, span: Span) -> Result<StatVfs, RuntimeError>
 
 #[cfg(target_os = "linux")]
 fn mount_sources(span: Span) -> Result<Vec<MountSource>, RuntimeError> {
-    let text = std::fs::read_to_string("/proc/self/mountinfo")
+    let data = std::fs::read("/proc/self/mountinfo")
         .map_err(|error| RuntimeError::host("fs-mount", &error).with_span(span))?;
-    Ok(text
-        .lines()
+    Ok(data.split(|byte| *byte == b'\n')
         .filter_map(parse_linux_mountinfo_line)
         .collect())
 }
 
 #[cfg(target_os = "linux")]
-fn parse_linux_mountinfo_line(line: &str) -> Option<MountSource> {
-    let (left, right) = line.split_once(" - ")?;
-    let left = left.split_whitespace().collect::<Vec<_>>();
-    let right = right.split_whitespace().collect::<Vec<_>>();
+fn parse_linux_mountinfo_line(line: &[u8]) -> Option<MountSource> {
+    let separator = line.windows(3).position(|window| window == b" - ")?;
+    let left = line[..separator].split(|byte| *byte == b' ').collect::<Vec<_>>();
+    let right = line[separator + 3..].split(|byte| *byte == b' ').collect::<Vec<_>>();
     if left.len() < 5 || right.len() < 2 {
         return None;
     }
+    let device = std::str::from_utf8(left[2]).ok()?;
+    let mount_id = std::str::from_utf8(left[0]).ok().and_then(|id| id.parse().ok());
     Some(MountSource {
-        filesystem: unescape_mount_text(right[1]),
+        filesystem: String::from_utf8_lossy(&unescape_mount_bytes(right[1])).into_owned(),
         mounted_on: PathBuf::from(OsString::from_vec(unescape_mount_bytes(left[4]))),
-        fstype: right[0].to_string(),
-        device: left[2]
+        fstype: String::from_utf8_lossy(right[0]).into_owned(),
+        device: device
             .split_once(':')
             .and_then(|(major, minor)| Some(rfs::makedev(major.parse().ok()?, minor.parse().ok()?)))
             .unwrap_or_default(),
+        mount_id,
     })
 }
 
 #[cfg(target_os = "linux")]
-fn unescape_mount_text(value: &str) -> String {
-    String::from_utf8_lossy(&unescape_mount_bytes(value)).into_owned()
-}
-
-#[cfg(target_os = "linux")]
-fn unescape_mount_bytes(value: &str) -> Vec<u8> {
-    let mut result = Vec::with_capacity(value.len());
-    let bytes = value.as_bytes();
+fn unescape_mount_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut result = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'\\' && index + 3 < bytes.len() {
-            let octal = &value[index + 1..index + 4];
-            if octal
-                .as_bytes()
-                .iter()
-                .all(|byte| (b'0'..=b'7').contains(byte))
-                && let Ok(decoded) = u8::from_str_radix(octal, 8)
-            {
-                result.push(decoded);
-                index += 4;
-                continue;
+            let octal = &bytes[index + 1..index + 4];
+            if octal.iter().all(|byte| (b'0'..=b'7').contains(byte)) {
+                let decoded = (octal[0] - b'0') as u16 * 64
+                    + (octal[1] - b'0') as u16 * 8
+                    + (octal[2] - b'0') as u16;
+                if let Ok(decoded) = u8::try_from(decoded) {
+                    result.push(decoded);
+                    index += 4;
+                    continue;
+                }
             }
         }
         result.push(bytes[index]);
@@ -1945,275 +1955,7 @@ fn mount_sources(span: Span) -> Result<Vec<MountSource>, RuntimeError> {
     .with_span(span))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        AtomicReplace, df_capacity_percent, list_filesystem, mount_for, mount_listing_skips,
-        mounts, rooted_children, rooted_write_atomic,
-    };
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::PermissionsExt;
-    use crate::runtime::value::Value;
-    use crate::source::{SourceId, Span};
-    use std::path::Path;
-    use xsh_root::Root;
 
-    fn test_span() -> Span {
-        Span::new(SourceId::new(0), 0, 0)
-    }
-
-    #[test]
-    fn create_path_refuses_existing_files_and_leaf_symlinks() {
-        let directory = tempfile::tempdir().unwrap();
-        let target = directory.path().join("target");
-        super::create_path(target.clone(), b"original", test_span()).unwrap();
-        let error = super::create_path(target.clone(), b"replacement", test_span()).unwrap_err();
-        assert_eq!(error.errno(), Some(i64::from(libc::EEXIST)));
-        assert_eq!(std::fs::read(&target).unwrap(), b"original");
-        let link = directory.path().join("link");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert!(super::create_path(link.clone(), b"replacement", test_span()).is_err());
-        assert_eq!(std::fs::read(&target).unwrap(), b"original");
-        std::fs::remove_file(&target).unwrap();
-        assert!(super::create_path(link, b"replacement", test_span()).is_err());
-        assert!(!target.exists());
-    }
-
-    fn install_options(overwrite: bool) -> super::RootedInstallOptions {
-        super::RootedInstallOptions {
-            mode: 0o640,
-            parents: true,
-            overwrite,
-            span: test_span(),
-        }
-    }
-
-    #[test]
-    fn rooted_install_keeps_the_prior_file_when_the_copy_fails() {
-        let directory = tempfile::tempdir().unwrap();
-        std::fs::write(directory.path().join("out"), b"prior").unwrap();
-        std::fs::create_dir(directory.path().join("unreadable")).unwrap();
-        let root = Root::open(directory.path()).unwrap();
-        let result = super::rooted_install_file(
-            &root,
-            Path::new("unreadable"),
-            &root,
-            Path::new("out"),
-            install_options(true),
-        );
-        assert!(result.is_err());
-        assert_eq!(std::fs::read(directory.path().join("out")).unwrap(), b"prior");
-        let mut names: Vec<_> = std::fs::read_dir(directory.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        names.sort();
-        assert_eq!(names, ["out", "unreadable"]);
-    }
-
-    #[test]
-    fn rooted_install_refuses_to_replace_without_overwrite_and_never_shows_a_partial_file() {
-        let directory = tempfile::tempdir().unwrap();
-        std::fs::write(directory.path().join("src"), b"new").unwrap();
-        std::fs::write(directory.path().join("out"), b"prior").unwrap();
-        let root = Root::open(directory.path()).unwrap();
-        let refused = super::rooted_install_file(
-            &root,
-            Path::new("src"),
-            &root,
-            Path::new("out"),
-            install_options(false),
-        );
-        assert!(refused.is_err());
-        assert_eq!(std::fs::read(directory.path().join("out")).unwrap(), b"prior");
-        super::rooted_install_file(
-            &root,
-            Path::new("src"),
-            &root,
-            Path::new("nested/fresh"),
-            install_options(false),
-        )
-        .unwrap();
-        let installed = directory.path().join("nested/fresh");
-        assert_eq!(std::fs::read(&installed).unwrap(), b"new");
-        assert_eq!(std::fs::metadata(&installed).unwrap().permissions().mode() & 0o7777, 0o640);
-        assert_eq!(std::fs::read_dir(directory.path().join("nested")).unwrap().count(), 1);
-    }
-
-    fn atomic_fixture() -> (tempfile::TempDir, Root) {
-        let directory = tempfile::tempdir().expect("create atomic write fixture");
-        let root = Root::open(directory.path()).expect("open atomic write fixture");
-        (directory, root)
-    }
-
-    fn write_atomic_for_test(
-        root: &Root,
-        name: &str,
-        data: &[u8],
-        mode: Option<u32>,
-        replace: AtomicReplace,
-    ) -> Result<(), crate::runtime::value::RuntimeError> {
-        rooted_write_atomic(root, Path::new(name), data, mode, replace, test_span())
-    }
-
-    fn stray_temporaries(directory: &Path) -> usize {
-        std::fs::read_dir(directory)
-            .expect("list fixture")
-            .filter(|entry| {
-                entry
-                    .as_ref()
-                    .expect("fixture entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .contains(".tmp.")
-            })
-            .count()
-    }
-
-    #[test]
-    fn rooted_write_atomic_sets_the_requested_mode_regardless_of_umask() {
-        let (directory, root) = atomic_fixture();
-        write_atomic_for_test(&root, "public", b"data", Some(0o644), AtomicReplace::Any).unwrap();
-        write_atomic_for_test(&root, "private", b"data", Some(0o600), AtomicReplace::Any).unwrap();
-        let mode = |name: &str| {
-            std::fs::metadata(directory.path().join(name)).unwrap().permissions().mode() & 0o7777
-        };
-        assert_eq!(mode("public"), 0o644);
-        assert_eq!(mode("private"), 0o600);
-        assert_eq!(stray_temporaries(directory.path()), 0);
-    }
-
-    #[test]
-    fn regular_or_absent_replaces_a_regular_file_and_creates_an_absent_one() {
-        let (directory, root) = atomic_fixture();
-        write_atomic_for_test(&root, "file", b"one", None, AtomicReplace::RegularOrAbsent).unwrap();
-        write_atomic_for_test(&root, "file", b"two", None, AtomicReplace::RegularOrAbsent).unwrap();
-        assert_eq!(std::fs::read(directory.path().join("file")).unwrap(), b"two");
-        assert_eq!(stray_temporaries(directory.path()), 0);
-    }
-
-    #[test]
-    fn regular_or_absent_refuses_a_symlink_directory_and_special_file_untouched() {
-        let (directory, root) = atomic_fixture();
-        let outside = directory.path().join("outside");
-        std::fs::write(&outside, b"outside").unwrap();
-        std::os::unix::fs::symlink(&outside, directory.path().join("link")).unwrap();
-        std::os::unix::fs::symlink("missing", directory.path().join("dangling")).unwrap();
-        std::fs::create_dir(directory.path().join("dir")).unwrap();
-        let fifo = std::ffi::CString::new(directory.path().join("fifo").as_os_str().as_bytes()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        for (name, errno) in [
-            ("link", libc::ELOOP),
-            ("dangling", libc::ELOOP),
-            ("dir", libc::EISDIR),
-            ("fifo", libc::EEXIST),
-        ] {
-            let error =
-                write_atomic_for_test(&root, name, b"new", None, AtomicReplace::RegularOrAbsent)
-                    .unwrap_err();
-            assert_eq!(error.errno(), Some(i64::from(errno)), "{name}");
-        }
-        assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
-        assert_eq!(std::fs::read_link(directory.path().join("link")).unwrap(), outside);
-        assert!(directory.path().join("dir").is_dir());
-        assert_eq!(stray_temporaries(directory.path()), 0);
-    }
-
-    #[test]
-    fn any_replaces_a_symlink_itself_and_not_its_target() {
-        let (directory, root) = atomic_fixture();
-        let outside = directory.path().join("outside");
-        std::fs::write(&outside, b"outside").unwrap();
-        std::os::unix::fs::symlink(&outside, directory.path().join("link")).unwrap();
-        write_atomic_for_test(&root, "link", b"new", None, AtomicReplace::Any).unwrap();
-        assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
-        assert_eq!(std::fs::read(directory.path().join("link")).unwrap(), b"new");
-        assert!(!std::fs::symlink_metadata(directory.path().join("link")).unwrap().file_type().is_symlink());
-    }
-
-    #[test]
-    fn a_failed_rename_keeps_the_old_content_and_removes_the_temporary() {
-        let (directory, root) = atomic_fixture();
-        std::fs::create_dir(directory.path().join("dir")).unwrap();
-        std::fs::write(directory.path().join("dir/child"), b"child").unwrap();
-        let error = write_atomic_for_test(&root, "dir", b"new", None, AtomicReplace::Any).unwrap_err();
-        assert!(error.errno().is_some());
-        assert_eq!(std::fs::read(directory.path().join("dir/child")).unwrap(), b"child");
-        assert_eq!(stray_temporaries(directory.path()), 0);
-    }
-
-    #[test]
-    fn replace_policy_names_are_a_closed_set() {
-        assert!(AtomicReplace::parse("regular_or_absent", test_span()).is_ok());
-        assert!(AtomicReplace::parse("regular", test_span()).is_err());
-    }
-
-    #[test]
-    fn mount_listing_skips_only_a_permission_refusal() {
-        use rustix::io::Errno;
-        assert!(mount_listing_skips(Errno::ACCESS));
-        assert!(mount_listing_skips(Errno::PERM));
-        for errno in [Errno::NOENT, Errno::IO, Errno::NOTCONN, Errno::STALE] {
-            assert!(!mount_listing_skips(errno), "{errno:?}");
-        }
-    }
-
-    #[test]
-    fn df_capacity_percent_matches_busybox_df() {
-        assert_eq!(df_capacity_percent(74, 26), 74);
-        assert_eq!(df_capacity_percent(741, 259), 75);
-        assert_eq!(df_capacity_percent(0, 0), 0);
-        assert_eq!(df_capacity_percent(74, 27), 74);
-    }
-
-    #[test]
-    fn mounts_include_root_and_positive_counters() {
-        let mounts = mounts(test_span()).expect("read mounts");
-        let mut includes_root = false;
-        while let Some(mount) = mounts.next_live(test_span()).expect("read mount") {
-            if let Value::Record(record) = mount
-                && record.get("mounted_on")
-                    == Some(&Value::Path(
-                        crate::runtime::value::PathValue::from_text("/").expect("root path"),
-                    ))
-            {
-                includes_root = true;
-                break;
-            }
-        }
-        assert!(includes_root);
-        let root = mount_for(Path::new("/"), test_span()).expect("root mount");
-        assert_eq!(root.mounted_on, Path::new("/"));
-        assert!(root.blocks_1k > 0);
-    }
-
-    #[test]
-    fn unordered_directory_listing_is_lazy() {
-        let root = tempfile::tempdir().expect("create directory listing fixture");
-        std::fs::write(root.path().join("first.txt"), "first").expect("write first entry");
-        std::fs::create_dir(root.path().join("nested")).expect("create nested entry");
-        let listing = list_filesystem(root.path().to_path_buf(), false, false, test_span())
-            .expect("list directory");
-
-        assert!(listing.source.is_some());
-        assert!(listing.items.is_empty());
-    }
-
-    #[test]
-    fn rooted_children_returns_relative_paths() {
-        let directory = tempfile::tempdir().expect("create rooted children fixture");
-        std::fs::create_dir(directory.path().join("nested")).expect("create nested directory");
-        std::fs::write(directory.path().join("nested/file"), "data").expect("write child");
-        let root = Root::open(directory.path()).expect("open rooted children fixture");
-        let result = rooted_children(&root, Path::new("nested"), 65_536, true, test_span())
-            .expect("list rooted children");
-
-        assert_eq!(result.children, [Path::new("nested/file")]);
-        assert!(result.children.iter().all(|path| {
-            crate::sema::validated::is_rel_path(&crate::runtime::process::path_bytes(path))
-        }));
-    }
-}
 
 pub fn gitroot(start: PathBuf, span: Span) -> Result<PathBuf, RuntimeError> {
     let mut current = start;
@@ -2404,8 +2146,13 @@ fn remove_tree(path: &Path) -> std::io::Result<()> {
     std::fs::remove_dir(path)
 }
 
-fn file_identity(stat: &rfs::Stat) -> (rfs::Dev, u64) {
-    (stat.st_dev, stat.st_ino)
+fn file_identity(stat: &rfs::Stat) -> (u64, u64) {
+    #[cfg(target_os = "linux")]
+    let device = stat.st_dev;
+    // Darwin's dev_t is a signed 32-bit integer.
+    #[cfg(not(target_os = "linux"))]
+    let device = u64::from(stat.st_dev.cast_unsigned());
+    (device, stat.st_ino)
 }
 
 /// Empties the directory open as `root` without recursion and with a constant
@@ -2418,7 +2165,7 @@ fn file_identity(stat: &rfs::Stat) -> (rfs::Dev, u64) {
 fn empty_directory_tree(root: std::fs::File) -> std::io::Result<()> {
     struct Level {
         name: OsString,
-        identity: (rfs::Dev, u64),
+        identity: (u64, u64),
         subdirectories: Vec<OsString>,
     }
 
@@ -2427,7 +2174,7 @@ fn empty_directory_tree(root: std::fs::File) -> std::io::Result<()> {
     fn open_level(
         parent: &std::fs::File,
         name: &std::ffi::OsStr,
-    ) -> std::io::Result<(std::fs::File, (rfs::Dev, u64))> {
+    ) -> std::io::Result<(std::fs::File, (u64, u64))> {
         let directory = std::fs::File::from(
             rfs::openat(parent, name, OPEN_DIRECTORY, rfs::Mode::empty())
                 .map_err(std::io::Error::from)?,
@@ -3550,4 +3297,274 @@ pub(crate) fn fs_entry_record(
             Value::Bool(mode_world_writable(mode)),
         ],
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AtomicReplace, df_capacity_percent, list_filesystem, mount_for, mount_listing_skips,
+        mounts, rooted_children, rooted_write_atomic,
+    };
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    use crate::runtime::value::Value;
+    use crate::source::{SourceId, Span};
+    use std::path::Path;
+    use xsh_root::Root;
+
+    fn test_span() -> Span {
+        Span::new(SourceId::new(0), 0, 0)
+    }
+
+    #[test]
+    fn create_path_refuses_existing_files_and_leaf_symlinks() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("target");
+        super::create_path(target.clone(), b"original", test_span()).unwrap();
+        let error = super::create_path(target.clone(), b"replacement", test_span()).unwrap_err();
+        assert_eq!(error.errno(), Some(i64::from(libc::EEXIST)));
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        let link = directory.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(super::create_path(link.clone(), b"replacement", test_span()).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        std::fs::remove_file(&target).unwrap();
+        assert!(super::create_path(link, b"replacement", test_span()).is_err());
+        assert!(!target.exists());
+    }
+
+    fn install_options(overwrite: bool) -> super::RootedInstallOptions {
+        super::RootedInstallOptions {
+            mode: 0o640,
+            parents: true,
+            overwrite,
+            span: test_span(),
+        }
+    }
+
+    #[test]
+    fn rooted_install_keeps_the_prior_file_when_the_copy_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("out"), b"prior").unwrap();
+        std::fs::create_dir(directory.path().join("unreadable")).unwrap();
+        let root = Root::open(directory.path()).unwrap();
+        let result = super::rooted_install_file(
+            &root,
+            Path::new("unreadable"),
+            &root,
+            Path::new("out"),
+            install_options(true),
+        );
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(directory.path().join("out")).unwrap(), b"prior");
+        let mut names: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["out", "unreadable"]);
+    }
+
+    #[test]
+    fn rooted_install_refuses_to_replace_without_overwrite_and_never_shows_a_partial_file() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("src"), b"new").unwrap();
+        std::fs::write(directory.path().join("out"), b"prior").unwrap();
+        let root = Root::open(directory.path()).unwrap();
+        let refused = super::rooted_install_file(
+            &root,
+            Path::new("src"),
+            &root,
+            Path::new("out"),
+            install_options(false),
+        );
+        assert!(refused.is_err());
+        assert_eq!(std::fs::read(directory.path().join("out")).unwrap(), b"prior");
+        super::rooted_install_file(
+            &root,
+            Path::new("src"),
+            &root,
+            Path::new("nested/fresh"),
+            install_options(false),
+        )
+        .unwrap();
+        let installed = directory.path().join("nested/fresh");
+        assert_eq!(std::fs::read(&installed).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&installed).unwrap().permissions().mode() & 0o7777, 0o640);
+        assert_eq!(std::fs::read_dir(directory.path().join("nested")).unwrap().count(), 1);
+    }
+
+    fn atomic_fixture() -> (tempfile::TempDir, Root) {
+        let directory = tempfile::tempdir().expect("create atomic write fixture");
+        let root = Root::open(directory.path()).expect("open atomic write fixture");
+        (directory, root)
+    }
+
+    fn write_atomic_for_test(
+        root: &Root,
+        name: &str,
+        data: &[u8],
+        mode: Option<u32>,
+        replace: AtomicReplace,
+    ) -> Result<(), crate::runtime::value::RuntimeError> {
+        rooted_write_atomic(root, Path::new(name), data, mode, replace, test_span())
+    }
+
+    fn stray_temporaries(directory: &Path) -> usize {
+        std::fs::read_dir(directory)
+            .expect("list fixture")
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .expect("fixture entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(".tmp.")
+            })
+            .count()
+    }
+
+    #[test]
+    fn rooted_write_atomic_sets_the_requested_mode_regardless_of_umask() {
+        let (directory, root) = atomic_fixture();
+        write_atomic_for_test(&root, "public", b"data", Some(0o644), AtomicReplace::Any).unwrap();
+        write_atomic_for_test(&root, "private", b"data", Some(0o600), AtomicReplace::Any).unwrap();
+        let mode = |name: &str| {
+            std::fs::metadata(directory.path().join(name)).unwrap().permissions().mode() & 0o7777
+        };
+        assert_eq!(mode("public"), 0o644);
+        assert_eq!(mode("private"), 0o600);
+        assert_eq!(stray_temporaries(directory.path()), 0);
+    }
+
+    #[test]
+    fn regular_or_absent_replaces_a_regular_file_and_creates_an_absent_one() {
+        let (directory, root) = atomic_fixture();
+        write_atomic_for_test(&root, "file", b"one", None, AtomicReplace::RegularOrAbsent).unwrap();
+        write_atomic_for_test(&root, "file", b"two", None, AtomicReplace::RegularOrAbsent).unwrap();
+        assert_eq!(std::fs::read(directory.path().join("file")).unwrap(), b"two");
+        assert_eq!(stray_temporaries(directory.path()), 0);
+    }
+
+    #[test]
+    fn regular_or_absent_refuses_a_symlink_directory_and_special_file_untouched() {
+        let (directory, root) = atomic_fixture();
+        let outside = directory.path().join("outside");
+        std::fs::write(&outside, b"outside").unwrap();
+        std::os::unix::fs::symlink(&outside, directory.path().join("link")).unwrap();
+        std::os::unix::fs::symlink("missing", directory.path().join("dangling")).unwrap();
+        std::fs::create_dir(directory.path().join("dir")).unwrap();
+        let fifo = std::ffi::CString::new(directory.path().join("fifo").as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        for (name, errno) in [
+            ("link", libc::ELOOP),
+            ("dangling", libc::ELOOP),
+            ("dir", libc::EISDIR),
+            ("fifo", libc::EEXIST),
+        ] {
+            let error =
+                write_atomic_for_test(&root, name, b"new", None, AtomicReplace::RegularOrAbsent)
+                    .unwrap_err();
+            assert_eq!(error.errno(), Some(i64::from(errno)), "{name}");
+        }
+        assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
+        assert_eq!(std::fs::read_link(directory.path().join("link")).unwrap(), outside);
+        assert!(directory.path().join("dir").is_dir());
+        assert_eq!(stray_temporaries(directory.path()), 0);
+    }
+
+    #[test]
+    fn any_replaces_a_symlink_itself_and_not_its_target() {
+        let (directory, root) = atomic_fixture();
+        let outside = directory.path().join("outside");
+        std::fs::write(&outside, b"outside").unwrap();
+        std::os::unix::fs::symlink(&outside, directory.path().join("link")).unwrap();
+        write_atomic_for_test(&root, "link", b"new", None, AtomicReplace::Any).unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
+        assert_eq!(std::fs::read(directory.path().join("link")).unwrap(), b"new");
+        assert!(!std::fs::symlink_metadata(directory.path().join("link")).unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn a_failed_rename_keeps_the_old_content_and_removes_the_temporary() {
+        let (directory, root) = atomic_fixture();
+        std::fs::create_dir(directory.path().join("dir")).unwrap();
+        std::fs::write(directory.path().join("dir/child"), b"child").unwrap();
+        let error = write_atomic_for_test(&root, "dir", b"new", None, AtomicReplace::Any).unwrap_err();
+        assert!(error.errno().is_some());
+        assert_eq!(std::fs::read(directory.path().join("dir/child")).unwrap(), b"child");
+        assert_eq!(stray_temporaries(directory.path()), 0);
+    }
+
+    #[test]
+    fn replace_policy_names_are_a_closed_set() {
+        assert!(AtomicReplace::parse("regular_or_absent", test_span()).is_ok());
+        assert!(AtomicReplace::parse("regular", test_span()).is_err());
+    }
+
+    #[test]
+    fn mount_listing_skips_only_a_permission_refusal() {
+        use rustix::io::Errno;
+        assert!(mount_listing_skips(Errno::ACCESS));
+        assert!(mount_listing_skips(Errno::PERM));
+        for errno in [Errno::NOENT, Errno::IO, Errno::NOTCONN, Errno::STALE] {
+            assert!(!mount_listing_skips(errno), "{errno:?}");
+        }
+    }
+
+    #[test]
+    fn df_capacity_percent_matches_busybox_df() {
+        assert_eq!(df_capacity_percent(74, 26), 74);
+        assert_eq!(df_capacity_percent(741, 259), 75);
+        assert_eq!(df_capacity_percent(0, 0), 0);
+        assert_eq!(df_capacity_percent(74, 27), 74);
+    }
+
+    #[test]
+    fn mounts_include_root_and_positive_counters() {
+        let mounts = mounts(test_span()).expect("read mounts");
+        let mut includes_root = false;
+        while let Some(mount) = mounts.next_live(test_span()).expect("read mount") {
+            if let Value::Record(record) = mount
+                && record.get("mounted_on")
+                    == Some(&Value::Path(
+                        crate::runtime::value::PathValue::from_text("/").expect("root path"),
+                    ))
+            {
+                includes_root = true;
+                break;
+            }
+        }
+        assert!(includes_root);
+        let root = mount_for(Path::new("/"), test_span()).expect("root mount");
+        assert_eq!(root.mounted_on, Path::new("/"));
+        assert!(root.blocks_1k > 0);
+    }
+
+    #[test]
+    fn unordered_directory_listing_is_lazy() {
+        let root = tempfile::tempdir().expect("create directory listing fixture");
+        std::fs::write(root.path().join("first.txt"), "first").expect("write first entry");
+        std::fs::create_dir(root.path().join("nested")).expect("create nested entry");
+        let listing = list_filesystem(root.path().to_path_buf(), false, false, test_span())
+            .expect("list directory");
+
+        assert!(listing.source.is_some());
+        assert!(listing.items.is_empty());
+    }
+
+    #[test]
+    fn rooted_children_returns_relative_paths() {
+        let directory = tempfile::tempdir().expect("create rooted children fixture");
+        std::fs::create_dir(directory.path().join("nested")).expect("create nested directory");
+        std::fs::write(directory.path().join("nested/file"), "data").expect("write child");
+        let root = Root::open(directory.path()).expect("open rooted children fixture");
+        let result = rooted_children(&root, Path::new("nested"), 65_536, true, test_span())
+            .expect("list rooted children");
+
+        assert_eq!(result.children, [Path::new("nested/file")]);
+        assert!(result.children.iter().all(|path| {
+            crate::sema::validated::is_rel_path(&crate::runtime::process::path_bytes(path))
+        }));
+    }
 }

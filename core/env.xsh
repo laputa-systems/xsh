@@ -251,7 +251,7 @@ proc apply_signal_actions(options: List[SignalActionOption]) [process, env, erro
 
 proc list_signal_actions(blocked: List[Str]) [process, error, io] {
   for signal in process.signals() {
-    continue when signal.number == 0
+    continue when signal.number == 0 or signal.name in ["KILL", "STOP"]
     let is_blocked = signal.name in blocked
     let is_ignored = process.signal_action(signal.name)? == "ignore"
     continue when ! is_blocked and ! is_ignored

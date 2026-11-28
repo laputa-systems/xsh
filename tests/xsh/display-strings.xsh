@@ -232,7 +232,7 @@ type DisplayEntry = {level: DisplayLevel, plain: DisplayPlain}
 test test_display_strings_interpolate_a_str_backed_enum_as_its_wire_string {
   let level: DisplayLevel = .Low
   let silent: DisplayLevel = .High
-  let entry = DisplayEntry(level: .Low, plain: .Quiet)
+  let entry = DisplayEntry(.Low, .Quiet)
   assert f"{level}" == "low"
   assert f"<{silent}>" == "<>"
   assert f"{level}/{entry.level}" == "low/low"
@@ -246,15 +246,15 @@ test test_display_strings_interpolate_a_str_backed_enum_as_its_wire_string {
 }
 
 test test_str_backed_enums_display_in_print_and_command_words { |ctx|
-  let output = test.run_script(
+  let output = test.expect(
     ctx,
     r"""enum Level: Str { Low = "low", High = "high" }
 let level: Level = .High
 print $level
 run echo level-${level}
 """,
+    status: 0,
   )?
-  assert output.success, output.stderr
   assert output.stdout == "high\nlevel-high\n"
 }
 

@@ -98,7 +98,7 @@ test test_open_fd_flags_are_a_closed_set_and_reach_open {
   defer file.remove()
   match unix.open_fd(file, write: true, nonblock: false, flags: ["direct"]) {
     Err(failure) => {
-      if failure.errno == null { test.skip("this platform has no O_DIRECT"); return }
+      guard failure.errno != null else { test.skip("this platform has no O_DIRECT"); return }
       assert failure.errno == 22, "an unsupported filesystem rejects O_DIRECT with EINVAL"
       test.skip("the filesystem does not support O_DIRECT")
     }
@@ -113,7 +113,7 @@ test test_open_fd_flags_are_a_closed_set_and_reach_open {
 }
 
 test test_fadvise_reports_the_error_of_posix_fadvise { |ctx|
-  if system.uname()?.sysname != "Linux" {
+  guard system.uname()?.sysname == "Linux" else {
     test.error_kind(unix.fadvise(0, 0, 0, "dontneed"), "unix-fadvise")
     return
   }
@@ -175,7 +175,7 @@ test test_terminals_without_a_session_have_no_foreground_group {
   # The pair is not this process's controlling terminal.
   assert errno_of(unix.foreground_group(pty.replica)) == 25
   assert errno_of(unix.tty_session(pty.replica)) == 25
-  assert errno_of(unix.set_foreground_group(process.group_id()?, fd: pty.replica)) == 25
+  assert errno_of(unix.set_foreground_group(process.current_pid()?, fd: pty.replica)) == 25
   test.error_kind(unix.set_foreground_group(0, fd: pty.replica), "invalid-argument")
 }
 
@@ -268,7 +268,8 @@ test test_tty_modes_follow_stty_definitions {
   }
 
   assert cooked.control_chars[char_named(table, "eof").index] == 4
-  assert cooked.control_chars[char_named(table, "eol").index] == 0
+  let eol = char_named(table, "eol")
+  assert cooked.control_chars[eol.index] == eol.sane
   assert cooked.crnl
 
   let cbreak = unix.tty_mode(start, "cbreak")?

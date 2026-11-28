@@ -1,3 +1,4 @@
+use support.requires
 use support.uu
 
 proc paths(r: uu.Ran) [error] -> List[Str] {
@@ -197,6 +198,7 @@ test test_gnu_du_hard_link_log { |ctx|
 
 # origin: gnu du/inacc-dest.log
 test test_gnu_du_inacc_dest_log { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses the permission checks in this test") }
   let scene = uu.scene(ctx)?
   uu.mkdir(scene, "f")
   let s: uu.Scene = uu.Scene(ctx:, root: uu.at(scene, "f"))
@@ -213,6 +215,7 @@ test test_gnu_du_inacc_dest_log { |ctx|
 
 # origin: gnu du/inacc-dir.log
 test test_gnu_du_inacc_dir_log { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses the permission checks in this test") }
   let s = uu.scene(ctx)?
   uu.mkdir(s, "a/sub")
   defer { uu.set_mode(s, "a/sub", 0o700) }
@@ -283,6 +286,7 @@ test test_gnu_du_no_deref_log { |ctx|
 
 # origin: gnu du/no-x.log
 test test_gnu_du_no_x_log { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses the permission checks in this test") }
   let s = uu.scene(ctx)?
   uu.mkdir(s, "d/no-x/y")
   defer { uu.set_mode(s, "d/no-x", 0o700) }
@@ -294,6 +298,7 @@ test test_gnu_du_no_x_log { |ctx|
 
 # origin: gnu du/one-file-system.log
 test test_gnu_du_one_file_system_log { |ctx|
+  requires.host_path(p"/dev/shm", "the cross-filesystem fixture needs a /dev/shm tmpfs")
   let s = uu.scene(ctx)?
   uu.mkdir(s, "b/c")
   uu.mkdir(s, "y/z")
@@ -415,6 +420,7 @@ test test_gnu_du_inodes_log { |ctx|
 
 # origin: gnu du/2g.log
 test test_gnu_du_2g_log { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("macOS has no Linux fallocate utility"); return }
   let made = run.capture --text mktemp -d /var/tmp/xsh-du-XXXXXXXX
   assert made.status.exited_with(0), made.stderr
   let allocated: uu.Scene = uu.Scene(ctx:, root: fp"{made.stdout.trim()}")

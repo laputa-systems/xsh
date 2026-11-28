@@ -1,7 +1,7 @@
 use super::{
     Arc, BTreeMap, BinaryOp, ControlFlow, Evaluator, FullExecution,
     FullStageTag, FullTag, LoweredProjectedReduceState, LoweredReduceProjection, LoweredValue,
-    MapKey, ParMapItemOutcome, ReduceByOp, RuntimeError, Span, StmtFlow, Traceback,
+    MapKey, ParMapItemOutcome, ReduceByOp, RuntimeError, Span, StmtFlow, TraceKind, Traceback,
     ExprView, indexed_error, indexed_value,
     lowered_error_message, lowered_inline_stats_field_value, lowered_record_vec_get,
     lowered_reduce_fields_owned, lowered_reduce_group_insert, lowered_reduce_key_value_owned,
@@ -9,6 +9,7 @@ use super::{
 };
 use crate::runtime::eval::indexed::full::decode::{ListView, RecordEntryView};
 use crate::runtime::eval::LoweredRecordEntry;
+use crate::trace::TraceEvent;
 
 /// Whether a `par-map` item failed: by a runtime error, by a failure that is
 /// propagating out of its callback, or by returning an `Err` from the
@@ -35,6 +36,7 @@ pub(super) enum IndexedItemPredicate {
     },
     And(Box<Self>, Box<Self>),
     Or(Box<Self>, Box<Self>),
+    Coverage { source: Arc<crate::source::SourceMap>, span: Span, predicate: Box<Self> },
 }
 
 impl Evaluator {
@@ -85,13 +87,17 @@ impl Evaluator {
         jobs: usize,
         span: Span,
     ) -> Result<Vec<LoweredValue>, RuntimeError> {
+        let stage_start = self.profile.as_ref().map(|_| std::time::Instant::now());
+        self.profile_enter(crate::runtime::eval::SiteKind::Core, None, Some(span));
         let worker_count = jobs.min(items.len()).max(1);
         let item_count = items.len();
-        let mut partitions: Vec<Vec<(usize, LoweredValue)>> =
-            (0..worker_count).map(|_| Vec::new()).collect();
-        for (index, item) in items.into_iter().enumerate() {
-            partitions[index % worker_count].push((index, item));
-        }
+        let input_bytes = if self.profile.is_some() {
+            let mut seen = rustc_hash::FxHashSet::default();
+            items.iter().map(|item| { seen.clear(); crate::runtime::eval::retained_bytes(item, &mut seen) }).sum()
+        } else { 0 };
+        let setup_start = self.profile.as_ref().map(|_| std::time::Instant::now());
+        let items: Vec<_> = items.into_iter().map(|item| std::sync::Mutex::new(Some(item))).collect();
+        let next_item = std::sync::atomic::AtomicUsize::new(0);
         let shared = self.lowered_shared_state();
         let symbols = shared
             .indexed_program
@@ -101,6 +107,13 @@ impl Evaluator {
             .clone();
         let base_slots = slots.to_vec();
         let call_stack = self.call_stack.clone();
+        let profiling = self.profile.is_some();
+        let wait_start = profiling.then(std::time::Instant::now);
+        let mut worker_profiles = Vec::new();
+        let mut worker_timings = if profiling { vec![crate::runtime::eval::profile::WorkerTiming::default(); worker_count] } else { Vec::new() };
+        let tracing = self.trace_enabled;
+        let trace_limit = self.trace_limit;
+        let mut worker_traces: Vec<(Vec<TraceEvent>, u64)> = (0..worker_count).map(|_| (Vec::new(), 0)).collect();
         // Set once any item fails or leaves a control flow, so no worker
         // starts another item.
         let stopped = std::sync::atomic::AtomicBool::new(false);
@@ -109,10 +122,15 @@ impl Evaluator {
         // cancellation, or while shutting down. A worker then stops the child
         // it is running and fails its item.
         let abandoned = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (chunks, stderr) = std::thread::scope(|scope| {
+        let mut scope_start = None;
+        let mut spawn_end = None;
+        let outcome = std::thread::scope(|scope| {
+            scope_start = profiling.then(std::time::Instant::now);
             let (sender, receiver) = std::sync::mpsc::sync_channel(worker_count);
             let mut workers = Vec::with_capacity(worker_count);
-            for (chunk_index, chunk) in partitions.into_iter().enumerate() {
+            for chunk_index in 0..worker_count {
+                let items = &items;
+                let next_item = &next_item;
                 let shared = &shared;
                 let stopped = &stopped;
                 let sender = sender.clone();
@@ -124,6 +142,9 @@ impl Evaluator {
                 let worker = std::thread::Builder::new()
                     .stack_size(super::super::super::debug_test_eval_stack_size(12 * 1024 * 1024))
                     .spawn_scoped(scope, move || {
+                        let worker_start = std::time::Instant::now();
+                        let mut timing = crate::runtime::eval::profile::WorkerTiming::default();
+                        if let Some(start) = stage_start { timing.start_delay_ns = worker_start.duration_since(start).as_nanos().try_into().unwrap_or(u64::MAX); }
                         let allocation_stage = crate::mem_track::begin_worker_stage();
                         let _symbols = symbols.enter();
                         let (mut worker, mut worker_slots) = {
@@ -134,19 +155,37 @@ impl Evaluator {
                             // A traceback built in the callback names the
                             // functions that are running the stage.
                             worker.call_stack = call_stack;
+                            if profiling { worker.profile = Some(Box::default()); }
+                            worker.trace_enabled = tracing;
+                            worker.trace_limit = trace_limit;
                             (worker, base_slots)
                         };
                         let mut results = {
                             let _results = allocation_stage
                                 .scope(crate::mem_track::WorkerAllocationScope::ParMapResults);
-                            Vec::with_capacity(chunk.len())
+                            Vec::with_capacity(item_count / worker_count)
                         };
+                        let mut first_item = None;
+                        let mut last_item = None;
                         {
                             let _items = allocation_stage
                                 .scope(crate::mem_track::WorkerAllocationScope::ParMapItem);
-                            for (item_index, item) in chunk {
+                            loop {
                                 if stopped.load(std::sync::atomic::Ordering::Relaxed) {
                                     break;
+                                }
+                                let item_index = next_item.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(item) = items.get(item_index) else { break; };
+                                let item = item.lock().expect("par-map item lock poisoned").take().expect("par-map item already claimed");
+                                if profiling { let now = std::time::Instant::now(); if first_item.is_none() { timing.setup_ns = now.duration_since(worker_start).as_nanos().try_into().unwrap_or(u64::MAX); first_item = Some(now); } timing.items += 1; }
+                                if tracing {
+                                    worker.trace_lowered_parallel_job(
+                                        TraceKind::ParallelJobStart,
+                                        "par-map",
+                                        item_index,
+                                        None,
+                                        span,
+                                    );
                                 }
                                 let result = worker.eval_indexed_par_map_item(
                                     &execution,
@@ -157,6 +196,16 @@ impl Evaluator {
                                     item,
                                     span,
                                 );
+                                if profiling { last_item = Some(std::time::Instant::now()); }
+                                if tracing {
+                                    worker.trace_lowered_parallel_job(
+                                        TraceKind::ParallelJobEnd,
+                                        "par-map",
+                                        item_index,
+                                        None,
+                                        span,
+                                    );
+                                }
                                 let flow = worker.pending_value_block_flow.take();
                                 let traceback = worker.pending_traceback.take();
                                 let interrupted = worker.take_stage_stop_observed();
@@ -183,12 +232,22 @@ impl Evaluator {
                         if let Some(error) = worker.finish_owned_resources() {
                             worker.report_cleanup_error(&error, span);
                         }
-                        let _ =
-                            sender.send((chunk_index, results, std::mem::take(&mut worker.stderr)));
+                        if let (Some(first), Some(last)) = (first_item, last_item) { timing.busy_ns = last.duration_since(first).as_nanos().try_into().unwrap_or(u64::MAX); }
+                        timing.wall_ns = crate::runtime::eval::profile::nanos(worker_start);
+                        if profiling { timing.worker_alloc_peak_bytes = crate::mem_track::snapshot().peak_bytes as u64; }
+                        let _ = sender.send((
+                            chunk_index,
+                            results,
+                            std::mem::take(&mut worker.stderr),
+                            (std::mem::take(&mut worker.trace_events), worker.trace_dropped_events),
+                            worker.profile.take(),
+                            timing,
+                        ));
                     })
                     .expect("failed to spawn lowered par-map worker");
                 workers.push((chunk_index, worker));
             }
+            spawn_end = profiling.then(std::time::Instant::now);
             drop(sender);
             let mut completed: Vec<Option<(Vec<(usize, ParMapItemOutcome)>, Vec<u8>)>> =
                 (0..workers.len()).map(|_| None).collect();
@@ -201,8 +260,11 @@ impl Evaluator {
             let mut gave_up: Option<RuntimeError> = None;
             while remaining > 0 {
                 match receiver.recv_timeout(std::time::Duration::from_millis(1)) {
-                    Ok((chunk_index, results, worker_stderr)) => {
+                    Ok((chunk_index, results, worker_stderr, events, profile, timing)) => {
+                        worker_profiles.push((profile, timing.wall_ns));
+                        if profiling { worker_timings[chunk_index] = timing; }
                         completed[chunk_index] = Some((results, worker_stderr));
+                        worker_traces[chunk_index] = events;
                         remaining -= 1;
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -288,7 +350,31 @@ impl Evaluator {
                 );
             }
             Ok((results, stderr))
-        })?;
+        });
+        let parent_wait_ns = spawn_end.map(crate::runtime::eval::profile::nanos).unwrap_or(0);
+        self.profile_opaque("parallel-wait", span, wait_start, false);
+        let parent_setup_ns = setup_start.zip(scope_start).map(|(start, end)| end.duration_since(start).as_nanos().try_into().unwrap_or(u64::MAX)).unwrap_or(0);
+        let parent_spawn_ns = scope_start.zip(spawn_end).map(|(start, end)| end.duration_since(start).as_nanos().try_into().unwrap_or(u64::MAX)).unwrap_or(0);
+        if let Some(profile) = &mut self.profile {
+            if outcome.is_err() || abandoned.load(std::sync::atomic::Ordering::Relaxed) || worker_profiles.len() != worker_count { profile.dropped = profile.dropped.saturating_add(1); }
+            let critical_ns = worker_timings.iter().map(|worker| worker.start_delay_ns.saturating_add(worker.wall_ns)).max().unwrap_or(0);
+            let buffered_results = worker_timings.iter().map(|worker| worker.items).sum();
+            let mut seen = rustc_hash::FxHashSet::default();
+            let mut buffered_bytes = 0;
+            let mut buffered_item_max_bytes = 0;
+            if let Ok((results, _)) = &outcome {
+                for value in results { seen.clear(); let size = crate::runtime::eval::retained_bytes(value, &mut seen); buffered_bytes += size; buffered_item_max_bytes = buffered_item_max_bytes.max(size); }
+            }
+            profile.stage(crate::runtime::eval::profile::StageTiming { span, path: None, executions: 1, items: item_count as u64, workers: worker_count as u64, worker: worker_timings, critical_ns, parent_setup_ns, parent_spawn_ns, parent_wait_ns, buffered_results, buffered_bytes, buffered_item_max_bytes, input_bytes });
+            for (worker, wall_ns) in worker_profiles {
+                if let Some(worker) = worker { profile.merge_worker(*worker, span, wall_ns); } else { profile.dropped = profile.dropped.saturating_add(1); }
+            }
+        }
+        self.profile_exit();
+        for (events, dropped) in worker_traces {
+            self.adopt_worker_trace(events, dropped);
+        }
+        let (chunks, stderr) = outcome?;
         self.stderr.extend(stderr);
         Ok(chunks)
     }
@@ -390,6 +476,7 @@ impl Evaluator {
         jobs: usize,
         span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
+        if let Some(profile) = &mut self.profile { profile.dropped = profile.dropped.saturating_add(1); }
         let worker_count = jobs.min(items.len()).max(1);
         let chunk_size = items.len().div_ceil(worker_count);
         let shared = self.lowered_shared_state();
@@ -769,6 +856,7 @@ impl Evaluator {
         instruction: u32,
         item_slot: usize,
         span: Span,
+        coverage: bool,
     ) -> Result<Option<IndexedItemPredicate>, RuntimeError> {
         let Some((op, left, right)) = Self::indexed_binary_parts(execution, instruction, span)?
         else {
@@ -776,14 +864,18 @@ impl Evaluator {
         };
         match op {
             BinaryOp::And | BinaryOp::Or => {
-                let Some(left) = Self::indexed_item_predicate(execution, left, item_slot, span)?
+                let left_span = if coverage { execution.statement_span(left) } else { None };
+                let right_span = if coverage { execution.statement_span(right) } else { None };
+                let Some(left) = Self::indexed_item_predicate(execution, left, item_slot, span, coverage)?
                 else {
                     return Ok(None);
                 };
-                let Some(right) = Self::indexed_item_predicate(execution, right, item_slot, span)?
+                let Some(right) = Self::indexed_item_predicate(execution, right, item_slot, span, coverage)?
                 else {
                     return Ok(None);
                 };
+                let left = if let Some(span) = left_span { IndexedItemPredicate::Coverage { source: execution.shared_sources(), span, predicate: Box::new(left) } } else { left };
+                let right = if let Some(span) = right_span { IndexedItemPredicate::Coverage { source: execution.shared_sources(), span, predicate: Box::new(right) } } else { right };
                 Ok(Some(if op == BinaryOp::And {
                     IndexedItemPredicate::And(Box::new(left), Box::new(right))
                 } else {
@@ -833,6 +925,11 @@ impl Evaluator {
             IndexedItemPredicate::Or(left, right) => Ok(self
                 .eval_indexed_item_predicate(left, item)?
                 || self.eval_indexed_item_predicate(right, item)?),
+            IndexedItemPredicate::Coverage { source, span, predicate } => {
+                let result = self.eval_indexed_item_predicate(predicate, item)?;
+                self.coverage_decision(source, *span, "bool", result);
+                Ok(result)
+            }
         }
     }
 

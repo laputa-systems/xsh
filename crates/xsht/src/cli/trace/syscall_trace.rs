@@ -1,4 +1,3 @@
-use crate::xsht::cli::{CliOutput, TraceOptions};
 
 #[cfg(all(
     target_os = "linux",
@@ -639,6 +638,9 @@ mod platform {
         }
     }
 }
+
+#[cfg(not(target_os = "linux"))]
+use crate::xsht::cli::{CliOutput, TraceOptions};
 
 #[cfg(not(target_os = "linux"))]
 #[allow(clippy::single_call_fn)]

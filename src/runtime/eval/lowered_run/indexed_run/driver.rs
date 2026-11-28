@@ -63,6 +63,10 @@ impl Evaluator {
         let execution = view
             .execution()
             .map_err(|error| indexed_error(error, call_span))?;
+        if self.coverage.is_some() && !matches!(view.tag(), FullDriverTag::Skip | FullDriverTag::Stmt) {
+            let span = view.source_span().map_err(|error| indexed_error(error, call_span))?;
+            self.coverage_hit(execution.sources(), span, None);
+        }
         let payload = view
             .payload()
             .map_err(|error| indexed_error(error, call_span))?;
@@ -516,6 +520,18 @@ impl Evaluator {
             }
             _ => value == previous,
         }
+    }
+
+    /// Whether an expression that reads only slots must still synchronize the
+    /// script's root bindings first: scopes were written since the last
+    /// synchronization, or a signal hook or trace may read bindings mid-run.
+    pub(super) fn indexed_root_publication_pending(&self) -> bool {
+        self.trace_enabled
+            || !self.signal_hooks.is_empty()
+            || self
+                .indexed_root_slots
+                .as_ref()
+                .is_some_and(|root| root.scope_revision != self.scope_write_revision)
     }
 
     /// Whether `slot` holds a script binding that is also visible through scopes.

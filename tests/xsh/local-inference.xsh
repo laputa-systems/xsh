@@ -214,7 +214,7 @@ fallback
     {body: "if flag { null } else { 1 }", stdout: "0 1\n"},
     {body: "if flag { 1 } else { null }", stdout: "1 0\n"},
   ] {
-    let joined = test.run_script(
+    let joined = test.expect(
       ctx,
       r"""pure joined(flag: Bool) -> Int? {
   let selected = """ + case.body + r"""
@@ -222,8 +222,8 @@ fallback
 }
 print ${joined(true) ?? 0} ${joined(false) ?? 0}
 """,
+      status: 0,
     )?
-    assert joined.success, joined.stderr
     assert joined.stdout == case.stdout, joined.stdout
   }
 

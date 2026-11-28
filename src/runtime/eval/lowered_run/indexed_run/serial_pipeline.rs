@@ -2,7 +2,7 @@ use super::{
     Arc, BTreeMap, ControlFlow, DEFAULT_PAR_MAP_WORKERS, Evaluator, FullExecution,
     FullStageTag, FullTag,
     LoweredValue, RuntimeError, SmallVec, Span, StreamValue, TraceError, TraceKind,
-    TracePayload, ReduceByOp, btree_map, bytes_module, compare_lowered_sort_keys,
+    TracePayload, ReduceByOp, btree_map, bytes_module, checked_int_binary, compare_lowered_extrema, compare_lowered_sort_keys,
     indexed_allocation_error, indexed_error, indexed_range_values, indexed_value,
     lowered_bytes_value, lowered_count_key, lowered_nonnegative_count, lowered_pipeline_input,
     lowered_pipeline_item_count, lowered_pipeline_record_list,
@@ -222,6 +222,7 @@ pub(super) fn indexed_for_pipeline_input(
     execution: &FullExecution<'_>,
     instruction: u32,
     call_span: Span,
+    coverage: bool,
 ) -> Result<Option<(u32, Span, SmallVec<[IndexedLiveSerialStage; 4]>)>, RuntimeError> {
     let (tag, payload) = indexed_value(execution.instruction_id(instruction), call_span)?;
     if tag != FullTag::ExprPipeline {
@@ -234,7 +235,7 @@ pub(super) fn indexed_for_pipeline_input(
     };
     let input = input.raw();
     let stage_count = stages.len();
-    let decoded = decode_serial_prefix(execution, stages, span)?;
+    let decoded = decode_serial_prefix(execution, stages, span, coverage)?;
     if decoded.len() != stage_count
         || decoded.is_empty()
         || decoded
@@ -263,6 +264,7 @@ pub(super) fn indexed_value_pipeline_input(
     execution: &FullExecution<'_>,
     instruction: u32,
     call_span: Span,
+    coverage: bool,
 ) -> Result<(u32, Span, SmallVec<[IndexedLiveSerialStage; 4]>), RuntimeError> {
     let (tag, payload) = indexed_value(execution.instruction_id(instruction), call_span)?;
     if tag != FullTag::ExprPipeline {
@@ -278,7 +280,7 @@ pub(super) fn indexed_value_pipeline_input(
         unreachable!("pipeline tag has a matching borrowed view")
     };
     let input = input.raw();
-    let decoded = decode_serial_complete(execution, stages, span)?;
+    let decoded = decode_serial_complete(execution, stages, span, coverage)?;
     Ok((input, span, decoded))
 }
 
@@ -1304,7 +1306,7 @@ impl IndexedMaterializedStage {
             });
             let item_count = par_map.inputs.as_ref().expect("par-map input collected").len();
             if par_map.flatten.is_some()
-                || !evaluator.trace_enabled && jobs > 1 && item_count > 1
+                || jobs > 1 && item_count > 1
             {
                 let inputs = par_map.inputs.take().expect("par-map input was collected");
                 let output = if let Some(flatten) = par_map.flatten {
@@ -1726,7 +1728,7 @@ impl IndexedMaterializedStage {
                             return Err(RuntimeError::new("type-error", "sum expected Int stream")
                                 .with_span(span));
                         };
-                        sum += value;
+                        sum = checked_int_binary(crate::syntax::node::BinaryOp::Add, sum, value, span)?;
                     }
                     Ok(sum)
                 })();
@@ -1754,12 +1756,12 @@ impl IndexedMaterializedStage {
                                 FullStageTag::Min => std::cmp::min_by(
                                     previous,
                                     item,
-                                    compare_lowered_sort_keys,
+                                    compare_lowered_extrema,
                                 ),
                                 FullStageTag::Max => std::cmp::max_by(
                                     previous,
                                     item,
-                                    compare_lowered_sort_keys,
+                                    compare_lowered_extrema,
                                 ),
                                 _ => unreachable!(),
                             },
@@ -2660,16 +2662,18 @@ pub(super) fn decode_serial_prefix(
     execution: &FullExecution<'_>,
     stages: ListView<'_, LoweredPipelineStage>,
     span: Span,
+    coverage: bool,
 ) -> Result<SmallVec<[IndexedLiveSerialStage; 4]>, RuntimeError> {
-    decode_serial_stages(execution, stages, span, true)
+    decode_serial_stages(execution, stages, span, true, coverage)
 }
 
 pub(super) fn decode_serial_complete(
     execution: &FullExecution<'_>,
     stages: ListView<'_, LoweredPipelineStage>,
     span: Span,
+    coverage: bool,
 ) -> Result<SmallVec<[IndexedLiveSerialStage; 4]>, RuntimeError> {
-    decode_serial_stages(execution, stages, span, false)
+    decode_serial_stages(execution, stages, span, false, coverage)
 }
 
 fn decode_serial_stages(
@@ -2677,6 +2681,7 @@ fn decode_serial_stages(
     mut stages: ListView<'_, LoweredPipelineStage>,
     span: Span,
     stop_after_terminal: bool,
+    coverage: bool,
 ) -> Result<SmallVec<[IndexedLiveSerialStage; 4]>, RuntimeError> {
     let mut prefix: SmallVec<[IndexedLiveSerialStage; 4]> = SmallVec::new();
     let stage_count = stages.len();
@@ -2707,6 +2712,7 @@ fn decode_serial_stages(
                     predicate.raw(),
                     slot,
                     span,
+                    coverage,
                 )?
                 .map(Arc::new);
                 IndexedSerialState::Stateless

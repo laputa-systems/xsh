@@ -39,6 +39,7 @@ Start here:
   Highlight source   xsht highlight SCRIPT
   Expand sugar       xsht desugar SCRIPT
   Read the grammar   xsht grammar 
+  Profile a script   xsht profile SCRIPT [-- ARGS...] | --compare BASE.json NEW.json [--threshold PCT]
   Run with tracing   xsht trace SCRIPT [ARGS...]
   Query the API      xsht api [QUERY...]
   Inspect lowered IR xsht ir-tags 
@@ -137,6 +138,24 @@ Usage:
   --format FORMAT  ebnf productions (the default) or the json reference that make docs renders
 ```
 
+### `xsht profile`
+
+```text
+xsht profile — Profile a script's calls and waits
+
+Usage:
+  xsht profile [--json PATH] [--folded PATH] [--compare] [--threshold PCT] SCRIPT [-- ARGS...] | --compare BASE.json NEW.json [--threshold PCT]
+
+  --json PATH      Write a versioned JSON report to PATH
+  --folded PATH    Write folded stacks to PATH
+  --compare        Compare two JSON profiles
+  --threshold PCT  Regression threshold in percent (default 10)
+
+  Examples:
+    xsht profile --json profile.json script.xsh
+    xsht profile --compare base.json new.json --threshold 10
+```
+
 ### `xsht trace`
 
 ```text
@@ -145,13 +164,14 @@ xsht trace — Run a script with trace output
 Usage:
   xsht trace [--raw] [--trace-format text|jsonl|flamegraph]
              [--trace-file PATH] [--syscalls] [--trace-top-syscalls N]
-             SCRIPT [ARGS...]
+             [--trace-limit N] SCRIPT [ARGS...]
 
   --raw                   Write per-event trace output
   --trace-format FORMAT   text, jsonl, or flamegraph
   --trace-file PATH       Write trace output to PATH
   --syscalls              Include native syscall totals
   --trace-top-syscalls N  Show N syscall rows; default: 8
+  --trace-limit N         Keep at most N events and report the rest as dropped; default: 1000000
 ```
 
 ### `xsht api`
@@ -189,7 +209,7 @@ Usage:
   --events-jsonl PATH    Create a schema-1 test lifecycle event stream
   --cov                  Print source coverage
   --api                  Include API coverage, with --cov
-  -j, --jobs N           Run N tests concurrently (default: one per CPU core capped at 32; max 8 per file)
+  -j, --jobs N           Run N tests concurrently (default: one per CPU core capped at 32; per file half of N, 8 to 16)
   --timeout DURATION     Fail a test that runs longer (default: 120s; 0 or none disables)
   --nocapture            Show test output
   --fail-fast            Stop after the first failure
@@ -226,6 +246,15 @@ Usage:
 
   --dry-run  Show changes without modifying files
 ```
+
+The `xsht trace` function table ranks calls by self time in microseconds. `total`
+adds the inclusive duration of every call; `outer` counts recursive activations
+only at their outermost call. Percentiles and maximum remain per-call inclusive
+durations. Self time excludes traced children. JSON summaries expose these as
+`self_us` and `outer_total_us`.
+
+Flamegraph format emits folded stacks with each timed frame's self time, including
+script, proc, pure, and operation frames. Their values sum to traced root time.
 
 ### Common workflows
 

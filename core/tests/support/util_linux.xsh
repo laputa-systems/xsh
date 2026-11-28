@@ -1,6 +1,6 @@
 ##! Exact comparisons against the qualified util-linux reference in native scenes.
-use uu
 use core.lib.gnu
+use uu
 
 ## The kernel distinguishes an exit code from termination by a signal.
 export enum Termination { Exited(Int), Signaled(Int) }
@@ -76,11 +76,11 @@ export proc start_keeper(s: uu.Scene, script: Path, args: List[Str]) [fs, proces
   defer { if output_open { unix.close_fd(output_fd) } }
   let words = [p"/usr/bin/python3", script].extend([fp"{word}" for word in args])
   let plan = process.command_argv(p"/usr/bin/python3", words, s.root,
-    {PYTHONDONTWRITEBYTECODE: "1", LC_ALL: "C", TZ: "UTC"}, input, output, stderr, timeout: 25s)
+    {PYTHONDONTWRITEBYTECODE: "1", LC_ALL: "C", TZ: "UTC"}, input, output, stderr, timeout: 120s)
   let child = spawn plan?
   var started = false
   defer { if ! started { child.cancel(signal: "TERM", kill_after: 2s) } }
-  let keeper: Keeper = {child: child, input_fd: input_fd, output_fd: output_fd, ready: "", stderr: stderr}
+  let keeper: Keeper = Keeper(child:, input_fd:, output_fd:, ready: "", stderr:)
   let ready = keeper_receive(keeper)?
   started = true
   input_open = false
@@ -103,9 +103,10 @@ proc observe(s: uu.Scene, command: Str, args: List[Path], words: List[Path], var
 }
 
 ## Builds lossless reference argv with the same isolated launcher policy as candidate fixtures.
-export proc reference_argv(s: uu.Scene, command: Str, args: List[Path], vars: Record = {}) [error] -> Result[List[Path], Error] {
+export proc reference_argv(s: uu.Scene, command: Str, args: List[Path], vars: Record = {}) [fs, error] -> Result[List[Path], Error] {
   assert command in ["lslocks", "lsipc", "lsmem", "mountpoint", "namei"]
   let executable = if command == "mountpoint" { p"/bin/mountpoint" } else { fp"/usr/bin/{command}" }
+  if ! executable.exists() { test.skip(f"util-linux {command} reference executable is unavailable") }
   let metadata = json.encode({caller_keys: vars.keys(), umask: null})?
   let launcher = fp"{s.ctx.core_dir}/tests/support/uu-launch.xsh"
   Ok([s.ctx.xsh_bin, launcher, fp"{metadata}", executable].extend(args))
@@ -156,6 +157,26 @@ export proc candidate_as_user(s: uu.Scene, command: Str, args: List[Str], uid: I
   exited(observe(s, command, paths, under_uid(uu.argv(s, command, paths, vars)?, uid), vars, timeout)?)
 }
 
+## In a private util-linux context, reruns the calling test alone in fresh IPC, mount and PID namespaces with
+## their own /dev/shm and /dev/mqueue, so concurrent tests cannot change system-wide IPC state it observes.
+## Reruns hold one lock in turn: RLIMIT_MSGQUEUE counts every namespace's queues against the same user.
+## Returns true in the outer run, which must then return; returns false where the test should run in place.
+export proc rerun_ipc_isolated(ctx: TestContext) [fs, process, env, error] -> Result[Bool, Error] {
+  let names = [entry.name for entry in env.entries()?]
+  return Ok(false) unless b"XSH_UTIL_LINUX_PRIVATE" in names
+  let selector = ctx.name
+  return Ok(false) when env.get_or("XSH_UTIL_LINUX_IPC_ISOLATED", "")? == selector
+  require_private_namespace()
+  test.timeout(ctx, 600s)
+  let inner = "mount --make-rprivate /; mount -t tmpfs -o size=32m tmpfs /dev/shm; mount -t mqueue mqueue /dev/mqueue; export XSH_UTIL_LINUX_IPC_ISOLATED=\"$2\"; exec \"$1\" test --exact-id \"$2\""
+  let source = "export XSH_UTIL_LINUX_PARENT_ipc=$(readlink /proc/self/ns/ipc) XSH_UTIL_LINUX_PARENT_mnt=$(readlink /proc/self/ns/mnt) XSH_UTIL_LINUX_PARENT_pid=$(readlink /proc/self/ns/pid); exec /usr/bin/flock \"$4\" unshare --ipc --mount --pid --fork --kill-child=KILL --mount-proc --propagation private sh -ec \"$1\" isolated \"$2\" \"$3\""
+  let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
+  let lock = fp"{ctx.core_dir}/tests/support/util_linux.xsh"
+  let isolated = run.capture --text sh -ec $source isolated $inner $xsht $selector $lock
+  assert isolated.status.exited_with(0), f"{selector} failed in isolated IPC namespaces:\n{isolated.stdout}\n{isolated.stderr}"
+  Ok(true)
+}
+
 ## Skips unconfigured native contexts and rejects invalid advertised private namespaces before fixture effects.
 export proc require_private_namespace() [fs, env, error] {
   let names = [entry.name for entry in env.entries()?]
@@ -170,7 +191,7 @@ export proc require_private_namespace() [fs, env, error] {
     let outer = env.get(f"XSH_UTIL_LINUX_PARENT_{name}")?
     let prefix = name + ":["
     assert outer.starts_with(prefix) and outer.ends_with("]"), "invalid parent namespace identity"
-    let identity = outer.replace(prefix, with: "").replace("]", with: "").parse_int()?
+    let identity = outer.replace(prefix, with: "").replace("]", with: "") as Int
     assert identity > 0 and outer == f"{name}:[{identity}]", "invalid parent namespace identity"
     assert fp"/proc/self/ns/{name}".readlink()?.display() != outer
   }

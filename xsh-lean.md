@@ -1,18 +1,28 @@
 # XSH semantic soundness campaign
 
-**Status:** active since the owner restarted the Lean lane on 2026-11-03. The
-connected milestone is the current target; G0–G10 stay planned around it.
-`formal/coverage.json` is the only inventory: 1,227 `SPEC_PROVED` fragment
-roots, eleven `ARTIFACT_CERTIFIED` records, 18 finite `RUST_CONFORMANCE` cases
-at source freeze `1d27050bf739d72f9abefeba161b8768dad71c5c`, and all 77
-universal obligations planned. `formal/README.md` describes each accepted
-fragment and its exclusions; `python3 formal/scripts/check-inventory.py`
-validates the inventory against this plan. Completed slices are recorded in
-Git history, not here.
+**Status:** paused 2026-11-23; per the owner (2026-11-23) Lean continues
+only as the focused lane L1 to L3 of `dev/campaign/CAMPAIGN-2026-11-23.md`.
+First command `cd formal && lake build`. Last accepted
+revision `2c7959ff9` on `master`, green (build, axiom audit, inventory tests,
+`check-inventory.py`, `leanchecker --fresh` 0); commits after `34a7deaf8`
+are unpushed. Inventory: 1,312 roots; 8 of 77 obligations closed;
+`formal/README.md` lists each fragment and gap. Kept:
+`lane/lean-effects` (`.work/wt/lean-effects`), whose commits are on `master` by
+patch; delete it once its worktree is removed.
+Next slices, each verified against `target/verification/xsh`: (1) `env.list()`
+and `env.entries()` from a `hostNames` oracle, names in byte order, list failing
+`invalid-utf8` (`src/runtime/eval/lowered_run/module_env.rs:147`); (2)
+`shuffle(seed)` as a materializing stage, the LCG in
+`src/runtime/eval/lowered_run/indexed_run/serial_pipeline.rs:1653`, seed 0 when
+omitted (binary: `bcdae`, `acedb`, `bfdeacg` for letters `a`–`e`
+`shuffle(7)`, `shuffle()`, and `a`–`g` `shuffle(9223372036854775807)`); (3)
+`par-map` as an eager stage that keeps input order; captured writes are a
+check error once XSH-185 lands. `within` waits for a cancellation model; the producer `env` scope rule
+waits on XSH-184.
 
 Fragment proofs hold for their models only. The certified source/IR vertical
-covers the Lean lowerer on admitted integer, Bool-comparison, `Result`, `?` and
-let-binding productions; Rust's parser, its lowering of other programs and its
+covers the Lean lowerer on admitted integer, Bool-comparison, `Result`, `?`,
+let-binding and record-local productions; Rust's parser, its lowering of other programs and its
 execution of IR rest on the recorded artifacts and runs. The shared `Xsh.Core`
 foundation (types, values, reference validity, store, contract substitution,
 effect predicates and membership) closes no universal obligation.
@@ -21,7 +31,7 @@ effect predicates and membership) closes no universal obligation.
 [functional-core pilot](docs/ROADMAP.md#internal-functional-cores), alongside
 the source, facts and IR work below. Complete one connected compiler proof
 milestone (see [the typing and formal successor
-requirements](dev/consolidation/CAMPAIGN.md#typing-and-formal-successor-requirements))
+requirements](#typing-and-formal-successor-requirements))
 while retaining the full-core obligations and the G0b source freeze. Typing
 acceptance does not wait for this campaign.
 
@@ -31,16 +41,25 @@ acceptance does not wait for this campaign.
   (`tests/fixtures/runtime/formal-bridge-*.xsh`) go through the test-only exporter
   and decoder in `src/runtime/eval/indexed/full/formal_bridge/arithmetic.rs`, and
   `Xsh.Conformance.Vertical.Certificate` and `...CallsCertificate` check their
-  bytes against an independent Lean grammar and lowerer. That grammar and
-  lowerer agree with Rust only on these artifacts; no source admission proof
-  connects them in general. Outside the admitted shape: loops, strings, records,
-  Bool-function calls, assigned callees with parameters, effectful computed
-  bindings, error producers and record locals. CERT-FACTS does not admit
-  assignments or computed lets, and no CERT-SOUND validator exists.
-- The next vertical widening is an error producer or a record local; each needs
-  a new row form, not another certificate-only check. The validation-error
-  sentinel omits structured Error identity, messages, paths and causes, so an
-  error-producer claim first needs their representation and proof.
+  bytes against an independent Lean grammar and lowerer. The Lean source
+  admission and lowering theorems cover the admitted shape; Rust agreement is
+  limited to the recorded artifacts and runs. A record-local function is pure,
+  has one `Int` parameter and an `Int` return, and contains exactly one
+  immutable `let` of a nonempty record followed by a return. Its distinct,
+  non-keyword fields contain integer atoms or one arithmetic operation over
+  parameter and literal atoms; the return uses such atoms or projections of
+  fields in that local. The local cannot shadow the parameter or escape.
+  Record updates, spreads, nesting, empty and punned records, quoted or keyword
+  labels, annotated or mutable record locals, callers of record-local functions,
+  and other statements beside the record local remain outside the shape.
+  Loops, strings, other record uses, Bool-function calls, assigned callees with
+  parameters, effectful computed bindings and error producers also remain out.
+  CERT-FACTS does not admit assignments, computed lets or record locals, and no
+  CERT-SOUND validator exists.
+- An error producer needs a new row form, not another certificate-only check.
+  The validation-error sentinel omits structured Error identity, messages,
+  paths and causes, so an error-producer claim first needs their representation
+  and proof.
 - The portable exchange omits semantic tables that Rust's clone-based decoder
   needs. Export them before claiming a foreign-IR validator.
 - The scoped fact artifact still needs its final matching-freeze replay.
@@ -51,19 +70,27 @@ acceptance does not wait for this campaign.
   documents small (the accepted ones are at most 3.9 KB).
 - G1's base theorems cover the base machine only: integer expressions,
   comparisons, conditionals and calls of let-free integer functions, scalar
-  literals, identifiers and one host request family (`time.now`). The
-  machine has no assignment or declaration form, so typed store writes are
-  proved on the environment API, not through machine steps. Float arithmetic
-  and Float conversions are not modeled; the Float clauses state only exact
-  bits, IEEE value equality and the total order. BASE-ENV, BASE-NUM,
-  BASE-STEP, BASE-PROGRESS and BASE-RUNNER close only when their theorems hold
-  for the frozen core's syntax, values and host request families.
-- The record-update fragment models the checker's path-prefix overlap rule.
-  `docs/SPEC.md` does not state that rule. Add it to the SPEC template or
-  record an owner decision.
+  literals, identifiers, integer-field record literals and named record field reads,
+  and one host request family (`time.now`). The machine has no assignment or declaration form, so typed store writes are
+  proved on the environment API, not through machine steps. BASE-NUM is
+  closed at the value level: Float arithmetic, negation, comparisons and
+  conversions are modeled on raw bits in `Xsh.Values.FloatOps`, but the base
+  machine's own steps still evaluate Int only. Float literal and
+  `parse_float` rounding are modeled in `Xsh.Values.FloatLiterals`; the Float
+  math methods and the `float-conversion` error identity are outside the model. BASE-ENV, BASE-STEP, BASE-PROGRESS and
+  BASE-RUNNER close only when their theorems hold for the frozen core's syntax,
+  values and host request families. BASE-STEP also closes only when every
+  numeric step result satisfies the BASE-NUM meanings: `ArithmeticMeaning`,
+  `FloatMeaning` under some `NaNPolicy`, `NegationMeaning`,
+  `ComparisonMeaning`, `IntToFloatMeaning`, `ToIntMeaning`, `BitsetMeaning` and
+  the `DurationOps` results.
 - `Xsh.Paths.Fields` does not match every Rust `Path.name`, `Path.ext`, and
-  `Path.parent` edge case, such as `foo/.` and `foo/..`. It claims no API
-  correspondence.
+  `Path.parent` edge case, such as `foo/.` and `foo/..`, and claims no API
+  correspondence. The machine's `Path` methods use it only for the POSIX
+  `basename`, `dirname` and `ext_or`; `name`, `ext`, `parent` and the other
+  `std::path` methods go through `Xsh.Paths.StdComponents`, whose witnesses
+  match the verification binary on those edge cases (`a/.` names `a`, `a/..`
+  has no name and parent `a`).
 - No Goose implementation exists, and none is a prerequisite for any
   obligation. See [Replacement implementation
   contract](#replacement-implementation-contract).
@@ -80,7 +107,7 @@ reachability does not establish adequacy.
 
 ## Deliverables
 
-1. A complete, drift-checked inventory of the post-consolidation core, its formal definitions, theorem roots, trusted boundaries, and four separate evidence classes.
+1. A complete, drift-checked inventory of the post-consolidation core, its formal definitions, theorem roots, trusted boundaries, and its separate evidence classes.
 2. A total independent Lean model, checker, operational semantics, and proofs for the whole inventoried core, including validation, effects, calls, control, cleanup, resources, streams, raw IR, and lowering.
 3. A development-only source/IR export and independently checked translation path, plus actual Rust conformance, fixed adversarial cases, minimized regressions, and kernel-certified canonical artifacts.
 4. Reproducible fixed gates, a bounded discovery runner, audit controls, current canonical documentation, and G10 aggregate theorems on a fresh checkout.
@@ -102,6 +129,7 @@ Keep evidence distinct in the ledger:
 - `RUST_CONFORMANCE`: actual Rust and formal behavior agree for named inputs, schedules, binaries, and gates; this is finite evidence.
 - `ARTIFACT_CERTIFIED`: a closed proposition about identified source/IR bytes has a kernel-checked certificate using the verified validator.
 - `EXTERNAL_ASSUMPTION`: an explicit named primitive, host, platform, or tool boundary contract.
+- `EXTRACTED_REFINEMENT`: a kernel-checked theorem relating a mechanically extracted model of identified production Rust source to the independent definitions, conditional on the named extraction pipeline and library models. Schema 4 records it in `implementation_proofs` with source, copy, translation, harness, specification, library-revision and toolchain identities; any change makes the record stale until it is regenerated and rechecked. It is not a proof of a shipped binary and closes no obligation by itself.
 
 Each class names its subject. A `SPEC_PROVED` theorem about a Lean model of an implementation proves that model, and the record says so. `RUST_CONFORMANCE` is reserved for evidence that actually ran Rust. An `ARTIFACT_CERTIFIED` record names its artifact kind (original source bytes with their module inputs, source document, raw-IR document, candidate fact set, or source/IR pair), the artifact identity, and the exact proposition checked. A certificate for emitted IR does not prove that the producing compiler is correct on other inputs, and does not prove that Rust or any other runtime executes that IR correctly.
 
@@ -405,6 +433,15 @@ indexed machine is the first instance; state its existing step-simulation and
 mode-equivalence obligations as instances rather than proving them twice.
 Require an inhabited instance and a mutant that drops a premise.
 
+Proofs about selected production functions or compiled harness artifacts are
+an experiment within this obligation; universal verification of Rust, LLVM,
+Linux, external commands and native libraries stays outside the completion
+criteria. The first are the extracted refinements of `checked_int_binary` and
+`checked_duration_binary` in `formal/IMPL.md`, related to BASE-NUM, BASE-STEP,
+LOWER-STEP and MODE-EQUIV. They prove the shared arithmetic decisions, not
+their constant-preparation and execution adapters, and IMPL-REFINE stays
+planned.
+
 ### G9 — Conformance and adversarial closure
 
 After G1–G8 capabilities, integrator and read-only reviewers close independent
@@ -446,9 +483,18 @@ The connected path is in progress. Lean checks independently generated
 qualified schemes and supported function bodies, and captured Rust facts for
 generic projection, scoped mutable storage, polymorphic identity calls and raw
 assignments, with mutations rejected. Local slots derive from exported
-declaration claims, checked initializers and mutability facts. Open: the Rust
-claim table, positional parameter slots and single-assignment temporaries are
-assumptions; transfer metadata is unauthenticated; the parser projection covers
+declaration claims, checked initializers and mutability facts. Positional
+parameter slots are no longer an assumption: the derived slot map and the
+Result return check give the source parameter at position i slot i only when
+row i of the owner function's range in the exported Rust parameter table
+carries that parameter's spelling through the exported string pool and sets no
+rest, default or reserved bits, and they reject swapped, renamed, flagged,
+missing and out-of-range rows and malformed parameter documents. That a slot
+below the parameter count holds the parameter row at that offset is the
+indexed IR's own rule, which `FullVerifier` applies; that the executor stores
+each argument there belongs to the open execution observations. Open: the Rust
+claim table and single-assignment temporaries are assumptions; transfer
+metadata is unauthenticated; the parser projection covers
 only the supported subset and is not proved equivalent to Rust parsing;
 unsupported initializer and right-hand-side forms, annotated or destructuring
 declarations and global captures are outside it; deriving the connected
@@ -530,6 +576,14 @@ This contract assembles existing obligations into what a second frontend or runt
 
 **Goose considerations, observed 2026-10-28.** Recheck these when an experiment starts; none changes XSH semantics. Goose has no heap, collector, reference counting, or destructors; values live on compiler-managed data stacks or in pools whose `free` releases no memory, so a reused slot can be read as a different value of its type, which is the stale-handle case above. Recursive functions cannot keep growable data across a recursive call. There are no escaping closures or function pointers. Threads are separate programs that exchange only flat values through typed queues. `return E from f` propagates through a hidden discriminant rather than unwinding. Goose compiles a whole program to one C file. `extern fn` admits scalars, flat fixed-size values, references, and slices, rejects callbacks, and forbids C from keeping borrowed arguments; `export fn` functions must be called from the thread that called `goose_init`. Sources: the project [README](https://github.com/aardappel/goose) and [reference](https://github.com/aardappel/goose/blob/master/docs/reference.md). The first experiment should be a frontend that emits facts and raw IR for the Rust structural verifier and the connected milestone's independent validators, and keeps the Rust executor through a test-only decoder; it may reuse the Rust parser if its reports start at that boundary.
 
+**Millipede considerations, observed 2026-11-23** at `4f13d39` of the [laputa-systems fork](https://github.com/laputa-systems/millipede). Recheck these when an experiment starts; none changes XSH semantics. Millipede is the one candidate with a connection of the kind the implementation boundary above requires. An `mp def` yields a Core term, its Lean meaning and a kernel-checked equation between them. Millipede's own compiler, with no LLVM step, takes the Core term to ELF bytes. Its top-level theorem states that the modelled machine loaded from those bytes never gets stuck and has the source's external-call trace, under a stack bound and per-step instruction bounds, for every environment oracle. A mutable reference means an input and an updated output, and compiles to an in-place update. Both projects pin Lean 4.35.0.
+
+The language is narrow. A program is a reactor, an `init` that builds one persistent root and a `step` that updates it forever, with bounded work per step. It has no heap, recursion, stored references, closures, globals, exceptions, threads or floating point, and it targets Linux x86-64 and arm64. An XSH evaluator would therefore keep explicit frames, values and continuations in fixed-capacity storage, with each capacity a declared limit whose exhaustion has language-visible behaviour, not a silent narrowing of the admitted domain. Word arithmetic wraps, `x / 0` is `0` and `x % 0` is `x`, so a port must implement XSH's checked integer meaning, including its overflow and division errors, explicitly. The only externs are Linux `read`, `write` and `exit`. A system linker that links Millipede's relocatable objects into another program is trusted, and no theorem covers the result, so a Millipede component linked into the Rust runtime would keep only the proof of the component itself.
+
+The first experiment should be a standalone Millipede executable, with framed input and output, for one operation that already has an independent specification and an extracted Rust refinement: checked integer or duration arithmetic (IMPL.md). It is accepted when a refinement theorem relates its Core meaning to the XSH definition over the operation's full domain, its result and error distinctions match exactly, and the compiler theorem's assumptions are listed. The second experiment is a bounded validator for a slice of indexed IR, or one bounded evaluator transition, chosen by which specification is complete then. The calibration ran on 2026-11-23 in [`experiments/millipede-arith`](experiments/millipede-arith/README.md). Checked `+ - * / %` on two's-complement words, written with `mp def`, refine `Xsh.Core.Arith.checked` for every representable pair (`checked_answer_refines`, with an injective decoder of canonical answers), and `core_refines` carries that through the kernel-checked equation to the Core term the compiler takes. A reactor that reads framed requests compiles with Millipede's own compiler to a 12,288-byte x86-64 ELF, and its answers match the Lean definition on 720 vectors, including every overflow and zero-divisor case. Two links are still open. The compilation premise of `Millipede.compile_sound` holds by running the compiler, not by a kernel proof. No trace theorem connects every reactor run on arbitrary syscall answers to the arithmetic refinement, so the framing protocol rests on the vectors. The proofs check in about 6 seconds, and the package builds in about 12 seconds once Millipede is built.
+
+A callable in-process boundary is a separate milestone: it needs an ABI and ownership contract and an extended or recorded linking assumption. Proof-checking cost, code size, execution time and the cost of crossing the boundary decide whether the port widens.
+
 ### Requirement map
 
 | Requirement | Existing owner | Gap or clarification | Evidence required | Belongs to |
@@ -545,6 +599,7 @@ This contract assembles existing obligations into what a second frontend or runt
 | Evidence subject and identity | Evidence and trust | Clarified; future schema change named, not made | Records that name their subject | Current campaign |
 | Connected path and readiness | Connected milestone section, successor Phase F | Clarified as the first milestone, with an owner | Connected theorems, emitted artifacts, corruption rejections | Current campaign |
 | Goose frontend facts and IR | none | Needs a candidate | Certificates for its artifacts through CERT-FACTS and CERT-SOUND | Future implementation |
+| Millipede component refinement | IMPL-REFINE, IMPL.md arithmetic | Needs a candidate component | A refinement theorem from its Core meaning to the XSH definition, with the compiler theorem's assumptions recorded | Future implementation |
 | Goose runtime refinement | none | Needs a candidate and a connection route | IMPL-REFINE instance plus an extraction, validation, or trusted-compilation link | Future implementation |
 | Goose host boundary | none | Needs a concrete experiment | A derived ABI meeting the G1 host contracts | Future implementation |
 
@@ -619,3 +674,27 @@ dated log here.
 ## For the owner afterwards
 
 Review theorem statements and `formal/coverage.json`, especially each `EXTERNAL_ASSUMPTION`, actual Rust and artifact identity, and any parked mandatory item. The campaign is complete only with G10 on a fresh identified checkout. Keep each full theorem obligation planned until its complete proof and required evidence pass.
+
+## Typing and formal successor requirements
+
+The owner adopted these requirements on 2026-10-15. Phases A to E governed the
+consolidation and inference campaigns, which are closed (see [the
+roadmap](docs/ROADMAP.md)); the full adopted text is in Git history at
+`git show 7cd552301:dev/consolidation/CAMPAIGN.md`. Phase F governs this
+campaign and is kept here verbatim.
+
+### Phase F — connected Lean compiler milestone, deferred
+
+Keep Lean an independent specification/verification layer. No production dependency on Lean. Preserve the existing formal campaign's core scope and all universal obligations; coreutils, system-report, btop, and other application algorithms do not become proof targets here. They may supply minimized semantic counterexamples.
+
+Honor the post-consolidation source-freeze gate before claiming Rust correspondence. Do not optimize for number of roots, touched files, or fragment coverage. Choose a connected path with immediate relevance to this campaign and complete it before opening more disconnected model families.
+
+A suitable first path is resolved lexical names -> generated constraints -> solved substitutions/schemes -> elaborated typed core -> verified indexed instructions -> observable execution for an explicitly defined core fragment containing variables, functions/application, immutable and mutable local bindings, records/projection, Bool/Result control, and the relevant effect boundaries. Stage it if necessary, but make each stage's exact domain explicit.
+
+For that domain, state and prove the actual typing/substitution/generalization/elaboration obligations. Prove or independently check the translation from source constructs to modeled constraints; do not assume the checker selected the right operation or classified every effect and then describe a theorem about that assumed graph as checker soundness. Existing effect-lattice/solver fragments are useful inputs, not the missing translation proof itself.
+
+Bind executable correspondence witnesses to actual emitted checked facts/raw IR and the active schema. Add negative mutations that the independent checker rejects, not just round trips through the same encoder. Distinguish universally quantified Lean theorems, validated finite certificates, empirical differential tests, and unproved host assumptions in the existing ledger. Finite conformance witnesses do not prove universal Rust implementation correctness.
+
+Run the existing pinned Lean build, axiom/trust audit, kernel or external rechecking where required, and negative controls. Absence of `sorry` alone does not establish the desired theorem or implementation connection. Do not introduce compiler-trusting/native-evaluation axioms to evade the existing trust policy. Record necessary assumptions precisely rather than hiding them in bridge inputs.
+
+Complete one connected slice as an intermediate milestone while leaving broader obligations honestly open. Do not shrink the original full-core theorem inventory or close the whole formal campaign because the intermediate slice passed.

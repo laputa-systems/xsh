@@ -7,7 +7,6 @@ const SEQUENCE = 1
 const PORT = 4242
 const RTM_NEWADDR = 20
 const RTM_GETLINK = 18
-const NLM_F_REQUEST_ACK = 5
 const NLM_F_CREATE_EXCL = 1536
 const NLMSG_ERROR = 2
 const NLMSG_DONE = 3
@@ -67,7 +66,7 @@ proc install_reply(ctx: TestContext, name: Str, datagrams: List[Bytes]) [fs, pro
 }
 
 test test_acknowledgement_carries_the_numbers_the_call_assigned { |ctx|
-  if system.uname()?.sysname != "Linux" {
+  guard system.uname()?.sysname == "Linux" else {
     test.skip("the linux netlink fake requires Linux")
     return
   }
@@ -90,7 +89,7 @@ test test_acknowledgement_carries_the_numbers_the_call_assigned { |ctx|
 }
 
 test test_kernel_refusal_is_data_not_a_failure { |ctx|
-  if system.uname()?.sysname != "Linux" {
+  guard system.uname()?.sysname == "Linux" else {
     test.skip("the linux netlink fake requires Linux")
     return
   }
@@ -101,14 +100,14 @@ test test_kernel_refusal_is_data_not_a_failure { |ctx|
 }
 
 test test_reply_for_another_sequence_or_port_is_rejected { |ctx|
-  if system.uname()?.sysname != "Linux" {
+  guard system.uname()?.sysname == "Linux" else {
     test.skip("the linux netlink fake requires Linux")
     return
   }
-  let outer_sequence = message(NLMSG_ERROR, NLM_F_CAPPED, 2, PORT, error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)?)?
-  let echoed_sequence = message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, PORT, error_payload(0, RTM_NEWADDR, 2, PORT)?)?
-  let outer_port = message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, 4243, error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)?)?
-  let echoed_port = message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, PORT, error_payload(0, RTM_NEWADDR, SEQUENCE, 4243)?)?
+  let outer_sequence = error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)? |> message(NLMSG_ERROR, NLM_F_CAPPED, 2, PORT, _)?
+  let echoed_sequence = error_payload(0, RTM_NEWADDR, 2, PORT)? |> message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, PORT, _)?
+  let outer_port = error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)? |> message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, 4243, _)?
+  let echoed_port = error_payload(0, RTM_NEWADDR, SEQUENCE, 4243)? |> message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, PORT, _)?
   for item in [{name: "outer-sequence", datagram: outer_sequence}, {name: "echoed-sequence", datagram: echoed_sequence}] {
     let _ = install_reply(ctx, item.name, [item.datagram])?
     let _ = failure_of(request(), "linux-netlink-wrong-sequence")
@@ -120,12 +119,11 @@ test test_reply_for_another_sequence_or_port_is_rejected { |ctx|
 }
 
 test test_multipart_replies_are_rejected { |ctx|
-  if system.uname()?.sysname != "Linux" {
+  guard system.uname()?.sysname == "Linux" else {
     test.skip("the linux netlink fake requires Linux")
     return
   }
-  let body = error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)?
-  let flagged = message(NLMSG_ERROR, NLM_F_MULTI, SEQUENCE, PORT, body)?
+  let flagged = error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)? |> message(NLMSG_ERROR, NLM_F_MULTI, SEQUENCE, PORT, _)?
   let terminator = message(NLMSG_DONE, 0, SEQUENCE, PORT, bytes.zero(4)?)?
   let two_messages = bytes.concat([acknowledgement(0, RTM_NEWADDR, SEQUENCE, PORT)?, acknowledgement(0, RTM_NEWADDR, SEQUENCE, PORT)?])
   for item in [{name: "flagged", datagram: flagged}, {name: "terminator", datagram: terminator}, {name: "two-messages", datagram: two_messages}] {
@@ -135,7 +133,7 @@ test test_multipart_replies_are_rejected { |ctx|
 }
 
 test test_truncated_and_inconsistent_replies_are_malformed { |ctx|
-  if system.uname()?.sysname != "Linux" {
+  guard system.uname()?.sysname == "Linux" else {
     test.skip("the linux netlink fake requires Linux")
     return
   }
@@ -145,7 +143,7 @@ test test_truncated_and_inconsistent_replies_are_malformed { |ctx|
   let shorter_than_header = bytes.concat([bytes.pack_le(8, 4)?, good[4..good.len()]])
   let data_message = message(RTM_NEWADDR, 0, SEQUENCE, PORT, ADDRESS)?
   let positive_code = message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, PORT, bytes.concat([bytes.pack_le(17, 4)?, message(RTM_NEWADDR, SENT_FLAGS, SEQUENCE, PORT, b"")?]))?
-  let extended = message(NLMSG_ERROR, NLM_F_ACK_TLVS, SEQUENCE, PORT, error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)?)?
+  let extended = error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)? |> message(NLMSG_ERROR, NLM_F_ACK_TLVS, SEQUENCE, PORT, _)?
   let other_request = acknowledgement(0, RTM_GETLINK, SEQUENCE, PORT)?
   let stray = bytes.concat([good, b"\x01\x02"])
   for item in [
@@ -167,11 +165,11 @@ test test_truncated_and_inconsistent_replies_are_malformed { |ctx|
 }
 
 test test_reply_larger_than_an_acknowledgement_can_be_is_rejected { |ctx|
-  if system.uname()?.sysname != "Linux" {
+  guard system.uname()?.sysname == "Linux" else {
     test.skip("the linux netlink fake requires Linux")
     return
   }
-  let limit = 16 * 1024 + 20
+  let limit = 16KiB + 20
   let at_limit = message(NLMSG_ERROR, NLM_F_CAPPED, SEQUENCE, PORT, bytes.concat([error_payload(0, RTM_NEWADDR, SEQUENCE, PORT)?, bytes.zero(limit - 36)?]))?
   assert at_limit.len() == limit
   let _ = install_reply(ctx, "at-limit", [at_limit])?
@@ -183,7 +181,7 @@ test test_reply_larger_than_an_acknowledgement_can_be_is_rejected { |ctx|
 }
 
 test test_missing_reply_expires_the_deadline_and_transport_failures_keep_their_errno { |ctx|
-  if system.uname()?.sysname != "Linux" {
+  guard system.uname()?.sysname == "Linux" else {
     test.skip("the linux netlink fake requires Linux")
     return
   }
@@ -196,7 +194,7 @@ test test_missing_reply_expires_the_deadline_and_transport_failures_keep_their_e
 }
 
 test test_unrecorded_requests_and_bad_lines_fail_loudly { |ctx|
-  if system.uname()?.sysname != "Linux" {
+  guard system.uname()?.sysname == "Linux" else {
     test.skip("the linux netlink fake requires Linux")
     return
   }
@@ -212,11 +210,12 @@ test test_unrecorded_requests_and_bad_lines_fail_loudly { |ctx|
 }
 
 test test_request_arguments_are_bounded_before_anything_is_sent {
+  guard system.uname()?.sysname == "Linux" else { test.skip("netlink route requests require Linux"); return }
   test.error_kind(linux.netlink_route_request(3, 0, b"", 1000), "invalid-argument")
   test.error_kind(linux.netlink_route_request(70000, 0, b"", 1000), "invalid-argument")
   test.error_kind(linux.netlink_route_request(RTM_NEWADDR, 768, ADDRESS, 1000), "invalid-argument")
   test.error_kind(linux.netlink_route_request(RTM_NEWADDR, 8, ADDRESS, 1000), "invalid-argument")
   test.error_kind(linux.netlink_route_request(RTM_NEWADDR, 0, ADDRESS, 0), "invalid-argument")
   test.error_kind(linux.netlink_route_request(RTM_NEWADDR, 0, ADDRESS, 60001), "invalid-argument")
-  test.error_kind(linux.netlink_route_request(RTM_NEWADDR, 0, bytes.zero(16 * 1024 - 15)?, 1000), "invalid-argument")
+  test.error_kind(linux.netlink_route_request(RTM_NEWADDR, 0, bytes.zero(16KiB - 15)?, 1000), "invalid-argument")
 }

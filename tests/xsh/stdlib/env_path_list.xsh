@@ -8,7 +8,7 @@ test test_env_overlay_joins_a_path_list_and_reads_it_back {
   }
 
   # An empty entry is kept, and an empty list is the empty value.
-  let none: List[Path] = []
+  let none = []
   env ({XSH_PATH_LIST: [p"/a", p"", p"/b"], XSH_PATH_LIST_EMPTY: none}) {
     assert e"XSH_PATH_LIST"? == "/a::/b"
     assert e"XSH_PATH_LIST_EMPTY"? == ""
@@ -112,7 +112,7 @@ test test_a_list_of_anything_else_is_not_an_environment_value { |ctx|
 
 test test_a_list_word_that_is_not_a_path_list_keeps_the_one_item_rule { |ctx|
   let one = ["only"]
-  let shown = run.text XSH_PATH_LIST=$one printenv XSH_PATH_LIST ?
+  let shown = run.text XSH_PATH_LIST=$one printenv XSH_PATH_LIST
   assert shown.trim() == "only"
   for names in ["[\"a\", \"b\"]", "[]"] {
     test.expect(

@@ -1,5 +1,6 @@
 ##! Transcribed from the uutils coreutils integration suite, tests/by-util/test_ls.rs.
 
+use support.requires
 use support.uu
 
 # A bounded reader owns the pipe diagnostic bytes without placing capture paths in the listing.
@@ -490,6 +491,7 @@ test test_uu_ls_ls_emoji_alignment { |ctx|
 
 # origin: uutils test_ls::test_invalid_utf8
 test test_uu_ls_invalid_utf8 { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   let file = uu.at_bytes(s, b"-\xe0-foo")?
   file.write(b"")
@@ -498,6 +500,7 @@ test test_uu_ls_invalid_utf8 { |ctx|
 }
 
 test test_uu_ls_invalid_utf8_operands_sort_by_raw_bytes { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   uu.at_bytes(s, b"aa\xfe")?.write(b"")
   uu.at_bytes(s, b"aa\xff")?.write(b"")
@@ -509,6 +512,7 @@ test test_uu_ls_invalid_utf8_operands_sort_by_raw_bytes { |ctx|
 }
 
 test test_uu_ls_invalid_utf8_operand_after_double_dash { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   uu.at_bytes(s, b"-\xff")?.write(b"")
   let operand = b"-\xff" as Path
@@ -518,6 +522,7 @@ test test_uu_ls_invalid_utf8_operand_after_double_dash { |ctx|
 }
 
 test test_uu_ls_invalid_utf8_operand_does_not_alias_marker_text { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   uu.touch(s, "--xsh-raw-arg:4")
   uu.at_bytes(s, b"aa\xfe")?.write(b"")
@@ -533,6 +538,7 @@ test test_uu_ls_invalid_utf8_operand_does_not_alias_marker_text { |ctx|
 }
 
 test test_uu_ls_invalid_utf8_operand_after_posix_operand { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   uu.touch(s, "first")
   uu.at_bytes(s, b"-\xff")?.write(b"")
@@ -863,6 +869,7 @@ test test_uu_ls_ls_block_size_si_file_size { |ctx|
 
 # origin: uutils test_ls::quoting::test_locale_aware_quoting
 test test_uu_ls_quoting_locale_aware_quoting { |ctx|
+  requires.raw_filenames(ctx)
   let _ = uu.scene(ctx)?
   let scene0 = uu.scene(ctx)?
   let file0 = uu.at_bytes(scene0, b"\xf0\x9f\x98\x81")?
@@ -940,6 +947,7 @@ test test_uu_ls_quoting_ls_quoting_locale_utf8 { |ctx|
 
 # origin: uutils test_ls::test_dired_write_error
 test test_uu_ls_dired_write_error { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   let r = ls_run(s, ["--dired", "nonexistent"], stdout: p"/dev/full")?
   uu.fails_with_code(r, 2)
@@ -1178,6 +1186,7 @@ test test_uu_ls_acl_display { |ctx|
 
 # origin: uutils test_ls::test_acl_display_symlink
 test test_uu_ls_acl_display_symlink { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("fixture requires Linux POSIX ACL xattr semantics"); return }
   let s = uu.scene(ctx)?
   uu.mkdir(s, "dir")
   default_acl_fixture(uu.at(s, "dir"), named_bin: true)
@@ -1194,6 +1203,7 @@ test test_uu_ls_acl_display_symlink { |ctx|
 
 # origin: uutils test_ls::test_acl_display_symlink_without_dereference
 test test_uu_ls_acl_display_symlink_without_dereference { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("fixture requires Linux POSIX ACL xattr semantics"); return }
   let s = uu.scene(ctx)?
   uu.mkdir(s, "dir")
   default_acl_fixture(uu.at(s, "dir"), named_bin: true)
@@ -1382,7 +1392,7 @@ test test_uu_ls_ls_allocation_size { |ctx|
   assert rx"[^ ] 2 [^ ]".matches(scaled.stdout as Str)
   let allocation = uu.invoke(s, "stat", ["-c", "%b", "some-dir1/zero-file"])?
   uu.succeeds(allocation)
-  let size8k = (allocation.stdout as Str).trim().parse_int()?
+  let size8k = (allocation.stdout as Str).trim() as Int
   assert size8k == 8192 or size8k == 8200, f"unexpected allocation of {size8k} 512-byte blocks"
   let indirect = size8k == 8200
   let size4k = size8k / 2

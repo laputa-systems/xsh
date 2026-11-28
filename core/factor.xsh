@@ -30,6 +30,10 @@ const BASE = 1000000000
 
 const SQUFOF_MULTIPLIERS = [1, 3, 5, 7, 11, 15, 21, 33, 35, 55, 77, 105, 165, 231, 385, 1155]
 
+const WIDE_LIMB = 8388608
+const WIDE_LIMIT = [838206464, 786976294, 73]
+const WIDE_RHO_STEPS = 8000
+
 pure trim_limbs(parts: List[Int]) -> List[Int] {
   var end = parts.len()
 
@@ -354,8 +358,7 @@ pure mod_info(m: Int) -> Mod {
 pure mulmod(a: Int, b: Int, info: Mod) -> Int {
   return a * b % info.m when info.shift == 0
 
-  let m = info.m
-  let shift = info.shift
+  let {m, shift, ..} = info
   var result = 0
   var rest = b
   var scale = info.top
@@ -568,7 +571,7 @@ pure gcd_big(a: List[Int], b: List[Int]) -> List[Int] {
   var y = b
 
   while ! y.is_empty() {
-    return big_from_int(gcd_int(big_to_int(x), big_to_int(y))) when x.len() <= 2 and y.len() <= 2
+    return gcd_int(big_to_int(x), big_to_int(y)) |> big_from_int(_) when x.len() <= 2 and y.len() <= 2
 
     let rest = big_divmod(x, y).remainder
     x = y
@@ -641,12 +644,6 @@ pure rho_big(n: List[Int], c: Int, limit: Int) -> List[Int] {
   if big_cmp(g, n) == 0 { [] } else { g }
 }
 
-const WIDE_LIMB = 8388608
-
-const WIDE_LIMIT = [838206464, 786976294, 73]
-
-const WIDE_RHO_STEPS = 8000
-
 type WideLimbs = {low: Int, mid: Int, high: Int}
 
 type Montgomery = {n: WideLimbs, twice: WideLimbs, inverse: Int, one: WideLimbs, square: WideLimbs}
@@ -682,16 +679,9 @@ pure wide_sub(a: WideLimbs, b: WideLimbs) -> WideLimbs {
 
 pure mont_mul(a: WideLimbs, b: WideLimbs, m: Montgomery) -> WideLimbs {
   let limb = WIDE_LIMB
-  let inverse = m.inverse
-  let n0 = m.n.low
-  let n1 = m.n.mid
-  let n2 = m.n.high
-  let a0 = a.low
-  let a1 = a.mid
-  let a2 = a.high
-  let b0 = b.low
-  let b1 = b.mid
-  let b2 = b.high
+  let {inverse, n: {low: n0, mid: n1, high: n2, ..}, ..} = m
+  let {low: a0, mid: a1, high: a2, ..} = a
+  let {low: b0, mid: b1, high: b2, ..} = b
   var t = a0 * b0
   let m0 = t % limb * inverse % limb
 
@@ -759,7 +749,7 @@ pure gcd_wide(a: WideLimbs, b: WideLimbs) -> List[Int] {
 
   return wide_big({low: low, mid: high % limb, high: high / limb}) when divisor == 0
 
-  big_from_int(gcd_int(divisor, (high % divisor * limb + low) % divisor))
+  gcd_int(divisor, (high % divisor * limb + low) % divisor) |> big_from_int(_)
 }
 
 pure wide_reduced(a: WideLimbs, m: Montgomery) -> WideLimbs {
@@ -847,20 +837,14 @@ pure is_prime_wide(n: List[Int]) -> Bool {
 pure rho_wide(n: List[Int], c: Int, limit: Int) -> List[Int] {
   let m = montgomery(n)
   let limb = WIDE_LIMB
-  let inverse = m.inverse
-  let n0 = m.n.low
-  let n1 = m.n.mid
-  let n2 = m.n.high
-  let twice0 = m.twice.low
-  let twice1 = m.twice.mid
-  let twice2 = m.twice.high
+  let {inverse, n: {low: n0, mid: n1, high: n2, ..}, twice: {low: twice0, mid: twice1, high: twice2, ..}, ..} = m
   var y0 = 2
   var y1 = 0
   var y2 = 0
   var x0 = 2
   var x1 = 0
   var x2 = 0
-  var back: WideLimbs = {low: 2, mid: 0, high: 0}
+  var back: WideLimbs = WideLimbs(low: 2, mid: 0, high: 0)
   var q0 = 1
   var q1 = 0
   var q2 = 0
@@ -950,7 +934,7 @@ pure rho_wide(n: List[Int], c: Int, limit: Int) -> List[Int] {
 
   return [] when big_is_one(g)
 
-  let x: WideLimbs = {low: x0, mid: x1, high: x2}
+  let x: WideLimbs = WideLimbs(low: x0, mid: x1, high: x2)
 
   if big_cmp(g, n) == 0 {
     loop {
@@ -1113,9 +1097,7 @@ pure strip_small_primes(n: List[Int], small: List[Int]) -> Stripped {
     var bound = isqrt_int(value)
 
     for p in small {
-      if p > bound {
-        return {primes: primes, rest: big_from_int(value), proven: value > 1}
-      }
+      return {primes: primes, rest: big_from_int(value), proven: value > 1} when p > bound
 
       if value % p == 0 {
         while value % p == 0 {
@@ -1227,7 +1209,7 @@ pure find_factor(n: List[Int]) -> List[Int] {
     var c = 1
 
     while c < 20 {
-      let found = if value < 2147483648 { big_from_int(rho_int(value, c, 400000)) } else { rho_wide(n, c, 400000) }
+      let found = if value < 2147483648 { rho_int(value, c, 400000) |> big_from_int(_) } else { rho_wide(n, c, 400000) }
 
       return found when ! found.is_empty()
 
@@ -1518,7 +1500,7 @@ proc main(...argv: List[Str]) [process, env, error, io] {
     }
   }
 
-  var out: List[Str] = []
+  var out = []
   var failed = false
 
   for raw in tokens {

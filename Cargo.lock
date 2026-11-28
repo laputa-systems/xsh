@@ -30,32 +30,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
-name = "async-channel"
-version = "2.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "924ed96dd52d1b75e9c1a3e6275715fd320f5f9439fb5a4a11fa51f4221158d2"
-dependencies = [
- "concurrent-queue",
- "event-listener-strategy",
- "futures-core",
- "pin-project-lite",
-]
-
-[[package]]
-name = "async-executor"
-version = "1.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c96bf972d85afc50bf5ab8fe2d54d1586b4e0b46c97c50a0c9e71e2f7bcd812a"
-dependencies = [
- "async-task",
- "concurrent-queue",
- "fastrand",
- "futures-lite",
- "pin-project-lite",
- "slab",
-]
-
-[[package]]
 name = "async-io"
 version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -74,29 +48,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "async-net"
-version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b948000fad4873c1c9339d60f2623323a0cfd3816e5181033c6a5cb68b2accf7"
-dependencies = [
- "async-io",
- "blocking",
- "futures-lite",
-]
-
-[[package]]
-name = "async-task"
-version = "4.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b75356056920673b02621b35afd0f7dda9306d03c79a30f5c56c44cf256e3de"
-
-[[package]]
-name = "atomic-waker"
-version = "1.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
-
-[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -104,9 +55,9 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "base64"
-version = "0.22.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bindgen"
@@ -114,7 +65,7 @@ version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
 dependencies = [
- "bitflags 2.13.0",
+ "bitflags",
  "cexpr",
  "clang-sys",
  "itertools",
@@ -127,12 +78,6 @@ dependencies = [
  "shlex 1.3.0",
  "syn 2.0.118",
 ]
-
-[[package]]
-name = "bitflags"
-version = "1.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
 
 [[package]]
 name = "bitflags"
@@ -160,19 +105,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdd35008169921d80bc60d3d0ab416eecb028c4cd653352907921d95084790be"
 dependencies = [
  "hybrid-array",
-]
-
-[[package]]
-name = "blocking"
-version = "1.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e83f8d02be6967315521be875afa792a316e28d57b5a2d401897e2a7921b7f21"
-dependencies = [
- "async-channel",
- "async-task",
- "futures-io",
- "futures-lite",
- "piper",
 ]
 
 [[package]]
@@ -356,83 +288,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a4ae5f15dda3c708c0ade84bfee31ccab44a3da4f88015ed22f63732abe300c8"
 
 [[package]]
-name = "defmt"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4a0795ac740cb54d7b3775c9c17345f6aaecf884c01733b39d6017738e0e3e1"
-dependencies = [
- "bitflags 1.3.2",
- "defmt-macros",
-]
-
-[[package]]
-name = "defmt-macros"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "840bb056bd99c495c9188198a258ab787c79f306d864db3e6e8451442d6d8366"
-dependencies = [
- "defmt-parser",
- "proc-macro2",
- "quote",
- "syn 3.0.9",
-]
-
-[[package]]
-name = "defmt-parser"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71958f69fb2de856c5dd51ac9377e986ca1aa5919f931bf5395a807277f889a0"
-dependencies = [
- "thiserror",
-]
-
-[[package]]
 name = "deser"
-version = "0.10.1"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d76d6df21374422dad94c9ee880dcb7b7038fa853d8c98677cc6d17b01866945"
 dependencies = [
- "deser",
  "deser-core",
  "deser-derive",
- "jiff",
-]
-
-[[package]]
-name = "deser-cbor"
-version = "0.10.1"
-dependencies = [
- "deser",
- "deser-core",
- "deser-encoding",
- "deser-json",
- "simdutf8",
 ]
 
 [[package]]
 name = "deser-core"
-version = "0.10.1"
-dependencies = [
- "deser",
- "deser-json",
- "jiff",
-]
-
-[[package]]
-name = "deser-csv"
-version = "0.10.1"
-dependencies = [
- "deser",
- "deser-core",
- "deser-json",
- "deser-location",
- "deser-path",
- "deser-value",
- "itoa",
- "zmij",
-]
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02f55809b557fd7b0edb219ea51b4368ed8bc03794d4850ffc20c7152139e7b0"
 
 [[package]]
 name = "deser-derive"
-version = "0.10.1"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27b603a9e0a47996eb048e2e3a74cf505c283e94fa9f4bcb6efa9bc7824dd879"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -440,97 +315,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "deser-encoding"
-version = "0.10.1"
-dependencies = [
- "data-encoding",
- "deser",
- "deser-cbor",
- "deser-core",
- "deser-json",
-]
-
-[[package]]
-name = "deser-ini"
-version = "0.10.1"
-dependencies = [
- "deser",
- "deser-core",
- "deser-json",
- "deser-path",
- "deser-value",
- "zmij",
-]
-
-[[package]]
 name = "deser-json"
-version = "0.10.1"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b2e6b0b2ca4daf985f1de5554bf586290e2eab7f954858cf6a98466e942ba27"
 dependencies = [
- "deser",
  "deser-core",
  "itoa",
- "simdutf8",
- "zmij",
-]
-
-[[package]]
-name = "deser-location"
-version = "0.10.1"
-dependencies = [
- "deser",
- "deser-core",
- "deser-json",
-]
-
-[[package]]
-name = "deser-path"
-version = "0.10.1"
-dependencies = [
- "deser",
- "deser-core",
- "deser-json",
-]
-
-[[package]]
-name = "deser-toml"
-version = "0.10.1"
-dependencies = [
- "deser",
- "deser-core",
- "deser-encoding",
- "deser-json",
- "deser-location",
- "itoa",
- "jiff",
- "simdutf8",
- "zmij",
-]
-
-[[package]]
-name = "deser-value"
-version = "0.10.1"
-dependencies = [
- "deser",
- "deser-cbor",
- "deser-core",
- "deser-json",
- "deser-location",
- "deser-path",
- "deser-toml",
- "deser-yaml",
- "indexmap",
-]
-
-[[package]]
-name = "deser-yaml"
-version = "0.10.1"
-dependencies = [
- "deser",
- "deser-core",
- "deser-encoding",
- "deser-location",
- "itoa",
- "simdutf8",
  "zmij",
 ]
 
@@ -594,28 +385,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
-name = "event-listener"
-version = "5.4.2"
+name = "fallible-iterator"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
-dependencies = [
- "parking",
- "pin-project-lite",
-]
+checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
 
 [[package]]
-name = "event-listener-strategy"
-version = "0.5.4"
+name = "fallible-streaming-iterator"
+version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
-dependencies = [
- "event-listener",
- "pin-project-lite",
-]
+checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fastrand"
@@ -694,10 +477,7 @@ version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f78e10609fe0e0b3f4157ffab1876319b5b0db102a2c60dc4626306dc46b44ad"
 dependencies = [
- "fastrand",
  "futures-core",
- "futures-io",
- "parking",
  "pin-project-lite",
 ]
 
@@ -749,25 +529,13 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
-dependencies = [
- "cfg-if",
- "libc",
- "r-efi 5.3.0",
- "wasip2",
-]
-
-[[package]]
-name = "getrandom"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0de51e6874e94e7bf76d726fc5d13ba782deca734ff60d5bb2fb2607c7406555"
 dependencies = [
  "cfg-if",
  "libc",
- "r-efi 6.0.0",
+ "r-efi",
  "wasip2",
  "wasip3",
 ]
@@ -779,35 +547,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
-name = "globset"
-version = "0.4.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52dfc19153a48bde0cbd630453615c8151bce3a5adfac7a0aebfbf0a1e1f57e3"
-dependencies = [
- "aho-corasick",
- "bstr",
- "log",
- "regex-automata",
- "regex-syntax",
-]
-
-[[package]]
 name = "graviola"
-version = "0.4.1"
+version = "0.4.5"
 dependencies = [
  "cfg-if",
  "crabgrind",
- "getrandom 0.3.4",
+ "getrandom 0.4.2",
 ]
 
 [[package]]
+name = "graviola-cpu"
+version = "0.0.1"
+
+[[package]]
 name = "h12tiny-client"
-version = "0.6.0"
-source = "sparse+https://crates.17166969.xyz/current/registry/"
-checksum = "6c6004fb68255068392faeec3757487b9f90f7fdba701e1aa2e60c5a369edd54"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5b6adb9c8238e3acd1bf3a0b758acb52246ee4ed67edc4ecdfe6fb6d07a8a1"
 dependencies = [
- "async-io",
- "async-net",
  "futures-channel",
  "futures-io",
  "futures-rustls",
@@ -817,6 +574,8 @@ dependencies = [
  "h12tiny-tls-system",
  "http",
  "http-body",
+ "laputa-async-io",
+ "laputa-async-net",
  "laputa-hyper-futures-lite",
  "rustls",
  "rustls-graviola",
@@ -825,32 +584,33 @@ dependencies = [
 
 [[package]]
 name = "h12tiny-client-normalize"
-version = "0.6.0"
-source = "sparse+https://crates.17166969.xyz/current/registry/"
-checksum = "8d20166a88fa4b6b4f301c9faae5790b4cc7d8e4cabfbd22d7cdb4935c4048ba"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4742323990543454dba088ced5a5c58bf7c6e060667162714f84fce2433df93"
 dependencies = [
  "http",
 ]
 
 [[package]]
 name = "h12tiny-core"
-version = "0.6.0"
-source = "sparse+https://crates.17166969.xyz/current/registry/"
-checksum = "c501c1c514e7a2f5abdc5fc4da0cb09de0192c26d581283dbef352fece5e1540"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6508a2c4e8bece3649e951b87082f949871c4bc1335b6eececb131a80aa525f4"
 dependencies = [
- "async-io",
  "futures-io",
+ "laputa-async-io",
  "laputa-hyper-futures-lite",
 ]
 
 [[package]]
 name = "h12tiny-tls-system"
-version = "0.6.0"
-source = "sparse+https://crates.17166969.xyz/current/registry/"
-checksum = "e83f47eaf57b4c7f29a0fc6c9feb7039693fd01fbc6693f196102e7217995d91"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41149a08e2633e5e8f24e35d0e6b85deb863dc637e1360ca62dca2ed185016f2"
 dependencies = [
  "base64",
  "openssl-probe",
+ "rustc-hash",
  "rustls",
  "rustls-native-certs",
  "rustls-platform-verifier",
@@ -942,22 +702,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
 
 [[package]]
-name = "ignore"
-version = "0.4.25"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3d782a365a015e0f5c04902246139249abf769125006fbe7649e2ee88169b4a"
-dependencies = [
- "crossbeam-deque",
- "globset",
- "log",
- "memchr",
- "regex-automata",
- "same-file",
- "walkdir",
- "winapi-util",
-]
-
-[[package]]
 name = "indexmap"
 version = "2.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -983,60 +727,6 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
-
-[[package]]
-name = "jiff"
-version = "0.2.38"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2b005715dcbeb0089a3c0dab99f2ff1cc3b2525323552703d648585d342a383"
-dependencies = [
- "defmt",
- "jiff-core",
- "jiff-static",
- "jiff-tzdb-platform",
- "log",
- "portable-atomic",
- "portable-atomic-util",
- "serde_core",
- "windows-link",
-]
-
-[[package]]
-name = "jiff-core"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e52fe76043ccecc9005d2305ebaadf7d7fc0cc89ca6baa10a94d6bc68c7128c"
-dependencies = [
- "defmt",
- "log",
-]
-
-[[package]]
-name = "jiff-static"
-version = "0.2.38"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cc9817253cf7c7ee4684451bd327e88d6f3658014e54a29198625590650695c"
-dependencies = [
- "jiff-core",
- "proc-macro2",
- "quote",
- "syn 2.0.118",
-]
-
-[[package]]
-name = "jiff-tzdb"
-version = "0.1.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fa8377070c6bae868759445e5a77f66d84f0b72f3a054bfb00e6d038b8282da7"
-
-[[package]]
-name = "jiff-tzdb-platform"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "875a5a69ac2bab1a891711cf5eccbec1ce0341ea805560dcd90b7a2e925132e8"
-dependencies = [
- "jiff-tzdb",
-]
 
 [[package]]
 name = "jni"
@@ -1108,20 +798,254 @@ dependencies = [
 ]
 
 [[package]]
-name = "laputa-h2-futures-lite"
-version = "0.4.20-beta.0"
+name = "laputa-async-channel"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d26dcbb89718ab44652ef9cf634a7082c6700f4b060069de08cad304e7da0ef"
+checksum = "301e40a50c73f66d4077ce1f7452927b1758353c74cc7f7c1487d50948ab181a"
 dependencies = [
- "atomic-waker",
+ "futures-core",
+ "laputa-concurrent-queue",
+ "laputa-event-listener-strategy",
+ "pin-project-lite",
+]
+
+[[package]]
+name = "laputa-async-executor"
+version = "0.3.0"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "06059a4ea8b28af8a83c3cee6f0786ba187d3a9448b7e087265959c4943068dd"
+dependencies = [
+ "laputa-async-task",
+ "laputa-concurrent-queue",
+ "laputa-fastrand",
+ "laputa-futures-lite",
+ "pin-project-lite",
+ "slab",
+]
+
+[[package]]
+name = "laputa-async-io"
+version = "0.3.0"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "8094862d08a07b80bd6235e8b3b495a03a45f94b037bda1f8027b21cb5370aba"
+dependencies = [
+ "autocfg",
+ "cfg-if",
+ "futures-io",
+ "laputa-concurrent-queue",
+ "laputa-futures-lite",
+ "laputa-parking",
+ "laputa-polling",
+ "rustix",
+ "slab",
+]
+
+[[package]]
+name = "laputa-async-net"
+version = "0.3.0"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "a9eec335e2b0555445e1615d85c6d4274b2d37bb65653dab5cb87a974acbf1d4"
+dependencies = [
+ "laputa-async-io",
+ "laputa-blocking",
+ "laputa-futures-lite",
+]
+
+[[package]]
+name = "laputa-async-task"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f9214e1398617e925fbab32e339cdca4cc5e28b8a5588b2b96d8dda1806e86a"
+
+[[package]]
+name = "laputa-atomic-waker"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4dfbb69b3249a24b88f19721ed8298cc45698dc174bce20bb3ad01f74a429e0a"
+
+[[package]]
+name = "laputa-blocking"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1330f150657c1a20d8d9ae7bb8f8ae399c34cd214a88f19c3eb699a1a8e6d266"
+dependencies = [
+ "futures-io",
+ "laputa-async-channel",
+ "laputa-async-task",
+ "laputa-futures-lite",
+ "laputa-piper",
+]
+
+[[package]]
+name = "laputa-concurrent-queue"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89b2085e453bcfc89af7e0d0de15412480e6ce513c7f19214aea77926c819865"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "laputa-deser"
+version = "0.10.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "6faf1b829b9eb18cb8b6fcac2dbf74f3ada2cca41916d225585d0abb9036819c"
+dependencies = [
+ "laputa-deser-core",
+ "laputa-deser-derive",
+]
+
+[[package]]
+name = "laputa-deser-core"
+version = "0.10.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "278b2409811930fcb8879664e411295639a4cbba9166f32ed312074e12f2ac83"
+
+[[package]]
+name = "laputa-deser-csv"
+version = "0.10.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "9e9b9dc7421d2af0be2fb2c136ef10852862ccb86f9f9908fe05f89a0d74383b"
+dependencies = [
+ "itoa",
+ "laputa-deser-core",
+ "zmij",
+]
+
+[[package]]
+name = "laputa-deser-derive"
+version = "0.10.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "cd1148f4660d70229909198b86500acdf959cc9a7675463a22a508612502e1db"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
+name = "laputa-deser-ini"
+version = "0.10.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "54bb8ca3e08222a4f0be3b297c5f83b7b621b3fbcf9459a7ca43dc661f4d2523"
+dependencies = [
+ "laputa-deser-core",
+ "zmij",
+]
+
+[[package]]
+name = "laputa-deser-json"
+version = "0.10.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "62c9112d9f95ed1b71e8c3723f3b7955fd2c11cf8f649c95b95fd5f8a093ce02"
+dependencies = [
+ "itoa",
+ "laputa-deser-core",
+ "simdutf8",
+ "zmij",
+]
+
+[[package]]
+name = "laputa-deser-toml"
+version = "0.10.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "a41cb2e5b39dcac76bdb02d3567ad64c8a2c6981389ecbb9f09239542fd3cb4a"
+dependencies = [
+ "itoa",
+ "laputa-deser-core",
+ "simdutf8",
+ "zmij",
+]
+
+[[package]]
+name = "laputa-deser-value"
+version = "0.10.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "856b11820e8b27226f970f098a6a1583e79a2d48b3d1bd17286c3ed9c81a5619"
+dependencies = [
+ "indexmap",
+ "laputa-deser-core",
+]
+
+[[package]]
+name = "laputa-deser-yaml"
+version = "0.10.3"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "13356e9707ab94528784fddce22269516d92f19659136ff06627d99f1ff40ad6"
+dependencies = [
+ "itoa",
+ "laputa-deser-core",
+ "simdutf8",
+ "zmij",
+]
+
+[[package]]
+name = "laputa-event-listener"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df46a90ff6330321080a0853469051233556b75885c23d1805a4a5f5e9ea134b"
+dependencies = [
+ "laputa-parking",
+ "pin-project-lite",
+]
+
+[[package]]
+name = "laputa-event-listener-strategy"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25ca0818c0c7254287c796aa610ccc95e48acbe562e520a5907b18614a85118e"
+dependencies = [
+ "laputa-event-listener",
+ "pin-project-lite",
+]
+
+[[package]]
+name = "laputa-fastrand"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c1293aa4081169faa64c29c796e2facc823e1babf6ca28702fdacaee4e2c02a"
+
+[[package]]
+name = "laputa-futures-lite"
+version = "0.3.0"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "a86489af4082bdca979a7bb6805d6493a523e2eb50971918955ad45bf2a5a7fd"
+dependencies = [
+ "futures-core",
+ "futures-io",
+ "laputa-fastrand",
+ "laputa-parking",
+ "pin-project-lite",
+]
+
+[[package]]
+name = "laputa-globset"
+version = "0.4.20"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "498baa0d84c4047a54e5beba90b9821b959ae88482e39c9d636bd1ab2d46965d"
+dependencies = [
+ "aho-corasick",
+ "bstr",
+ "log",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
+name = "laputa-h2-futures-lite"
+version = "0.4.20-beta.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ab2267e9473f8c2262683370b9f16fbab20cc8f914be08f0aa976c2c72989cd"
+dependencies = [
  "bytes",
  "fnv",
  "futures-core",
  "futures-io",
- "futures-lite",
  "futures-sink",
  "http",
  "indexmap",
+ "laputa-atomic-waker",
+ "laputa-futures-lite",
  "log",
  "pin-project-lite",
  "slab",
@@ -1129,20 +1053,20 @@ dependencies = [
 
 [[package]]
 name = "laputa-hyper-futures-lite"
-version = "1.12.0-beta.0"
+version = "1.12.0-beta.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf2f825e7b83ea97d3c32efe96cd423c2dee61fd735224da9577cef59ad68bc7"
+checksum = "90f0c32d9d90f65367d225d7dc3ec5d2ccbdd33c00043402a5aa7718af771fb5"
 dependencies = [
- "atomic-waker",
  "bytes",
  "futures-channel",
  "futures-core",
  "futures-io",
- "futures-lite",
  "http",
  "http-body",
  "httparse",
  "itoa",
+ "laputa-atomic-waker",
+ "laputa-futures-lite",
  "laputa-h2-futures-lite",
  "pin-project-lite",
  "smallvec",
@@ -1150,13 +1074,46 @@ dependencies = [
 ]
 
 [[package]]
-name = "laputa-ptytest"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8445b7e2429c6b3c5f02f0b9d4dadf99722f7b506159e4c00e61c2c23bde4dc"
+name = "laputa-ignore"
+version = "0.4.33"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "cd860ba7f221e986f23a94840322e48f706a8e12789345c54a1c63c3890a8e56"
 dependencies = [
- "libc",
- "vt100 0.16.2",
+ "crossbeam-deque",
+ "laputa-globset",
+ "log",
+ "memchr",
+ "regex-automata",
+ "same-file",
+ "walkdir",
+]
+
+[[package]]
+name = "laputa-parking"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad447eb1edac8353805e8f17ea8dac6e7beddd938bb0999ce9d270a3a495a2a7"
+
+[[package]]
+name = "laputa-piper"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fbeb67a14cf0b8c79c39b733ef35e83f1104c8bc5476b22ea096f5137107e1ad"
+dependencies = [
+ "futures-io",
+ "laputa-atomic-waker",
+ "laputa-fastrand",
+]
+
+[[package]]
+name = "laputa-polling"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "428738cb4dc42799e8623fede00781356e7214fe688b69f84d25fddcc252006e"
+dependencies = [
+ "cfg-if",
+ "hermit-abi",
+ "rustix",
 ]
 
 [[package]]
@@ -1167,7 +1124,19 @@ checksum = "ffc9fd2fa31b72e3631804b806e0db9a8046cba191e82d862d9e4c1740eec050"
 dependencies = [
  "libc",
  "rustc-hash",
- "vt100 0.18.1",
+ "vt100",
+]
+
+[[package]]
+name = "laputa-rustix"
+version = "1.1.6"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "6f8734624d8ab9eafb8e4e569a8ce0874834c83173c5998c59ec189535cd149d"
+dependencies = [
+ "bitflags",
+ "errno",
+ "libc",
+ "linux-raw-sys",
 ]
 
 [[package]]
@@ -1190,9 +1159,9 @@ checksum = "34b357333733e8260735ba5894eb928c02ecc69c78715f01a8019e7fa7f2db4c"
 
 [[package]]
 name = "libc"
-version = "0.2.186"
+version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libloading"
@@ -1240,6 +1209,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28d0a00925a9f930d679b6789b721e3a7f9ed110f41b86d2497caa780c3a070a"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "libsqlite3-sys"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
+dependencies = [
+ "cc",
+ "pkg-config",
+ "vcpkg",
 ]
 
 [[package]]
@@ -1380,17 +1360,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
-name = "piper"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c835479a4443ded371d6c535cbfd8d31ad92c5d23ae9770a61bc155e4992a3c1"
-dependencies = [
- "atomic-waker",
- "fastrand",
- "futures-io",
-]
-
-[[package]]
 name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1408,21 +1377,6 @@ dependencies = [
  "pin-project-lite",
  "rustix",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "portable-atomic"
-version = "1.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
-
-[[package]]
-name = "portable-atomic-util"
-version = "0.2.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
-dependencies = [
- "portable-atomic",
 ]
 
 [[package]]
@@ -1455,21 +1409,15 @@ dependencies = [
 
 [[package]]
 name = "r-efi"
-version = "5.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
-
-[[package]]
-name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rawzip"
-version = "0.5.1"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75a2b2577f5fd7e26caabd4aa7bba1ef18653ff32204eea251c1136db1a549f3"
+checksum = "ac9999039f74cd73c03158cddfe4362991703c74efe5ce5c8073026f80a5e48c"
 
 [[package]]
 name = "redox_users"
@@ -1496,9 +1444,9 @@ dependencies = [
 
 [[package]]
 name = "regex-automata"
-version = "0.4.14"
+version = "0.4.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e1dd4122fc1595e8162618945476892eefca7b88c52820e74af6262213cae8f"
+checksum = "ad8553b9b26413251cbf30e620595c7a41b3887f03da04579c0e6b0d6a06b4b2"
 dependencies = [
  "aho-corasick",
  "memchr",
@@ -1530,6 +1478,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusqlite"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f172c4812a19b26d1c23cdb0070e69db335503dfa378b910eb857386e5b8beba"
+dependencies = [
+ "bitflags",
+ "fallible-iterator",
+ "fallible-streaming-iterator",
+ "libsqlite3-sys",
+ "smallvec",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1550,11 +1511,11 @@ version = "1.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6fe4565b9518b83ef4f91bb47ce29620ca828bd32cb7e408f0062e9930ba190"
 dependencies = [
- "bitflags 2.13.0",
+ "bitflags",
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1628,7 +1589,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1650,20 +1611,26 @@ dependencies = [
 
 [[package]]
 name = "rustybench"
-version = "0.1.0"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "954de1f2951536a67fae0039cbb69d8f69b354001dea884f429792bff8991ed3"
 dependencies = [
  "deser",
  "deser-json",
  "lexopt",
  "regex-lite",
+ "rustc-hash",
  "rustybench-macros",
 ]
 
 [[package]]
 name = "rustybench-macros"
-version = "0.1.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "909f333eabde4ac2811394ae88d2cf3f4273bc7a7dceb4508a229e7d0860e843"
+checksum = "cf2f68b33c515158f41a1be13f6d5cbc15727c8e07f7911ab522eb1b9301909c"
+dependencies = [
+ "syn 3.0.9",
+]
 
 [[package]]
 name = "same-file"
@@ -1689,7 +1656,7 @@ version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
 dependencies = [
- "bitflags 2.13.0",
+ "bitflags",
  "core-foundation",
  "core-foundation-sys",
  "libc",
@@ -1913,7 +1880,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2004,15 +1971,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
-name = "vt100"
-version = "0.16.2"
+name = "vcpkg"
+version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "054ff75fb8fa83e609e685106df4faeffdf3a735d3c74ebce97ec557d5d36fd9"
-dependencies = [
- "itoa",
- "unicode-width",
- "vte",
-]
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vt100"
@@ -2106,7 +2068,7 @@ version = "0.244.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47b807c72e1bac69382b3a6fb3dbe8ea4c0ed87ff5629b8685ae6b9a611028fe"
 dependencies = [
- "bitflags 2.13.0",
+ "bitflags",
  "hashbrown 0.15.5",
  "indexmap",
  "semver",
@@ -2127,7 +2089,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2282,7 +2244,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d66ea20e9553b30172b5e831994e35fbde2d165325bec84fc43dbf6f4eb9cb2"
 dependencies = [
  "anyhow",
- "bitflags 2.13.0",
+ "bitflags",
  "indexmap",
  "log",
  "serde",
@@ -2322,23 +2284,24 @@ dependencies = [
  "bytes",
  "crossbeam-channel",
  "data-encoding",
- "deser",
- "deser-csv",
- "deser-ini",
- "deser-json",
- "deser-toml",
- "deser-value",
- "deser-yaml",
  "diffy",
  "directories",
  "fastrand",
  "futures-rustls",
- "getrandom 0.3.4",
  "graviola",
+ "graviola-cpu",
  "http",
- "ignore",
+ "laputa-deser",
+ "laputa-deser-csv",
+ "laputa-deser-ini",
+ "laputa-deser-json",
+ "laputa-deser-toml",
+ "laputa-deser-value",
+ "laputa-deser-yaml",
  "laputa-h2-futures-lite",
- "laputa-ptytest 0.1.1",
+ "laputa-ignore",
+ "laputa-ptytest",
+ "laputa-rustix",
  "libc",
  "libmimalloc-sys",
  "md-5",
@@ -2347,8 +2310,8 @@ dependencies = [
  "oxish-client",
  "proc-macro2",
  "regex-lite",
+ "rusqlite",
  "rustc-hash",
- "rustix",
  "rustls",
  "rustls-graviola",
  "sha1",
@@ -2386,10 +2349,10 @@ dependencies = [
 name = "xsh-fuzz"
 version = "0.0.1"
 dependencies = [
+ "laputa-rustix",
  "libc",
  "oxish-client",
  "rustc-hash",
- "rustix",
  "tempfile",
  "xsh",
  "xsh-registry",
@@ -2400,19 +2363,20 @@ dependencies = [
 name = "xsh-net"
 version = "0.0.1"
 dependencies = [
- "async-executor",
- "async-io",
- "async-net",
  "crossbeam-channel",
- "futures-lite",
  "graviola",
+ "graviola-cpu",
  "h12tiny-client",
  "http",
  "http-body-util",
+ "laputa-async-executor",
+ "laputa-async-io",
+ "laputa-async-net",
+ "laputa-futures-lite",
  "laputa-hyper-futures-lite",
+ "laputa-rustix",
  "libc",
  "rustc-hash",
- "rustix",
  "rustls",
  "rustls-graviola",
  "rustls-pemfile",
@@ -2428,8 +2392,8 @@ version = "0.0.1"
 name = "xsh-root"
 version = "0.0.1"
 dependencies = [
+ "laputa-rustix",
  "libc",
- "rustix",
  "tempfile",
 ]
 
@@ -2437,11 +2401,11 @@ dependencies = [
 name = "xshi"
 version = "0.0.1"
 dependencies = [
- "laputa-ptytest 0.4.0",
+ "laputa-ptytest",
+ "laputa-rustix",
  "libc",
  "mimalloc",
  "rustc-hash",
- "rustix",
  "rustybench",
  "sha2",
  "tempfile",
@@ -2454,13 +2418,13 @@ name = "xsht"
 version = "0.0.1"
 dependencies = [
  "crossbeam-channel",
- "deser",
- "deser-json",
- "ignore",
+ "laputa-deser",
+ "laputa-deser-json",
+ "laputa-ignore",
+ "laputa-rustix",
  "libc",
  "mimalloc",
  "rustc-hash",
- "rustix",
  "sha2",
  "syscalls",
  "tempfile",
@@ -2476,9 +2440,9 @@ checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
 
 [[package]]
 name = "zlib-rs"
-version = "0.6.3"
+version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3be3d40e40a133f9c916ee3f9f4fa2d9d63435b5fbe1bfc6d9dae0aa0ada1513"
+checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
 
 [[package]]
 name = "zmij"

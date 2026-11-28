@@ -33,7 +33,7 @@ test module_command_syntax_is_rejected_with_the_expression_call { |ctx|
 }
 
 test module_command_with_words_that_have_no_exact_rewrite_names_the_parameters { |ctx|
-  let result = test.run_script(ctx, r"time.sleep ${0}ms" + "\n")?
+  let result = test.run_script(ctx, "time.sleep \${0}ms\n")?
   assert !result.success
   assert "err[check.module-command-syntax]" in result.stderr, result.stderr
   assert "time.sleep(" in result.stderr, result.stderr

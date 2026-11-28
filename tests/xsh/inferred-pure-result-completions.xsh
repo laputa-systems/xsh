@@ -3,22 +3,22 @@ error PureCompletionProblem = Rejected
 type PureCompletionRow = {value: Int}
 
 pure completion_integer(failed: Bool) {
-  if failed { return Err(PureCompletionProblem.Rejected()) }
+  return Err(PureCompletionProblem.Rejected()) when failed
   7
 }
 
 pure completion_word(failed: Bool) {
-  if ! failed { return "kept" }
+  return "kept" unless failed
   Err(PureCompletionProblem.Rejected())
 }
 
 pure completion_row(failed: Bool) {
-  if failed { return Err(PureCompletionProblem.Rejected()) }
+  return Err(PureCompletionProblem.Rejected()) when failed
   {value: 7}
 }
 
 pure completion_integer_typed(failed: Bool) -> Result[Int, PureCompletionProblem] {
-  if failed { return Err(PureCompletionProblem.Rejected()) }
+  return Err(.Rejected()) when failed
   7
 }
 
@@ -30,7 +30,7 @@ test inferred_pure_results_wrap_success_and_preserve_failures {
   assert word == Ok("kept")
   assert row == Ok({value: 7})
   assert integer == completion_integer_typed(false)
-  assert match completion_integer(true) { Err(_) => true; Ok(_) => false }
-  assert match completion_word(true) { Err(_) => true; Ok(_) => false }
-  assert match completion_row(true) { Err(_) => true; Ok(_) => false }
+  assert completion_integer(true) is Err(_)
+  assert completion_word(true) is Err(_)
+  assert completion_row(true) is Err(_)
 }

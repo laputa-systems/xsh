@@ -126,8 +126,7 @@ test test_quoted_identifier_labels_are_rejected_with_the_bare_label { |ctx|
     assert "err[parse.quoted-field-label]" in rejected.stderr, rejected.stderr
     assert f"write `{case.rewrite}`" in rejected.stderr, rejected.stderr
   }
-  let kept = test.run_script(ctx, "let row = {\"a.b\": 3, \"x-y\": 4, \"\": 5}\nassert row[\"a.b\"] == 3\n")?
-  assert kept.success, kept.stderr
+  test.expect(ctx, "let row = {\"a.b\": 3, \"x-y\": 4, \"\": 5}\nassert row[\"a.b\"] == 3\n", status: 0)?
 }
 
 test test_field_label_fixes_keep_key_bytes_conversions_and_comments_and_converge { |ctx|

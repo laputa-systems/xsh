@@ -110,6 +110,7 @@ fn output_sent_to_a_file_is_not_limited_and_not_captured() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "resets and reads the peak resident size through /proc/self, which only Linux has")]
 fn traffic_queued_before_a_rekey_is_bounded_by_the_window() {
     let _guard = exclusive();
     let peer = serve_exec(Behavior::default(), 1 << 20, |link, channel| {
@@ -158,6 +159,7 @@ fn the_server_may_not_send_connection_layer_traffic_after_its_kexinit() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "resets and reads the peak resident size through /proc/self, which only Linux has")]
 fn a_stalled_write_does_not_buffer_the_peers_traffic_without_bound() {
     let _guard = exclusive();
     let peer = serve_exec(Behavior::default(), u32::MAX / 2, |link, channel| {
@@ -182,8 +184,8 @@ fn a_stalled_write_does_not_buffer_the_peers_traffic_without_bound() {
             "command",
             &StreamOptions::default(),
             Some(&mut Endless),
-            &mut io::sink(),
-            &mut io::sink(),
+            io::sink(),
+            io::sink(),
         )
     });
     let error = outcome.expect_err("the stalled write ends in a timeout");
@@ -213,8 +215,8 @@ fn reads_do_not_reset_the_deadline_of_a_stalled_write() {
             "command",
             &StreamOptions::default(),
             Some(&mut Endless),
-            &mut io::sink(),
-            &mut io::sink(),
+            io::sink(),
+            io::sink(),
         )
         .expect_err("the stalled write times out");
     assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
@@ -224,6 +226,7 @@ fn reads_do_not_reset_the_deadline_of_a_stalled_write() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "resets and reads the peak resident size through /proc/self, which only Linux has")]
 fn replies_to_a_flood_of_requests_are_not_queued_while_the_peer_does_not_read() {
     let _guard = exclusive();
     let peer = serve_exec(Behavior::default(), 1 << 20, |link, _| {
@@ -253,6 +256,7 @@ fn replies_to_a_flood_of_requests_are_not_queued_while_the_peer_does_not_read() 
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "resets and reads the peak resident size through /proc/self, which only Linux has")]
 fn channel_request_replies_are_not_queued_while_the_peer_does_not_read() {
     let _guard = exclusive();
     let peer = serve_exec(Behavior::default(), 1 << 20, |link, channel| {
@@ -368,7 +372,9 @@ fn the_caller_can_cancel_a_connect_that_the_peer_keeps_alive() {
     stop.store(true, Ordering::SeqCst);
     let error = outcome.expect_err("cancelled");
     assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
-    assert!(matches!(error, Error::Cancelled { certainty: Certainty::NotSubmitted }), "{error:?}");
+    assert!(matches!(error, Error::Cancelled {
+        certainty: Certainty::NotSubmitted, ..
+    }), "{error:?}");
 }
 
 fn flooding_banner_peer() -> Peer {
@@ -430,7 +436,9 @@ fn the_caller_can_cancel_authentication() {
     .0
     .expect_err("cancelled");
     assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
-    assert!(matches!(error, Error::Cancelled { certainty: Certainty::NotSubmitted }), "{error:?}");
+    assert!(matches!(error, Error::Cancelled {
+        certainty: Certainty::NotSubmitted, ..
+    }), "{error:?}");
     peer.finish();
 }
 
@@ -711,7 +719,9 @@ fn the_caller_can_cancel_authentication_while_the_agent_is_silent() {
     });
     assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     let error = outcome.expect_err("cancelled");
-    assert!(matches!(error, Error::Cancelled { certainty: Certainty::NotSubmitted }), "{error:?}");
+    assert!(matches!(error, Error::Cancelled {
+        certainty: Certainty::NotSubmitted, ..
+    }), "{error:?}");
     drop(connection);
     peer.finish();
 }
@@ -954,6 +964,7 @@ fn output_held_for_a_full_pipe_is_written_after_the_server_hangs_up() {
             link.send(&packet);
         }
         link.exit_status(channel, 0);
+        link.eof(channel);
         link.hangup();
     });
     let (stdout_file, fifo, _directory) = silent_stdin();
@@ -1033,24 +1044,23 @@ fn a_stalled_writer_does_not_stop_the_connection_from_being_served() {
         link.expect_close();
     });
     let (release, wait) = mpsc::channel();
-    let mut writer = StalledWriter {
+    let writer = StalledWriter {
         release: wait,
         blocked: false,
         written: 0,
     };
     let mut connection = peer.connect(TIMEOUT);
     let handle = thread::spawn(move || {
-        let result = connection.exec_stream(
+        connection.exec_stream(
             "command",
             &StreamOptions {
                 timeout: Some(Duration::from_secs(10)),
                 ..StreamOptions::default()
             },
             None,
-            &mut writer,
-            &mut io::sink(),
-        );
-        (result, writer.written)
+            writer,
+            io::sink(),
+        )
     });
     let reply = observed
         .recv_timeout(Duration::from_secs(5))
@@ -1058,9 +1068,9 @@ fn a_stalled_writer_does_not_stop_the_connection_from_being_served() {
         .expect("the peer reads the answer");
     assert_eq!(reply, REQUEST_FAILURE);
     release.send(()).expect("release the writer");
-    let (result, written) = handle.join().expect("the exec thread returns");
-    assert_eq!(result.expect("exec").status, ExecStatus::Exited(0));
-    assert_eq!(written, 8 * 32 * 1024);
+    let (result, writer, _) = handle.join().expect("the exec thread returns").expect("exec");
+    assert_eq!(result.status, ExecStatus::Exited(0));
+    assert_eq!(writer.written, 8 * 32 * 1024);
     peer.finish();
 }
 

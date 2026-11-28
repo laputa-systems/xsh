@@ -1,5 +1,5 @@
-use support.uu
 use support.util_linux as ul
+use support.uu
 
 type Holder = {pid: Int, inode: Int, device: Str}
 type Barrier = {holder_pid: Int, inode: Int, reference_row: Str, candidate_row: Str}
@@ -9,13 +9,13 @@ type Captures = {reference: Capture, candidate: Capture}
 proc reply(payload: Str) [error] -> Result[Any, Error] {
   let value = json.decode(payload)?
   if let Ok(failure) = json.get(value, ["error"]) {
-    return Err(error.failure(failure.require(Str)?))
+    return Err(error.failure(failure.require()?))
   }
   Ok(value)
 }
 
 pure observation(args: List[Path], captured: Capture) -> Result[ul.Observed, Error] {
-  let termination = if captured.returncode < 0 { ul.Signaled(-captured.returncode) } else { ul.Exited(captured.returncode) }
+  let termination = if captured.returncode < 0 { ul.Signaled(-captured.returncode) } else { .Exited(captured.returncode) }
   Ok({util: "lslocks", args: [word.display() for word in args], termination: termination,
     stdout: captured.stdout_b64.base64_decode()?, stderr: captured.stderr_b64.base64_decode()?})
 }
@@ -42,7 +42,7 @@ test test_util_linux_lslocks_owner_exit_after_both_kernel_snapshots { |ctx|
   ul.keeper_send(owner, "DONE")
   ul.finish_keeper(owner)
   assert ! fp"/proc/{held.pid}".exists()?
-  for line in p"/proc/locks".read_text()?.lines() {
+  for line in p"/proc/locks".read_lines()? {
     let fields = line.fields()
     assert fields.len() < 6 or fields[4] != f"{held.pid}" or ! fields[5].ends_with(f":{held.inode}")
   }
@@ -51,9 +51,9 @@ test test_util_linux_lslocks_owner_exit_after_both_kernel_snapshots { |ctx|
   ul.finish_keeper(observer)
   let reference = observation(options, completed.reference)?
   let candidate = observation(options, completed.candidate)?
-  assert reference.termination == ul.Exited(0), reference.stderr.utf8()?
+  assert reference.termination == ul.Exited(0), reference.stderr as Str
   assert reference.stderr == b""
-  let rows = json.get(json.decode(reference.stdout.utf8()?)?, ["locks"])?.require(List[Any])?
+  let rows = json.get(json.decode(reference.stdout as Str)?, ["locks"])?.require(List[Any])?
   assert rows.len() == 1
   assert json.get(rows[0], ["pid"])?.require(Int)? == held.pid
   assert json.get(rows[0], ["inode"])?.require(Int)? == held.inode

@@ -15,6 +15,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 sys.dont_write_bytecode = True
@@ -23,26 +24,18 @@ from leases import campaign_leases, ensure_lease_files, LEASE_NAMES, LeaseBusy, 
 
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "dev/consolidation"))
-from native_image import IMAGE_ID
+IMAGE_ID = json.loads((ROOT / "bench/consolidation/versions.lock.json").read_text(encoding="utf-8"))["base_images"]["amd64"]
+if re.fullmatch(r"sha256:[0-9a-f]{64}", IMAGE_ID) is None:
+    raise ValueError("versions.lock.json must name a lowercase sha256 amd64 base image")
 
 IMAGE = IMAGE_ID
 COHORT = ("lslocks", "lsipc", "lsmem", "mountpoint", "namei")
 PACKAGE_COMMIT = "087ea48145e24307010ba91f403c5ff8f402568c"
-PRODUCT_SOURCE = "57a0f63145a4ea3b1db6cfc38b4744a5c7ab02c1"
-PRODUCT_OUTPUT = Path(".work/wt/requalify-57a-ef7/.work/consolidation/final-performance-gates/profile-cost-57a-ef7")
-PRODUCT_HASHES = {
-    "xsh": "e79fd4820b23b840c0bbface75a8b24780eae8fb7aedc34a01d76045f9aeae6b",
-    "xsht": "daa6c47667f65e8a2fe06a04ff179ee99e6286496c6d441b193889b3b9fec7fa",
-    "xsh-test-helper": "cf8005649749a43cc22aa5e40092a8f90365efc370b857fce5de2004adb2e621",
-}
+PRODUCT_SOURCE = ""
+_BASELINE = None
 
-RUNTIME_SOURCE = "2ea893a3b0d1777c008ac798f6c793e98c4a6079"
-RUNTIME_HASHES = {
-    "xsh": "83d0f8ace6a5ee7bfe4fe088adbbf8e80f9b0a39d6e56d27c7a3bda5237dd82a",
-    "xsht": "72a6a9e6bfdb1506c419e89e006acbc5a7981a6d4d6f671cda05cb90774ab144",
-    "xsh-test-helper": "b8c818801b4e1a4b770ee228cdc59b5178f11bc2078ed5c3c13f1187af031692",
-}
+RUST_INPUTS = ("src", "crates", "third_party", "Cargo.toml", "Cargo.lock", "build.rs", "tests/helpers", "rust-toolchain.toml", ".cargo")
+RUNTIME_PRODUCTS = ("xsh", "xsht", "xsh-test-helper")
 
 
 class Cancelled(Exception):
@@ -63,16 +56,37 @@ def cancellation_scope():
             signal.signal(number, handler)
 
 
+def _container_vanished(name: str, attempts: int = 100) -> bool:
+    for _ in range(attempts):
+        inspect = subprocess.run(["docker", "container", "inspect", name], capture_output=True, timeout=10)
+        if inspect.returncode and b"No such container" in inspect.stderr:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _remove_late_container(name: str, attempts: int = 150) -> subprocess.CompletedProcess | None:
+    for _ in range(attempts):
+        inspect = subprocess.run(["docker", "container", "inspect", name], capture_output=True, timeout=10)
+        if inspect.returncode == 0:
+            return subprocess.run(["docker", "rm", "--force", name], capture_output=True, timeout=10)
+        time.sleep(0.1)
+    return None
+
+
 @cancellation_scope()
 def container(script: str, *, mounts: list[str] = (), capabilities: list[str] = (), timeout: int = 30, cpus: int = 1, memory_gib: int = 1) -> bytes:
     require_native_lease()
-    if (cpus, memory_gib) not in {(1, 1), (1, 4), (2, 8)}:
+    from resources import FULL_SUITE_CPUS, FULL_SUITE_MEMORY_GIB, FULL_SUITE_PIDS_LIMIT
+    full_suite = (cpus, memory_gib) == (FULL_SUITE_CPUS, FULL_SUITE_MEMORY_GIB)
+    if (cpus, memory_gib) not in {(1, 1), (1, 4), (2, 8), (FULL_SUITE_CPUS, FULL_SUITE_MEMORY_GIB)}:
         raise ValueError("unsupported campaign container allocation")
-    if (cpus, memory_gib) == (2, 8):
+    if full_suite or (cpus, memory_gib) == (2, 8):
         require_cargo_lease()
+    pids_limit = FULL_SUITE_PIDS_LIMIT if full_suite else 128
     name = "xsh-util-linux-" + uuid.uuid4().hex
     argv = ["docker", "run", "--rm", "--name", name, "--network=none", f"--cpus={cpus}",
-            f"--memory={memory_gib}g", f"--memory-swap={memory_gib}g", "--pids-limit=128", "--user=0:0",
+            f"--memory={memory_gib}g", f"--memory-swap={memory_gib}g", f"--pids-limit={pids_limit}", "--user=0:0",
             "-e", "LC_ALL=C", "-e", "TZ=UTC", "-e", "TMPDIR=/t"]
     for mount in mounts:
         argv.extend(["--mount", mount])
@@ -95,6 +109,11 @@ def container(script: str, *, mounts: list[str] = (), capabilities: list[str] = 
         removed = False
         try:
             cleanup = subprocess.run(["docker", "rm", "--force", name], capture_output=True, timeout=10)
+            if cleanup.returncode and b"is already in progress" in cleanup.stderr and _container_vanished(name):
+                cleanup = subprocess.CompletedProcess(cleanup.args, 0, b"", b"")
+            if (cleanup.returncode and b"No such container" in cleanup.stderr
+                    and isinstance(primary, (subprocess.TimeoutExpired, Cancelled))):
+                cleanup = _remove_late_container(name) or cleanup
             if cleanup.returncode and b"No such container" not in cleanup.stderr:
                 raise RuntimeError(f"container cleanup failed for {name}; retain {scratch}: {cleanup.stderr!r}")
             removed = True
@@ -183,14 +202,89 @@ def verify_product_hashes(directory: Path, expected_hashes: dict[str, str]) -> P
     return directory
 
 
-def protected_products() -> Path:
-    inputs = ["src", "crates", "third_party", "Cargo.toml", "Cargo.lock", "build.rs", "tests/helpers", "rust-toolchain.toml", ".cargo"]
-    changed = subprocess.check_output(["git", "diff", "--name-only", RUNTIME_SOURCE, "--", *inputs], cwd=ROOT)
-    untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "--", *inputs], cwd=ROOT)
+def runtime_source() -> str:
+    source = subprocess.check_output(["git", "log", "-1", "--format=%H", "HEAD", "--", *RUST_INPUTS], cwd=ROOT, text=True).strip()
+    if re.fullmatch(r"[0-9a-f]{40}", source) is None:
+        raise ValueError("cannot identify the commit of the current Rust inputs")
+    changed = subprocess.check_output(["git", "diff", "--name-only", source, "--", *RUST_INPUTS], cwd=ROOT)
+    untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "--", *RUST_INPUTS], cwd=ROOT)
     if changed or untracked:
         raise ValueError("qualified products cannot execute changed Rust inputs")
-    directory = original_root(ROOT) / ".work/protected-products" / f"util-linux-runtime-{RUNTIME_SOURCE}"
-    return verify_product_hashes(directory, RUNTIME_HASHES)
+    return source
+
+
+def runtime_directory(source: str) -> Path:
+    return original_root(ROOT) / ".work/protected-products" / f"util-linux-runtime-{source}"
+
+
+def runtime_receipt(directory: Path, source: str) -> dict[str, str]:
+    path = directory / "receipt.json"
+    if directory.is_symlink() or not directory.is_dir() or path.is_symlink() or not path.is_file():
+        raise ValueError(f"no qualified runtime products for Rust source {source}; run check.py qualify-runtime --products DIR")
+    receipt = json.loads(path.read_text(encoding="utf-8"))
+    products = receipt.get("products") if isinstance(receipt, dict) else None
+    if (not isinstance(receipt, dict) or set(receipt) != {"schema", "source", "products"}
+            or type(receipt["schema"]) is not int or receipt["schema"] != 1 or receipt["source"] != source
+            or not isinstance(products, dict) or set(products) != set(RUNTIME_PRODUCTS)
+            or not all(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) for digest in products.values())):
+        raise ValueError(f"runtime product receipt does not qualify Rust source {source}: {path}")
+    return products
+
+
+def protected_products() -> Path:
+    source = runtime_source()
+    directory = runtime_directory(source)
+    return verify_product_hashes(directory, runtime_receipt(directory, source))
+
+
+def _product_digest(path: Path) -> str:
+    if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError(f"runtime product must be a regular executable file: {path}")
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _write_receipt(directory: Path, receipt: dict) -> None:
+    staged = directory / ".receipt.json.tmp"
+    staged.write_text(json.dumps(receipt, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(staged, directory / "receipt.json")
+
+
+def qualify_runtime(products: Path) -> Path:
+    source = runtime_source()
+    destination = runtime_directory(source)
+    if products.is_symlink() or not products.is_dir():
+        raise ValueError(f"runtime products must be a non-symlink directory: {products}")
+    products = products.resolve(strict=True)
+    hashes = {name: _product_digest(products / name) for name in RUNTIME_PRODUCTS}
+    receipt = {"schema": 1, "source": source, "products": hashes}
+    if destination.exists() or destination.is_symlink():
+        if (destination / "receipt.json").exists() or (destination / "receipt.json").is_symlink():
+            if runtime_receipt(destination, source) != hashes:
+                raise ValueError(f"{destination} already qualifies other products; remove it to requalify")
+            verify_product_hashes(destination, hashes)
+        elif destination.is_symlink() or products != destination.resolve(strict=True):
+            raise ValueError(f"{destination} exists without a receipt; remove it or qualify it in place")
+        else:
+            _write_receipt(destination, receipt)
+        print(json.dumps(receipt, sort_keys=True))
+        return destination
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".util-linux-runtime-", dir=destination.parent))
+    try:
+        os.chmod(staging, 0o755)
+        for name in RUNTIME_PRODUCTS:
+            shutil.copy2(products / name, staging / name)
+        verify_product_hashes(staging, hashes)
+        if {name: _product_digest(products / name) for name in RUNTIME_PRODUCTS} != hashes:
+            raise ValueError(f"runtime products changed while they were copied: {products}")
+        _write_receipt(staging, receipt)
+        os.rename(staging, destination)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    print(json.dumps(receipt, sort_keys=True))
+    return destination
 
 
 def candidate_products():
@@ -201,88 +295,83 @@ def candidate_products():
     return active
 
 
-def profile_build_context(receipt, directory, target):
-    import acceptance
+def prepare_baseline(directory: Path) -> None:
+    import release
+    import resources
 
-    if not isinstance(receipt, dict):
-        raise ValueError("baseline profile receipt must be an object")
-    source_identity = receipt.get("source_identity")
-    expected_tree = subprocess.check_output(
-        ["git", "-C", str(ROOT), "rev-parse", f"{PRODUCT_SOURCE}^{{tree}}"], text=True
-    ).strip()
-    if (
-        type(receipt.get("schema")) is not int
-        or receipt.get("schema") != 1
-        or receipt.get("state") != "artifact-qualified"
-        or receipt.get("qualification_mode") != "artifacts-only"
-        or receipt.get("source_commit") != PRODUCT_SOURCE
-        or receipt.get("source_status") != "clean"
-        or source_identity != {
-            "commit": PRODUCT_SOURCE,
-            "git_tree": expected_tree,
-            "status": "clean",
+    directory = directory.resolve()
+    if directory.exists():
+        raise ValueError("baseline output already exists")
+    source = source_identity()
+
+    def save():
+        products, context = candidate_products()
+        signature = resources._product_signature(products)
+        directory.mkdir(parents=True)
+        for name, *_ in signature:
+            shutil.copy2(products / name, directory / name)
+        receipt = {
+            "schema": 1,
+            "commit": source.commit,
+            "tree": source.tree,
+            "profile": {"name": "release", "opt_level": 3, "lto": "thin", "codegen_units": 16},
+            "target": resources.TARGET,
+            "image": context.image,
+            "products": {row[0]: row[-1].hex() for row in signature},
         }
-    ):
-        raise ValueError("baseline profile receipt does not identify the qualified clean source")
+        return receipt
 
-    profile = receipt.get("profile")
-    if profile != {"name": "release", "lto": "thin", "codegen_units": 16, "opt_levels": [3]}:
-        raise ValueError("baseline profile receipt does not identify the release opt3 profile")
-    if receipt.get("target") != target:
-        raise ValueError("baseline profile receipt does not identify the accepted target")
+    receipt = release.with_release_products(sys.modules[__name__], source, save)
+    (directory / "receipt.json").write_text(json.dumps(receipt, sort_keys=True) + "\n")
+    print(json.dumps(receipt, sort_keys=True))
 
-    image = receipt.get("native_image")
-    image_id = image.get("image_id") if isinstance(image, dict) else None
-    if not isinstance(image_id, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", image_id) is None or image.get("architecture") != "amd64":
-        raise ValueError("baseline profile receipt does not identify an immutable amd64 image")
 
-    results = receipt.get("results")
-    if not isinstance(results, list) or len(results) != 1 or not isinstance(results[0], dict) or results[0].get("name") != "release-opt3":
-        raise ValueError("baseline profile receipt must contain exactly one release opt3 build")
-    result = results[0]
-    build = result.get("build")
-    cleanup = build.get("container_cleanup") if isinstance(build, dict) else None
-    if (
-        result.get("profile") != "release"
-        or result.get("opt_level") != 3
-        or result.get("lto") != "thin"
-        or result.get("codegen_units") != 16
-        or not isinstance(build, dict)
-        or type(build.get("status")) is not int
-        or build.get("status") != 0
-        or build.get("stage_validation_error") is not None
-        or not isinstance(cleanup, dict)
-        or cleanup.get("resolved") is not True
-    ):
-        raise ValueError("baseline profile receipt does not record a successful release opt3 build")
+@contextlib.contextmanager
+def baseline_scope(directory: Path):
+    import acceptance
+    import resources
 
-    stage_validation = build.get("stage_validation")
-    binary_records = stage_validation.get("binary_hashes") if isinstance(stage_validation, dict) else None
-    if not isinstance(binary_records, dict) or set(binary_records) != set(PRODUCT_HASHES):
-        raise ValueError("baseline profile receipt does not record the accepted product set")
-    for name, expected_hash in PRODUCT_HASHES.items():
-        record = binary_records[name]
-        if not isinstance(record, dict) or record.get("path") != str(directory / name) or record.get("sha256") != expected_hash:
-            raise ValueError(f"baseline profile receipt product differs from the accepted {name} hash")
-
-    return acceptance.BuildContext(
-        source=receipt["source_commit"],
-        profile=profile["name"],
-        target=receipt["target"],
-        image="xsh-test@" + image_id,
-        allocator="mimalloc",
-        allocation="1cpu/1GiB",
-    )
+    global _BASELINE, PRODUCT_SOURCE
+    if _BASELINE is not None:
+        raise ValueError("baseline scope already active")
+    if not directory.is_absolute() or directory.is_symlink() or not directory.is_dir():
+        raise ValueError("baseline products must be an absolute non-symlink directory")
+    directory = directory.resolve(strict=True)
+    receipt = json.loads((directory / "receipt.json").read_text(encoding="utf-8"))
+    if not isinstance(receipt, dict) or type(receipt.get("schema")) is not int or receipt["schema"] != 1:
+        raise ValueError("invalid baseline receipt schema")
+    if receipt.get("profile") != {"name": "release", "opt_level": 3, "lto": "thin", "codegen_units": 16}:
+        raise ValueError("baseline receipt does not identify the release opt3 profile")
+    if receipt.get("target") != resources.TARGET:
+        raise ValueError("baseline receipt does not identify the accepted target")
+    commit = receipt.get("commit")
+    if not isinstance(commit, str) or re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+        raise ValueError("baseline receipt has invalid commit")
+    tree = subprocess.check_output(["git", "rev-parse", f"{commit}^{{tree}}"], cwd=ROOT, text=True).strip()
+    if receipt.get("tree") != tree or receipt.get("image") != IMAGE:
+        raise ValueError("baseline receipt source or image differs")
+    signature = resources._product_signature(directory)
+    hashes = {row[0]: row[-1].hex() for row in signature}
+    if receipt.get("products") != hashes:
+        raise ValueError("baseline product hashes differ from receipt")
+    context = acceptance.BuildContext(commit, "release", resources.TARGET, IMAGE, "mimalloc", "1cpu/1GiB")
+    PRODUCT_SOURCE = commit
+    _BASELINE = (directory, context, signature)
+    try:
+        yield
+    finally:
+        _BASELINE = None
+        PRODUCT_SOURCE = ""
 
 
 def baseline_products():
     import resources
-
-    output = original_root(ROOT) / PRODUCT_OUTPUT
-    directory = output / "opt3/target" / resources.TARGET / "release"
-    receipt = json.loads((output / "receipt.json").read_text(encoding="utf-8"))
-    context = profile_build_context(receipt, directory, resources.TARGET)
-    return verify_product_hashes(directory, PRODUCT_HASHES), context
+    if _BASELINE is None:
+        raise ValueError("resource products require an explicit baseline scope")
+    directory, context, signature = _BASELINE
+    if resources._product_signature(directory) != signature:
+        raise ValueError("baseline products changed during their scoped use")
+    return directory, context
 
 
 def measure_resources():
@@ -612,6 +701,11 @@ def main() -> int:
         mode_parser.add_argument("--check", action="store_true", required=True)
         if mode in {"resources", "close"}:
             mode_parser.add_argument("--laputa-corpus", type=Path, required=True)
+            mode_parser.add_argument("--baseline-products", type=Path, required=True)
+    modes.add_parser("qualify-runtime").add_argument("--products", type=Path, required=True)
+    prepare = modes.add_parser("prepare-baseline")
+    prepare.add_argument("--output", type=Path, required=True)
+    prepare.add_argument("--laputa-corpus", type=Path, required=True)
     source_parser = modes.add_parser("source")
     source_parser.add_argument("--check", action="store_true", required=True)
     source_parser.add_argument("paths", nargs="+")
@@ -624,13 +718,19 @@ def main() -> int:
     parity_parser.add_argument("--require-positive-boundaries", action="store_true")
     args = parser.parse_args()
     try:
-        with cancellation_scope(), campaign_leases(ROOT, native=True, cargo=args.mode in {"resources", "close"}):
+        with cancellation_scope(), campaign_leases(ROOT, native=True, cargo=args.mode in {"resources", "close", "prepare-baseline"}):
             if args.mode == "inventory":
                 inventory()
             elif args.mode == "harness":
                 harness()
             elif args.mode == "baseline":
                 baseline()
+            elif args.mode == "qualify-runtime":
+                qualify_runtime(args.products)
+            elif args.mode == "prepare-baseline":
+                import resources
+                with resources._laputa_corpus_scope(args.laputa_corpus):
+                    prepare_baseline(args.output)
             elif args.mode == "source":
                 native_source(args.paths)
             elif args.mode == "parity":
@@ -639,7 +739,7 @@ def main() -> int:
                 import acceptance
                 if args.mode in {"resources", "close"}:
                     import resources
-                    with resources._laputa_corpus_scope(args.laputa_corpus):
+                    with resources._laputa_corpus_scope(args.laputa_corpus), baseline_scope(args.baseline_products):
                         getattr(acceptance, args.mode)(sys.modules[__name__])
                 else:
                     getattr(acceptance, args.mode)(sys.modules[__name__])

@@ -212,6 +212,34 @@ class ResourceControlTests(unittest.TestCase):
         self.assertEqual(calls, [acceptance._case_selector("lslocks", name) for name in names])
         self.assertEqual(result, acceptance.NativeResult(len(names), 0, 0, names))
 
+    def test_group_budget_grows_with_its_case_count(self):
+        names = tuple(f"test_lslocks_case_{index}" for index in range(61))
+        ticks = iter([0.0] + [index * 2.5 for index in range(1, 62)] + [152.5])
+
+        def native_case(selector, *, private=False, timeout=30):
+            return (
+                f"running 1 tests\n{selector} ... ok 1ms\n"
+                "test result: ok. 1 passed; 0 failed; 0 skipped\n"
+            ).encode()
+
+        result = acceptance._run_group(
+            SimpleNamespace(native_case=native_case), "lslocks", names, monotonic=lambda: next(ticks))
+        self.assertEqual(result.passed, 61)
+
+    def test_large_group_rejects_time_past_its_scaled_budget(self):
+        names = tuple(f"test_lslocks_case_{index}" for index in range(61))
+        clock = iter((0.0, 0.0, 306.0))
+
+        def native_case(selector, *, private=False, timeout=30):
+            return (
+                f"running 1 tests\n{selector} ... ok 1ms\n"
+                "test result: ok. 1 passed; 0 failed; 0 skipped\n"
+            ).encode()
+
+        with self.assertRaisesRegex(TimeoutError, "exceeded 305s"):
+            acceptance._run_group(
+                SimpleNamespace(native_case=native_case), "lslocks", names, monotonic=lambda: next(clock))
+
     def test_group_rejects_a_case_that_finishes_past_the_budget(self):
         names = ("test_lslocks_blocker_flock",)
         clock = iter((0.0, 0.0, 121.0))
@@ -267,6 +295,18 @@ class NativeSuiteParserTests(unittest.TestCase):
                 "showcase/tests/test-showcase.xsh::test_third",
                 "tests/xsh/a.xsh::test_second",
             ),
+        )
+
+    def test_selector_list_accepts_test_names_without_the_test_prefix(self):
+        self.assertEqual(
+            acceptance._parse_native_selector_list("full-native", b"core/tests/test-nohup.xsh::nohup_ignores_hup\n"),
+            ("core/tests/test-nohup.xsh::nohup_ignores_hup",),
+        )
+
+    def test_selector_list_accepts_the_bracket_applet_test_file(self):
+        self.assertEqual(
+            acceptance._parse_native_selector_list("full-native", b"core/tests/test-[.xsh::test_bracket\n"),
+            ("core/tests/test-[.xsh::test_bracket",),
         )
 
     def test_selector_list_rejects_zero_tests_duplicates_and_malformed_rows(self):
@@ -344,7 +384,8 @@ class NativeSuiteParserTests(unittest.TestCase):
             ("../tests/a.xsh::test_one", "malformed test identity"),
             ("tmp/a.xsh::test_one", "malformed test identity"),
             ("tests/../a.xsh::test_one", "unsafe source path"),
-            ("tests/a.xsh::helper", "malformed test identity"),
+            ("tests/a.xsh::two words", "malformed test identity"),
+            ("tests/a.xsh::9lives", "malformed test identity"),
         ):
             with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, reason):
                 acceptance._parse_native_selector_list("full-native", (selector + "\n").encode())
@@ -356,11 +397,13 @@ class NativeSuiteParserTests(unittest.TestCase):
             source.parent.mkdir(parents=True)
             source.write_text(
                 "test test_skips {\n  test.skip(\"conditional\")\n}\n"
-                "test test_passes {\n  return ()\n}\n",
+                "test test_passes {\n  return ()\n}\n"
+                "test plain_skips {\n  test.skip(\"conditional\")\n}\n",
                 encoding="utf-8",
             )
             self.assertTrue(acceptance.case_declares_skip(root, "tests/xsh/a.xsh::test_skips"))
             self.assertFalse(acceptance.case_declares_skip(root, "tests/xsh/a.xsh::test_passes"))
+            self.assertTrue(acceptance.case_declares_skip(root, "tests/xsh/a.xsh::plain_skips"))
 
     def test_stale_resource_source_is_rejected(self):
         current = acceptance.SourceIdentity("commit", "tree", True)

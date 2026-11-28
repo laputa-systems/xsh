@@ -236,7 +236,10 @@ continuation; `"a\` at the end of a line is `lex.invalid-escape`.
 ### 2.6 Literals
 
 **Strings.** `"..."` supports the escapes `\\`, `\"`, `\$`, `\n`, `\r`,
-`\t`, `\0`, `\xNN`, and `\u{HEX}`, and must decode to valid UTF-8. Raw strings
+`\t`, `\0`, `\xNN`, and `\u{HEX}`, and must decode to valid UTF-8. Any other
+escape, including a backslash before a line end, is `lex.invalid-escape`; a
+string still open at the end of input, even just after a backslash, is
+`lex.unterminated-string`. Raw strings
 `r"..."` decode no escapes. Expression strings never interpolate: `"$name"` is
 literal text (`lint.dollar-in-expression-string` warns when it names a
 binding).
@@ -364,6 +367,13 @@ error (`check.return-outside-callable`). Declarations (`use`, `export`,
 `type`, `enum`, `error`, `proc`, `pure`, `stream`) occur only at the top level
 of a script or module; inside a callable body or any block they are
 `check.nested-declaration`. A local `const` remains valid in bodies.
+
+Declarations are visible throughout their script or module, including the
+statements before them: a `proc`, `pure`, `stream`, `type`, `enum`, or `error`
+can be called, constructed, or matched above the line that declares it. A
+callable body resolves the top-level bindings declared before the callable. A
+call that reads such a binding before the statement that initializes it has run
+is a runtime failure (`runtime.error`, exit `3`).
 
 A script's exit status is chosen as follows:
 
@@ -716,9 +726,12 @@ numbers, not between `Int` and `Float`, and not from anything to `Bool`.
 ### 4.2 Numbers
 
 `Int` arithmetic is checked. Overflow fails with `integer-overflow`, and
-division or remainder by zero fails with `division-by-zero`. `/` truncates
-toward zero. `%` is integer-only. Non-negative bitset operations are methods:
-`.bit_and(mask)`, `.bit_or(mask)`, `.clear_bits(mask)`.
+division or remainder by zero fails with `division-by-zero`. Both fail at the
+operator. `/` truncates toward zero. `%` fails with `integer-overflow` whenever
+`/` on the same operands would, so the minimum `Int` `% -1` fails rather than
+giving `0`. `%` is integer-only. Non-negative bitset operations are methods:
+`.bit_and(mask)`, `.bit_or(mask)`, `.clear_bits(mask)`. A negative receiver or
+mask fails with `integer-bitset`.
 
 `UInt` shares `Int`'s representation and operators but is never negative. The
 constraint is enforced wherever a value is stored or crosses a typed boundary:
@@ -827,6 +840,9 @@ in January-to-December order. Neither changes process or thread locale. Names
 must be explicit and contain no NUL (`locale-name`); unavailable metadata
 returns `locale-unavailable`. Returned bytes retain the locale's encoding.
 These APIs provide numeric and month metadata, not collation or character classes.
+The core `sort` numeric modes follow GNU behavior and ignore a grouping mark
+whose locale encoding uses more than one byte, so host locale data can change
+the resulting order.
 
 On musl, metadata comes from an immutable byte projection of GNU libc 2.43
 locale facts, rather than musl's C-only numeric and time data. Supported names
@@ -849,10 +865,13 @@ failed conversions, NaNs, negative infinity, negative finite numbers, zero,
 positive finite numbers, positive infinity; signed zeros and NaNs each compare
 equal within their class. Formatting accepts one floating conversion and an
 optional nonnegative precision, retaining negative zero and native rounding.
+The core `printf` command uses this native `long double` precision and range
+for floating conversions, so rounding and hexadecimal representations vary by target.
 
 `Float` and `Int` never mix: convert with `.float()`, or back with
 `.floor()`, `.ceil()`, or `.round()`, which return `Result[Int]` and reject
-NaN, infinities, and out-of-range values. Float equality follows IEEE 754:
+NaN, infinities, and out-of-range values. `.round()` rounds a value halfway
+between two integers away from zero, so `2.5` gives `3` and `-2.5` gives `-3`. Float equality follows IEEE 754:
 positive and negative zero are equal, and NaN is unequal to every Float,
 including itself. Relational comparisons with NaN are false. Non-finite values
 display as `NaN`, `Infinity`, and `-Infinity`. Float is not a stream sort key;
@@ -1316,10 +1335,11 @@ A standard module declares its closed option sets as built-in enums named under
 the module, such as `archive.Format` and `archive.Compression`. A built-in enum
 is nominal and payload-free, and it is a parameter, field, return or annotation
 type like any other (`let wrap: archive.Compression = .Gzip`). Its variants are
-selected only by the target-typed spelling (5.5): they are not bare names or
-module members, a `match` over a built-in enum value is not supported, and a
-value compares with `==` and `!=` against a `.Variant`. Two built-in enums may
-share a variant name.
+selected in expressions by the target-typed spelling (5.5), and a value compares
+with `==` and `!=` against a `.Variant`. In patterns, the qualified spelling
+`archive.Compression.Gzip` names a variant. A `match` over a built-in enum has
+the same exhaustiveness rules as an ordinary enum, including `else` as the
+catch-all. Two built-in enums may share a variant name.
 
 ### 4.9 Module contracts
 
@@ -1446,7 +1466,8 @@ whether a field was passed by name or by position.
 An imported `mod.E` names the same family as `E` inside its module, so an
 error raised there matches `Err(mod.E.A { .. })` in the importer.
 Every error has `.message`. A failed host operation also carries `.errno: Int?`,
-the raw OS error number (`null` for errors the kernel did not raise). Exact
+the raw OS error number (`null` for errors the kernel did not raise). Host
+error message wording can differ by platform. Exact
 variant patterns expose payload fields;
 `is Facet` matches any variant that implements a facet. Programs branch on
 variants and facets, never on string kinds; family and variant names appear in
@@ -1504,10 +1525,10 @@ implement only the facets below (`xsht api language:facet`);
 
 | Facet | Meaning | Contract |
 |---|---|---|
-| `Canceled` | Process work was canceled before it completed. | Implemented by `ProcessError.Canceled`, `ArchiveError.Canceled`, `SshError.Canceled`. |
-| `CaptureLimit` | Captured process output exceeded its limit. | Implemented by `ProcessError.CaptureLimit`, `CodecError.Limit`, `ArchiveError.Limit`, `SshError.OutputLimit`. |
-| `HostIo` | Any other host I/O failure. | Implemented by `ProcessError.Io`, `ProcessError.Redirection`, `NetError.Write`, `ArchiveError.Open`, `ArchiveError.Io`, `SshError.Local`, host OS errors of every kind without a more specific facet. |
-| `InvalidData` | Data was malformed, such as invalid UTF-8 or a NUL byte in a target. | Implemented by `ProcessError.InvalidUtf8`, `ProcessError.InvalidTarget`, `CodecError.Syntax`, `CodecError.Encoding`, `CodecError.Schema`, `CodecError.Overflow`, `CodecError.DuplicateKey`, `ArchiveError.Open`, `ArchiveError.Io`, `ArchiveError.Corrupt`, `ArchiveError.Truncated`, `ArchiveError.Unsafe`, `SshError.Options`, `SshError.TrustMaterial`, `SshError.Key`, `SshError.Local`, host OS errors of kind `InvalidData`. |
+| `Canceled` | Process work was canceled before it completed. | Implemented by `ProcessError.Canceled`, `ArchiveError.Canceled`, `SshError.Canceled`, `SqliteError.Canceled`. |
+| `CaptureLimit` | Captured process output exceeded its limit. | Implemented by `ProcessError.CaptureLimit`, `CodecError.Limit`, `ArchiveError.Limit`, `SshError.OutputLimit`, `SqliteError.Limit`. |
+| `HostIo` | Any other host I/O failure. | Implemented by `ProcessError.Io`, `ProcessError.Redirection`, `NetError.Write`, `ArchiveError.Open`, `ArchiveError.Io`, `SshError.Local`, `SqliteError.Open`, `SqliteError.Engine`, host OS errors of every kind without a more specific facet. |
+| `InvalidData` | Data was malformed, such as invalid UTF-8 or a NUL byte in a target. | Implemented by `ProcessError.InvalidUtf8`, `ProcessError.InvalidTarget`, `CodecError.Syntax`, `CodecError.Encoding`, `CodecError.Schema`, `CodecError.Overflow`, `CodecError.DuplicateKey`, `ArchiveError.Open`, `ArchiveError.Io`, `ArchiveError.Corrupt`, `ArchiveError.Truncated`, `ArchiveError.Unsafe`, `SshError.Options`, `SshError.TrustMaterial`, `SshError.Key`, `SshError.Local`, `SqliteError.InvalidArgument`, `SqliteError.InvalidData`, host OS errors of kind `InvalidData`. |
 | `MismatchedExport` | A module export has another kind or signature than its contract declares. | Implemented by a failed `.require(Contract)` on a module whose export differs from the contract. |
 | `MissingExport` | A module lacks an export its contract requires. | Implemented by a failed `.require(Contract)` on a module without a required export. |
 | `NonzeroExit` | A process exited with a nonzero status. | Implemented by `ProcessError.NonzeroExit`. |
@@ -1537,7 +1558,8 @@ return. Every variant carries `message` and `status: Int?`, the HTTP status of
 `Status` and `null` otherwise. `Dns` is a name that does not resolve,
 `Connect` a refused or unreachable peer, `ConnectTimeout` and `Timeout` the
 phase that ran out of time (both implement the `Timeout` facet), `Certificate`
-a rejected peer certificate, `Tls` any other handshake failure, `TrustStore`
+a rejected peer certificate, `Tls` any other handshake failure, `Hardware` a
+missing CPU feature named in the message, `TrustStore`
 an unusable CA bundle or trust policy, `EmptyReply` a connection closed before a
 response, `Status` a response that `fail_status` turned into a failure,
 `Redirect` a redirect that was not followed (more than `redirects` of them, or
@@ -2315,7 +2337,8 @@ true
 A `.Name` pattern is written only where it cannot begin a line: inside a
 constructor, list, or record pattern (`Err(.Usage {message})`), after `is` or
 `if let`, and as a later alternative (`kinds.File | .Binary`). The head of a
-`match` arm keeps its qualified spelling, because a line beginning with
+`match` arm keeps its qualified spelling (such as `File`, `E.Usage`, or
+`archive.Compression.Gzip`), because a line beginning with
 `.name` continues the line before it (2.5); an arm that begins with `.Name` is
 `parse.inferred-variant-arm`. The matched value's type must name one enum or
 error family: a `Result[T]` error is the broad `Error`, so `Err(.Name)` there is
@@ -2527,8 +2550,10 @@ let lengths = {word.len() for word in words} # error: parse.set-literal
 - **Functional update.** `{...config, build.jobs: 8, build.flags.debug: true}`
   copies `config` and replaces existing nested fields. It requires exactly one
   leading spread of a known record, and every path must name an existing field
-  of the same type. The base evaluates once; replacements evaluate in order and
-  publish nothing on failure.
+  of the same type. Paths must be disjoint: none may repeat another or extend
+  it, so `build` and `build.jobs` in one update are
+  `check.record-update-overlap`. The base evaluates once; replacements evaluate
+  in order and publish nothing on failure.
 
 ### 6.5 Comprehensions
 
@@ -2550,7 +2575,9 @@ streams (pulled lazily), maps (yielding `{key, value}` items), `Str` (scalars), 
 `Bytes` (byte values); a `Result`-wrapped source propagates its failure. Filters
 are `Bool` values, never assertions. A failed comprehension exposes no partial
 result. A map comprehension is the only entry in its braces; an entry or
-spread before it is an error (`parse.map-comprehension-entries`).
+spread before it is an error (`parse.map-comprehension-entries`). When two
+projections produce the same key, the later one replaces the earlier, as in a
+map literal.
 
 A set is built from a comprehension with `set.from([word.lower() for word in
 words])`, which holds each projected value once. A set is also a source: its
@@ -3923,10 +3950,12 @@ Normal completion yields `Ok(tail)`; an empty body yields `Ok(Unit)`. A
 `Result` tail stays nested (`try { op() }` is `Result[Result[T]]`; write
 `try { op()? }`). Explicit `?`, failed conversions (`value as T`),
 statement-position `Result[Unit]` failures,
-failed assertions, and failed plain `run` statements inside the block become
-`Err`. `return`, `break`, and `continue` keep their ordinary targets, so
+failed assertions, failed plain `run` statements, and the `Map[UInt, V]` key
+`Schema` failure (6.6) inside the block become `Err`. `return`, `break`, and `continue` keep their ordinary targets, so
 `return Err(e)` leaves the function while `Err(e)?` stops at the `try`. Runtime
-type failures, `exit`, and cancellation are not captured. The tail value is
+type failures, other runtime failures such as `index-out-of-range`,
+`division-by-zero` and `integer-overflow`, `exit`, and cancellation are not
+captured. The tail value is
 computed before the block's defers run; a cleanup failure becomes the `Err`
 when the body succeeded. The error type is the narrowest common family, or
 `Error`. A block that can only fail needs a `Result` annotation for its success
@@ -4949,7 +4978,7 @@ A command statement is a core command or a `run` form:
 
 ```xsh
 print "building" $target
-json.write(p"out.json", metadata, pretty: true)?
+json.write(p"out.json", metadata, pretty: true)
 ```
 
 Standard-module APIs are called with expression syntax, such as
@@ -5392,6 +5421,8 @@ env ({LC_ALL: "C"}) {
   value that is not UTF-8; `env.entries()` returns the same variables in name
   order as `{name: Bytes, value: Bytes}` and never fails on encoding, for
   programs that must pass such values through.
+  On macOS, XSH startup may add `__CF_USER_TEXT_ENCODING` even when it was
+  absent from the environment passed to the process.
 - A `Str` lookup fails when the variable is missing (`env-missing`) or not
   valid UTF-8 (`invalid-utf8`); bytes are never decoded lossily. Child
   processes still inherit non-UTF-8 values unchanged.
@@ -5541,6 +5572,8 @@ statement position. `run.text`, `run.bytes`, and
 `run.stream` fail on an unsuccessful exit. `run.capture` yields its record
 even for a nonzero exit, and fails only on setup, timeout, cancellation,
 capture-limit, and decoding errors.
+An executable with an unrecognized format fails with `exec-format`; XSH does
+not invoke a shell to interpret it.
 
 Diagnostics for failed commands include the working directory and a quoted
 rendering of argv. Environment overlays are not shown.
@@ -5791,6 +5824,8 @@ includes `argv[0]`. Named arguments set the plan's `cwd`, `env`, `stdin`
 (`Path` or `Bytes`), `stdout`, `stderr`, `stdout_append`, `stderr_append`,
 `timeout`, `cpu_max`, `accept`, `detach`, `new_session`, `ignore_hup`, and
 `same_group`; an unknown, duplicate, or invalid argument is a check-time error.
+At process start, host limits on the combined argument and environment size
+apply; an oversized launch fails to spawn.
 A `process.command { ... }` block is not a call argument and is rejected with
 `parse.builder-block`:
 
@@ -5872,6 +5907,9 @@ on SIGINT --pre-cancel=150ms [fs, process, error] {
   with its own defers. A second handled signal escalates: no hook re-entry,
   immediate `SIGKILL` of owned process groups, and remaining cleanup may be
   skipped.
+- `SIGKILL` of the script process itself runs no hook, `defer` or `errdefer`.
+  Owned children run in their own process groups, so they outlive it; a
+  supervisor that must stop them signals those groups or their cgroup.
 - Shutdown during top-level initialization skips the automatic `main` call;
   bindings whose initializers did not run remain uninitialized.
 - `--pre-cancel` (default `150ms`) is how long the hook may delay forwarding
@@ -6114,6 +6152,13 @@ does. So a later `take`, a `break` around the pipeline, or a `return` after
 it never finds a worker running, and none of them can leave while the stage
 runs. Only what happens inside an item, or outside the script, ends the stage
 early.
+
+Each worker runs its items on its own copy of the bindings the callback
+captures, so a callback cannot assign to a binding declared outside it,
+including a field or element of one (`check.par-map-captured-write`). Such a
+write would be lost on the parallel route and kept on the sequential one. The
+callback may read captured bindings and assign its own locals. To combine
+items, return the value and fold it after the stage, or use `reduce-by`.
 
 An item fails when a failure leaves its callback: a `?` on an `Err`, a failed
 statement-position `Result[Unit]`, a failed command or assertion, a runtime
@@ -6386,6 +6431,57 @@ generated [standard-library index](reference/stdlib.md) lists the modules and
 signatures. Query `xsht api module:NAME`, `xsht api method:Type.name`, or
 `xsht api search:TERMS` for full contracts and examples.
 
+
+### SQLite
+
+`sqlite.open(path, mode:, busy_timeout:)` opens a file at a `Path` resolved in
+the current working-directory scope. `.Create` is the default mode.
+`.ReadWrite` requires an existing database. `.ReadOnly` opens the existing
+database read-only and does not create it. `sqlite.memory(busy_timeout:)` opens
+a private in-memory database. The default busy timeout is 5 seconds. A Duration
+from zero through 2,147,483,647 milliseconds may override it. Busy timeout
+bounds lock waiting. Cancellation and `within` deadlines govern computation.
+Foreign keys are enabled for every connection. The module does not change the
+journal or synchronization mode and does not load extensions.
+
+`SqliteDb.execute(sql, params)` and `SqliteDb.query(sql, params)` prepare exactly
+one statement. Whitespace and comments may follow it. `execute` requires no
+result columns and checks that before running the statement. It returns the
+SQLite connection's most recent completed INSERT, UPDATE, or DELETE change
+count. Other statements leave that count unchanged. `query` requires result
+columns, runs the statement to completion, and returns
+`{columns: List[Str], rows: List[List[SqlCell]]}`. Column and row order are
+preserved, as are duplicate column names and columns in an empty result.
+Every row has one cell per column. Results are limited to 1,000,000 cells and
+16 MiB of column names, text and blob bytes. Exceeding either limit fails.
+
+Parameters default to an empty list. `?` and `?NNN` bind by position. SQLite
+counts parameters through the highest index, including gaps. Repeated numbered
+parameters share one binding. Named parameters and incorrect counts fail.
+`null`, `Int`, finite `Float`, `Str`, and `Bytes` bind as SQLite NULL, INTEGER,
+REAL, TEXT, and BLOB. `Bool` binds as INTEGER 0 or 1. Query results return
+INTEGER as `Int`. TEXT must be UTF-8. Empty text, empty blobs, embedded NULs,
+and null remain distinct. Unsupported values and non-finite floats fail.
+
+`begin(mode:)` defaults to `.Deferred` and also accepts `.Immediate` or
+`.Exclusive`. `commit()` and `rollback()` end the transaction when SQLite
+accepts them. `in_transaction()` reads SQLite's current state. A failed
+statement does not necessarily abort a transaction. Closing a database rolls
+back unfinished work, and `with` releases its database on every exit. Cleanup
+never commits. Use an explicit transaction when a group of statements must be
+atomic: an adapter error does not undo earlier SQL effects.
+
+Operations return `SqliteError` with an operation and message. Engine errors
+carry SQLite primary and extended numeric codes where available. Errors raised
+by the adapter have null codes. Categories include invalid arguments, closed or
+foreign handles, busy or locked databases, constraints, open or read-only
+failures, invalid data, cancellation, result limits, and engine failures.
+A handle belongs to its evaluator and cannot be used by another worker.
+External commands may run while a database is open. A child created for a
+command does not use or close the inherited connection before exec or exit.
+SQLite may create journal or shared-memory files beside a file database.
+Typed paths and effects do not provide an operating-system sandbox.
+
 Contracts worth knowing without consulting the reference:
 
 - `random.bytes(count)` requires the `env` effect and returns `count` non-cryptographic pseudorandom bytes. Not suitable for keys, tokens or other secrets. A negative count returns an error; zero returns empty bytes.
@@ -6418,7 +6514,8 @@ Contracts worth knowing without consulting the reference:
   not durable. Checksums are integrity checks, not authenticity. `create` writes
   tar or cpio through one compression lifecycle to a temporary file published
   with a no-replace rename, and `compress`, `decompress` and `decompress_bytes`
-  do the same for single files.
+  do the same for single files. `create` records every symbolic link with mode
+  `0777`, so an archive does not depend on the host's symlink permissions.
 - `linux.mount(source, target)` accepts the kernel source operand as `Bytes` so
   symbolic sources and filesystem paths keep their exact bytes; `target` is a
   `Path` resolved through the host filesystem boundary. `linux.modinfo` treats a
@@ -6436,8 +6533,14 @@ Contracts worth knowing without consulting the reference:
   failures return structured `Err` values with kinds
   `crypto-ed25519-public-key-length`,
   `crypto-ed25519-signature-length`, `crypto-ed25519-public-key`, or
-  `crypto-ed25519-provider`. The operation is pure and has no filesystem or
+  `crypto-ed25519-provider`. A missing CPU feature returns
+  `crypto-ed25519-hardware` with the feature named in the message. Small-order
+  public keys are accepted, as in OpenSSH; callers taking untrusted keys must
+  check them. The operation is pure and has no filesystem or
   network effects.
+- `net.pool` `idle_timeout` and every HTTP request timeout (`timeout`,
+  `dns_timeout`, `connect_timeout`, `tls_timeout`, `headers_timeout`, and
+  `body_idle_timeout`) must be positive.
 - `net.request`, `net.download` and `net.upload` follow up to `redirects`
   redirects (default 3). `redirect_limit: "return"` makes a redirect they will
   not follow the result instead of a `NetError.Redirect` failure, so a caller
@@ -6623,15 +6726,20 @@ fp"{key}.pub".write("public\n", mode: 0o644)
   follow_symlinks: B)`, which follows a final symlink by default.
   `follow_symlinks: false` changes the path itself: on anything but a symlink
   that is the same change, and on a symlink it changes the link's own mode
-  where the platform has one. Linux cannot change a symlink's mode, so there
+  where the platform has one. macOS applies the process umask to symlink mode
+  bits at creation; Linux symlinks report mode `0777`. Linux cannot change a
+  symlink's mode, so there
   the no-follow `chmod` of a symlink fails with `fs-chmod` and errno
-  `EOPNOTSUPP`, and the link's target is left alone. `fs.mknod`
+  `EOPNOTSUPP`, and the link's target is left alone. Hard-link attempts retain
+  host errno: for a directory source and an existing destination, Linux reports
+  `EEXIST` while macOS reports `EPERM`. `fs.mknod`
   creates FIFOs, sockets, and device nodes under the umask (`fs.umask()`).
   `fs.copy_file` creates the destination with the source's permission bits
   (or `mode`), copies by `FICLONE`, `copy_file_range`, or read and write
   (`reflink: "auto"|"always"|"never"`, default `never`), and preserves holes
   (`sparse: "auto"|"always"|"never"`, default `auto`; `always` also turns
-  zero blocks into holes); it sets no other metadata, and `overwrite: false`
+  zero blocks into holes); physical allocation around holes remains dependent
+  on the filesystem. It sets no other metadata, and `overwrite: false`
   is `O_EXCL`. `fs.rename_noreplace` is `RENAME_NOREPLACE`; it never falls
   back to a racy check on a filesystem that lacks it. A facility the host
   or filesystem lacks fails with its errno (`failure.errno`), so callers
@@ -6651,6 +6759,9 @@ fp"{key}.pub".write("public\n", mode: 0o644)
   a failed automatic clone attempt as `reflink_error` and the first failed
   kernel copy attempt as `offload_error`, with their actual host errno. Both
   are nullable `Error` values; mechanisms with no failed attempt report null.
+  On macOS, automatic cloning and `copy_file_range` offloading are not
+  attempted, so these error fields are null. With default options, `cp --debug`
+  reports those two mechanisms as `unknown`.
 - `fs.xattr_list/get/set/remove` use raw `Bytes` values on Linux and macOS;
   attribute names must be UTF-8. Following the final symlink is explicit and
   defaults to true. Set modes distinguish upsert, create-only, and
@@ -6664,6 +6775,8 @@ fp"{key}.pub".write("public\n", mode: 0o644)
   fail. `fs.rename_exchange` swaps two entries atomically with no temporary-name
   fallback. `fs.path_limits` reports host limits, including the NUL byte in
   `path_max`, and fails when the host leaves a limit undefined.
+  `fs.statvfs` reports host filesystem counters, which can change between
+  calls as files and blocks are allocated or released.
 - Calendar conversion returns signed epoch nanoseconds, so dates outside that
   integer range fail. Local conversion follows the process's timezone; UTC is
   explicit. `time.from_calendar` rejects invalid civil dates and missing DST
@@ -6673,6 +6786,8 @@ fp"{key}.pub".write("public\n", mode: 0o644)
   widths and total output to 64 KiB. Human and relative date grammar belongs
   to the XSH `lib.date_parse` module used by `date` and `touch`; it can take an
   explicit baseline and does not have a whole-parser native API.
+  Relative calendar normalization follows libc for missing DST hours; `date`
+  uses the host clock resolution for the default width of `%-N`.
 - Three clocks never mix. `time.now()` is wall-clock epoch milliseconds and may
   step in either direction; use it for display and calendar decisions only.
   `time.monotonic()` is nanoseconds from a process-local origin; use it for
@@ -6887,7 +7002,9 @@ let text = notes.replace("DRAFT", with: "FINAL")
 - `unix.wait_pid1_event(timeout:, wake_fd: null)` waits for supervisor child
   exits and handled signals. A readable `wake_fd` returns `kind: "poll"`
   without reading the descriptor. The caller owns draining and closing it;
-  a closed descriptor, hangup or descriptor error fails the call. The existing
+  a closed descriptor, hangup or descriptor error fails the call. macOS never
+  reports hangup for a FIFO, so there a FIFO whose writers closed reads as idle
+  (`kind: "timeout"`); pipes and sockets still fail on hangup. The existing
   100 ms child/signal observation bound and timeout behavior are preserved.
   Omitting `wake_fd` keeps the existing one-poll behavior without a timeout.
 - Process-control primitives report the kernel's view and never emulate it;
@@ -6962,8 +7079,15 @@ let text = notes.replace("DRAFT", with: "FINAL")
   and value, control characters as slot indexes, baud rates) so a script edits
   the words of a `UnixTtyAttrs` by name; `unix.tty_mode(attrs, mode)` applies
   `stty`'s `raw`, `cooked`, `cbreak`, or `sane` to a copy that reaches the
-  terminal only through `set_tty_attrs`. `unix.open_fd` and `close_fd`
-  give a bare descriptor for a device path. `unix.seek_fd` defaults to an
+  terminal only through `set_tty_attrs`. On Darwin the table includes `dsusp`
+  and `status`, `sane` uses the host disabled value for `eol` and `eol2`,
+  and `set_tty_attrs` changes `extproc` through `TIOCEXT`.
+  `unix.open_fd` and `close_fd`
+  give a bare descriptor for a device path. `unix.fd_info(fd)` returns
+  the descriptor's status flags in `flags` and access mode in `access`, plus its device and
+  inode from `fstat`. `unix.set_fd_flags(fd, flags)` uses `F_SETFL`;
+  the host determines which flags it can change. Flag names follow `open_fd`,
+  and access modes are `read`, `write`, and `read_write`. `unix.seek_fd` defaults to an
   absolute position; `whence: "current"` and `whence: "end"` accept signed
   offsets relative to the descriptor's position or file length, with invalid
   resulting positions rejected by the kernel. `unix.open_pty` gives a
@@ -6974,7 +7098,11 @@ let text = notes.replace("DRAFT", with: "FINAL")
   (`defer` actions run), so a call never returns as if the wait had timed
   out. A signal that needs no handling does not end the wait. The timeout of
   `poll_fds` is a `Duration?`; `null` waits indefinitely, and an idle wait
-  makes no periodic wakeups. `unix.read_utmp`
+  makes no periodic wakeups. On macOS a wait that includes a FIFO re-polls
+  every 20 ms, because Darwin does not wake a FIFO reader for a write larger
+  than the FIFO's buffer, and reports end of file on a FIFO whose last writer
+  closed as `hangup`, as Linux does, although Darwin's `poll` omits it.
+  `unix.read_utmp`
   decodes a utmp or wtmp file (Linux only; a trailing partial record is
   ignored) and `unix.load_average` reads the system load.
 - `unix.connect_stream(path, timeout)` connects a filesystem Unix stream socket
@@ -6982,7 +7110,9 @@ let text = notes.replace("DRAFT", with: "FINAL")
   close-on-exec descriptor owned by the caller, who closes it with
   `unix.close_fd`. The deadline covers connection establishment; use polling
   and a separate remaining deadline for reads and writes. Shutdown interrupts
-  a pending connection and releases its descriptor.
+  a pending connection and releases its descriptor. A listener whose backlog
+  is full keeps a Linux connection waiting until the deadline (`Timeout`);
+  macOS refuses it at once (`HostIo`, `ECONNREFUSED`).
 - Network primitives in `linux` move bytes between a script and the kernel;
   packet and message layouts stay in the script. `linux.socket` returns a
   close-on-exec descriptor number that `unix.read_fd`, `write_fd`, `poll_fd`,

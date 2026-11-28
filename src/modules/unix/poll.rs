@@ -109,14 +109,23 @@ pub(crate) fn step(
         .filter(|(_, interest)| interest.requested.is_empty())
         .filter_map(|(index, _)| rustix::io::fcntl_getfd(borrowed[index]).is_err().then_some(index))
         .collect();
-    let deadline = if invalid.is_empty() { deadline } else { Some(Instant::now()) };
+    let orphaned: Vec<usize> = interests.iter().enumerate()
+        .filter(|(index, interest)| !interest.requested.contains(PollFlags::IN) && !invalid.contains(index))
+        .filter_map(|(index, _)| fifo_writer_without_reader(borrowed[index]).then_some(index))
+        .collect();
+    let deadline = if invalid.is_empty() && orphaned.is_empty() { deadline } else { Some(Instant::now()) };
     let mut descriptors: Vec<PollFd<'_>> = borrowed.iter().zip(interests)
         .map(|(fd, interest)| PollFd::new(fd, interest.requested)).collect();
     descriptors.push(PollFd::new(&wake, PollFlags::IN));
-    let timeout = deadline.map(|deadline| {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        Timespec { tv_sec: remaining.as_secs() as i64, tv_nsec: i64::from(remaining.subsec_nanos()) }
-    });
+    let slice = fifo_slice(&borrowed, interests);
+    let timeout = match (deadline, slice) {
+        (Some(deadline), slice) => {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            Some(slice.map_or(remaining, |slice| remaining.min(slice)))
+        }
+        (None, slice) => slice,
+    }
+    .map(|wait| Timespec { tv_sec: wait.as_secs() as i64, tv_nsec: i64::from(wait.subsec_nanos()) });
     match poll(&mut descriptors, timeout.as_ref()) {
         Ok(_) => {}
         Err(Errno::INTR) => return Ok(PollStep::Interrupted),
@@ -135,6 +144,20 @@ pub(crate) fn step(
             ready.push((index, PollFlags::NVAL));
         }
     }
+    for index in orphaned {
+        match ready.iter_mut().find(|(seen, _)| *seen == index) {
+            Some((_, flags)) => *flags |= PollFlags::ERR,
+            None => ready.push((index, PollFlags::ERR)),
+        }
+    }
+    for (index, interest) in interests.iter().enumerate() {
+        if interest.requested.contains(PollFlags::IN)
+            && !ready.iter().any(|(seen, _)| *seen == index)
+            && let Some(flags) = fifo_readiness_missed_by_poll(borrowed[index])
+        {
+            ready.push((index, flags));
+        }
+    }
     ready.sort_by_key(|(index, _)| *index);
     if !ready.is_empty() {
         return Ok(PollStep::Ready(ready));
@@ -143,6 +166,75 @@ pub(crate) fn step(
         Some(deadline) if Instant::now() >= deadline => Ok(PollStep::TimedOut),
         _ => Ok(PollStep::Interrupted),
     }
+}
+
+// Darwin implements FIFOs on socket buffers and does not wake `poll` or
+// `kqueue` readers when a writer blocks in one write larger than the buffer
+// (seen on macOS 27.2); a new poll still reports the data. Waits that include
+// a FIFO therefore poll in short slices there.
+#[cfg(target_os = "macos")]
+fn fifo_slice(fds: &[BorrowedFd<'_>], interests: &[PollInterest]) -> Option<Duration> {
+    const SLICE: Duration = Duration::from_millis(20);
+    fds.iter().zip(interests)
+        .filter(|(_, interest)| !interest.requested.is_empty())
+        .any(|(fd, _)| rustix::fs::fstat(fd).is_ok_and(|stat| {
+            rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Fifo
+        }))
+        .then_some(SLICE)
+}
+
+// Darwin's poll and kqueue report neither readable nor hangup on a FIFO whose
+// last writer has closed, while select reports it readable (seen on macOS
+// 27.2). A FIFO select sees as readable with nothing buffered is therefore at
+// end of file, which Linux reports as a hangup.
+#[cfg(target_os = "macos")]
+pub(crate) fn fifo_readiness_missed_by_poll(fd: BorrowedFd<'_>) -> Option<PollFlags> {
+    use std::os::fd::AsRawFd;
+    let raw = fd.as_raw_fd();
+    let fifo = rustix::fs::fstat(fd).is_ok_and(|stat| {
+        rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Fifo
+    });
+    if !fifo || raw >= libc::FD_SETSIZE as libc::c_int {
+        return None;
+    }
+    let mut readable = vec![rustix::event::FdSetElement::default(); rustix::event::fd_set_num_elements(1, raw + 1)];
+    rustix::event::fd_set_insert(&mut readable, raw);
+    let zero = Timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `raw` is an open descriptor borrowed for the call, below
+    // FD_SETSIZE, and the set holds enough elements for `raw + 1` descriptors.
+    let selected = unsafe { rustix::event::select(raw + 1, Some(&mut readable), None, None, Some(&zero)) }
+        .is_ok_and(|ready| ready == 1);
+    if !selected {
+        return None;
+    }
+    Some(if rustix::io::ioctl_fionread(fd).is_ok_and(|buffered| buffered > 0) { PollFlags::IN } else { PollFlags::HUP })
+}
+
+// Darwin's poll reports a pipe or FIFO whose last reader has closed as
+// writable, or as nothing without interest, where Linux reports an error; a
+// zero-length write still fails with EPIPE there. The runtime ignores SIGPIPE, so the probe cannot
+// terminate the process.
+#[cfg(target_os = "macos")]
+fn fifo_writer_without_reader(fd: BorrowedFd<'_>) -> bool {
+    let fifo = rustix::fs::fstat(fd).is_ok_and(|stat| {
+        rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Fifo
+    });
+    fifo && matches!(rustix::io::write(fd, &[]), Err(Errno::PIPE))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn fifo_writer_without_reader(_: BorrowedFd<'_>) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn fifo_readiness_missed_by_poll(_: BorrowedFd<'_>) -> Option<PollFlags> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+fn fifo_slice(_: &[BorrowedFd<'_>], _: &[PollInterest]) -> Option<Duration> {
+    None
 }
 
 pub(crate) fn deadline(timeout: Option<Duration>, span: Span) -> Result<Option<Instant>, RuntimeError> {

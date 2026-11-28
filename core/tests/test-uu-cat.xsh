@@ -1,5 +1,6 @@
 ##! Transcribed from the uutils coreutils cat integration tests.
 
+use support.requires
 use support.uu
 
 # origin: uutils test_cat::test_output_simple
@@ -303,6 +304,7 @@ test test_uu_cat_piped_to_dev_null { |ctx|
 
 # origin: uutils test_cat::test_piped_to_dev_full
 test test_uu_cat_piped_to_dev_full { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   uu.fixture(s, "cat", "alpha.txt", "alpha.txt")
   for append in [true, false] {
@@ -314,6 +316,10 @@ test test_uu_cat_piped_to_dev_full { |ctx|
 
 # origin: uutils test_cat::test_domain_socket
 test test_uu_cat_domain_socket { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("the test needs Linux socket primitives")
+    return
+  }
   let s = uu.scene(ctx)?
   let c = linux.net_constants()
   let socket = linux.socket(c.AF_UNIX, c.SOCK_STREAM)?
@@ -349,6 +355,13 @@ test test_uu_cat_exit_code_is_one_regardless_of_error_count { |ctx|
 
 # origin: uutils test_cat::test_cat_non_utf8_paths
 test test_uu_cat_cat_non_utf8_paths { |ctx|
+  let utf8_probe_dir = test.temp_dir(ctx, name: "utf8-probe")?
+  let utf8_probe = bytes.concat([utf8_probe_dir.bytes(), b"/probe-\xff"]) as Path
+  if let Err(failure) = utf8_probe.write(b"") {
+    assert (failure.errno ?? 0) in [84, 92], failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
   let s = uu.scene(ctx)?
   let input_path = uu.at_bytes(s, b"test_\xff\xfe.txt")?
   input_path.write("Hello, non-UTF-8 world!\n")
@@ -389,6 +402,7 @@ test test_uu_cat_write_to_self { |ctx|
 
 # origin: uutils test_cat::test_write_fast_fallthrough_uses_flush
 test test_uu_cat_write_fast_fallthrough_uses_flush { |ctx|
+  requires.linux_kernel("macOS has no Linux procfs process command line")
   let s = uu.scene(ctx)?
   uu.fixture(s, "cat", "alpha.txt", "alpha.txt")
   let cmdline = p"/proc/1/cmdline".read_bytes()?
@@ -402,22 +416,23 @@ test test_uu_cat_write_fast_read_error { |ctx|
   let s = uu.scene(ctx)?
   uu.write(s, "foo", "content")
   let prefix = if unix.id()?.euid == 0 {
-    ctx.temp_root.chmod(0o755)?
-    s.root.chmod(0o755)?
+    ctx.temp_root.chmod(0o755)
+    s.root.chmod(0o755)
     ["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups"]
   } else { [] }
   let command = [@prefix, ctx.xsh_bin.display(), fp"{ctx.core_dir}/cat.xsh".display(), "--", fp"{s.root}/foo".display()]
-  let readable = run.capture --bytes env LC_ALL=C @command ?
+  let readable = run.capture --bytes env LC_ALL=C @command
   assert readable.status.ok
   assert readable.stdout == b"content"
   uu.set_mode(s, "foo", 0o000)
-  let result = run.capture --bytes env LC_ALL=C @command ?
+  let result = run.capture --bytes env LC_ALL=C @command
   assert ! result.status.ok
-  assert "Permission denied" in result.stderr.utf8()?
+  assert "Permission denied" in result.stderr as Str
 }
 
 # origin: uutils test_cat::test_version_help_dev_full
 test test_uu_cat_version_help_dev_full { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = uu.scene(ctx)?
   for option in ["--version", "--help"] {
     let r = uu.invoke(s, "cat", [option], stdout: p"/dev/full")?

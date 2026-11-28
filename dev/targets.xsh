@@ -39,6 +39,14 @@ export error TargetError = Unsupported(target: Str)
 ## The ordinary local distribution target.
 export const default_triple = "x86_64-unknown-linux-musl"
 
+## Static-link flags for a Linux build linked by the host C compiler driver,
+## which needs the `-Wl,` form of the symbol aliases the container adapter
+## translates, and mold because GNU ld rejects an alias to an unreferenced
+## symbol.
+export const host_driver_rustflags = "-C target-feature=+crt-static -C link-arg=-fuse-ld=mold -C link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf -C link-arg=-Wl,--defsym=__isoc23_strtol=strtol"
+
+const linux_test_rustflags = "-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol"
+
 ## Returns the host-native target triple used when TARGET is unset.
 export pure host_default_triple(os: HostOs, arch: HostArch) -> Result[Str, Error] {
   return "x86_64-unknown-linux-musl" when os == Linux and arch == X86_64
@@ -83,16 +91,6 @@ export pure host_arch_tag(machine: Str) -> Result[HostArch, Error] {
     "x86_64" | "amd64" => X86_64
     "aarch64" | "arm64" => Aarch64
     else => Err(TargetError.Unsupported(target: f"host architecture {machine}"))
-  }
-}
-
-## Decodes a supported target triple into its closed identity.
-export pure target_id(triple: Str) -> Result[TargetId, Error] {
-  match triple {
-    "x86_64-unknown-linux-musl" => X86_64LinuxMusl
-    "aarch64-unknown-linux-musl" => Aarch64LinuxMusl
-    "aarch64-apple-darwin" => Aarch64AppleDarwin
-    else => Err(TargetError.Unsupported(target: triple))
   }
 }
 
@@ -280,6 +278,33 @@ export pure release_suffix(triple: Str) -> Result[Str, Error] {
   }
 }
 
+## A musl target's C compiler and the Cargo variables that select it, its
+## linker, and its Rust link arguments.
+export type MuslCCompiler = {tool: Str, variable: Str, linker_variable: Str, rustflags_variable: Str}
+
+## Resolves the C compiler that compiles a musl target's C boundary against
+## musl headers. A glibc host's default compiler uses glibc headers, so its
+## objects reference glibc fortify symbols such as `__snprintf_chk` that a
+## static musl link cannot resolve. Other triples, including the host's own
+## glibc triple, need no override.
+export pure musl_c_compiler(triple: Str) -> MuslCCompiler? {
+  match triple {
+    "x86_64-unknown-linux-musl" => {
+      tool: "x86_64-linux-musl-gcc",
+      variable: "CC_x86_64_unknown_linux_musl",
+      linker_variable: "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER",
+      rustflags_variable: "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS",
+    }
+    "aarch64-unknown-linux-musl" => {
+      tool: "aarch64-linux-musl-gcc",
+      variable: "CC_aarch64_unknown_linux_musl",
+      linker_variable: "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER",
+      rustflags_variable: "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS",
+    }
+    else => null
+  }
+}
+
 ## Returns the target-specific C compiler environment variable name.
 export pure cflags_variable(triple: Str) -> Result[Str, Error] {
   match triple {
@@ -290,12 +315,6 @@ export pure cflags_variable(triple: Str) -> Result[Str, Error] {
   }
 }
 
-## Static-link flags for a Linux build linked by the host C compiler driver,
-## which needs the `-Wl,` form of the symbol aliases the container adapter
-## translates, and mold because GNU ld rejects an alias to an unreferenced
-## symbol.
-export const host_driver_rustflags = "-C target-feature=+crt-static -C link-arg=-fuse-ld=mold -C link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf -C link-arg=-Wl,--defsym=__isoc23_strtol=strtol"
-
 ## Uses C-driver forwarding for the two musl symbol aliases.
 export pure mold_driver_rustflags(flags: Str) -> Str {
   flags.replace("link-arg=--defsym=__isoc23_sscanf=sscanf", with: "link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf")
@@ -304,15 +323,50 @@ export pure mold_driver_rustflags(flags: Str) -> Str {
 
 ## Produces the static-link flags needed by Linux container test builds.
 export pure docker_test_env(triple: Str) -> Result[Record, Error] {
-  let flags = [
-    "-C target-feature=+crt-static",
-    "-C link-arg=--defsym=__isoc23_sscanf=sscanf",
-    "-C link-arg=--defsym=__isoc23_strtol=strtol",
-  ].join(" ")
-
   match triple {
-    "x86_64-unknown-linux-musl" => {CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: flags}
-    "aarch64-unknown-linux-musl" => {CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: flags}
+    "x86_64-unknown-linux-musl" => {CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: linux_test_rustflags}
+    "aarch64-unknown-linux-musl" => {CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: linux_test_rustflags}
     else => Err(TargetError.Unsupported(target: triple))
   }
+}
+
+## Produces isolated profiling build overrides for supported Linux targets.
+export pure profiling_environment(triple: Str, target_dir: Str) -> Result[Record, Error] {
+  match triple {
+    "x86_64-unknown-linux-musl" => {
+      CARGO_TARGET_DIR: target_dir,
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: f"{host_driver_rustflags} -C force-frame-pointers=yes",
+    }
+    "aarch64-unknown-linux-musl" => {
+      CARGO_TARGET_DIR: target_dir,
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: f"{host_driver_rustflags} -C force-frame-pointers=yes",
+    }
+    else => Err(TargetError.Unsupported(target: triple))
+  }
+}
+
+## Produces the Cargo command that builds the profiling xsh and xsht binaries.
+export pure profiling_argv(triple: Str) -> Result[List[Str], Error] {
+  return Err(TargetError.Unsupported(target: triple)) when triple not in [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+  ]
+
+  [
+    "cargo",
+    "build",
+    "--locked",
+    "--profile",
+    "profiling",
+    "--target",
+    triple,
+    "-p",
+    "xsh",
+    "--bin",
+    "xsh",
+    "-p",
+    "xsht",
+    "--bin",
+    "xsht",
+  ]
 }

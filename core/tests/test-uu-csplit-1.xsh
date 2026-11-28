@@ -1,5 +1,6 @@
 ##! Transcribed from the uutils csplit integration tests.
 
+use support.requires
 use support.uu
 
 pure generate(from: Int, to: Int) -> Str {
@@ -1052,6 +1053,7 @@ test test_uu_csplit_directory_input_file { |ctx|
 
 # origin: uutils test_csplit::test_csplit_non_utf8_paths
 test test_uu_csplit_csplit_non_utf8_paths { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   let filename = uu.at_bytes(s, b"\xff\xfe")?
   filename.write(b"line1\nline2\nline3\nline4\nline5\n")
@@ -1073,6 +1075,10 @@ test test_uu_csplit_create_error_reports_filename { |ctx|
 
 # origin: uutils test_csplit::test_csplit_dev_full_stdout
 test test_uu_csplit_csplit_dev_full_stdout { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("macOS has no /dev/full")
+    return
+  }
   let s = uu.scene(ctx)?
   let r = uu.invoke(s, "csplit", ["/etc/hosts", "1"], stdout: p"/dev/full")?
   uu.fails_with_code(r, 1)

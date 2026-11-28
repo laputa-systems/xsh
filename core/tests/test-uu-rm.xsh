@@ -1,5 +1,6 @@
 ##! Transcribed from the uutils coreutils rm integration tests.
 
+use support.requires
 use support.uu
 
 # Dot operands may name two ancestors. Keep both ancestors inside this test's
@@ -255,6 +256,7 @@ test test_uu_rm_inaccessible_dir { |ctx|
 
 # origin: uutils test_rm::test_inaccessible_dir_interactive
 test test_uu_rm_inaccessible_dir_interactive { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = safe_scene(ctx)?
   uu.mkdir(s, "dir")
   uu.set_mode(s, "dir", 0)
@@ -426,6 +428,7 @@ test test_uu_rm_non_empty_directory { |ctx|
 
 # origin: uutils test_rm::test_non_utf8_paths
 test test_uu_rm_non_utf8_paths { |ctx|
+  requires.raw_filenames(ctx)
   let s = safe_scene(ctx)?
   let file = uu.at_bytes(s, b"test_\xFF\xFE.txt")?
   file.write("")
@@ -488,6 +491,7 @@ test test_uu_rm_one_file_system_same_device { |ctx|
 
 # origin: uutils test_rm::test_only_first_error_recursive
 test test_uu_rm_only_first_error_recursive { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = safe_scene(ctx)?
   uu.mkdir(s, "a")
   uu.mkdir(s, "a/b")
@@ -531,6 +535,7 @@ test test_uu_rm_preserve_root_symlink_removal_without_trailing_slash { |ctx|
 
 # origin: uutils test_rm::test_prompt_write_protected_no
 test test_uu_rm_prompt_write_protected_no { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = safe_scene(ctx)?
   uu.touch(s, "test_rm_prompt_write_protected_2")
   uu.succeeds(uu.invoke(s, "chmod", ["0", "test_rm_prompt_write_protected_2"])?)
@@ -542,6 +547,7 @@ test test_uu_rm_prompt_write_protected_no { |ctx|
 
 # origin: uutils test_rm::test_prompt_write_protected_yes
 test test_uu_rm_prompt_write_protected_yes { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = safe_scene(ctx)?
   uu.touch(s, "test_rm_prompt_write_protected_1")
   uu.succeeds(uu.invoke(s, "chmod", ["0", "test_rm_prompt_write_protected_1"])?)
@@ -553,6 +559,7 @@ test test_uu_rm_prompt_write_protected_yes { |ctx|
 
 # origin: uutils test_rm::test_prompts
 test test_uu_rm_prompts { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = safe_scene(ctx)?
   uu.mkdir(s, "a/")
   uu.touch(s, "a/empty")
@@ -631,6 +638,7 @@ test test_uu_rm_recursive_long_filepath { |ctx|
   let mkdir = ["test_rm_recursive_directory/" for _ in range(35)].join("")
   let file = mkdir + "test_rm_recursive_file_a"
   assert file.byte_len() > 1000
+  if s.root.bytes().len() + file.byte_len() + 2 > fs.path_limits(s.root)?.path_max { test.skip("the filesystem path limit prevents this long-path fixture"); return }
   uu.mkdir_all(s, mkdir)
   uu.touch(s, file)
   let r = uu.invoke(s, "rm", ["-r", "test_rm_recursive_directory"])?
@@ -656,6 +664,7 @@ test test_uu_rm_recursive_multiple { |ctx|
 
 # origin: uutils test_rm::test_recursive_remove_unreadable_subdir
 test test_uu_rm_recursive_remove_unreadable_subdir { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = safe_scene(ctx)?
   uu.mkdir_all(s, "foo/bar")
   uu.touch(s, "foo/bar/baz")
@@ -693,6 +702,7 @@ test test_uu_rm_remove_inaccessible_dir { |ctx|
 
 # origin: uutils test_rm::test_rm_directory_not_executable
 test test_uu_rm_rm_directory_not_executable { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = safe_scene(ctx)?
   for name in ["a/0", "a/1/2", "a/2", "a/3", "b/3"] { uu.mkdir_all(s, name) }
   uu.succeeds(uu.invoke(s, "chmod", ["u-x", "a/1"])?)
@@ -712,6 +722,7 @@ test test_uu_rm_rm_directory_not_executable { |ctx|
 
 # origin: uutils test_rm::test_rm_directory_not_writable
 test test_uu_rm_rm_directory_not_writable { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = safe_scene(ctx)?
   for name in ["b/a/p", "b/c", "b/d"] { uu.mkdir_all(s, name) }
   uu.succeeds(uu.invoke(s, "chmod", ["ug-w", "b/a"])?)
@@ -727,6 +738,9 @@ test test_uu_rm_rm_directory_not_writable { |ctx|
 # origin: uutils test_rm::test_rm_recursive_long_path_safe_traversal
 test test_uu_rm_rm_recursive_long_path_safe_traversal { |ctx|
   let s = safe_scene(ctx)?
+  let component = ["z" for _ in range(80)].join("")
+  let required = "rm_deep" + [f"/{component}{i}" for i in range(12)].join("") + "/test2.txt"
+  if s.root.bytes().len() + required.byte_len() + 2 > fs.path_limits(s.root)?.path_max { test.skip("the filesystem path limit prevents this long-path fixture"); return }
   var deep = "rm_deep"
   uu.mkdir(s, deep)
   for i in range(12) {
@@ -742,6 +756,7 @@ test test_uu_rm_rm_recursive_long_path_safe_traversal { |ctx|
 
 # origin: uutils test_rm::test_rm_recursive_very_deep_hierarchy
 test test_uu_rm_rm_recursive_very_deep_hierarchy { |ctx|
+  requires.linux_kernel("macOS lacks the Linux procfs descriptor paths used by this deep-tree fixture")
   test.timeout(ctx, 300s)
   let s = safe_scene(ctx)?
   uu.mkdir(s, "deep")
@@ -860,6 +875,7 @@ test test_uu_rm_uchild_when_run_no_wait_with_a_blocking_command { |ctx|
 
 # origin: uutils test_rm::test_unreadable_and_nonempty_dir
 test test_uu_rm_unreadable_and_nonempty_dir { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root bypasses permission checks") }
   let s = safe_scene(ctx)?
   uu.mkdir_all(s, "a/b")
   uu.set_mode(s, "a", 0o0333)
@@ -897,6 +913,7 @@ test test_uu_rm_verbose_slash { |ctx|
 
 # origin: uutils test_rm::test_verbose_write_error_does_not_panic
 test test_uu_rm_verbose_write_error_does_not_panic { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = safe_scene(ctx)?
   uu.touch(s, "test_rm_verbose_write_error_file")
   let r1 = uu.invoke(s, "rm", ["-v", "test_rm_verbose_write_error_file"], stdout: p"/dev/full")?
@@ -909,6 +926,7 @@ test test_uu_rm_verbose_write_error_does_not_panic { |ctx|
 
 # origin: uutils test_rm::test_verbose_write_error_does_not_panic_dir
 test test_uu_rm_verbose_write_error_does_not_panic_dir { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = safe_scene(ctx)?
   uu.mkdir(s, "test_rm_verbose_write_error_dir")
   uu.touch(s, "test_rm_verbose_write_error_dir/a")
@@ -923,6 +941,7 @@ test test_uu_rm_verbose_write_error_does_not_panic_dir { |ctx|
 
 # origin: uutils test_rm::test_verbose_write_error_reported_once
 test test_uu_rm_verbose_write_error_reported_once { |ctx|
+  requires.host_path(p"/dev/full", "the host has no /dev/full device")
   let s = safe_scene(ctx)?
   let dir = "test_rm_verbose_write_error_once"
   uu.mkdir(s, dir)

@@ -1,3 +1,4 @@
+use fixtures
 use targets as target_policy
 
 pure context_source(root: Path, host_os: target_policy.HostOs = target_policy.Linux) -> Str {
@@ -92,6 +93,7 @@ test test_build_failure_stops_at_the_cargo_boundary { |ctx|
   let root = test.temp_dir(ctx, name: "build-failure")?
   let tools = fp"{root}/tools"
   tools.mkdir()
+  fixtures.musl_host_compiler(tools)
   write_fake_flock(tools)
   let cargo_marker = fp"{root}/cargo-marker"
   let repository = fs.cwd()?
@@ -433,6 +435,7 @@ match internal.linux_ci_test(ctx) {{
 }
 
 test test_docker_image_and_container_failures_are_staged { |ctx|
+  if ! p"/usr/local/bin/mold".exists() { test.skip("requires the host mold linker") }
   let root = test.temp_dir(ctx, name: "docker-failures")?
   let tools = fp"{root}/tools"
   tools.mkdir()
@@ -468,7 +471,7 @@ match docker.run_internal(ctx, "dist", false, []) {{
 """,
     status: 0,
     stdout: [
-      "[docker-image-build target=x86_64-unknown-linux-musl] docker build",
+      "[docker-image-pull target=x86_64-unknown-linux-musl] docker pull",
       "[docker-dist target=x86_64-unknown-linux-musl] docker run",
       "StageError.Failed",
     ],
@@ -477,6 +480,8 @@ match docker.run_internal(ctx, "dist", false, []) {{
       PATH: tools,
       CARGO_HOME: cargo_home,
       XSH_MODULE_PATH: fp"{repository}/dev",
+      XSH_TEST_IMAGE: "",
+      XSH_TEST_IMAGE_BUILD: "0",
     },
   )?
   assert "run" in docker_marker.read_text()?
@@ -511,7 +516,7 @@ match docker.run_internal(ctx, "dist", false, []) {{
     status: 0,
     stdout: ["[docker-image-build target=x86_64-unknown-linux-musl] docker build"],
     args: [],
-    env: {PATH: tools, XSH_MODULE_PATH: fp"{repository}/dev"},
+    env: {PATH: tools, XSH_MODULE_PATH: fp"{repository}/dev", XSH_TEST_IMAGE_BUILD: "1", XSH_TEST_IMAGE: "fixture"},
   )?
   assert "[docker-dist" not in result.stdout, result.stdout
   assert docker_marker.read_text()?.starts_with("build|--provenance=false|"), docker_marker.read_text()?
@@ -786,6 +791,7 @@ match install.linux_install(ctx) {{
 }
 
 test test_a_gate_build_resolves_the_image_from_the_build_not_the_tag { |ctx|
+  if fs.tempdir_in(p".work/tmp") is Err(_) { test.skip("requires writable gate scratch") }
   let root = test.temp_dir(ctx, name: "docker-iidfile")?
   let tools = fp"{root}/tools"
   tools.mkdir()
@@ -823,11 +829,12 @@ print docker.resolve_image(ctx)?
     status: 0,
     stdout: [built],
     args: [],
-    env: {PATH: tools, XSH_MODULE_PATH: fp"{repository}/dev", DOCKER_PLATFORM: "linux/amd64"},
+    env: {PATH: tools, XSH_MODULE_PATH: fp"{repository}/dev", DOCKER_PLATFORM: "linux/amd64", XSH_TEST_IMAGE_BUILD: "1", XSH_TEST_IMAGE: "fixture"},
   )?
 }
 
 test test_an_owned_container_that_outlives_its_client_is_removed_by_id_and_verified { |ctx|
+  if fs.tempdir_in(p".work/tmp") is Err(_) { test.skip("requires writable gate scratch") }
   let root = test.temp_dir(ctx, name: "docker-cidfile")?
   let tools = fp"{root}/tools"
   tools.mkdir()
@@ -836,7 +843,7 @@ test test_an_owned_container_that_outlives_its_client_is_removed_by_id_and_verif
   let log = fp"{root}/calls"
   let cidfile = fp"{root}/container.cid"
   cidfile.write(id)
-  write_container_stub(fp"{tools}/docker", ctx.xsh_bin, root, log)?
+  write_container_stub(fp"{tools}/docker", ctx.xsh_bin, root, log)
   let source = f"""
 use context
 use docker
@@ -851,8 +858,8 @@ match docker.remove_owned_container(ctx, p"{cidfile}") {{
   test.expect(ctx, source, status: 0, stdout: ["removed"], args: [],
     env: {PATH: tools, XSH_MODULE_PATH: fp"{repository}/dev"})?
   assert f"rm|-f|{id}" in log.read_lines()?
-  fp"{root}/gone-{id}".remove()?
-  log.remove()?
+  fp"{root}/gone-{id}".remove()
+  log.remove()
   test.expect(ctx, source, status: 0, stdout: ["ContainerError.Survived"], args: [],
     env: {PATH: tools, XSH_MODULE_PATH: fp"{repository}/dev", KEEP: "1"})?
 }
@@ -889,6 +896,7 @@ exit 0
 }
 
 test test_every_container_a_run_started_is_removed_by_id_from_its_registry { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("Docker gate registry requires Linux /proc"); return }
   let root = test.temp_dir(ctx, name: "docker-registry")?
   let tools = fp"{root}/tools"
   tools.mkdir()
@@ -896,7 +904,7 @@ test test_every_container_a_run_started_is_removed_by_id_from_its_registry { |ct
   let first = "1ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   let second = "2ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   let log = fp"{root}/calls"
-  write_container_stub(fp"{tools}/docker", ctx.xsh_bin, root, log)?
+  write_container_stub(fp"{tools}/docker", ctx.xsh_bin, root, log)
   test.expect(
     ctx,
     f"""
@@ -924,6 +932,7 @@ print "removed"
 }
 
 test test_a_cancelled_gate_removes_its_containers_before_the_runtime_kills_the_client { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("Docker gate registry requires Linux /proc"); return }
   let root = test.temp_dir(ctx, name: "docker-cancel")?
   let tools = fp"{root}/tools"
   tools.mkdir()
@@ -931,7 +940,7 @@ test test_a_cancelled_gate_removes_its_containers_before_the_runtime_kills_the_c
   let id = "eccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   let log = fp"{root}/calls"
   let ready = fp"{root}/ready"
-  write_container_stub(fp"{tools}/docker", ctx.xsh_bin, root, log)?
+  write_container_stub(fp"{tools}/docker", ctx.xsh_bin, root, log)
   let script = fp"{root}/run.xsh"
   script.write(f"""
 use context
@@ -960,7 +969,7 @@ proc main() [fs, process, env, time, error, io] {{
   env ({PATH: search_path, XSH_MODULE_PATH: module_path}) {
     let child = spawn run $xsh $script ?
     var waited = 0
-    while ! ready.exists()? and waited < 100 {
+    while ! ready.exists() and waited < 100 {
       time.sleep(100ms)
       waited += 1
     }
@@ -1008,7 +1017,7 @@ proc main() [fs, process, env, time, error, io] {{
   env ({PATH: search_path, XSH_MODULE_PATH: module_path}) {
     let child = spawn run $xsh $script ?
     var waited = 0
-    while ! ready.exists()? and waited < 100 {
+    while ! ready.exists() and waited < 100 {
       time.sleep(100ms)
       waited += 1
     }
@@ -1021,6 +1030,7 @@ proc main() [fs, process, env, time, error, io] {{
 }
 
 test test_container_removal_is_verified_against_the_daemon_not_assumed { |ctx|
+  if fs.tempdir_in(p".work/tmp") is Err(_) { test.skip("requires writable gate scratch") }
   let root = test.temp_dir(ctx, name: "docker-verify")?
   let tools = fp"{root}/tools"
   tools.mkdir()
@@ -1028,7 +1038,7 @@ test test_container_removal_is_verified_against_the_daemon_not_assumed { |ctx|
   let id = "dccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   let cidfile = fp"{root}/container.cid"
   cidfile.write(id)
-  write_container_stub(fp"{tools}/docker", ctx.xsh_bin, root, fp"{root}/calls")?
+  write_container_stub(fp"{tools}/docker", ctx.xsh_bin, root, fp"{root}/calls")
   let source = f"""
 use context
 use docker
@@ -1047,11 +1057,12 @@ match docker.remove_owned_container(ctx, p"{cidfile}") {{
 }
 
 test test_a_gate_that_fails_before_launching_leaves_no_container_registry { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("Docker gate registry requires Linux /proc"); return }
   let root = test.temp_dir(ctx, name: "docker-no-launch")?
   let tools = fp"{root}/tools"
   tools.mkdir()
   let repository = fs.cwd()?
-  write_fake_tool(fp"{tools}/docker", ctx.xsh_bin, "exit 1", )?
+  write_fake_tool(fp"{tools}/docker", ctx.xsh_bin, "exit 1", )
   test.expect(
     ctx,
     f"""
@@ -1074,6 +1085,7 @@ match docker.run_internal_status(ctx, "gate-lane", false, []) {{
 }
 
 test test_a_cancelled_gate_removes_a_container_only_after_its_children_had_their_grace { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("Docker gate registry requires Linux /proc"); return }
   let root = test.temp_dir(ctx, name: "docker-order")?
   let tools = fp"{root}/tools"
   tools.mkdir()
@@ -1137,7 +1149,7 @@ proc main() [fs, process, env, time, error, io] {{
   env ({PATH: search_path, XSH_MODULE_PATH: module_path, HOST_UID: "1000", HOST_GID: "1000"}) {
     let child = spawn run $xsh $script ?
     var waited = 0
-    while ! ready.exists()? and waited < 100 {
+    while ! ready.exists() and waited < 100 {
       time.sleep(100ms)
       waited += 1
     }
@@ -1163,12 +1175,13 @@ proc main() [fs, process, env, time, error, io] {{
 }
 
 test test_an_unverifiable_removal_is_reported_with_the_id_and_the_manual_command { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("Docker gate registry requires Linux /proc"); return }
   let root = test.temp_dir(ctx, name: "docker-unverified")?
   let tools = fp"{root}/tools"
   tools.mkdir()
   let repository = fs.cwd()?
   let id = "bccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-  write_container_stub(fp"{tools}/docker", ctx.xsh_bin, root, fp"{root}/calls")?
+  write_container_stub(fp"{tools}/docker", ctx.xsh_bin, root, fp"{root}/calls")
   test.expect(
     ctx,
     f"""
@@ -1193,13 +1206,14 @@ match docker.remove_owned_containers(ctx) {{
 }
 
 test test_a_hung_daemon_cannot_hold_the_cleanup_past_its_query_timeout { |ctx|
+  if fs.tempdir_in(p".work/tmp") is Err(_) { test.skip("requires writable gate scratch") }
   let root = test.temp_dir(ctx, name: "docker-hung")?
   let tools = fp"{root}/tools"
   tools.mkdir()
   let repository = fs.cwd()?
   let id = "dccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   fp"{root}/container.cid".write(id)
-  write_fake_tool(fp"{tools}/docker", ctx.xsh_bin, "time.sleep(60s)?")?
+  write_fake_tool(fp"{tools}/docker", ctx.xsh_bin, "time.sleep(60s)?")
   test.expect(
     ctx,
     f"""
@@ -1221,13 +1235,14 @@ match docker.remove_owned_container(ctx, p"{root}/container.cid", query_timeout_
 }
 
 test test_a_registry_of_a_dead_run_is_swept_and_a_live_one_is_kept { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("Docker gate registry requires Linux /proc"); return }
   let root = test.temp_dir(ctx, name: "docker-sweep")?
   let tools = fp"{root}/tools"
   tools.mkdir()
   let repository = fs.cwd()?
   let id = "fccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   let log = fp"{root}/calls"
-  write_container_stub(fp"{tools}/docker", ctx.xsh_bin, root, log)?
+  write_container_stub(fp"{tools}/docker", ctx.xsh_bin, root, log)
   test.expect(
     ctx,
     f"""

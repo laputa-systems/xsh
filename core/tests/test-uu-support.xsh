@@ -1,3 +1,4 @@
+use support.requires
 use support.uu
 
 test test_uu_support_append_creates_and_preserves_exact_bytes { |ctx|
@@ -43,6 +44,7 @@ test test_uu_support_directory_stdin { |ctx|
 }
 
 test test_uu_support_non_utf8_argv { |ctx|
+  requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
   let name = b"file\xff" as Path
   let file = uu.at_bytes(s, b"file\xff")?
@@ -99,7 +101,9 @@ test test_uu_support_clears_environment_and_preserves_defaults { |ctx|
   assert "TMPDIR=" not in r.stdout as Str
   for line in r.stdout.utf8()?.split("\n") {
     if line != "" {
-      assert line.split("=")[0] in ["LC_ALL", "TZ", "PATH", "LD_PRELOAD", "LLVM_PROFILE_FILE"]
+      let name = line.split("=")[0]
+      let allowed = ["LC_ALL", "TZ", "PATH", "LD_PRELOAD", "LLVM_PROFILE_FILE"]
+      assert name in allowed or (system.uname()?.sysname == "Darwin" and name == "__CF_USER_TEXT_ENCODING")
     }
   }
   let inherited_path = uu.invoke(s, "printenv", ["PATH"])?
@@ -201,7 +205,11 @@ test test_uu_support_child_umask_preserves_runner_and_launch_contract { |ctx|
   let environment = uu.invoke(s, "printenv", [], umask: 0o077)?
   uu.succeeds(environment)
   for line in environment.stdout.utf8()?.split("\n") {
-    if line != "" { assert line.split("=")[0] in ["LC_ALL", "TZ", "PATH", "LD_PRELOAD", "LLVM_PROFILE_FILE"] }
+    if line != "" {
+      let name = line.split("=")[0]
+      let allowed = ["LC_ALL", "TZ", "PATH", "LD_PRELOAD", "LLVM_PROFILE_FILE"]
+      assert name in allowed or (system.uname()?.sysname == "Darwin" and name == "__CF_USER_TEXT_ENCODING")
+    }
   }
 }
 

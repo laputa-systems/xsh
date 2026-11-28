@@ -1,3 +1,5 @@
+use support.requires
+
 type Ran = {status: Int, stdout: Str, stderr: Str}
 
 const BOOT = 2
@@ -54,6 +56,7 @@ test test_uptime_line_has_time_uptime_users_and_load { |ctx|
 }
 
 test test_uptime_with_a_boot_record_counts_days_and_users { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("utmp record decoding is only available on Linux"); return }
   let now = time.now() / 1000
   let file = utmp_file(
     ctx,
@@ -73,6 +76,7 @@ test test_uptime_with_a_boot_record_counts_days_and_users { |ctx|
 }
 
 test test_uptime_singular_day_and_user { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("utmp record decoding is only available on Linux"); return }
   let now = time.now() / 1000
   let file = utmp_file(
     ctx,
@@ -86,6 +90,7 @@ test test_uptime_singular_day_and_user { |ctx|
 }
 
 test test_uptime_without_boot_record_names_the_problem_and_fails { |ctx|
+  requires.linux_kernel("utmp record decoding is Linux-only")
   let root = test.temp_dir(ctx, name: "uptime-bad")?
   let junk = fp"{root}/junk"
   junk.write("hello")
@@ -96,6 +101,7 @@ test test_uptime_without_boot_record_names_the_problem_and_fails { |ctx|
 }
 
 test test_uptime_unreadable_operands_are_named_by_errno { |ctx|
+  requires.linux_kernel("utmp record decoding is Linux-only")
   let root = test.temp_dir(ctx, name: "uptime-operand")?
   let missing = uptime_run(ctx, [fp"{root}/absent".display()])?
   assert missing.status == 1
@@ -124,6 +130,7 @@ test test_uptime_pretty_lists_units { |ctx|
   let pretty_units = rx"^up (?:\d+ weeks?(?:, \d+ days?)?(?:, \d+ hours?)?(?:, \d+ minutes?)?|\d+ days?(?:, \d+ hours?)?(?:, \d+ minutes?)?|\d+ hours?(?:, \d+ minutes?)?|\d+ minutes?)\n$"
   assert pretty_units.matches(result.stdout), result.stdout
 
+  if system.uname()?.sysname != "Linux" { test.skip("utmp record decoding is only available on Linux"); return }
   let now = time.now() / 1000
   let whole_hour = utmp_file(ctx, [utmp_record(BOOT, "~", "reboot", now - 9 * 86400 - 3600 - 5)?])?
   let whole_hour_result = uptime_run(ctx, ["--pretty", whole_hour.display()])?
@@ -138,6 +145,7 @@ test test_uptime_pretty_lists_units { |ctx|
 }
 
 test test_uptime_since_prints_the_boot_time_in_the_local_zone { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("utmp record decoding is only available on Linux"); return }
   let file = utmp_file(ctx, [utmp_record(BOOT, "~", "reboot", 1700000000)?])?
   assert uptime_run(ctx, ["-s", file.display()])?.stdout == "2023-11-14 22:13:20\n"
   assert uptime_run(ctx, ["--since", file.display()])?.stdout == "2023-11-14 22:13:20\n"

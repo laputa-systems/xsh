@@ -1,6 +1,6 @@
 ##! Real private identities and bounded terminal captures for util-linux parity.
-use uu
 use util_linux as ul
+use uu
 
 proc terminal_pair(columns: Int) [process, error] -> Result[UnixPty, Error] {
   assert columns > 0 and columns <= 512
@@ -47,7 +47,7 @@ export proc terminal_observe(s: uu.Scene, command: Str, args: List[Path], words:
       stdout = terminal_drain(output.master, stdout)?
       stderr = terminal_drain(errors.master, stderr)?
       let status = completed.status
-      let termination = if status.signaled() { ul.Signaled(status.signal_number()?) } else { ul.Exited(status.exit_code()?) }
+      let termination = if status.signaled() { ul.Signaled(status.signal_number()?) } else { .Exited(status.exit_code()?) }
       return Ok({util: command, args: [word.display() for word in args], termination: termination, stdout: stdout, stderr: stderr})
     }
     assert time.now() < deadline, "terminal command timed out"
@@ -58,12 +58,12 @@ export proc terminal_observe(s: uu.Scene, command: Str, args: List[Path], words:
 }
 
 ## Runs the qualified reference through the shared launcher with both output streams on terminals.
-export proc terminal_reference(s: uu.Scene, command: Str, args: List[Path], columns: Int = 40, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
+export proc terminal_reference(s: uu.Scene, command: Str, args: List[Path], columns = 40, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
   terminal_observe(s, command, args, ul.reference_argv(s, command, args, vars)?, columns, vars)
 }
 
 ## Runs the candidate through the shared launcher with identical terminal dimensions and capture bounds.
-export proc terminal_candidate(s: uu.Scene, command: Str, args: List[Path], columns: Int = 40, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
+export proc terminal_candidate(s: uu.Scene, command: Str, args: List[Path], columns = 40, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
   terminal_observe(s, command, args, uu.argv(s, command, args, vars)?, columns, vars)
 }
 
@@ -75,7 +75,7 @@ export proc start_identity_keeper(s: uu.Scene, script: Path, args: List[Str]) [f
 }
 
 ## Sends the keeper release request and observes successful completion while its owning scope is live.
-export proc release_keeper(keeper: ul.Keeper, request: Str = "DONE") [fs, process, net, error] {
+export proc release_keeper(keeper: ul.Keeper, request = "DONE") [fs, process, net, error] {
   ul.keeper_send(keeper, request)
   ul.finish_keeper(keeper)
 }
@@ -86,12 +86,12 @@ export type OutsideHolder = {pid: Int, path: Path, device: Int, inode: Int}
 ## Verifies the exported outside inode and device remain present but absent from private procfs locks.
 export proc outside_holder() [fs, env, error] -> Result[OutsideHolder, Error] {
   ul.require_private_namespace()
-  let holder: OutsideHolder = {
+  let holder: OutsideHolder = OutsideHolder(
     pid: e"XSH_UTIL_LINUX_OUTSIDE_PID"?.parse_int()?,
     path: env.Path.XSH_UTIL_LINUX_OUTSIDE_LOCK_PATH?,
     device: e"XSH_UTIL_LINUX_OUTSIDE_DEV"?.parse_int()?,
     inode: e"XSH_UTIL_LINUX_OUTSIDE_INO"?.parse_int()?,
-  }
+  )
   let metadata = fs.stat(holder.path)?
   assert metadata.dev == holder.device and metadata.ino == holder.inode
   let locks = p"/proc/locks".read_text()?

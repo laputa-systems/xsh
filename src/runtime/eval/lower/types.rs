@@ -338,8 +338,8 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
             _ => false,
         },
         Type::ProcessHandle => name == "cancel" && arg_count <= 2,
-        Type::FsRoot => api_spec()
-            .method_overloads(crate::modules::MethodReceiver::FsRoot, &name.as_str())
+        Type::FsRoot | Type::SqliteDb => api_spec()
+            .method_overloads(if *ty == Type::FsRoot { crate::modules::MethodReceiver::FsRoot } else { crate::modules::MethodReceiver::SqliteDb }, &name.as_str())
             .is_some_and(|methods| {
                 methods.iter().any(|method| {
                     arg_count <= method.sig.params.len()
@@ -359,19 +359,22 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
 }
 
 pub(super) fn checked_fact_is_resolved(ty: &Type) -> bool {
-    !ty.contains_inference()
-        && match ty {
-            Type::Unknown | Type::Invalid => false,
-            Type::List(inner) | Type::Stream(inner) | Type::Optional(inner) | Type::Set(inner) => {
-                checked_fact_is_resolved(inner)
-            }
-            Type::Map(key, value) | Type::Result(key, value) => {
-                checked_fact_is_resolved(key) && checked_fact_is_resolved(value)
-            }
-            Type::Record(fields) => fields.values().all(checked_fact_is_resolved),
-            Type::Validated(validated) => checked_fact_is_resolved(validated.base()),
-            _ => true,
+    !ty.contains_inference() && checked_fact_has_resolved_shape(ty)
+}
+
+fn checked_fact_has_resolved_shape(ty: &Type) -> bool {
+    match ty {
+        Type::Unknown | Type::Invalid => false,
+        Type::List(inner) | Type::Stream(inner) | Type::Optional(inner) | Type::Set(inner) => {
+            checked_fact_has_resolved_shape(inner)
         }
+        Type::Map(key, value) | Type::Result(key, value) => {
+            checked_fact_has_resolved_shape(key) && checked_fact_has_resolved_shape(value)
+        }
+        Type::Record(fields) => fields.values().all(checked_fact_has_resolved_shape),
+        Type::Validated(validated) => checked_fact_has_resolved_shape(validated.base()),
+        _ => true,
+    }
 }
 
 pub(super) fn type_for_lowered_type(kind: LoweredType) -> Option<Type> {
@@ -580,7 +583,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             // capture) may hold a union member, and only the checker's fact
             // says which. Without it the call is not lowered.
             return !matches!(
-                self.program.arena.expr(base).kind,
+                self.program.arena.expr_kind(base),
                 ArenaExprKind::Ident(_) if self.source_slot(base, slots).is_some()
             );
         };
@@ -631,7 +634,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
 
     pub(super) fn is_empty_record_in_map_context(&self, value: ExprId, ty: Option<TypeExprId>) -> bool {
         ty.is_some_and(|ty| self.program.arena.type_expr_tags[ty.index()] == ArenaTypeExprTag::Map)
-            && matches!(self.program.arena.expr(value).kind, ArenaExprKind::Record(fields) if self.program.arena.record_fields(fields).is_empty())
+            && matches!(self.program.arena.expr_kind(value), ArenaExprKind::Record(fields) if self.program.arena.record_fields(fields).is_empty())
     }
 
     pub(super) fn lowered_return_kind(&self, ty: TypeExprId) -> Option<LoweredReturnKind> {

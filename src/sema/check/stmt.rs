@@ -31,7 +31,7 @@ pub(super) enum TailCheckingPurpose { Value, ProcCompletion }
 
 fn tail_block_list_literal_is_empty(arena: &ArenaProgram, block: BlockId) -> Option<bool> {
     let tail = arena.arena.stmt_ids(arena.arena.block(block).statements).last()?;
-    match arena.arena.stmt(arena.arena.core_stmt_id(tail)).kind {
+    match arena.arena.stmt_kind(arena.arena.core_stmt_id(tail)) {
         ArenaStmtKind::Expr(expression) => list_literal_is_empty(arena, expression),
         _ => None,
     }
@@ -103,6 +103,7 @@ struct ControlFlow {
 struct FlowFacts<'a> {
     bindings: Option<&'a super::ResolvedBindings>,
     expression_types: Option<&'a BTreeMap<Span, Type>>,
+    checker_expression_types: Option<&'a super::fact_slots::ExpressionTypes>,
     expression_types_by_id: Option<&'a FxHashMap<ExprId, Type>>,
     tag_variants: Option<&'a FxHashMap<Name, TagVariantInfo>>,
     conversions: Option<&'a BTreeMap<Span, super::Conversion>>,
@@ -111,6 +112,7 @@ struct FlowFacts<'a> {
     cardinality_preserving_collection_calls: Option<&'a BTreeSet<Span>>,
     argument_bindings: Option<&'a BTreeMap<Span, super::CheckedArguments>>,
     propagating_error_spans: Option<&'a BTreeSet<Span>>,
+    checker_propagating_error_spans: Option<&'a super::fact_slots::ExpressionSpans>,
     latent_stream_error_spans: Option<&'a BTreeSet<Span>>,
     fallible_pipeline_stage_spans: Option<&'a BTreeSet<Span>>,
     propagating_stage_callback_spans: Option<&'a BTreeSet<Span>>,
@@ -119,12 +121,65 @@ struct FlowFacts<'a> {
     exhaustiveness: Option<ExhaustivenessFacts<'a>>,
     propagating_statements: Option<&'a BTreeSet<Span>>,
     propagating_conditions: Option<&'a BTreeSet<Span>>,
+    memo: Option<FlowMemoView<'a>>,
+}
+
+impl FlowFacts<'_> {
+    fn without_memo(&self) -> FlowFacts<'_> {
+        FlowFacts { memo: None, ..*self }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FlowMemoView<'a> {
+    entries: &'a FxHashMap<StmtId, (ControlFlow, u64)>,
+    after: u64,
+}
+
+impl FlowMemoView<'_> {
+    fn get(&self, id: StmtId) -> Option<ControlFlow> {
+        self.entries
+            .get(&id)
+            .filter(|(_, sequence)| *sequence > self.after)
+            .map(|(flow, _)| *flow)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct FlowMemo {
+    entries: FxHashMap<StmtId, (ControlFlow, u64)>,
+    retained: Vec<StmtId>,
+    open: Vec<(usize, u64)>,
+    sequence: u64,
+}
+
+impl FlowMemo {
+    pub(super) fn begin(&mut self) {
+        self.open.push((self.retained.len(), self.sequence));
+    }
+
+    fn finish(&mut self, id: StmtId, flow: ControlFlow) {
+        let Some((retained, _)) = self.open.pop() else { return };
+        for descendant in self.retained.drain(retained.min(self.retained.len())..) {
+            self.entries.remove(&descendant);
+        }
+        if !self.open.is_empty() {
+            self.sequence += 1;
+            self.entries.insert(id, (flow, self.sequence));
+            self.retained.push(id);
+        }
+    }
+
+    fn view(&self) -> Option<FlowMemoView<'_>> {
+        self.open.last().map(|&(_, after)| FlowMemoView { entries: &self.entries, after })
+    }
 }
 
 impl FlowFacts<'static> {
     const AST_ONLY: Self = Self {
         bindings: None,
         expression_types: None,
+        checker_expression_types: None,
         expression_types_by_id: None,
         tag_variants: None,
         conversions: None,
@@ -133,6 +188,7 @@ impl FlowFacts<'static> {
         cardinality_preserving_collection_calls: None,
         argument_bindings: None,
         propagating_error_spans: None,
+        checker_propagating_error_spans: None,
         latent_stream_error_spans: None,
         fallible_pipeline_stage_spans: None,
         propagating_stage_callback_spans: None,
@@ -141,6 +197,7 @@ impl FlowFacts<'static> {
         exhaustiveness: None,
         propagating_statements: None,
         propagating_conditions: None,
+        memo: None,
     };
 }
 
@@ -196,10 +253,11 @@ fn handle_propagation(mut flow: ControlFlow) -> ControlFlow {
     flow
 }
 
-fn checked_error_site(facts: &FlowFacts<'_>, span: Span) -> bool {
-    facts
-        .propagating_error_spans
-        .is_some_and(|spans| spans.contains(&span))
+fn checked_error_site(facts: &FlowFacts<'_>, span: Span, expression: Option<ExprId>) -> bool {
+    facts.propagating_error_spans.is_some_and(|spans| spans.contains(&span))
+        || facts.checker_propagating_error_spans.is_some_and(|spans| {
+            expression.map_or_else(|| spans.contains(&span), |id| spans.contains_expr(id, &span))
+        })
 }
 
 /// Summarizes reachable loop breaks, explicit exits, error propagation, and
@@ -229,7 +287,7 @@ fn block_control_flow_inner(
         if !flow.completes {
             break;
         }
-        if let ArenaStmtKind::Defer(value, trigger) = arena.arena.stmt(id).kind {
+        if let ArenaStmtKind::Defer(value, trigger) = arena.arena.stmt_kind(id) {
             deferred.push((value, trigger));
             continue;
         }
@@ -259,7 +317,7 @@ fn deferred_action_may_propagate(
 ) -> bool {
     match value {
         ArenaExprOrRun::Expr(expr) => {
-            if let ArenaExprKind::ValueBlock(block) = arena.arena.expr(expr).kind {
+            if let ArenaExprKind::ValueBlock(block) = arena.arena.expr_kind(expr) {
                 return block_control_flow(arena, block, facts).propagates;
             }
             expr_control_flow(arena, expr, facts).propagates
@@ -270,6 +328,13 @@ fn deferred_action_may_propagate(
 }
 
 fn stmt_control_flow(arena: &ArenaProgram, id: StmtId, facts: &FlowFacts<'_>) -> ControlFlow {
+    match facts.memo.and_then(|memo| memo.get(id)) {
+        Some(flow) => flow,
+        None => stmt_control_flow_walk(arena, id, facts),
+    }
+}
+
+fn stmt_control_flow_walk(arena: &ArenaProgram, id: StmtId, facts: &FlowFacts<'_>) -> ControlFlow {
     let mut flow = stmt_control_flow_inner(arena, id, facts);
     if flow.completes {
         let stmt = arena.arena.stmt(id);
@@ -278,9 +343,9 @@ fn stmt_control_flow(arena: &ArenaProgram, id: StmtId, facts: &FlowFacts<'_>) ->
                 facts
                     .propagating_statements
                     .is_some_and(|spans| spans.contains(&stmt.span))
-                    && facts
-                        .expression_types
-                        .and_then(|types| types.get(&arena.arena.expr(expr).span))
+                    && facts.expression_types
+                        .and_then(|types| types.get(&arena.arena.expr_span(expr)))
+                        .or_else(|| facts.checker_expression_types.and_then(|types| types.get_expr(arena, expr)))
                         .is_some_and(Type::is_result_unit)
             }
             ArenaStmtKind::Command(_) => facts
@@ -289,7 +354,7 @@ fn stmt_control_flow(arena: &ArenaProgram, id: StmtId, facts: &FlowFacts<'_>) ->
             _ => false,
         };
         if propagates
-            || checked_error_site(facts, stmt.span)
+            || checked_error_site(facts, stmt.span, None)
             || stmt_run_propagates(arena, id)
             || stmt_command_propagates(arena, id)
         {
@@ -300,7 +365,7 @@ fn stmt_control_flow(arena: &ArenaProgram, id: StmtId, facts: &FlowFacts<'_>) ->
 }
 
 fn stmt_run_propagates(arena: &ArenaProgram, id: StmtId) -> bool {
-    let run = match arena.arena.stmt(id).kind {
+    let run = match arena.arena.stmt_kind(id) {
         ArenaStmtKind::Let { initializer: ArenaExprOrRun::Run(run), .. }
         | ArenaStmtKind::Const { initializer: ArenaExprOrRun::Run(run), .. }
         | ArenaStmtKind::Var { initializer: ArenaExprOrRun::Run(run), .. }
@@ -313,7 +378,7 @@ fn stmt_run_propagates(arena: &ArenaProgram, id: StmtId) -> bool {
 }
 
 fn stmt_command_propagates(arena: &ArenaProgram, id: StmtId) -> bool {
-    let ArenaStmtKind::Command(command_id) = arena.arena.stmt(id).kind else {
+    let ArenaStmtKind::Command(command_id) = arena.arena.stmt_kind(id) else {
         return false;
     };
     let command_stmt = arena.arena.command_stmt(command_id);
@@ -328,7 +393,7 @@ fn stmt_control_flow_inner(
     id: StmtId,
     facts: &FlowFacts<'_>,
 ) -> ControlFlow {
-    match arena.arena.stmt(id).kind {
+    match arena.arena.stmt_kind(id) {
         ArenaStmtKind::Sugar { expansion, .. } => stmt_control_flow(arena, expansion, facts),
         ArenaStmtKind::Return(_) | ArenaStmtKind::Exit(_) => {
             stmt_children_flow(arena, id, facts).then(ControlFlow {
@@ -405,7 +470,7 @@ fn stmt_control_flow_inner(
                 arms_flow = arms_flow.either(arm_flow);
             }
             let checked_exhaustive = facts.exhaustive_match_spans.is_some_and(|spans| {
-                spans.contains(&arena.arena.stmt(id).span)
+                spans.contains(&arena.arena.stmt_span(id))
             });
             if !caught
                 && !checked_exhaustive
@@ -539,7 +604,7 @@ fn stmt_children_flow(arena: &ArenaProgram, id: StmtId, facts: &FlowFacts<'_>) -
 /// Binding a stream pipeline materializes it, so pulled callback bodies affect
 /// the initializer's control flow.
 fn stmt_binding_flow(arena: &ArenaProgram, id: StmtId, facts: &FlowFacts<'_>) -> ControlFlow {
-    let initializer = match arena.arena.stmt(id).kind {
+    let initializer = match arena.arena.stmt_kind(id) {
         ArenaStmtKind::Const { initializer, .. }
         | ArenaStmtKind::Let { initializer, .. }
         | ArenaStmtKind::Var { initializer, .. } => initializer,
@@ -602,15 +667,16 @@ fn expression_type<'a>(
     facts
         .expression_types_by_id
         .and_then(|types| types.get(&expr))
+        .or_else(|| facts.checker_expression_types.and_then(|types| types.get_expr(arena, expr)))
         .or_else(|| {
             facts
                 .expression_types
-                .and_then(|types| types.get(&arena.arena.expr(expr).span))
+                .and_then(|types| types.get(&arena.arena.expr_span(expr)))
         })
 }
 
 fn known_literal(arena: &ArenaProgram, expr: ExprId) -> Option<KnownLiteral> {
-    match arena.arena.expr(expr).kind {
+    match arena.arena.expr_kind(expr) {
         ArenaExprKind::Bool(value) => Some(KnownLiteral::Bool(value)),
         ArenaExprKind::Int(value) => arena
             .arena
@@ -635,7 +701,7 @@ fn has_checked_conversion(arena: &ArenaProgram, expr: ExprId, facts: &FlowFacts<
         .conversions_by_id
         .is_some_and(|conversions| conversions.contains_key(&expr))
         || facts.conversions.is_some_and(|conversions| {
-            conversions.contains_key(&arena.arena.expr(expr).span)
+            conversions.contains_key(&arena.arena.expr_span(expr))
         })
 }
 
@@ -651,7 +717,7 @@ fn latent_stream_error_source(
     expression_type(arena, expr, facts)
         .is_some_and(|ty| matches!(ty.unvalidated(), Type::Stream(_)))
         && facts.latent_stream_error_spans.is_some_and(|spans| {
-            spans.contains(&arena.arena.expr(expr).span)
+            spans.contains(&arena.arena.expr_span(expr))
         })
 }
 
@@ -671,7 +737,7 @@ fn iteration_source_control_flow(
 }
 
 fn bool_literal(arena: &ArenaProgram, expr: ExprId) -> Option<bool> {
-    match arena.arena.expr(expr).kind {
+    match arena.arena.expr_kind(expr) {
         ArenaExprKind::Bool(value) => Some(value),
         ArenaExprKind::Unary {
             op: UnaryOp::Not,
@@ -1045,7 +1111,7 @@ fn expr_control_flow_materialized_pipeline(
     id: ExprId,
     facts: &FlowFacts<'_>,
 ) -> ControlFlow {
-    match arena.arena.expr(id).kind {
+    match arena.arena.expr_kind(id) {
         ArenaExprKind::Pipeline { input, stages } => {
             materialized_pipeline_control_flow(arena, input, stages, false, facts)
         }
@@ -1053,7 +1119,7 @@ fn expr_control_flow_materialized_pipeline(
             materialized_pipeline_control_flow(arena, input, stages, true, facts)
         }
         ArenaExprKind::Call { callee, args }
-            if let ArenaExprKind::Field { base, name } = arena.arena.expr(callee).kind
+            if let ArenaExprKind::Field { base, name } = arena.arena.expr_kind(callee)
                 && name.as_str() == "collect" =>
         {
             let mut flow = expr_control_flow_materialized_pipeline(arena, base, facts);
@@ -1522,18 +1588,18 @@ fn expression_cardinality_uncached(
     expr: ExprId,
     facts: &FlowFacts<'_>,
 ) -> StreamCardinality {
-    match arena.arena.expr(expr).kind {
+    match arena.arena.expr_kind(expr) {
         ArenaExprKind::List(elements) => list_literal_cardinality(arena, elements, facts),
         ArenaExprKind::ListComp { qualifiers, .. }
         | ArenaExprKind::MapComp { qualifiers, .. } => {
             comprehension_cardinality(arena, qualifiers, facts)
         }
         ArenaExprKind::Call { callee, args }
-            if matches!(arena.arena.expr(callee).kind, ArenaExprKind::Ident(name) if name.as_str() == "range") =>
+            if matches!(arena.arena.expr_kind(callee), ArenaExprKind::Ident(name) if name.as_str() == "range") =>
         {
             if facts
                 .builtin_calls
-                    .is_some_and(|calls| calls.get(&arena.arena.expr(expr).span) == Some(&super::CheckedBuiltinCall::Range))
+                    .is_some_and(|calls| calls.get(&arena.arena.expr_span(expr)) == Some(&super::CheckedBuiltinCall::Range))
             {
                 range_cardinality(arena, args)
             } else {
@@ -1547,24 +1613,24 @@ fn expression_cardinality_uncached(
             pipeline_output_cardinality(arena, input, stages, true, facts)
         }
         ArenaExprKind::Call { callee, .. }
-            if let ArenaExprKind::Field { base, name } = arena.arena.expr(callee).kind
+            if let ArenaExprKind::Field { base, name } = arena.arena.expr_kind(callee)
                 && (name.as_str() == "collect"
                     || name.as_str() == "to_list"
                     || name.as_str() == "to_set")
                 && facts
                     .cardinality_preserving_collection_calls
-                    .is_some_and(|calls| calls.contains(&arena.arena.expr(expr).span)) =>
+                    .is_some_and(|calls| calls.contains(&arena.arena.expr_span(expr))) =>
         {
             expression_cardinality(arena, base, facts)
         }
         ArenaExprKind::Call { callee, args }
-            if let ArenaExprKind::Field { base, name } = arena.arena.expr(callee).kind
+            if let ArenaExprKind::Field { base, name } = arena.arena.expr_kind(callee)
                 && name.as_str() == "from"
-                && matches!(arena.arena.expr(base).kind, ArenaExprKind::Ident(module) if module.as_str() == "set")
+                && matches!(arena.arena.expr_kind(base), ArenaExprKind::Ident(module) if module.as_str() == "set")
                 && let [crate::syntax::arena::ArenaCallArg { kind: crate::syntax::arena::ArenaCallArgKind::Positional(items), .. }] = arena.arena.call_args(args)
                 && facts
                     .cardinality_preserving_collection_calls
-                    .is_some_and(|calls| calls.contains(&arena.arena.expr(expr).span)) =>
+                    .is_some_and(|calls| calls.contains(&arena.arena.expr_span(expr))) =>
         {
             expression_cardinality(arena, *items, facts)
         }
@@ -1801,7 +1867,7 @@ fn expr_control_flow(arena: &ArenaProgram, id: ExprId, facts: &FlowFacts<'_>) ->
     let run_propagates = matches!(expr.kind, ArenaExprKind::Run(run) if arena.arena.run_form(run).propagate);
     let builtin_range_can_fail = match expr.kind {
         ArenaExprKind::Call { callee, args }
-            if matches!(arena.arena.expr(callee).kind, ArenaExprKind::Ident(name) if name.as_str() == "range")
+            if matches!(arena.arena.expr_kind(callee), ArenaExprKind::Ident(name) if name.as_str() == "range")
                 && facts.builtin_calls.is_some_and(|calls| calls.get(&expr.span) == Some(&super::CheckedBuiltinCall::Range)) =>
         {
             range_cardinality(arena, args) != StreamCardinality::Empty
@@ -1812,7 +1878,7 @@ fn expr_control_flow(arena: &ArenaProgram, id: ExprId, facts: &FlowFacts<'_>) ->
         && (condition_propagates
             || run_propagates
             || builtin_range_can_fail
-            || checked_error_site(facts, expr.span))
+            || checked_error_site(facts, expr.span, Some(id)))
     {
         flow.propagates = true;
     }
@@ -1824,21 +1890,21 @@ fn expr_control_flow_inner(
     id: ExprId,
     facts: &FlowFacts<'_>,
 ) -> ControlFlow {
-    match arena.arena.expr(id).kind {
+    match arena.arena.expr_kind(id) {
         ArenaExprKind::Call { callee, .. }
-            if matches!(arena.arena.expr(callee).kind,
+            if matches!(arena.arena.expr_kind(callee),
                 ArenaExprKind::Field { name, .. } if name.as_str() == "collect") =>
         {
             expr_control_flow_materialized_pipeline(arena, id, facts)
         }
         ArenaExprKind::Call { callee, args }
-            if let ArenaExprKind::NullSafeField { base, .. } = arena.arena.expr(callee).kind =>
+            if let ArenaExprKind::NullSafeField { base, .. } = arena.arena.expr_kind(callee) =>
         {
             let receiver_type = expression_type(arena, base, facts);
             let mut receiver = expr_control_flow(arena, base, facts);
             if receiver.completes
                 && receiver_type.is_some_and(|ty| matches!(ty.unvalidated(), Type::Result(_, _)))
-                && checked_error_site(facts, arena.arena.expr(id).span)
+                && checked_error_site(facts, arena.arena.expr_span(id), Some(id))
             {
                 receiver.propagates = true;
             }
@@ -1882,7 +1948,7 @@ fn expr_control_flow_inner(
             }
             let arm_list = arena.arena.match_expr_arms(arms);
             let checked_exhaustive = facts.exhaustive_match_spans.is_some_and(|spans| {
-                spans.contains(&arena.arena.expr(id).span)
+                spans.contains(&arena.arena.expr_span(id))
             });
             if !caught
                 && !checked_exhaustive
@@ -1952,7 +2018,7 @@ fn expr_control_flow_inner(
             flow
         }
         ArenaExprKind::Capture(block) => {
-            handle_propagation(block_control_flow(arena, block, facts))
+            handle_propagation(block_control_flow(arena, block, &facts.without_memo()))
         }
         ArenaExprKind::Retry { .. } => {
             let mut flow = ControlFlow::NORMAL;
@@ -1960,7 +2026,7 @@ fn expr_control_flow_inner(
                 if flow.completes {
                     let child_flow = match child {
                         ArenaChild::Block(block) => {
-                            handle_propagation(block_control_flow(arena, block, facts))
+                            handle_propagation(block_control_flow(arena, block, &facts.without_memo()))
                         }
                         _ => child_control_flow(arena, child, facts),
                     };
@@ -2129,7 +2195,7 @@ pub(super) fn if_stmt_may_produce_value(arena: &ArenaProgram, id: StmtId) -> boo
     let ArenaStmtKind::If {
         branches,
         else_block,
-    } = arena.arena.stmt(id).kind
+    } = arena.arena.stmt_kind(id)
     else {
         return false;
     };
@@ -2140,7 +2206,7 @@ pub(super) fn if_stmt_may_produce_value(arena: &ArenaProgram, id: StmtId) -> boo
             .last()
             .is_some_and(|tail| {
                 let tail = arena.arena.core_stmt_id(tail);
-                match arena.arena.stmt(tail).kind {
+                match arena.arena.stmt_kind(tail) {
                     ArenaStmtKind::Expr(_)
                     | ArenaStmtKind::Command(_)
                     | ArenaStmtKind::TailBareIdent(_)
@@ -2159,7 +2225,7 @@ pub(super) fn if_stmt_may_produce_value(arena: &ArenaProgram, id: StmtId) -> boo
 }
 
 fn tail_if_is_valueless(arena: &ArenaProgram, tail: StmtId, purpose: TailCheckingPurpose) -> bool {
-    match arena.arena.stmt(tail).kind {
+    match arena.arena.stmt_kind(tail) {
         ArenaStmtKind::If { else_block, .. } => !if_stmt_may_produce_value(arena, tail)
             || (purpose == TailCheckingPurpose::ProcCompletion && else_block.is_none()),
         _ => false,
@@ -2167,7 +2233,7 @@ fn tail_if_is_valueless(arena: &ArenaProgram, tail: StmtId, purpose: TailCheckin
 }
 
 fn tail_stmt_requires_value_checking(arena: &ArenaProgram, tail: StmtId, purpose: TailCheckingPurpose) -> bool {
-    !tail_if_is_valueless(arena, tail, purpose) && matches!(arena.arena.stmt(tail).kind,
+    !tail_if_is_valueless(arena, tail, purpose) && matches!(arena.arena.stmt_kind(tail),
         ArenaStmtKind::Expr(_) | ArenaStmtKind::Command(_) | ArenaStmtKind::TailBareIdent(_)
         | ArenaStmtKind::Match { .. } | ArenaStmtKind::If { .. } | ArenaStmtKind::Return(_)
         | ArenaStmtKind::Exit(_) | ArenaStmtKind::Break { .. } | ArenaStmtKind::Continue)
@@ -2241,21 +2307,28 @@ impl Checker {
     }
 
     fn advance_stream_flow(&mut self, arena: &ArenaProgram, statement: StmtId) {
-        if !stmt_control_flow(arena, statement, &self.checked_flow_facts()).completes { self.boundary.stream_flow = super::stream_origins::StreamFlow::Dead; }
+        let flow = stmt_control_flow_walk(arena, statement, &self.memoized_flow_facts());
+        self.stream_origin_inputs.flow_memo.finish(statement, flow);
+        if !flow.completes { self.boundary.stream_flow = super::stream_origins::StreamFlow::Dead; }
     }
 
     pub(super) fn stream_block_may_complete(&self, arena: &ArenaProgram, block: BlockId) -> bool {
-        block_control_flow(arena, block, &self.checked_flow_facts()).completes
+        block_control_flow(arena, block, &self.memoized_flow_facts()).completes
     }
 
     pub(super) fn stream_expr_may_complete(&self, arena: &ArenaProgram, expression: ExprId) -> bool {
-        expr_control_flow(arena, expression, &self.checked_flow_facts()).completes
+        expr_control_flow(arena, expression, &self.memoized_flow_facts()).completes
+    }
+
+    fn memoized_flow_facts(&self) -> FlowFacts<'_> {
+        FlowFacts { memo: self.stream_origin_inputs.flow_memo.view(), ..self.checked_flow_facts() }
     }
 
     fn checked_flow_facts(&self) -> FlowFacts<'_> {
         FlowFacts {
             bindings: Some(&self.resolved_bindings),
-            expression_types: Some(&self.expr_types),
+            checker_expression_types: Some(&self.expr_types),
+            expression_types: None,
             expression_types_by_id: None,
             tag_variants: Some(&self.tag_variants),
             conversions: Some(&self.conversions),
@@ -2265,7 +2338,8 @@ impl Checker {
                 &self.cardinality_preserving_collection_calls,
             ),
             argument_bindings: Some(&self.argument_bindings),
-            propagating_error_spans: Some(&self.propagating_error_spans),
+            propagating_error_spans: None,
+            checker_propagating_error_spans: Some(&self.propagating_error_spans),
             latent_stream_error_spans: Some(&self.latent_stream_error_spans),
             fallible_pipeline_stage_spans: Some(&self.fallible_pipeline_stage_spans),
             propagating_stage_callback_spans: Some(&self.propagating_stage_callback_spans),
@@ -2274,6 +2348,7 @@ impl Checker {
             exhaustiveness: Some(self.exhaustiveness_facts()),
             propagating_statements: Some(&self.propagating_statements),
             propagating_conditions: Some(&self.propagating_conditions),
+            memo: None,
         }
     }
 
@@ -2282,11 +2357,11 @@ impl Checker {
         arena: &ArenaProgram,
         block_id: BlockId,
     ) -> bool {
-        !block_control_flow(arena, block_id, &self.checked_flow_facts()).completes
+        !block_control_flow(arena, block_id, &self.memoized_flow_facts()).completes
     }
 
     pub(super) fn publish_value_block_exit_arena(&mut self, arena: &ArenaProgram, expression: ExprId) {
-        let ArenaExprKind::ValueBlock(block) = arena.arena.expr(expression).kind else {
+        let ArenaExprKind::ValueBlock(block) = arena.arena.expr_kind(expression) else {
             return;
         };
         if self.block_never_falls_through_checked_arena(arena, block) {
@@ -2459,7 +2534,7 @@ pub(super) fn collect_variant_coverage(
             if fields.len == 0
                 && facts
                     .tag_variants
-                    .contains_key(&Name::intern(format!("{family}.{variant}")))
+                    .contains_key(&Name::dotted(family, variant))
             {
                 coverage.constructors.insert(variant);
             } else if arena
@@ -2487,7 +2562,7 @@ pub(super) fn collect_variant_coverage(
             }
         }
         ArenaPatternKind::Literal(expr) => {
-            if let ArenaExprKind::Bool(value) = arena.arena.expr(expr).kind {
+            if let ArenaExprKind::Bool(value) = arena.arena.expr_kind(expr) {
                 coverage.booleans[usize::from(value)] = true;
             }
         }
@@ -3210,7 +3285,7 @@ impl Checker {
         let ArenaExprOrRun::Expr(value) = initializer else {
             return;
         };
-        let value = arena.arena.expr(value).span;
+        let value = arena.arena.expr_span(value);
         let discarded = matches!(
             arena.arena.binding_target(target).kind,
             ArenaBindingTargetKind::Name(name) if name == "_"
@@ -3266,7 +3341,8 @@ impl Checker {
     }
 
     pub(super) fn check_stmt_arena(&mut self, arena: &ArenaProgram, source: &str, id: StmtId) {
-        self.record_guarded_node(arena.arena.stmt(id).span);
+        self.record_guarded_node(arena.arena.stmt_span(id));
+        self.stream_origin_inputs.flow_memo.begin();
         self.check_stmt_arena_inner(arena, source, id);
         self.advance_stream_flow(arena, id);
     }
@@ -3309,7 +3385,7 @@ impl Checker {
                 if let ArenaSugar::Guarded { stmt: guarded, .. } = arena.arena.sugar(form, operands)
                 {
                     self.guarded_statements
-                        .insert(arena.arena.stmt(guarded).span);
+                        .insert(arena.arena.stmt_span(guarded));
                 }
                 self.check_stmt_arena(arena, source, expansion);
             }
@@ -3430,7 +3506,7 @@ impl Checker {
             ArenaStmtKind::Exit(status) => {
                 self.check_process_effect(stmt.span, "`exit`");
                 let actual = self.check_expr_arena(arena, source, status, Some(&Type::Int));
-                self.expect_type(&Type::Int, &actual, arena.arena.expr(status).span);
+                self.expect_type(&Type::Int, &actual, arena.arena.expr_span(status));
             }
             ArenaStmtKind::Yield(value) => {
                 self.check_yield_arena(arena, source, value, stmt.span);
@@ -3491,13 +3567,13 @@ impl Checker {
                     None,
                 );
                 if condition_ty == Type::Any {
-                    self.expect_type(&Type::Bool, &condition_ty, arena.arena.expr(condition).span);
+                    self.expect_type(&Type::Bool, &condition_ty, arena.arena.expr_span(condition));
                 } else if condition_ty != Type::Bool
                     && !matches!(condition_ty, Type::Unknown | Type::Invalid)
                 {
                     self.report_non_bool_condition(
                         &condition_ty,
-                        arena.arena.expr(condition).span,
+                        arena.arena.expr_span(condition),
                         "assert condition requires Bool",
                         DiagnosticCode::CheckAssertCondition,
                     );
@@ -3514,7 +3590,7 @@ impl Checker {
                         && !matches!(message_ty, Type::Unknown | Type::Invalid)
                     {
                         self.error(
-                            arena.arena.expr(message).span,
+                            arena.arena.expr_span(message),
                             "assert message requires Str",
                             DiagnosticCode::CheckAssertMessage,
                         );
@@ -3525,11 +3601,11 @@ impl Checker {
             }
             ArenaStmtKind::Expr(expr_id)
                 if matches!(
-                    arena.arena.expr(expr_id).kind,
+                    arena.arena.expr_kind(expr_id),
                     ArenaExprKind::ErrorContext { .. }
                 ) =>
             {
-                let ArenaExprKind::ErrorContext { message, block } = arena.arena.expr(expr_id).kind
+                let ArenaExprKind::ErrorContext { message, block } = arena.arena.expr_kind(expr_id)
                 else {
                     unreachable!()
                 };
@@ -3540,20 +3616,20 @@ impl Checker {
                     Some(&Type::Str),
                     None,
                 );
-                self.expect_type(&Type::Str, &ty, arena.arena.expr(message).span);
+                self.expect_type(&Type::Str, &ty, arena.arena.expr_span(message));
                 self.check_block_arena(arena, source, block);
                 self.expr_types
-                    .insert(arena.arena.expr(expr_id).span, Type::Unit);
+                    .insert(arena.arena.expr_span(expr_id), Type::Unit);
             }
             ArenaStmtKind::Expr(expr_id) => {
-                self.statement_root = Some(arena.arena.expr(expr_id).span);
+                self.statement_root = Some(arena.arena.expr_span(expr_id));
                 self.statement_expression_spans
-                    .insert(arena.arena.expr(expr_id).span);
+                    .insert(arena.arena.expr_span(expr_id));
                 self.propagating_statements.insert(stmt.span);
-                let ty = if let ArenaExprKind::ValueBlock(block) = arena.arena.expr(expr_id).kind {
+                let ty = if let ArenaExprKind::ValueBlock(block) = arena.arena.expr_kind(expr_id) {
                     self.check_block_arena(arena, source, block);
                     self.expr_types
-                        .insert(arena.arena.expr(expr_id).span, Type::Unit);
+                        .insert(arena.arena.expr_span(expr_id), Type::Unit);
                     Type::Unit
                 } else {
                     self.check_expr_with_schema_arena(
@@ -3565,15 +3641,15 @@ impl Checker {
                     )
                 };
                 self.record_inert_expression_discard(arena, ArenaExprOrRun::Expr(expr_id));
-                let ty = self.statement_result_with_unit_payload(&ty, arena.arena.expr(expr_id).span);
+                let ty = self.statement_result_with_unit_payload(&ty, arena.arena.expr_span(expr_id));
                 if !self.reject_bool_statement(source, &ty, stmt.span) {
                     self.record_statement_error(&ty, stmt.span);
                 }
-                if !matches!(arena.arena.expr(expr_id).kind, ArenaExprKind::StructuredPipeline { .. }) || self.stream_expr_may_complete(arena, expr_id) {
+                if !matches!(arena.arena.expr_kind(expr_id), ArenaExprKind::StructuredPipeline { .. }) || self.stream_expr_may_complete(arena, expr_id) {
                     self.reject_discarded_value(
                     &ty,
                     stmt.span,
-                    arena.arena.expr(expr_id).span,
+                    arena.arena.expr_span(expr_id),
                     true,
                     copy_update_mistake(arena, expr_id, &ty),
                 );
@@ -3646,12 +3722,12 @@ impl Checker {
         source: &str,
         condition: ExprId,
     ) {
-        if let ArenaExprKind::PatternCondition { value, arms } = arena.arena.expr(condition).kind {
+        if let ArenaExprKind::PatternCondition { value, arms } = arena.arena.expr_kind(condition) {
             let subject = self.proof_subject_arena(arena, value);
             let anonymous = subject.is_none();
             let checked = self
                 .expr_types
-                .get(&arena.arena.expr(value).span)
+                .get(&arena.arena.expr_span(value))
                 .cloned()
                 .unwrap_or(Type::Unknown);
             let checked_inference = matches!(self.type_constraints.resolve(&checked).unwrap_or_else(|_| checked.clone()), Type::Inference(_));
@@ -3663,11 +3739,11 @@ impl Checker {
                 self.type_constraints.resolve(&ty).unwrap_or(ty)
             } else { ty };
             let ty = if anonymous && matches!(ty, Type::Inference(_))
-                && self.optional_binding_spans.contains(&arena.arena.expr(condition).span)
+                && self.optional_binding_spans.contains(&arena.arena.expr_span(condition))
             {
                 let owner = self.constraint_scope();
-                let subject = arena.arena.expr(value).span;
-                let comparison = arena.arena.expr(condition).span;
+                let subject = arena.arena.expr_span(value);
+                let comparison = arena.arena.expr_span(condition);
                 let view = self.fresh_wrapper_type(subject);
                 let (guard, view) = match self.type_constraints.existing_non_null_guard(owner, &ty, subject, comparison) {
                     Some((guard, view)) => (Ok(guard), view),
@@ -3686,7 +3762,7 @@ impl Checker {
                 Type::Optional(present)
                     if self
                         .optional_binding_spans
-                        .contains(&arena.arena.expr(condition).span) =>
+                        .contains(&arena.arena.expr_span(condition)) =>
                 {
                     *present
                 }
@@ -3725,7 +3801,7 @@ impl Checker {
             None,
         );
         self.boundary.control_condition = false;
-        let condition_span = arena.arena.expr(condition).span;
+        let condition_span = arena.arena.expr_span(condition);
         let condition_ty = self.resolve_local_tail_type(condition_ty, Some(&Type::Bool), condition_span);
         if condition_ty == Type::Any {
             self.expect_type(&Type::Bool, &condition_ty, condition_span);
@@ -3767,10 +3843,10 @@ impl Checker {
         arena: &ArenaProgram,
         mut expr: ExprId,
     ) -> Option<(Name, Vec<Name>, Type, &Binding)> {
-        let subject_span = arena.arena.expr(expr).span;
+        let subject_span = arena.arena.expr_span(expr);
         let mut path = Vec::new();
         loop {
-            let subject = match arena.arena.expr(expr).kind {
+            let subject = match arena.arena.expr_kind(expr) {
                 ArenaExprKind::Ident(name) => Some(name),
                 ArenaExprKind::Item
                     if matches!(
@@ -3797,7 +3873,7 @@ impl Checker {
                 };
                 return Some((name, path, ty, binding));
             }
-            match arena.arena.expr(expr).kind {
+            match arena.arena.expr_kind(expr) {
                 ArenaExprKind::Field { base, name } if path.len() < 128 => {
                     path.push(name);
                     expr = base;
@@ -3856,7 +3932,7 @@ impl Checker {
         arena: &ArenaProgram,
         condition: ExprId,
     ) -> ConditionNarrowings {
-        match arena.arena.expr(condition).kind {
+        match arena.arena.expr_kind(condition) {
             ArenaExprKind::Ident(_) => self
                 .lookup_value_binding_for_expr(arena, condition)
                 .binding()
@@ -3899,7 +3975,7 @@ impl Checker {
             } => {
                 let narrowing = self.infer_record_membership_narrowing_arena(arena, left, right);
                 if matches!(
-                    arena.arena.expr(condition).kind,
+                    arena.arena.expr_kind(condition),
                     ArenaExprKind::Binary {
                         op: BinaryOp::NotIn,
                         ..
@@ -3923,11 +3999,11 @@ impl Checker {
                 let pattern = arena.arena.match_expr_arms(arms)[0].pattern;
                 if self
                         .optional_binding_spans
-                        .contains(&arena.arena.expr(condition).span)
+                        .contains(&arena.arena.expr_span(condition))
                 {
                     let fact = match &subject_ty {
                         Type::Optional(present) => Some(binding.proof.fact(name, path.clone(), (**present).clone())),
-                        Type::Inference(variable) => Some(binding.proof.non_null_fact(name, path.clone(), *variable, arena.arena.expr(value).span, arena.arena.expr(condition).span)),
+                        Type::Inference(variable) => Some(binding.proof.non_null_fact(name, path.clone(), *variable, arena.arena.expr_span(value), arena.arena.expr_span(condition))),
                         _ => None,
                     };
                     if let Some(fact) = fact { return ConditionNarrowings { when_true: vec![fact], when_false: Vec::new() }; }
@@ -3995,7 +4071,7 @@ impl Checker {
             return ConditionNarrowings::default();
         };
         if matches!(
-            arena.arena.expr(condition).kind,
+            arena.arena.expr_kind(condition),
             ArenaExprKind::Binary {
                 op: BinaryOp::Ne,
                 ..
@@ -4020,7 +4096,7 @@ impl Checker {
         left: ExprId,
         right: ExprId,
     ) -> Option<Narrowing> {
-        let subject = match (arena.arena.expr(left).kind, arena.arena.expr(right).kind) {
+        let subject = match (arena.arena.expr_kind(left), arena.arena.expr_kind(right)) {
             (_, ArenaExprKind::Null) => left,
             (ArenaExprKind::Null, _) => right,
             _ => return None,
@@ -4028,20 +4104,20 @@ impl Checker {
         let (name, path, ty, binding) = self.proof_subject_arena(arena, subject)?;
         match ty {
             Type::Optional(inner) => Some(binding.proof.fact(name, path, *inner)),
-            Type::Inference(variable) => Some(binding.proof.non_null_fact(name, path, variable, arena.arena.expr(subject).span, arena.arena.expr(condition).span)),
+            Type::Inference(variable) => Some(binding.proof.non_null_fact(name, path, variable, arena.arena.expr_span(subject), arena.arena.expr_span(condition))),
             _ => None,
         }
     }
 
     pub(super) fn guard_output_condition_arena(&self, arena: &ArenaProgram, condition: ExprId) -> Option<bool> {
-        if let ArenaExprKind::PatternCondition { arms, .. } = arena.arena.expr(condition).kind {
+        if let ArenaExprKind::PatternCondition { arms, .. } = arena.arena.expr_kind(condition) {
             let arms = arena.arena.match_expr_arms(arms);
             return (arms.len() == 2 && matches!(arena.arena.pattern(arms[0].pattern).kind,
                 crate::syntax::arena::ArenaPatternKind::Binding(_) | crate::syntax::arena::ArenaPatternKind::Wildcard)).then_some(true);
         }
-        let ArenaExprKind::Binary { op: op @ (BinaryOp::Eq | BinaryOp::Ne), left, right } = arena.arena.expr(condition).kind else { return None; };
-        let left_null = matches!(arena.arena.expr(left).kind, ArenaExprKind::Null);
-        let right_null = matches!(arena.arena.expr(right).kind, ArenaExprKind::Null);
+        let ArenaExprKind::Binary { op: op @ (BinaryOp::Eq | BinaryOp::Ne), left, right } = arena.arena.expr_kind(condition) else { return None; };
+        let left_null = matches!(arena.arena.expr_kind(left), ArenaExprKind::Null);
+        let right_null = matches!(arena.arena.expr_kind(right), ArenaExprKind::Null);
         (left_null != right_null).then_some(op == BinaryOp::Ne)
     }
 
@@ -4056,7 +4132,7 @@ impl Checker {
         else {
             return ConditionNarrowings::default();
         };
-        let ArenaExprKind::Str(field_name_id) = arena.arena.expr(field_expr).kind else {
+        let ArenaExprKind::Str(field_name_id) = arena.arena.expr_kind(field_expr) else {
             return ConditionNarrowings::default();
         };
         let Type::Record(mut fields) = subject_ty else {
@@ -4081,12 +4157,6 @@ impl Checker {
     ) {
         let initial_scopes = self.scopes.clone();
         let branch_list = arena.arena.if_branches(branches);
-        let original = self
-            .scopes
-            .iter()
-            .flat_map(|scope| scope.iter())
-            .map(|(name, binding)| (*name, binding.clone()))
-            .collect::<FxHashMap<_, _>>();
         let mut reaching = Vec::new();
         let mut reaching_guards = Vec::new();
         let mut previous_failure = Vec::new();
@@ -4102,13 +4172,13 @@ impl Checker {
             let failure_scopes = self.scopes.clone();
             self.apply_narrowings(&facts.when_true);
             self.bind_pattern_condition_arena(arena, source, branch.condition);
-            self.check_block_arena(arena, source, branch.block);
+            self.check_block_with_exit_bindings_arena(arena, source, branch.block);
             if !self
                 .definitely_exiting_block_spans
                 .contains(&arena.arena.span(arena.arena.block(branch.block).span))
-                && let Some(bindings) = self.block_exit_bindings.get(&branch.block)
+                && let Some(bindings) = self.block_exit_bindings.remove(&branch.block)
             {
-                reaching.push(bindings.clone());
+                reaching.push(bindings);
                 reaching_guards.push(self.scopes.last().and_then(|scope| scope.guard));
             }
             previous_failure.extend(facts.when_false);
@@ -4119,37 +4189,60 @@ impl Checker {
         self.apply_narrowings(&previous_failure);
         let fallthrough_guard = self.scopes.last().and_then(|scope| scope.guard);
         if let Some(block) = else_block {
-            self.check_block_arena(arena, source, block);
+            self.check_block_with_exit_bindings_arena(arena, source, block);
             self.check_required_block_exit(arena, block);
             if !self
                 .definitely_exiting_block_spans
                 .contains(&arena.arena.span(arena.arena.block(block).span))
-                && let Some(bindings) = self.block_exit_bindings.get(&block)
+                && let Some(bindings) = self.block_exit_bindings.remove(&block)
             {
-                reaching.push(bindings.clone());
+                reaching.push(bindings);
                 reaching_guards.push(fallthrough_guard);
             }
         } else {
-            reaching.push(
-                self.scopes
-                    .iter()
-                    .flat_map(|scope| scope.iter())
-                    .map(|(name, binding)| (*name, binding.clone()))
-                    .collect(),
-            );
+            reaching.push(self.scopes.clone());
             reaching_guards.push(fallthrough_guard);
         }
         self.pop_scope();
-        self.scopes = initial_scopes;
+        self.scopes = initial_scopes.clone();
         let continuation_guard = match reaching_guards.as_slice() { [only] => *only, _ => None };
+        if reaching.is_empty() {
+            return;
+        }
+        let unchanged = reaching.iter().all(|scopes| {
+            scopes.len() >= initial_scopes.len()
+                && scopes.iter().zip(&initial_scopes).all(|(scope, initial)| Arc::ptr_eq(&scope.bindings, &initial.bindings))
+                && scopes[initial_scopes.len()..].iter().all(|scope| {
+                    scope.keys().all(|name| initial_scopes.iter().all(|initial| !initial.contains_key(name)))
+                })
+        }) && initial_scopes.iter().all(|scope| scope.values().all(|binding| {
+            binding.guarded_field_views.is_empty()
+                && binding.stream_origins == super::stream_origins::StreamOrigins::default()
+        }));
+        if unchanged {
+            if let Some(guard) = continuation_guard
+                && self.scopes.last().and_then(|scope| scope.guard) != Some(guard)
+            {
+                self.scopes.last_mut().expect("an if statement has an enclosing scope").guard = Some(guard);
+            }
+            return;
+        }
+        let mut original = initial_scopes
+            .iter()
+            .flat_map(|scope| scope.iter())
+            .map(|(name, binding)| (*name, binding))
+            .collect::<FxHashMap<_, _>>();
         for (name, initial) in &original {
             for bindings in &reaching {
                 if let Some(binding) = bindings
-                    .get(name)
+                    .iter().rev().find_map(|scope| scope.get(name))
                     .filter(|binding| binding.proof.same_binding(&initial.proof))
                 {
                     for path in binding.proof.mutation_paths_since(&initial.proof) {
                         for scope in &mut self.scopes {
+                            if !scope.values().any(|binding| binding.proof.same_binding(&initial.proof) && binding.mutable) {
+                                continue;
+                            }
                             for binding in scope.values_mut().filter(|binding| {
                                 binding.proof.same_binding(&initial.proof) && binding.mutable
                             }) {
@@ -4170,12 +4263,19 @@ impl Checker {
                 }
             }
         }
-        if reaching.is_empty() {
-            return;
-        }
+        original.retain(|name, initial| {
+            initial.latent_stream_error
+                || !initial.guarded_field_views.is_empty()
+                || initial.stream_origins != super::stream_origins::StreamOrigins::default()
+                || !self.lookup(*name).is_some_and(|current| std::ptr::eq(current, *initial))
+                || !reaching.iter().all(|scopes| {
+                    scopes.iter().rev().find_map(|scope| scope.get(name))
+                        .is_some_and(|reached| std::ptr::eq(reached, *initial))
+                })
+        });
         if let [bindings] = reaching.as_slice() {
             for (name, initial) in &original {
-                if let Some(reached) = bindings.get(name).filter(|binding| binding.proof.same_binding(&initial.proof))
+                if let Some(reached) = bindings.iter().rev().find_map(|scope| scope.get(name)).filter(|binding| binding.proof.same_binding(&initial.proof))
                     && !reached.guarded_field_views.is_empty()
                     && let Some(mut binding) = self.lookup(*name).cloned()
                     && binding.proof.same_binding(&initial.proof)
@@ -4188,28 +4288,28 @@ impl Checker {
         for (name, initial) in &original {
             let mut origins = super::stream_origins::StreamOrigins::default();
             for bindings in &reaching {
-                let origin = bindings.get(name).filter(|binding| binding.proof.same_binding(&initial.proof)).unwrap_or(initial);
+                let origin = bindings.iter().rev().find_map(|scope| scope.get(name)).filter(|binding| binding.proof.same_binding(&initial.proof)).unwrap_or(initial);
                 origins.join(&origin.stream_origins);
             }
+            origins.compact_transfers(self.stream_origin_inputs.transfers());
             if let Some(scope) = self.binding_scope(*name, initial)
+                && self.scopes[scope].get(name).is_some_and(|binding| binding.stream_origins != origins)
                 && let Some(binding) = self.scopes[scope].get_mut(name)
             { binding.stream_origins = origins; }
             let may_error = reaching.iter().any(|bindings| {
                 bindings
-                    .get(name)
+                    .iter().rev().find_map(|scope| scope.get(name))
                     .filter(|binding| binding.proof.same_binding(&initial.proof))
                     .map_or(initial.latent_stream_error, |binding| {
                         binding.latent_stream_error
                     })
             });
             if may_error {
-                for scope in self.scopes.iter_mut().rev() {
-                    if let Some(binding) = scope.get_mut(name) {
-                        if binding.proof.same_binding(&initial.proof) {
-                            binding.latent_stream_error = true;
-                        }
-                        break;
-                    }
+                if let Some(scope) = self.scopes.iter().rposition(|scope| scope.contains_key(name))
+                    && self.scopes[scope].get(name).is_some_and(|binding| binding.proof.same_binding(&initial.proof) && !binding.latent_stream_error)
+                    && let Some(binding) = self.scopes[scope].get_mut(name)
+                {
+                    binding.latent_stream_error = true;
                 }
             }
         }
@@ -4225,7 +4325,7 @@ impl Checker {
                 .iter()
                 .map(|bindings| {
                     bindings
-                        .get(&name)
+                        .iter().rev().find_map(|scope| scope.get(&name))
                         .filter(|binding| binding.proof.same_binding(&initial.proof))
                         .map(|binding| binding.ty.clone())
                         .unwrap_or_else(|| {
@@ -4331,18 +4431,22 @@ impl Checker {
         iter: ExprId,
         iter_ty: &Type,
     ) {
-        let span = arena.arena.expr(iter).span;
+        let span = arena.arena.expr_span(iter);
         if iter_ty.is_result_iteration_source() {
             self.check_propagation(iter_ty, span);
         }
         let stream_source = if iter_ty.is_result() {
             self.stream_expr_origin(arena, iter).project(&[super::stream_origins::StreamProjection::Success])
         } else { Ok(self.stream_expr_origin(arena, iter)) };
-        let latent = match stream_source {
-            Ok(source) => source.may_fail(),
-            Err(_) => { self.report_stream_origin_boundary(arena.arena.expr(iter).span); true }
-        };
         let payload = iter_ty.result_ok().unwrap_or(iter_ty);
+        let latent = match stream_source {
+            Ok(source) => {
+                let latent = source.may_fail();
+                if !latent && matches!(payload.unvalidated(), Type::Stream(_)) { self.stream_origin_inputs.transfers().decide_root(&source); }
+                latent
+            }
+            Err(_) => { self.report_stream_origin_boundary(arena.arena.expr_span(iter)); true }
+        };
         if matches!(payload.unvalidated(), Type::Stream(_))
             && (latent || self.expression_may_have_latent_stream_error(arena, iter))
         {
@@ -4363,22 +4467,22 @@ impl Checker {
         span: Span,
     ) {
         let iter_ty = self.check_expr_arena(arena, source, iter, None);
-        let iter_ty = self.resolve_iteration_source_type(iter_ty, arena.arena.expr(iter).span).unwrap_or(Type::Unknown);
+        let iter_ty = self.resolve_iteration_source_type(iter_ty, arena.arena.expr_span(iter)).unwrap_or(Type::Unknown);
         self.check_iteration_propagation_arena(arena, iter, &iter_ty);
-        let item_ty = self.checked_iteration_item(&iter_ty, arena.arena.expr(iter).span)
+        let item_ty = self.checked_iteration_item(&iter_ty, arena.arena.expr_span(iter))
             .unwrap_or_else(|| match iter_ty {
                 Type::Any => {
-                    self.reject_dynamic_use("an iteration source", None, arena.arena.expr(iter).span);
+                    self.reject_dynamic_use("an iteration source", None, arena.arena.expr_span(iter));
                     Type::Unknown
                 }
                 Type::Unknown => Type::Unknown,
                 ref union @ Type::Union(_) => {
-                    self.reject_unnarrowed_union(union, "iteration", arena.arena.expr(iter).span);
+                    self.reject_unnarrowed_union(union, "iteration", arena.arena.expr_span(iter));
                     Type::Unknown
                 }
                 _ => {
                     self.error(
-                        arena.arena.expr(iter).span,
+                        arena.arena.expr_span(iter),
                         "`for` iterates over List, Stream, Map, Str, or Bytes values",
                         DiagnosticCode::CheckForIterator,
                     );
@@ -4408,7 +4512,7 @@ impl Checker {
         let value_ty = self.check_expr_arena(arena, source, value, None);
         let arm_list = arena.arena.match_arms(arms);
         let value_ty = self.constrain_error_match_subject(
-            arena, &value_ty, arm_list.iter().map(|arm| arm.pattern), arena.arena.expr(value).span,
+            arena, &value_ty, arm_list.iter().map(|arm| arm.pattern), arena.arena.expr_span(value),
         );
         let initial_stream_state = self.stream_mutable_state();
         let mut stream_failure = initial_stream_state.clone();
@@ -4428,7 +4532,7 @@ impl Checker {
                     Some(&Type::Bool),
                     None,
                 );
-                let guard_span = arena.arena.expr(guard).span;
+                let guard_span = arena.arena.expr_span(guard);
                 self.expect_type(&Type::Bool, &guard_ty, guard_span);
                 let guard_state = self.stream_mutable_state();
                 for (identity, origin) in guard_state { stream_failure.entry(identity).or_default().join(&origin); }
@@ -4442,7 +4546,7 @@ impl Checker {
             .filter(|arm| arm.guard.is_none())
             .map(|arm| arm.pattern)
             .collect::<Vec<_>>();
-        let value_ty = self.resolve_pattern_subject_type(&value_ty, arena.arena.expr(value).span);
+        let value_ty = self.resolve_pattern_subject_type(&value_ty, arena.arena.expr_span(value));
         if super::stmt::patterns_are_exhaustive_arena(
             arena,
             &value_ty,
@@ -4453,7 +4557,7 @@ impl Checker {
         } else { stream_reaching.push(stream_failure); }
         self.restore_stream_mutable_state(&initial_stream_state);
         self.join_stream_mutable_states(&stream_reaching);
-        let value_span = arena.arena.expr(value).span;
+        let value_span = arena.arena.expr_span(value);
         self.check_list_match_coverage_arena(
             arena,
             &value_ty,
@@ -4762,7 +4866,7 @@ impl Checker {
             .collect();
         let block_span = arena.arena.span(block.span);
         if let Some((&tail, non_tail)) = stmt_ids.split_last() {
-            let tail_producing = match arena.arena.stmt(tail).kind {
+            let tail_producing = match arena.arena.stmt_kind(tail) {
                 ArenaStmtKind::Expr(_)
                 | ArenaStmtKind::Command(_)
                 | ArenaStmtKind::TailBareIdent(_)
@@ -4791,7 +4895,7 @@ impl Checker {
             if tail_producing {
                 let actual = self.check_tail_stmt_arena(arena, source, tail, Some(expected));
                 if !tail_type_matches_expected(expected, &actual) {
-                    let tail_span = arena.arena.stmt(tail).span;
+                    let tail_span = arena.arena.stmt_span(tail);
                     if !self.defer_optional_assignment(expected, &actual, tail_span) {
                         self.expect_type(expected, &actual, tail_span);
                     }
@@ -4986,7 +5090,7 @@ impl Checker {
             if let Some(default) = param.default {
                 let actual = self.check_expr_arena(arena, source, default, Some(&param_ty));
                 self.record_stream_parameter_default(arena, def, index, default);
-                let default_span = arena.arena.expr(default).span;
+                let default_span = arena.arena.expr_span(default);
                 self.expect_type(&param_ty, &actual, default_span);
                 if param.annotation.is_none() && param_ty.annotation_source().is_some() {
                     self.annotation_facts.push(AnnotationFact {
@@ -5036,7 +5140,7 @@ impl Checker {
                 let failure_only_result = body_tail.is_some_and(|tail| {
                     let statement = arena.arena.stmt(tail);
                     matches!(statement.kind, ArenaStmtKind::Expr(expression)
-                        if self.result_constructors.get(&arena.arena.expr(expression).span) == Some(&super::CheckedResultConstructor::Err))
+                        if self.result_constructors.get(&arena.arena.expr_span(expression)) == Some(&super::CheckedResultConstructor::Err))
                 });
                 self.inferred_returns
                     .as_mut()
@@ -5191,7 +5295,7 @@ impl Checker {
             }
             if let Some(default) = param.default {
                 let actual = self.check_expr_arena(arena, source, default, Some(&param_ty));
-                let default_span = arena.arena.expr(default).span;
+                let default_span = arena.arena.expr_span(default);
                 self.expect_type(&param_ty, &actual, default_span);
                 self.record_stream_parameter_default(arena, def, index, default);
             }
@@ -5438,7 +5542,7 @@ impl Checker {
             && let ArenaExprOrRun::Expr(expression) = initializer
         {
             self.latent_stream_error_spans
-                .insert(arena.arena.expr(expression).span);
+                .insert(arena.arena.expr_span(expression));
         }
         if ty.is_none()
             && callable_alias.is_none()
@@ -5461,7 +5565,7 @@ impl Checker {
         }
         let boolean_proof = if !mutable && final_ty == Type::Bool {
             if let ArenaExprOrRun::Expr(expr) = initializer {
-                if matches!(arena.arena.expr(expr).kind, ArenaExprKind::Ident(_)) {
+                if matches!(arena.arena.expr_kind(expr), ArenaExprKind::Ident(_)) {
                     self.lookup_value_binding_for_expr(arena, expr)
                         .binding()
                         .and_then(|binding| binding.boolean_proof.clone())
@@ -5518,11 +5622,11 @@ impl Checker {
     ) -> bool {
         if self
             .latent_stream_error_spans
-            .contains(&arena.arena.expr(expression).span)
+            .contains(&arena.arena.expr_span(expression))
         {
             return true;
         }
-        match arena.arena.expr(expression).kind {
+        match arena.arena.expr_kind(expression) {
             ArenaExprKind::If {
                 branches,
                 else_value,
@@ -5607,7 +5711,7 @@ impl Checker {
         else {
             return false;
         };
-        match arena.arena.stmt(tail).kind {
+        match arena.arena.stmt_kind(tail) {
             ArenaStmtKind::Expr(expression) => {
                 self.expression_may_have_latent_stream_error(arena, expression)
             }
@@ -5733,6 +5837,15 @@ impl Checker {
                 span,
                 "pure functions can assign only to local `var` bindings declared inside the same pure function",
                 DiagnosticCode::CheckPureAssignment,
+            );
+        }
+        if self.boundary.parallel_callback_depth > binding.parallel_callback_depth {
+            self.error(
+                span,
+                &format!(
+                    "a `par-map` callback cannot assign to `{name}`, which is declared outside it: each worker runs on its own copy, so the write would be lost"
+                ),
+                DiagnosticCode::CheckParMapCapturedWrite,
             );
         }
         if !binding.mutable {
@@ -5943,7 +6056,7 @@ impl Checker {
                 let index_ty = self.check_expr_arena(arena, source, *index, literal_key.as_ref());
                 match base_ty {
                     Type::Map(key_ty, item_ty) => {
-                        let index_span = arena.arena.expr(*index).span;
+                        let index_span = arena.arena.expr_span(*index);
                         self.expect_type(&key_ty, &index_ty, index_span);
                         if key_ty.unvalidated() == &Type::UInt {
                             self.record_map_key_validation(&Type::Map(key_ty.clone(), item_ty.clone()), &index_ty, index_span);
@@ -5951,12 +6064,12 @@ impl Checker {
                         item_ty.as_ref().clone()
                     }
                     Type::List(item_ty) => {
-                        self.expect_type(&Type::Int, &index_ty, arena.arena.expr(*index).span);
+                        self.expect_type(&Type::Int, &index_ty, arena.arena.expr_span(*index));
                         item_ty.as_ref().clone()
                     }
                     Type::Unknown => Type::Unknown,
                     Type::Inference(_) => {
-                        let site = arena.arena.expr(*index).span;
+                        let site = arena.arena.expr_span(*index);
                         let owner = self.constraint_scope();
                         let result = self.type_constraints.index_store_operation(owner, site)
                             .and_then(|operation| operation.result()).cloned()
@@ -6037,7 +6150,7 @@ impl Checker {
             && self.boundary.effect_owner.and_then(|owner| self.declaration_inference.pending(super::FunctionDeclarationId::new(owner)))
                 .is_some_and(|pending| pending.kind() == crate::sema::types::CallableKind::Proc)
             && let Some(ArenaExprOrRun::Expr(expression)) = value
-            && matches!(arena.arena.expr(expression).kind, ArenaExprKind::If { .. } | ArenaExprKind::Match { .. })
+            && matches!(arena.arena.expr_kind(expression), ArenaExprKind::If { .. } | ArenaExprKind::Match { .. })
         {
             if self.inferred_returns.is_some() { self.statement_positions.insert(span, super::StatementPosition::Statement); }
             let context = if self.inferred_returns.is_some() { None } else {
@@ -6078,7 +6191,7 @@ impl Checker {
                 _ => None,
             };
             let failure_only_result = match value {
-                Some(ArenaExprOrRun::Expr(expression)) => self.result_constructors.get(&arena.arena.expr(expression).span) == Some(&super::CheckedResultConstructor::Err),
+                Some(ArenaExprOrRun::Expr(expression)) => self.result_constructors.get(&arena.arena.expr_span(expression)) == Some(&super::CheckedResultConstructor::Err),
                 _ => false,
             };
             if let Some(returns) = &mut self.inferred_returns {
@@ -6190,7 +6303,7 @@ impl Checker {
     fn inferred_err_completion_hole(&mut self, arena: &ArenaProgram, expression: ExprId) -> Option<Type> {
         let node = arena.arena.expr(expression);
         let ArenaExprKind::Call { callee, .. } = node.kind else { return None; };
-        if !matches!(arena.arena.expr(callee).kind, ArenaExprKind::Ident(name) if name == "Err") { return None; }
+        if !matches!(arena.arena.expr_kind(callee), ArenaExprKind::Ident(name) if name == "Err") { return None; }
         self.inferred_returns.as_ref()?;
         let owner = self.boundary.proc_completion.as_ref()?.owner;
         if self.boundary.effect_owner != Some(owner) { return None; }
@@ -6224,14 +6337,14 @@ impl Checker {
                 DiagnosticCode::CheckYield,
             );
         }
-        let collection = match arena.arena.expr(value).kind {
+        let collection = match arena.arena.expr_kind(value) {
             ArenaExprKind::List(_) | ArenaExprKind::ListComp { .. } => {
                 expected.as_ref().map(|ty| Type::List(Box::new(ty.clone())))
             }
             _ => None,
         };
         let actual = self.check_expr_arena(arena, source, value, collection.as_ref());
-        let value_span = arena.arena.expr(value).span;
+        let value_span = arena.arena.expr_span(value);
         if matches!(actual.unvalidated(), Type::Stream(_)) {
             self.check_iteration_propagation_arena(arena, value, &actual);
         }
@@ -6349,7 +6462,7 @@ impl Checker {
             );
         }
         if let ArenaExprOrRun::Expr(expr) = value
-            && let ArenaExprKind::ValueBlock(block) = arena.arena.expr(expr).kind
+            && let ArenaExprKind::ValueBlock(block) = arena.arena.expr_kind(expr)
         {
             let saved_capture_scopes = self.scopes.clone();
             let mut cleanup = self.boundary.clone();
@@ -6388,7 +6501,7 @@ impl Checker {
             for statement in arena.arena.stmt_ids(body.statements) {
                 let statement = arena.arena.core_stmt_id(statement);
                 self.check_non_tail_stmt_arena(arena, source, statement);
-                if let ArenaStmtKind::TailBareIdent(name) = arena.arena.stmt(statement).kind {
+                if let ArenaStmtKind::TailBareIdent(name) = arena.arena.stmt_kind(statement) {
                     let ty = match self.lookup_value_binding_for_tail(name, statement) {
                         super::ValueBindingLookup::Found(binding) => binding.ty.clone(),
                         super::ValueBindingLookup::Missing | super::ValueBindingLookup::NoSite => {
@@ -6399,7 +6512,7 @@ impl Checker {
                         && !ty.matches_expected(&Type::Unit)
                         && ty != Type::Bool
                     {
-                        self.error(arena.arena.stmt(statement).span, "cleanup statement must produce Unit; use `let _ = ...` to discard a value", DiagnosticCode::CheckDeferType);
+                        self.error(arena.arena.stmt_span(statement), "cleanup statement must produce Unit; use `let _ = ...` to discard a value", DiagnosticCode::CheckDeferType);
                     }
                 }
             }
@@ -6409,7 +6522,7 @@ impl Checker {
             self.scopes = saved_capture_scopes;
             self.leave_cleanup_boundary(enclosing_boundary);
             self.expr_types
-                .insert(arena.arena.expr(expr).span, Type::Unit);
+                .insert(arena.arena.expr_span(expr), Type::Unit);
             return;
         }
         let ty = self.check_expr_or_run_arena(arena, source, value, None);
@@ -6434,6 +6547,14 @@ impl Checker {
         source: &str,
         block_id: BlockId,
     ) {
+        self.check_block_arena_inner(arena, source, block_id, false);
+    }
+
+    fn check_block_with_exit_bindings_arena(&mut self, arena: &ArenaProgram, source: &str, block_id: BlockId) {
+        self.check_block_arena_inner(arena, source, block_id, true);
+    }
+
+    fn check_block_arena_inner(&mut self, arena: &ArenaProgram, source: &str, block_id: BlockId, capture_exit: bool) {
         let block = arena.arena.block(block_id);
         if let Some(param) = arena.arena.block_params(block.params).first() {
             let param_span = arena.arena.span(param.span);
@@ -6444,7 +6565,7 @@ impl Checker {
             );
         }
         self.push_scope();
-        self.check_statement_block_contents_arena(arena, source, block_id);
+        self.check_statement_block_contents_arena_inner(arena, source, block_id, capture_exit);
         self.pop_scope();
     }
 
@@ -6454,8 +6575,12 @@ impl Checker {
         source: &str,
         block_id: BlockId,
     ) {
+        self.check_statement_block_contents_arena_inner(arena, source, block_id, false);
+    }
+
+    fn check_statement_block_contents_arena_inner(&mut self, arena: &ArenaProgram, source: &str, block_id: BlockId, capture_exit: bool) {
         let enclosing_bound = self.enter_block_effect_bound(arena, block_id);
-        self.check_statement_block_statements_arena(arena, source, block_id);
+        self.check_statement_block_statements_arena(arena, source, block_id, capture_exit);
         self.leave_block_effect_bound(enclosing_bound);
     }
 
@@ -6464,9 +6589,10 @@ impl Checker {
         arena: &ArenaProgram,
         source: &str,
         block_id: BlockId,
+        capture_exit: bool,
     ) {
         let enclosing_flow = self.boundary.stream_flow;
-        self.check_statement_block_statements_arena_inner(arena, source, block_id);
+        self.check_statement_block_statements_arena_inner(arena, source, block_id, capture_exit);
         self.boundary.stream_flow = enclosing_flow;
     }
 
@@ -6475,6 +6601,7 @@ impl Checker {
         arena: &ArenaProgram,
         source: &str,
         block_id: BlockId,
+        capture_exit: bool,
     ) {
         let block = arena.arena.block(block_id);
         self.boundary.block_depth += 1;
@@ -6487,13 +6614,9 @@ impl Checker {
             }
         }
         self.inference_reachable = previous_reachable;
-        let bindings = self
-            .scopes
-            .iter()
-            .flat_map(|scope| scope.iter())
-            .map(|(name, binding)| (*name, binding.clone()))
-            .collect();
-        self.block_exit_bindings.insert(block_id, bindings);
+        if capture_exit {
+            self.block_exit_bindings.insert(block_id, self.scopes.clone());
+        }
         if self.block_definitely_exits_arena(arena, block_id) {
             self.definitely_exiting_block_spans
                 .insert(arena.arena.span(block.span));
@@ -6510,7 +6633,7 @@ impl Checker {
     }
 
     fn stmt_definitely_exits_arena(&self, arena: &ArenaProgram, statement: StmtId) -> bool {
-        match arena.arena.stmt(statement).kind {
+        match arena.arena.stmt_kind(statement) {
             ArenaStmtKind::Sugar { expansion, .. } => {
                 self.stmt_definitely_exits_arena(arena, expansion)
             }
@@ -6538,7 +6661,7 @@ impl Checker {
                     if self.expr_definitely_exits_arena(arena, branch.condition) {
                         return true;
                     }
-                    match arena.arena.expr(branch.condition).kind {
+                    match arena.arena.expr_kind(branch.condition) {
                         ArenaExprKind::Bool(false) => continue,
                         ArenaExprKind::Bool(true) => {
                             return self.block_definitely_exits_arena(arena, branch.block);
@@ -6555,7 +6678,7 @@ impl Checker {
                 let arms = arena.arena.match_arms(arms);
                 let ty = self
                     .expr_types
-                    .get(&arena.arena.expr(value).span)
+                    .get(&arena.arena.expr_span(value))
                     .cloned()
                     .unwrap_or(Type::Unknown);
                 match_is_exhaustive_arena(arena, &ty, arms, &self.exhaustiveness_facts())
@@ -6565,7 +6688,7 @@ impl Checker {
             }
             ArenaStmtKind::Loop { block } => !block_has_exit_point_ast(arena, block),
             ArenaStmtKind::While { condition, block }
-                if matches!(arena.arena.expr(condition).kind, ArenaExprKind::Bool(true)) =>
+                if matches!(arena.arena.expr_kind(condition), ArenaExprKind::Bool(true)) =>
             {
                 !block_has_exit_point_ast(arena, block)
             }
@@ -6586,7 +6709,7 @@ impl Checker {
     }
 
     fn expr_definitely_exits_arena(&self, arena: &ArenaProgram, expr: ExprId) -> bool {
-        match arena.arena.expr(expr).kind {
+        match arena.arena.expr_kind(expr) {
             ArenaExprKind::ValueBlock(block) => self.block_definitely_exits_arena(arena, block),
             ArenaExprKind::Null
             | ArenaExprKind::Bool(_)
@@ -6771,7 +6894,7 @@ impl Checker {
                     && expectation
                         .is_some_and(|expectation| expectation.accepts_optional_branch(&ty));
                 if let Some(expected) = expected {
-                    let tail_span = arena.arena.stmt(tail).span;
+                    let tail_span = arena.arena.stmt_span(tail);
                     if !tail_type_matches_expected(expected, &ty) && !candidate_accepts && !self.defer_optional_assignment(expected, &ty, tail_span) {
                         self.expect_type(expected, &ty, tail_span);
                     }
@@ -6785,7 +6908,7 @@ impl Checker {
                 // would be the value instead.
                 if !expected.is_some_and(|ty| *ty == Type::Unit || ty.is_result_unit()) {
                     self.discardable_bindings
-                        .remove(&arena.arena.stmt(tail).span);
+                        .remove(&arena.arena.stmt_span(tail));
                 }
                 Type::Unit
             }
@@ -6810,7 +6933,7 @@ impl Checker {
             let failure_only_result = stmt_ids.last().is_some_and(|tail| {
                 let statement = arena.arena.stmt(*tail);
                 matches!(statement.kind, ArenaStmtKind::Expr(expression)
-                    if self.result_constructors.get(&arena.arena.expr(expression).span) == Some(&super::CheckedResultConstructor::Err))
+                    if self.result_constructors.get(&arena.arena.expr_span(expression)) == Some(&super::CheckedResultConstructor::Err))
             });
             self.record_proc_completion(super::infer_return::InferredReturn { ty: result.clone(), span, origin, schema, failure_only_result });
             if collecting { Type::Unknown } else { result }
@@ -6850,12 +6973,12 @@ impl Checker {
     }
 
     fn return_inference_stmt_returns(&self, arena: &ArenaProgram, id: StmtId) -> bool {
-        match arena.arena.stmt(id).kind {
+        match arena.arena.stmt_kind(id) {
             ArenaStmtKind::Sugar { expansion, .. } => {
                 self.return_inference_stmt_returns(arena, expansion)
             }
             ArenaStmtKind::Return(_) => true,
-            ArenaStmtKind::Expr(expr) => match arena.arena.expr(expr).kind {
+            ArenaStmtKind::Expr(expr) => match arena.arena.expr_kind(expr) {
                 ArenaExprKind::ErrorContext { block, .. } => {
                     self.return_inference_block_returns(arena, block)
                 }
@@ -6920,7 +7043,7 @@ impl Checker {
                     && self.return_inference_block_returns(arena, other)
             }
             ArenaStmtKind::Match { value, arms } => {
-                let Some(ty) = self.expr_types.get(&arena.arena.expr(value).span) else {
+                let Some(ty) = self.expr_types.get_expr(arena, value) else {
                     return false;
                 };
                 let arms = arena.arena.match_arms(arms);
@@ -6936,7 +7059,7 @@ impl Checker {
                     .all(|arm| self.return_inference_block_returns(arena, arm.block))
             }
             ArenaStmtKind::Loop { block } => !block_control_flow(arena, block, &FlowFacts::AST_ONLY).breaks_target,
-            ArenaStmtKind::While { condition, block } if matches!(arena.arena.expr(condition).kind, ArenaExprKind::Bool(true)) => {
+            ArenaStmtKind::While { condition, block } if matches!(arena.arena.expr_kind(condition), ArenaExprKind::Bool(true)) => {
                 !block_control_flow(arena, block, &FlowFacts::AST_ONLY).breaks_target
             }
             ArenaStmtKind::Use(_)
@@ -6976,14 +7099,14 @@ impl Checker {
         self.statement_positions
             .insert(stmt.span, super::StatementPosition::Statement);
         if let ArenaStmtKind::Expr(expr_id) = stmt.kind {
-            self.statement_root = Some(arena.arena.expr(expr_id).span);
+            self.statement_root = Some(arena.arena.expr_span(expr_id));
             self.statement_expression_spans
-                .insert(arena.arena.expr(expr_id).span);
+                .insert(arena.arena.expr_span(expr_id));
             self.propagating_statements.insert(stmt.span);
-            let ty = if let ArenaExprKind::ValueBlock(block) = arena.arena.expr(expr_id).kind {
+            let ty = if let ArenaExprKind::ValueBlock(block) = arena.arena.expr_kind(expr_id) {
                 self.check_block_arena(arena, source, block);
                 self.expr_types
-                    .insert(arena.arena.expr(expr_id).span, Type::Unit);
+                    .insert(arena.arena.expr_span(expr_id), Type::Unit);
                 Type::Unit
             } else {
                 self.check_expr_with_schema_arena(
@@ -6995,16 +7118,16 @@ impl Checker {
                 )
             };
             self.record_inert_expression_discard(arena, ArenaExprOrRun::Expr(expr_id));
-            let ty = self.statement_result_with_unit_payload(&ty, arena.arena.expr(expr_id).span);
+            let ty = self.statement_result_with_unit_payload(&ty, arena.arena.expr_span(expr_id));
             if self.reject_bool_statement(source, &ty, stmt.span) {
                 return;
             }
             self.record_statement_error(&ty, stmt.span);
-            if !matches!(arena.arena.expr(expr_id).kind, ArenaExprKind::StructuredPipeline { .. }) || self.stream_expr_may_complete(arena, expr_id) {
+            if !matches!(arena.arena.expr_kind(expr_id), ArenaExprKind::StructuredPipeline { .. }) || self.stream_expr_may_complete(arena, expr_id) {
                 self.reject_discarded_value(
                 &ty,
                 stmt.span,
-                arena.arena.expr(expr_id).span,
+                arena.arena.expr_span(expr_id),
                 true,
                 copy_update_mistake(arena, expr_id, &ty),
             );
@@ -7038,13 +7161,14 @@ impl Checker {
         expectation: Option<super::types::TypeExpectation<'_>>,
         purpose: TailCheckingPurpose,
     ) -> Type {
-        self.record_guarded_node(arena.arena.stmt(id).span);
+        self.record_guarded_node(arena.arena.stmt_span(id));
+        self.stream_origin_inputs.flow_memo.begin();
         let actual = self.check_tail_stmt_with_expectation_arena_inner(arena, source, id, expectation, purpose);
-        if matches!(arena.arena.stmt(id).kind, ArenaStmtKind::If { .. } | ArenaStmtKind::Match { .. }) {
+        if matches!(arena.arena.stmt_kind(id), ArenaStmtKind::If { .. } | ArenaStmtKind::Match { .. }) {
             if purpose == TailCheckingPurpose::ProcCompletion && self.inferred_returns.is_some() {
-                self.expr_types.remove(&arena.arena.stmt(id).span);
-                self.statement_positions.insert(arena.arena.stmt(id).span, super::StatementPosition::Statement);
-            } else { self.expr_types.insert(arena.arena.stmt(id).span, actual.clone()); }
+                self.expr_types.remove(&arena.arena.stmt_span(id));
+                self.statement_positions.insert(arena.arena.stmt_span(id), super::StatementPosition::Statement);
+            } else { self.expr_types.insert(arena.arena.stmt_span(id), actual.clone()); }
         }
         self.record_checked_stream_tail(arena, id, &actual);
         self.record_checked_tail_schema(arena, id);
@@ -7083,7 +7207,7 @@ impl Checker {
         // is what remains when the `?` is redundant.
         let propagating = match stmt.kind {
             ArenaStmtKind::Expr(expr) => {
-                let operand = match arena.arena.expr(expr).kind {
+                let operand = match arena.arena.expr_kind(expr) {
                     ArenaExprKind::Try(operand) => operand,
                     _ => expr,
                 };
@@ -7100,7 +7224,7 @@ impl Checker {
             self.propagating_statements.remove(&stmt.span);
         }
         if let ArenaStmtKind::Expr(expr_id) = stmt.kind {
-            self.statement_root = Some(arena.arena.expr(expr_id).span);
+            self.statement_root = Some(arena.arena.expr_span(expr_id));
         }
         if expected.is_some_and(|ty| ty == &Type::Unit || ty.is_result_unit())
             && !(expected.is_some_and(Type::is_result_unit)
@@ -7139,7 +7263,7 @@ impl Checker {
                 if purpose == TailCheckingPurpose::ProcCompletion {
                     let origin = self.stream_expr_origin(arena, expr_id);
                     let schema = self.checked_schema_for_expr(arena, expr_id);
-                    let expr_span = arena.arena.expr(expr_id).span;
+                    let expr_span = arena.arena.expr_span(expr_id);
                     let failure_only_result = self.result_constructors.get(&expr_span) == Some(&super::CheckedResultConstructor::Err);
                     self.record_proc_completion(super::infer_return::InferredReturn { ty: actual.clone(), span: expr_span, origin, schema, failure_only_result });
                 }
@@ -7161,7 +7285,7 @@ impl Checker {
                     Some(source),
                     &actual,
                     stmt.span,
-                    arena.arena.expr(expr_id).span,
+                    arena.arena.expr_span(expr_id),
                     copy_update_mistake(arena, expr_id, &actual),
                     true,
                 );
@@ -7192,14 +7316,14 @@ impl Checker {
                 } else { None };
                 if expected.is_some_and(|ty| *ty == Type::Unit || ty.is_result_unit()) {
                     self.statement_expression_spans
-                        .insert(arena.arena.expr(expr_id).span);
+                        .insert(arena.arena.expr_span(expr_id));
                 }
                 // A bare block in tail position has this tail's rule for its
                 // own last statement: where a `Result[T]` is expected, that
                 // statement may be a `T` or a `Result[T]`. So the block takes
                 // the whole expectation, as the branches of a tail `if` do,
                 // instead of the success type alone.
-                let ctx = match arena.arena.expr(expr_id).kind {
+                let ctx = match arena.arena.expr_kind(expr_id) {
                     ArenaExprKind::ValueBlock(_) => expected.cloned(),
                     _ => tail_expr_context_arena(arena, expr_id, expected),
                 };
@@ -7258,13 +7382,13 @@ impl Checker {
                         .insert(stmt.span, super::StatementPosition::Statement);
                     self.propagating_statements.insert(stmt.span);
                     self.statement_expression_spans
-                        .insert(arena.arena.expr(expr_id).span);
+                        .insert(arena.arena.expr_span(expr_id));
                 } else if expected.is_none()
                     && purpose == TailCheckingPurpose::ProcCompletion
                     && ty == Type::Unit
                 {
                     self.statement_expression_spans
-                        .insert(arena.arena.expr(expr_id).span);
+                        .insert(arena.arena.expr_span(expr_id));
                     if self.boundary.result_unit_function_tail == Some(id)
                         && !tail_stmt_uses_result_context_arena(arena, id)
                     {
@@ -7448,7 +7572,7 @@ impl Checker {
                             && present != Type::Unknown && absent != Type::Unknown
                 && (expectation.is_none() || self.type_constraints.resolve(&present).is_ok_and(|present| present.contains_inference()))
                         {
-                            match self.type_constraints.register_guard_output(guard, output_parent, arena.arena.expr(condition).span, crate::sema::guarded_requirements::GuardOutputSite::Statement(stmt.span), present, absent, nonnull_when, self.callable_solver_level()) {
+                            match self.type_constraints.register_guard_output(guard, output_parent, arena.arena.expr_span(condition), crate::sema::guarded_requirements::GuardOutputSite::Statement(stmt.span), present, absent, nonnull_when, self.callable_solver_level()) {
                                 Ok(Some(outward)) => {
                                     if let Some(expectation) = expectation { self.expect_type(expectation.context(), &outward, stmt.span); }
                                     return outward;
@@ -7550,7 +7674,7 @@ impl Checker {
         id: StmtId,
     ) -> Type {
         self.statement_positions.insert(
-            arena.arena.stmt(id).span,
+            arena.arena.stmt_span(id),
             super::StatementPosition::Statement,
         );
         self.check_stmt_arena(arena, source, id);
@@ -7573,7 +7697,7 @@ impl Checker {
         let value_ty = self.check_expr_arena(arena, source, value, None);
         let arm_list = arena.arena.match_arms(arms);
         let value_ty = self.constrain_error_match_subject(
-            arena, &value_ty, arm_list.iter().map(|arm| arm.pattern), arena.arena.expr(value).span,
+            arena, &value_ty, arm_list.iter().map(|arm| arm.pattern), arena.arena.expr_span(value),
         );
         let infer_branches = self.inferred_returns.is_some() && expectation.is_none();
         let deferred_before = self.local_inference.deferred_optional_assignments;
@@ -7597,7 +7721,7 @@ impl Checker {
                     Some(&Type::Bool),
                     None,
                 );
-                let guard_span = arena.arena.expr(guard).span;
+                let guard_span = arena.arena.expr_span(guard);
                 self.expect_type(&Type::Bool, &guard_ty, guard_span);
                 let guard_state = self.stream_mutable_state();
                 for (identity, origin) in guard_state { stream_failure.entry(identity).or_default().join(&origin); }
@@ -7632,13 +7756,13 @@ impl Checker {
             if self.stream_block_may_complete(arena, arm.block) { stream_reaching.push(self.stream_mutable_state()); }
             self.pop_scope();
         }
-        let value_ty = self.resolve_pattern_subject_type(&value_ty, arena.arena.expr(value).span);
+        let value_ty = self.resolve_pattern_subject_type(&value_ty, arena.arena.expr_span(value));
         let match_is_exhaustive = match_is_exhaustive_arena(arena, &value_ty, arm_list, &self.exhaustiveness_facts());
         let all_arms_return = match_is_exhaustive
             && arm_list
                 .iter()
                 .all(|arm| self.block_never_falls_through_checked_arena(arena, arm.block));
-        let value_span = arena.arena.expr(value).span;
+        let value_span = arena.arena.expr_span(value);
         self.check_list_match_coverage_arena(
             arena,
             &value_ty,
@@ -7687,7 +7811,7 @@ impl Checker {
         if self.expr_definitely_exits_arena(arena, value) {
             return true;
         }
-        match &arena.arena.expr(value).kind {
+        match &arena.arena.expr_kind(value) {
             ArenaExprKind::ErrorContext { block, .. }
             | ArenaExprKind::ContextScope { block, .. }
             | ArenaExprKind::TempDirScope { block, .. }
@@ -7759,16 +7883,16 @@ fn contextual_empty_map_initializer_arena(
     let ArenaExprOrRun::Expr(expr_id) = initializer else {
         return false;
     };
-    let ArenaExprKind::Call { callee, args } = arena.arena.expr(expr_id).kind else {
+    let ArenaExprKind::Call { callee, args } = arena.arena.expr_kind(expr_id) else {
         return false;
     };
     if !args.is_empty() {
         return false;
     }
-    let ArenaExprKind::Field { base, name } = arena.arena.expr(callee).kind else {
+    let ArenaExprKind::Field { base, name } = arena.arena.expr_kind(callee) else {
         return false;
     };
-    matches!(arena.arena.expr(base).kind, ArenaExprKind::Ident(module) if module == "map")
+    matches!(arena.arena.expr_kind(base), ArenaExprKind::Ident(module) if module == "map")
         && name == "empty"
 }
 
@@ -7798,12 +7922,12 @@ fn should_record_binding_annotation_arena(
 // Explicit Result tails consume the complete annotation through branch and
 // block boundaries. Their Unit success payload still leaves the Result as data.
 pub(super) fn tail_expr_uses_result_context_arena(arena: &ArenaProgram, expr: ExprId) -> bool {
-    match arena.arena.expr(expr).kind {
+    match arena.arena.expr_kind(expr) {
         ArenaExprKind::Capture(_)
         | ArenaExprKind::ContextScope { .. }
         | ArenaExprKind::TempDirScope { .. }
         | ArenaExprKind::ResourceScope { .. } => true,
-        ArenaExprKind::Call { callee, .. } => matches!(arena.arena.expr(callee).kind,
+        ArenaExprKind::Call { callee, .. } => matches!(arena.arena.expr_kind(callee),
             ArenaExprKind::Ident(name) if name == "Ok" || name == "Err"),
         ArenaExprKind::ValueBlock(block) | ArenaExprKind::ErrorContext { block, .. } => arena
             .arena
@@ -7877,7 +8001,7 @@ fn tail_stmt_uses_result_context_arena(arena: &ArenaProgram, stmt: StmtId) -> bo
             .last()
             .is_some_and(|tail| tail_stmt_uses_result_context_arena(arena, tail))
     };
-    match arena.arena.stmt(stmt).kind {
+    match arena.arena.stmt_kind(stmt) {
         ArenaStmtKind::Sugar { expansion, .. } => {
             tail_stmt_uses_result_context_arena(arena, expansion)
         }
@@ -7980,7 +8104,7 @@ fn whole_paren_group(text: &str) -> Option<&str> {
 }
 
 fn statement_tail_needs_value_context_arena(arena: &ArenaProgram, expr: ExprId) -> bool {
-    match arena.arena.expr(expr).kind {
+    match arena.arena.expr_kind(expr) {
         ArenaExprKind::ValueBlock(_)
         | ArenaExprKind::ErrorContext { .. }
         | ArenaExprKind::Require { schema: None, .. } => true,
@@ -8066,15 +8190,15 @@ fn copy_update_mistake(
     expr_id: ExprId,
     ty: &Type,
 ) -> Option<CopyUpdateMistake> {
-    let ArenaExprKind::Call { callee, .. } = arena.arena.expr(expr_id).kind else {
+    let ArenaExprKind::Call { callee, .. } = arena.arena.expr_kind(expr_id) else {
         return None;
     };
-    let ArenaExprKind::Field { base, name } = arena.arena.expr(callee).kind else {
+    let ArenaExprKind::Field { base, name } = arena.arena.expr_kind(callee) else {
         return None;
     };
     let name = name.as_str();
     let name: &str = name.as_ref();
-    let ArenaExprKind::Ident(receiver) = arena.arena.expr(base).kind else {
+    let ArenaExprKind::Ident(receiver) = arena.arena.expr_kind(base) else {
         return None;
     };
     let collection = match ty {
@@ -8121,7 +8245,7 @@ mod pipeline_flow_complexity_tests {
             .arena
             .arena
             .stmt_ids(parsed.arena.statements)
-            .find_map(|stmt| match parsed.arena.arena.stmt(stmt).kind {
+            .find_map(|stmt| match parsed.arena.arena.stmt_kind(stmt) {
                 ArenaStmtKind::PureDef(definition) => {
                     Some(parsed.arena.arena.function_def(definition).body)
                 }
@@ -8227,7 +8351,7 @@ mod assignment_binding_identity_tests {
             };
             checker
                 .latent_stream_error_spans
-                .insert(program.arena.expr(expression).span);
+                .insert(program.arena.expr_span(expression));
             checker.boundary.context_scope_depths.push(1);
             checker.push_scope();
             checker.push_scope();
@@ -8281,7 +8405,7 @@ mod assignment_binding_identity_tests {
             };
             checker
                 .latent_stream_error_spans
-                .insert(program.arena.expr(expression).span);
+                .insert(program.arena.expr_span(expression));
             checker.boundary.context_scope_depths.push(1);
             checker.push_scope();
             checker.current_scope_mut().insert(target_name, active);
@@ -8337,7 +8461,7 @@ mod reader_binding_identity_tests {
         let ArenaStmtKind::Let {
             initializer: ArenaExprOrRun::Expr(expression),
             ..
-        } = program.arena.stmt(statement).kind
+        } = program.arena.stmt_kind(statement)
         else {
             panic!("expected let initializer expression");
         };
@@ -8380,7 +8504,7 @@ mod reader_binding_identity_tests {
         program.symbol_owner().with_current(|| {
             let mut checker = checker(program);
             for statement in &statements[..2] { checker.check_stmt_arena(program, source, *statement); }
-            let origin = program.arena.stmt(statements[0]).span;
+            let origin = program.arena.stmt_span(statements[0]);
             let shared = checker.type_constraints.fresh(origin);
             for name in [Name::intern("left"), Name::intern("right")] { checker.current_scope_mut().get_mut(&name).unwrap().ty = shared.clone(); }
             let facts = checker.infer_condition_narrowings_arena(program, initializer_expr(program, statements[2]));
@@ -8409,13 +8533,13 @@ mod reader_binding_identity_tests {
             checker.check_stmt_arena(program, source, statements[0]);
             let name = Name::intern("subject");
             let condition = initializer_expr(program, statements[1]);
-            let unresolved = checker.type_constraints.fresh(program.arena.expr(condition).span);
+            let unresolved = checker.type_constraints.fresh(program.arena.expr_span(condition));
             checker.current_scope_mut().get_mut(&name).unwrap().ty = unresolved.clone();
             let facts = checker.infer_condition_narrowings_arena(program, condition);
             assert_eq!(facts.when_true.len(), 1);
             assert!(facts.when_false.is_empty());
             let Type::Inference(variable) = unresolved else { unreachable!() };
-            assert_eq!(facts.when_true[0].refinement, crate::sema::check::proof::Refinement::NonNull { source: variable, subject: program.arena.expr(condition).span, comparison: program.arena.expr(condition).span });
+            assert_eq!(facts.when_true[0].refinement, crate::sema::check::proof::Refinement::NonNull { source: variable, subject: program.arena.expr_span(condition), comparison: program.arena.expr_span(condition) });
             let absent = checker.infer_condition_narrowings_arena(program, initializer_expr(program, statements[2]));
             assert!(absent.when_true.is_empty());
             assert_eq!(absent.when_false, facts.when_true);
@@ -8461,7 +8585,7 @@ mod reader_binding_identity_tests {
             checker.current_scope_mut().insert(target_name, decoy);
 
             let call = initializer_expr(program, statements[2]);
-            let ArenaExprKind::Call { callee, .. } = program.arena.expr(call).kind else {
+            let ArenaExprKind::Call { callee, .. } = program.arena.expr_kind(call) else {
                 panic!("expected call initializer");
             };
 
@@ -8503,7 +8627,7 @@ mod reader_binding_identity_tests {
             }));
             assert!(!checker
                 .selected_function_calls
-                .contains_key(&program.arena.expr(expression).span));
+                .contains_key(&program.arena.expr_span(expression)));
         });
     }
 
@@ -8532,7 +8656,7 @@ mod reader_binding_identity_tests {
             }));
             assert!(!checker
                 .selected_function_calls
-                .contains_key(&program.arena.expr(call).span));
+                .contains_key(&program.arena.expr_span(call)));
         });
     }
 
@@ -8550,7 +8674,7 @@ mod reader_binding_identity_tests {
             .next()
             .unwrap();
         assert!(matches!(
-            program.arena.stmt(tail).kind,
+            program.arena.stmt_kind(tail),
             ArenaStmtKind::TailBareIdent(name) if name == Name::intern("target")
         ));
 
@@ -8617,7 +8741,7 @@ mod structural_input_tests {
             assert!(scheme.callable().is_quantified());
             assert!(scheme.callable().requirements().conversion_parameters.is_empty());
             if matches!(success, Type::Stream(_)) {
-                let crate::syntax::arena::ArenaStmtKind::ProcDef(definition) = parsed.arena.arena.stmt(parsed.arena.statement_ids().next().unwrap()).kind else { unreachable!() };
+                let crate::syntax::arena::ArenaStmtKind::ProcDef(definition) = parsed.arena.arena.stmt_kind(parsed.arena.statement_ids().next().unwrap()) else { unreachable!() };
                 let block = parsed.arena.arena.function_def(definition).body;
                 let returned = parsed.arena.arena.stmt_ids(parsed.arena.arena.block(block).statements).last().unwrap();
                 assert_eq!(checked.resource_transfer(crate::sema::check::ResourceTransferSite::Return(returned)), Some(true), "{form}");
@@ -8929,7 +9053,7 @@ mod capture_stream_pull_tests {
             let checked = Checker::check_arena(&parsed.arena, &source);
             assert!(!checked.diagnostics.iter().any(|diagnostic| diagnostic.severity == Severity::Error), "{source}\n{:?}", checked.diagnostics);
             let definition = parsed.arena.arena.stmt_ids(parsed.arena.statements).find_map(|statement| {
-                let ArenaStmtKind::ProcDef(definition) = parsed.arena.arena.stmt(statement).kind else { return None };
+                let ArenaStmtKind::ProcDef(definition) = parsed.arena.arena.stmt_kind(statement) else { return None };
                 let definition = parsed.arena.arena.function_def(definition);
                 (definition.name.as_str() == "captured").then_some(definition)
             }).unwrap();
@@ -9110,7 +9234,7 @@ shared = wrapper(failing(initial))
                 let checked = Checker::check_arena(&parsed.arena, &source);
                 assert!(!checked.diagnostics.iter().any(|diagnostic| diagnostic.severity == Severity::Error), "{source}\n{:?}", checked.diagnostics);
                 let definition = parsed.arena.arena.stmt_ids(parsed.arena.statements).find_map(|statement| {
-                    let ArenaStmtKind::ProcDef(definition) = parsed.arena.arena.stmt(statement).kind else { return None };
+                    let ArenaStmtKind::ProcDef(definition) = parsed.arena.arena.stmt_kind(statement) else { return None };
                     let definition = parsed.arena.arena.function_def(definition);
                     (definition.name.as_str() == "captured").then_some(definition)
                 }).unwrap();
@@ -9263,4 +9387,134 @@ mod compound_assignment_inference_tests {
         }
     }
 
+}
+
+#[cfg(test)]
+mod flow_memo_tests {
+    use super::{
+        ArenaChild, Checker, ControlFlow, FlowFacts, FlowMemo, StmtId, StreamCardinalityCache,
+        stmt_control_flow_walk,
+    };
+    use crate::sema::check::stream_origins::StreamFlow;
+    use crate::sema::check::{CheckOptions, ResolvedBindings};
+    use crate::source::SourceId;
+    use crate::syntax::arena::{ArenaProgram, SugarView};
+    use crate::syntax::parser::Parser;
+    use std::sync::Arc;
+
+    const SOURCE: &str = "var n = 0
+if n > 1 {
+    return
+}
+for i in [1, 2] {
+    if i == 1 {
+        continue
+    }
+    let v = loop {
+        if i > 1 {
+            break i
+        }
+    }
+    n += v
+}
+while true {
+    if n > 5 {
+        break
+    }
+    n += 1
+}
+return
+for j in [3] {
+    let w = loop {
+        break j
+    }
+}
+";
+
+    fn child_statements(arena: &ArenaProgram, id: StmtId) -> Vec<StmtId> {
+        let mut children = Vec::new();
+        arena.arena.for_each_stmt_child(id, SugarView::Core, |child| match child {
+            ArenaChild::Stmt(stmt) => children.push(stmt),
+            ArenaChild::Block(block) => {
+                children.extend(arena.arena.stmt_ids(arena.arena.block(block).statements));
+            }
+            _ => {}
+        });
+        children
+    }
+
+    fn visit(
+        arena: &ArenaProgram,
+        id: StmtId,
+        memo: &mut FlowMemo,
+        memoized: &StreamCardinalityCache,
+        fresh: &StreamCardinalityCache,
+        checked: &mut usize,
+    ) -> ControlFlow {
+        memo.begin();
+        for child in child_statements(arena, id) {
+            visit(arena, child, memo, memoized, fresh, checked);
+        }
+        let flow = stmt_control_flow_walk(
+            arena,
+            id,
+            &FlowFacts { memo: memo.view(), cardinality_cache: Some(memoized), ..FlowFacts::AST_ONLY },
+        );
+        let walked = stmt_control_flow_walk(
+            arena,
+            id,
+            &FlowFacts { cardinality_cache: Some(fresh), ..FlowFacts::AST_ONLY },
+        );
+        assert_eq!(format!("{flow:?}"), format!("{walked:?}"), "{:?}", arena.arena.stmt_span(id));
+        *checked += 1;
+        memo.finish(id, flow);
+        flow
+    }
+
+    #[test]
+    fn nested_statements_reuse_finished_child_flows() {
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), SOURCE);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let arena = &parsed.arena;
+        let (memoized, fresh) = (StreamCardinalityCache::default(), StreamCardinalityCache::default());
+        let mut memo = FlowMemo::default();
+        let mut checked = 0;
+        let flows = arena
+            .arena
+            .stmt_ids(arena.statements)
+            .map(|stmt| visit(arena, stmt, &mut memo, &memoized, &fresh, &mut checked))
+            .collect::<Vec<_>>();
+        assert!(checked > flows.len());
+        assert!(memo.entries.is_empty() && memo.retained.is_empty() && memo.open.is_empty());
+        let completing = flows.iter().map(|flow| flow.completes).collect::<Vec<_>>();
+        assert_eq!(completing, [true, true, true, true, false, true]);
+        assert!(
+            memoized.flow_visits.get() < fresh.flow_visits.get(),
+            "{} memoized expression visits against {} walked",
+            memoized.flow_visits.get(),
+            fresh.flow_visits.get()
+        );
+    }
+
+    #[test]
+    fn checker_stream_flow_matches_a_fresh_walk() {
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), SOURCE);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let program = &parsed.arena;
+        let statements = program.arena.stmt_ids(program.statements).collect::<Vec<_>>();
+        program.symbol_owner().with_current(|| {
+            let mut checker = Checker::new(CheckOptions::default());
+            checker.resolved_bindings = Arc::new(ResolvedBindings::collect(program));
+            let mut ended = false;
+            for statement in statements {
+                checker.check_stmt_arena(program, SOURCE, statement);
+                let flow = stmt_control_flow_walk(program, statement, &checker.checked_flow_facts());
+                ended |= !flow.completes;
+                assert_eq!(checker.boundary.stream_flow == StreamFlow::Dead, ended);
+            }
+            assert!(ended);
+            let memo = &checker.stream_origin_inputs.flow_memo;
+            assert!(memo.entries.is_empty() && memo.retained.is_empty() && memo.open.is_empty());
+        });
+    }
 }

@@ -487,6 +487,18 @@ pure general_numeric_prefix(line: Str, opts: SortOptions) -> Str {
 }
 
 ## Key positions have suffix modifiers, so read the leading decimal field number directly.
+pure leading_integer(text: Str, decimal_point: Str, thousands_separator: Bytes) -> Int? {
+  let found = rx"^[0-9]{1,18}".find(text)
+  return null when found.is_empty()
+  let end = found[0].end
+  if end < text.byte_len() {
+    return null when rx"^[0-9]".matches(text.byte_slice(end, length: 1))
+    return null when text.byte_slice(end, length: decimal_point.byte_len()) == decimal_point
+    return null when thousands_separator.len() == 1 and text.byte_at(end) == thousands_separator.byte_at(0)
+  }
+  if let Ok(number) = found[0].text.parse_int_decimal() { number } else { null }
+}
+
 pure key_index(spec: Str) -> Int {
   let segment = spec.split(",").get(0) ?? "1"
   let input = bytes.from_text(segment)
@@ -1195,21 +1207,74 @@ pure sort_record_plan(opts: SortOptions, has_key: Bool) -> SortRecordPlan {
 pure sort_records(records: List[SortRecord], opts: SortOptions, plan: SortRecordPlan) -> List[SortRecord] {
   let unique_input = if opts.unique { records |> unique-by . } else { records }
   return unique_input when opts.merge
+  if plan.last_resort and ! opts.blank and ! opts.fold_case and ! opts.dictionary and ! opts.ignore_nonprinting and
+    (opts.thousands_separator.len() != 1 or ! is_ascii_digit(opts.thousands_separator.byte_at(0) ?? 0)) {
+    let whole_numeric = ! plan.has_key and plan.mode.numeric
+    let delimiter = sort_delimiter(opts)
+    let field = if plan.has_key and opts.key.len() == 1 { key_index(opts.key[0]) } else { -1 }
+    let field_spec = f"{field + 1}"
+    let field_numeric = field >= 0 and delimiter.byte_len() == 1 and plan.key_modes[0].mode.numeric and
+      opts.key[0] in [f"{field_spec},{field_spec}", f"{field_spec},{field_spec}n", f"{field_spec}n,{field_spec}", f"{field_spec}n,{field_spec}n"]
+    if whole_numeric or field_numeric {
+      var valid = true
+      let ordered = collect {
+        for record in unique_input {
+          guard let raw = record.text else { valid = false; break }
+          let key = if field_numeric { raw.split(delimiter).get(field) ?? "" } else { raw }
+          if let number = leading_integer(key, opts.decimal_point, opts.thousands_separator) {
+            yield {record: record, key: {primary: number, raw: raw}}
+          } else { valid = false; break }
+        }
+      }
+      if valid { return [entry.record for entry in ordered |> sort-by(desc: opts.reverse) .key] }
+    }
+  }
   ## UTF-8 string order matches raw byte order only when every record is valid UTF-8.
   if plan.plain_whole_line {
     var all_text = true
-    let ordered: List[SortRecordOrder] = collect {
-      for record in unique_input {
-        if let text = record.text {
-          yield {record: record, key: text}
-        } else {
-          all_text = false
-          break
-        }
-      }
+    for record in unique_input {
+      guard record.text != null else { all_text = false; break }
     }
     if all_text {
-      return [entry.record for entry in ordered |> sort-by(desc: opts.reverse) .key]
+      return unique_input |> sort-by(desc: opts.reverse) { |record| record.text ?? "" }
+    }
+  }
+  if plan.last_resort and ! opts.reverse and plan.has_key and opts.key.len() == 1 and
+    ! opts.blank and ! opts.fold_case and ! opts.dictionary and ! opts.ignore_nonprinting and
+    ! plan.mode.month and ! plan.mode.human_numeric and ! plan.mode.general_numeric and
+    ! plan.mode.version and ! plan.mode.numeric {
+    let spec = opts.key[0]
+    let field = key_index(spec)
+    let delimiter = sort_delimiter(opts)
+    if field >= 0 and spec == f"{field + 1},{field + 1}" and delimiter.byte_len() == 1 {
+      var all_text = true
+      for record in unique_input {
+        guard record.text != null else { all_text = false; break }
+      }
+      if all_text {
+        let ordered = collect {
+          for record in unique_input {
+            let raw = record.text ?? ""
+            yield {record: record, key: {primary: raw.split(delimiter).get(field) ?? "", raw: raw}}
+          }
+        }
+        return [entry.record for entry in ordered |> sort-by .key]
+      }
+    }
+  }
+  if plan.last_resort and ! opts.reverse {
+    var all_text = true
+    for record in unique_input {
+      guard record.text != null else { all_text = false; break }
+    }
+    if all_text {
+      let primary_plan = {...plan, last_resort: false}
+      let ordered = collect {
+        for record in unique_input {
+          yield {record: record, key: {primary: sort_record_order(record, opts, primary_plan), raw: record.text ?? ""}}
+        }
+      }
+      return [entry.record for entry in ordered |> sort-by .key]
     }
   }
   let ordered: List[SortRecordOrder] = collect {
@@ -1259,7 +1324,7 @@ pure input_records(input: Bytes, zero_terminated: Bool) -> List[SortRecord] {
     let delimiter = if zero_terminated { "\0" } else { "\n" }
     let parts = text.split(delimiter)
     let count = parts.len() - (if input.byte_at(input.len() - 1) == separator { 1 } else { 0 })
-    return [{bytes: bytes.from_text(parts[index]), text: parts[index]} for index in range(count)]
+    return [{bytes: bytes.from_text(part), text: part} for part in parts[..count]]
   }
   var start = 0
   var at = 0
@@ -2299,7 +2364,7 @@ proc merge_sort_batched(inputs: List[SortInput], root: FsRoot, opts: SortOptions
 
 proc buffered_sort(inputs: List[SortInput], opts: SortOptions, buffer_size: Int, has_key: Bool, output: Path, has_output: Bool) [fs, io, env, process, error] {
   let compress = startable_compress_program(opts.compress_program)
-  var temp_root = null
+  var temp_root: FsRoot? = null
   defer { if let root = temp_root { root.close() } }
 
   let requested_limit = if buffer_size == 0 { 9223372036854775807 } else { buffer_size }

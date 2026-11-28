@@ -258,7 +258,7 @@ export pure apply_captured_usage(table: MountTable, captured: List[CapturedUsage
 }
 
 ## Reads the mount table; `include_usage` also queries capacity for eligible local mounts.
-export proc collect(root: FsRoot, include_usage: Bool = false) [fs, error] -> MountTable {
+export proc collect(root: FsRoot, include_usage = false) [fs, error] -> MountTable {
   var issues: List[src.Issue] = []
   let mount_source = src.read_source_text(root, p"proc/self/mountinfo", max_bytes: 4194304)
   var mounts: List[MountEntry] = []
