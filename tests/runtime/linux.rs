@@ -85,6 +85,36 @@ fn write_cgroup_control(path: &Path, content: &str) -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn xsh_keeps_cancellation_handlers_until_process_exit() {
+    let output = Command::new("strace")
+        .args(["-e", "trace=rt_sigaction"])
+        .arg(cargo_env!("CARGO_BIN_EXE_xsh"))
+        .arg("--startup")
+        .output();
+    let output = match output {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipped: strace is unavailable");
+            return;
+        }
+        result => result.expect("trace xsh signal dispositions"),
+    };
+    let trace = String::from_utf8(output.stderr).expect("decode strace output");
+    if !output.status.success() && trace.contains("ptrace") && trace.contains("Operation not permitted") {
+        eprintln!("skipped: ptrace is unavailable: {trace}");
+        return;
+    }
+
+    assert!(output.status.success(), "{trace}");
+    for signal in ["SIGINT", "SIGTERM"] {
+        let change = format!("rt_sigaction({signal}, {{sa_handler=");
+        let changes: Vec<_> = trace.lines().filter_map(|line| line.strip_prefix(&change)).collect();
+        assert_eq!(changes.len(), 1, "expected only the handler installation for {signal}\n{trace}");
+        assert!(changes[0].starts_with("0x"), "{trace}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn xsht_syscall_trace_includes_summary_when_ptrace_available() {
     let output = Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
         .args([

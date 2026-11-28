@@ -23,7 +23,8 @@ ambiguous; `xsh SCRIPT -- ARGS...` is also accepted.
 pub fn main() -> ExitCode {
     clear_cancellation_request();
     let _signal_guard = match install_cancellation_signal_handlers() {
-        Ok(guard) => guard,
+        // Restoring the old dispositions before process exit can let a late signal replace the exit status.
+        Ok(guard) => std::mem::ManuallyDrop::new(guard),
         Err(error) => {
             eprintln!("xsh: failed to install signal handlers: {error}");
             return ExitCode::from(2);
