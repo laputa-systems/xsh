@@ -53,19 +53,19 @@ test test_sqlite_transactions_and_aliases {
   with db = sqlite.memory()? {
     let _ = db.execute("CREATE TABLE item (value INTEGER)")?
     assert ! db.in_transaction()?
-    db.begin(mode: .Immediate)?
+    db.begin(mode: .Immediate)
     assert db.in_transaction()?
     assert db.begin() is Err(_)
     let _ = db.execute("INSERT INTO item VALUES (1)")?
-    db.rollback()?
+    db.rollback()
     assert ! db.in_transaction()?
     assert db.query("SELECT value FROM item")?.rows == []
-    db.begin()?
+    db.begin()
     let _ = db.execute("INSERT INTO item VALUES (2)")?
-    db.commit()?
+    db.commit()
     assert sqlite_rows(db.query("SELECT value FROM item")?.rows, [[2]])
     let alias = db
-    db.close()?
+    db.close()
     assert alias.query("SELECT 1") is Err(SqliteError.Closed {..})
   }
 }
@@ -76,7 +76,7 @@ test test_sqlite_persists_and_rolls_back_scope { |ctx|
   with db = sqlite.open(file)? {
     let _ = db.execute("CREATE TABLE item (value INTEGER)")?
     let _ = db.execute("INSERT INTO item VALUES (1)")?
-    db.begin()?
+    db.begin()
     let _ = db.execute("INSERT INTO item VALUES (2)")?
   }
   with db = sqlite.open(file, mode: .ReadWrite)? {
@@ -92,11 +92,11 @@ test test_sqlite_failed_commit_keeps_transaction_open {
   with db = sqlite.memory()? {
     let _ = db.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)")?
     let _ = db.execute("CREATE TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)")?
-    db.begin()?
+    db.begin()
     let _ = db.execute("INSERT INTO child VALUES (1)")?
     assert db.commit() is Err(SqliteError.Constraint {..})
     assert db.in_transaction()?
-    db.rollback()?
+    db.rollback()
     assert ! db.in_transaction()?
   }
 }
@@ -123,12 +123,12 @@ test test_sqlite_write_lock_timeout_and_recovery { |ctx|
   with first = sqlite.open(file)? {
     let _ = first.execute("CREATE TABLE item (value INTEGER)")?
     with second = sqlite.open(file, busy_timeout: 0ms)? {
-      first.begin(mode: .Immediate)?
+      first.begin(mode: .Immediate)
       assert second.begin(mode: .Immediate) is Err(SqliteError.Busy {..})
-      first.rollback()?
-      second.begin(mode: .Immediate)?
+      first.rollback()
+      second.begin(mode: .Immediate)
       let _ = second.execute("INSERT INTO item VALUES (9)")?
-      second.commit()?
+      second.commit()
       assert sqlite_rows(first.query("SELECT value FROM item")?.rows, [[9]])
     }
   }
@@ -137,19 +137,19 @@ test test_sqlite_write_lock_timeout_and_recovery { |ctx|
 test test_sqlite_caught_error_does_not_abort_transaction {
   with db = sqlite.memory()? {
     let _ = db.execute("CREATE TABLE item (value INTEGER UNIQUE)")?
-    db.begin()?
+    db.begin()
     let _ = db.execute("INSERT INTO item VALUES (1)")?
     assert db.execute("INSERT INTO item VALUES (1)") is Err(SqliteError.Constraint {..})
     assert db.in_transaction()?
     let _ = db.execute("INSERT INTO item VALUES (2)")?
-    db.commit()?
+    db.commit()
     assert sqlite_rows(db.query("SELECT value FROM item ORDER BY value")?.rows, [[1], [2]])
   }
 }
 
 proc sqlite_early_return(file: Path) [fs, error] -> Result[Int] {
   with db = sqlite.open(file)? {
-    db.begin()?
+    db.begin()
     let _ = db.execute("INSERT INTO item VALUES (8)")?
     return 8
   }
@@ -249,7 +249,7 @@ db.close()?
 
 proc sqlite_fails_after_write(file: Path) [fs, error] {
   with db = sqlite.open(file)? {
-    db.begin()?
+    db.begin()
     let _ = db.execute("INSERT INTO item VALUES (3)")?
     let _ = db.execute("INSERT INTO missing VALUES (1)")?
   }
@@ -271,7 +271,7 @@ test test_sqlite_repeated_close_releases_connections {
   for _ in range(512) {
     with db = sqlite.memory()? {
       assert db.query("SELECT 1")?.rows[0][0] == 1
-      db.close()?
+      db.close()
     }
   }
 }
