@@ -221,7 +221,7 @@ test test_sqlite_file_paths_follow_scoped_working_directory { |ctx|
       let _ = db.execute("CREATE TABLE item (value INTEGER)")?
     }
     if system.uname()?.sysname == "Linux" {
-      let raw = Path.parse_bytes(b"db-\xff.sqlite")?
+      let raw = b"db-\xff.sqlite" as Path
       with db = sqlite.open(raw)? {
         let _ = db.execute("CREATE TABLE marker (value INTEGER)")?
       }
