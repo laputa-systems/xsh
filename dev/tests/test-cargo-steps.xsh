@@ -1,5 +1,5 @@
-use fixtures
 use cargo_steps
+use fixtures
 use stage as stages
 
 const musl_host = "x86_64-unknown-linux-musl"
