@@ -32,16 +32,16 @@ test test_sqlite_binds_values_without_interpreting_text {
     let result = db.query("SELECT value FROM item ORDER BY rowid")?
     assert sqlite_rows(result.rows, [[text], [null], [b"\x00\xff"], [b""], [""], [1]])
     assert sqlite_rows(db.query("SELECT ?2, ?2, ?1", [11, 22])?.rows, [[22, 22, 11]])
-    assert db.query("SELECT ?", []) is Err(SqliteError.InvalidArgument {..})
-    assert db.query("SELECT 1", [1]) is Err(SqliteError.InvalidArgument {..})
-    assert db.query("SELECT :named", [1]) is Err(SqliteError.InvalidArgument {..})
+    assert db.query("SELECT ?", []) is Err(.InvalidArgument {..})
+    assert db.query("SELECT 1", [1]) is Err(.InvalidArgument {..})
+    assert db.query("SELECT :named", [1]) is Err(.InvalidArgument {..})
   }
 }
 
 test test_sqlite_statement_checks_happen_before_execution {
   with db = sqlite.memory()? {
     let _ = db.execute("CREATE TABLE item (value INTEGER)")?
-    assert db.execute("INSERT INTO item VALUES (1) RETURNING value") is Err(SqliteError.InvalidArgument {..})
+    assert db.execute("INSERT INTO item VALUES (1) RETURNING value") is Err(.InvalidArgument {..})
     assert db.query("SELECT value FROM item")?.rows == []
     assert sqlite_rows(db.query("INSERT INTO item VALUES (2), (3) RETURNING value")?.rows, [[2], [3]])
     assert db.execute("DELETE FROM item; DELETE FROM item") is Err(_)
@@ -66,7 +66,7 @@ test test_sqlite_transactions_and_aliases {
     assert sqlite_rows(db.query("SELECT value FROM item")?.rows, [[2]])
     let alias = db
     db.close()
-    assert alias.query("SELECT 1") is Err(SqliteError.Closed {..})
+    assert alias.query("SELECT 1") is Err(.Closed {..})
   }
 }
 
@@ -83,9 +83,9 @@ test test_sqlite_persists_and_rolls_back_scope { |ctx|
     assert sqlite_rows(db.query("SELECT value FROM item")?.rows, [[1]])
   }
   with db = sqlite.open(file, mode: .ReadOnly)? {
-    assert db.execute("INSERT INTO item VALUES (3)") is Err(SqliteError.Open {..})
+    assert db.execute("INSERT INTO item VALUES (3)") is Err(.Open {..})
   }
-  assert sqlite.open(fp"{dir}/missing", mode: .ReadOnly) is Err(SqliteError.Open {..})
+  assert sqlite.open(fp"{dir}/missing", mode: .ReadOnly) is Err(.Open {..})
 }
 
 test test_sqlite_failed_commit_keeps_transaction_open {
@@ -94,7 +94,7 @@ test test_sqlite_failed_commit_keeps_transaction_open {
     let _ = db.execute("CREATE TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)")?
     db.begin()
     let _ = db.execute("INSERT INTO child VALUES (1)")?
-    assert db.commit() is Err(SqliteError.Constraint {..})
+    assert db.commit() is Err(.Constraint {..})
     assert db.in_transaction()?
     db.rollback()
     assert ! db.in_transaction()?
@@ -110,10 +110,10 @@ test test_sqlite_closed_scope_and_external_process { |ctx|
     let _ = db.execute("INSERT INTO item VALUES (7)")?
     db
   }?
-  assert stale.query("SELECT 1") is Err(SqliteError.Closed {..})
+  assert stale.query("SELECT 1") is Err(.Closed {..})
   with db = sqlite.open(file)? {
     assert sqlite_rows(db.query("SELECT value FROM item")?.rows, [[7]])
-    assert stale.query("SELECT 1") is Err(SqliteError.Closed {..})
+    assert stale.query("SELECT 1") is Err(.Closed {..})
   }
 }
 
@@ -124,7 +124,7 @@ test test_sqlite_write_lock_timeout_and_recovery { |ctx|
     let _ = first.execute("CREATE TABLE item (value INTEGER)")?
     with second = sqlite.open(file, busy_timeout: 0ms)? {
       first.begin(mode: .Immediate)
-      assert second.begin(mode: .Immediate) is Err(SqliteError.Busy {..})
+      assert second.begin(mode: .Immediate) is Err(.Busy {..})
       first.rollback()
       second.begin(mode: .Immediate)
       let _ = second.execute("INSERT INTO item VALUES (9)")?
@@ -139,7 +139,7 @@ test test_sqlite_caught_error_does_not_abort_transaction {
     let _ = db.execute("CREATE TABLE item (value INTEGER UNIQUE)")?
     db.begin()
     let _ = db.execute("INSERT INTO item VALUES (1)")?
-    assert db.execute("INSERT INTO item VALUES (1)") is Err(SqliteError.Constraint {..})
+    assert db.execute("INSERT INTO item VALUES (1)") is Err(.Constraint {..})
     assert db.in_transaction()?
     let _ = db.execute("INSERT INTO item VALUES (2)")?
     db.commit()
@@ -169,7 +169,7 @@ test test_sqlite_early_return_rolls_back { |ctx|
 
 test test_sqlite_result_limit_and_deadline {
   with db = sqlite.memory()? {
-    assert db.query("SELECT zeroblob(16777217)") is Err(SqliteError.Limit {..})
+    assert db.query("SELECT zeroblob(16777217)") is Err(.Limit {..})
     let interrupted = within 50ms {
       db.query("WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x + 1 FROM n WHERE x < 1000000000) SELECT sum(x) FROM n")?
     }
@@ -209,7 +209,7 @@ proc sqlite_foreign() [fs, error] -> Result[SqliteDb] {
 test test_sqlite_rejects_foreign_evaluator_handle {
   let foreign = sqlite_foreign()?
   with local = sqlite.memory()? {
-    assert foreign.query("SELECT 1") is Err(SqliteError.Closed {..})
+    assert foreign.query("SELECT 1") is Err(.Closed {..})
     assert local.query("SELECT 1")?.rows[0][0] == 1
   }
 }
