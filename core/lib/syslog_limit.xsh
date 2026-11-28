@@ -50,7 +50,6 @@ export type Limiter = {
   senders: Map[Str, Slot],
   order: Map[Int, Str],
   tick: Int,
-  oldest: Int,
   global_allowed_at: Int,
   counters: Counters,
 }
@@ -81,7 +80,7 @@ export pure new_limiter(config: Config) -> Result[Limiter, Error] {
   for problem in problems {
     return Err(problem ?? error.failure("invalid limit")) when problem != null
   }
-  Ok({config: config, senders: {}, order: {}, tick: 0, oldest: 1, global_allowed_at: 0, counters: zero_counters()})
+  Ok({config: config, senders: {}, order: {}, tick: 0, global_allowed_at: 0, counters: zero_counters()})
 }
 
 pure clamp_time(now_us: Int) -> Int {
@@ -135,14 +134,15 @@ pure dropped(limiter: Limiter, reason: Reason) -> Admission {
 }
 
 pure evict_oldest(limiter: Limiter) -> Limiter {
-  var oldest = limiter.oldest
-  while oldest <= limiter.tick and oldest not in limiter.order { oldest += 1 }
-  return limiter when oldest > limiter.tick
-  var senders = limiter.senders
-  var order = limiter.order
-  senders = senders.remove(order[oldest])
-  order = order.remove(oldest)
-  {...limiter, senders: senders, order: order, oldest: oldest + 1, counters.evicted_senders: limiter.counters.evicted_senders + 1}
+  for entry in limiter.order {
+    return {
+      ...limiter,
+      senders: limiter.senders.remove(entry.value),
+      order: limiter.order.remove(entry.key),
+      counters.evicted_senders: limiter.counters.evicted_senders + 1,
+    }
+  }
+  limiter
 }
 
 pure admitted(limiter: Limiter, key: Str, known: Bool, sender_allowed_at: Int, global_allowed_at: Int) -> Admission {

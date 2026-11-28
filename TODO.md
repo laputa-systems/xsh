@@ -192,15 +192,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-199 · P2 · syslogd sender eviction scans every historical sequence number
-
-- **Area:** Core
-- **Where:** `core/lib/syslog_limit.xsh:137-145` (`evict_oldest`), `core/lib/syslog_limit.xsh:147-166` (`admitted`), `core/syslogd.xsh` receive loop, `core/tests/test-syslog-limit.xsh`
-- **Problem:** The limiter keeps at most 256 senders, ordered by a monotonically increasing `tick`. A known sender's re-admission removes its old tick and inserts a new one, but the `oldest` cursor moves only during eviction. With a stable set of 256 active senders the gap between `oldest` and the oldest live tick grows with all accepted traffic, and the next new sender makes `evict_oldest` step through every missing number: about one million iterations after one million accepted messages (external algorithmic model, not a measured XSH run). The scan runs inside the synchronous receive loop, so one eviction can stall reception. Memory stays bounded; per-message work does not. Existing tests cover capacity, eviction order, churn and rate accounting but not a long gap before eviction.
-- **Recommendation:** Choose the eviction victim from the live entries instead of the historical range: take the minimum key of `order` (at most 256 entries) or the first entry of an ordered map if XSH provides one, and drop the `oldest` cursor. Add a test that fills the table, re-admits the same senders many times, then admits a new sender, and asserts that the true least-recently-used sender is evicted with work bounded by the live table size (for example by exposing the step count to the test, not by timing). Keep the existing accounting, rate and churn tests.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-148 · P3 · The checker rejects validated callable returns inside collections
 
 - **Area:** Checker

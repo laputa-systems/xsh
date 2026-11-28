@@ -126,6 +126,21 @@ test test_sender_table_stays_bounded_under_churn_and_evicts_the_least_recently_u
   assert l.counters.evicted_senders == 1 + 3000
 }
 
+test test_eviction_after_a_long_gap_takes_the_least_recently_used_live_sender {
+  var l = limit.new_limiter(limit.Config(sender_rate: 1000, sender_burst: 1000, global_rate: limit.MAX_RATE, global_burst: limit.MAX_BURST))?
+  for pid in range(limit.MAX_SENDERS) { l = limit.admit(l, plain(1, pid), pid).limiter }
+  l = limit.admit(l, plain(1, 0), 1000).limiter
+  let gap = 1000000000000
+  let order = {[entry.key + gap]: entry.value for entry in l.order}
+  let senders = {[entry.key]: {...entry.value, tick: entry.value.tick + gap} for entry in l.senders}
+  l = {...l, senders: senders, order: order, tick: l.tick + gap}
+  let admitted = limit.admit(l, plain(2, 0), 2000)
+  assert admitted.accepted
+  l = admitted.limiter
+  assert l.counters.evicted_senders == 1 and l.senders.len() == limit.MAX_SENDERS and l.order.len() == limit.MAX_SENDERS
+  assert "1:1" not in l.senders and "1:0" in l.senders and "1:2" in l.senders and "2:0" in l.senders
+}
+
 test test_a_busy_sender_survives_churn_by_others {
   var l = limit.new_limiter(limit.Config(sender_rate: 1000, sender_burst: 1000, global_rate: limit.MAX_RATE, global_burst: limit.MAX_BURST))?
   for pid in range(1500) {
