@@ -164,7 +164,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
         gnu.error("--show is not supported on this system")
         exit 1
       }
-    
+
       ul_io.write_bytes(bytes.concat([mount.mounted_on.bytes(), b"\n"]))
     } else {
       gnu.error("--show is not supported on this system")
