@@ -48,6 +48,15 @@ linux` runs the Rust and native Linux suite, including the privileged tests,
 inside the image pinned by `Dockerfile.test` and `dev/images.lock`; it needs a
 working Docker daemon and downloads that image on first use.
 
+The verification commands drive the `docker` CLI, so any engine serving the
+Docker Engine API works. Development hosts run
+[ctrs](https://github.com/laputa-systems/ctrs) instead of dockerd: start it as
+its [OpenRC service](https://github.com/laputa-systems/ctrs/blob/main/docs/openrc.md)
+and set `DOCKER_HOST=unix:///run/ctrs/docker.sock`. The full `cargo dev test
+linux` suite passed on ctrs `96ffc26`, and the `lane/root-native` and
+`lane/namespace-native` gates on ctrs `ee9fec6`, with the results Docker 29
+gives.
+
 Use `cargo dev gate PATH...` for the narrowest check owned by changed paths.
 `cargo dev gate --plan PATH...` lists the selected cases without building or
 starting Docker. `cargo dev gate --full` is the full local integration gate for
