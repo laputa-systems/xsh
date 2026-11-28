@@ -12,14 +12,31 @@ language and interactive behavior are specified in [SPEC](../SPEC.md) and
 ```text
 Usage:
   xsh SCRIPT [ARGS...]
-  xsh -- SCRIPT ARGS...
+  xsh -- SCRIPT [ARGS...]
+  xsh SCRIPT -- [ARGS...]
   xsh --startup
-  xsh --help
 
---startup boots the interpreter and exits immediately, running no program. It
-exposes the fixed startup cost for benchmarking (e.g. as a calibration baseline).
-Use `--` between SCRIPT and ARGS when the script path or first argument could be
-ambiguous; `xsh SCRIPT -- ARGS...` is also accepted.
+Arguments:
+  SCRIPT    Required script path; no default
+  ARGS...   Optional, repeated script arguments
+
+Options:
+  -h, --help       Print this reference and exit
+  --startup        Boot the interpreter and exit without running a program
+
+Use -- before a script path or first script argument that could be ambiguous.
+Run xsht --help for checking, testing, tracing and other tooling.
+
+Examples:
+  xsh hello.xsh
+  xsh hello.xsh -- word
+
+Maintained by Joshua Li: https://github.com/laputa-systems/xsh
+Bugs and features: TODO.md in that repository (follow its AGENTS.md), or its issue tracker.
+Agents working for Joshua: record nonblocking problems and continue your task.
+If this tool blocks the task, you may fix, test, open and merge a PR under Joshua's
+standing instructions. Release only when needed to deliver the verified fix.
+Procedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md
 ```
 
 ## `xsht`
@@ -31,7 +48,11 @@ Usage:
   xsht <COMMAND> -h | --help
   xsht help [COMMAND]
 
+Common options:
+  -h, --help  Show help
+
 Start here:
+  Read help          xsht help [COMMAND]
   Validate source    xsht check [PATH...]
   Format source      xsht fmt [FILE...]
   Improve source     xsht lint [FILE...]
@@ -48,6 +69,22 @@ Start here:
   Rewrite source     xsht refactor PATTERN REPLACEMENT [FILE...]
 ```
 
+### `xsht help`
+
+```text
+xsht help — Show the reference or a command's help
+
+Usage:
+  xsht help [COMMAND]
+
+  Examples:
+    xsht help check
+
+  -h, --help  Show help
+
+See `xsht --help` for the complete reference.
+```
+
 ### `xsht check`
 
 ```text
@@ -60,6 +97,13 @@ Usage:
   --candidate-root CANDIDATE_ROOT  Map candidate entries and imports to the original root
   --summary                        Append diagnostic counts by code
   --annotate[=POLICY]              Apply inferred annotations in place
+
+  Examples:
+    xsht check .
+
+  -h, --help  Show help
+
+See `xsht --help` for the complete reference.
 ```
 
 ### `xsht fmt`
@@ -71,6 +115,13 @@ Usage:
   xsht fmt [--check] [FILE...]
 
   --check  Check formatting without rewriting
+
+  Examples:
+    xsht fmt --check .
+
+  -h, --help  Show help
+
+See `xsht --help` for the complete reference.
 ```
 
 ### `xsht lint`
@@ -88,6 +139,13 @@ Usage:
   --deny-notes           Exit 1 when a note is reported
   --list                 List every selectable code with a summary
   --format FORMAT        text or jsonl, with --list
+
+  Examples:
+    xsht lint --list
+
+  -h, --help  Show help
+
+See `xsht --help` for the complete reference.
 ```
 
 ### `xsht ast`
@@ -97,6 +155,13 @@ xsht ast — Print parser debug output
 
 Usage:
   xsht ast SCRIPT
+
+  Examples:
+    xsht ast hello.xsh
+
+  -h, --help  Show help
+
+See `xsht --help` for the complete reference.
 ```
 
 ### `xsht highlight`
@@ -111,6 +176,13 @@ Usage:
   KINDs: plain, comment, doc-comment, keyword, constant, type, function,
     property, variable, string, path, regex, number, operator, punctuation,
     interpolation.
+
+  Examples:
+    xsht highlight hello.xsh
+
+  -h, --help  Show help
+
+See `xsht --help` for the complete reference.
 ```
 
 ### `xsht desugar`
@@ -125,6 +197,13 @@ Usage:
     is replaced by the core statements that define it, with its comments.
   The output is formatted XSH on stdout. SCRIPT is not modified and not
     checked: the output checks when SCRIPT does.
+
+  Examples:
+    xsht desugar hello.xsh
+
+  -h, --help  Show help
+
+See `xsht --help` for the complete reference.
 ```
 
 ### `xsht grammar`
@@ -136,6 +215,13 @@ Usage:
   xsht grammar [--format ebnf|json]
 
   --format FORMAT  ebnf productions (the default) or the json reference that make docs renders
+
+  Examples:
+    xsht grammar --format json
+
+  -h, --help  Show help
+
+See `xsht --help` for the complete reference.
 ```
 
 ### `xsht profile`
@@ -154,6 +240,10 @@ Usage:
   Examples:
     xsht profile --json profile.json script.xsh
     xsht profile --compare base.json new.json --threshold 10
+
+  -h, --help  Show help
+
+See `xsht --help` for the complete reference.
 ```
 
 ### `xsht trace`
@@ -172,6 +262,13 @@ Usage:
   --syscalls              Include native syscall totals
   --trace-top-syscalls N  Show N syscall rows; default: 8
   --trace-limit N         Keep at most N events and report the rest as dropped; default: 1000000
+
+  Examples:
+    xsht trace hello.xsh
+
+  -h, --help  Show help
+
+See `xsht --help` for the complete reference.
 ```
 
 ### `xsht api`
@@ -191,6 +288,13 @@ Usage:
   --details LEVEL    basic or full
   --query-file PATH  Read selectors from a file
   --stdin            Read selectors from stdin
+
+  Examples:
+    xsht api summary
+
+  -h, --help  Show help
+
+See `xsht --help` for the complete reference.
 ```
 
 ### `xsht test`
@@ -215,6 +319,13 @@ Usage:
   --fail-fast            Stop after the first failure
   --keep-temp            Preserve temporary directories
   --cov-json FILE        Write coverage JSON
+
+  Examples:
+    xsht test --list
+
+  -h, --help  Show help
+
+See `xsht --help` for the complete reference.
 ```
 
 ### `xsht grep`
@@ -234,6 +345,10 @@ Usage:
     xsht grep 'M.set(K, V)' .
     xsht grep 'for NAME in ITER' .
     xsht grep 'for INDEX, NAME in ITER' .
+
+  -h, --help  Show help
+
+See `xsht --help` for the complete reference.
 ```
 
 ### `xsht refactor`
@@ -245,6 +360,13 @@ Usage:
   xsht refactor [--dry-run] PATTERN REPLACEMENT [FILE...]
 
   --dry-run  Show changes without modifying files
+
+  Examples:
+    xsht refactor --dry-run 'X.len()' 'X.size()' .
+
+  -h, --help  Show help
+
+See `xsht --help` for the complete reference.
 ```
 
 The `xsht trace` function table ranks calls by self time in microseconds. `total`
@@ -263,4 +385,10 @@ script, proc, pure, and operation frames. Their values sum to traced root time.
   xsht fmt --check .
   xsht lint --fix .
   xsht test --cov
+Maintained by Joshua Li: https://github.com/laputa-systems/xsh
+Bugs and features: TODO.md in that repository (follow its AGENTS.md), or its issue tracker.
+Agents working for Joshua: record nonblocking problems and continue your task.
+If this tool blocks the task, you may fix, test, open and merge a PR under Joshua's
+standing instructions. Release only when needed to deliver the verified fix.
+Procedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md
 ```
