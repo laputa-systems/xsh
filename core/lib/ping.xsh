@@ -708,7 +708,7 @@ proc ping_target(target: Target, plan: Plan, opts: Options) [net, process, env, 
 
 ## Run ping (`forced` is "any", or "ipv6" for ping6) over every destination in
 ## `argv` and end the script with the worst status.
-export proc execute(argv: List[Str], forced: Str) {
+export proc execute(argv: List[Str], forced: Str) [net, process, env, time, error, io] -> Result[Unit, Error] {
   let opts: Options = cli.applet(
     argv,
     {

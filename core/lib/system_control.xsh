@@ -25,7 +25,7 @@ export pure assignment(text: Str, config = false) -> Result[Assignment, Error] {
 }
 
 ## Parse all named configuration files before applying their assignments.
-export proc load_assignments(files: List[Path]) -> Result[List[Assignment], Error] {
+export proc load_assignments(files: List[Path]) [fs, error] -> Result[List[Assignment], Error] {
   var result: List[Assignment] = []
   for file in files {
     for line in file.read_lines()? {
@@ -38,13 +38,13 @@ export proc load_assignments(files: List[Path]) -> Result[List[Assignment], Erro
 }
 
 ## Preserve child exit codes and map signal deaths to shell status codes.
-export proc status_code(status: Status) -> Result[Int, Error] {
+export proc status_code(status: Status) [error] -> Result[Int, Error] {
   return status.exit_code() when status.exited()
   Ok(128 + status.signal_number()?)
 }
 
 ## Resolve an executable before any locking or session transition.
-export proc command(argv: List[Str], new_session = false, detach = false) -> Result[Command, Error] {
+export proc command(argv: List[Str], new_session = false, detach = false) [process, error] -> Result[Command, Error] {
   return Err(ControlError.Invalid("missing command")) when argv.is_empty()
   let executable = process.which(argv[0])?
   Ok(process.command_argv(executable, argv, new_session:, detach:))

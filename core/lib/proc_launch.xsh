@@ -15,7 +15,7 @@ export proc launch_status(command: Str) [process] -> Int {
 }
 
 ## Fail with the conventional launch status and diagnostic.
-export proc check_command(command: Str) [process, env] {
+export proc check_command(command: Str) [process, env] -> Result[Unit, Error] {
   let status = launch_status(command)
   if status != 0 {
     let reason = if status == 127 { "No such file or directory" } else { "Permission denied" }

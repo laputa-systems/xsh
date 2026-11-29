@@ -5,33 +5,33 @@ use fat_geometry as geom
 export type Loaded = {layout: geom.Layout, boot: Bytes}
 
 ## Check image kind before interpreting any bytes.
-export proc regular(image: Path) -> Result[Int, Error] {
+export proc regular(image: Path) [fs, error] -> Result[Int, Error] {
   let metadata = fs.stat(image)?
   guard metadata.kind == "file" else { return Err(error.failure("FAT operations currently require a regular image file")) }
   Ok(metadata.size)
 }
 
 ## Read a bounded interval from an opened regular image.
-export proc read_region(image: Path, offset: Int, length: Int) -> Result[Bytes, Error] {
+export proc read_region(image: Path, offset: Int, length: Int) [fs] -> Result[Bytes, Error] {
   guard length >= 0 and length <= 268435456 else { return Err(error.failure("FAT read exceeds its metadata bound")) }
   bytes.read_at(image, offset, length, regular: true)
 }
 
 ## Write a bounded interval after verifying the opened descriptor is regular.
-export proc write_region(image: Path, offset: Int, data: Bytes) -> Result[Unit, Error] {
+export proc write_region(image: Path, offset: Int, data: Bytes) [fs, error] -> Result[Unit, Error] {
   let _ = bytes.write_at(image, offset, data, regular: true)?
   Ok()
 }
 
 ## Validate the BPB before loading its full logical sector.
-export proc load(image: Path) -> Result[Loaded, Error] {
+export proc load(image: Path) [fs, error] -> Result[Loaded, Error] {
   let size = regular(image)?
   let layout = geom.parse(read_region(image, 0, 512)?, size)?
   Ok({layout, boot: read_region(image, 0, layout.sector)?})
 }
 
 ## Read exactly one bounded allocation table, independent of image size.
-export proc table(image: Path, layout: geom.Layout) -> Result[Bytes, Error] { read_region(image, layout.reserved * layout.sector, layout.fat_sectors * layout.sector) }
+export proc table(image: Path, layout: geom.Layout) [fs] -> Result[Bytes, Error] { read_region(image, layout.reserved * layout.sector, layout.fat_sectors * layout.sector) }
 
 ## Enumerate FAT32 root clusters, rejecting loops and invalid references.
 export pure root_offsets(layout: geom.Layout, table: Bytes) -> Result[List[Int], Error] {

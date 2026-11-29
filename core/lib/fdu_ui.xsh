@@ -231,7 +231,7 @@ pure status_text(view: View, width: Int) -> Str {
 }
 
 ## Draws the title strip, panes, status strip, and modal.
-export proc render(view: View, columns: Int, rows: Int, now: Int) -> Result[Rendered, Error] {
+export proc render(view: View, columns: Int, rows: Int, now: Int) [error] -> Result[Rendered, Error] {
   var screen = tui_surface.cell_screen(columns, rows)?
   let title_height = if rows >= 8 { 1 } else { 0 }
   let status_height = if rows >= 3 { 1 } else { 0 }

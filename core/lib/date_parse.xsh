@@ -267,7 +267,7 @@ export pure native_ns(instant: Instant) -> Result[Int, Error] {
 
 # Calendar fields of an instant in the local zone or UTC. The year is the true
 ## year, even when the native conversion used a shifted one.
-export proc calendar(instant: Instant, utc: Bool) -> Result[Calendar, Error] {
+export proc calendar(instant: Instant, utc: Bool) [time, error] -> Result[Calendar, Error] {
   let fields = time.to_calendar(native_ns(instant)?, utc)?
   Ok({year: fields.year + shift_years(instant)?, month: fields.month, day: fields.day, hour: fields.hour, minute: fields.minute, second: fields.second, nanosecond: instant.nanoseconds, weekday: fields.weekday})
 }
@@ -395,7 +395,7 @@ proc absolute(text: Str, utc: Bool, base: Instant) -> Result[Instant] {
 
 ## Parse date or touch input into an instant, using base as the sole relative baseline
 ## (the current time when null). Explicit offsets describe the input calendar; utc controls local calendars.
-export proc parse_instant(text: Str, utc = false, base: Instant? = null) -> Result[Instant, Error] {
+export proc parse_instant(text: Str, utc = false, base: Instant? = null) [time, error] -> Result[Instant, Error] {
   let input = uncomment(text)
   return Err(invalid(input)) when input.find("\0") != null
   return epoch(input.byte_slice(1)) when input.starts_with("@")
@@ -472,7 +472,7 @@ export proc parse_instant(text: Str, utc = false, base: Instant? = null) -> Resu
 
 ## Parse date or touch input into nanoseconds since the Unix epoch, using base_ns as the
 ## sole relative baseline. Fails when the result does not fit the signed 64-bit nanosecond range.
-export proc parse(text: Str, utc = false, base_ns: Int? = null) -> Result[Int, Error] {
+export proc parse(text: Str, utc = false, base_ns: Int? = null) [time, error] -> Result[Int, Error] {
   if let ns = base_ns { return instant_ns(parse_instant(text, utc:, base: instant_from_ns(ns))?) }
   instant_ns(parse_instant(text, utc:)?)
 }

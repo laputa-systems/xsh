@@ -186,7 +186,7 @@ pure document(record: LeaseRecord) -> RecordJson {
 }
 
 ## The JSON text of a record.
-export proc encode(record: LeaseRecord) -> Result[Str, Error] {
+export proc encode(record: LeaseRecord) [] -> Result[Str, Error] {
   json.encode(document(record))
 }
 
@@ -280,7 +280,7 @@ export pure interface_name_ok(name: Str) -> Bool {
 ## Reads a record document strictly: bounded size, a known version, every
 ## field of the schema and no field outside it, addresses that parse as
 ## dotted quads, and bounded lists. Anything else is a typed rejection.
-export proc decode(text: Str) -> Result[LeaseRecord, StoreReject] {
+export proc decode(text: Str) [error] -> Result[LeaseRecord, StoreReject] {
   fail .TooLarge(MAX_RECORD_BYTES) when text.byte_len() > MAX_RECORD_BYTES
   let parsed = json.decode(text) ?? { |failure| fail .NotJson(failure.message) }
   let version = json.get(parsed, ["version"]) ?? { |_| fail .Schema("version") }

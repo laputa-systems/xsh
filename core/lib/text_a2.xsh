@@ -93,7 +93,7 @@ export pure character(data: Bytes, at: Int) -> Character {
 }
 
 ## Read operands in order and retain successful input after a read error.
-export proc read(paths: List[Str]) -> Input {
+export proc read(paths: List[Str]) [fs, process, env, error, io] -> Input {
   var failed = false
   let chunks = collect {
     for name in if paths.is_empty() { ["-"] } else { paths } {
@@ -107,18 +107,18 @@ export proc read(paths: List[Str]) -> Input {
 }
 
 ## Read a byte-preserving operand; `-` consumes standard input.
-export proc read_operand_bytes(name: Bytes) -> Result[Bytes, Error] {
+export proc read_operand_bytes(name: Bytes) [fs, error, io] -> Result[Bytes, Error] {
   return io.stdin_bytes() when name == b"-"
   Path.parse_bytes(name)?.read_bytes()
 }
 
 ## Report an operand read failure while keeping its original bytes.
-export proc name_error_bytes(name: Bytes, failure: Error) [process, env] {
+export proc name_error_bytes(name: Bytes, failure: Error) [process, env] -> Result[Unit, Error] {
   gnu.error(f"{gnu.quote_bytes(name, always: false)}: {gnu.strerror(failure)}")
 }
 
 ## Read the parsed path operands without decoding their original bytes.
-export proc read_arguments(arguments: RawArguments, paths: List[Str]) -> Input {
+export proc read_arguments(arguments: RawArguments, paths: List[Str]) [fs, process, env, error, io] -> Input {
   var failed = false
   let chunks = collect {
     for value in if paths.is_empty() { ["-"] } else { paths } {
@@ -133,7 +133,7 @@ export proc read_arguments(arguments: RawArguments, paths: List[Str]) -> Input {
 }
 
 ## Report a failed open with a byte-preserving file name.
-export proc cannot_open_bytes(name: Bytes, failure: Error) [process, env] {
+export proc cannot_open_bytes(name: Bytes, failure: Error) [process, env] -> Result[Unit, Error] {
   gnu.error(f"cannot open {gnu.quote_bytes(name)} for reading: {gnu.strerror(failure)}")
 }
 
@@ -172,7 +172,7 @@ proc tab_error(message: Str) [process, env] -> Unit {
 }
 
 ## Parse GNU tab lists, including final /N and +N continuation stops.
-export proc tabs(values: List[Str]) -> Tabs {
+export proc tabs(values: List[Str]) [process, env] -> Tabs {
   var stops = []
   var interval = 0
   var relative = false
@@ -254,7 +254,7 @@ export proc byte_columns() [env] -> Bool {
 }
 
 ## Expand tabs by locale columns, with byte-preserving backspace and newline accounting.
-export proc expand(data: Bytes, spec: Tabs, initial = false, tab_byte = 9) -> Bytes {
+export proc expand(data: Bytes, spec: Tabs, initial = false, tab_byte = 9) [env] -> Bytes {
   let by_bytes = byte_columns()
   var column = 0
   var leading = true
@@ -303,7 +303,7 @@ export pure blank_size(data: Bytes, at: Int, by_bytes = false) -> Int {
 ## Compress blank runs while keeping isolated noninitial spaces unchanged.
 ## Byte mode counts undecodable bytes and controls as one column, except NUL;
 ## backspace and newline retain their cursor behavior.
-export proc unexpand(data: Bytes, spec: Tabs, all: Bool, column_start = 0, by_bytes = false) -> Bytes {
+export proc unexpand(data: Bytes, spec: Tabs, all: Bool, column_start = 0, by_bytes = false) [] -> Bytes {
   var out = []
   var held = 0
   var at = 0
@@ -360,7 +360,7 @@ export proc unexpand(data: Bytes, spec: Tabs, all: Bool, column_start = 0, by_by
 }
 
 ## Flush buffered output and choose the final command status.
-export proc finish(failed: Bool) -> Int {
+export proc finish(failed: Bool) [process, io] -> Int {
   if let Err(failure) = io.flush_stdout() {
     return 141 when gnu.errno(failure) == 32
     gnu.error(f"write error: {gnu.strerror(failure)}")
@@ -373,19 +373,19 @@ export proc finish(failed: Bool) -> Int {
 export enum TextSource { Stdin, File(Int) }
 
 ## Open a byte source without reading or seeking it.
-export proc open_source(name: Str) -> Result[TextSource, Error] {
+export proc open_source(name: Str) [process, error] -> Result[TextSource, Error] {
   return Ok(Stdin) when name == "-"
   Ok(File(unix.open_fd(fp"{name}")?))
 }
 
 ## Open a byte-preserving file operand; `-` borrows standard input.
-export proc open_source_bytes(name: Bytes) -> Result[TextSource, Error] {
+export proc open_source_bytes(name: Bytes) [process, error] -> Result[TextSource, Error] {
   return Ok(Stdin) when name == b"-"
   Ok(File(unix.open_fd(name as Path)?))
 }
 
 ## Read one bounded chunk, allowing a short read and returning empty at EOF.
-export proc read_source(source: TextSource, max_bytes = 65536) -> Result[Bytes, Error] {
+export proc read_source(source: TextSource, max_bytes = 65536) [net, process, io] -> Result[Bytes, Error] {
   match source {
     Stdin => io.stdin_read(max_bytes)
     File(fd) => unix.read_fd(fd, max_bytes)
@@ -393,7 +393,7 @@ export proc read_source(source: TextSource, max_bytes = 65536) -> Result[Bytes, 
 }
 
 ## Close an owned source; stdin stays with its caller.
-export proc close_source(source: TextSource) -> Result[Unit, Error] {
+export proc close_source(source: TextSource) [process] -> Result[Unit, Error] {
   match source {
     Stdin => Ok()
     File(fd) => unix.close_fd(fd)

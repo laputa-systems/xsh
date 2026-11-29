@@ -90,7 +90,7 @@ export proc load(settings: client.Settings) [fs, error] -> Result[World, Error] 
 }
 
 ## Writes the world.
-export proc save(settings: client.Settings, world: World) [fs, error] {
+export proc save(settings: client.Settings, world: World) [fs, error] -> Result[Unit, Error] {
   world_path(settings).write(json.encode(world)?)
 }
 

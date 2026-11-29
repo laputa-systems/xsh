@@ -17,7 +17,7 @@ proc process_stat(pid: Int, start_ticks: Int, cpu_ticks: Int, rss_pages: Int) ->
 }
 
 ## Writes a valid two-CPU, memory, network, and process source set under prefix.
-export proc write_b3_frame(root: FsRoot, prefix: RelPath, index: Int, process_rows: List[ProcessFixture]) [fs, error] {
+export proc write_b3_frame(root: FsRoot, prefix: RelPath, index: Int, process_rows: List[ProcessFixture]) [fs, error] -> Result[Unit, Error] {
   let frame: RelPath = fp"{prefix}/proc"
   root.mkdir(fp"{frame}/net", parents: true)
   let aggregate = if index == 0 {
@@ -62,7 +62,7 @@ export proc write_b3_frame(root: FsRoot, prefix: RelPath, index: Int, process_ro
 }
 
 ## Creates both frames and their strict replay manifest in a private bundle.
-export proc write_b3_bundle(root: FsRoot, process_rows: List[ProcessFixture]) [fs, error] {
+export proc write_b3_bundle(root: FsRoot, process_rows: List[ProcessFixture]) [fs, error] -> Result[Unit, Error] {
   write_b3_frame(root, "frames/0", 0, process_rows)
   write_b3_frame(
     root,

@@ -127,6 +127,6 @@ export proc finish(session: Session) [process, io, error] -> Result[Unit, Error]
 }
 
 ## Closes synchronized output on errors while a frame is being written.
-export proc present(frame: Str) [io] {
+export proc present(frame: Str) [io] -> Result[Unit, Error] {
   terminal.present(frame)
 }

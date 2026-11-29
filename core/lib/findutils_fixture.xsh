@@ -20,7 +20,7 @@ proc put(target: Path, text: Str, mode: Int, mtime_ns: Int, atime_ns: Int? = nul
 ## Recreate `recent` below the tree directory with ages at the middle of a
 ## minute, hour, or day (5.5 minutes, 2.5 hours and a minute is avoided, 3.5
 ## days, 10.5 days) so that a run finishing seconds later sees the same ages.
-export proc build_recent(tree: Path) [fs, time, error] {
+export proc build_recent(tree: Path) [fs, time, error] -> Result[Unit, Error] {
   let now = time.now() * 1000000
   let recent = fp"{tree}/recent"
   recent.remove()
@@ -32,7 +32,7 @@ export proc build_recent(tree: Path) [fs, time, error] {
 }
 
 ## Build the fixture tree named `name` below `root`.
-export proc build(root: Path, name = "tree") [fs, time, error] {
+export proc build(root: Path, name = "tree") [fs, time, error] -> Result[Unit, Error] {
   let tree = fp"{root}/{name}"
   tree.mkdir()
   let T = EPOCH_NS
@@ -92,7 +92,7 @@ export proc build(root: Path, name = "tree") [fs, time, error] {
 
 ## A small mutable copy of the tree for the actions that change it: `-delete`
 ## and the output files.
-export proc build_scratch(root: Path) [fs, error] {
+export proc build_scratch(root: Path) [fs, error] -> Result[Unit, Error] {
   let scratch = fp"{root}/scratch"
   scratch.remove()
   scratch.mkdir()
@@ -113,7 +113,7 @@ export proc build_scratch(root: Path) [fs, error] {
 
 ## Symlink loops, kept away from the tree so that following links there does
 ## not report them on every run.
-export proc build_loops(root: Path) [fs, error] {
+export proc build_loops(root: Path) [fs, error] -> Result[Unit, Error] {
   fp"{root}/loops".mkdir()
   fp"{root}/loops/file".write("f")
   fp"{root}/loops/loop1".symlink(to: p"loop2")
@@ -123,7 +123,7 @@ export proc build_loops(root: Path) [fs, error] {
 
 ## An unreadable directory and a readable one that cannot be searched, both
 ## beside the tree. Call `restore` before the temporary directory is removed.
-export proc build_hostile(root: Path) [fs, error] {
+export proc build_hostile(root: Path) [fs, error] -> Result[Unit, Error] {
   build_loops(root)
   fp"{root}/locked".mkdir()
   fp"{root}/locked".chmod(0o000)
@@ -133,7 +133,7 @@ export proc build_hostile(root: Path) [fs, error] {
 }
 
 ## Make the hostile directories removable again.
-export proc restore(root: Path) [fs, error] {
+export proc restore(root: Path) [fs, error] -> Result[Unit, Error] {
   fp"{root}/locked".chmod(0o755)
   fp"{root}/noexec".chmod(0o755)
 }

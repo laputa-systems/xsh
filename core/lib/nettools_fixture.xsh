@@ -48,7 +48,7 @@ export pure mac_bytes(text: Str) -> Bytes {
 }
 
 ## Creates a dummy interface with a fixed hardware address, still down.
-export proc link_add_dummy(name: Str, mac: Str) [process, error] {
+export proc link_add_dummy(name: Str, mac: Str) [process, error] -> Result[Unit, Error] {
   let c = linux.net_constants()
   let kind = attr(1, c_string("dummy")) |> attr(18, _)
   let payload = bytes.concat([bytes.zero(16)?, attr(3, c_string(name)), attr(1, mac_bytes(mac)), kind])
@@ -63,27 +63,27 @@ pure veth_request(name: Str, peer: Str, mac: Str, peer_mac: Str, peer_attributes
 }
 
 ## Creates a veth pair, both ends still down.
-export proc link_add_veth(name: Str, peer: Str, mac: Str, peer_mac: Str) [process, error] {
+export proc link_add_veth(name: Str, peer: Str, mac: Str, peer_mac: Str) [process, error] -> Result[Unit, Error] {
   let c = linux.net_constants()
   send(c.RTM_NEWLINK, c.NLM_F_CREATE.bit_or(c.NLM_F_EXCL), veth_request(name, peer, mac, peer_mac, []))
 }
 
 ## Creates a veth pair whose peer is created directly in the network namespace
 ## behind `netns_fd`, an open descriptor of a namespace file.
-export proc link_add_veth_into(name: Str, peer: Str, mac: Str, peer_mac: Str, netns_fd: Int) [process, error] {
+export proc link_add_veth_into(name: Str, peer: Str, mac: Str, peer_mac: Str, netns_fd: Int) [process, error] -> Result[Unit, Error] {
   let c = linux.net_constants()
   send(c.RTM_NEWLINK, c.NLM_F_CREATE.bit_or(c.NLM_F_EXCL), veth_request(name, peer, mac, peer_mac, [attr(28, bytes.pack_le(netns_fd, 4) ?? b"")]))
 }
 
 ## Deletes an interface by name.
-export proc link_delete(name: Str) [process, net, error] {
+export proc link_delete(name: Str) [process, net, error] -> Result[Unit, Error] {
   let c = linux.net_constants()
   let payload = bytes.concat([bytes.from_ints([c.AF_UNSPEC, 0, 0, 0])?, bytes.pack_le(index_of(name), 4)?, bytes.zero(8)?])
   send(c.RTM_DELLINK, 0, payload)
 }
 
 ## Brings an interface up through its flags.
-export proc link_up(name: Str) [process, net, error] {
+export proc link_up(name: Str) [process, net, error] -> Result[Unit, Error] {
   let c = linux.net_constants()
   let socket = linux.socket(c.AF_INET, c.SOCK_DGRAM)?
   defer unix.close_fd(socket)
@@ -94,7 +94,7 @@ export proc link_up(name: Str) [process, net, error] {
 }
 
 ## Takes an interface down through its flags.
-export proc link_down(name: Str) [process, net, error] {
+export proc link_down(name: Str) [process, net, error] -> Result[Unit, Error] {
   let c = linux.net_constants()
   let socket = linux.socket(c.AF_INET, c.SOCK_DGRAM)?
   defer unix.close_fd(socket)
@@ -106,7 +106,7 @@ export proc link_down(name: Str) [process, net, error] {
 }
 
 ## Assigns an IPv4 address with its broadcast address and an optional label.
-export proc address_add4(name: Str, address: Str, prefix: Int, broadcast: Str, label: Str) [process, net, error] {
+export proc address_add4(name: Str, address: Str, prefix: Int, broadcast: Str, label: Str) [process, net, error] -> Result[Unit, Error] {
   let c = linux.net_constants()
   let raw = nettools.ipv4_parse(address) ?? b""
   let brd = nettools.ipv4_parse(broadcast) ?? b""
@@ -117,7 +117,7 @@ export proc address_add4(name: Str, address: Str, prefix: Int, broadcast: Str, l
 }
 
 ## Assigns an IPv6 address.
-export proc address_add6(name: Str, address: Str, prefix: Int) [process, net, error] {
+export proc address_add6(name: Str, address: Str, prefix: Int) [process, net, error] -> Result[Unit, Error] {
   let c = linux.net_constants()
   let raw = nettools.ipv6_parse(address) ?? b""
   let header = bytes.concat([bytes.from_ints([c.AF_INET6, prefix, 0, 0])?, bytes.pack_le(index_of(name), 4)?])
@@ -125,7 +125,7 @@ export proc address_add6(name: Str, address: Str, prefix: Int) [process, net, er
 }
 
 ## Adds a neighbour entry in an explicit state (`state` is the NUD_* bit).
-export proc neighbour_add(name: Str, address: Str, mac: Str, state: Int) [process, net, error] {
+export proc neighbour_add(name: Str, address: Str, mac: Str, state: Int) [process, net, error] -> Result[Unit, Error] {
   let c = linux.net_constants()
   let raw = nettools.ipv4_parse(address) ?? b""
   let header = bytes.concat([bytes.from_ints([c.AF_INET, 0, 0, 0])?, bytes.pack_le(index_of(name), 4)?, bytes.pack_le(state, 2)?, bytes.from_ints([0, 1])?])
@@ -135,7 +135,7 @@ export proc neighbour_add(name: Str, address: Str, mac: Str, state: Int) [proces
 }
 
 ## Adds an IPv4 route of an explicit type (RTN_*) with no nexthop.
-export proc route_add_type4(destination: Str, prefix: Int, kind: Int) [process, error] {
+export proc route_add_type4(destination: Str, prefix: Int, kind: Int) [process, error] -> Result[Unit, Error] {
   let c = linux.net_constants()
   let raw = nettools.ipv4_parse(destination) ?? b""
   let header = bytes.concat([bytes.from_ints([c.AF_INET, prefix, 0, 0, 254, 3, 254, kind])?, bytes.zero(4)?])
@@ -143,7 +143,7 @@ export proc route_add_type4(destination: Str, prefix: Int, kind: Int) [process, 
 }
 
 ## Adds an IPv4 link-scope unicast route through an interface with an explicit TOS.
-export proc route_add_tos4(destination: Str, prefix: Int, tos: Int, name: Str) [process, net, error] {
+export proc route_add_tos4(destination: Str, prefix: Int, tos: Int, name: Str) [process, net, error] -> Result[Unit, Error] {
   let c = linux.net_constants()
   let raw = nettools.ipv4_parse(destination) ?? b""
   let header = bytes.concat([bytes.from_ints([c.AF_INET, prefix, 0, tos, 254, 3, 253, 1])?, bytes.zero(4)?])
@@ -156,7 +156,7 @@ export proc route_add_tos4(destination: Str, prefix: Int, tos: Int, name: Str) [
 ## `argv` is the xsh binary, the script, then command lines separated by `--`
 ## words; each line's output is printed as a transcript block that a test
 ## compares as text.
-export proc run_commands(argv: List[Str]) [fs, process, io, error] {
+export proc run_commands(argv: List[Str]) [fs, process, io, error] -> Result[Unit, Error] {
   let xsh = argv[0]
   let script = argv[1]
   var current = []

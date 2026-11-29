@@ -160,7 +160,7 @@ export pure dhcp_messages(captured: List[Captured]) -> List[Exchange] {
 ## Appends every frame the interface `name` sees to the capture file `output`
 ## until the process is killed. Each record is written whole before the next
 ## read, so a killed recorder leaves a parseable file.
-export proc record_interface(name: Str, output: Path) [fs, process, net, time, error] {
+export proc record_interface(name: Str, output: Path) [fs, process, net, time, error] -> Result[Unit, Error] {
   let c = linux.net_constants()
   let socket = linux.socket(c.AF_PACKET, c.SOCK_RAW, 768)?
   defer unix.close_fd(socket)

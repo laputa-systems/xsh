@@ -110,13 +110,13 @@ pure valid_interface(name: Str) -> Bool {
 }
 
 ## The JSON text of a contribution file.
-export proc encode_contribution(item: Contribution) -> Result[Str, Error] {
+export proc encode_contribution(item: Contribution) [] -> Result[Str, Error] {
   json.encode(ContributionJson(version: CONTRIBUTION_VERSION, servers: item.servers, search: item.search))
 }
 
 ## Reads a contribution file strictly: bounded size, version 1, no unknown
 ## field, and values `contribution_ok` accepts.
-export proc decode_contribution(interface: Str, text: Str) -> Result[Contribution, DnsReject] {
+export proc decode_contribution(interface: Str, text: Str) [] -> Result[Contribution, DnsReject] {
   fail .Invalid("contribution too large") when text.byte_len() > MAX_CONTRIBUTION_BYTES
   let parsed = json.decode(text) ?? { |_| fail .Invalid("not json") }
   let item = parsed.require(ContributionJson) ?? { |_| fail .Invalid("schema") }

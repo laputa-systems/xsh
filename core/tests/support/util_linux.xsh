@@ -29,7 +29,7 @@ export proc keeper_receive(keeper: Keeper) [net, process, time, error] -> Result
 }
 
 ## Sends one complete newline-delimited fixture request without accepting embedded newlines.
-export proc keeper_send(keeper: Keeper, request: Str) [net, process, error] {
+export proc keeper_send(keeper: Keeper, request: Str) [net, process, error] -> Result[Unit, Error] {
   assert ! ("\n" in request) and request.byte_len() <= 65535
   let data = bytes.from_text(request + "\n")
   var offset = 0
@@ -42,14 +42,14 @@ export proc keeper_send(keeper: Keeper, request: Str) [net, process, error] {
 }
 
 ## Cancels and reaps the fixture if needed, then closes its two owned control descriptors.
-export proc stop_keeper(keeper: Keeper) [fs, process, error] {
+export proc stop_keeper(keeper: Keeper) [fs, process, error] -> Result[Unit, Error] {
   defer unix.close_fd(keeper.output_fd)
   defer unix.close_fd(keeper.input_fd)
   keeper.child.cancel(signal: "TERM", kill_after: 2s)
 }
 
 ## Observes successful fixture completion after a release request while its owning scope is live.
-export proc finish_keeper(keeper: Keeper) [fs, process, error] {
+export proc finish_keeper(keeper: Keeper) [fs, process, error] -> Result[Unit, Error] {
   let completed = process.wait_timeout([keeper.child], 2s)?
   if let result = completed {
     assert result.status.exited_with(0), keeper.stderr.read_text()?
@@ -178,7 +178,7 @@ export proc rerun_ipc_isolated(ctx: TestContext) [fs, process, env, error] -> Re
 }
 
 ## Skips unconfigured native contexts and rejects invalid advertised private namespaces before fixture effects.
-export proc require_private_namespace() [fs, env, error] {
+export proc require_private_namespace() [fs, env, error] -> Result[Unit, Error] {
   let names = [entry.name for entry in env.entries()?]
   if ! (b"XSH_UTIL_LINUX_PRIVATE" in names) {
     for name in ["ipc", "mnt", "pid"] {
@@ -240,7 +240,7 @@ pure byte_difference(label: Str, reference_bytes: Bytes, candidate: Bytes) -> St
 }
 
 ## Asserts exact equality without normalizing identifiers, ordering or whitespace.
-export proc compare(reference: uu.Ran, candidate: uu.Ran, reference_state = b"", candidate_state = b"") {
+export proc compare(reference: uu.Ran, candidate: uu.Ran, reference_state = b"", candidate_state = b"") [error] -> Result[Unit, Error] {
   assert reference.util == candidate.util
   assert reference.args == candidate.args
   assert reference.status == candidate.status, candidate.stderr.utf8() ?? "candidate stderr is not UTF-8"
@@ -250,7 +250,7 @@ export proc compare(reference: uu.Ran, candidate: uu.Ran, reference_state = b"",
 }
 
 ## Asserts each implementation's exact provenance for the sole version exception.
-export proc version_identity(reference: uu.Ran, candidate: uu.Ran) {
+export proc version_identity(reference: uu.Ran, candidate: uu.Ran) [error] -> Result[Unit, Error] {
   assert reference.util == candidate.util
   assert reference.args in [["--version"], ["-V"]] and reference.args == candidate.args
   assert reference.status == 0 and candidate.status == 0
