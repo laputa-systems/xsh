@@ -302,6 +302,16 @@ export proc quote_maybe(name: Str) [env] -> Str {
   quote_bytes(bytes.from_text(name), always: false)
 }
 
+## Render an Int's 64-bit pattern as an unsigned decimal.
+export pure unsigned_decimal(value: Int) -> Str {
+  return f"{value}" when value >= 0
+
+  let complement = -(value + 1)
+  let prefix = 1844674407370955161 - complement / 10
+  let last = 5 - complement % 10
+  if last < 0 { f"{prefix - 1}{last + 10}" } else { f"{prefix}{last}" }
+}
+
 ## The OS error number of a failed host operation, or 0 for other errors.
 export pure errno(failure: Error) -> Int {
   let text = failure.message
