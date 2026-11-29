@@ -18,7 +18,7 @@ use crate::sema::schemes::{
     CallableScheme, SchemeParameter, TypeScheme,
 };
 use crate::syntax::arena::{
-    ArenaBindingTargetKind, ArenaChild, ArenaExprKind, ArenaExprOrRun, ArenaModuleContractEntryKind,
+    ArenaBindingTargetKind, ArenaChild, ArenaExprKind, ArenaExprOrRun, ArenaExprTag, ArenaModuleContractEntryKind,
     ArenaProgram, ArenaRange, ArenaStmtKind, ArenaTypeDef, ArenaTypeDefBody, ArenaUserModule,
     BlockId, ErrorDefId, ExprId, FunctionDefId, StmtId, SugarView, TypeDefId, TypeExprId,
 };
@@ -379,14 +379,14 @@ impl Checker {
                 |expression| { let span = program.arena.expr_span(expression); self.selected_function_calls.contains_key(&span) || self.record_constructor_instances.contains_key(&span) || self.error_constructors.contains_key(&span) || pending.constructor_instances.contains_key(&span) },
                 |expression| self.expr_types.get_expr(program, expression).and_then(|ty| self.checked_nullary_tag_producer_span(program, expression, ty)).is_some(),
                 &self.resolved_command_sites, &defaults);
-        let diverging_handlers = body_types.keys().copied().filter_map(|expression| {
+        let diverging_handlers = body_types.keys().copied().filter(|&expression| program.arena.expr_tag(expression) == ArenaExprTag::BinaryResultFallback).filter_map(|expression| {
             let crate::syntax::arena::ArenaExprKind::Binary { op: crate::syntax::node::BinaryOp::ResultFallback, right, .. } = program.arena.expr_kind(expression) else { return None };
             let is_diverging_block = matches!(program.arena.expr_kind(right), crate::syntax::arena::ArenaExprKind::ValueBlock(_))
                 && body_types.get(&right) == Some(&Type::Unknown);
             is_diverging_block.then(|| Some((right, body_types.get(&expression)?.clone()))).flatten()
         }).collect::<Vec<_>>();
         for (handler, joined) in diverging_handlers { body_types.insert(handler, joined); }
-        let diverging_branches = body_types.keys().copied().filter_map(|expression| {
+        let diverging_branches = body_types.keys().copied().filter(|&expression| matches!(program.arena.expr_tag(expression), ArenaExprTag::If | ArenaExprTag::Match)).filter_map(|expression| {
             let values = match program.arena.expr_kind(expression) {
                 crate::syntax::arena::ArenaExprKind::If { branches, else_value } => program.arena.if_expr_branches(branches).iter().map(|branch| branch.value).chain(std::iter::once(else_value)).collect::<Vec<_>>(),
                 crate::syntax::arena::ArenaExprKind::Match { arms, .. } => program.arena.match_expr_arms(arms).iter().map(|arm| arm.value).collect::<Vec<_>>(),
@@ -404,7 +404,9 @@ impl Checker {
             }).collect::<Vec<_>>())
         }).flatten().collect::<Vec<_>>();
         for (branch, joined) in diverging_branches { body_types.insert(branch, joined); }
-        let unreachable_scope_values = body_types.iter().filter_map(|(&expression, ty)| {
+        let unreachable_scope_values = body_types.iter().filter(|&(&expression, _)| matches!(program.arena.expr_tag(expression),
+            ArenaExprTag::CdScope | ArenaExprTag::EnvScope | ArenaExprTag::CdStatementScope | ArenaExprTag::EnvStatementScope
+                | ArenaExprTag::WithinScope | ArenaExprTag::WithinStatementScope)).filter_map(|(&expression, ty)| {
             let crate::syntax::arena::ArenaExprKind::ContextScope { block, .. } = program.arena.expr_kind(expression) else { return None };
             let Type::Result(ok, error) = ty else { return None };
             (**ok == Type::Unknown && !self.stream_block_may_complete(program, block)).then(|| (expression, block, Type::Result(Box::new(Type::Unit), error.clone())))
@@ -436,14 +438,14 @@ impl Checker {
             for (branch, joined) in empty_list_branches { body_types.insert(branch, joined); }
         }
         let mut noncompleting_expressions = body_types.keys().copied().filter(|&expression| {
-            matches!(program.arena.expr_kind(expression),
-                crate::syntax::arena::ArenaExprKind::StructuredPipeline { .. }
-                    | crate::syntax::arena::ArenaExprKind::ResourceScope { .. })
+            matches!(program.arena.expr_tag(expression),
+                ArenaExprTag::StructuredPipeline | ArenaExprTag::ResourceScope | ArenaExprTag::ResourceStatementScope)
                 && !self.stream_expr_may_complete(program, expression)
         }).collect::<std::collections::BTreeSet<_>>();
         loop {
             let propagated = body_types.keys().copied().filter(|expression| {
-                !noncompleting_expressions.contains(expression)
+                program.arena.expr_tag(*expression) == ArenaExprTag::Try
+                    && !noncompleting_expressions.contains(expression)
                     && matches!(program.arena.expr_kind(*expression), crate::syntax::arena::ArenaExprKind::Try(inner)
                         if noncompleting_expressions.contains(&inner))
             }).collect::<Vec<_>>();

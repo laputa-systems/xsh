@@ -5754,6 +5754,10 @@ impl AstArena {
         self.inline_span(self.expr_spans.get(index), index, &self.expr_span_source_overrides)
     }
 
+    pub fn expr_tag(&self, id: ExprId) -> ArenaExprTag {
+        self.expr_tags[id.index()]
+    }
+
     pub fn expr_kind(&self, id: ExprId) -> ArenaExprKind {
         let tag = self.expr_tags[id.index()];
         let data = self.expr_data[id.index()];
