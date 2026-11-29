@@ -655,7 +655,7 @@ pub struct CheckOutput {
     /// Calls whose callee is a value of a callable type, keyed by call
     /// expression, with the signature the call was checked against. Lowering
     /// reads the signature here instead of working out what the callee is.
-    pub typed_callable_calls: BTreeMap<Span, Arc<crate::sema::types::TypedCallable>>,
+    pub typed_callable_calls: BTreeMap<Span, crate::sema::types::SharedCallable>,
     /// Checker-selected declarations for static calls and function values,
     /// keyed by expression or statement span.
     pub(crate) selected_function_calls: BTreeMap<Span, CheckedFunctionTarget>,
@@ -2014,7 +2014,7 @@ pub struct Checker {
     scheme_callables: Arc<std::sync::Mutex<super::scheme_callable::SchemeCallableTable>>,
     scheme_callable_calls: BTreeMap<crate::sema::schemes::InstantiationSite<Span>, super::types::SchemeCallableId>,
     static_callable_aliases: BTreeMap<Span, StaticCallableAlias>,
-    typed_callable_calls: BTreeMap<Span, Arc<crate::sema::types::TypedCallable>>,
+    typed_callable_calls: BTreeMap<Span, crate::sema::types::SharedCallable>,
     selected_function_calls: BTreeMap<Span, CheckedFunctionTarget>,
     selected_function_value_references: BTreeSet<Span>,
     pending_call_instantiations: BTreeMap<super::schemes::InstantiationSite<Span>, PendingInstantiation>,

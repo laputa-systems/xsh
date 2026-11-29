@@ -411,7 +411,7 @@ mod tests {
         constraints.constrain_effect(EffectPredicate::Equal(EffectContract::variable(second), finite([Effect::Env]))).unwrap();
         assert_eq!(constraints.resolve_effect(&EffectContract::variable(first)).unwrap(), finite([Effect::Env]));
         constraints.finish_effect_constraints().unwrap();
-        let callable = Type::Callable(std::sync::Arc::new(crate::sema::types::TypedCallable {
+        let callable = Type::Callable(crate::sema::types::Composite::new(crate::sema::types::TypedCallable {
             kind: crate::sema::types::CallableKind::Proc,
             sig: crate::sema::types::CallableType {
                 params: Vec::new(), return_ty: Box::new(Type::Int),
@@ -423,7 +423,7 @@ mod tests {
         assert!(!resolved.contains_inference());
         assert_eq!(constraints.generalize_types(&[callable], 0).unwrap().types[0].closed_ground_type(), Some(resolved));
         let bound = constraints.fresh_effect_at_level(span(), 1);
-        let callable = |effects| Type::Callable(std::sync::Arc::new(crate::sema::types::TypedCallable {
+        let callable = |effects| Type::Callable(crate::sema::types::Composite::new(crate::sema::types::TypedCallable {
             kind: crate::sema::types::CallableKind::Proc,
             sig: crate::sema::types::CallableType {
                 params: Vec::new(), return_ty: Box::new(Type::Int),
@@ -491,7 +491,7 @@ mod tests {
                 let id = constraints.fresh_effect_at_level(span(), 2);
                 fresh = Some(id);
                 let captured = constraints.fresh(span());
-                let callback = Type::Callable(std::sync::Arc::new(crate::sema::types::TypedCallable {
+                let callback = Type::Callable(crate::sema::types::Composite::new(crate::sema::types::TypedCallable {
                     kind: crate::sema::types::CallableKind::Proc,
                     sig: crate::sema::types::CallableType {
                         params: Vec::new(), return_ty: Box::new(Type::Int),

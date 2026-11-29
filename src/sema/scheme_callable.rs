@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use super::check::{CheckedCallableContract, CheckedFunctionTarget, SchemeBinderCorrespondence};
 use std::num::NonZeroU64;
 use std::collections::BTreeMap;
@@ -67,14 +68,14 @@ pub(crate) fn map_type_ids(
             Type::Optional(item) => Type::Optional(Box::new(nested(item, map, depth + 1)?)),
             Type::Map(key, value) => Type::Map(Box::new(nested(key, map, depth + 1)?), Box::new(nested(value, map, depth + 1)?)),
             Type::Result(value, error) => Type::Result(Box::new(nested(value, map, depth + 1)?), Box::new(nested(error, map, depth + 1)?)),
-            Type::Record(fields) => Type::Record(Arc::new(fields.iter().map(|(&name, ty)| Ok((name, nested(ty, map, depth + 1)?))).collect::<Result<_, _>>()?)),
+            Type::Record(fields) => Type::Record(Composite::new(fields.iter().map(|(&name, ty)| Ok((name, nested(ty, map, depth + 1)?))).collect::<Result<_, _>>()?)),
             Type::Union(members) => Type::Union(members.iter().map(|ty| nested(ty, map, depth + 1)).collect::<Result<_, _>>()?),
             Type::Validated(validated) => Type::Validated(Box::new(super::validated::ValidatedType::new(validated.validation(), nested(validated.base(), map, depth + 1)?).map_err(|_| SchemeCallableError::IncompatibleContract)?)),
             Type::Callable(callable) => {
                 let mut callable = callable.as_ref().clone();
                 for parameter in &mut callable.sig.params { parameter.ty = nested(&parameter.ty, map, depth + 1)?; }
                 callable.sig.return_ty = Box::new(nested(&callable.sig.return_ty, map, depth + 1)?);
-                Type::Callable(Arc::new(callable))
+                Type::Callable(Composite::new(callable))
             }
             Type::Module(module) => {
                 let mut module = module.as_ref().clone();
@@ -88,7 +89,7 @@ pub(crate) fn map_type_ids(
                         ModuleExportType::GenericCallable { .. } => {}
                     }
                 }
-                Type::Module(Arc::new(module))
+                Type::Module(Composite::new(module))
             }
             ty => ty.clone(),
         })

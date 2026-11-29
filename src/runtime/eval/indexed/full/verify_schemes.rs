@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use crate::runtime::eval::indexed::full::decode::ValueCheckView;
 mod producers;
 mod constructors;
@@ -5573,7 +5574,7 @@ fn checked_record_argument_type<'store>(
         fields.insert(name, expected_field.clone());
     }
     if fields.len() != expected_fields.len() { return Ok(None); }
-    let actual = Type::Record(Arc::new(fields));
+    let actual = Type::Record(Composite::new(fields));
     ensure_closed_type(&actual)?;
     Ok(Some(actual))
 }
@@ -7054,7 +7055,7 @@ fn instantiate_scheme_type_inner(
             let return_ty = Box::new(instantiate_scheme_type_inner(store, callable.return_type, substitution, budget, depth + 1)?);
             let effects = effects::instantiate_prepared_contract(store, callable.effects, substitution, budget)?
                 .concrete().map_err(|_| IrVerifyError::new("ground callable effects remain unresolved"))?;
-            Type::Callable(Arc::new(crate::sema::types::TypedCallable {
+            Type::Callable(Composite::new(crate::sema::types::TypedCallable {
                 kind,
                 sig: crate::sema::types::CallableType { params, return_ty, effects: crate::sema::types::CallableEffects::from_clause(effects) },
             }))
@@ -7106,7 +7107,7 @@ fn instantiate_scheme_type_inner(
                     }
                 }
             }
-            Type::Record(Arc::new(fields))
+            Type::Record(Composite::new(fields))
         }
         FullSchemeTypeTag::Union => {
             let members = bounded(node.children, &store.scheme_children, "scheme union child range is invalid")?
@@ -7454,10 +7455,10 @@ mod tests {
         crate::symbol::SymbolOwner::new().with_current(|| {
             let name = Name::intern("state");
             let state = Type::Tag(Name::intern("State"));
-            let checked = Type::Record(Arc::new(BTreeMap::from([(name, state.clone())])));
+            let checked = Type::Record(Composite::new(BTreeMap::from([(name, state.clone())])));
             let mut fields = BTreeMap::from([(name, state)]);
             for index in 0..64 { fields.insert(Name::intern(format!("hidden{index}")), Type::Int); }
-            let actual = Type::Record(Arc::new(fields));
+            let actual = Type::Record(Composite::new(fields));
             let mut sufficient = SchemeInstantiationBudget { remaining: 4096, semantic_types: TypeMaterializationBudget::default() };
             assert!(runtime_complete_storage_check_from_source(&actual, &checked, &mut sufficient).unwrap());
             let mut insufficient = SchemeInstantiationBudget { remaining: 8, semantic_types: TypeMaterializationBudget::default() };
@@ -7470,7 +7471,7 @@ mod tests {
         crate::symbol::SymbolOwner::new().with_current(|| {
             let state = Type::Tag(Name::intern("State"));
             let other = Type::Tag(Name::intern("Other"));
-            let row = |state, driver| Type::List(Box::new(Type::Record(Arc::new(BTreeMap::from([
+            let row = |state, driver| Type::List(Box::new(Type::Record(Composite::new(BTreeMap::from([
                 (Name::intern("state"), state), (Name::intern("driver"), driver),
             ])))));
             let checked = row(state.clone(), Type::Optional(Box::new(Type::Str)));
@@ -7479,12 +7480,12 @@ mod tests {
             assert!(!runtime_complete_storage_check_type(&checked, &mut budget).unwrap());
             assert!(runtime_complete_storage_check_from_source(&actual, &checked, &mut budget).unwrap());
             assert!(!runtime_complete_storage_check_from_source(&row(other, Type::Null), &checked, &mut budget).unwrap());
-            assert!(!runtime_complete_storage_check_from_source(&Type::Record(Arc::new(BTreeMap::new())), &checked, &mut budget).unwrap());
+            assert!(!runtime_complete_storage_check_from_source(&Type::Record(Composite::new(BTreeMap::new())), &checked, &mut budget).unwrap());
             assert!(!runtime_complete_storage_check_from_source(&row(Type::Any, Type::Null), &checked, &mut budget).unwrap());
             assert!(runtime_complete_storage_check_from_source(&row(Type::Unknown, Type::Null), &checked, &mut budget).is_err());
             let recovery = Name::intern("recovery");
             let dynamic = Name::intern("dynamic");
-            let mixed = Type::Record(Arc::new(BTreeMap::from([(recovery, Type::Unknown), (dynamic, Type::Any)])));
+            let mixed = Type::Record(Composite::new(BTreeMap::from([(recovery, Type::Unknown), (dynamic, Type::Any)])));
             let expected_error = "scheme type contains an inference, recovery, or builtin parameter type";
             assert_eq!(ensure_closed_type(&mixed).unwrap_err().message, expected_error);
             assert_eq!(ensure_substitution_type(&mixed).unwrap_err().message, expected_error);

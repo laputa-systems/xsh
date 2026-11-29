@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use crate::sema::schemes::MethodRequirementKind;
 use crate::sema::types::{ModuleExportType, Type};
 use crate::symbol::Name;
@@ -981,7 +982,7 @@ pub(crate) fn convert_type(ty: &xsh_registry::types::Type) -> Type {
         ),
         xsh_registry::types::Type::Module(exports) if exports.is_empty() => Type::DynamicModule,
         xsh_registry::types::Type::Module(exports) => {
-            Type::Module(std::sync::Arc::new(crate::sema::types::ModuleType::open(
+            Type::Module(Composite::new(crate::sema::types::ModuleType::open(
                 exports
                     .iter()
                     .map(|(name, ty)| {

@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use crate::runtime::eval::indexed::full::decode::ValueCheckView;
 use super::{
     BTreeMap, BTreeSet, CheckedArgumentType, FullCallableContract, FullDecoder, FullStore, FullTag,
@@ -3274,7 +3275,7 @@ impl<'a> ProducerProof<'a> {
         self.budget.charge_clone(expected)?;
         let mut narrowed = (**source).clone();
         narrowed.insert(name, expected.clone());
-        let view = Arc::new(Type::Record(Arc::new(narrowed)));
+        let view = Arc::new(Type::Record(Composite::new(narrowed)));
         let proven = self.index.guarded_record_read_matches_type(decoder, instruction, fields, &view, &mut self.budget)?;
         Ok(proven.then_some(view))
     }
@@ -4158,7 +4159,7 @@ impl<'a> ProducerProof<'a> {
                     };
                     fields.insert(name, ty);
                 }
-                Some(Type::Record(Arc::new(fields)))
+                Some(Type::Record(Composite::new(fields)))
             }
             schema::ExprView::Capture { mut body, .. } => {
                 let Some(value) = decoder.derive_checked_block_tail_expression(&mut body)? else { return Ok(None) };

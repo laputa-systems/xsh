@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use super::*;
 use crate::runtime::eval::indexed::semantic::{RawSemanticTables, TypeTag};
 use crate::runtime::eval::{CompactIndexedDriverStepPlan, CompactIndexedRunPlan, Evaluator, PreparedConstantOrigin, RuntimeErrorFamily};
@@ -328,6 +329,16 @@ impl<T: ImageCodec> ImageCodec for Arc<T> {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         Ok(Arc::new(T::take(input)?))
+    }
+}
+
+impl<T: ImageCodec> ImageCodec for crate::sema::types::Composite<T> {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        (**self).put(output)
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        Ok(Self::new(T::take(input)?))
     }
 }
 
@@ -1410,11 +1421,11 @@ fn semantic_type_images_preserve_recovery_and_foreign_identities() {
         let identity = crate::sema::types::SchemeCallableId::from_image_raw(619, 3).unwrap();
         let effects = CallableEffects::from_contract(EffectContract::Known(
             EffectExpr::variable(effect).masked(EffectSet::singleton(Effect::Net))));
-        let callable = Type::Callable(Arc::new(TypedCallable { kind: CallableKind::Proc, sig: CallableType {
+        let callable = Type::Callable(Composite::new(TypedCallable { kind: CallableKind::Proc, sig: CallableType {
             params: vec![CallableParamType { name, ty: Type::Inference(variable), defaulted: true, rest: false }],
             return_ty: Box::new(Type::SchemeCallable(identity)), effects,
         } }));
-        let module = Type::Module(Arc::new(ModuleType::exact(BTreeMap::from([
+        let module = Type::Module(Composite::new(ModuleType::exact(BTreeMap::from([
             (name, ModuleExportType::Value { ty: callable, optional: false }),
         ]))));
         let cases = [Type::Unknown, Type::Invalid, Type::BuiltinParameter(xsh_registry::types::BuiltinTypeParameter::Value),

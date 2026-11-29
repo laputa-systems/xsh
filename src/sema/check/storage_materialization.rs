@@ -1,9 +1,9 @@
+use crate::sema::types::Composite;
 use super::{Checker, PendingCallInstantiation, Type};
 use crate::diagnostic::DiagnosticCode;
 use crate::sema::value_materialization::{InstantiationEvidence, Materialization, ValueMaterialization};
 use crate::source::Span;
 use crate::syntax::arena::{ArenaProgram, ExprId};
-use std::sync::Arc;
 
 type PendingPlan = ValueMaterialization<Type, PendingCallInstantiation>;
 
@@ -124,7 +124,7 @@ impl Checker {
                     destination.insert(name, plan.destination.clone());
                     plans.insert(name, plan);
                 }
-                (Type::Record(Arc::new(destination)), Materialization::Record(plans))
+                (Type::Record(Composite::new(destination)), Materialization::Record(plans))
             }
             Type::List(item) => {
                 let expected_item = match expected { Some(Type::List(item)) => Some(item.as_ref()), _ => None };

@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use super::{BTreeMap, BTreeSet, CheckBundleView, Checker, Diagnostic, Label, Span, Type};
 use crate::diagnostic::DiagnosticCode;
 use crate::sema::constraints::TypeVariableId;
@@ -5,7 +6,6 @@ use crate::syntax::arena::{
     ArenaBindingTargetKind, ArenaExprKind, ArenaExprOrRun, ArenaProgram,
     ArenaStmtKind, BindingTargetId, ExprId, ArenaListElementRange, ArenaRecordFieldKind,
 };
-use std::sync::Arc;
 
 #[derive(Clone, Default)]
 pub(super) struct LocalInference {
@@ -115,7 +115,7 @@ fn prepare_record_payloads(
             fields.insert(*name, prepared);
         }
     }
-    let prepared = Type::Record(Arc::new(fields));
+    let prepared = Type::Record(Composite::new(fields));
     expressions.push((span, prepared.clone()));
     prepared
 }
@@ -994,7 +994,7 @@ impl Checker {
                         fields.insert(*name, self.materialize_fresh_aggregate(program, *expression, &ty, &source_types, origins, holes));
                     }
                 }
-                Type::Record(Arc::new(fields))
+                Type::Record(Composite::new(fields))
             }
             (Some(FreshAggregateOrigin::List(range)), Type::List(item)) => {
                 let elements = program.arena.list_elements(*range).collect::<Vec<_>>();
@@ -2492,7 +2492,7 @@ mod tests {
             let call = format!("keep({argument})");
             let source = format!("pure keep(value) {{ value }}\nlet result = {call}\n");
             with_checked_local_source(&source, |output| {
-                let actual_type = actual_type.unwrap_or_else(|| Type::Record(Arc::new(BTreeMap::from([(super::super::Name::intern("item"), Type::Null)]))));
+                let actual_type = actual_type.unwrap_or_else(|| Type::Record(Composite::new(BTreeMap::from([(super::super::Name::intern("item"), Type::Null)]))));
                 let call_start = source.find(&call).unwrap();
                 let argument_start = call_start + "keep(".len();
                 let argument_span = Span::new(SourceId::new(0), argument_start, argument_start + argument.len());

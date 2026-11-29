@@ -2593,7 +2593,7 @@ pure blob_deep(stats: Stats) -> Stats {
     fn opaque_fallback_overflow_matches_its_construction() {
         use super::Type;
         let owner = crate::symbol::SymbolOwner::new();
-        let record = Type::Record(std::sync::Arc::new(BTreeMap::from([(owner.intern("child"), Type::Int)])));
+        let record = Type::Record(crate::sema::types::Composite::new(BTreeMap::from([(owner.intern("child"), Type::Int)])));
         for payload in [Type::Int, Type::Str, record, Type::Stream(Box::new(Type::Int)), Type::Error] {
             for depth in [0, 1, crate::sema::constraints::MAX_TYPE_DEPTH, crate::sema::constraints::MAX_TYPE_DEPTH + 1] {
                 for optional in [false, true] {

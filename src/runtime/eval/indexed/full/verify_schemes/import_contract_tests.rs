@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use super::super::*;
 use crate::sema::check::Checker;
 
@@ -125,7 +126,7 @@ fn imported_module_storage_rejects_forged_registered_exports() {
     let actual = TypeId::from_raw(program.store.driver_steps[step].registered_module_type).unwrap();
     let Type::Module(mut module) = program.store.semantic.to_type(actual).unwrap() else { panic!("registered module") };
     let _symbols = program.symbol_owner().enter();
-    Arc::make_mut(&mut module).exports.insert(Name::intern("marker"), crate::sema::types::ModuleExportType::Value { ty: Type::Bool, optional: false });
+    Composite::make_mut(&mut module).exports.insert(Name::intern("marker"), crate::sema::types::ModuleExportType::Value { ty: Type::Bool, optional: false });
     let forged = SemanticPoolBuilder::default().intern_type(&mut program.store.semantic, &Type::Module(module)).unwrap();
     replace_module_reads(&mut program, actual.raw(), forged);
     program.store.driver_steps[step].registered_module_type = forged.raw();

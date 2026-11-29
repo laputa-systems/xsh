@@ -734,7 +734,7 @@ mod tests {
     fn span() -> Span { Span::new(SourceId::new(0), 0, 1) }
     fn owner() -> CallableApplicationScope { CallableApplicationScope::Declaration(EffectDeclarationId { namespace: None, body: span() }) }
     fn callback(pure: bool, name: &str, ty: Type, default: bool, rest: bool) -> Type {
-        Type::Callable(Arc::new(TypedCallable { kind: if pure { crate::sema::types::CallableKind::Pure } else { crate::sema::types::CallableKind::Proc }, sig: CallableType {
+        Type::Callable(crate::sema::types::Composite::new(TypedCallable { kind: if pure { crate::sema::types::CallableKind::Pure } else { crate::sema::types::CallableKind::Proc }, sig: CallableType {
             params: vec![CallableParamType { name: Name::intern(name), ty: if rest { Type::List(Box::new(ty.clone())) } else { ty.clone() }, defaulted: false, rest }]
                 .into_iter().chain(default.then(|| CallableParamType { name: Name::intern("scale"), ty: Type::Int, defaulted: true, rest: false })).collect(),
             return_ty: Box::new(if rest { Type::List(Box::new(ty)) } else { ty }),
@@ -983,7 +983,7 @@ mod tests {
                 let envelope = constraints.defer_proc_application_return(application_id, &errors, span(), 1).unwrap();
                 let mut actual = callback(pure, "payload", Type::Int, false, false);
                 let Type::Callable(callable) = &mut actual else { unreachable!() };
-                *Arc::make_mut(callable).sig.return_ty = returned;
+                *crate::sema::types::Composite::make_mut(callable).sig.return_ty = returned;
                 constraints.constrain(&callee, &actual, span()).unwrap();
                 constraints.solve_callable_applications().unwrap();
                 assert_eq!(constraints.resolve(&envelope).unwrap(), expected);
@@ -1027,7 +1027,7 @@ mod tests {
                 let instance = constraints.instantiate_callable(&scheme, 1, span(), CallableApplicationScope::Invocation).unwrap();
                 let mut actual = callback(false, "payload", Type::Int, false, false);
                 let Type::Callable(callable) = &mut actual else { unreachable!() };
-                *Arc::make_mut(callable).sig.return_ty = returned;
+                *crate::sema::types::Composite::make_mut(callable).sig.return_ty = returned;
                 constraints.constrain(&instance.params[0], &actual, span()).unwrap();
                 constraints.constrain(&instance.params[1], &Type::Int, span()).unwrap();
                 constraints.solve_callable_applications().unwrap();
@@ -1044,7 +1044,7 @@ mod tests {
             let effect = constraints.fresh_effect_at_level(span(), 1);
             let mut actual = callback(false, "payload", Type::Int, false, false);
             let Type::Callable(callable) = &mut actual else { unreachable!() };
-            Arc::make_mut(callable).sig.effects = CallableEffects::from_contract(EffectContract::variable(effect));
+            crate::sema::types::Composite::make_mut(callable).sig.effects = CallableEffects::from_contract(EffectContract::variable(effect));
             let CallableApplicationScope::Declaration(declaration) = owner() else { unreachable!() };
             let (generalized, _, _, _) = constraints.generalize_callable_body_with_calls::<crate::source::Span>(
                 &[actual.clone(), actual], &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), 0, declaration,

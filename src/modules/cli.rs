@@ -1,5 +1,6 @@
 #![allow(clippy::single_call_fn)]
 
+use crate::sema::types::Composite;
 use crate::runtime::value::{DurationValue, PathValue, RecordMap, RuntimeError, Value};
 use crate::source::Span;
 use rustc_hash::FxHashSet;
@@ -632,7 +633,7 @@ fn command_value_type(
         (crate::symbol::Name::intern("action"), Type::Str),
     ]);
     if let Type::Record(options) = option_values_type(&spec.options) {
-        fields.extend(Arc::unwrap_or_clone(options));
+        fields.extend(Composite::unwrap_or_clone(options));
     }
     for name in &spec.positionals {
         fields.insert(
@@ -3155,7 +3156,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    fn record_fields(ty: &Type) -> &Arc<BTreeMap<Name, Type>> {
+    fn record_fields(ty: &Type) -> &crate::sema::types::RecordFields {
         match ty {
             Type::Record(fields) => fields,
             _ => panic!("expected record type"),
@@ -3231,22 +3232,22 @@ mod tests {
             let repeated_parsed = plan.return_type(false);
             let value_shape = record_fields(result_value(&values));
 
-            assert!(Arc::ptr_eq(
+            assert!(crate::sema::types::Composite::ptr_eq(
                 value_shape,
                 record_fields(result_value(&repeated_values))
             ));
-            assert!(Arc::ptr_eq(value_shape, record_fields(result_value(&parsed))));
-            assert!(Arc::ptr_eq(value_shape, record_fields(result_value(&repeated_parsed))));
+            assert!(crate::sema::types::Composite::ptr_eq(value_shape, record_fields(result_value(&parsed))));
+            assert!(crate::sema::types::Composite::ptr_eq(value_shape, record_fields(result_value(&repeated_parsed))));
 
             let full = plan.return_type(true);
             let repeated_full = plan.return_type(true);
             let full_shape = record_fields(result_value(&full));
             let repeated_full_shape = record_fields(result_value(&repeated_full));
-            assert!(Arc::ptr_eq(full_shape, repeated_full_shape));
-            assert!(!Arc::ptr_eq(value_shape, full_shape));
+            assert!(crate::sema::types::Composite::ptr_eq(full_shape, repeated_full_shape));
+            assert!(!crate::sema::types::Composite::ptr_eq(value_shape, full_shape));
             assert!(matches!(
                 full_shape.get(&Name::intern("values")),
-                Some(Type::Record(fields)) if Arc::ptr_eq(value_shape, fields)
+                Some(Type::Record(fields)) if crate::sema::types::Composite::ptr_eq(value_shape, fields)
             ));
             assert_eq!(full_shape.get(&Name::intern("sources")), Some(&Type::ErasedRecord));
             assert_eq!(
@@ -3284,7 +3285,7 @@ mod tests {
             assert!(!recycled.is_preloaded());
             assert!(!field.is_preloaded());
             assert_eq!(field.as_str().as_str(), FIELD);
-            assert!(Arc::ptr_eq(fields_a, fields_b));
+            assert!(crate::sema::types::Composite::ptr_eq(fields_a, fields_b));
             assert_eq!(
                 fields_b.get(&field),
                 Some(&Type::Optional(Box::new(Type::Int)))

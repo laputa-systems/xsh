@@ -79,21 +79,6 @@ impl TypeTable {
             self.scalars[index] = Some(id);
             return id;
         }
-        fn inspect(ty: &super::Type, depth: usize, flags: &mut TypeFlags) {
-            use super::Type;
-            flags.deep |= depth > crate::sema::constraints::MAX_TYPE_DEPTH;
-            flags.inference |= matches!(ty, Type::Inference(_));
-            match ty {
-                Type::Callable(callable) => flags.inference |= callable.sig.effects.has_inference(),
-                Type::Module(module) => for export in module.values() {
-                    if let crate::sema::types::ModuleExportType::Callable { sig, .. } = export {
-                        flags.inference |= sig.effects.has_inference();
-                    }
-                },
-                _ => {}
-            }
-            ty.for_each_child(|child| inspect(child, depth + 1, flags));
-        }
         let mut hasher = rustc_hash::FxHasher::default();
         std::mem::discriminant(&ty).hash(&mut hasher);
         match &ty {
@@ -108,8 +93,8 @@ impl TypeTable {
         ty.for_each_child(|child| std::mem::discriminant(child).hash(&mut hasher));
         let hash = hasher.finish();
         if let Some(id) = self.by_hash.get(&hash).and_then(|ids| ids.iter().copied().find(|&id| self.get(id) == &ty)) { return id; }
-        let mut flags = TypeFlags { inference: false, deep: false };
-        inspect(&ty, 0, &mut flags);
+        let summary = ty.summary();
+        let flags = TypeFlags { inference: summary.inference, deep: summary.walk_height > crate::sema::constraints::MAX_TYPE_DEPTH };
         let id = TypeId(u32::try_from(self.entries.len()).expect("type table overflow"));
         self.entries.push((ty, flags));
         self.by_hash.entry(hash).or_default().push(id);

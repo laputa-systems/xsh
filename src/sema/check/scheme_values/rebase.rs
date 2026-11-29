@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use super::super::{CheckOutput, UserModuleSig};
 use crate::sema::scheme_callable::{SchemeCallableError, SchemeCallableRebaser, SchemeCallableTable};
 use crate::sema::types::{CallableType, Type};
@@ -120,13 +121,13 @@ pub(in crate::sema::check) fn output(output: &mut CheckOutput, rebaser: &mut Sch
         map.schema(&mut target.context)?;
     }
     for alias in output.static_callable_aliases.values_mut() { map.callable(&mut alias.signature)?; }
-    for callable in output.typed_callable_calls.values_mut() { map.callable(&mut Arc::make_mut(callable).sig)?; }
+    for callable in output.typed_callable_calls.values_mut() { map.callable(&mut crate::sema::types::Composite::make_mut(callable).sig)?; }
     for projection in output.projections.values_mut() {
         map.ty(&mut projection.value_type)?;
         if let Some(export) = projection.callable.take() {
             let mut module = std::collections::BTreeMap::new();
             module.insert(projection.field, export);
-            let mut ty = Type::Module(Arc::new(crate::sema::types::ModuleType::exact(module)));
+            let mut ty = Type::Module(Composite::new(crate::sema::types::ModuleType::exact(module)));
             map.ty(&mut ty)?;
             let Type::Module(module) = ty else { unreachable!() };
             projection.callable = module.exports.get(&projection.field).cloned();
@@ -145,7 +146,7 @@ pub(in crate::sema::check) fn output(output: &mut CheckOutput, rebaser: &mut Sch
             match info {
                 super::super::CompactTypeDefInfo::Record(fields) => for ty in fields.values_mut() { map.ty(ty)?; },
                 super::super::CompactTypeDefInfo::Module(module) => {
-                    let mut ty = Type::Module(Arc::clone(module));
+                    let mut ty = Type::Module(Composite::clone(module));
                     map.ty(&mut ty)?;
                     let Type::Module(mapped) = ty else { unreachable!() };
                     *module = mapped;

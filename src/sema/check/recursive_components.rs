@@ -445,7 +445,7 @@ mod tests {
         let callable = checked.expr_types.values().find_map(|ty| {
             let Type::Module(module) = ty else { return None };
             let crate::sema::types::ModuleExportType::Callable { kind, sig, optional: false } = module.exports.get(&export_name)? else { return None };
-            Some(Arc::new(crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() }))
+            Some(crate::sema::types::Composite::new(crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() }))
         }).expect("ground stream export retains its actual callable type");
         assert_eq!(callable.kind, crate::sema::types::CallableKind::Stream);
         assert_eq!(callable.sig.params.len(), 2);
@@ -455,7 +455,7 @@ mod tests {
         assert!(callable.sig.params[1].defaulted);
         assert_eq!(*callable.sig.return_ty, Type::Stream(Box::new(Type::Int)));
         assert_eq!(callable.sig.effects, crate::sema::types::CallableEffects::finite([crate::syntax::node::Effect::Io]));
-        let actual = Type::Callable(Arc::clone(&callable));
+        let actual = Type::Callable(callable.clone());
         for mutation in 0..3 {
             let mut wrong = callable.as_ref().clone();
             match mutation {
@@ -464,7 +464,7 @@ mod tests {
                 2 => wrong.sig.return_ty = Box::new(Type::Stream(Box::new(Type::Str))),
                 _ => unreachable!(),
             }
-            assert!(!actual.matches_expected(&Type::Callable(Arc::new(wrong))));
+            assert!(!actual.matches_expected(&Type::Callable(crate::sema::types::Composite::new(wrong))));
         }
     }
 

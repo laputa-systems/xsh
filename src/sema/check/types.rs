@@ -1,5 +1,6 @@
 #![allow(clippy::single_call_fn)]
 
+use crate::sema::types::Composite;
 use super::{
     BTreeMap, CallableParamType, CallableType, Checker, ContractParam, Diagnostic, Effect, FixHint,
     Label, ModuleContractEntryKind, ModuleExportType, Span, Type, TypeAnnRef, TypeDefBody,
@@ -830,11 +831,11 @@ impl Checker {
                                 )
                             })
                             .collect::<BTreeMap<_, _>>();
-                        Type::Module(std::sync::Arc::new(crate::sema::types::ModuleType::open(
+                        Type::Module(Composite::new(crate::sema::types::ModuleType::open(
                             exports,
                         )))
                     }
-                    Type::Unknown | Type::Invalid => Type::Module(std::sync::Arc::new(
+                    Type::Unknown | Type::Invalid => Type::Module(Composite::new(
                         crate::sema::types::ModuleType::open(BTreeMap::new()),
                     )),
                     other => {
@@ -883,7 +884,7 @@ impl Checker {
                     self.error(span, &reason, DiagnosticCode::CheckCallableType);
                     return Type::Invalid;
                 }
-                Type::Callable(std::sync::Arc::new(callable))
+                Type::Callable(Composite::new(callable))
             }
         }
     }
@@ -1014,7 +1015,7 @@ impl Checker {
                     };
                     exports.insert(entry.name, export_ty);
                 }
-                Type::Module(std::sync::Arc::new(crate::sema::types::ModuleType {
+                Type::Module(Composite::new(crate::sema::types::ModuleType {
                     exports,
                     exact,
                 }))

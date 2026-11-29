@@ -1,5 +1,6 @@
 #![allow(clippy::single_call_fn)]
 
+use crate::sema::types::Composite;
 use super::TagVariantInfo;
 use super::expr::{expr_or_run_span_arena, list_literal_is_empty};
 use super::{
@@ -4139,7 +4140,7 @@ impl Checker {
             return ConditionNarrowings::default();
         };
         let field_name = arena.arena.string_literal(field_name_id);
-        Arc::make_mut(&mut fields)
+        Composite::make_mut(&mut fields)
             .entry(Name::intern(field_name))
             .or_insert(Type::Any);
         ConditionNarrowings {
@@ -8571,7 +8572,7 @@ mod reader_binding_identity_tests {
             checker.check_stmt_arena(program, source, statements[1]);
             let target_name = Name::intern("target");
             checker.current_scope_mut().get_mut(&target_name).unwrap().ty = Type::Callable(
-                Arc::new(crate::sema::types::TypedCallable {
+                crate::sema::types::Composite::new(crate::sema::types::TypedCallable {
                     kind: crate::sema::types::CallableKind::Pure,
                     sig: crate::sema::types::CallableType {
                         params: Vec::new(),
@@ -8689,7 +8690,7 @@ mod reader_binding_identity_tests {
             checker.current_scope_mut().insert(target_name, decoy);
             checker.procs.insert(target_name, function_declaration_id());
 
-            let expected = Type::Callable(Arc::new(crate::sema::types::TypedCallable {
+            let expected = Type::Callable(crate::sema::types::Composite::new(crate::sema::types::TypedCallable {
                 kind: crate::sema::types::CallableKind::Proc,
                 sig: crate::sema::types::CallableType {
                     params: Vec::new(),

@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use super::{IR_NONE, IrBuildError, IrData, IrRange, IrVerifyError, ShapeId, SignatureId, TypeId};
 use crate::sema::types::{CallableParamType, CallableType, ModuleExportType, Type};
 use crate::sema::validated::{ValidatedType, Validation};
@@ -900,7 +901,7 @@ impl SemanticPools {
                     };
                     fields.insert(name, value);
                 }
-                Type::Module(std::sync::Arc::new(crate::sema::types::ModuleType {
+                Type::Module(Composite::new(crate::sema::types::ModuleType {
                     exports: fields,
                     exact: tag == TypeTag::ExactModule,
                 }))
@@ -928,7 +929,7 @@ impl SemanticPools {
                 Type::SchemeCallable(self.scheme_callable_id(data.lhs)?)
             }
             TypeTag::Callable => {
-                Type::Callable(std::sync::Arc::new(crate::sema::types::TypedCallable {
+                Type::Callable(Composite::new(crate::sema::types::TypedCallable {
                     kind: self.typed_callable_kind(id)?,
                     sig: self.to_signature_with_budget(
                         self.typed_callable_signature(id)?,
@@ -1545,26 +1546,26 @@ pub(super) struct SemanticPoolBuilder {
 }
 
 enum SharedTypeNode {
-    Record(std::sync::Arc<BTreeMap<Name, Type>>),
-    Module(std::sync::Arc<crate::sema::types::ModuleType>),
-    Callable(std::sync::Arc<crate::sema::types::TypedCallable>),
+    Record(crate::sema::types::RecordFields),
+    Module(crate::sema::types::SharedModule),
+    Callable(crate::sema::types::SharedCallable),
 }
 
 impl SharedTypeNode {
     fn of(ty: &Type) -> Option<Self> {
         match ty {
-            Type::Record(fields) => Some(Self::Record(std::sync::Arc::clone(fields))),
-            Type::Module(module) => Some(Self::Module(std::sync::Arc::clone(module))),
-            Type::Callable(callable) => Some(Self::Callable(std::sync::Arc::clone(callable))),
+            Type::Record(fields) => Some(Self::Record(Composite::clone(fields))),
+            Type::Module(module) => Some(Self::Module(Composite::clone(module))),
+            Type::Callable(callable) => Some(Self::Callable(Composite::clone(callable))),
             _ => None,
         }
     }
 
     fn address(&self) -> usize {
         match self {
-            Self::Record(fields) => std::sync::Arc::as_ptr(fields) as usize,
-            Self::Module(module) => std::sync::Arc::as_ptr(module) as usize,
-            Self::Callable(callable) => std::sync::Arc::as_ptr(callable) as usize,
+            Self::Record(fields) => crate::sema::types::Composite::as_ptr(fields) as usize,
+            Self::Module(module) => crate::sema::types::Composite::as_ptr(module) as usize,
+            Self::Callable(callable) => crate::sema::types::Composite::as_ptr(callable) as usize,
         }
     }
 }
@@ -2227,8 +2228,8 @@ mod tests {
 
     fn module_type(
         exports: BTreeMap<Name, ModuleExportType>,
-    ) -> std::sync::Arc<crate::sema::types::ModuleType> {
-        std::sync::Arc::new(crate::sema::types::ModuleType::open(exports))
+    ) -> crate::sema::types::SharedModule {
+        Composite::new(crate::sema::types::ModuleType::open(exports))
     }
 
     fn callable() -> CallableType {
@@ -2265,7 +2266,7 @@ mod tests {
                     signature.return_ty = Box::new(Type::Stream(Box::new(Type::Int)));
                     signature.effects = crate::sema::types::CallableEffects::finite([]);
                 }
-                let typed = Type::Callable(std::sync::Arc::new(crate::sema::types::TypedCallable { kind, sig: signature }));
+                let typed = Type::Callable(Composite::new(crate::sema::types::TypedCallable { kind, sig: signature }));
                 let typed_id = builder.intern_type(&mut pools, &typed).unwrap();
                 pools.verify().unwrap();
                 assert_eq!(pools.to_type(marker_id).unwrap(), marker);
@@ -2293,7 +2294,7 @@ mod tests {
                 };
                 let mut declaration = invocation.clone();
                 if kind == crate::sema::types::CallableKind::Pure { declaration.effects = crate::sema::types::CallableEffects::unknown(); }
-                let module = Type::Module(std::sync::Arc::new(crate::sema::types::ModuleType::exact(BTreeMap::from([(name, ModuleExportType::Callable { kind, sig: declaration, optional: false })]))));
+                let module = Type::Module(Composite::new(crate::sema::types::ModuleType::exact(BTreeMap::from([(name, ModuleExportType::Callable { kind, sig: declaration, optional: false })]))));
                 let mut pools = SemanticPools::default();
                 let mut builder = SemanticPoolBuilder::default();
                 let module_id = builder.intern_type(&mut pools, &module).unwrap();
@@ -2309,10 +2310,10 @@ mod tests {
                         6 => wrong.sig.effects = if kind == crate::sema::types::CallableKind::Pure { crate::sema::types::CallableEffects::finite([Effect::Io]) } else { crate::sema::types::CallableEffects::finite([]) },
                         _ => unreachable!(),
                     }
-                    builder.intern_type(&mut pools, &Type::Callable(std::sync::Arc::new(wrong))).unwrap();
+                    builder.intern_type(&mut pools, &Type::Callable(Composite::new(wrong))).unwrap();
                     assert_eq!(pools.typed_callee_field_type(module_id, name).unwrap(), None, "{kind:?} mutation={mutation}");
                 }
-                let expected = builder.intern_type(&mut pools, &Type::Callable(std::sync::Arc::new(crate::sema::types::TypedCallable { kind, sig: invocation }))).unwrap();
+                let expected = builder.intern_type(&mut pools, &Type::Callable(Composite::new(crate::sema::types::TypedCallable { kind, sig: invocation }))).unwrap();
                 pools.verify().unwrap();
                 assert_eq!(pools.typed_callee_field_type(module_id, name).unwrap(), Some(expected));
             }
@@ -2328,12 +2329,12 @@ mod tests {
                 effects: crate::sema::types::CallableEffects::finite([]),
             };
             let typed = |pure| {
-                Type::Callable(std::sync::Arc::new(crate::sema::types::TypedCallable {
+                Type::Callable(Composite::new(crate::sema::types::TypedCallable {
                     kind: if pure { crate::sema::types::CallableKind::Pure } else { crate::sema::types::CallableKind::Proc },
                     sig: callable.clone(),
                 }))
             };
-            let module = Type::Module(std::sync::Arc::new(
+            let module = Type::Module(Composite::new(
                 crate::sema::types::ModuleType::exact(BTreeMap::from([
                     (
                         Name::intern("handler"),
@@ -2453,8 +2454,8 @@ mod tests {
                 optional: false,
             },
         )]);
-        let open = Type::Module(std::sync::Arc::new(ModuleType::open(exports.clone())));
-        let exact = Type::Module(std::sync::Arc::new(ModuleType::exact(exports)));
+        let open = Type::Module(Composite::new(ModuleType::open(exports.clone())));
+        let exact = Type::Module(Composite::new(ModuleType::exact(exports)));
         let mut pools = SemanticPools::default();
         let mut builder = SemanticPoolBuilder::default();
         let open_id = builder.intern_type(&mut pools, &open).unwrap();
@@ -2481,13 +2482,13 @@ mod tests {
         crate::symbol::SymbolOwner::new().with_current(|| {
             for kind in [crate::sema::types::CallableKind::Pure, crate::sema::types::CallableKind::Proc, crate::sema::types::CallableKind::Stream] {
                 let name = Name::intern("create");
-                let module = Type::Module(std::sync::Arc::new(crate::sema::types::ModuleType::exact(BTreeMap::from([(
+                let module = Type::Module(Composite::new(crate::sema::types::ModuleType::exact(BTreeMap::from([(
                     name, ModuleExportType::Callable { kind, sig: callable(), optional: false },
                 )]))));
                 let mut pools = SemanticPools::default();
                 let mut builder = SemanticPoolBuilder::default();
                 let id = builder.intern_type(&mut pools, &module).unwrap();
-                let expected = builder.intern_type(&mut pools, &Type::Callable(std::sync::Arc::new(crate::sema::types::TypedCallable { kind, sig: callable() }))).unwrap();
+                let expected = builder.intern_type(&mut pools, &Type::Callable(Composite::new(crate::sema::types::TypedCallable { kind, sig: callable() }))).unwrap();
                 pools.verify().unwrap();
                 assert_eq!(pools.to_type(id).unwrap(), module);
                 assert_eq!(pools.field_type(id, name).unwrap(), Some(expected));
@@ -2510,7 +2511,7 @@ mod tests {
     #[test]
     fn generic_callable_module_exports_reject_invalid_kinds() {
         crate::symbol::SymbolOwner::new().with_current(|| {
-            let module = Type::Module(std::sync::Arc::new(crate::sema::types::ModuleType::exact(
+            let module = Type::Module(Composite::new(crate::sema::types::ModuleType::exact(
                 BTreeMap::from([(
                     Name::intern("identity"),
                     ModuleExportType::GenericCallable { kind: crate::sema::types::CallableKind::Pure, optional: false },

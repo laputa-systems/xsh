@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use crate::diagnostic::DiagnosticCode;
 use crate::map_key::MapKey;
 use crate::sema::records::standard_record_type;
@@ -1842,7 +1843,7 @@ impl RecordConstructors {
                 })
                 .collect::<Result<BTreeMap<_, _>, SchemaTypeError>>()
                 .map(|exports| {
-                    Type::Module(Arc::new(crate::sema::types::ModuleType { exports, exact }))
+                    Type::Module(Composite::new(crate::sema::types::ModuleType { exports, exact }))
                 }),
             _ => Err(SchemaTypeError::new(
                 DiagnosticCode::CheckTypeParameters,
@@ -2075,7 +2076,7 @@ impl RecordConstructors {
                 match self.resolve_instance_annotation(arena, inner, namespace, bindings, active)? {
                     Type::Module(exports) => Type::Module(exports),
                     Type::Record(fields) => {
-                        Type::Module(Arc::new(crate::sema::types::ModuleType::open(
+                        Type::Module(Composite::new(crate::sema::types::ModuleType::open(
                             fields
                                 .iter()
                                 .map(|(name, ty)| {
@@ -2101,7 +2102,7 @@ impl RecordConstructors {
                         reason,
                     ));
                 }
-                Type::Callable(Arc::new(crate::sema::types::TypedCallable::from_type_expr(
+                Type::Callable(Composite::new(crate::sema::types::TypedCallable::from_type_expr(
                     arena,
                     ty,
                     |part| {
@@ -3728,7 +3729,7 @@ impl ConstantPreparation<'_> {
                     if !declared.is_empty()
                         && let Type::Record(mut fields) = value.value_type()
                     {
-                        Arc::make_mut(&mut fields).extend(declared);
+                        Composite::make_mut(&mut fields).extend(declared);
                         self.prepared.types.insert(id, Type::Record(fields));
                     }
                     value

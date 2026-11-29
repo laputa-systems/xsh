@@ -4,6 +4,7 @@ mod inference_oracle;
 #[path = "effect_reference_tests.rs"]
 mod effect_reference_tests;
 
+use crate::sema::types::Composite;
 use inference_oracle as oracle;
 use super::{
     ConstraintConflict, ConstraintResolutionError, ConstraintType, GeneralizedTypes, RowShape,
@@ -17,7 +18,6 @@ use crate::sema::types::{CallableKind, Type};
 use crate::source::{SourceId, Span};
 use crate::symbol::{Name, SymbolOwner};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 struct ActualEquation {
     left: ConstraintType,
@@ -220,7 +220,7 @@ fn actual_type(
                     ))
                 })
                 .collect::<Result<BTreeMap<_, _>, String>>()?;
-            Type::Record(Arc::new(fields))
+            Type::Record(Composite::new(fields))
         }
     })
 }
@@ -733,7 +733,7 @@ fn unchanged_resolution_claims_only_equal_successful_resolutions() {
     let mut constraints = TypeConstraints::default();
     let span = Span::new(SourceId::new(0), 1, 2);
     let variable = constraints.fresh(span);
-    let record = Type::Record(Arc::new(BTreeMap::from([(owner.intern("field"), Type::List(Box::new(Type::Str)))])));
+    let record = Type::Record(Composite::new(BTreeMap::from([(owner.intern("field"), Type::List(Box::new(Type::Str)))])));
     let shallow = (0..super::MAX_TYPE_DEPTH / 4).fold(Type::Int, |ty, _| Type::Optional(Box::new(ty)));
     let bounded = (0..=super::MAX_TYPE_DEPTH / 4).fold(Type::Int, |ty, _| Type::Optional(Box::new(ty)));
     let too_deep = (0..=super::MAX_TYPE_DEPTH).fold(Type::Int, |ty, _| Type::List(Box::new(ty)));
@@ -747,7 +747,7 @@ fn unchanged_resolution_claims_only_equal_successful_resolutions() {
         (too_deep, false),
         (variable.clone(), false),
         (Type::List(Box::new(variable.clone())), false),
-        (Type::Record(Arc::new(BTreeMap::from([(owner.intern("field"), variable)]))), false),
+        (Type::Record(Composite::new(BTreeMap::from([(owner.intern("field"), variable)]))), false),
     ];
     for (ty, unchanged) in cases {
         assert_eq!(super::resolves_unchanged(&ty), unchanged, "{ty:?}");

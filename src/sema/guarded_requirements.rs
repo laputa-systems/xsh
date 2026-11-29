@@ -418,7 +418,7 @@ mod tests {
         let optional_relative = Type::Optional(Box::new(relative.clone()));
         assert_eq!(non_null_source(&optional_relative), Ok(NonNullSource::Optional(&relative)));
         crate::symbol::SymbolOwner::new().with_current(|| {
-            let record = Type::Record(std::sync::Arc::new(BTreeMap::from([(Name::intern("name"), Type::Str), (Name::intern("opaque"), Type::Any)])));
+            let record = Type::Record(crate::sema::types::Composite::new(BTreeMap::from([(Name::intern("name"), Type::Str), (Name::intern("opaque"), Type::Any)])));
             assert_eq!(non_null_source(&record), Ok(NonNullSource::NonNull(&record)));
             let optional = Type::Optional(Box::new(record.clone()));
             assert_eq!(non_null_source(&optional), Ok(NonNullSource::Optional(&record)));

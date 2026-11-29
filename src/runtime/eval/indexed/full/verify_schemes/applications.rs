@@ -830,7 +830,7 @@ mod tests {
             let id = builder.intern_scheme(&application_scheme(10, 30)).unwrap();
             let scheme = *builder.store.scheme(id).unwrap();
             let scope = scope(&builder.store, &scheme);
-            let callback = |ty: Type, rest: bool, defaulted: bool| Type::Callable(Arc::new(TypedCallable {
+            let callback = |ty: Type, rest: bool, defaulted: bool| Type::Callable(crate::sema::types::Composite::new(TypedCallable {
                 kind: crate::sema::types::CallableKind::Pure, sig: CallableType {
                     params: if rest { vec![CallableParamType { name: Name::intern("items"), ty: Type::List(Box::new(ty.clone())), defaulted: false, rest: true }] }
                         else { vec![CallableParamType { name: Name::intern("payload"), ty: ty.clone(), defaulted: false, rest: false },
