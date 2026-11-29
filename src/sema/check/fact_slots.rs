@@ -33,7 +33,7 @@ impl FactSlots {
 
 }
 
-fn span_order_key(span: Span) -> u128 {
+pub(super) fn span_order_key(span: Span) -> u128 {
     ((span.source_id.raw() as u128) << 64) | ((span.start() as u128) << 32) | ((span.end() - span.start()) as u128)
 }
 
