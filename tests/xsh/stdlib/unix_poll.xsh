@@ -51,7 +51,7 @@ test test_unix_poll_fds_validates_requests {
 }
 
 test test_unix_poll_fds_admits_64_descriptors_and_rejects_65 {
-  var descriptors: List[Int] = []
+  var descriptors = []
   defer {
     for fd in descriptors { unix.close_fd(fd) }
   }

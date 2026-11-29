@@ -15,7 +15,7 @@ export proc container_dist(ctx: context.Context) [fs, process, env, error, io] -
   dist.native_dist(ctx, "DIST_DOCKER_BUILD_STD_FLAGS")
 }
 
-proc ensure_container_test_identity(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
+proc ensure_container_test_identity(ctx: context.Context) [fs, process, env, error, io] {
   return unless p"/.dockerenv".exists() and unix.id()?.euid == 0
   let uid = env.get("HOST_UID")?.trim() as Int
   let gid = env.get("HOST_GID")?.trim() as Int
