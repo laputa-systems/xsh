@@ -227,9 +227,12 @@ test test_uu_stat_normal_format { |ctx|
 # origin: uutils test_stat::test_char
 test test_uu_stat_char { |ctx|
   let s = uu.scene(ctx)?
-  let device = if system.uname()?.sysname == "Linux" { "/dev/pts/ptmx" } else { "/dev/null" }
-  let expected = normal_output(fp"{device}", device, device: true)?
-  let r = uu.invoke(s, "stat", ["-c", DEVICE, device])?
+  let terminal = unix.open_pty()?
+  defer unix.close_fd(terminal.master)
+  defer unix.close_fd(terminal.replica)
+  let device = fp"{terminal.name}"
+  let expected = normal_output(device, device.display(), device: true)?
+  let r = uu.invoke(s, "stat", ["-c", DEVICE, device.display()])?
   uu.succeeds(r)
   uu.stdout_is(r, expected)
 }
