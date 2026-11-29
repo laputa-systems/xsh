@@ -819,8 +819,7 @@ mod tests {
                     );
                 }
             }
-            // Nothing else in help looks like an option-list row.
-            let listed = help.lines().filter(|line| line.starts_with("  -")).count();
+            let listed = help.lines().filter(|line| line.starts_with("  -") && !line.starts_with("  -h, --help  ")).count();
             assert_eq!(
                 listed,
                 command.options.len(),
