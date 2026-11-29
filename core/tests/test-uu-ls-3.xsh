@@ -595,19 +595,19 @@ test test_uu_ls_ls_time_recent_future { |ctx|
   uu.touch(s, "test")
   let r0 = ls_invoke(s, ["-l", "--time-style=iso"])?
   uu.succeeds(r0)
-  stdout_matches(r0, "[a-z-]* \\d* [\\w.]* [\\w.]* \\d* \\d{2}-\\d{2} \\d{2}:\\d{2} test\\n")
+  stdout_matches(r0, "[a-z-]* \\d* [\\w.-]+ [\\w.-]+ \\d* \\d{2}-\\d{2} \\d{2}:\\d{2} test\\n")
   fs.set_times(uu.at(s, "test"), mtime_ns: (time.now() + -8640000000) * 1000000)
   let r1 = ls_invoke(s, ["-l", "--time-style=iso"])?
   uu.succeeds(r1)
-  stdout_matches(r1, "[a-z-]* \\d* [\\w.]* [\\w.]* \\d* \\d{2}-\\d{2} \\d{2}:\\d{2} test\\n")
+  stdout_matches(r1, "[a-z-]* \\d* [\\w.-]+ [\\w.-]+ \\d* \\d{2}-\\d{2} \\d{2}:\\d{2} test\\n")
   fs.set_times(uu.at(s, "test"), mtime_ns: (time.now() + -17280000000) * 1000000)
   let r2 = ls_invoke(s, ["-l", "--time-style=iso"])?
   uu.succeeds(r2)
-  stdout_matches(r2, "[a-z-]* \\d* [\\w.]* [\\w.]* \\d* \\d{4}-\\d{2}-\\d{2}  test\\n")
+  stdout_matches(r2, "[a-z-]* \\d* [\\w.-]+ [\\w.-]+ \\d* \\d{4}-\\d{2}-\\d{2}  test\\n")
   fs.set_times(uu.at(s, "test"), mtime_ns: (time.now() + 60000) * 1000000)
   let r3 = ls_invoke(s, ["-l", "--time-style=iso"])?
   uu.succeeds(r3)
-  stdout_matches(r3, "[a-z-]* \\d* [\\w.]* [\\w.]* \\d* \\d{4}-\\d{2}-\\d{2}  test\\n")
+  stdout_matches(r3, "[a-z-]* \\d* [\\w.-]+ [\\w.-]+ \\d* \\d{4}-\\d{2}-\\d{2}  test\\n")
   fs.set_times(uu.at(s, "test"), mtime_now: true)
   let recent = ls_invoke(s, ["-l", "--time-style=+OLD\nRECENT"])?
   uu.succeeds(recent)
@@ -627,7 +627,7 @@ test test_uu_ls_time_style_timezone_name { |ctx|
   uu.touch(s, "f")
   let r = ls_invoke(s, ["-l", "--time-style=+%Z"], vars: {TZ: "UTC0"})?
   uu.succeeds(r)
-  stdout_matches(r, "[a-z-]* \\d* [\\w.]* [\\w.]* \\d* UTC f\\n")
+  stdout_matches(r, "[a-z-]* \\d* [\\w.-]+ [\\w.-]+ \\d* UTC f\\n")
 }
 
 # origin: uutils test_ls::test_unknown_format_specifier
@@ -636,7 +636,7 @@ test test_uu_ls_unknown_format_specifier { |ctx|
   uu.touch(s, "f")
   let r = ls_invoke(s, ["-l", "--time-style=+%Y %0 %N"])?
   uu.succeeds(r)
-  stdout_matches(r, "[a-z-]* \\d* [\\w.]* [\\w.]* \\d+ \\d{4} %0 \\d{9} f\\n")
+  stdout_matches(r, "[a-z-]* \\d* [\\w.-]+ [\\w.-]+ \\d+ \\d{4} %0 \\d{9} f\\n")
 }
 
 # origin: uutils test_ls::test_time_style_empty_after_posix_prefix

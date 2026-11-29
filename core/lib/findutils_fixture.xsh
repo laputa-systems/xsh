@@ -145,7 +145,8 @@ export proc restore(root: Path) [fs, error] {
 ## runs inside the tree, `d` rebuilds `scratch` first and appends what the
 ## command left behind, `l` blanks the volatile columns of `-ls` lines, `u`
 ## expects the invoking user's ids where the stored output has `@UID@` and
-## `@GID@`.
+## `@GID@`. For a group-only output, `g` uses the group marker even when the
+## UID and GID match.
 export type Case = {name: Str, flags: Str, input: Bytes, args: List[Str]}
 ## What a run printed, with the exit status.
 export type Observed = {status: Int, stdout: Bytes, stderr: Bytes}
