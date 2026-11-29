@@ -51,9 +51,16 @@ test test_unix_poll_fds_validates_requests {
 }
 
 test test_unix_poll_fds_admits_64_descriptors_and_rejects_65 {
-  let admitted: List[UnixPollEntry] = [{fd: 100 + n, events: []} for n in range(64)]
+  var descriptors = []
+  defer {
+    for fd in descriptors { unix.close_fd(fd) }
+  }
+  for _ in range(65) {
+    descriptors += [unix.open_fd(p"/dev/null")?]
+  }
+  let admitted: List[UnixPollEntry] = [{fd: fd, events: ["readable"]} for fd in descriptors[..64]]
   assert unix.poll_fds(admitted, 0ms)?.len() == 64
-  let oversized: List[UnixPollEntry] = [{fd: 100 + n, events: []} for n in range(65)]
+  let oversized: List[UnixPollEntry] = [{fd: fd, events: ["readable"]} for fd in descriptors]
   test.error_kind(unix.poll_fds(oversized, 0ms), "unix-poll-fds")
 }
 

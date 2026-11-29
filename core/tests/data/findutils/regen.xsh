@@ -97,6 +97,9 @@ proc main(program: Str) {
         code = documented
       }
       if "u" in c.flags { stdout = fixture.mark_ids(stdout, identity.uid, identity.gid) }
+      if "g" in c.flags {
+        stdout = bytes.from_text((stdout.utf8()?).replace(f"{identity.gid}", with: "@GID@"))
+      }
       if "l" in c.flags { stdout = fixture.normalize_ls(stdout) }
       records += [{name: c.name, flags: c.flags, args: c.args, input: fixture.stored_text(c.input), input_hex: fixture.stored_hex(c.input), status: code, stdout: fixture.stored_text(stdout), stdout_hex: fixture.stored_hex(stdout), stderr: fixture.stored_text(stderr), stderr_hex: fixture.stored_hex(stderr)}]
     }

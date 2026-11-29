@@ -497,18 +497,19 @@ test test_docker_image_build_failure_prevents_the_container_stage { |ctx|
   write_fake_tool(
     fp"{tools}/docker",
     xsh,
-    f"""p"{docker_marker}".write(args.join("|"))?
+    f"""assert p"{root}/.work".exists()?
+p"{docker_marker}".write(args.join("|"))?
 exit 24""",
   )
   let result = test.expect(
     ctx,
     f"""
 use context
-use docker
+use dist
 use targets as target_policy
 
 let ctx: context.Context = {context_source(root)}
-match docker.run_internal(ctx, "dist", false, []) {{
+match dist.build_distribution(ctx, dist.parse_docker_policy("always")?, false) {{
   Ok(_) => exit 1
   Err(error) => print ${{error.message}}
 }}
@@ -519,6 +520,7 @@ match docker.run_internal(ctx, "dist", false, []) {{
     env: {PATH: tools, XSH_MODULE_PATH: fp"{repository}/dev", XSH_TEST_IMAGE_BUILD: "1", XSH_TEST_IMAGE: "fixture"},
   )?
   assert "[docker-dist" not in result.stdout, result.stdout
+  assert docker_marker.exists()?, "Docker started before the host created .work"
   assert docker_marker.read_text()?.starts_with("build|--provenance=false|"), docker_marker.read_text()?
 }
 
