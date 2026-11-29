@@ -18,6 +18,7 @@ The `check.*` codes are checker diagnostics that carry a fix.
 | `lint.compatibility-vocabulary` | Replace removed vocabulary with its canonical name, such as dropping `run.builtin` |
 | `lint.core-assert` | Use an `assert` statement instead of a core assertion call in statement position |
 | `lint.dead-code` | Flag unreachable statements after code that always exits |
+| `lint.declare-export-signature` | Declare inferred signatures of exported functions |
 | `lint.default-param-type` | Drop a parameter type annotation when its default already establishes that type |
 | `lint.dollar-in-expression-string` | Warn that `$name` in an expression string literal is literal text, not interpolation |
 | `lint.duration-arithmetic` | Use Duration arithmetic such as `(n * 1s)` for a bounded numeric conversion |

@@ -536,6 +536,7 @@ diagnostic_codes! {
         LintCompatibilityVocabulary = "lint.compatibility-vocabulary", warning, "Replace removed vocabulary with its canonical name, such as dropping `run.builtin`";
         LintCoreAssert = "lint.core-assert", warning, "Use an `assert` statement instead of a core assertion call in statement position";
         LintDeadCode = "lint.dead-code", warning, "Flag unreachable statements after code that always exits";
+        LintDeclareExportSignature = "lint.declare-export-signature", warning, "Declare inferred signatures of exported functions";
         LintDefaultParamType = "lint.default-param-type", warning, "Drop a parameter type annotation when its default already establishes that type";
         LintDollarInExpressionString = "lint.dollar-in-expression-string", warning, "Warn that `$name` in an expression string literal is literal text, not interpolation";
         LintDurationArithmetic = "lint.duration-arithmetic", warning, "Use Duration arithmetic such as `(n * 1s)` for a bounded numeric conversion";

@@ -877,3 +877,44 @@ fn linter_env_strings_ignore_shadowed_env_bindings() {
         "{diagnostics:?}"
     );
 }
+
+#[test]
+fn declare_export_signature_inserts_only_missing_signature_parts() {
+    for (source, expected) in [
+        ("export pure answer() { 42 }\n", Some("export pure answer() -> Int { 42 }\n")),
+        ("export proc answer() { 42 }\n", Some("export proc answer() [] -> Result[Int, Error] { 42 }\n")),
+        ("export stream values() { yield 42 }\n", None),
+        ("export pure add(value = 2) { value + 1 }\n", Some("export pure add(value = 2) -> Int { value + 1 }\n")),
+        ("export pure double(value: Int) { value * 2 }\n", Some("export pure double(value: Int) -> Int { value * 2 }\n")),
+        ("export proc clock() { time.now() }\n", Some("export proc clock() [time] -> Result[Int, Error] { time.now() }\n")),
+        ("export pure identity(value) { value }\n", None),
+        ("pure answer() { 42 }\n", None),
+        ("export pure answer() -> Int { 42 }\n", None),
+        ("export proc answer() [] -> Int { 42 }\n", None),
+    ] {
+        let parsed = parse_lint_source(source);
+        assert!(parsed.diagnostics.is_empty(), "{source}: {:?}", parsed.diagnostics);
+        let checked = Checker::check_arena(&parsed.arena, source);
+        assert!(checked.diagnostics.is_empty(), "{source}: {:?}", checked.diagnostics);
+        let diagnostics = Linter::lint(&parsed.arena, source, LintOptions {
+            checked_output: Some(std::sync::Arc::new(checked)),
+            only: Some(vec![DiagnosticCode::LintDeclareExportSignature]),
+            ..LintOptions::default()
+        }).diagnostics;
+        if let Some(expected) = expected {
+            assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
+            let mut fixed = source.to_owned();
+            let mut fixes = diagnostics[0].fix_hints.iter().map(|hint| {
+                (hint.span.unwrap(), hint.replacement.as_ref().unwrap())
+            }).collect::<Vec<_>>();
+            fixes.sort_by_key(|(span, _)| span.start());
+            for (span, replacement) in fixes.into_iter().rev() {
+                assert_eq!(span.start(), span.end());
+                fixed.insert_str(span.start(), replacement);
+            }
+            assert_eq!(fixed, expected);
+        } else {
+            assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+        }
+    }
+}

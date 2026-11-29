@@ -1,4 +1,7 @@
 #![allow(clippy::single_call_fn)]
+#[path = "lint_declare_export_signature.rs"]
+mod lint_declare_export_signature;
+
 #[path = "lint_callable_alias.rs"]
 mod lint_callable_alias;
 

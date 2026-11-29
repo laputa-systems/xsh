@@ -136,13 +136,13 @@ impl Linter<'_> {
 
 type WarningFact = (Option<(usize, usize)>, Option<&'static str>, String);
 
-struct ProofFacts {
+pub(super) struct ProofFacts {
     checked: CheckedReturnRemovalFacts,
     warnings: Vec<WarningFact>,
 }
 
 impl ProofFacts {
-    fn preserved_by(&self, candidate: &Self) -> bool {
+    pub(super) fn preserved_by(&self, candidate: &Self) -> bool {
         self.warnings == candidate.warnings && self.checked.preserved_by(&candidate.checked)
     }
 }
@@ -162,7 +162,7 @@ pub(super) fn broad_result_unit(
 }
 
 impl Linter<'_> {
-    fn inferred_proc_return_proof_facts(
+    pub(super) fn inferred_proc_return_proof_facts(
         &self,
         source: &str,
         source_id: SourceId,

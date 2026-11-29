@@ -165,6 +165,7 @@ lint_rules! {
     LintCompatibilityVocabulary: (RuleSetting::Migration, [CheckerDiagnostics], FixPolicy::Migration, []);
     LintCoreAssert: (RuleSetting::Always, [ExpressionTypes, StatementPositions, StandardCallAndMembership, StandardCallIdentities], FixPolicy::ProducerProof, [RuleHook::Statement(StatementSite::CoreAssert, |linter, statement, _| { let stmt = linter.arena.stmt(statement); if let ArenaStmtKind::Expr(expression) = stmt.kind { linter.lint_core_assert(stmt.span, expression); } }), RuleHook::ExpressionGroup(ExpressionGroupSite::CallStyle, lint_call_style_expression)]);
     LintDeadCode: (RuleSetting::DeadCode, [], FixPolicy::NoFix, [RuleHook::BeforeStatement(|linter, statement| linter.warning(linter.arena.stmt(statement).span, "unreachable code", DiagnosticCode::LintDeadCode, "this statement can never execute"))]);
+    LintDeclareExportSignature: (RuleSetting::Migration, [CallableSignatures, FunctionReturns, FunctionEffects, ParameterTypes], FixPolicy::ProducerProof, [RuleHook::Statement(StatementSite::PropagationContext, super::lint_declare_export_signature::lint)]);
     LintDefaultParamType: (RuleSetting::Always, [CheckerDiagnostics, ExpressionTypes, FunctionReturns, FunctionEffects, StatementPositions, ParameterTypes, ReturnProofProbe], FixPolicy::ProducerProof, [RuleHook::Parameter(run_default_parameter_annotation)]);
     LintDollarInExpressionString: (RuleSetting::Always, [], FixPolicy::NoFix, [RuleHook::Expression(run_dollar_in_expression_string)]);
     LintDurationArithmetic: (RuleSetting::Always, [ExpressionTypes], FixPolicy::ProducerProof, [RuleHook::ExpressionGroup(ExpressionGroupSite::CallStyle, lint_call_style_expression)]);
@@ -2675,7 +2676,7 @@ mod tests {
     #[test]
     fn table_contains_every_lint_code_once() {
         let codes: Vec<_> = LINT_RULES.iter().map(|rule| rule.code).collect();
-        assert_eq!(codes.len(), 145);
+        assert_eq!(codes.len(), 146);
         for (index, code) in codes.iter().enumerate() {
             assert_eq!(code.family(), DiagnosticFamily::Lint);
             assert!(codes[..index].iter().all(|previous| previous != code), "duplicate rule: {}", code.name());
