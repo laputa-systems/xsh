@@ -6,7 +6,7 @@ use super::{
 use crate::sema::types::CallableParamType;
 use crate::symbol::QualifiedName;
 use crate::syntax::arena::{
-    ArenaExprKind, ArenaProgram, ArenaStmtKind, BlockId, ExprId, StmtId, TypeExprId,
+    ArenaExprKind, ArenaExprTag, ArenaProgram, ArenaStmtKind, BlockId, ExprId, StmtId, TypeExprId,
 };
 use crate::syntax::node::Effect;
 
@@ -171,7 +171,7 @@ impl BindingReadSites {
             expressions_by_binding.entry(binding).or_default().push((span, expression));
         }
         by_span.extend(bindings.tails.iter().map(|(&statement, &binding)| (arena.stmt_span(statement), binding)));
-        by_span.sort_unstable();
+        by_span.sort_unstable_by_key(|&(span, binding)| (super::fact_slots::span_order_key(span), binding));
         for expressions in expressions_by_binding.values_mut() {
             expressions.sort_unstable();
         }
@@ -288,10 +288,10 @@ impl CompactBodyFacts {
                 continue;
             }
             let id = ExprId::from_index(index);
-            let expression = arena.expr(id);
-            let span = expression.span;
+            let span = arena.expr_span(id);
             expressions.push((span, id));
-            if let ArenaExprKind::Record(fields) = expression.kind {
+            if arena.expr_tag(id) != ArenaExprTag::Record { continue; }
+            if let ArenaExprKind::Record(fields) = arena.expr_kind(id) {
                 for field in arena.record_fields(fields) {
                     let crate::syntax::arena::ArenaRecordFieldKind::Shorthand {
                         name,

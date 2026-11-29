@@ -4264,7 +4264,7 @@ pub(in crate::runtime::eval) struct FullBuilder {
     strings: FxHashMap<String, IrStringId>,
     bytes: FxHashMap<Vec<u8>, super::IrBytesId>,
     locations: FxHashMap<(SourceId, u32, u32), IrLocationId>,
-    function_ids: BTreeMap<LoweredFunctionKey, IrFunctionId>,
+    function_ids: FxHashMap<LoweredFunctionKey, IrFunctionId>,
     binding_identity_ids: FxHashMap<BindingId, u32>,
     payload_pool: Vec<Vec<u32>>,
     function_definition_spans: Vec<Span>,
