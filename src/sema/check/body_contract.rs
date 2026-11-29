@@ -471,7 +471,10 @@ impl SemanticBodyContract {
             && left.unknown_chain == right.unknown_chain && left.inference_allowed == right.inference_allowed
             && (left.inferred == right.inferred || !left.inferred && right.inferred && left.inference_allowed
                 && left.redundant_clause && left.effective.is_known() && left.effective == left.required
-                && left.unknown_chain.is_empty())
+                && left.unknown_chain.is_empty()
+                || left.inferred && !right.inferred && right.inference_allowed
+                && right.redundant_clause && right.effective.is_known() && right.effective == right.required
+                && right.unknown_chain.is_empty())
     }
 }
 
@@ -1477,20 +1480,23 @@ mod tests {
     }
 
     #[test]
-    fn checked_body_contract_accepts_only_qualified_redundant_effect_removal() {
+    fn checked_body_contract_accepts_only_qualified_redundant_effect_clauses() {
         let original = declaration("proc clock() [time] -> Int { time.now() }\n");
         let candidate = declaration("proc clock() -> Int { time.now() }\n");
         assert!(original.effect_fact().unwrap().redundant_clause, "{:?}", original.effect_fact());
         assert!(original.preserved_by(&candidate));
-        assert!(!candidate.preserved_by(&original));
+        assert!(candidate.preserved_by(&original));
         let excess = declaration("proc clock() [fs, time] -> Int { time.now() }\n");
         assert!(!excess.preserved_by(&candidate));
+        assert!(!candidate.preserved_by(&excess));
         let mut recursive = original.clone();
         recursive.effects.as_mut().unwrap().redundant_clause = false;
         assert!(!recursive.preserved_by(&candidate));
+        assert!(!candidate.preserved_by(&recursive));
         let mut disallowed = original.clone();
         disallowed.effects.as_mut().unwrap().inference_allowed = false;
         assert!(!disallowed.preserved_by(&candidate));
+        assert!(!candidate.preserved_by(&disallowed));
     }
 
     #[test]
