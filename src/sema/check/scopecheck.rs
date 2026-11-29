@@ -120,6 +120,7 @@ impl ResolvedBindings {
 
     pub(super) fn merge_visible_in_place(&mut self, other: &Self) {
         let merged = self;
+        merged.declarations.reserve(other.declarations.len());
         for (&id, declaration) in &other.declarations {
             if let Some(existing) = merged.declarations.get(&id) {
                 let same_args = id == BindingId::args()
@@ -296,6 +297,7 @@ where
     K: Copy + Eq + std::hash::Hash + std::fmt::Debug,
     V: Clone + Eq + std::fmt::Debug,
 {
+    target.reserve(source.len());
     for (&key, value) in source {
         if let Some(existing) = target.get(&key) {
             assert_eq!(
