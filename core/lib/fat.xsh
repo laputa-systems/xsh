@@ -72,7 +72,7 @@ export proc mkfs(argv: List[Str]) {
 }
 
 ## Check without writes by default; repair requires an explicit noninteractive mode.
-export proc fsck(argv: List[Str]) {
+export proc fsck(argv: List[Str]) [fs, process, env, error, io] -> Result[Unit, Error] {
   let opts: CheckOptions = cli.applet(argv, {
     gnu: {status: 2},
     automatic: {form: "-a", default: false}, preen: {form: "-p", default: false},
@@ -94,7 +94,7 @@ export proc fsck(argv: List[Str]) {
 }
 
 ## Read or update both the root volume label and boot-sector label.
-export proc fatlabel(argv: List[Str]) {
+export proc fatlabel(argv: List[Str]) [fs, process, env, error, io] -> Result[Unit, Error] {
   let opts: LabelOptions = cli.applet(argv, {
     gnu: {status: 1}, help: {form: "--help", default: false, stop: true}, version: {form: "--version", default: false, stop: true}, operands: {form: "...DEVICE"},
   })?
@@ -107,7 +107,7 @@ export proc fatlabel(argv: List[Str]) {
 }
 
 ## Format a FAT image with all geometry and boot-record policy owned by XSH.
-export proc format(image: Path, size: UInt, bits: UInt = 0, sector: UInt = 512, cluster: UInt = 0, reserved: UInt = 0, fats: UInt = 2, label = "", serial: UInt = 0, create = false) -> Result[Info, Error] {
+export proc format(image: Path, size: UInt, bits: UInt = 0, sector: UInt = 512, cluster: UInt = 0, reserved: UInt = 0, fats: UInt = 2, label = "", serial: UInt = 0, create = false) [fs, error] -> Result[Info, Error] {
   let layout = geom.geometry(size, bits, sector, cluster, reserved, fats)?
   let name = geom.label_bytes(label)?
   guard serial <= 4294967295 else { return Err(error.failure("volume ID must fit 32 bits")) }
@@ -169,7 +169,7 @@ export proc format(image: Path, size: UInt, bits: UInt = 0, sector: UInt = 512, 
 }
 
 ## Inspect geometry and the root volume label without changing image bytes.
-export proc inspect(image: Path) -> Result[Info, Error] {
+export proc inspect(image: Path) [fs, error] -> Result[Info, Error] {
   let loaded = image_io.load(image)?
   let table = image_io.table(image, loaded.layout)?
   var name = ""
@@ -193,7 +193,7 @@ export proc inspect(image: Path) -> Result[Info, Error] {
 }
 
 ## Read or change the root entry and primary/backup boot label together.
-export proc label(image: Path, label: Str? = null) -> Result[Str, Error] {
+export proc label(image: Path, label: Str? = null) [fs, error] -> Result[Str, Error] {
   return Ok(inspect(image)?.label) when label == null
   let name = geom.label_bytes(label)?
   let loaded = image_io.load(image)?
@@ -231,4 +231,4 @@ export proc label(image: Path, label: Str? = null) -> Result[Str, Error] {
 
 
 ## Check image allocation and directory invariants, with explicit repair authorization.
-export proc check(image: Path, repair = false) -> Result[Report, Error] { verify.check(image, repair:) }
+export proc check(image: Path, repair = false) [fs, error] -> Result[Report, Error] { verify.check(image, repair:) }

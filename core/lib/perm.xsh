@@ -305,7 +305,7 @@ proc missing_operand_after_bytes(operand: Bytes) [process, env] {
 }
 
 ## Apply ownership changes and retain failure status across operands.
-export proc ownership(argv: List[Bytes], group_only = false) [fs, error, process, env, io] {
+export proc ownership(argv: List[Bytes], group_only = false) [fs, error, process, env, io] -> Result[Unit, Error] {
   let opts = options(argv)?
   let command = if group_only { "chgrp" } else { "chown" }
   if opts.help { gnu.help(f"Usage: {command} [OPTION]... {if group_only { "GROUP" } else { "OWNER[:GROUP]" }} FILE...\nChange ownership of each FILE.\n  -R, --recursive\n  -c, --changes\n  -f, --silent\n  -v, --verbose\n  -h, --no-dereference\n  -H -L -P\n      --reference=RFILE\n      --from=OWNER[:GROUP]\n      --preserve-root\n      --no-preserve-root\n      --help\n      --version"); return }
@@ -361,7 +361,7 @@ export proc ownership(argv: List[Bytes], group_only = false) [fs, error, process
 }
 
 ## Refuse recursive mutation of the filesystem root with the conventional hint.
-export proc refuse_root(target: Path) [process, env] {
+export proc refuse_root(target: Path) [process, env] -> Result[Unit, Error] {
   let name = f"{target}"
   let alias = if name == "/" { "" } else { " (same as '/')" }
   gnu.error(f"it is dangerous to operate recursively on {gnu.quote(name)}{alias}")

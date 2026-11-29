@@ -117,7 +117,7 @@ export proc start_support(world: World, in_server: Bool, name: Str, args: List[S
 }
 
 ## Signals every process of a job. A job already gone is not an error.
-export proc signal(job: Job, name: Str) [process] {
+export proc signal(job: Job, name: Str) [process] -> Result[Unit, Error] {
   let _ = process.kill_group(job.group, name)
 }
 

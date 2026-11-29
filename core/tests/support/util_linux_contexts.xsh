@@ -75,7 +75,7 @@ export proc start_identity_keeper(s: uu.Scene, script: Path, args: List[Str]) [f
 }
 
 ## Sends the keeper release request and observes successful completion while its owning scope is live.
-export proc release_keeper(keeper: ul.Keeper, request = "DONE") [fs, process, net, error] {
+export proc release_keeper(keeper: ul.Keeper, request = "DONE") [fs, process, net, error] -> Result[Unit, Error] {
   ul.keeper_send(keeper, request)
   ul.finish_keeper(keeper)
 }

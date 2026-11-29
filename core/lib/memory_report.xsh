@@ -616,7 +616,7 @@ pure exclusive_options(argv: List[Str]) -> List[Str] {
 }
 
 ## Rejects mutually exclusive output formats and all/split combinations.
-export proc check_exclusive(argv: List[Str]) [process, env] {
+export proc check_exclusive(argv: List[Str]) [process, env] -> Result[Unit, Error] {
   let names = exclusive_options(argv)
   for pair in [["json", "pairs", "raw"], ["split", "all"]] {
     var first = null

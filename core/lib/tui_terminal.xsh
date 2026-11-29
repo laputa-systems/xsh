@@ -63,7 +63,7 @@ export proc restore(session: Session) [process, io] -> Unit {
 }
 
 ## Closes synchronized output on errors while a frame is being written.
-export proc present(frame: Str) [io] {
+export proc present(frame: Str) [io] -> Result[Unit, Error] {
   defer { gnu.write_text("\u{1b}[?2026l") }
   gnu.write_text("\u{1b}[?2026h")
   gnu.write_text(frame)

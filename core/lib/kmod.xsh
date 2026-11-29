@@ -86,7 +86,7 @@ export proc lsmod(argv: List[Str]) {
 }
 
 ## Print selected or complete ordered kernel module metadata fields.
-export proc modinfo(raw: List[Str]) {
+export proc modinfo(raw: List[Str]) [fs, process, env, error, io] -> Result[Unit, Error] {
   let argv = short_options(raw, "adlpn0")
   var selected = ""
   var delimiter = "\n"
@@ -185,7 +185,7 @@ export proc modinfo(raw: List[Str]) {
 }
 
 ## Insert one module file, forwarding kernel parameters as one typed value.
-export proc insmod(argv: List[Str]) {
+export proc insmod(argv: List[Str]) [process, env, error, io] -> Result[Unit, Error] {
   var operands = []
   var positional = false
   for arg in argv {
@@ -205,7 +205,7 @@ export proc insmod(argv: List[Str]) {
 }
 
 ## Remove each requested module, with optional kernel forced removal.
-export proc rmmod(argv: List[Str]) {
+export proc rmmod(argv: List[Str]) [process, env, error, io] -> Result[Unit, Error] {
   var force = false
   var verbose = false
   var operands = false
@@ -248,7 +248,7 @@ export proc rmmod(argv: List[Str]) {
 }
 
 ## Resolve module dependencies before insertion, or print the native plan.
-export proc modprobe(argv: List[Str]) {
+export proc modprobe(argv: List[Str]) [process, env, error, io] -> Result[Unit, Error] {
   var dry_run = false
   var remove = false
   var all = false
@@ -299,7 +299,7 @@ export proc modprobe(argv: List[Str]) {
 }
 
 ## Generate native module dependency indices for one kernel release.
-export proc depmod(argv: List[Str]) {
+export proc depmod(argv: List[Str]) [process, env, error, io] -> Result[Unit, Error] {
   var version = ""
   for arg in argv {
     if common(arg, "Usage: depmod [-a|--all] [VERSION]\nGenerate kernel module dependency indices.") { return }

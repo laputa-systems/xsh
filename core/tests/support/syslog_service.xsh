@@ -55,13 +55,13 @@ export proc prepare(ctx: TestContext, lay: Layout, wrapper = "", extra: List[Str
 }
 
 ## Drops the parent's copy of the readiness descriptor once the child is spawned.
-export proc attach(prepared: Prepared) [process, error] {
+export proc attach(prepared: Prepared) [process, error] -> Result[Unit, Error] {
   unix.close_fd(prepared.inheritable)
 }
 
 ## Waits until the readiness byte arrives, then checks that the socket is already
 ## published, which is the order the service promises.
-export proc await_ready(prepared: Prepared) [fs, net, process, error] {
+export proc await_ready(prepared: Prepared) [fs, net, process, error] -> Result[Unit, Error] {
   let events = unix.poll_fd(prepared.ready, ["readable"], timeout_ms: 30000)?
   assert "readable" in events, "the service did not report readiness"
   assert unix.read_fd(prepared.ready, 1)?.len() == 1, "the readiness channel closed without a byte"
@@ -69,7 +69,7 @@ export proc await_ready(prepared: Prepared) [fs, net, process, error] {
 }
 
 ## Closes the readiness reader.
-export proc finish(prepared: Prepared) [process, error] {
+export proc finish(prepared: Prepared) [process, error] -> Result[Unit, Error] {
   unix.close_fd(prepared.ready)
 }
 

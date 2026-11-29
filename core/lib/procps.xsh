@@ -73,7 +73,7 @@ export pure clock(seconds: Int) -> Str {
 }
 
 ## Parses the shared pgrep/pkill selector interface and renders or signals matches.
-export proc grep_main(argv: List[Str], send_signal: Bool) [process, env, error, io] {
+export proc grep_main(argv: List[Str], send_signal: Bool) [process, env, error, io] -> Result[Unit, Error] {
   var option_words = true
   let normalized = collect {
     for word in argv {

@@ -2,7 +2,7 @@
 use gnu
 
 ## Observe the directory entry itself, including dangling symlinks.
-export proc present(entry: Path) -> Result[Bool, Error] {
+export proc present(entry: Path) [fs] -> Result[Bool, Error] {
   match fs.stat(entry) {
     Ok(_) => true
     Err(failure) => {
@@ -13,7 +13,7 @@ export proc present(entry: Path) -> Result[Bool, Error] {
 }
 
 ## Compare inode identity without following the final symlink.
-export proc same(source: Path, dest: Path) -> Result[Bool, Error] {
+export proc same(source: Path, dest: Path) [fs, error] -> Result[Bool, Error] {
   let a = fs.stat(source)?
   return false when ! present(dest)
   let b = fs.stat(dest)?
@@ -31,7 +31,7 @@ pure value_flags() -> List[Str] {
 }
 
 ## Select the last overwrite option after expanding short option clusters.
-export proc overwrite(argv: List[Str], fallback: Str, no_clobber = true) -> Result[Str, Error] {
+export proc overwrite(argv: List[Str], fallback: Str, no_clobber = true) [error] -> Result[Str, Error] {
   var selected = fallback
   for token in cli.tokens(argv, value_flags())? {
     if token.kind == "short" {
@@ -54,7 +54,7 @@ export proc overwrite(argv: List[Str], fallback: Str, no_clobber = true) -> Resu
 ## the destination's own directory entry only when the two are the same entry. A
 ## source that is itself a symbolic link is never refused, and neither is a name
 ## that cannot be resolved.
-export proc same_symlink_entry(source: Path, dest: Path) -> Result[Bool, Error] {
+export proc same_symlink_entry(source: Path, dest: Path) [fs, env, error] -> Result[Bool, Error] {
   match fs.stat(source, follow_symlinks: false) {
     Ok(meta) => {
       return false when meta.kind == "symlink"
@@ -73,7 +73,7 @@ proc unresolved(failure: Error) -> Bool {
 }
 
 ## Choose a backup name without ever interpreting the suffix as a path.
-export proc backup_name(dest: Path, control: Str, suffix: Str) -> Result[Path?, Error] {
+export proc backup_name(dest: Path, control: Str, suffix: Str) [fs, process, env, error] -> Result[Path?, Error] {
   return null when control in ["none", "off"]
   if "/" in suffix {
     gnu.usage_error(f"invalid suffix {gnu.quote(suffix)}")
@@ -98,7 +98,7 @@ export proc backup_name(dest: Path, control: Str, suffix: Str) -> Result[Path?, 
 }
 
 ## Read exactly one answer so each operand can ask its own question.
-export proc confirm(dest: Path, verb = "overwrite") -> Result[Bool, Error] {
+export proc confirm(dest: Path, verb = "overwrite") [process, env, error, io] -> Result[Bool, Error] {
   io.write_stderr(f"{gnu.prog()}: {verb} {gnu.quote(dest.display())}? ")
   io.flush_stderr()
   let answer = io.stdin_line()?
@@ -107,7 +107,7 @@ export proc confirm(dest: Path, verb = "overwrite") -> Result[Bool, Error] {
 
 ## Stage a link in the destination directory so replacement is atomic and a
 ## failed source lookup leaves the old destination intact.
-export proc publish_link(source: Path, dest: Path, symbolic: Bool, logical: Bool, replace: Bool) -> Result[Unit, Error] {
+export proc publish_link(source: Path, dest: Path, symbolic: Bool, logical: Bool, replace: Bool) [fs, error] -> Result[Unit, Error] {
   guard replace else {
     if symbolic { dest.symlink(to: source) } else { fs.link(source, dest, follow_symlinks: logical) }
     return
@@ -121,7 +121,7 @@ export proc publish_link(source: Path, dest: Path, symbolic: Bool, logical: Bool
 }
 
 ## Resolve existing ancestors while retaining a nonexistent final name.
-export proc canonical(entry: Path) -> Result[Path, Error] {
+export proc canonical(entry: Path) [fs, error] -> Result[Path, Error] {
   match entry.resolve() {
     Ok(found) => found
     Err(failure) => {
@@ -142,7 +142,7 @@ export proc canonical(entry: Path) -> Result[Path, Error] {
 }
 
 ## Select physical or logical hard linking in argv order.
-export proc logical(argv: List[Str]) -> Result[Bool, Error] {
+export proc logical(argv: List[Str]) [error] -> Result[Bool, Error] {
   var follow = false
   for token in cli.tokens(argv, value_flags())? {
     if token.kind != "operand" {
@@ -155,13 +155,13 @@ export proc logical(argv: List[Str]) -> Result[Bool, Error] {
 
 ## Compare directory entries through resolved parents, keeping distinct hard
 ## links separate even when they share an inode.
-export proc same_entry(source: Path, dest: Path) -> Result[Bool, Error] {
+export proc same_entry(source: Path, dest: Path) [fs, error] -> Result[Bool, Error] {
   fp"{canonical(source.parent())?}/{source.name()}".normalize() ==
     fp"{canonical(dest.parent())?}/{dest.name()}".normalize()
 }
 
 ## Reject an invalid backup control before performing any mutation.
-export proc validate_backup(control: Str, suffix: Str) -> Unit {
+export proc validate_backup(control: Str, suffix: Str) [process, env] -> Unit {
   if control not in ["none", "off", "numbered", "t", "existing", "nil", "simple", "never"] {
     gnu.usage_error(f"invalid argument {gnu.quote(control)} for 'backup type'")
   }
@@ -169,7 +169,7 @@ export proc validate_backup(control: Str, suffix: Str) -> Unit {
 }
 
 ## Keep short and long update options in their original argv order.
-export proc update(argv: List[Str]) -> Result[Str, Error] {
+export proc update(argv: List[Str]) [error] -> Result[Str, Error] {
   var selected = "all"
   for token in cli.tokens(argv, value_flags())? {
     if token.kind != "operand" {
@@ -181,7 +181,7 @@ export proc update(argv: List[Str]) -> Result[Str, Error] {
 }
 
 ## Probe a target directory; only absence or a non-directory path means false.
-export proc directory(entry: Path, follow: Bool) -> Result[Bool, Error] {
+export proc directory(entry: Path, follow: Bool) [fs] -> Result[Bool, Error] {
   match fs.stat(entry, follow_symlinks: follow) {
     Ok(meta) => meta.kind == "dir"
     Err(failure) => {

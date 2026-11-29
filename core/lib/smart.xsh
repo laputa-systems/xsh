@@ -997,7 +997,7 @@ export type Candidate = {
 ## `dev_root`. sysfs lists NVMe controllers and disks that have no node (a
 ## container shares /sys but not /dev), and an entry that cannot be opened
 ## must not be presented as a scan result.
-export proc present_candidates(sys_root: Path, dev_root: Path) -> Result[List[Candidate], Error] {
+export proc present_candidates(sys_root: Path, dev_root: Path) [fs, process, error] -> Result[List[Candidate], Error] {
   let found = linux.storage_candidates(sys_root:, dev_root:)?
   Ok([candidate for candidate in found if candidate.path.exists()?])
 }

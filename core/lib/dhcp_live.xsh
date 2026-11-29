@@ -91,7 +91,7 @@ export proc open_sockets(settings: client.Settings, link: client.Link) [fs, proc
 }
 
 ## Closes the sockets and removes the control socket file.
-export proc close_sockets(settings: client.Settings, sockets: client.Sockets) [fs, process, error] {
+export proc close_sockets(settings: client.Settings, sockets: client.Sockets) [fs, process, error] -> Result[Unit, Error] {
   for descriptor in [sockets.udp, sockets.packets, sockets.arp, sockets.events, sockets.control] {
     let _ = unix.close_fd(descriptor)
   }
@@ -315,7 +315,7 @@ pure admin_mark(settings: client.Settings) -> Path {
 
 ## Records whether the operator has taken the interface down. The mark
 ## survives a client restart so a restart does not undo `ifdown`.
-export proc set_admin_down(settings: client.Settings, down: Bool) [fs, error] {
+export proc set_admin_down(settings: client.Settings, down: Bool) [fs, error] -> Result[Unit, Error] {
   ensure_directories(settings)
   if down {
     admin_mark(settings).write("down\n")

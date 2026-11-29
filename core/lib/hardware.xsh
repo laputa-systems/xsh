@@ -76,7 +76,7 @@ export pure parse_ids(text: Str) -> Result[Map[Str], Error] {
 }
 
 ## Loads the first available conventional label database without embedding vendor data.
-export proc load_labels(paths: List[Path]) -> Result[Map[Str], Error] {
+export proc load_labels(paths: List[Path]) [fs] -> Result[Map[Str], Error] {
   for file in paths {
     match file.read_text() {
       Ok(text) => return parse_ids(text)
@@ -303,19 +303,19 @@ export pure usb_lines(devices: List[usb.UsbDevice], names: Map[Str], view: UsbVi
 }
 
 ## Collects CPU topology from a rooted live or synthetic source through the report collector.
-export proc cpu_from_root(root: FsRoot, architecture: Str) -> Result[report.CpuSection, Error] {
+export proc cpu_from_root(root: FsRoot, architecture: Str) [fs, env, time, error] -> Result[report.CpuSection, Error] {
   let units = system.execution_units()?
   live.collect_from_root(root, architecture, units.page_size_bytes, units.clock_ticks_per_second, "cpu", true)?.cpu
 }
 
 ## Collects CPU topology without applying the report's sharing redactions.
-export proc cpu_live() -> Result[report.CpuSection, Error] { live.collect_live("cpu", true)?.cpu }
+export proc cpu_live() [fs, process, env, time, error] -> Result[report.CpuSection, Error] { live.collect_live("cpu", true)?.cpu }
 
 ## Collects hwmon channels through the existing bounded sensor collector.
-export proc sensors_live() -> Result[report.SensorSection, Error] { live.collect_live("sensors", true)?.sensors }
+export proc sensors_live() [fs, process, env, time, error] -> Result[report.SensorSection, Error] { live.collect_live("sensors", true)?.sensors }
 
 ## Collects hwmon channels from a caller-owned fixture or captured source root.
-export proc sensors_from_root(root: FsRoot) -> Result[report.SensorSection, Error] {
+export proc sensors_from_root(root: FsRoot) [fs, env, time, error] -> Result[report.SensorSection, Error] {
   let units = system.execution_units()?
   live.collect_from_root(root, system.uname()?.machine, units.page_size_bytes, units.clock_ticks_per_second, "sensors", true)?.sensors
 }
@@ -535,7 +535,7 @@ export pure rfkill_list_lines(devices: List[LinuxRfkill]) -> List[Str] {
 }
 
 ## Applies only the explicitly selected software block state using native rfkill operations.
-export proc rfkill_set(devices: List[LinuxRfkill], selectors: List[Str], blocked: Bool) -> Result[Unit, Error] {
+export proc rfkill_set(devices: List[LinuxRfkill], selectors: List[Str], blocked: Bool) [process, error] -> Result[Unit, Error] {
   for selector in selectors {
     if let Ok(id) = selector.parse_int() {
       guard devices |> any .id == id else { return Err(HardwareError.InvalidSelector(f"radio ID '{selector}' was not found")) }

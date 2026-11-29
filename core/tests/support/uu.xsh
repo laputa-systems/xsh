@@ -332,7 +332,7 @@ export proc size(s: Scene, name: Str) [fs, error] -> Result[Int, Error] {
 }
 
 ## Asserts that `name` holds exactly `expected` (`assert_eq!(at.read(name), expected)`).
-export proc file_is(s: Scene, name: Str, expected: Str) [fs, error] {
+export proc file_is(s: Scene, name: Str, expected: Str) [fs, error] -> Result[Unit, Error] {
   let actual = fp"{s.root}/{name}".read_bytes()?
   assert actual == bytes.from_text(expected), f"{name}: {text(actual)} expected {expected}"
 }
@@ -347,37 +347,37 @@ pure text(data: Bytes) -> Str {
 }
 
 ## Asserts exit status 0.
-export proc succeeds(r: Ran) {
+export proc succeeds(r: Ran) [error] -> Result[Unit, Error] {
   assert r.status == 0, f"{shown(r)}: expected success, status {r.status}, stderr {text(r.stderr)}"
 }
 
 ## Asserts a non-zero exit status.
-export proc fails(r: Ran) {
+export proc fails(r: Ran) [error] -> Result[Unit, Error] {
   assert r.status != 0, f"{shown(r)}: expected failure, got success; stdout {text(r.stdout)}"
 }
 
 ## Asserts a specific exit status.
-export proc fails_with_code(r: Ran, code: Int) {
+export proc fails_with_code(r: Ran, code: Int) [error] -> Result[Unit, Error] {
   assert r.status == code, f"{shown(r)}: expected status {code}, got {r.status}; stderr {text(r.stderr)}"
 }
 
 ## Asserts standard output equals `expected`.
-export proc stdout_is(r: Ran, expected: Str) {
+export proc stdout_is(r: Ran, expected: Str) [error] -> Result[Unit, Error] {
   assert r.stdout == bytes.from_text(expected), f"{shown(r)}: stdout {text(r.stdout)} expected {expected}"
 }
 
 ## Asserts standard output bytes equal `expected`.
-export proc stdout_is_bytes(r: Ran, expected: Bytes) {
+export proc stdout_is_bytes(r: Ran, expected: Bytes) [error] -> Result[Unit, Error] {
   assert r.stdout == expected, f"{shown(r)}: stdout bytes differ: {r.stdout.len()} bytes, expected {expected.len()}"
 }
 
 ## Asserts standard error equals `expected`.
-export proc stderr_is(r: Ran, expected: Str) {
+export proc stderr_is(r: Ran, expected: Str) [error] -> Result[Unit, Error] {
   assert r.stderr == bytes.from_text(expected), f"{shown(r)}: stderr {text(r.stderr)} expected {expected}"
 }
 
 ## Asserts standard output contains `needle`.
-export proc stdout_contains(r: Ran, needle: Str) {
+export proc stdout_contains(r: Ran, needle: Str) [error] -> Result[Unit, AssertionError] {
   if let Ok(actual) = r.stdout.utf8() {
     assert needle in actual, f"{shown(r)}: stdout {actual} lacks {needle}"
   } else {
@@ -386,7 +386,7 @@ export proc stdout_contains(r: Ran, needle: Str) {
 }
 
 ## Asserts standard error contains `needle`.
-export proc stderr_contains(r: Ran, needle: Str) {
+export proc stderr_contains(r: Ran, needle: Str) [error] -> Result[Unit, AssertionError] {
   if let Ok(actual) = r.stderr.utf8() {
     assert needle in actual, f"{shown(r)}: stderr {actual} lacks {needle}"
   } else {
@@ -395,7 +395,7 @@ export proc stderr_contains(r: Ran, needle: Str) {
 }
 
 ## Asserts standard output starts with `prefix`.
-export proc stdout_str_starts_with(r: Ran, prefix: Str) {
+export proc stdout_str_starts_with(r: Ran, prefix: Str) [error] -> Result[Unit, AssertionError] {
   if let Ok(actual) = r.stdout.utf8() {
     assert actual.starts_with(prefix), f"{shown(r)}: stdout {actual} does not start with {prefix}"
   } else {
@@ -404,40 +404,40 @@ export proc stdout_str_starts_with(r: Ran, prefix: Str) {
 }
 
 ## Asserts empty standard output.
-export proc no_stdout(r: Ran) {
+export proc no_stdout(r: Ran) [error] -> Result[Unit, Error] {
   assert r.stdout.is_empty(), f"{shown(r)}: unexpected stdout {text(r.stdout)}"
 }
 
 ## Asserts empty standard error.
-export proc no_stderr(r: Ran) {
+export proc no_stderr(r: Ran) [error] -> Result[Unit, Error] {
   assert r.stderr.is_empty(), f"{shown(r)}: unexpected stderr {text(r.stderr)}"
 }
 
 ## Asserts both streams are empty.
-export proc no_output(r: Ran) {
+export proc no_output(r: Ran) [error] -> Result[Unit, Error] {
   no_stdout(r)
   no_stderr(r)
 }
 
 ## Asserts standard output equals `expected` and standard error is empty.
-export proc stdout_only(r: Ran, expected: Str) {
+export proc stdout_only(r: Ran, expected: Str) [error] -> Result[Unit, Error] {
   stdout_is(r, expected)
   no_stderr(r)
 }
 
 ## Asserts standard error equals `expected` and standard output is empty.
-export proc stderr_only(r: Ran, expected: Str) {
+export proc stderr_only(r: Ran, expected: Str) [error] -> Result[Unit, Error] {
   stderr_is(r, expected)
   no_stdout(r)
 }
 
 ## Asserts standard output bytes equal `expected` and standard error is empty.
-export proc stdout_only_bytes(r: Ran, expected: Bytes) {
+export proc stdout_only_bytes(r: Ran, expected: Bytes) [error] -> Result[Unit, Error] {
   stdout_is_bytes(r, expected)
   no_stderr(r)
 }
 
 ## Asserts standard error bytes equal `expected`.
-export proc stderr_is_bytes(r: Ran, expected: Bytes) {
+export proc stderr_is_bytes(r: Ran, expected: Bytes) [error] -> Result[Unit, Error] {
   assert r.stderr == expected, f"{shown(r)}: stderr bytes differ: {r.stderr.len()} bytes, expected {expected.len()}"
 }

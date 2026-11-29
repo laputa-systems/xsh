@@ -162,7 +162,7 @@ export proc read_shadow_records() [fs, env, error] -> Result[List[ShadowRecord],
 }
 
 ## Public authentication helper for shipped core applets.
-export proc write_shadow_records(records: List[ShadowRecord]) [fs, env, error] {
+export proc write_shadow_records(records: List[ShadowRecord]) [fs, env, error] -> Result[Unit, Error] {
   shadow_path()?.write_atomic(render_shadow(records))
 }
 

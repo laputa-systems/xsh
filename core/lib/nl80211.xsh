@@ -669,7 +669,7 @@ export proc connect() [process, error] -> Result[Client, Error] {
 }
 
 ## Closes the socket of `client`.
-export proc disconnect(client: Client) [process] {
+export proc disconnect(client: Client) [process] -> Result[Unit, Error] {
   unix.close_fd(client.fd)
 }
 

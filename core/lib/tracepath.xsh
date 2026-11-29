@@ -284,7 +284,7 @@ proc open_probe_socket(v6: Bool) [process, net, error] -> Result[Int, Error] {
 }
 
 ## Run tracepath for the operands in `argv`.
-export proc execute(argv: List[Str]) {
+export proc execute(argv: List[Str]) [net, process, env, time, error, io] -> Result[Unit, Error] {
   let opts: Options = cli.applet(
     argv,
     {

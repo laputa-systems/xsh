@@ -632,7 +632,7 @@ proc block_text_row(devices: List[block.BlockDevice], index: Int, table: mounts.
 }
 
 ## Render one rooted inventory; device relationships come from collector indexes.
-export proc lsblk_from_root(root: FsRoot, argv: List[Str]) {
+export proc lsblk_from_root(root: FsRoot, argv: List[Str]) [fs, process, env, error, io] -> Result[Unit, Error] {
   let args = arguments(argv, ["-a --all", "-b --bytes", "-d --nodeps", "-f --fs", "-J --json", "-l --list", "-n --noheadings", "-p --paths", "-r --raw"], ["-o --output"])
   let cols = columns(args.values.get("-o") ?? (if "-f" in args.flags { "NAME,FSTYPE,LABEL,UUID,MOUNTPOINTS" } else { "NAME,MAJ:MIN,RM,SIZE,RO,TYPE,MOUNTPOINTS" }), ["NAME", "KNAME", "PATH", "MAJ:MIN", "RM", "SIZE", "RO", "TYPE", "PKNAME", "MOUNTPOINT", "MOUNTPOINTS", "FSTYPE", "UUID", "LABEL", "MODEL", "LOG-SEC", "PHY-SEC"])
   let inventory = block.collect(root)
@@ -1469,7 +1469,7 @@ pure usage(command: Str) -> Str {
 }
 
 ## Dispatch storage applets, keeping unsupported kernel operations explicit.
-export proc dispatch(command: Str, argv: List[Str]) {
+export proc dispatch(command: Str, argv: List[Str]) [fs, process, env, error, io] -> Result[Unit, Error] {
   for argument in argv {
     break when argument == "--"
     if argument == "--help" or argument == "-h" { gnu.help(usage(command)); return }

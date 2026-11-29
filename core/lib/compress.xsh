@@ -676,7 +676,7 @@ proc write_concatenated(names: List[Str], output: Str, compression_format: Str, 
 }
 
 ## Run one compression applet with the supplied codec and alias defaults.
-export proc execute(argv: List[Str], tool: Str, decoding: Bool, cat: Bool) [fs, io, error, process, env] {
+export proc execute(argv: List[Str], tool: Str, decoding: Bool, cat: Bool) [fs, io, error, process, env] -> Result[Unit, Error] {
   # --format can move an xz or lzma applet to the other container, so the
   # family below is a variable; `tool` only picks the option grammar.
   var format = tool
