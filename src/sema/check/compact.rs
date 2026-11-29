@@ -66,7 +66,7 @@ pub enum CompactTypeDefInfo {
     /// writes.
     Bounded(TypeExprId, crate::sema::validated::IntRange),
     Record(BTreeMap<Name, Type>),
-    Module(std::sync::Arc<crate::sema::types::ModuleType>),
+    Module(crate::sema::types::SharedModule),
     TagUnion,
 }
 
@@ -134,7 +134,7 @@ pub struct CompactBodyFacts {
     pub collect_yields: FxHashMap<StmtId, ExprId>,
     /// Calls through a value of a callable type, keyed by call, with the
     /// signature each was checked against.
-    pub typed_callable_calls: FxHashMap<ExprId, std::sync::Arc<crate::sema::types::TypedCallable>>,
+    pub typed_callable_calls: FxHashMap<ExprId, crate::sema::types::SharedCallable>,
     /// List index expressions that count from the end, with the distance
     /// their negative literal index names.
     pub from_end_indexes: FxHashMap<ExprId, u32>,

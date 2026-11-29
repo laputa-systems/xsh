@@ -842,7 +842,7 @@ pub(super) enum DeferredEffectKind {
         subject: String,
     },
     CallableFit {
-        target: Arc<crate::sema::types::TypedCallable>,
+        target: crate::sema::types::SharedCallable,
         actual: super::CallableType,
         effects: super::InvocationEffects,
         kind: crate::sema::types::CallableKind,
@@ -1310,7 +1310,7 @@ impl Checker {
     pub(super) fn defer_named_callable_fit(
         &mut self,
         named: &super::CallableAlias,
-        target: Arc<crate::sema::types::TypedCallable>,
+        target: crate::sema::types::SharedCallable,
         actual: super::CallableType,
         span: Span,
     ) -> bool {

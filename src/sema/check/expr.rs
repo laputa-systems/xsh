@@ -5238,7 +5238,6 @@ mod arena_tests {
     fn inferred_receiver_field_projection_retains_its_selected_field() {
         use crate::sema::types::Type;
         use std::collections::BTreeMap;
-        use std::sync::Arc;
 
         let source = "pure select(value) { value.name }\n";
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
@@ -5276,7 +5275,7 @@ mod arena_tests {
             assert!(matches!(projected, Type::Inference(_)), "{projected}");
             assert!(checker.diagnostics.is_empty(), "{:?}", checker.diagnostics);
 
-            let actual = Type::Record(Arc::new(BTreeMap::from([
+            let actual = Type::Record(crate::sema::types::Composite::new(BTreeMap::from([
                 (name, Type::Int),
                 (crate::symbol::Name::intern("extra"), Type::Str),
             ])));
@@ -5290,7 +5289,7 @@ mod arena_tests {
                 Type::Int
             );
 
-            let missing = Type::Record(Arc::new(BTreeMap::from([(
+            let missing = Type::Record(crate::sema::types::Composite::new(BTreeMap::from([(
                 crate::symbol::Name::intern("extra"),
                 Type::Str,
             )])));

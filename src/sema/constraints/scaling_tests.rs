@@ -1,9 +1,9 @@
+use crate::sema::types::Composite;
 use super::{ConstraintMetrics, RowShape, RowTail, TypeConstraints};
 use crate::sema::types::Type;
 use crate::source::{SourceId, Span};
 use crate::symbol::{Name, SymbolOwner};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 fn span(start: usize) -> Span {
     Span::new(SourceId::new(0), start, start + 1)
@@ -135,7 +135,7 @@ fn shallow_record_solver_work_scales_with_resolved_output_nodes() {
             let fields = (0..width)
                 .map(|index| (field_name(index), Type::Int))
                 .collect::<BTreeMap<_, _>>();
-            let expected = Type::Record(Arc::new(fields));
+            let expected = Type::Record(Composite::new(fields));
             constraints.constrain(&receiver, &expected, span(3)).unwrap();
 
             let resolved = constraints.resolve(&receiver).unwrap();
@@ -197,7 +197,7 @@ fn shallow_record_conflict_rolls_back_each_partial_field_binding() {
             for variable in &variables {
                 assert_eq!(constraints.resolve(variable), Ok(variable.clone()));
             }
-            let actual = Type::Record(Arc::new(actual_fields));
+            let actual = Type::Record(Composite::new(actual_fields));
             let resolved_actual = constraints.resolve(&actual).unwrap();
             assert_eq!(resolved_actual, actual);
             assert_eq!(resolved_output_nodes(&resolved_actual), width + 1);

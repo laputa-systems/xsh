@@ -610,7 +610,7 @@ mod tests {
             let lowered_module = LoweredValue::Module(Arc::new(BTreeMap::from([
                 (Arc::from("value"), lowered),
             ])));
-            let module_type = Type::Module(Arc::new(ModuleType::exact(BTreeMap::from([
+            let module_type = Type::Module(crate::sema::types::Composite::new(ModuleType::exact(BTreeMap::from([
                 (value, ModuleExportType::Value { ty: record_type, optional: false }),
             ]))));
             let stats = LoweredValue::Stats { blanks: 1, code: 2, comments: 3 };

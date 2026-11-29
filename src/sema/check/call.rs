@@ -1000,7 +1000,7 @@ impl Checker {
                         self.error(span, "module callable effect contract is unresolved", DiagnosticCode::CheckCallableMismatch);
                         return Type::Invalid;
                     }
-                    let callable = Arc::new(crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() });
+                    let callable = crate::sema::types::Composite::new(crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() });
                     return self.check_callable_contract_call_with_checked_argument(
                         arena, source, callee, args, &callable, span, checked_argument,
                     );

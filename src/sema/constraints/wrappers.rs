@@ -2055,7 +2055,7 @@ mod tests {
             let source = Type::Result(Box::new(payload.clone()), Box::new(Type::Str));
             let effects = EffectContract::variable(constraints.fresh_effect_at_level(span, 1));
             constraints.register_wrapper(owner, WrapperRequirement { kind: WrapperRequirementKind::Field { source, name: Name::intern("name"), result: Type::Bool, boundary: WrapperBoundary::Captured, effects: effects.clone() }, span }).unwrap();
-            constraints.constrain(&payload, &Type::Record(std::sync::Arc::new(BTreeMap::from([(Name::intern("name"), Type::Str)]))), span).unwrap();
+            constraints.constrain(&payload, &Type::Record(crate::sema::types::Composite::new(BTreeMap::from([(Name::intern("name"), Type::Str)]))), span).unwrap();
             let before = constraints.wrappers.clone();
             let before_effects = constraints.resolve_effect(&effects).unwrap();
             assert!(constraints.solve_wrapper_operations().is_err());

@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use super::{Name, Type};
 use crate::sema::constraints::TypeVariableId;
 use std::sync::Arc;
@@ -180,7 +181,7 @@ pub(super) fn replace_projection(ty: &mut Type, path: &[Name], replacement: Type
     let Type::Record(fields) = ty else {
         return false;
     };
-    let Some(child) = Arc::make_mut(fields).get_mut(name) else {
+    let Some(child) = Composite::make_mut(fields).get_mut(name) else {
         return false;
     };
     replace_projection(child, rest, replacement)
@@ -190,7 +191,7 @@ fn merge_proven_type(current: &Type, mut replacement: Type) -> Type {
         return current.clone();
     }
     if let (Type::Record(current), Type::Record(replacement)) = (current, &mut replacement) {
-        let replacement = Arc::make_mut(replacement);
+        let replacement = Composite::make_mut(replacement);
         for (name, ty) in current.iter() {
             if let Some(new) = replacement.get_mut(name) {
                 *new = merge_proven_type(ty, new.clone());
@@ -215,7 +216,7 @@ pub(super) fn restore_projection(ty: &mut Type, original: &Type, path: &[Name]) 
         return;
     };
     let (name, rest) = path.split_first().unwrap();
-    let fields = Arc::make_mut(fields);
+    let fields = Composite::make_mut(fields);
     match (fields.get_mut(name), original_fields.get(name)) {
         (Some(child), Some(original)) => restore_projection(child, original, rest),
         (_, None) => {
@@ -236,8 +237,8 @@ pub(super) fn intersection_type(original: &Type, continuations: &[Type]) -> Type
     if let Type::Record(original_fields) = original
         && continuations.iter().all(|ty| matches!(ty, Type::Record(_)))
     {
-        let mut fields = Arc::clone(original_fields);
-        for (name, ty) in Arc::make_mut(&mut fields) {
+        let mut fields = Composite::clone(original_fields);
+        for (name, ty) in Composite::make_mut(&mut fields) {
             let children = continuations
                 .iter()
                 .map(|continuation| {

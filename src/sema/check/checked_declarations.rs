@@ -261,7 +261,7 @@ impl Checker {
                     };
                     Some((entry.name, value))
                 }).collect::<Option<BTreeMap<_, _>>>();
-                exports.map(|exports| CompactTypeDefInfo::Module(std::sync::Arc::new(crate::sema::types::ModuleType { exports, exact })))
+                exports.map(|exports| CompactTypeDefInfo::Module(crate::sema::types::Composite::new(crate::sema::types::ModuleType { exports, exact })))
             }
             ArenaTypeDefBody::TagUnion(variants) => {
                 declaration.variants = program.arena.tag_variants(variants).iter().map(|variant|
@@ -372,7 +372,6 @@ mod tests {
     use crate::syntax::arena::{ExprId, FunctionDefId};
     use crate::syntax::parser::Parser;
     use std::collections::BTreeMap;
-    use std::sync::Arc;
 
     // Native commands stop after a check error; this boundary exercises the
     // compact API with that same checked output, before any lowering runs.
@@ -560,7 +559,7 @@ mod tests {
                 parsed.arena.arena.block(parsed.arena.arena.function_def(function).body).span,
             );
             let compact = Checker::compact_declarations(&parsed.arena, checked);
-            let expected = Type::Record(Arc::new(BTreeMap::from([
+            let expected = Type::Record(crate::sema::types::Composite::new(BTreeMap::from([
                 (crate::symbol::Name::intern("path"), Type::Path),
             ])));
             let signature = &compact.function_signatures[&body_span];

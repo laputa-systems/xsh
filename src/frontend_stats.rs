@@ -637,6 +637,10 @@ impl OutputTypeNodes {
             .insert(std::sync::Arc::as_ptr(value) as usize)
     }
 
+    fn first_shared_type<T>(&mut self, value: &crate::sema::types::Composite<T>) -> bool {
+        self.shared_nodes.insert(crate::sema::types::Composite::as_ptr(value) as usize)
+    }
+
     fn add_type(&mut self, ty: &Type) {
         self.add(1);
         match ty {
@@ -648,7 +652,7 @@ impl OutputTypeNodes {
                 self.add_type(key);
                 self.add_type(value);
             }
-            Type::Record(fields) if self.first_shared(fields) => {
+            Type::Record(fields) if self.first_shared_type(fields) => {
                 for ty in fields.values() {
                     self.add_type(ty);
                 }
@@ -672,8 +676,8 @@ impl OutputTypeNodes {
         self.add_type(&signature.return_ty);
     }
 
-    fn add_module_type(&mut self, module: &std::sync::Arc<ModuleType>) {
-        if !self.first_shared(module) {
+    fn add_module_type(&mut self, module: &crate::sema::types::SharedModule) {
+        if !self.first_shared_type(module) {
             return;
         }
         for export in module.exports.values() {
@@ -687,8 +691,8 @@ impl OutputTypeNodes {
         }
     }
 
-    fn add_typed_callable(&mut self, callable: &std::sync::Arc<crate::sema::types::TypedCallable>) {
-        if self.first_shared(callable) {
+    fn add_typed_callable(&mut self, callable: &crate::sema::types::SharedCallable) {
+        if self.first_shared_type(callable) {
             self.add_callable_type(&callable.sig);
         }
     }
@@ -2153,7 +2157,7 @@ mod tests {
     #[test]
     fn output_type_nodes_walk_nested_types_and_shared_payloads_once() {
         let _symbols = crate::symbol::SymbolOwner::new().enter();
-        let record = Type::Record(std::sync::Arc::new(BTreeMap::from([(
+        let record = Type::Record(crate::sema::types::Composite::new(BTreeMap::from([(
             crate::symbol::Name::intern("value"),
             Type::List(Box::new(Type::Str)),
         )])));

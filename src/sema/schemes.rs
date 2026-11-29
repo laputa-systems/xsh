@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use super::constants::{SchemaComponent, SchemaExpectation, SchemaInstance};
 use super::types::{ModuleExportType, Type};
 use super::callable_application::CallableApplication;
@@ -1900,7 +1901,7 @@ impl SchemeType {
                     if monotype.has_schema_contract() {
                         return None;
                     }
-                    Some(Type::Callable(Arc::new(super::types::TypedCallable {
+                    Some(Type::Callable(Composite::new(super::types::TypedCallable {
                         kind: *kind,
                         sig: super::types::CallableType {
                             params: monotype.params().iter().map(|parameter| Some(super::types::CallableParamType {
@@ -1931,7 +1932,7 @@ impl SchemeType {
                         .iter()
                         .map(|(&name, ty)| Some((name, nested(ty)?)))
                         .collect::<Option<BTreeMap<_, _>>>()?;
-                    Some(Type::Record(Arc::new(fields)))
+                    Some(Type::Record(Composite::new(fields)))
                 }
                 SchemeType::Record { tail: SchemeRowTail::Parameter(_), .. } => None,
                 SchemeType::Union(members) => Some(Type::Union(
@@ -2528,7 +2529,7 @@ mod tests {
                         fields: BTreeMap::from([(Name::intern("path"), path())]),
                         tail: SchemeRowTail::Closed,
                     },
-                    Type::Record(Arc::new(BTreeMap::from([(Name::intern("path"), Type::Path)]))),
+                    Type::Record(crate::sema::types::Composite::new(BTreeMap::from([(Name::intern("path"), Type::Path)]))),
                 ),
                 (
                     SchemeType::Union(vec![int(), path()]),
@@ -2552,7 +2553,7 @@ mod tests {
                     ),
                     Type::nominal(
                         Name::intern("Package"),
-                        Type::Record(Arc::new(BTreeMap::from([(Name::intern("path"), Type::Path)]))),
+                        Type::Record(crate::sema::types::Composite::new(BTreeMap::from([(Name::intern("path"), Type::Path)]))),
                     ).unwrap(),
                 ),
                 (
@@ -2609,7 +2610,7 @@ mod tests {
                 None,
             );
             assert_eq!(
-                SchemeType::List(Box::new(SchemeType::Ground(Type::Record(Arc::new(
+                SchemeType::List(Box::new(SchemeType::Ground(Type::Record(crate::sema::types::Composite::new(
                     BTreeMap::from([(
                         Name::intern("items"),
                         Type::List(Box::new(builtin_parameter)),
@@ -2643,7 +2644,7 @@ mod tests {
         crate::symbol::SymbolOwner::new().with_current(|| {
             rejects_recovery_ground(Type::Set(Box::new(Type::Unknown)));
             rejects_recovery_ground(Type::Set(Box::new(Type::Invalid)));
-            rejects_recovery_ground(Type::Module(Arc::new(ModuleType::open(BTreeMap::from([(
+            rejects_recovery_ground(Type::Module(crate::sema::types::Composite::new(ModuleType::open(BTreeMap::from([(
                 Name::intern("value"),
                 ModuleExportType::Value {
                     ty: Type::Unknown,
@@ -2776,7 +2777,7 @@ mod tests {
             assert_eq!(data.fields(), &BTreeMap::from([(field, opaque)]));
             for (invalid, expected) in [
                 (Type::Unknown, SchemeBuildError::RecoveryType),
-                (Type::Record(Arc::new(BTreeMap::from([(field, Type::Any), (Name::intern("bad"), Type::Invalid)]))), SchemeBuildError::RecoveryType),
+                (Type::Record(crate::sema::types::Composite::new(BTreeMap::from([(field, Type::Any), (Name::intern("bad"), Type::Invalid)]))), SchemeBuildError::RecoveryType),
             ] {
                 assert_eq!(RowEvidence::new(BTreeMap::from([(field, SchemeType::Ground(invalid))]), SchemeRowTail::Closed), Err(expected));
             }

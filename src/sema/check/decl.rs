@@ -1,5 +1,6 @@
 #![allow(clippy::single_call_fn)]
 
+use crate::sema::types::Composite;
 use super::{
     BTreeMap, CheckBundleView, Checker, CheckedFunctionKind, CoreCommand, ErrorFamilyInfo,
     ErrorVariantInfo, FxHashMap, FxHashSet, Name, QualifiedName, RecordConstructors, Span,
@@ -2275,7 +2276,7 @@ fn qualify_error_type(ty: &mut Type, namespace: Name, families: &FxHashSet<Name>
             qualify_error_type(right, namespace, families);
         }
         Type::Record(fields) => {
-            for field in Arc::make_mut(fields).values_mut() {
+            for field in Composite::make_mut(fields).values_mut() {
                 qualify_error_type(field, namespace, families);
             }
         }
@@ -2312,7 +2313,7 @@ fn module_type_from_user_signature(module: &UserModuleSig) -> Type {
             exports.insert(*name, export);
         }
     }
-    Type::Module(std::sync::Arc::new(crate::sema::types::ModuleType::exact(
+    Type::Module(Composite::new(crate::sema::types::ModuleType::exact(
         exports,
     )))
 }

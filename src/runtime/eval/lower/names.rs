@@ -560,7 +560,7 @@ mod tests {
         assert_eq!(actual.kind, crate::sema::types::CallableKind::Pure);
         let mut wrong_kind = (**actual).clone();
         wrong_kind.kind = crate::sema::types::CallableKind::Proc;
-        declarations.bodies.expr_types.insert(expression, Type::Callable(std::sync::Arc::new(wrong_kind)));
+        declarations.bodies.expr_types.insert(expression, Type::Callable(crate::sema::types::Composite::new(wrong_kind)));
 
         let probe = probe(&parsed, &declarations, &source, &sources);
         assert!(probe

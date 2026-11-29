@@ -388,7 +388,7 @@ mod tests {
                 let returned = if generic_return { constraints.fresh_at_level(declaration.body, 1) } else { Type::Int };
                 let formals = if generic_return { vec![returned.clone()] } else { Vec::new() };
                 let hole = constraints.fresh_at_level(declaration.body, 1);
-                let actual = Type::Callable(Arc::new(crate::sema::types::TypedCallable {
+                let actual = Type::Callable(crate::sema::types::Composite::new(crate::sema::types::TypedCallable {
                     kind: crate::sema::types::CallableKind::Pure,
                     sig: crate::sema::types::CallableType {
                         params: vec![crate::sema::types::CallableParamType {
@@ -423,7 +423,7 @@ mod tests {
             assert!(constraints.unresolved_local_holes_are_input_bound(declaration, &component, &[field], &[formal]).unwrap());
             let first = constraints.fresh_effect_at_level(declaration.body, 1);
             let second = constraints.fresh_effect_at_level(declaration.body, 1);
-            let callable = |effect| Type::Callable(Arc::new(crate::sema::types::TypedCallable {
+            let callable = |effect| Type::Callable(crate::sema::types::Composite::new(crate::sema::types::TypedCallable {
                 kind: crate::sema::types::CallableKind::Proc,
                 sig: crate::sema::types::CallableType {
                     params: Vec::new(), return_ty: Box::new(Type::Int),

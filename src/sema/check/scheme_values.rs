@@ -1,5 +1,6 @@
 pub(super) mod rebase;
 
+use crate::sema::types::Composite;
 use super::{CallableAlias, Checker, Span, Type};
 use crate::diagnostic::DiagnosticCode;
 use crate::sema::scheme_callable::{SchemeCallableError, SchemeCallableRelationship};
@@ -38,7 +39,7 @@ impl Checker {
             (Type::Result(left, left_error), Type::Result(right, right_error)) if left_error == right_error => Some(Type::Result(Box::new(self.merge_scheme_callable_parts(left, right)?), left_error.clone())),
             (Type::Record(left), Type::Record(right)) if left.keys().eq(right.keys()) => {
                 let fields = left.iter().map(|(&name, left)| Some((name, self.merge_scheme_callable_parts(left, &right[&name])?))).collect::<Option<std::collections::BTreeMap<_, _>>>()?;
-                Some(Type::Record(Arc::new(fields)))
+                Some(Type::Record(Composite::new(fields)))
             }
             _ => None,
         }

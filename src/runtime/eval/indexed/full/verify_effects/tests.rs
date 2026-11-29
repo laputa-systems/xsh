@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use crate::runtime::eval::indexed::full::decode::ValueCheckView;
 use super::super::*;
 use crate::runtime::eval::Evaluator;
@@ -3806,7 +3807,7 @@ assert preserved().name == "one"
     let mut wrong_field = constant.clone();
     let LoweredValue::Record(fields) = &mut wrong_field.0 else { unreachable!() };
     Arc::make_mut(fields).insert(Arc::from("name"), LoweredValue::Bool(false));
-    let typed = Type::Record(Arc::new(BTreeMap::from([(Name::intern("name"), Type::Str)])));
+    let typed = Type::Record(Composite::new(BTreeMap::from([(Name::intern("name"), Type::Str)])));
     assert!(verify(&wrong_field, &typed).is_err());
 }
 

@@ -3,11 +3,13 @@ use crate::syntax::arena::{ArenaTypeExprTag, AstArena, TypeExprId};
 use crate::syntax::node::Effect;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
 use xsh_registry::types::BuiltinTypeName;
 
+#[path = "types/composite.rs"]
+mod composite;
 #[path = "types/resource.rs"]
 mod resource;
+pub use composite::{Composite, RecordFields, SharedCallable, SharedModule};
 pub use xsh_registry::types::BuiltinTypeParameter;
 pub use super::effects::CallableEffects;
 pub use super::scheme_callable::SchemeCallableId;
@@ -105,8 +107,8 @@ pub enum Type {
     Set(Box<Type>),
     /// A record value whose fields were deliberately erased.
     ErasedRecord,
-    Record(Arc<BTreeMap<Name, Type>>),
-    Module(Arc<ModuleType>),
+    Record(RecordFields),
+    Module(SharedModule),
     DynamicModule,
     Result(Box<Type>, Box<Type>),
     Status,
@@ -141,7 +143,7 @@ pub enum Type {
     /// run time it is the same handle as `Proc` or `Pure`; the signature is a
     /// checked fact about every value that reaches the type, never a runtime
     /// test, so no dynamic value converts to it.
-    Callable(Arc<TypedCallable>),
+    Callable(SharedCallable),
     SchemeCallable(SchemeCallableId),
     /// A base type narrowed by a validation, such as `NonEmpty[T]` over
     /// `List[T]`. At run time it is a value of the base; the validation is a
@@ -193,7 +195,7 @@ fn refine_list_literal_unknowns<'a>(source: &'a Type, peer: &Type, depth: usize)
                 }
             }
             match refined {
-                Some(fields) => Type::Record(Arc::new(fields)),
+                Some(fields) => Type::Record(Composite::new(fields)),
                 None => return Some(Cow::Borrowed(source)),
             }
         }
@@ -621,7 +623,7 @@ impl ModuleExportType {
         let mut sig = sig.clone();
         sig.effects = CallableEffects::from_contract(sig.effects.contract().clone().for_invocation(*kind));
         if !sig.effects.concrete().is_ok_and(|effects| effects.is_some()) { return None; }
-        let ty = Type::Callable(Arc::new(TypedCallable { kind: *kind, sig }));
+        let ty = Type::Callable(Composite::new(TypedCallable { kind: *kind, sig }));
         (!ty.contains_inference() && !ty.contains_recovery()).then_some(ty)
     }
 }
@@ -783,7 +785,7 @@ impl Type {
             RunKind::CaptureBytes => Self::Bytes,
             RunKind::CaptureTextRecord | RunKind::CaptureBytesRecord => {
                 let output = if kind == RunKind::CaptureTextRecord { Self::Str } else { Self::Bytes };
-                Self::Record(Arc::new(BTreeMap::from([
+                Self::Record(Composite::new(BTreeMap::from([
                     (Name::intern("status"), Self::Status),
                     (Name::intern("stdout"), output.clone()),
                     (Name::intern("stderr"), output),
@@ -1000,7 +1002,7 @@ impl Type {
             ))),
             ArenaTypeExprTag::Module => {
                 let inner = Self::from_arena(arena, TypeExprId::from_index(data.lhs as usize));
-                Self::Module(Arc::new(ModuleType::open(btree_map(vec![(
+                Self::Module(Composite::new(ModuleType::open(btree_map(vec![(
                     Name::intern("<schema>"),
                     ModuleExportType::Value {
                         ty: inner,
@@ -1032,7 +1034,7 @@ impl Type {
                 let Ok(callable) = TypedCallable::from_type_expr(arena, id, |ty| {
                     Ok::<_, !>(Self::from_arena(arena, ty))
                 });
-                Self::Callable(Arc::new(callable))
+                Self::Callable(Composite::new(callable))
             }
             ArenaTypeExprTag::NonEmpty => Self::non_empty(Self::from_arena(
                 arena,
@@ -1193,76 +1195,7 @@ impl Type {
 
     /// Transient variables must be substituted before publishing signatures,
     /// schema instances, or runtime checks.
-    pub fn contains_inference(&self) -> bool {
-        match self {
-            Self::Inference(_) => return true,
-            Self::List(_) | Self::Stream(_) | Self::Set(_) | Self::Optional(_) | Self::Map(_, _) | Self::Result(_, _)
-            | Self::Record(_) | Self::Module(_) | Self::Union(_) | Self::Validated(_) | Self::Callable(_) => {}
-            _ => return false,
-        }
-        let mut inline = [None; 32];
-        inline[0] = Some(self);
-        let mut count = 1;
-        while count > 0 {
-            count -= 1;
-            let ty = inline[count].take().expect("occupied inference search slot");
-            if matches!(ty, Self::Inference(_)) { return true; }
-            match ty {
-                Self::Callable(callable) if callable.sig.effects.has_inference() => return true,
-                Self::Module(exports) if exports.values().any(|export| matches!(export, ModuleExportType::Callable { sig, .. } if sig.effects.has_inference())) => return true,
-                _ => {}
-            }
-            let mut overflow = false;
-            ty.for_each_child(|child| {
-                if count == inline.len() { overflow = true; }
-                else { inline[count] = Some(child); count += 1; }
-            });
-            if overflow { break; }
-        }
-        if count == 0 { return false; }
-        let mut pending = Vec::new();
-        let mut current = Some(self);
-        while let Some(ty) = current.take().or_else(|| pending.pop()) {
-            match ty {
-                Self::Inference(_) => return true,
-                Self::List(inner)
-                | Self::Stream(inner)
-                | Self::Optional(inner)
-                | Self::Set(inner) => pending.push(inner),
-                Self::Map(key, value) => {
-                    pending.push(key);
-                    pending.push(value);
-                }
-                Self::Result(ok, error) => {
-                    pending.push(ok);
-                    pending.push(error);
-                }
-                Self::Record(fields) => pending.extend(fields.values()),
-                Self::Union(members) => pending.extend(members),
-                Self::Validated(validated) => pending.push(validated.base()),
-                Self::Callable(callable) => {
-                    if callable.sig.effects.has_inference() { return true; }
-                    pending.push(&callable.sig.return_ty);
-                    pending.extend(callable.sig.params.iter().map(|param| &param.ty));
-                }
-                Self::Module(exports) => {
-                    for export in exports.values() {
-                        match export {
-                            ModuleExportType::Value { ty, .. } => pending.push(ty),
-                            ModuleExportType::Callable { sig, .. } => {
-                                if sig.effects.has_inference() { return true; }
-                                pending.push(&sig.return_ty);
-                                pending.extend(sig.params.iter().map(|param| &param.ty));
-                            }
-                            ModuleExportType::GenericCallable { .. } => {}
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
-    }
+    pub fn contains_inference(&self) -> bool { self.summary().inference }
 
     /// Whether a callable type appears anywhere a value of this type holds one.
     pub fn contains_typed_callable(&self) -> bool {
@@ -1281,46 +1214,7 @@ impl Type {
         }
     }
 
-    pub(crate) fn contains_scheme_callable(&self) -> bool {
-        match self {
-            Self::SchemeCallable(_) => return true,
-            Self::List(_) | Self::Stream(_) | Self::Set(_) | Self::Optional(_) | Self::Map(_, _) | Self::Result(_, _)
-            | Self::Record(_) | Self::Module(_) | Self::Union(_) | Self::Validated(_) | Self::Callable(_) => {}
-            _ => return false,
-        }
-        let mut inline = [None; 128];
-        inline[0] = Some(self);
-        let mut count = 1;
-        let mut remaining = inline.len();
-        while count > 0 && remaining > 0 {
-            count -= 1;
-            remaining -= 1;
-            let ty = inline[count].take().expect("occupied scheme search slot");
-            if matches!(ty, Self::SchemeCallable(_)) { return true; }
-            let mut overflow = false;
-            ty.for_each_child(|child| {
-                if count == inline.len() { overflow = true; }
-                else { inline[count] = Some(child); count += 1; }
-            });
-            if overflow { break; }
-        }
-        if count == 0 && remaining > 0 { return false; }
-        let mut pending = Vec::new();
-        self.for_each_child(|child| pending.push(child));
-        let mut visited = rustc_hash::FxHashSet::default();
-        while let Some(ty) = pending.pop() {
-            if matches!(ty, Self::SchemeCallable(_)) { return true; }
-            let shared = match ty {
-                Self::Record(fields) if Arc::strong_count(fields) > 1 => Some((0u8, Arc::as_ptr(fields).cast::<()>())),
-                Self::Module(module) if Arc::strong_count(module) > 1 => Some((1u8, Arc::as_ptr(module).cast::<()>())),
-                Self::Callable(callable) if Arc::strong_count(callable) > 1 => Some((2u8, Arc::as_ptr(callable).cast::<()>())),
-                _ => None,
-            };
-            if shared.is_some_and(|shared| !visited.insert(shared)) { continue; }
-            ty.for_each_child(|child| pending.push(child));
-        }
-        false
-    }
+    pub(crate) fn contains_scheme_callable(&self) -> bool { self.summary().scheme_callable }
 
     pub fn contains_any(&self) -> bool {
         match self {
@@ -2031,10 +1925,10 @@ mod tests {
         assert!(Type::Union(members).contains_scheme_callable());
         crate::symbol::SymbolOwner::new().with_current(|| {
             let name = crate::symbol::Name::intern("item");
-            let shared = Type::Record(std::sync::Arc::new(std::collections::BTreeMap::from([(name, Type::Int)])));
+            let shared = Type::Record(crate::sema::types::Composite::new(std::collections::BTreeMap::from([(name, Type::Int)])));
             assert!(!Type::Union(vec![shared; 256]).contains_scheme_callable());
             let callable = Type::SchemeCallable(crate::sema::scheme_callable::SchemeCallableOwner::fresh().id(0));
-            let shared = Type::Record(std::sync::Arc::new(std::collections::BTreeMap::from([(name, callable)])));
+            let shared = Type::Record(crate::sema::types::Composite::new(std::collections::BTreeMap::from([(name, callable)])));
             assert!(Type::Union(vec![shared; 256]).contains_scheme_callable());
         });
     }
@@ -2127,8 +2021,8 @@ mod tests {
         });
     }
 
-    fn module_type(exports: BTreeMap<Name, ModuleExportType>) -> std::sync::Arc<super::ModuleType> {
-        std::sync::Arc::new(super::ModuleType::open(exports))
+    fn module_type(exports: BTreeMap<Name, ModuleExportType>) -> super::SharedModule {
+        super::Composite::new(super::ModuleType::open(exports))
     }
 
     // An exact contract accepts only a type that proves the module exports
@@ -2144,7 +2038,7 @@ mod tests {
         let listed = BTreeMap::from([(name, value(Type::Str))]);
         let with_extra = BTreeMap::from([(name, value(Type::Str)), (extra, value(Type::Int))]);
         let exact = |exports: &BTreeMap<_, _>| {
-            Type::Module(std::sync::Arc::new(super::ModuleType::exact(
+            Type::Module(crate::sema::types::Composite::new(super::ModuleType::exact(
                 exports.clone(),
             )))
         };
@@ -2325,7 +2219,7 @@ mod tests {
             let expected = super::TypedCallable { kind: expected_kind, sig: signature.clone() };
             for actual_kind in [CallableKind::Pure, CallableKind::Proc, CallableKind::Stream] {
                 assert_eq!(expected.mismatch(actual_kind, &signature, true).is_none(), expected_kind == actual_kind);
-                let actual = Type::Callable(std::sync::Arc::new(super::TypedCallable { kind: actual_kind, sig: signature.clone() }));
+                let actual = Type::Callable(crate::sema::types::Composite::new(super::TypedCallable { kind: actual_kind, sig: signature.clone() }));
                 assert_eq!(actual.matches_expected(&Type::Function(expected_kind)), expected_kind == actual_kind);
             }
         }
@@ -2373,7 +2267,7 @@ mod tests {
 
     #[test]
     fn unrestricted_contract_entry_accepts_any_export_effects() {
-        let expected = Type::Module(std::sync::Arc::new(super::ModuleType::open(
+        let expected = Type::Module(crate::sema::types::Composite::new(super::ModuleType::open(
             BTreeMap::from([(Name::intern("run"), proc(None))]),
         )));
         for effects in [
@@ -2381,15 +2275,15 @@ mod tests {
             Some(Vec::new()),
             Some(vec![Effect::Fs, Effect::Error]),
         ] {
-            let actual = Type::Module(std::sync::Arc::new(super::ModuleType::open(
+            let actual = Type::Module(crate::sema::types::Composite::new(super::ModuleType::open(
                 BTreeMap::from([(Name::intern("run"), proc(effects.clone()))]),
             )));
             assert!(actual.matches_expected(&expected), "{effects:?}");
         }
-        let restricted = Type::Module(std::sync::Arc::new(super::ModuleType::open(
+        let restricted = Type::Module(crate::sema::types::Composite::new(super::ModuleType::open(
             BTreeMap::from([(Name::intern("run"), proc(Some(vec![Effect::Error])))]),
         )));
-        let unrestricted = Type::Module(std::sync::Arc::new(super::ModuleType::open(
+        let unrestricted = Type::Module(crate::sema::types::Composite::new(super::ModuleType::open(
             BTreeMap::from([(Name::intern("run"), proc(None))]),
         )));
         assert!(!unrestricted.matches_expected(&restricted));

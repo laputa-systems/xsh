@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use super::types::{CallableType, ModuleExportType, Type};
 use super::schemes::{
     CallInstantiation, CallableMonotype, CallableScheme, RowEvidence, SchemeBuildError, SchemeParameter, SchemeRowParameter,
@@ -2148,7 +2149,7 @@ impl TypeConstraints {
                     defaulted: parameter.defaulted,
                     rest: parameter.rest,
                 })).collect::<Result<Vec<_>, SchemeOperationError>>()?;
-                Ok(Type::Callable(Arc::new(super::types::TypedCallable {
+                Ok(Type::Callable(Composite::new(super::types::TypedCallable {
                     kind: *kind,
                     sig: CallableType {
                         params,
@@ -2185,7 +2186,7 @@ impl TypeConstraints {
                     .map(|(&name, field)| Ok((name, nested(self, field, depth + 1)?)))
                     .collect::<Result<BTreeMap<_, _>, SchemeOperationError>>()?;
                 match tail {
-                    SchemeRowTail::Closed => Ok(Type::Record(Arc::new(fields))),
+                    SchemeRowTail::Closed => Ok(Type::Record(Composite::new(fields))),
                     SchemeRowTail::Parameter(id) => {
                         let row = *row_arguments.get(id).ok_or(SchemeOperationError::Build(
                             SchemeBuildError::UnboundRowParameter,
@@ -2323,7 +2324,7 @@ impl TypeConstraints {
         if replacements.is_empty() { return Ok(None); }
         let mut logical = fields.as_ref().clone();
         logical.extend(replacements);
-        let logical = Type::Record(Arc::new(logical));
+        let logical = Type::Record(Composite::new(logical));
         Ok(actual.matches_expected(&logical).then_some(logical))
     }
 
@@ -4626,7 +4627,7 @@ impl TypeConstraints {
                             access,
                         )?;
                         if row.tail == RowTail::Closed {
-                            *ty = Type::Record(Arc::new(row.fields));
+                            *ty = Type::Record(Composite::new(row.fields));
                         } else {
                             *ty = Type::Inference(variable.canonical);
                         }
@@ -4656,7 +4657,7 @@ impl TypeConstraints {
                 )?;
             }
             Type::Record(fields) if record_needs_rewrite => {
-                for field in Arc::make_mut(fields).values_mut() {
+                for field in Composite::make_mut(fields).values_mut() {
                     self.resolve_depth_inner(
                         field,
                         depth + 1,
@@ -4683,11 +4684,11 @@ impl TypeConstraints {
                     )
                 })?
             }
-            Type::Callable(callable) if has_inference(&Type::Callable(Arc::clone(callable)), depth)? => {
-                self.resolve_callable_depth_inner(&mut Arc::make_mut(callable).sig, depth + 1, access)?;
+            Type::Callable(callable) if has_inference(&Type::Callable(Composite::clone(callable)), depth)? => {
+                self.resolve_callable_depth_inner(&mut Composite::make_mut(callable).sig, depth + 1, access)?;
             }
             Type::Module(exports) if module_has_inference(exports, depth)? => {
-                for export in Arc::make_mut(exports).exports.values_mut() {
+                for export in Composite::make_mut(exports).exports.values_mut() {
                     match export {
                         ModuleExportType::Value { ty, .. } => {
                             self.resolve_depth_inner(
@@ -5325,7 +5326,7 @@ fn earlier_span(left: Span, right: Span) -> Span {
 }
 
 fn row_type(row: &RowShape) -> Type {
-    Type::Record(Arc::new(row.fields.clone()))
+    Type::Record(Composite::new(row.fields.clone()))
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -5400,6 +5401,10 @@ fn has_inference(ty: &Type, depth: usize) -> Result<bool, ConstraintResolutionEr
         if depth > MAX_TYPE_DEPTH {
             return Err(ConstraintResolutionError::TypeDepth);
         }
+        if let Some(summary) = ty.shared_summary().filter(|summary| !summary.inference) {
+            if depth + summary.resolve_height > MAX_TYPE_DEPTH { return Err(ConstraintResolutionError::TypeDepth); }
+            continue;
+        }
         if matches!(ty, Type::Inference(_))
             || matches!(ty, Type::Callable(callable) if callable.sig.effects.has_inference())
         {
@@ -5419,25 +5424,8 @@ fn has_inference(ty: &Type, depth: usize) -> Result<bool, ConstraintResolutionEr
 /// callable effect variable, and is shallow enough that no resolution depth
 /// bound can be reached. A `false` answer says nothing about the resolution.
 pub(crate) fn resolves_unchanged(ty: &Type) -> bool {
-    match ty {
-        Type::Inference(_) => return false,
-        Type::List(_) | Type::Stream(_) | Type::Set(_) | Type::Optional(_) | Type::Map(_, _) | Type::Result(_, _)
-        | Type::Record(_) | Type::Module(_) | Type::Union(_) | Type::Validated(_) | Type::Callable(_) => {}
-        _ => return true,
-    }
-    let mut pending = TypeWorklist::new(ty, 0);
-    while let Some((ty, depth)) = pending.pop() {
-        if depth > MAX_TYPE_DEPTH / 4 {
-            return false;
-        }
-        match ty {
-            Type::Inference(_) => return false,
-            Type::Callable(callable) if callable.sig.effects.has_inference() => return false,
-            Type::Module(exports) if exports.values().any(|export| matches!(export, ModuleExportType::Callable { sig, .. } if sig.effects.has_inference())) => return false,
-            _ => pending.push_children(ty, depth),
-        }
-    }
-    true
+    let summary = ty.summary();
+    !summary.inference && summary.walk_height <= MAX_TYPE_DEPTH / 4
 }
 
 fn module_has_inference(
@@ -5474,6 +5462,93 @@ mod reference_tests;
 #[path = "constraints/scaling_tests.rs"]
 mod scaling_tests;
 
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+    use crate::sema::types::{CallableEffects, CallableType, Composite, ModuleType};
+    use crate::symbol::{Name, SymbolOwner};
+
+    fn reference_has_inference(ty: &Type, depth: usize) -> Result<bool, ConstraintResolutionError> {
+        let mut pending = vec![(ty, depth)];
+        while let Some((ty, depth)) = pending.pop() {
+            if depth > MAX_TYPE_DEPTH { return Err(ConstraintResolutionError::TypeDepth); }
+            if matches!(ty, Type::Inference(_)) || matches!(ty, Type::Callable(callable) if callable.sig.effects.has_inference()) {
+                return Ok(true);
+            }
+            if let Type::Module(module) = ty {
+                for export in module.values() {
+                    let found = match export {
+                        ModuleExportType::Value { ty, .. } => reference_has_inference(ty, depth + 1)?,
+                        ModuleExportType::Callable { sig, .. } => {
+                            let mut found = sig.effects.has_inference();
+                            for parameter in &sig.params {
+                                if reference_has_inference(&parameter.ty, depth + 2)? { found = true; break; }
+                            }
+                            found || reference_has_inference(&sig.return_ty, depth + 2)?
+                        }
+                        ModuleExportType::GenericCallable { .. } => false,
+                    };
+                    if found { return Ok(true); }
+                }
+                continue;
+            }
+            let mut children = Vec::new();
+            ty.for_each_child(|child| children.push((child, depth + 1)));
+            pending.extend(children);
+        }
+        Ok(false)
+    }
+
+    fn reference_resolves_unchanged(ty: &Type) -> bool {
+        let mut pending = vec![(ty, 0)];
+        while let Some((ty, depth)) = pending.pop() {
+            if depth > MAX_TYPE_DEPTH / 4 || matches!(ty, Type::Inference(_)) { return false; }
+            match ty {
+                Type::Callable(callable) if callable.sig.effects.has_inference() => return false,
+                Type::Module(module) if module.values().any(|export| matches!(export, ModuleExportType::Callable { sig, .. } if sig.effects.has_inference())) => return false,
+                _ => ty.for_each_child(|child| pending.push((child, depth + 1))),
+            }
+        }
+        true
+    }
+
+    fn record_chain(levels: usize, leaf: Type) -> Type {
+        (0..levels).fold(leaf, |ty, _| Type::Record(Composite::new(BTreeMap::from([(Name::intern("next"), ty)]))))
+    }
+
+    fn module_with_callable(param: Type) -> Type {
+        let sig = CallableType { params: vec![crate::sema::types::CallableParamType { name: Name::intern("p"), ty: param, defaulted: false, rest: false }], return_ty: Box::new(Type::Unit), effects: CallableEffects::finite([]) };
+        Type::Module(Composite::new(ModuleType::open(BTreeMap::from([(Name::intern("f"), ModuleExportType::Callable { kind: crate::sema::types::CallableKind::Pure, sig, optional: false })]))))
+    }
+
+    #[test]
+    fn cached_summaries_answer_like_the_full_walks() {
+        SymbolOwner::new().with_current(|| {
+            let variable = Type::Inference(TypeVariableId::from_image_raw(7));
+            let mut cases = Vec::new();
+            for levels in [0, 1, 60, 63, 64, 65, 250, 254, 255, 256, 257, 300] {
+                cases.push(record_chain(levels, Type::Int));
+                cases.push(record_chain(levels, variable.clone()));
+                cases.push(module_with_callable(record_chain(levels, Type::Int)));
+                cases.push(Type::List(Box::new(record_chain(levels, Type::Str))));
+                let deep = record_chain(levels, Type::Int);
+                cases.push(Type::Union(vec![variable.clone(), deep.clone()]));
+                cases.push(Type::Union(vec![deep.clone(), variable.clone()]));
+                cases.push(Type::Record(Composite::new(BTreeMap::from([(Name::intern("a"), variable.clone()), (Name::intern("b"), deep)]))));
+            }
+            for warm in [false, true] {
+                for ty in &cases {
+                    for depth in [0, 1, 2, 100] {
+                        assert_eq!(has_inference(ty, depth), reference_has_inference(ty, depth), "{ty:?} at depth {depth}, warm {warm}");
+                    }
+                    assert_eq!(resolves_unchanged(ty), reference_resolves_unchanged(ty), "{ty:?}, warm {warm}");
+                    if !warm { let _ = ty.summary(); }
+                }
+            }
+        });
+    }
+}
+
 fn materialization_operation_error(error: super::value_materialization::MaterializationMapError<SchemeOperationError>) -> SchemeOperationError {
     match error {
         super::value_materialization::MaterializationMapError::TypeDepth => SchemeOperationError::Resolution(ConstraintResolutionError::TypeDepth),
@@ -5498,7 +5573,7 @@ mod tests {
     }
 
     fn nested_callable(argument: Type, result: Type) -> Type {
-        Type::Callable(Arc::new(crate::sema::types::TypedCallable {
+        Type::Callable(Composite::new(crate::sema::types::TypedCallable {
             kind: crate::sema::types::CallableKind::Pure,
             sig: CallableType {
                 params: vec![crate::sema::types::CallableParamType {
@@ -5526,7 +5601,7 @@ mod tests {
 
     #[test]
     fn a_union_expectation_binds_the_one_member_with_the_actual_head() {
-        let record = Type::Record(Arc::new(BTreeMap::new()));
+        let record = Type::Record(Composite::new(BTreeMap::new()));
         let union = Type::Union(vec![record.clone(), Type::Map(Box::new(Type::Str), Box::new(Type::Bytes))]);
         let mut constraints = TypeConstraints::default();
         let item = constraints.fresh(span(1));
@@ -5605,7 +5680,7 @@ mod tests {
             for actual in [
                 Type::Null,
                 Type::List(Box::new(Type::Null)),
-                Type::Record(Arc::new(BTreeMap::from([(crate::symbol::Name::intern("item"), Type::Null)]))),
+                Type::Record(Composite::new(BTreeMap::from([(crate::symbol::Name::intern("item"), Type::Null)]))),
             ] {
                 let mut constraints = TypeConstraints::default();
                 let argument = constraints.fresh(span(1));
@@ -5646,9 +5721,9 @@ mod tests {
                     type_arguments: BTreeMap::from([(SchemeTypeParameterId(0), argument.clone())]), ..InstantiatedRequirements::default()
                 },
             };
-            let empty = Type::Record(Arc::new(BTreeMap::new()));
+            let empty = Type::Record(Composite::new(BTreeMap::new()));
             let inner = crate::symbol::Name::intern("inner");
-            for actual in [empty.clone(), Type::Record(Arc::new(BTreeMap::from([(inner, empty)])))] {
+            for actual in [empty.clone(), Type::Record(Composite::new(BTreeMap::from([(inner, empty)])))] {
                 let mut constraints = TypeConstraints::default();
                 let argument = constraints.fresh(span(1));
                 let instance = instance_for(&argument);
@@ -5669,12 +5744,12 @@ mod tests {
             let argument = constraints.fresh(span(1));
             let instance = instance_for(&argument);
             let item = constraints.fresh(span(2));
-            let unresolved = Type::Record(Arc::new(BTreeMap::from([(inner, Type::List(Box::new(item.clone())))])));
+            let unresolved = Type::Record(Composite::new(BTreeMap::from([(inner, Type::List(Box::new(item.clone())))])));
             constraints.constrain_checked_call_argument(&instance, &argument, &unresolved, span(3)).unwrap();
             assert_eq!(constraints.resolve(&item).unwrap(), item);
             assert!(constraints.resolve(&instance.return_type).unwrap().contains_inference());
             let mut foreign = TypeConstraints::default();
-            let actual = Type::Record(Arc::new(BTreeMap::from([(inner, foreign.fresh(span(4)))])));
+            let actual = Type::Record(Composite::new(BTreeMap::from([(inner, foreign.fresh(span(4)))])));
             let failure = constraints.constrain_checked_call_argument(&instance, &argument, &actual, span(5)).unwrap_err();
             assert_eq!(failure.resolution_error, Some(ConstraintResolutionError::ForeignVariable));
             assert_eq!(constraints.resolve(&item).unwrap(), item);
@@ -5714,7 +5789,7 @@ mod tests {
             assert_eq!(constraints.resolve(&key), Ok(ty.clone()));
             constraints.require_map_key(&ty, span(6)).unwrap();
         }
-        for ty in [Type::Float, Type::Any, Type::Null, Type::List(Box::new(Type::Int)), Type::Record(Arc::new(BTreeMap::new()))] {
+        for ty in [Type::Float, Type::Any, Type::Null, Type::List(Box::new(Type::Int)), Type::Record(Composite::new(BTreeMap::new()))] {
             let mut constraints = TypeConstraints::default();
             let key = constraints.fresh(span(1));
             let alias = constraints.fresh(span(2));
@@ -5798,7 +5873,7 @@ mod tests {
                 constraints.constrain(&instance.params[0], &ty, span(4)).unwrap();
                 assert_eq!(constraints.resolve(&instance.params[0]), Ok(ty));
             }
-            for ty in [Type::Float, Type::Any, Type::Record(Arc::new(BTreeMap::new()))] {
+            for ty in [Type::Float, Type::Any, Type::Record(Composite::new(BTreeMap::new()))] {
                 let instance = constraints.instantiate_callable(&callable, 1, span(5), CallableApplicationScope::Invocation).unwrap();
                 assert!(constraints.constrain(&instance.params[0], &ty, span(6)).is_err());
             }
@@ -5890,7 +5965,7 @@ mod tests {
             let rest_callable = |item: Type| {
                 let mut ty = nested_callable(Type::List(Box::new(item.clone())), item);
                 let Type::Callable(callable) = &mut ty else { unreachable!() };
-                Arc::make_mut(callable).sig.params[0].rest = true;
+                Composite::make_mut(callable).sig.params[0].rest = true;
                 ty
             };
             let mut constraints = TypeConstraints::default();
@@ -5949,7 +6024,7 @@ mod tests {
                     constraints.fresh_row_at_level(span(51), 0, [extra]);
                     constraints.constrain(&fresh, &Type::Str, span(52))?;
                     constraints.constrain(&variables[7], &Type::Int, span(53))?;
-                    constraints.constrain(&record, &Type::Record(Arc::new(BTreeMap::from([(field, Type::Int), (extra, Type::Bool)]))), span(54))?;
+                    constraints.constrain(&record, &Type::Record(Composite::new(BTreeMap::from([(field, Type::Int), (extra, Type::Bool)]))), span(54))?;
                     assert_eq!(constraints.resolve(&variables[7]), Ok(Type::Int));
                     match end {
                         End::Match => Ok(()),
@@ -6134,7 +6209,7 @@ mod tests {
                 let generalized = constraints.generalize_types(&variables, 0).unwrap();
                 let constructor = super::super::constants::CheckedRecordConstructor {
                     instance: super::super::constants::SchemaInstance { definition: crate::syntax::arena::TypeDefId::from_index(0), arguments: vec![variables[0].clone()] },
-                    ty: Type::Record(Arc::new(BTreeMap::from([(crate::symbol::Name::intern("value"), variables[0].clone())]))),
+                    ty: Type::Record(Composite::new(BTreeMap::from([(crate::symbol::Name::intern("value"), variables[0].clone())]))),
                 };
                 let before = constraints.metrics();
                 for _ in 0..width { constraints.generalize_scoped_constructor(&constructor, &generalized).unwrap(); }
@@ -6475,7 +6550,7 @@ mod tests {
     fn constraint_type_ground_and_record_preserve_operand_direction() {
         crate::symbol::SymbolOwner::new().with_current(|| {
             let field = crate::symbol::Name::intern("field");
-            let expected = Type::Record(Arc::new(BTreeMap::from([(
+            let expected = Type::Record(Composite::new(BTreeMap::from([(
                 field,
                 Type::Optional(Box::new(Type::Int)),
             )])));
@@ -6484,7 +6559,7 @@ mod tests {
             constraints
                 .constrain(&actual_field, &Type::Int, span(2))
                 .unwrap();
-            let direct_actual = Type::Record(Arc::new(BTreeMap::from([(
+            let direct_actual = Type::Record(Composite::new(BTreeMap::from([(
                 field,
                 constraints.resolve(&actual_field).unwrap(),
             )])));
@@ -6834,7 +6909,7 @@ mod tests {
                 .unwrap();
             constraints.constrain(&left, &right, span(7)).unwrap();
 
-            let closed = Type::Record(Arc::new(std::collections::BTreeMap::from([
+            let closed = Type::Record(Composite::new(std::collections::BTreeMap::from([
                 (left_field, Type::Int),
                 (right_field, Type::Bool),
             ])));
@@ -7272,9 +7347,9 @@ mod tests {
             let inference = base.fresh(span(1));
             let inner_name = crate::symbol::Name::intern("inner");
             let outer_name = crate::symbol::Name::intern("outer");
-            let original = Type::Record(Arc::new(std::collections::BTreeMap::from([(
+            let original = Type::Record(Composite::new(std::collections::BTreeMap::from([(
                 outer_name,
-                Type::Record(Arc::new(std::collections::BTreeMap::from([(
+                Type::Record(Composite::new(std::collections::BTreeMap::from([(
                     inner_name,
                     inference.clone(),
                 )]))),
@@ -7294,9 +7369,9 @@ mod tests {
 
             assert_eq!(
                 int_record,
-                Type::Record(Arc::new(std::collections::BTreeMap::from([(
+                Type::Record(Composite::new(std::collections::BTreeMap::from([(
                     outer_name,
-                    Type::Record(Arc::new(std::collections::BTreeMap::from([(
+                    Type::Record(Composite::new(std::collections::BTreeMap::from([(
                         inner_name,
                         Type::Int,
                     )]))),
@@ -7304,9 +7379,9 @@ mod tests {
             );
             assert_eq!(
                 path_record,
-                Type::Record(Arc::new(std::collections::BTreeMap::from([(
+                Type::Record(Composite::new(std::collections::BTreeMap::from([(
                     outer_name,
-                    Type::Record(Arc::new(std::collections::BTreeMap::from([(
+                    Type::Record(Composite::new(std::collections::BTreeMap::from([(
                         inner_name,
                         Type::Path,
                     )]))),
@@ -7314,9 +7389,9 @@ mod tests {
             );
             assert_eq!(
                 original,
-                Type::Record(Arc::new(std::collections::BTreeMap::from([(
+                Type::Record(Composite::new(std::collections::BTreeMap::from([(
                     outer_name,
-                    Type::Record(Arc::new(std::collections::BTreeMap::from([(
+                    Type::Record(Composite::new(std::collections::BTreeMap::from([(
                         inner_name,
                         inference,
                     )]))),
@@ -7331,7 +7406,7 @@ mod tests {
             let name = crate::symbol::Name::intern("next");
             let mut ground = Type::Int;
             for _ in 0..=MAX_TYPE_DEPTH {
-                ground = Type::Record(Arc::new(std::collections::BTreeMap::from([(
+                ground = Type::Record(Composite::new(std::collections::BTreeMap::from([(
                     name, ground,
                 )])));
             }
@@ -7348,7 +7423,7 @@ mod tests {
         crate::symbol::SymbolOwner::new().with_current(|| {
             let mut owner = TypeConstraints::default();
             let foreign = owner.fresh(span(1));
-            let record = Type::Record(Arc::new(std::collections::BTreeMap::from([(
+            let record = Type::Record(Composite::new(std::collections::BTreeMap::from([(
                 crate::symbol::Name::intern("value"),
                 foreign,
             )])));
@@ -7423,7 +7498,7 @@ mod tests {
         for annotation in [
             Type::Any,
             Type::Null,
-            Type::Record(Arc::new(Default::default())),
+            Type::Record(Composite::new(Default::default())),
             Type::List(Box::new(Type::Any)),
         ] {
             let mut constraints = TypeConstraints::default();
@@ -7466,7 +7541,7 @@ mod tests {
                     .is_err()
             );
         }
-        let record = Type::Record(Arc::new(std::collections::BTreeMap::from([(
+        let record = Type::Record(Composite::new(std::collections::BTreeMap::from([(
             crate::symbol::Name::intern("value"),
             Type::Int,
         )])));
@@ -7497,7 +7572,7 @@ mod tests {
     fn erased_record_context_cannot_erase_open_rows_inside_invariant_containers() {
         crate::symbol::SymbolOwner::new().with_current(|| {
             let field = crate::symbol::Name::intern("value");
-            let concrete = Type::Record(Arc::new(BTreeMap::from([(field, Type::Int)])));
+            let concrete = Type::Record(Composite::new(BTreeMap::from([(field, Type::Int)])));
             for kind in 0..6 {
                 let mut constraints = TypeConstraints::default();
                 let row = constraints.fresh(span(1));
@@ -7508,7 +7583,7 @@ mod tests {
                     2 => Type::Set(Box::new(ty)),
                     3 => Type::Stream(Box::new(ty)),
                     4 => Type::Optional(Box::new(ty)),
-                    _ => Type::List(Box::new(Type::Record(Arc::new(BTreeMap::from([(field, ty)]))))),
+                    _ => Type::List(Box::new(Type::Record(Composite::new(BTreeMap::from([(field, ty)]))))),
                 };
                 let expected = wrap(Type::ErasedRecord);
                 let actual = wrap(row.clone());
@@ -7530,7 +7605,7 @@ mod tests {
             let outer = constraints.fresh(span(1));
             let inner = constraints.project_record_field(&outer, field, 0, span(2)).unwrap();
             constraints.require_record_head(&inner, 0, span(3)).unwrap();
-            let expected = Type::List(Box::new(Type::Record(Arc::new(BTreeMap::from([(field, Type::ErasedRecord)])))));
+            let expected = Type::List(Box::new(Type::Record(Composite::new(BTreeMap::from([(field, Type::ErasedRecord)])))));
             let actual = Type::List(Box::new(outer));
             assert!(constraints.constrain_context(&expected, &actual, span(4)).is_err());
         });
@@ -7547,7 +7622,7 @@ mod tests {
                 let (expected, actual) = match kind {
                     0 => (Type::Optional(Box::new(Type::ErasedRecord)), row.clone()),
                     1 => (Type::Result(Box::new(Type::ErasedRecord), Box::new(Type::Str)), Type::Result(Box::new(row.clone()), Box::new(Type::Str))),
-                    _ => (Type::Record(Arc::new(BTreeMap::from([(field, Type::ErasedRecord)]))), Type::Record(Arc::new(BTreeMap::from([(field, row.clone())])))),
+                    _ => (Type::Record(Composite::new(BTreeMap::from([(field, Type::ErasedRecord)]))), Type::Record(Composite::new(BTreeMap::from([(field, row.clone())])))),
                 };
                 constraints.constrain_context(&expected, &actual, span(3)).unwrap();
                 assert!(constraints.record_binding(variable_id(&row)).unwrap().is_some());
@@ -7561,10 +7636,10 @@ mod tests {
             let mut constraints = TypeConstraints::default();
             let item = constraints.fresh(span(1));
             let name = crate::symbol::Name::intern("value");
-            let expected = Type::List(Box::new(Type::Record(Arc::new(
+            let expected = Type::List(Box::new(Type::Record(Composite::new(
                 std::collections::BTreeMap::from([(name, item.clone())]),
             ))));
-            let actual = Type::List(Box::new(Type::Record(Arc::new(
+            let actual = Type::List(Box::new(Type::Record(Composite::new(
                 std::collections::BTreeMap::from([
                     (name, Type::Int),
                     (crate::symbol::Name::intern("extra"), Type::Bool),
@@ -7578,11 +7653,11 @@ mod tests {
     fn optional_record_contributions_keep_one_shape_in_either_order() {
         crate::symbol::SymbolOwner::new().with_current(|| {
             let name = crate::symbol::Name::intern("value");
-            let narrow = Type::Record(Arc::new(std::collections::BTreeMap::from([(
+            let narrow = Type::Record(Composite::new(std::collections::BTreeMap::from([(
                 name,
                 Type::Int,
             )])));
-            let wide = Type::Record(Arc::new(std::collections::BTreeMap::from([
+            let wide = Type::Record(Composite::new(std::collections::BTreeMap::from([
                 (name, Type::Int),
                 (crate::symbol::Name::intern("extra"), Type::Bool),
             ])));
@@ -7830,7 +7905,7 @@ mod tests {
             constraints
                 .project_record_field(&receiver, required, 1, span(2))
                 .unwrap();
-            let missing = Type::Record(Arc::new(BTreeMap::from([(present, Type::Str)])));
+            let missing = Type::Record(Composite::new(BTreeMap::from([(present, Type::Str)])));
             assert_eq!(
                 constraints
                     .missing_required_open_record_field(&receiver, &missing)
@@ -7838,7 +7913,7 @@ mod tests {
                 Some(required)
             );
 
-            let present_record = Type::Record(Arc::new(BTreeMap::from([
+            let present_record = Type::Record(Composite::new(BTreeMap::from([
                 (required, Type::Str),
                 (present, Type::Str),
             ])));
@@ -7853,7 +7928,7 @@ mod tests {
             constraints
                 .constrain(
                     &closed_expected,
-                    &Type::Record(Arc::new(BTreeMap::from([(required, Type::Str)]))),
+                    &Type::Record(Composite::new(BTreeMap::from([(required, Type::Str)]))),
                     span(4),
                 )
                 .unwrap();
@@ -7871,7 +7946,7 @@ mod tests {
             constraints
                 .constrain(
                     &resolved_closed_expected,
-                    &Type::Record(Arc::new(BTreeMap::from([
+                    &Type::Record(Composite::new(BTreeMap::from([
                         (required, Type::Str),
                         (present, Type::Str),
                     ]))),
@@ -7972,7 +8047,7 @@ mod tests {
             let instance = constraints
                 .instantiate_scheme(&scheme, 2, span(3))
                 .unwrap();
-            let record = Type::Record(Arc::new(BTreeMap::from([
+            let record = Type::Record(Composite::new(BTreeMap::from([
                 (field, Type::Int),
                 (crate::symbol::Name::intern("extra"), Type::Bool),
             ])));

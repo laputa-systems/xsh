@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use super::{
     Arc, ArenaCallArgKind, ArenaExprKind, BuildExprId, BuildExprRow, CallArgument, CallableParamType, CheckedCallParameters,
     CompactLowerConstructProbe, ExprId, FxHashMap, FxHashSet, LoweredCallArg, LoweredFunctionKey,
@@ -21,7 +22,7 @@ pub(super) struct CheckedRecordConstruction<T = Type> {
 impl<'p> CompactLowerConstructProbe<'p, '_> {
     pub(super) fn canonical_alias_signature(&self, mut signature: crate::sema::types::CallableType, kind: crate::sema::types::CallableKind) -> Type {
         signature.effects = crate::sema::types::CallableEffects::from_contract(signature.effects.contract().clone().for_invocation(kind));
-        self.canonicalize_checked_type(Type::Callable(Arc::new(crate::sema::types::TypedCallable { kind, sig: signature })))
+        self.canonicalize_checked_type(Type::Callable(Composite::new(crate::sema::types::TypedCallable { kind, sig: signature })))
     }
 
     pub(super) fn lower_scheme_stage_value_call(
@@ -34,7 +35,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let alias_signature = alias.as_ref().map(|alias| {
             let mut sig = alias.signature.clone();
             sig.effects = crate::sema::types::CallableEffects::from_contract(sig.effects.contract().clone().for_invocation(alias.kind));
-            Type::Callable(Arc::new(crate::sema::types::TypedCallable { kind: alias.kind, sig }))
+            Type::Callable(Composite::new(crate::sema::types::TypedCallable { kind: alias.kind, sig }))
         });
         let source = match self.program.arena.expr_kind(callee) {
             ArenaExprKind::Field { base, .. } if alias.as_ref().is_some_and(|alias| alias.method_call) => base,

@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use super::{CheckedFunctionDeclaration, Checker, CheckOutput};
 use crate::sema::constants::{SchemaComponent, SchemaExpectation};
 use crate::sema::types::Type;
@@ -482,7 +483,7 @@ impl CheckedCallableContract {
             if parameter.defaulted || parameter.rest || parameter.schema_expectation.as_ref().is_some_and(schema_has_obligations) { return None; }
             Some(CallableParamType { name: parameter.name, ty: parameter.ty.closed_ground_type()?, defaulted: false, rest: false })
         }).collect::<Option<Vec<_>>>()?;
-        let ty = Type::Callable(Arc::new(TypedCallable { kind: if pure { crate::sema::types::CallableKind::Pure } else { crate::sema::types::CallableKind::Proc }, sig: CallableType {
+        let ty = Type::Callable(Composite::new(TypedCallable { kind: if pure { crate::sema::types::CallableKind::Pure } else { crate::sema::types::CallableKind::Proc }, sig: CallableType {
             params, return_ty: Box::new(self.scheme.return_type().closed_ground_type()?),
             effects: crate::sema::types::CallableEffects::from_contract(if pure { crate::sema::effects::EffectContract::Unknown }
                 else { self.scheme.effects().contract().substitute(|_| Err(())).ok()? }),
@@ -1835,8 +1836,8 @@ mod tests {
             let make = |parameter| instance_contract(&owner, vec![instance_parameter(SchemeType::Ground(parameter))],
                 SchemeType::Ground(Type::Int), Vec::new(), Vec::new(), None);
             assert_eq!(make(Type::Int).is_instance_of(&make(Type::Any)), Ok(false));
-            assert_eq!(make(Type::Record(Arc::new(BTreeMap::from([(Name::intern("extra"), Type::Int)]))))
-                .is_instance_of(&make(Type::Record(Arc::new(BTreeMap::new())))), Ok(false));
+            assert_eq!(make(Type::Record(Composite::new(BTreeMap::from([(Name::intern("extra"), Type::Int)]))))
+                .is_instance_of(&make(Type::Record(Composite::new(BTreeMap::new())))), Ok(false));
         });
     }
 
@@ -1847,7 +1848,7 @@ mod tests {
             let binder = SchemeTypeParameterId(0);
             let generic = instance_contract(&owner, vec![instance_parameter(SchemeType::Parameter(binder))],
                 SchemeType::Parameter(binder), vec![binder], Vec::new(), Some(Vec::new()));
-            for ty in [Type::Null, Type::Any, Type::Record(Arc::new(BTreeMap::new())),
+            for ty in [Type::Null, Type::Any, Type::Record(Composite::new(BTreeMap::new())),
                 Type::List(Box::new(Type::Any))]
             {
                 let concrete = instance_contract(&owner, vec![instance_parameter(SchemeType::Ground(ty.clone()))],
@@ -1909,7 +1910,7 @@ mod tests {
                 vec![instance_parameter(SchemeType::Record { fields: BTreeMap::from([(value, SchemeType::Ground(Type::Int))]),
                     tail: SchemeRowTail::Parameter(row) })], SchemeType::Ground(Type::Int), Vec::new(),
                 vec![SchemeRowParameter { id: row, lacks }], Some(Vec::new()));
-            let concrete = instance_contract(&owner, vec![instance_parameter(SchemeType::Ground(Type::Record(Arc::new(
+            let concrete = instance_contract(&owner, vec![instance_parameter(SchemeType::Ground(Type::Record(Composite::new(
                 BTreeMap::from([(value, Type::Int), (extra, Type::Str)])))))], SchemeType::Ground(Type::Int),
                 Vec::new(), Vec::new(), Some(Vec::new()));
             assert_eq!(concrete.is_instance_of(&generalized(BTreeSet::from([value]))), Ok(true));

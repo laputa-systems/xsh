@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use crate::runtime::eval::indexed::full::decode::ValueCheckView;
 pub(in crate::runtime::eval) mod decode;
 pub(in crate::runtime::eval) mod in_place;
@@ -6388,7 +6389,7 @@ fn executable_type(ty: &Type) -> Type {
             Type::Validated(Box::new(validated.map_base(executable_type)))
         }
         Type::Callable(callable) => {
-            Type::Callable(std::sync::Arc::new(crate::sema::types::TypedCallable {
+            Type::Callable(Composite::new(crate::sema::types::TypedCallable {
                 kind: callable.kind,
                 sig: executable_callable_type(&callable.sig),
             }))
@@ -6404,7 +6405,7 @@ fn executable_type(ty: &Type) -> Type {
                 .collect::<BTreeMap<_, _>>()
                 .into(),
         ),
-        Type::Module(module) => Type::Module(std::sync::Arc::new(crate::sema::types::ModuleType {
+        Type::Module(module) => Type::Module(Composite::new(crate::sema::types::ModuleType {
             exact: module.exact,
             exports: module
                 .iter()
@@ -9783,7 +9784,7 @@ impl<'a> FullDecoder<'a> {
                     LoweredModuleExport::Value { binding: LoweredModuleExportBinding::Encoded(binding), .. },
                     ModuleExportType::Callable { kind, sig, optional: false },
                 ) => {
-                    let callable = Type::Callable(Arc::new(crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() }));
+                    let callable = Type::Callable(Composite::new(crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() }));
                     self.verify_registered_module_value(child, name, *binding, &callable, identity_writers)?;
                 }
                 _ => {
@@ -11096,7 +11097,7 @@ impl<'a> FullDecoder<'a> {
                     ));
                 };
                 if self.store.semantic.callable_type_fits(&actual, expected)
-                    || self.checked_imported_callable_relationship(instruction, &Type::Function(actual.kind), &Type::Callable(Arc::clone(expected)))?
+                    || self.checked_imported_callable_relationship(instruction, &Type::Function(actual.kind), &Type::Callable(Composite::clone(expected)))?
                 {
                     Ok(())
                 } else {
@@ -12171,7 +12172,7 @@ impl<'a> FullDecoder<'a> {
         let Some(ModuleExportType::Callable { kind, sig, optional: false }) = module.exports.get(&Name::intern(field)) else { return Ok(None); };
         let mut callable = crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() };
         callable.sig.effects = crate::sema::types::CallableEffects::from_contract(callable.sig.effects.contract().clone().for_invocation(callable.kind));
-        Ok(Some(Type::Callable(Arc::new(callable))))
+        Ok(Some(Type::Callable(Composite::new(callable))))
     }
 
     fn checked_imported_callable_relationship(&self, instruction: usize, registered: &Type, checked: &Type) -> Result<bool, IrVerifyError> {
@@ -12893,7 +12894,7 @@ impl<'a> FullDecoder<'a> {
     }
 
     fn update_derived_record_type(
-        fields: &mut Arc<BTreeMap<Name, Type>>,
+        fields: &mut crate::sema::types::RecordFields,
         path: &[Name],
         value_type: Type,
     ) -> bool {
@@ -12901,9 +12902,9 @@ impl<'a> FullDecoder<'a> {
             return false;
         };
         if rest.is_empty() {
-            return Arc::make_mut(fields).insert(*field, value_type).is_some();
+            return Composite::make_mut(fields).insert(*field, value_type).is_some();
         }
-        let Some(Type::Record(nested)) = Arc::make_mut(fields).get_mut(field) else {
+        let Some(Type::Record(nested)) = Composite::make_mut(fields).get_mut(field) else {
             return false;
         };
         Self::update_derived_record_type(nested, rest, value_type)
@@ -16813,7 +16814,7 @@ impl<'a> FullDecoder<'a> {
     ) -> Result<Option<Type>, IrVerifyError> {
         use StageView as S;
         let stream = |item: Option<Type>| item.map(|item| Type::Stream(Box::new(item)));
-        let record = |fields: Vec<(Name, Type)>| Type::Record(Arc::new(fields.into_iter().collect()));
+        let record = |fields: Vec<(Name, Type)>| Type::Record(Composite::new(fields.into_iter().collect()));
         Ok(match stage {
             S::Where { .. } | S::WhereBlock { .. } | S::SortBy { .. } | S::UniqueBy { .. }
             | S::Tee { .. } | S::Take(_) | S::Drop(_) | S::Repeat { .. } | S::Sort { .. } | S::Shuffle { .. } => stream(item),
@@ -25411,7 +25412,7 @@ assert result.resources[0].count == 7
             fn replace_count(ty: Type, count: Name) -> Type {
                 match ty {
                     Type::List(item) => Type::List(Box::new(replace_count(*item, count))),
-                    Type::Record(fields) => Type::Record(Arc::new(fields.iter().map(|(&name, value)| {
+                    Type::Record(fields) => Type::Record(Composite::new(fields.iter().map(|(&name, value)| {
                         (name, if name == count && *value == Type::Int { Type::Str } else { replace_count(value.clone(), count) })
                     }).collect())),
                     other => other,
@@ -25438,9 +25439,9 @@ assert result.resources[0].count == 7
                 _ => None,
             }).unwrap();
             let Type::Record(mut fields) = checked.2 else { panic!("constructor check retains the record target"); };
-            let Type::List(item) = Arc::make_mut(&mut fields).get_mut(&program.symbol_owner().intern("resources")).unwrap() else { panic!("resources retains its list contract"); };
+            let Type::List(item) = Composite::make_mut(&mut fields).get_mut(&program.symbol_owner().intern("resources")).unwrap() else { panic!("resources retains its list contract"); };
             let Type::Record(row) = item.as_mut() else { panic!("resources retains its record item contract"); };
-            assert_eq!(Arc::make_mut(row).insert(count, Type::Int), Some(Type::Optional(Box::new(Type::Int))));
+            assert_eq!(Composite::make_mut(row).insert(count, Type::Int), Some(Type::Optional(Box::new(Type::Int))));
             let mut weakened = (*program).clone();
             weakened.store.in_place.take();
             assert!(weakened.store.in_place.get().is_none());
@@ -25504,7 +25505,7 @@ assert observe(b"\xff", 7).raw_bytes_base64 == "/w=="
             incompatible.store.extra[payload.start] = 1;
             fn replace_value(ty: Type, value_name: Name) -> Type {
                 match ty {
-                    Type::Record(fields) => Type::Record(Arc::new(fields.iter().map(|(&name, ty)| {
+                    Type::Record(fields) => Type::Record(Composite::new(fields.iter().map(|(&name, ty)| {
                         (name, if name == value_name && *ty == Type::Str { Type::Int } else { replace_value(ty.clone(), value_name) })
                     }).collect())),
                     other => other,
@@ -27988,7 +27989,7 @@ assert first([], [7])? == {key: "", text: "empty"}
             let apply = scheme_fixture_root_function(&forged, "apply");
             forged.store.function_metadata[apply].callable_kind = crate::sema::types::CallableKind::Pure;
             forged.store.function_metadata[apply].flags &= !1;
-            let ty = Type::Record(Arc::new(std::collections::BTreeMap::from([(Name::intern("handle"), Type::Function(crate::sema::types::CallableKind::Pure))])));
+            let ty = Type::Record(Composite::new(std::collections::BTreeMap::from([(Name::intern("handle"), Type::Function(crate::sema::types::CallableKind::Pure))])));
             let ty = SemanticPoolBuilder::default().intern_type(&mut forged.store.semantic, &ty).unwrap();
             let captures = forged.store.functions[apply].captures.bounds(forged.store.captures.len()).unwrap();
             let capture = captures.into_iter().find(|&index| forged.store.string(forged.store.captures[index].name).unwrap() == "box").unwrap();
@@ -28274,14 +28275,14 @@ assert apply(40) == 42
             let mut wrong_return = (*program).clone();
             let mut changed = (*contract).clone();
             changed.sig.return_ty = Box::new(Type::Str);
-            let ty = SemanticPoolBuilder::default().intern_type(&mut wrong_return.store.semantic, &Type::Callable(Arc::new(changed))).unwrap();
+            let ty = SemanticPoolBuilder::default().intern_type(&mut wrong_return.store.semantic, &Type::Callable(Composite::new(changed))).unwrap();
             let words = wrong_return.store.data[call].range().bounds(wrong_return.store.extra.len()).unwrap();
             wrong_return.store.extra[words.start + 2] = ty.raw();
             FullVerifier::verify(&wrong_return).expect_err("a factory call cannot change its declared return contract");
             let mut wrong_kind = (*program).clone();
             let mut changed = (*contract).clone();
             changed.kind = crate::sema::types::CallableKind::Pure;
-            let ty = SemanticPoolBuilder::default().intern_type(&mut wrong_kind.store.semantic, &Type::Callable(Arc::new(changed))).unwrap();
+            let ty = SemanticPoolBuilder::default().intern_type(&mut wrong_kind.store.semantic, &Type::Callable(Composite::new(changed))).unwrap();
             wrong_kind.store.extra[words.start + 1] = 1;
             wrong_kind.store.extra[words.start + 2] = ty.raw();
             FullVerifier::verify(&wrong_kind).expect_err("joint call kind and signature changes must authenticate the actual factory");
@@ -29235,7 +29236,7 @@ assert order == "LU123"
             let schema::ExprView::Require { check, .. } = decoder.expression_view(required).unwrap() else { unreachable!() };
             assert_eq!(check.ty.materialize().unwrap(), Type::Int);
             assert!(check.schema.is_some());
-            let typed = Type::Callable(Arc::new(crate::sema::types::TypedCallable {
+            let typed = Type::Callable(Composite::new(crate::sema::types::TypedCallable {
                 kind: CallableKind::Pure,
                 sig: crate::sema::types::CallableType {
                     params: Vec::new(), return_ty: Box::new(Type::Int),
@@ -29246,7 +29247,7 @@ assert order == "LU123"
                 match ty {
                     Type::Int => typed.clone(),
                     Type::Result(success, error) => Type::Result(Box::new(replace_target(*success, typed)), Box::new(replace_target(*error, typed))),
-                    Type::Record(fields) => Type::Record(Arc::new(fields.iter().map(|(&name, ty)| (name, replace_target(ty.clone(), typed))).collect())),
+                    Type::Record(fields) => Type::Record(Composite::new(fields.iter().map(|(&name, ty)| (name, replace_target(ty.clone(), typed))).collect())),
                     ty => ty,
                 }
             }
@@ -29771,7 +29772,7 @@ assert genuine_tail_runs == 0
                 if let FullCheckedExprPurpose::CheckedContract { function_ref: Some((_, kind)), .. } = &mut fact.purpose { *kind = CallableKind::Proc; }
                 let mut ty = program.store.semantic.to_type(fact.type_id).unwrap();
                 match &mut ty {
-                    Type::Callable(callable) => { assert_eq!(callable.kind, CallableKind::Stream); Arc::make_mut(callable).kind = CallableKind::Proc; }
+                    Type::Callable(callable) => { assert_eq!(callable.kind, CallableKind::Stream); Composite::make_mut(callable).kind = CallableKind::Proc; }
                     Type::Function(kind) => { assert_eq!(*kind, CallableKind::Stream); *kind = CallableKind::Proc; }
                     _ => panic!("the actual Stream reference retains its callable type"),
                 }
@@ -29966,7 +29967,7 @@ assert genuine_tail_runs == 0
             assert_eq!(nested.sig.effects, crate::sema::types::CallableEffects::finite([Effect::Env]));
             let owner_range = program.store.function_instruction_range(number).unwrap();
             let slot_range = program.store.functions[number].slot_type_facts.bounds(program.store.slot_type_facts.len()).unwrap();
-            let coordinate_claim = |forged: &mut FullProgram, changed: Arc<crate::sema::types::TypedCallable>| {
+            let coordinate_claim = |forged: &mut FullProgram, changed: crate::sema::types::SharedCallable| {
                 let mut semantic = SemanticPoolBuilder::default();
                 let changed = semantic.intern_type(&mut forged.store.semantic, &Type::Callable(changed)).unwrap();
                 for own in &mut forged.store.checked_expr_types {
@@ -29978,7 +29979,7 @@ assert genuine_tail_runs == 0
             };
             let mut wrong_kind = program.clone();
             let mut changed = callable.clone();
-            Arc::make_mut(&mut changed).kind = crate::sema::types::CallableKind::Proc;
+            Composite::make_mut(&mut changed).kind = crate::sema::types::CallableKind::Proc;
             coordinate_claim(&mut wrong_kind, changed);
             let payload = program.store.data[target.instruction as usize].range().bounds(program.store.extra.len()).unwrap();
             assert_eq!(program.store.extra[payload.end - 1], CallableKind::Pure as u32);
@@ -29992,8 +29993,8 @@ assert genuine_tail_runs == 0
             assert!(error.message.contains("function kind"), "{}", error.message);
             let mut wrong_nested = program.clone();
             let mut changed = callable;
-            let Type::Callable(nested) = &mut Arc::make_mut(&mut changed).sig.params[0].ty else { unreachable!() };
-            Arc::make_mut(nested).sig.effects = crate::sema::types::CallableEffects::finite([Effect::Time]);
+            let Type::Callable(nested) = &mut Composite::make_mut(&mut changed).sig.params[0].ty else { unreachable!() };
+            Composite::make_mut(nested).sig.effects = crate::sema::types::CallableEffects::finite([Effect::Time]);
             coordinate_claim(&mut wrong_nested, changed);
             let error = FullVerifier::verify(&wrong_nested).unwrap_err();
             assert!(error.message.contains("callable reference disagrees with its actual scheme instance"), "{}", error.message);
@@ -31201,7 +31202,7 @@ assert genuine_tail_runs == 0
             let mut module = module.as_ref().clone();
             module.exports.insert(program_name(&program, "dynamic"), ModuleExportType::GenericCallable { kind: CallableKind::Pure, optional: false });
             let mut semantic = super::super::semantic::SemanticPoolBuilder::default();
-            let generic_module = semantic.intern_type(&mut wrong_contract.store.semantic, &Type::Module(Arc::new(module))).unwrap();
+            let generic_module = semantic.intern_type(&mut wrong_contract.store.semantic, &Type::Module(Composite::new(module))).unwrap();
             wrong_contract.store.driver_steps[use_step_index].registered_module_type = generic_module.raw();
             let dynamic_tag = scheme_fixture_export_word(&program, use_step, "dynamic", 1);
             assert_eq!(wrong_contract.store.extra[dynamic_tag], 4);
@@ -33932,7 +33933,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let wrong = SemanticPoolBuilder::default()
             .intern_type(
                 &mut forged.store.semantic,
-                &Type::Record(Arc::new(BTreeMap::from([
+                &Type::Record(Composite::new(BTreeMap::from([
                     (Name::intern("name"), Type::Str),
                     (Name::intern("files"), Type::List(Box::new(Type::UInt))),
                 ]))),
@@ -33965,7 +33966,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
         let wrong = SemanticPoolBuilder::default()
             .intern_type(
                 &mut forged.store.semantic,
-                &Type::Record(Arc::new(BTreeMap::from([
+                &Type::Record(Composite::new(BTreeMap::from([
                     (Name::intern("at"), Type::Str),
                     (Name::intern("code"), Type::List(Box::new(Type::Int))),
                 ]))),
@@ -41978,7 +41979,7 @@ pure selected() -> Str {
             let fact = program.store.checked_expr_types.iter().find(|fact| fact.instruction as usize == instruction).unwrap();
             let Type::Record(mut fields) = program.store.semantic.to_type(fact.type_id).unwrap() else { unreachable!() };
             let branded = fields[&Name::intern("branded")].clone();
-            Arc::make_mut(&mut fields).insert(Name::intern("plain"), branded.clone());
+            Composite::make_mut(&mut fields).insert(Name::intern("plain"), branded.clone());
             let mut bad = (*program).clone();
             let forged = SemanticPoolBuilder::default().intern_type(&mut bad.store.semantic, &Type::Record(fields)).unwrap();
             bad.store.checked_expr_types.iter_mut().find(|fact| fact.instruction as usize == instruction).unwrap().type_id = forged;
@@ -51439,7 +51440,7 @@ pure apply(container: Outer, fallback: RequiredInner) -> Int {
                 let mut wrong_field = cold();
                 let mut semantic = SemanticPoolBuilder::default();
                 wrong_field.store.checked_expr_types[fact].type_id = semantic.intern_type(
-                    &mut wrong_field.store.semantic, &Type::Optional(Box::new(Type::Record(Arc::new(fields)))),
+                    &mut wrong_field.store.semantic, &Type::Optional(Box::new(Type::Record(Composite::new(fields)))),
                 ).unwrap();
                 let error = FullVerifier::verify(&wrong_field).expect_err("a source contract cannot replace the guard field's structural producer");
                 assert!(error.message.contains("checked field fact disagrees"), "{error:?}");
@@ -52308,8 +52309,8 @@ pure apply_nested(container: Container, n: Int) -> Int {
         let mut forged_holder_fields = holder_fields.as_ref().clone();
         forged_holder_fields.insert(callback_name, Type::Int);
         let mut forged_fields = fields.as_ref().clone();
-        forged_fields.insert(holder_name, Type::Record(Arc::new(forged_holder_fields)));
-        let forged_type = Type::Record(Arc::new(forged_fields));
+        forged_fields.insert(holder_name, Type::Record(Composite::new(forged_holder_fields)));
+        let forged_type = Type::Record(Composite::new(forged_fields));
 
         let mut forged = program.clone();
         let mut semantic = SemanticPoolBuilder::default();
@@ -52902,7 +52903,7 @@ print $value
         }).unwrap();
         let calls = function_instruction_indices(&program, "digest", FullTag::ExprModuleCall);
         assert_eq!(calls.len(), 1);
-        let callable = Type::Callable(Arc::new(crate::sema::types::TypedCallable {
+        let callable = Type::Callable(Composite::new(crate::sema::types::TypedCallable {
             kind: crate::sema::types::CallableKind::Pure,
             sig: crate::sema::types::CallableType {
                 params: Vec::new(),
@@ -52983,7 +52984,7 @@ test test_typed_callable_literal_containers {
         let program = fixture("typed-callable-literal-containers.xsh", source);
         FullVerifier::verify(&program).unwrap();
 
-        let scale = Type::Callable(Arc::new(crate::sema::types::TypedCallable {
+        let scale = Type::Callable(Composite::new(crate::sema::types::TypedCallable {
             kind: crate::sema::types::CallableKind::Pure,
             sig: crate::sema::types::CallableType {
                 params: vec![crate::sema::types::CallableParamType {
@@ -53550,7 +53551,7 @@ proc invoke(action: Observer?, other: Observer?, replacement: Observer, value: I
                 _ => unreachable!(),
             }
             let kind = alternate.kind;
-            let alternate = SemanticPoolBuilder::default().intern_type(&mut changed.store.semantic, &Type::Callable(Arc::new(alternate))).unwrap();
+            let alternate = SemanticPoolBuilder::default().intern_type(&mut changed.store.semantic, &Type::Callable(Composite::new(alternate))).unwrap();
             let call_words = payload_start(&changed, typed);
             assert_eq!(changed.store.extra[call_words + 2], signature.id.raw());
             changed.store.extra[call_words + 1] = kind as u32;
@@ -54444,7 +54445,7 @@ pure construct_failure() -> Result[Unit, Failure] {
 
     #[test]
     fn verifier_rejects_typed_callable_type_patterns() {
-        let callable = Type::Callable(Arc::new(crate::sema::types::TypedCallable {
+        let callable = Type::Callable(Composite::new(crate::sema::types::TypedCallable {
             kind: crate::sema::types::CallableKind::Pure,
             sig: CallableType {
                 params: Vec::new(),
@@ -55934,7 +55935,7 @@ pure outer() -> Int { by_scale() + by_measure() }
             assert!(FullVerifier::verify(&duplicated).is_err());
             let _symbols = duplicated.symbol_owner().enter();
             let evaluator = Evaluator::new_with_sources(Vec::new(), (*duplicated.sources).clone());
-            let empty = Type::Record(Arc::new(BTreeMap::new()));
+            let empty = Type::Record(Composite::new(BTreeMap::new()));
             let enums = crate::sema::wire_enums::PreparedWireEnums::default();
             let span = Span::new(duplicated.store.source_id, 0, 0);
             for policy in [UnknownFields::Preserve, UnknownFields::Reject, UnknownFields::Strip] {
@@ -58622,7 +58623,7 @@ proc local() [env, error] -> Int {
         }
 
         let callable = |pure| {
-            Type::Callable(Arc::new(crate::sema::types::TypedCallable {
+            Type::Callable(Composite::new(crate::sema::types::TypedCallable {
                 kind: if pure { crate::sema::types::CallableKind::Pure } else { crate::sema::types::CallableKind::Proc },
                 sig: CallableType {
                     params: Vec::new(),
@@ -58631,7 +58632,7 @@ proc local() [env, error] -> Int {
                 },
             }))
         };
-        let module = Type::Module(Arc::new(crate::sema::types::ModuleType::exact(
+        let module = Type::Module(Composite::new(crate::sema::types::ModuleType::exact(
             std::collections::BTreeMap::new(),
         )));
         let variants = vec![

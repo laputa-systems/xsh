@@ -1,3 +1,4 @@
+use crate::sema::types::Composite;
 use super::{CallableAlias, Checker, FunctionParamSig, Name, Span, Type};
 use crate::diagnostic::DiagnosticCode;
 use crate::sema::types::TypedCallable;
@@ -6,7 +7,7 @@ use std::sync::Arc;
 
 /// The callable type a slot expects, directly or as the present value of an
 /// optional.
-fn expected_typed_callable(expected: Option<&Type>) -> Option<Arc<TypedCallable>> {
+fn expected_typed_callable(expected: Option<&Type>) -> Option<crate::sema::types::SharedCallable> {
     match expected? {
         Type::Callable(target) => Some(target.clone()),
         Type::Optional(inner) => match inner.as_ref() {
@@ -114,7 +115,7 @@ impl Checker {
         let Some(instance) = contract.instantiation else {
             return Err("scheme callable value has no quantified contract".into());
         };
-        let ty = Type::Callable(Arc::new(TypedCallable {
+        let ty = Type::Callable(Composite::new(TypedCallable {
             kind: scheme.kind(),
             sig: super::CallableType {
                 params: contract.params.into_iter().map(|parameter| super::CallableParamType {
@@ -136,7 +137,7 @@ impl Checker {
             }
         };
         if let Some(instance) = contract.instantiation.clone() { self.record_pending_value_instantiation(span, instance); }
-        let callable = Type::Callable(Arc::new(TypedCallable {
+        let callable = Type::Callable(Composite::new(TypedCallable {
             kind: named.kind,
             sig: super::CallableType {
                 params: contract.params.into_iter().map(|parameter| super::CallableParamType {
@@ -305,7 +306,7 @@ impl Checker {
         &mut self,
         named: Option<CallableAlias>,
         actual: &Type,
-        target: Arc<TypedCallable>,
+        target: crate::sema::types::SharedCallable,
         span: Span,
     ) -> Type {
         let expected = Type::Callable(target.clone());
@@ -338,7 +339,7 @@ impl Checker {
             return Type::Invalid;
         };
         if expected.contains_inference() {
-            let actual = Type::Callable(Arc::new(TypedCallable {
+            let actual = Type::Callable(Composite::new(TypedCallable {
                 kind: named.kind,
                 sig: signature,
             }));
@@ -368,7 +369,7 @@ impl Checker {
         arena: &ArenaProgram,
         source: &str,
         callee: ExprId,
-    ) -> Option<Arc<TypedCallable>> {
+    ) -> Option<crate::sema::types::SharedCallable> {
         let ArenaExprKind::Ident(_) = arena.arena.expr_kind(callee) else {
             return None;
         };
@@ -401,7 +402,7 @@ impl Checker {
         source: &str,
         callee: ExprId,
         args: &[ArenaCallArg],
-        callable: &Arc<TypedCallable>,
+        callable: &crate::sema::types::SharedCallable,
         span: Span,
     ) -> Type {
         self.check_typed_callable_call_with_checked_argument(
@@ -415,7 +416,7 @@ impl Checker {
         source: &str,
         callee: ExprId,
         args: &[ArenaCallArg],
-        callable: &Arc<TypedCallable>,
+        callable: &crate::sema::types::SharedCallable,
         span: Span,
         checked_argument: Option<super::args::CheckedCallArgument<'_>>,
     ) -> Type {
@@ -432,7 +433,7 @@ impl Checker {
         source: &str,
         callee: ExprId,
         args: &[ArenaCallArg],
-        callable: &Arc<TypedCallable>,
+        callable: &crate::sema::types::SharedCallable,
         span: Span,
         checked_argument: Option<super::args::CheckedCallArgument<'_>>,
     ) -> Type {

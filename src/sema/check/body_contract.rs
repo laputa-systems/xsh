@@ -7,7 +7,7 @@ use crate::modules::ManagedResource;
 use crate::sema::builtin_templates::registered_argument_check;
 use crate::sema::constants::{CheckedRecordConstructor, SchemaInstance};
 use crate::sema::schemes::{RegisteredArgumentCheck, RegisteredCallPlan, SchemeType, TypeScheme};
-use crate::sema::types::{CallableType, ModuleExportType, Type, TypedCallable};
+use crate::sema::types::{CallableType, ModuleExportType, Type};
 use crate::source::{SourceId, SourceMap, Span};
 use crate::symbol::{Name, SymbolOwner};
 use crate::syntax::arena::{ArenaBindingTargetKind, ArenaCallArgKind, ArenaChild, ArenaExprKind, ArenaExprOrRun, ArenaPipeStageKind, ArenaProgram, ArenaRecordFieldKind, ArenaStmtKind, BlockId, ExprId, StmtId, SugarView, TypeDefId};
@@ -350,7 +350,7 @@ struct NodeSelection {
     constructor_fields: Option<Vec<Name>>,
     conversion: Option<(Conversion, Type)>,
     projection: Option<CheckedProjection>,
-    typed_call: Option<Arc<TypedCallable>>,
+    typed_call: Option<crate::sema::types::SharedCallable>,
     user_call: Option<(Arc<str>, Name)>,
     alias: Option<(Name, bool, CallableType, crate::sema::types::CallableKind, Option<(Arc<str>, Name)>)>,
     arguments: Option<(Option<usize>, Vec<usize>)>,
@@ -1233,7 +1233,7 @@ mod tests {
         assert!(original.redundant_local_initializer_validation(&candidate, &site, &ty));
         for initializer in [OperandType::Missing, OperandType::Ground(Type::Any),
             OperandType::Ground(Type::List(Box::new(Type::Unknown))),
-            OperandType::Ground(Type::Record(Arc::new(BTreeMap::new()))),
+            OperandType::Ground(Type::Record(crate::sema::types::Composite::new(BTreeMap::new()))),
             OperandType::Ground(Type::Map(Box::new(Type::Str), Box::new(Type::Int)))]
         {
             let mut incomplete = candidate.clone();
@@ -1287,7 +1287,7 @@ mod tests {
             let new = TransferCause { runtime_flag: true, operand: TransferOperand::Expression(OperandType::Scheme { ty: new_type, owner: Arc::clone(scheme) }) };
             assert!(old.preserved_by(&new, Some(&instance)));
         }
-        for ty in [Type::Any, Type::Record(Arc::new(BTreeMap::new())), Type::Tag(declaration.name)] {
+        for ty in [Type::Any, Type::Record(crate::sema::types::Composite::new(BTreeMap::new())), Type::Tag(declaration.name)] {
             let old = TransferCause { runtime_flag: false, operand: TransferOperand::Expression(OperandType::Ground(ty.clone())) };
             let new = TransferCause { runtime_flag: true, operand: TransferOperand::Expression(OperandType::Ground(ty)) };
             assert!(!old.preserved_by(&new, Some(&instance)));
