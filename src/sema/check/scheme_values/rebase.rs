@@ -108,6 +108,13 @@ pub(in crate::sema::check) fn module_signature(module: &mut UserModuleSig, rebas
 
 pub(in crate::sema::check) fn output(output: &mut CheckOutput, rebaser: &mut SchemeCallableRebaser) -> Result<(), SchemeCallableError> {
     let source = Arc::clone(&output.scheme_callables);
+    if source.is_empty() {
+        #[cfg(test)]
+        assert!(output.expr_types.values().chain(output.local_binding_types.values()).chain(output.function_return_types.values())
+            .chain(output.parameter_types.values()).all(|ty| !ty.contains_scheme_callable()),
+            "an output without scheme callable relationships holds a scheme callable type");
+        return Ok(());
+    }
     rebaser.import_table(&source)?;
     let mut map = Mapper { rebaser, source: &source };
     for ty in output.expr_types.values_mut().chain(output.local_binding_types.values_mut())
