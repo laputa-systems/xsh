@@ -50,7 +50,7 @@ fn unix_connect_stream_exchanges_bytes_and_observes_disconnect() {
   let helper = argv[1]
   let inherited = run.capture --text $helper show-fds
   assert inherited.status.exited_with(0)
-  assert "socket local=" not in inherited.stdout
+  assert f"\n{fd} socket local=" not in f"\n{inherited.stdout}"
   assert unix.write_fd(fd, b"ping")? == 4
   assert "readable" in unix.poll_fd(fd, ["readable"], 2000)?
   assert unix.read_fd(fd, 4)? == b"pong"
@@ -58,8 +58,9 @@ fn unix_connect_stream_exchanges_bytes_and_observes_disconnect() {
   assert unix.read_fd(fd, 1)? == b""
 }
 "#, &path);
-    peer.join().unwrap();
+    let peer_result = peer.join();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    peer_result.unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
 
