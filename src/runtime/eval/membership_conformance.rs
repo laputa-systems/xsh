@@ -42,6 +42,13 @@ fn production_matches_lean_membership() {
             ("family-a", Type::ErrorFamily(Name::intern("FamilyA"))),
             ("variant-a", Type::ErrorVariant { family: Name::intern("FamilyA"), variant: Name::intern("Bad") }),
             ("facet-io", Type::ErrorFacet(Name::intern("io"))),
+            ("map-bool-int", Type::Map(Box::new(Type::Bool), Box::new(Type::Int))),
+            ("map-bytes-int", Type::Map(Box::new(Type::Bytes), Box::new(Type::Int))),
+            ("map-path-int", Type::Map(Box::new(Type::Path), Box::new(Type::Int))),
+            ("map-duration-int", Type::Map(Box::new(Type::Duration), Box::new(Type::Int))),
+            ("set-str", Type::Set(Box::new(Type::Str))), ("set-bool", Type::Set(Box::new(Type::Bool))),
+            ("result-list-int-str", Type::Result(Box::new(Type::List(Box::new(Type::Int))), Box::new(Type::Str))),
+            ("union-list-map", Type::Union(vec![Type::List(Box::new(Type::Int)), Type::Map(Box::new(Type::Str), Box::new(Type::Int))])),
         ];
         let key = || MapKey::Str(Arc::from("a"));
         let string = || Value::Str(Arc::from("a"));
@@ -80,10 +87,18 @@ fn production_matches_lean_membership() {
             ("error-a-other", Value::Error(Box::new(RuntimeError::structured("FamilyA", "Other", RecordMap::new(), vec![], "other")))),
             ("error-b", Value::Error(Box::new(RuntimeError::structured("FamilyB", "Bad", RecordMap::new(), vec![], "bad")))),
             ("run-error", Value::RunError(Box::new(RunError::new("failed", "failed")))),
+            ("map-bool-int", Value::Map(BTreeMap::from([(MapKey::Bool(true), Value::Int(1))]))),
+            ("map-bytes-int", Value::Map(BTreeMap::from([(MapKey::Bytes(Arc::from(&[1u8][..])), Value::Int(1))]))),
+            ("map-path-int", Value::Map(BTreeMap::from([(MapKey::Path(Arc::from(&b"a"[..])), Value::Int(1))]))),
+            ("map-duration-int", Value::Map(BTreeMap::from([(MapKey::Duration(1), Value::Int(1))]))),
+            ("set-bool", Value::Set(BTreeSet::from([MapKey::Bool(true)]))),
+            ("set-path", Value::Set(BTreeSet::from([MapKey::Path(Arc::from(&b"a"[..]))]))),
+            ("ok-list", Value::Result(ResultValue::Ok(Box::new(Value::List(vec![Value::Int(1)]))))),
+            ("ok-list-wrong", Value::Result(ResultValue::Ok(Box::new(Value::List(vec![string()]))))),
         ];
         let lowered: Vec<_> = values.iter().map(|(_, value)| lowered_value_from_runtime_any(value).expect("fixture cannot be lowered")).collect();
-        assert_eq!(types.len(), 33);
-        assert_eq!(values.len(), 41);
+        assert_eq!(types.len(), 41);
+        assert_eq!(values.len(), 49);
         let path = std::env::var_os("XSH_MEMBERSHIP_CASES").expect("XSH_MEMBERSHIP_CASES is required");
         let mut lines = BufReader::new(std::fs::File::open(path).expect("cannot open membership corpus")).lines();
         assert_eq!(lines.next().expect("missing header").expect("invalid header"), "membership-v1");
@@ -92,7 +107,7 @@ fn production_matches_lean_membership() {
         let mut key_rows = 0;
         for line in lines {
             let line = line.expect("invalid corpus input");
-            assert!(count < 1353, "corpus exceeds bound");
+            assert!(count < 2009, "corpus exceeds bound");
             let fields: Vec<_> = line.split(' ').collect();
             assert_eq!(fields.len(), 3, "malformed row {}: {line}", count + 2);
             let ty = types.iter().find(|(name, _)| *name == fields[0]).expect("out-of-domain type");
@@ -113,7 +128,7 @@ fn production_matches_lean_membership() {
             }
             count += 1;
         }
-        assert_eq!(count, 1353, "incomplete corpus");
+        assert_eq!(count, 2009, "incomplete corpus");
         assert_eq!(key_rows, KEY_ROWS, "key view rows changed");
         println!("membership rows: {count}");
     });

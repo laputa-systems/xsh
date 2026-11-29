@@ -13,8 +13,8 @@ def world : MembershipWorld String Unit Unit where
   generic := fun _ _ => False
 
 def contracts : ContractDecisions world where
-  stream := fun _ _ => isFalse id
-  callable := fun _ _ => isFalse id
+  stream := fun _ _ => isFalse (fun ⟨_, retained, _⟩ => retained)
+  callable := fun _ _ => isFalse (fun ⟨_, retained, _⟩ => retained)
   scheme := fun _ _ => isFalse id
   generic := fun _ _ => isFalse id
 
@@ -37,7 +37,14 @@ def types : List (String × T) := [
   ("erased-record", .primitive .erasedRecord), ("tag-a", .tagged "A"), ("tag-b", .tagged "B"),
   ("error", .primitive .error), ("process-error", .primitive .processError),
   ("family-a", .errorFamily "FamilyA"), ("variant-a", .errorVariant "FamilyA" "Bad"),
-  ("facet-io", .errorFacet "io")]
+  ("facet-io", .errorFacet "io"),
+  ("map-bool-int", .map (.primitive .boolean) (.primitive .integer)),
+  ("map-bytes-int", .map (.primitive .bytes) (.primitive .integer)),
+  ("map-path-int", .map (.primitive .path) (.primitive .integer)),
+  ("map-duration-int", .map (.primitive .duration) (.primitive .integer)),
+  ("set-str", .set (.primitive .string)), ("set-bool", .set (.primitive .boolean)),
+  ("result-list-int-str", .result (.list (.primitive .integer)) (.primitive .string)),
+  ("union-list-map", .union (.list (.primitive .integer)) (.map (.primitive .string) (.primitive .integer)) .membersEmpty)]
 
 def values : List (String × V) := [
   ("null", .scalar .null), ("bool", .scalar (.boolean true)),
@@ -68,7 +75,14 @@ def values : List (String × V) := [
   ("error-a", .error ⟨"FamilyA", "Bad", "FamilyA.Bad", "bad", [], ["io"], none, [], none, none⟩),
   ("error-a-other", .error ⟨"FamilyA", "Other", "FamilyA.Other", "other", [], [], none, [], none, none⟩),
   ("error-b", .error ⟨"FamilyB", "Bad", "FamilyB.Bad", "bad", [], [], none, [], none, none⟩),
-  ("run-error", .processError ⟨"failed", "failed", none, none, [], none⟩)]
+  ("run-error", .processError ⟨"failed", "failed", none, none, [], none⟩),
+  ("map-bool-int", .map [(.boolean true, .scalar (.integer intOne))]),
+  ("map-bytes-int", .map [(.bytes [1], .scalar (.integer intOne))]),
+  ("map-path-int", .map [(.path ⟨[97], by decide⟩, .scalar (.integer intOne))]),
+  ("map-duration-int", .map [(.duration durationOne, .scalar (.integer intOne))]),
+  ("set-bool", .set [.boolean true]), ("set-path", .set [.path ⟨[97], by decide⟩]),
+  ("ok-list", .ok (.list [.scalar (.integer intOne)])),
+  ("ok-list-wrong", .ok (.list [.scalar (.string "a")]))]
 
 def main : IO Unit := do
   let out ← IO.getStdout
