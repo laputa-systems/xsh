@@ -819,7 +819,10 @@ mod tests {
                     );
                 }
             }
-            let listed = help.lines().filter(|line| line.starts_with("  -") && !line.starts_with("  -h, --help  ")).count();
+            let listed = help
+                .lines()
+                .filter(|line| line.starts_with("  -") && !line.starts_with("  -h, --help  "))
+                .count();
             assert_eq!(
                 listed,
                 command.options.len(),

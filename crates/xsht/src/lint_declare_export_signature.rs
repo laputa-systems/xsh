@@ -52,19 +52,26 @@ pub(super) fn lint(linter: &mut Linter<'_>, statement: StmtId, exported: bool) {
     if !pure && def.effects.is_none() {
         let Some(fact) = linter.checked_effect_fact(body) else { return };
         let Ok(Some(effects)) = fact.effective.concrete() else { return };
-        let effects = effects.into_iter().collect();
+        let effects: rustc_hash::FxHashSet<_> = effects.into_iter().collect();
         suffix.push_str(&format!(" [{}]", super::effects_annotation(&effects)));
     }
     let return_ty = if def.return_ty_defaulted {
         let ty = match (&signature.return_ty, pure) {
             (super::Type::Result(ok, error), false) => {
-                let (Some(ok), Some(error)) = (ok.annotation_source(), error.annotation_source()) else { return };
+                let (Some(ok), Some(error)) = (ok.annotation_source(), error.annotation_source()) else {
+                    return;
+                };
                 format!("Result[{ok}, {error}]")
             }
-            (ty, _) => { let Some(ty) = ty.annotation_source() else { return }; ty }
+            (ty, _) => {
+                let Some(ty) = ty.annotation_source() else { return };
+                ty
+            }
         };
         Some(ty)
-    } else { None };
+    } else {
+        None
+    };
     if let Some(ty) = return_ty {
         if def.effects.is_some() {
             let Some(clause) = super::scan_effect_list_span(linter.arena, def, stmt.span, linter.source) else { return };
@@ -88,11 +95,13 @@ pub(super) fn lint(linter: &mut Linter<'_>, statement: StmtId, exported: bool) {
     let Some(annotated) = linter.inferred_proc_return_proof_facts(&rewritten, source_id, &[]) else { return };
     let Some(original) = linter.inferred_proc_return_proof_facts(linter.source, source_id, &inserted) else { return };
     if !original.preserved_by(&annotated) { return; }
-    let mut diagnostic = Diagnostic::new(Severity::Warning, format!("exported function `{}` has an inferred signature", def.name))
+    let message = format!("exported function `{}` has an inferred signature", def.name);
+    let mut diagnostic = Diagnostic::new(Severity::Warning, message)
         .with_code(DiagnosticCode::LintDeclareExportSignature)
         .with_label(Label::secondary(stmt.span, "declare the inferred signature"));
     for (offset, text) in edits {
-        diagnostic = diagnostic.with_fix_hint(FixHint::replacement(Span::at(stmt.span.source_id, offset), "declare the inferred signature", text));
+        let at = Span::at(stmt.span.source_id, offset);
+        diagnostic = diagnostic.with_fix_hint(FixHint::replacement(at, "declare the inferred signature", text));
     }
     linter.diagnostics.push(diagnostic);
 }
