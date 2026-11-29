@@ -2118,24 +2118,28 @@ altered corpora reject with the expected diagnostics, including a wrong decision
 a missing input, duplicates, and invalid or unsupported fields. Ordinary Rust
 tests require neither Lean nor these generated corpora.
 
-The membership comparison uses the Cartesian product of 33 types and 41
+The membership comparison uses the Cartesian product of 41 types and 49
 value fixtures in `MembershipCases.lean` and `membership_conformance.rs`.
 The types include Any, Null, Bool, Int, UInt, Float, Str, Bytes, Duration,
 Digest, Regex, Path, Unit, List[Int], NonEmpty[Int], Map[Str, Int],
 Map[Int, Int], Set[Int], Optional[Int], a record requiring `x: Int`,
 Int | Str, Result[Int, Str], List[Optional[Int]], Map[Str, record{x: Int}],
 record{x: Int} | Bool, erased record, two enum tag types, Error,
-ProcessError, an error family and variant, and an error facet.
+ProcessError, an error family and variant, an error facet, maps keyed by Bool,
+Bytes, Path and Duration with Int values, Set[Str], Set[Bool],
+Result[List[Int], Str], and List[Int] | Map[Str, Int].
 Values include scalar representatives (including negative and zero integers),
 empty and populated containers, mismatched elements and keys, and records with
 missing, wrong, and extra fields, both result arms with matching and mismatched
 payloads, nested valid and invalid containers, tags with and without fields,
-structured errors of two families and variants, and a process error. The Result error payloads are
+structured errors of two families and variants, a process error, one-entry
+maps keyed by Bool, Bytes, Path and Duration, sets of Bool and Path, and
+success results holding a matching and a mismatched list. The Result error payloads are
 raw Str and Int candidates, not claims that source execution constructs them.
 Records are open: extra fields are accepted.
 String-keyed maps also accept records whose field values match. Map and set keys
 are restricted to scalar key representations; this corpus exercises integer
-and string keys. The precise fixtures are the declared finite domain, not all
+and string keys, and maps and sets keyed by Bool, Bytes, Path and Duration. The precise fixtures are the declared finite domain, not all
 values of these types. Record fields and map/set keys are unique; integers,
 paths and durations satisfy their representation bounds. Fixture names identify
 the same values and types on both sides; their preservation through execution
@@ -2143,8 +2147,8 @@ and source type admissibility are assumptions, not established here.
 
 Nominal record identity is excluded: Rust has no runtime representation for it
 and relies on the checker. Bounded integer types, other
-unions and results, modules, filesystem entries, other key kinds and other
-constructors are outside this corpus. Unknown and Invalid recovery types are excluded. Stream,
+unions and results, modules, filesystem entries, Status, environment paths
+and other constructors are outside this corpus. Unknown and Invalid recovery types are excluded. Stream,
 callable, scheme, generic and environment-path contracts are also excluded;
 the Lean world sets retained predicates false and no admitted case consults
 them. Rust static validation recognizes environment-path snapshots, streams by
@@ -2168,7 +2172,7 @@ Int, UInt, Str, Bytes, Duration, Path): 56 rows, each agreeing with the Lean
 decision. Key views are not compared against other types, which the checker
 rejects as key types (`check.map-key-type`, `check.set-element-type`); the
 production key interface rejects them. Computed-field views are not covered. The closed types are
-exactly the 33 listed above, with no type variables, `Unknown`, or `Invalid`. The fixture
+exactly the 41 listed above, with no type variables, `Unknown`, or `Invalid`. The fixture
 names and payloads in the Lean generator and Rust consumer define the finite
 domain; the names are an assumed correspondence, not a serialization proof.
 
@@ -2180,13 +2184,17 @@ including the empty list; NonEmpty[Int] additionally rejects the empty list.
 Map accepts maps only when every key and value matches, including empty maps;
 Map[Str, Int] also accepts records when every field value is Int, while
 Map[Int, Int] rejects records. Set[Int] accepts sets whose keys are all Int,
-including the empty set. In these fixtures the only key representations are
-Str and Int; a mismatched key rejects a populated map or set. The production
+including the empty set. These fixtures use Str, Int, Bool, Bytes, Path and Duration key
+representations; a key of another kind rejects a populated map or set. An
+empty map matches every map type and an empty set every set type; neither
+matches the other kind. The production
 key interface admits only Any, Bool, Int, UInt, Duration, Str, Bytes and Path
 as non-recovery key types; other key types reject each key. Optional[Int]
 accepts null or an Int. The record type requires an `x` field with an Int
 value, accepts extra fields, and rejects a missing or mismatched `x` and all
-non-record fixtures. Unions accept either named arm; Result checks the payload
+non-record fixtures. Unions accept either named arm; `List[Int] | Map[Str, Int]` also accepts a
+record whose fields are Int, through its map arm;
+Result checks the payload
 against the corresponding success or failure type. Nested types apply those
 same decisions to each contained value. The Lean row ends in `rowEmpty` and
 Rust has no explicit open-row variable; both decisions accept extra fields.
@@ -2262,8 +2270,8 @@ XSH_MEMBERSHIP_CASES="$TMPDIR/membership-cases.txt" cargo test --locked --profil
 cargo test --locked --profile verification -p xsh --lib runtime::eval::type_view
 ```
 
-Each exited 0: the build completed 290 jobs, inventory reported 77 obligations
-and its 72 tests passed, the corpus contained 1353 rows plus its header (1354
+Each exited 0 on 2026-11-29: the build completed 380 jobs, inventory reported
+77 obligations and its 90 tests passed, the corpus contained 2009 rows plus its header (2010
 lines), the comparison passed,
 and all five type-view tests passed. The following controls generate six altered
 corpora and run the same test against each:
@@ -2292,8 +2300,8 @@ done
 
 Each test exited 101 with, respectively, `model/source disagreement`,
 `incomplete corpus`, `duplicate input`, `out-of-domain type`, `malformed row`,
-and `corpus exceeds bound`. The loop itself exited 0. The 1353-row corpus has SHA-256
-`948d9cbdf1cf507fb39385f1c1ad675900299feef808216240a1646e0ac7fb30`.
+and `corpus exceeds bound`. The loop itself exited 0. The 2009-row corpus has SHA-256
+`37053441b0ef40088350463683640dc87e07fa5e136e2e263bc8db4ec179d78c`.
 
 From `formal/`, run the [project axiom audit](scripts/audit-axioms.sh), its
 self-test, and the [fresh paranoid check](scripts/check-fresh.py):
