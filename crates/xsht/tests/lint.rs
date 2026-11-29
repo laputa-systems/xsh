@@ -1,6 +1,7 @@
 #![allow(clippy::single_call_fn)]
 
 use std::fs;
+use std::sync::Arc;
 use xsh::diagnostic::DiagnosticCode;
 
 use tempfile::TempDir;
@@ -169,7 +170,7 @@ proc parsed(value: Int) -> Result[Int] {
         &parsed.arena,
         source,
         LintOptions {
-            checked_output: Some(std::sync::Arc::new(checked)),
+            checked_output: Some(Arc::new(checked)),
             ..LintOptions::default()
         },
     )
@@ -904,15 +905,15 @@ fn declare_export_signature_inserts_only_missing_signature_parts() {
         if let Some(expected) = expected {
             assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
             let mut fixed = source.to_owned();
-            let mut fixes = diagnostics[0].fix_hints.iter().map(|hint| {
+            let mut fixes: Vec<_> = diagnostics[0].fix_hints.iter().map(|hint| {
                 (hint.span.unwrap(), hint.replacement.as_ref().unwrap())
-            }).collect::<Vec<_>>();
+            }).collect();
             fixes.sort_by_key(|(span, _)| span.start());
             for (span, replacement) in fixes.into_iter().rev() {
-                assert_eq!(span.start(), span.end());
+                assert_eq!(span.start(), span.end(), "{source}: a fix only inserts text");
                 fixed.insert_str(span.start(), replacement);
             }
-            assert_eq!(fixed, expected);
+            assert_eq!(fixed, expected, "{source}");
         } else {
             assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
         }

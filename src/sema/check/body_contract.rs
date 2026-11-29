@@ -469,13 +469,15 @@ impl SemanticBodyContract {
         };
         matches(&left.effective, &right.effective) && matches(&left.required, &right.required)
             && left.unknown_chain == right.unknown_chain && left.inference_allowed == right.inference_allowed
-            && (left.inferred == right.inferred || !left.inferred && right.inferred && left.inference_allowed
-                && left.redundant_clause && left.effective.is_known() && left.effective == left.required
-                && left.unknown_chain.is_empty()
-                || left.inferred && !right.inferred && right.inference_allowed
-                && right.redundant_clause && right.effective.is_known() && right.effective == right.required
-                && right.unknown_chain.is_empty())
+            && (left.inferred == right.inferred
+                || (!left.inferred && right.inferred && exact_redundant_clause(left))
+                || (left.inferred && !right.inferred && exact_redundant_clause(right)))
     }
+}
+
+fn exact_redundant_clause(fact: &FunctionEffectFact) -> bool {
+    fact.inference_allowed && fact.redundant_clause && fact.effective.is_known()
+        && fact.effective == fact.required && fact.unknown_chain.is_empty()
 }
 
 type OwnerKey = (Arc<str>, BodyContractOwner);
