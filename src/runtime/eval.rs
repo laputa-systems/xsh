@@ -303,7 +303,6 @@ pub(crate) struct CompactIndexedRunPlan {
 #[derive(Clone)]
 struct SignatureCliRunPlan {
     commands: crate::modules::cli::PreparedSignatureCommands,
-    /// The entry function of each command, in the commands' order.
     functions: Vec<Name>,
     argv: Vec<String>,
 }
@@ -5233,7 +5232,21 @@ impl Evaluator {
             allow_checker_only,
             declarations,
             &scope,
+            false,
         )
+    }
+
+    pub(crate) fn prepare_checked_compact_indexed_for_run(
+        &mut self,
+        program: &ArenaProgram,
+        source_id: SourceId,
+        declarations: CompactDeclOutput,
+    ) -> Result<CompactIndexedRunPlan, Diagnostic> {
+        if let Some(diagnostic) = declarations.diagnostics.iter().find(|diagnostic| diagnostic.severity == Severity::Error) {
+            return Err(diagnostic.clone());
+        }
+        let scope = lower::CompactRootScope::whole_program(program);
+        self.prepare_compact_indexed_only_or_diagnostic_with_parts(program, source_id, false, declarations, &scope, true)
     }
 
     pub(crate) fn prepare_checked_compact_indexed_only_with_view(
@@ -5257,6 +5270,7 @@ impl Evaluator {
             allow_checker_only,
             declarations,
             &scope,
+            false,
         )
     }
 
@@ -5267,6 +5281,7 @@ impl Evaluator {
         allow_checker_only: bool,
         declarations: CompactDeclOutput,
         scope: &lower::CompactRootScope<'_>,
+        scope_cli: bool,
     ) -> Result<CompactIndexedRunPlan, Diagnostic> {
         if !allow_checker_only
             && let Some(span) = compact_reveal_type_call_span(program, scope)
@@ -5313,6 +5328,17 @@ impl Evaluator {
                 DiagnosticCode::CompactIndexedSource,
             ));
         };
+        let mut signature_cli = if scope_cli { self.prepare_signature_cli(program, &declarations)? } else { None };
+        let selected = signature_cli.as_mut().map(|cli| {
+            let selected = cli.commands.parse(&cli.argv, &self.command_name).ok().map(|(command, _)| command);
+            cli.functions.push(selected.map_or_else(|| Name::intern(""), |index| cli.functions[index]));
+            selected
+        });
+        let selected_scope = selected.map(|selected| {
+            let definition = selected.map(|index| declarations.cli_entries[index].definition);
+            scope.clone().reachable_from_entry(program, &declarations.bodies, &self.sources, definition)
+        });
+        let scope = selected_scope.as_ref().unwrap_or(scope);
         let indexed = FullBuilder::build_compact_with_scope(
             program,
             &declarations,
@@ -5343,7 +5369,91 @@ impl Evaluator {
                 DiagnosticCode::CompactStatementCount,
             ));
         }
-        let signature_cli = if declarations.cli_entries.is_empty() {
+        let signature_cli = match signature_cli {
+            Some(cli) => Some(cli),
+            None if !scope_cli => self.prepare_signature_cli(program, &declarations)?,
+            None => None,
+        };
+        let auto_main_required = signature_cli.is_some()
+            || compact_root_proc_main_requires_auto_call_indexed(program, &root, &indexed)?;
+        let entry_functions = signature_cli
+            .as_ref()
+            .map_or_else(|| vec![Name::intern("main")], |cli| match cli.functions.get(cli.commands.commands.len()) {
+                Some(name) if *name == Name::intern("") => Vec::new(),
+                Some(name) => vec![*name],
+                None => cli.functions.clone(),
+            });
+        if auto_main_required
+            && !entry_functions.iter().all(|name| {
+                indexed
+                    .contains_function(LoweredFunctionKey::Name(*name), CallableKind::Proc)
+            })
+        {
+            let span = root
+                .iter()
+                .copied()
+                .find_map(|stmt| compact_root_proc_main_span(program, stmt))
+                .unwrap_or_else(zero_span);
+            return Err(compact_lowerability_diagnostic(
+                span,
+                "proc main could not be encoded in indexed IR",
+                DiagnosticCode::CompactUnloweredMain,
+            ));
+        }
+        let indexed = Arc::new(indexed);
+        self.indexed_program = Some(Arc::clone(&indexed));
+        self.prune_binding_values();
+        let compact_auto_main_args = if auto_main_required && signature_cli.is_none() {
+            self.compact_auto_main_args().ok_or_else(|| {
+                compact_lowerability_diagnostic(
+                    zero_span(),
+                    "script arguments could not be converted for compact main dispatch",
+                    DiagnosticCode::CompactMainArgs,
+                )
+            })?
+        } else {
+            Vec::new()
+        };
+        let mut statements = Vec::with_capacity(root.len());
+        for (index, stmt) in root.iter().copied().enumerate() {
+            let skip_auto_main =
+                compact_should_skip_auto_main_stmt(program, &root, index, auto_main_required);
+            let encoded = !indexed.driver_step_is_skip(index).map_err(|error| {
+                compact_lowerability_diagnostic(
+                    program.arena.stmt(stmt).span,
+                    &format!("indexed driver verification failed: {}", error.message),
+                    DiagnosticCode::CompactIndexedDriver,
+                )
+            })?;
+            if !encoded
+                && !skip_auto_main
+                && !compact_top_level_stmt_is_skippable(program, stmt, allow_checker_only)
+            {
+                return Err(compact_lowerability_diagnostic(
+                    program.arena.stmt(stmt).span,
+                    "top-level statement could not be encoded in indexed IR",
+                    DiagnosticCode::CompactUnloweredStatement,
+                ));
+            }
+            statements.push(CompactIndexedDriverStepPlan {
+                span: program.arena.stmt(stmt).span,
+                skip_auto_main,
+            });
+        }
+        Ok(CompactIndexedRunPlan {
+            script_span: statements
+                .first()
+                .map(|statement| statement.span)
+                .unwrap_or_else(zero_span),
+            statements,
+            auto_main_required,
+            compact_auto_main_args,
+            signature_cli,
+        })
+    }
+
+    fn prepare_signature_cli(&self, program: &ArenaProgram, declarations: &CompactDeclOutput) -> Result<Option<SignatureCliRunPlan>, Diagnostic> {
+        Ok(if declarations.cli_entries.is_empty() {
             None
         } else {
             let source_text = |span: Span| {
@@ -5471,79 +5581,8 @@ impl Evaluator {
                 functions,
                 argv,
             })
-        };
-        let auto_main_required = signature_cli.is_some()
-            || compact_root_proc_main_requires_auto_call_indexed(program, &root, &indexed)?;
-        let entry_functions = signature_cli
-            .as_ref()
-            .map_or_else(|| vec![Name::intern("main")], |cli| cli.functions.clone());
-        if auto_main_required
-            && !entry_functions.iter().all(|name| {
-                indexed
-                    .contains_function(LoweredFunctionKey::Name(*name), CallableKind::Proc)
-            })
-        {
-            let span = root
-                .iter()
-                .copied()
-                .find_map(|stmt| compact_root_proc_main_span(program, stmt))
-                .unwrap_or_else(zero_span);
-            return Err(compact_lowerability_diagnostic(
-                span,
-                "proc main could not be encoded in indexed IR",
-                DiagnosticCode::CompactUnloweredMain,
-            ));
         }
-        let indexed = Arc::new(indexed);
-        self.indexed_program = Some(Arc::clone(&indexed));
-        self.prune_binding_values();
-        let compact_auto_main_args = if auto_main_required && signature_cli.is_none() {
-            self.compact_auto_main_args().ok_or_else(|| {
-                compact_lowerability_diagnostic(
-                    zero_span(),
-                    "script arguments could not be converted for compact main dispatch",
-                    DiagnosticCode::CompactMainArgs,
-                )
-            })?
-        } else {
-            Vec::new()
-        };
-        let mut statements = Vec::with_capacity(root.len());
-        for (index, stmt) in root.iter().copied().enumerate() {
-            let skip_auto_main =
-                compact_should_skip_auto_main_stmt(program, &root, index, auto_main_required);
-            let encoded = !indexed.driver_step_is_skip(index).map_err(|error| {
-                compact_lowerability_diagnostic(
-                    program.arena.stmt(stmt).span,
-                    &format!("indexed driver verification failed: {}", error.message),
-                    DiagnosticCode::CompactIndexedDriver,
-                )
-            })?;
-            if !encoded
-                && !skip_auto_main
-                && !compact_top_level_stmt_is_skippable(program, stmt, allow_checker_only)
-            {
-                return Err(compact_lowerability_diagnostic(
-                    program.arena.stmt(stmt).span,
-                    "top-level statement could not be encoded in indexed IR",
-                    DiagnosticCode::CompactUnloweredStatement,
-                ));
-            }
-            statements.push(CompactIndexedDriverStepPlan {
-                span: program.arena.stmt(stmt).span,
-                skip_auto_main,
-            });
-        }
-        Ok(CompactIndexedRunPlan {
-            script_span: statements
-                .first()
-                .map(|statement| statement.span)
-                .unwrap_or_else(zero_span),
-            statements,
-            auto_main_required,
-            compact_auto_main_args,
-            signature_cli,
-        })
+        )
     }
 
     pub fn compact_indexed_diagnostics(
@@ -5710,7 +5749,15 @@ impl Evaluator {
         let mut main_omitted = Vec::new();
         let mut main_cli_entry = None;
         if let Some(cli) = &plan.signature_cli {
-            match cli.commands.parse(&cli.argv, &self.command_name) {
+            let parsed = cli.commands.parse(&cli.argv, &self.command_name);
+            if let Some(expected) = cli.functions.get(cli.commands.commands.len()) {
+                let selected = parsed.as_ref().ok().map(|(command, _)| cli.functions[*command]).unwrap_or_else(|| Name::intern(""));
+                assert_eq!(*expected, selected, "CLI selection changed after preparation");
+                if selected != Name::intern("") {
+                    assert!(self.indexed_program.as_ref().is_some_and(|indexed| indexed.contains_function(LoweredFunctionKey::Name(selected), CallableKind::Proc)), "selected CLI entry was not verified");
+                }
+            }
+            match parsed {
                 Ok((command, arguments)) => {
                     main_function = cli.functions[command];
                     let entry = &cli.commands.commands[command];

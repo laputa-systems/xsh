@@ -82,6 +82,8 @@ can consume the complete response without discarding a count or an inventory.
 `xsht check` prepares each script through the same pre-evaluation check path as
 execution, including dynamic-boundary checks and lowerability validation; it
 does not run the script. There is no permissive mode for dynamic values.
+Unlike a signature CLI invocation of `xsh`, `xsht check` lowers and verifies
+all functions, including those no selected command would reach.
 `--annotate` writes safe inferred annotations in place only after checking and
 lowerability produce no diagnostics. Its default classes are defaulted
 parameters, inferred returns, and exported bindings; `locals` is opt-in. A
