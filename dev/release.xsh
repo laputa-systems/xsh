@@ -45,16 +45,18 @@ export proc smoke(ctx: context.Context) [fs, process, error, io] -> Result[Unit,
       {},
     ),
   )
-  stages.execute(
-    stages.command(
-      "release-xshi-smoke",
-      ctx.target.triple,
-      xshi.display(),
-      [xshi.display(), "--no-config", "-c", "print \"ok\""],
-      ctx.root,
-      {XSHI_ALLOW_NON_TTY_FOR_TESTS: "1"},
-    ),
-  )
+  print f"[release-xshi-smoke target={ctx.target.triple}] {xshi} --no-config -c"
+  cd (ctx.root) {
+    let stub = run.capture --text $xshi --no-config -c "print \"ok\""
+    if !stub.status.exited_with(1) or stub.stdout != "" or
+        "disabled" not in stub.stderr or "laputa-asterinas" not in stub.stderr {
+      let detail = f"xshi did not reject interactive execution as the distribution stub: {stub.stderr}"
+      eprint $detail
+      return Err(stages.StageError.Failed(
+        stage: "release-xshi-smoke", target: ctx.target.triple, detail:,
+      ))
+    }
+  }
 }
 
 ## Commands install without `.xsh`; library modules keep it so `use lib.*`

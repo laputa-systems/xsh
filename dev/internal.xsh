@@ -15,10 +15,32 @@ export proc container_dist(ctx: context.Context) [fs, process, env, error, io] -
   dist.native_dist(ctx, "DIST_DOCKER_BUILD_STD_FLAGS")
 }
 
+proc ensure_container_test_identity(ctx: context.Context) [fs, process, env, error, io] {
+  return unless p"/.dockerenv".exists() and unix.id()?.euid == 0
+  let uid = env.get("HOST_UID")?.trim() as Int
+  let gid = env.get("HOST_GID")?.trim() as Int
+  guard uid > 0 and gid >= 0 else {
+    return Err(stages.StageError.Failed(stage: "linux-test-user",
+      target: ctx.target.triple, detail: "Linux tests require a non-root UID and a valid GID"))
+  }
+  var group_name = f"xsh-test-{gid}"
+  if let Ok(existing_group) = group.by_gid(gid) {
+    group_name = existing_group.name
+  } else {
+    stages.execute(stages.command("linux-test-group", ctx.target.triple, "addgroup",
+      ["addgroup", "-g", f"{gid}", group_name], ctx.root, {}))
+  }
+  if user.by_uid(uid) is Err(_) {
+    stages.execute(stages.command("linux-test-user", ctx.target.triple, "adduser",
+      ["adduser", "-HD", "-u", f"{uid}", "-G", group_name, f"xsh-test-{uid}"], ctx.root, {}))
+  }
+}
+
 ## Runs target-correct process, debug, native, and privileged gates.
 export proc linux_developer_test(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
   stages.ensure_dir(ctx.target_dir)
   defer docker.repair_mounted_outputs(ctx)
+  ensure_container_test_identity(ctx)
   stages.execute(stages.command("linux-git-safe-directory", ctx.target.triple, "git",
     ["git", "config", "--global", "--add", "safe.directory", ctx.root.display()], ctx.root, {}))
   let repeat = env.get_or("XSH_OS_STRESS_REPEAT", "25")?

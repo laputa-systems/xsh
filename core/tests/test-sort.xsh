@@ -435,7 +435,7 @@ test test_sort_batched_merge_progresses_under_small_descriptor_limit { |ctx|
   second.write("b\n")
   third.write("c\n")
   let status = process.run(process.command_argv(p"/bin/sh",
-    ["sh", "-c", "ulimit -n 7 && exec \"$@\"", "sort-limit", ctx.xsh_bin, "--", script,
+    ["sh", "-c", "exec 3<&- 4<&- 5<&- 6<&-; ulimit -n 7 && exec \"$@\"", "sort-limit", ctx.xsh_bin, "--", script,
       "--batch-size=2", "-m", first, second, third],
     root, {LC_ALL: "C"}, b"", stdout, stderr))?
   assert status.exit_code()? == 0, stderr.read_text()?
