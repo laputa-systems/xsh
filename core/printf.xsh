@@ -236,27 +236,8 @@ pure radix_text(value: Int, base: Int, uppercase: Bool) -> Str {
   output
 }
 
-pure decimal_subtract(left: Str, right: Str) -> Str {
-  let alphabet = "0123456789"
-  var output = ""
-  var borrow = 0
-  var at = left.byte_len() - 1
-  while at >= 0 {
-    let a = alphabet.find(left.byte_slice(at, length: 1)) ?? 0
-    let right_at = at - (left.byte_len() - right.byte_len())
-    let b = if right_at >= 0 { alphabet.find(right.byte_slice(right_at, length: 1)) ?? 0 } else { 0 }
-    var digit = a - b - borrow
-    if digit < 0 { digit += 10; borrow = 1 } else { borrow = 0 }
-    output = alphabet.byte_slice(digit, length: 1) + output
-    at -= 1
-  }
-  while output.byte_len() > 1 and output.starts_with("0") { output = output.byte_slice(1) }
-  output
-}
-
 pure unsigned_negative(value: Int, base: Int, uppercase: Bool) -> Str {
-  let magnitude = if value == -9223372036854775807 - 1 { "9223372036854775808" } else { f"{-value}" }
-  return decimal_subtract("18446744073709551616", magnitude) when base == 10
+  return gnu.unsigned_decimal(value) when base == 10
   if base == 16 {
     let prior = if value == -9223372036854775807 - 1 { 9223372036854775807 } else { -value - 1 }
     let digits = radix_text(prior, 16, false) |> pad_text(_, 16, false, "0")

@@ -1,3 +1,4 @@
+use core.lib.gnu
 use support.requires
 
 type TerminalRun = {status: Int, stdout: Str, stderr: Str}
@@ -82,7 +83,7 @@ test test_stat_formats_complete_device_metadata { |ctx|
   let target = p"/dev/null"
   let meta = fs.stat(target)?
   let format = "%f %b %B %d %Hd %Ld %D %h %i %o %r %Hr %Lr %R %t %T"
-  let expected = f"{stat_hex(meta.mode)} {meta.blocks_512} 512 {meta.dev} {fs.dev_major(meta.dev)} {fs.dev_minor(meta.dev)} {stat_hex(meta.dev)} {meta.nlink} {meta.ino} {meta.blksize} {meta.rdev} {fs.dev_major(meta.rdev)} {fs.dev_minor(meta.rdev)} {stat_hex(meta.rdev)} {stat_hex(fs.dev_major(meta.rdev))} {stat_hex(fs.dev_minor(meta.rdev))}"
+  let expected = f"{stat_hex(meta.mode)} {meta.blocks_512} 512 {gnu.unsigned_decimal(meta.dev)} {fs.dev_major(meta.dev)} {fs.dev_minor(meta.dev)} {stat_hex(meta.dev)} {meta.nlink} {meta.ino} {meta.blksize} {gnu.unsigned_decimal(meta.rdev)} {fs.dev_major(meta.rdev)} {fs.dev_minor(meta.rdev)} {stat_hex(meta.rdev)} {stat_hex(fs.dev_major(meta.rdev))} {stat_hex(fs.dev_minor(meta.rdev))}"
   let output = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/stat.xsh" -- -c $format $target
 
   assert output.status.exited_with(0), output.stderr

@@ -1,3 +1,13 @@
+use core.lib.gnu
+
+test test_gnu_unsigned_decimal_renders_the_full_bit_pattern {
+  assert gnu.unsigned_decimal(0) == "0"
+  assert gnu.unsigned_decimal(9223372036854775807) == "9223372036854775807"
+  assert gnu.unsigned_decimal(-9223372036854775807 - 1) == "9223372036854775808"
+  assert gnu.unsigned_decimal(-119736691) == "18446744073589814925"
+  assert gnu.unsigned_decimal(-1) == "18446744073709551615"
+}
+
 pure probe_source() -> Str {
   """use lib.gnu as gnu
 
