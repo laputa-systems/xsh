@@ -47,6 +47,16 @@ pub(super) fn unreachable_import_functions(
     scope: &CompactRootScope<'_>,
     sources: &SourceMap,
 ) -> FxHashSet<FunctionDefId> {
+    unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default())
+}
+
+fn unreachable_import_functions_excluding(
+    program: &ArenaProgram,
+    bodies: &CompactBodyFacts,
+    scope: &CompactRootScope<'_>,
+    sources: &SourceMap,
+    excluded_root: &FxHashSet<FunctionDefId>,
+) -> FxHashSet<FunctionDefId> {
     let user_modules = scope
         .modules
         .iter()
@@ -102,7 +112,9 @@ pub(super) fn unreachable_import_functions(
     };
     reach.keep_modules(typed_namespaces);
     for statement in program.arena.stmt_ids(scope.root_statements) {
-        reach.visit(statement, &root);
+        if module_function_definition(program, statement).is_none_or(|definition| !excluded_root.contains(&definition)) {
+            reach.visit(statement, &root);
+        }
     }
     for (module, user_module) in user_modules.iter().enumerate() {
         for statement in program.module_statements(user_module) {
@@ -121,6 +133,53 @@ pub(super) fn unreachable_import_functions(
         .filter(|(_, kept)| !**kept)
         .map(|(function, _)| function.definition)
         .collect()
+}
+
+pub(super) fn unreachable_for_entry(
+    program: &ArenaProgram,
+    bodies: &CompactBodyFacts,
+    scope: &CompactRootScope<'_>,
+    sources: &SourceMap,
+    selected: Option<FunctionDefId>,
+) -> FxHashSet<FunctionDefId> {
+    let root = program.arena.stmt_ids(scope.root_statements).collect::<Vec<_>>();
+    let mut functions = FxHashMap::<String, Vec<(FunctionDefId, StmtId)>>::default();
+    let mut excluded = FxHashSet::default();
+    let mut pending = Vec::new();
+    for &statement in &root {
+        if let Some(definition) = module_function_definition(program, statement) {
+            excluded.insert(definition);
+            if Some(definition) == selected {
+                pending.push(statement);
+                excluded.remove(&definition);
+            }
+            if !matches!(program.arena.stmt_kind(statement), ArenaStmtKind::CliMain(_)) {
+                let name = program.arena.function_def(definition).name.as_str().to_string();
+                if !name.bytes().all(is_word_byte) {
+                    return FxHashSet::default();
+                }
+                functions.entry(name).or_default().push((definition, statement));
+            }
+        } else {
+            pending.push(statement);
+        }
+    }
+    while let Some(statement) = pending.pop() {
+        let span = program.arena.stmt_span(statement);
+        let Some(text) = sources.get(span.source_id).and_then(|source| source.text().get(span.start()..span.end())) else {
+            return FxHashSet::default();
+        };
+        for word in text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_') {
+            if let Some(candidates) = functions.get(word) {
+                for &(definition, statement) in candidates {
+                    if excluded.remove(&definition) { pending.push(statement); }
+                }
+            }
+        }
+    }
+    let imports = unreachable_import_functions_excluding(program, bodies, scope, sources, &excluded);
+    excluded.extend(imports);
+    excluded
 }
 
 struct Reach<'a> {

@@ -219,7 +219,7 @@ pub fn run_script_with_test_fakes(
 ) -> ScriptOutput {
     let replay = unix.clone();
     let network_replay = linux.clone();
-    let attempt = match try_prepare_program(&options) {
+    let attempt = match try_prepare_program_observed(&options, None, false) {
         Ok(Ok(mut prepared)) => {
             let mut evaluator = prepared.evaluator.with_shared_stdio();
             if let Some(fake) = linux {
@@ -268,7 +268,7 @@ pub(crate) fn run_script_with_allocation_stats(
     crate::symbol::reserve_dynamic_symbols(MEASURED_RUN_SYMBOL_RESERVE);
     mem_track::begin_stage();
     let preparation_start = PhaseClockReading::now();
-    let prepared = try_prepare_program_observed(&options, Some(&mut phase_times));
+    let prepared = try_prepare_program_observed(&options, Some(&mut phase_times), true);
     let preparation = preparation_start.elapsed(PhaseClockReading::now());
     phase_times.wall_time_ns.preparation_inclusive = preparation.wall_ns;
     phase_times.cpu_time_ns.preparation_inclusive = preparation.cpu_ns;
@@ -507,12 +507,13 @@ fn observe_phase_time_with_clock<T>(duration: Option<PhaseDurationSlot<'_>>, mut
 fn try_prepare_program(
     options: &RunOptions,
 ) -> Result<Result<PreparedRun, RunAttempt>, std::io::Error> {
-    try_prepare_program_observed(options, None)
+    try_prepare_program_observed(options, None, true)
 }
 
 fn try_prepare_program_observed(
     options: &RunOptions,
     phase_times: Option<&mut RuntimePhaseTimes>,
+    scope_cli: bool,
 ) -> Result<Result<PreparedRun, RunAttempt>, std::io::Error> {
     let route_witness_context =
         match crate::runtime::eval::route_witness::ChildCaptureContext::from_inherited_descriptor()
@@ -537,7 +538,7 @@ fn try_prepare_program_observed(
         }
     };
     let entry_source = entry_source_from_bytes(&options.script, bytes);
-    Ok(prepare_entry_source(options, entry_source, route_witness, phase_times))
+    Ok(prepare_entry_source(options, entry_source, route_witness, phase_times, scope_cli))
 }
 
 /// Reads the script, or returns `None` when SIGINT or SIGTERM arrives first.
@@ -595,6 +596,7 @@ fn prepare_entry_source(
     entry_source: EntrySource,
     route_witness: Option<crate::runtime::eval::route_witness::ChildCapture>,
     mut phase_times: Option<&mut RuntimePhaseTimes>,
+    scope_cli: bool,
 ) -> Result<PreparedRun, RunAttempt> {
     let source_id = entry_source.source_id;
     if !entry_source.diagnostics.is_empty() {
@@ -675,21 +677,33 @@ fn prepare_entry_source(
         evaluator =
             evaluator.with_env_var(XSH_COVERAGE_TRACE_DIR.as_bytes().to_vec(), path_bytes(dir));
     }
-    let Ok(plan) = arena.symbol_owner().with_current(|| {
+    let (plan, signature_cli) = arena.symbol_owner().with_current(|| {
         let declarations = observe_phase_time(
             phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.declaration_publication_exclusive)),
             || Checker::compact_declarations(&arena, check),
         );
-        observe_phase_time(
+        let signature_cli = !declarations.cli_entries.is_empty();
+        let plan = observe_phase_time(
             phase_times.map(|times| times.slot(|times| &mut times.lower_verify_install_exclusive)),
-            || evaluator.prepare_checked_compact_indexed_only(&arena, source_id, false, declarations),
-        )
-    }) else {
-        return Err(diagnostic_attempt(
-            evaluator.into_sources(),
-            source_id,
-            module_roots,
-        ));
+            || if scope_cli {
+                evaluator.prepare_checked_compact_indexed_for_run(&arena, source_id, declarations)
+            } else {
+                evaluator.prepare_checked_compact_indexed_only(&arena, source_id, false, declarations)
+            },
+        );
+        (plan, signature_cli)
+    });
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(diagnostic) if scope_cli && signature_cli => {
+            let sources = evaluator.into_sources();
+            return Err(RunAttempt::Output(ScriptOutput {
+                status: 2,
+                stdout: Vec::new(),
+                stderr: text_bytes(DiagnosticRenderer::new().render(&[diagnostic], &sources)),
+            }));
+        }
+        Err(_) => return Err(diagnostic_attempt(evaluator.into_sources(), source_id, module_roots)),
     };
     drop(arena);
     Ok(PreparedRun {

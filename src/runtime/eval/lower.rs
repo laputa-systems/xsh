@@ -689,6 +689,11 @@ impl<'a> CompactRootScope<'a> {
         self
     }
 
+    pub(in crate::runtime::eval) fn reachable_from_entry(mut self, program: &ArenaProgram, bodies: &CompactBodyFacts, sources: &SourceMap, selected: Option<FunctionDefId>) -> Self {
+        self.unreachable_functions = Rc::new(reachable_imports::unreachable_for_entry(program, bodies, &self, sources, selected));
+        self
+    }
+
     fn reaches_function(&self, definition: FunctionDefId) -> bool {
         !self.unreachable_functions.contains(&definition)
     }
@@ -10522,6 +10527,36 @@ mod checked_constructor_fact_tests {
                 "{result:?}"
             );
         }
+    }
+
+    #[test]
+    fn selected_cli_prepares_only_reachable_imported_functions() {
+        use crate::runtime::eval::{CallableKind, LoweredFunctionKey};
+        use crate::symbol::QualifiedName;
+        let work = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".work/tmp");
+        std::fs::create_dir_all(&work).unwrap();
+        let module_root = tempfile::tempdir_in(&work).unwrap();
+        std::fs::write(module_root.path().join("model.xsh"),
+            "##! Reachability fixture.\n## Selected function.\nexport pure active() -> Str { \"active\" }\n## Unselected function.\nexport pure unused() -> Str { \"unused\" }\n").unwrap();
+        let source = "use model\ncli main one() { print (model.active()) }\ncli main two() { print (model.unused()) }\n";
+        let checked = CheckedSource::new("cli-reach.xsh", source, vec![module_root.path().to_path_buf()]);
+        let program = &checked.parsed.arena;
+        let selected = checked.declarations.cli_entries[0].definition;
+        let scope = super::CompactRootScope::whole_program(program).reachable_from_entry(program, &checked.declarations.bodies, &checked.sources, Some(selected));
+        let indexed = super::super::FullBuilder::build_compact_with_scope(
+            program, &checked.declarations, &checked.source, std::sync::Arc::new(checked.sources.clone()),
+            checked.source_id, false, super::StdlibLowerLinkage::Local, &scope,
+        ).unwrap();
+        let module = program.modules.iter().find(|module| !module.internal).unwrap();
+        let key = |name| {
+            let definition = program.module_statements(module)
+                .filter_map(|statement| super::reachable_imports::module_function_definition(program, statement))
+                .find(|definition| program.arena.function_def(*definition).name.as_str() == name).unwrap();
+            LoweredFunctionKey::Qualified(QualifiedName::new(module.name, program.arena.function_def(definition).name))
+        };
+        assert!(indexed.contains_function(key("active"), CallableKind::Pure));
+        assert!(!indexed.contains_function(key("unused"), CallableKind::Pure));
+        assert_eq!(indexed.driver_step_count().unwrap(), program.arena.stmt_ids(program.statements).count());
     }
 
     #[test]

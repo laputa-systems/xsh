@@ -6,6 +6,15 @@ semantic facts, lowering builds indexed IR, and verification gates execution.
 The CST serves formatting and tools that preserve source. The evaluator runs
 only the verified indexed program.
 
+For a signature CLI, `xsh` parses the arguments before lowering and selects the
+entry command. It lowers and verifies the root statements and functions that
+they or the selected entry can reach. A help request or parse error selects no
+entry. Checking still covers every function body. The evaluator parses the same
+arguments again and executes the verified program. As a result, `xsh` does not
+report lowering or verifier failures in functions outside the selected scope.
+`xsht check`, `xsht test`, and native test preparation remain eager. Scripts
+without a signature CLI retain eager preparation.
+
 [`SPEC.md`](SPEC.md) owns language behavior. This page maps the implementation
 and its invariants. [`DESIGN.md`](DESIGN.md) explains syntax choices;
 [`TESTING.md`](TESTING.md) owns build and test procedures; [`XSHT.md`](XSHT.md)
