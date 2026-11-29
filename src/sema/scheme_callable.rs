@@ -210,6 +210,8 @@ impl SchemeCallableTable {
         Ok((self.owner.id(index), relationship))
     }
 
+    pub(crate) fn is_empty(&self) -> bool { self.relationships.is_empty() }
+
     pub(crate) fn snapshot(&self) -> Self { Self { owner: self.owner, relationships: self.relationships.clone(), targets: self.targets.clone() } }
 }
 
