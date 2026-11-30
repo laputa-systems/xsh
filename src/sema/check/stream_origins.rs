@@ -12,11 +12,14 @@ pub(super) enum StreamProjection {
 struct ProjectionPath(Vec<StreamProjection>);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct StreamOriginBoundaryError;
+pub(super) enum StreamOriginBoundaryError {
+    Boundary,
+    TypeDepth,
+}
 
 impl ProjectionPath {
     fn new(path: Vec<StreamProjection>) -> Result<Self, StreamOriginBoundaryError> {
-        if path.len() > crate::sema::constraints::MAX_TYPE_DEPTH { return Err(StreamOriginBoundaryError); }
+        if path.len() > crate::sema::constraints::MAX_TYPE_DEPTH { return Err(StreamOriginBoundaryError::TypeDepth); }
         Ok(Self(path))
     }
 
@@ -240,7 +243,7 @@ impl ProjectionDomain {
         let mut output = Self::default();
         let mut pending = vec![(ty, ProjectionPath::default(), 0usize)];
         while let Some((ty, path, depth)) = pending.pop() {
-            if depth > crate::sema::constraints::MAX_TYPE_DEPTH { return Err(StreamOriginBoundaryError); }
+            if depth > crate::sema::constraints::MAX_TYPE_DEPTH { return Err(StreamOriginBoundaryError::TypeDepth); }
             output.paths.insert(path.clone());
             match ty {
                 Type::Result(ok, _) => pending.push((ok, path.append(&[StreamProjection::Success])?, depth + 1)),
@@ -262,7 +265,7 @@ impl ProjectionDomain {
     fn boundary(&self, path: &ProjectionPath) -> Result<Option<ProjectionPath>, StreamOriginBoundaryError> {
         if self.paths.contains(path) { return Ok(None); }
         if let Some(prefix) = self.opaque.iter().find(|prefix| path.0.starts_with(&prefix.0)) { return Ok(Some(prefix.clone())); }
-        Err(StreamOriginBoundaryError)
+        Err(StreamOriginBoundaryError::Boundary)
     }
 }
 
@@ -291,23 +294,23 @@ impl StreamOrigins {
     fn specialize_applications(&self, source: EffectDeclarationId, instances: Option<&[crate::sema::constraints::CallableApplicationId]>, constraints: &crate::sema::constraints::TypeConstraints, pending: Option<&super::PendingFunctionSig>, deferred_call: Option<(EffectDeclarationId, Span)>) -> Result<Self, StreamOriginBoundaryError> {
         let application = |ordinal: u32, projection: &ProjectionPath| {
             if let Some(instances) = instances {
-                let id = *instances.get(ordinal as usize).ok_or(StreamOriginBoundaryError)?;
-                return Ok(StreamOrigin::OriginalApplication { reference: constraints.callable_application_reference(id).map_err(|_| StreamOriginBoundaryError)?, projection: projection.clone() });
+                let id = *instances.get(ordinal as usize).ok_or(StreamOriginBoundaryError::Boundary)?;
+                return Ok(StreamOrigin::OriginalApplication { reference: constraints.callable_application_reference(id).map_err(|_| StreamOriginBoundaryError::Boundary)?, projection: projection.clone() });
             }
-            let (owner, span) = deferred_call.ok_or(StreamOriginBoundaryError)?;
+            let (owner, span) = deferred_call.ok_or(StreamOriginBoundaryError::Boundary)?;
             Ok(StreamOrigin::DeferredApplication { owner, target: source, span, ordinal, projection: projection.clone() })
         };
         let mut output = Self::default();
         for (path, origin) in &self.0 {
             let origin = match origin {
                 StreamOrigin::OriginalApplication { reference, projection } => {
-                    let pending = pending.ok_or(StreamOriginBoundaryError)?;
-                    let ordinal = constraints.generalized_application_ordinal(*reference, source, pending.generalized().ok_or(StreamOriginBoundaryError)?, pending.generalized_scope().ok_or(StreamOriginBoundaryError)?)
-                        .map_err(|_| StreamOriginBoundaryError)?.ok_or(StreamOriginBoundaryError)?;
+                    let pending = pending.ok_or(StreamOriginBoundaryError::Boundary)?;
+                    let ordinal = constraints.generalized_application_ordinal(*reference, source, pending.generalized().ok_or(StreamOriginBoundaryError::Boundary)?, pending.generalized_scope().ok_or(StreamOriginBoundaryError::Boundary)?)
+                        .map_err(|_| StreamOriginBoundaryError::Boundary)?.ok_or(StreamOriginBoundaryError::Boundary)?;
                     application(ordinal, projection)?
                 }
                 StreamOrigin::BinderApplication { owner, ordinal, projection } => {
-                    if *owner != source { return Err(StreamOriginBoundaryError); }
+                    if *owner != source { return Err(StreamOriginBoundaryError::Boundary); }
                     application(*ordinal, projection)?
                 }
                 origin => origin.clone(),
@@ -342,18 +345,18 @@ impl StreamOrigins {
         for (path, origin) in &self.0 {
             let origin = match origin {
                 StreamOrigin::OriginalApplication { reference, projection } => {
-                    let pending = pending.ok_or(StreamOriginBoundaryError)?;
-                    let translated = constraints.generalized_application_ordinal(*reference, owner, pending.generalized().ok_or(StreamOriginBoundaryError)?, pending.generalized_scope().ok_or(StreamOriginBoundaryError)?);
-                    let ordinal = translated.map_err(|_| StreamOriginBoundaryError)?.ok_or(StreamOriginBoundaryError)?;
+                    let pending = pending.ok_or(StreamOriginBoundaryError::Boundary)?;
+                    let translated = constraints.generalized_application_ordinal(*reference, owner, pending.generalized().ok_or(StreamOriginBoundaryError::Boundary)?, pending.generalized_scope().ok_or(StreamOriginBoundaryError::Boundary)?);
+                    let ordinal = translated.map_err(|_| StreamOriginBoundaryError::Boundary)?.ok_or(StreamOriginBoundaryError::Boundary)?;
                     StreamOrigin::BinderApplication { owner, ordinal, projection: projection.clone() }
                 }
                 StreamOrigin::BinderApplication { owner: actual_owner, ordinal, .. } => {
                     if *actual_owner != owner || pending.and_then(|pending| pending.generalized()).and_then(|callable| callable.requirements().applications.get(*ordinal as usize)).is_none() {
-                        return Err(StreamOriginBoundaryError);
+                        return Err(StreamOriginBoundaryError::Boundary);
                     }
                     origin.clone()
                 }
-                StreamOrigin::DeferredApplication { .. } => return Err(StreamOriginBoundaryError),
+                StreamOrigin::DeferredApplication { .. } => return Err(StreamOriginBoundaryError::Boundary),
                 origin => origin.clone(),
             };
             output.0.insert((path.clone(), origin));
@@ -370,12 +373,12 @@ impl StreamOrigins {
             let origin = match origin {
                 StreamOrigin::DeferredApplication { owner: actual_owner, target, span, ordinal, projection } => {
                     if *actual_owner != owner || edges.get(span) != Some(&(owner, super::FunctionDeclarationId::new(*target))) {
-                        return Err(StreamOriginBoundaryError);
+                        return Err(StreamOriginBoundaryError::Boundary);
                     }
-                    let (callable, instance) = calls.get(&crate::sema::schemes::InstantiationSite::call(*span)).and_then(|evidence| evidence.invocation()).ok_or(StreamOriginBoundaryError)?;
-                    if instance.applications.len() != callable.requirements().applications.len() { return Err(StreamOriginBoundaryError); }
-                    let id = *instance.applications.get(*ordinal as usize).ok_or(StreamOriginBoundaryError)?;
-                    StreamOrigin::OriginalApplication { reference: constraints.callable_application_reference(id).map_err(|_| StreamOriginBoundaryError)?, projection: projection.clone() }
+                    let (callable, instance) = calls.get(&crate::sema::schemes::InstantiationSite::call(*span)).and_then(|evidence| evidence.invocation()).ok_or(StreamOriginBoundaryError::Boundary)?;
+                    if instance.applications.len() != callable.requirements().applications.len() { return Err(StreamOriginBoundaryError::Boundary); }
+                    let id = *instance.applications.get(*ordinal as usize).ok_or(StreamOriginBoundaryError::Boundary)?;
+                    StreamOrigin::OriginalApplication { reference: constraints.callable_application_reference(id).map_err(|_| StreamOriginBoundaryError::Boundary)?, projection: projection.clone() }
                 }
                 origin => origin.clone(),
             };
@@ -573,17 +576,17 @@ impl StreamOrigins {
             let source = match source {
                 StreamOrigin::OriginalApplication { .. } => source.clone(),
                 StreamOrigin::DeferredApplication { owner: actual_owner, .. } => {
-                    if *actual_owner != owner { return Err(StreamOriginBoundaryError); }
+                    if *actual_owner != owner { return Err(StreamOriginBoundaryError::Boundary); }
                     source.clone()
                 }
                 StreamOrigin::BinderApplication { owner: actual_owner, .. } => {
-                    if *actual_owner != owner { return Err(StreamOriginBoundaryError); }
+                    if *actual_owner != owner { return Err(StreamOriginBoundaryError::Boundary); }
                     source.clone()
                 }
                 StreamOrigin::Formal { owner: source_owner, parameter, projection }
                 | StreamOrigin::OpaqueFormal { owner: source_owner, parameter, projection } => {
                     if *source_owner != owner { output.0.insert((path.clone(), StreamOrigin::Opaque)); continue; }
-                    let domain = parameters.get(*parameter).ok_or(StreamOriginBoundaryError)?;
+                    let domain = parameters.get(*parameter).ok_or(StreamOriginBoundaryError::Boundary)?;
                     match domain.boundary(projection)? {
                         Some(prefix) => StreamOrigin::OpaqueFormal { owner, parameter: *parameter, projection: prefix },
                         None => source.clone(),
@@ -1010,12 +1013,12 @@ impl Checker {
     pub(super) fn validate_published_stream_origins(&self) -> Result<(), (EffectDeclarationId, StreamOriginBoundaryError)> {
         for (&owner, summary) in &self.stream_origin_outputs.declarations {
             if summary.returned.has_unresolved_applications() || summary.defaults.values().any(StreamOrigins::has_unresolved_applications) {
-                return Err((owner, StreamOriginBoundaryError));
+                return Err((owner, StreamOriginBoundaryError::Boundary));
             }
         }
         for (identity, header) in &self.stream_origin_outputs.loops {
             if header.values().any(StreamOrigins::has_unresolved_applications) {
-                return Err((identity.owner.unwrap_or(EffectDeclarationId { namespace: identity.namespace, body: identity.body }), StreamOriginBoundaryError));
+                return Err((identity.owner.unwrap_or(EffectDeclarationId { namespace: identity.namespace, body: identity.body }), StreamOriginBoundaryError::Boundary));
             }
         }
         Ok(())
@@ -1024,7 +1027,7 @@ impl Checker {
     pub(super) fn project_stream_origin(&mut self, origin: &StreamOrigins, path: &[StreamProjection], span: Span) -> StreamOrigins {
         match origin.project(path) {
             Ok(origin) => origin,
-            Err(_) => { self.report_stream_origin_boundary(span); StreamOrigins::opaque() }
+            Err(error) => { self.report_stream_origin_failure(span, error); StreamOrigins::opaque() }
         }
     }
 
@@ -1049,14 +1052,22 @@ impl Checker {
         if matches!(ty.result_ok().unwrap_or(ty).unvalidated(), Type::Map(_, _)) {
             match item.prefix(StreamProjection::Field(Name::intern("value"))) {
                 Ok(item) => item,
-                Err(_) => { self.report_stream_origin_boundary(arena.arena.expr_span(expression)); StreamOrigins::opaque() }
+                Err(error) => { self.report_stream_origin_failure(arena.arena.expr_span(expression), error); StreamOrigins::opaque() }
             }
         } else { item }
     }
 
     pub(super) fn report_stream_origin_boundary(&mut self, span: Span) {
+        self.report_stream_origin_failure(span, StreamOriginBoundaryError::Boundary);
+    }
+
+    pub(super) fn report_stream_origin_failure(&mut self, span: Span, error: StreamOriginBoundaryError) {
         self.stream_origin_inputs.transfers.reject_closure();
-        self.error(span, "stream return provenance exceeds its checked projection boundary", crate::diagnostic::DiagnosticCode::CheckLocalInference);
+        let message = match error {
+            StreamOriginBoundaryError::Boundary => "stream return provenance exceeds its checked projection boundary",
+            StreamOriginBoundaryError::TypeDepth => "type exceeds the supported nesting depth",
+        };
+        self.error(span, message, crate::diagnostic::DiagnosticCode::CheckLocalInference);
     }
 
     pub(super) fn stream_expr_origin(&self, arena: &ArenaProgram, expression: ExprId) -> StreamOrigins {
@@ -1348,25 +1359,25 @@ impl Checker {
         actuals: &BTreeMap<usize, StreamOrigins>,
     ) -> Result<BTreeMap<crate::sema::constraints::CallableApplicationReference, StreamOrigins>, StreamOriginBoundaryError> {
         let requirements = &callable.requirements().applications;
-        if instance.applications.len() != requirements.len() { return Err(StreamOriginBoundaryError); }
+        if instance.applications.len() != requirements.len() { return Err(StreamOriginBoundaryError::Boundary); }
         let formal_slots = Self::stream_formal_slots(callable);
         let mut ordinals = BTreeSet::new();
         for (_, origin) in &returned.0 {
             match origin {
                 StreamOrigin::OriginalApplication { reference, .. } => {
                     let pending = self.declaration_inference.pending(super::FunctionDeclarationId::new(source))
-                        .ok_or(StreamOriginBoundaryError)?;
-                    let generalized = pending.generalized().ok_or(StreamOriginBoundaryError)?;
-                    let scope = pending.generalized_scope().ok_or(StreamOriginBoundaryError)?;
+                        .ok_or(StreamOriginBoundaryError::Boundary)?;
+                    let generalized = pending.generalized().ok_or(StreamOriginBoundaryError::Boundary)?;
+                    let scope = pending.generalized_scope().ok_or(StreamOriginBoundaryError::Boundary)?;
                     let ordinal = self.type_constraints.generalized_application_ordinal(
                         *reference, source, generalized, scope,
-                    ).map_err(|_| StreamOriginBoundaryError)?.ok_or(StreamOriginBoundaryError)?;
+                    ).map_err(|_| StreamOriginBoundaryError::Boundary)?.ok_or(StreamOriginBoundaryError::Boundary)?;
                     ordinals.insert(ordinal);
                 }
                 StreamOrigin::BinderApplication { owner, ordinal, .. } if *owner == source => {
                     ordinals.insert(*ordinal);
                 }
-                StreamOrigin::BinderApplication { .. } => return Err(StreamOriginBoundaryError),
+                StreamOrigin::BinderApplication { .. } => return Err(StreamOriginBoundaryError::Boundary),
                 _ => {}
             }
         }
@@ -1386,10 +1397,10 @@ impl Checker {
         let source_argument_bindings = self.source_argument_bindings(arena, source, &missing_argument_origins);
         let mut selected = BTreeMap::new();
         for ordinal in ordinals {
-            let requirement = requirements.get(ordinal as usize).and_then(crate::sema::callable_application::CallableApplication::invocation).ok_or(StreamOriginBoundaryError)?;
-            let id = *instance.applications.get(ordinal as usize).ok_or(StreamOriginBoundaryError)?;
+            let requirement = requirements.get(ordinal as usize).and_then(crate::sema::callable_application::CallableApplication::invocation).ok_or(StreamOriginBoundaryError::Boundary)?;
+            let id = *instance.applications.get(ordinal as usize).ok_or(StreamOriginBoundaryError::Boundary)?;
             let Some(layout) = self.type_constraints.settled_callable_application_binding(id)
-                .map_err(|_| StreamOriginBoundaryError)? else { continue; };
+                .map_err(|_| StreamOriginBoundaryError::Boundary)? else { continue; };
             let Some(callee_slot) = Self::direct_stream_formal_slot(&formal_slots, &requirement.callee) else { continue; };
             let Some(callee_origins) = actuals.get(&callee_slot) else { continue; };
             self.stream_origin_inputs.transfers.decide(callee_origins);
@@ -1440,7 +1451,7 @@ impl Checker {
                 expanded.join(&returned);
             }
             if complete {
-                let reference = self.type_constraints.callable_application_reference(id).map_err(|_| StreamOriginBoundaryError)?;
+                let reference = self.type_constraints.callable_application_reference(id).map_err(|_| StreamOriginBoundaryError::Boundary)?;
                 selected.insert(reference, expanded);
             }
         }
@@ -1457,8 +1468,12 @@ impl Checker {
         let resolved = if ty.contains_inference() {
             match self.type_constraints.resolve(ty) {
                 Ok(ty) => Some(ty),
-                Err(_) => {
-                    self.report_stream_origin_boundary(span);
+                Err(error) => {
+                    let error = match error {
+                        crate::sema::constraints::ConstraintResolutionError::TypeDepth => StreamOriginBoundaryError::TypeDepth,
+                        _ => StreamOriginBoundaryError::Boundary,
+                    };
+                    self.report_stream_origin_failure(span, error);
                     self.stream_expr_origins.insert(span, StreamOrigins::opaque());
                     return;
                 }
@@ -1468,7 +1483,7 @@ impl Checker {
         let result = self.derive_checked_stream_origin(arena, expression, ty);
         let origin = match result {
             Ok(origin) => origin,
-            Err(_) => { self.report_stream_origin_boundary(span); StreamOrigins::opaque() }
+            Err(error) => { self.report_stream_origin_failure(span, error); StreamOrigins::opaque() }
         };
         if !self.collecting_effects && self.authoritative_effect_graph && origin.has_pending() && ty.may_hold_resource() {
             self.error(span, "selected declaration has no settled Stream return provenance", crate::diagnostic::DiagnosticCode::CheckLocalInference);
@@ -1480,7 +1495,7 @@ impl Checker {
         let span = arena.arena.expr_span(expression);
         if !ty.may_hold_resource() || self.builtin_calls.get(&span) == Some(&super::CheckedBuiltinCall::Range) { return Ok(StreamOrigins::default()); }
         let application_scope = self.stream_origin_owner.map_or(crate::sema::constraints::CallableApplicationScope::Invocation, crate::sema::constraints::CallableApplicationScope::Declaration);
-        if let Some(reference) = self.type_constraints.source_callable_application_reference(application_scope, span).map_err(|_| StreamOriginBoundaryError)? {
+        if let Some(reference) = self.type_constraints.source_callable_application_reference(application_scope, span).map_err(|_| StreamOriginBoundaryError::Boundary)? {
             return Ok(StreamOrigins::application(reference));
         }
         if self.selected_function_value_references.contains(&span)
@@ -1613,7 +1628,7 @@ impl Checker {
             ArenaExprKind::Null | ArenaExprKind::Bool(..) | ArenaExprKind::Int(..) | ArenaExprKind::Float(..) | ArenaExprKind::Duration(..) | ArenaExprKind::Str(..) | ArenaExprKind::PathStr(..) | ArenaExprKind::GlobStr(..) | ArenaExprKind::FmtString(..) | ArenaExprKind::PathFmtString(..) | ArenaExprKind::Bytes(..) | ArenaExprKind::Regex(..) | ArenaExprKind::ListComp { .. } | ArenaExprKind::MapComp { .. } | ArenaExprKind::PatternTest { .. } | ArenaExprKind::PatternCondition { .. } | ArenaExprKind::Unary { .. } | ArenaExprKind::Binary { .. } | ArenaExprKind::ValuePipelineCall { .. } | ArenaExprKind::Slice { .. } | ArenaExprKind::EnvString(..) | ArenaExprKind::EnvPathList | ArenaExprKind::Pipeline { .. } | ArenaExprKind::StructuredPipeline { .. } | ArenaExprKind::Run(..) | ArenaExprKind::Spawn(..) | ArenaExprKind::Wait(..) | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Collect { .. } | ArenaExprKind::Loop { .. } | ArenaExprKind::Retry { .. } | ArenaExprKind::ContextScope { .. } | ArenaExprKind::TempDirScope { .. } | ArenaExprKind::ResourceScope { .. } => None,
         };
         let mut origin = match origin {
-            Some(_) if Self::opaque_stream_value_overflows(ty) => return Err(StreamOriginBoundaryError),
+            Some(_) if Self::opaque_stream_value_overflows(ty) => return Err(StreamOriginBoundaryError::Boundary),
             Some(origin) => origin,
             None => Self::opaque_stream_value(ty)?,
         };
@@ -1701,7 +1716,7 @@ impl Checker {
         for (&binding, origin) in &mut header {
             match ProjectionDomain::from_type(&types[&binding]).and_then(|domain| origin.validate_storage(&domain, &self.stream_origin_inputs.transfers)) {
                 Ok(checked) => *origin = checked,
-                Err(_) => { self.report_stream_origin_boundary(identity.body); *origin = StreamOrigins::opaque(); }
+                Err(error) => { self.report_stream_origin_failure(identity.body, error); *origin = StreamOrigins::opaque(); }
             }
         }
         if body_flow == StreamFlow::Live && self.stream_origin_inputs.transfers.recording {
@@ -1751,7 +1766,7 @@ impl Checker {
         for (&binding, origin) in &mut frame.header {
             match ProjectionDomain::from_type(&frame.types[&binding]).and_then(|domain| origin.validate_storage(&domain, &self.stream_origin_inputs.transfers)) {
                 Ok(checked) => *origin = checked,
-                Err(_) => { self.report_stream_origin_boundary(frame.identity.body); *origin = StreamOrigins::opaque(); }
+                Err(error) => { self.report_stream_origin_failure(frame.identity.body, error); *origin = StreamOrigins::opaque(); }
             }
         }
         self.stream_origin_outputs.loops.insert(frame.identity, frame.header.clone());
@@ -1766,7 +1781,7 @@ impl Checker {
         let mut current = target;
         let mut path = Vec::new();
         let name = loop {
-            if path.len() > crate::sema::constraints::MAX_TYPE_DEPTH { self.report_stream_origin_boundary(span); return; }
+            if path.len() > crate::sema::constraints::MAX_TYPE_DEPTH { self.report_stream_origin_failure(span, StreamOriginBoundaryError::TypeDepth); return; }
             match arena.arena.assign_target(current).kind {
                 Target::Name(name) => break name,
                 Target::Field { base, name } => { path.push(StreamProjection::Field(name)); current = base; }
@@ -1779,7 +1794,7 @@ impl Checker {
         let root = selected.unrefined_ty.as_ref().unwrap_or(&selected.ty);
         let origin = match selected.stream_origins.replace_projection(root, &path, &value) {
             Ok(origin) => origin,
-            Err(_) => { self.report_stream_origin_boundary(span); return; }
+            Err(error) => { self.report_stream_origin_failure(span, error); return; }
         };
         if let Some(scope) = self.binding_scope(name, selected)
             && let Some(binding) = self.scopes[scope].get_mut(&name)
@@ -1790,7 +1805,7 @@ impl Checker {
         let Some(owner) = self.stream_origin_owner else { return };
         match origin.prefix(StreamProjection::Element) {
             Ok(origin) => { std::sync::Arc::make_mut(self.stream_origin_outputs.declarations.entry(owner).or_default()).returned.join(&origin); }
-            Err(_) => self.report_stream_origin_boundary(span),
+            Err(error) => self.report_stream_origin_failure(span, error),
         }
     }
 
@@ -1811,7 +1826,7 @@ impl Checker {
             .filter(|completion| completion.owner == owner)
             .map_or(expected, |completion| &completion.return_ty);
         if expected.is_result() && !actual.is_result() {
-            match origin.prefix(StreamProjection::Success) { Ok(value) => origin = value, Err(_) => { self.report_stream_origin_boundary(span); return; } }
+            match origin.prefix(StreamProjection::Success) { Ok(value) => origin = value, Err(error) => { self.report_stream_origin_failure(span, error); return; } }
         }
         std::sync::Arc::make_mut(self.stream_origin_outputs.declarations.entry(owner).or_default()).returned.join(&origin);
     }
@@ -1822,7 +1837,7 @@ impl Checker {
         if !definition.return_ty_defaulted && !type_may_carry_stream_origin(expected) { origin = StreamOrigins::default(); }
         let tail = arena.arena.stmt_ids(arena.arena.block(definition.body).statements).last().map(|statement| arena.arena.stmt_span(arena.arena.core_stmt_id(statement)));
         if expected.is_result() && tail.is_some_and(|span| !self.stream_stmt_results.contains(&span)) {
-            match origin.prefix(StreamProjection::Success) { Ok(value) => origin = value, Err(_) => { self.report_stream_origin_boundary(owner.body); return; } }
+            match origin.prefix(StreamProjection::Success) { Ok(value) => origin = value, Err(error) => { self.report_stream_origin_failure(owner.body, error); return; } }
         }
         std::sync::Arc::make_mut(self.stream_origin_outputs.declarations.entry(owner).or_default()).returned.join(&origin);
         self.finish_recorded_stream_return_summary(arena, definition, expected);
@@ -1841,13 +1856,16 @@ impl Checker {
             let ty = self.type_constraints.resolve(&ty).unwrap_or(Type::Unknown);
             ProjectionDomain::from_type(&ty)
         }).collect::<Result<Vec<_>, _>>();
-        let (Ok(output), Ok(parameters)) = (shape, parameters) else { self.report_stream_origin_boundary(owner.body); return };
+        let (output, parameters) = match (shape, parameters) {
+            (Ok(output), Ok(parameters)) => (output, parameters),
+            (Err(error), _) | (_, Err(error)) => { self.report_stream_origin_failure(owner.body, error); return; }
+        };
         let summary = std::sync::Arc::make_mut(self.stream_origin_outputs.declarations.entry(owner).or_default());
         summary.output = output;
         summary.parameters = parameters;
         match summary.returned.validate(owner, &summary.output, &summary.parameters, &self.stream_origin_inputs.transfers) {
             Ok(origins) => summary.returned = origins,
-            Err(_) => self.report_stream_origin_boundary(owner.body),
+            Err(error) => self.report_stream_origin_failure(owner.body, error),
         }
     }
 }

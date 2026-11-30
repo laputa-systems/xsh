@@ -4447,7 +4447,7 @@ impl Checker {
                 if !latent && matches!(payload.unvalidated(), Type::Stream(_)) { self.stream_origin_inputs.transfers().decide_root(&source); }
                 latent
             }
-            Err(_) => { self.report_stream_origin_boundary(arena.arena.expr_span(iter)); true }
+            Err(error) => { self.report_stream_origin_failure(arena.arena.expr_span(iter), error); true }
         };
         if matches!(payload.unvalidated(), Type::Stream(_))
             && (latent || self.expression_may_have_latent_stream_error(arena, iter))
