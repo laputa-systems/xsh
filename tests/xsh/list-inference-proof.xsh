@@ -50,3 +50,14 @@ print ${count([].push(3)) + opaque.len()}
 """, status: 0)?
   assert accepted.stdout == "2\n", accepted.stdout
 }
+
+test test_unannotated_fresh_collection_methods_carry_their_argument_types { |ctx|
+  let output = test.expect(ctx, r"""pure local() -> Int { let tasks = [].push(1); tasks.len() }
+pure annotated() -> Int { let tasks: List[Int] = [].push(2); tasks.len() }
+let tasks = [].push(3)
+let names = map.empty().set("a", 1)
+print ${tasks.len() + names.len() + local() + annotated()}
+print ${tasks[0] + (names.get("a") ?? 0)}
+""", status: 0)?
+  assert output.stdout == "4\n4\n", output.stdout
+}
