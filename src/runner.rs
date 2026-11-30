@@ -6,7 +6,7 @@ use crate::loader::{
     parse_load_entry_source_arena_only,
 };
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
-use crate::runtime::eval::Evaluator;
+use crate::runtime::eval::{CliLowering, Evaluator};
 use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes};
 use crate::runtime::process::{cancellation_requested_signal, path_bytes};
 use crate::sema::check::{CheckOptions, Checker, byte_argument_main};
@@ -219,7 +219,7 @@ pub fn run_script_with_test_fakes(
 ) -> ScriptOutput {
     let replay = unix.clone();
     let network_replay = linux.clone();
-    let attempt = match try_prepare_program_observed(&options, None, false) {
+    let attempt = match try_prepare_program_observed(&options, None, CliLowering::EveryEntry) {
         Ok(Ok(mut prepared)) => {
             let mut evaluator = prepared.evaluator.with_shared_stdio();
             if let Some(fake) = linux {
@@ -268,7 +268,7 @@ pub(crate) fn run_script_with_allocation_stats(
     crate::symbol::reserve_dynamic_symbols(MEASURED_RUN_SYMBOL_RESERVE);
     mem_track::begin_stage();
     let preparation_start = PhaseClockReading::now();
-    let prepared = try_prepare_program_observed(&options, Some(&mut phase_times), true);
+    let prepared = try_prepare_program_observed(&options, Some(&mut phase_times), CliLowering::SelectedEntry);
     let preparation = preparation_start.elapsed(PhaseClockReading::now());
     phase_times.wall_time_ns.preparation_inclusive = preparation.wall_ns;
     phase_times.cpu_time_ns.preparation_inclusive = preparation.cpu_ns;
@@ -507,13 +507,13 @@ fn observe_phase_time_with_clock<T>(duration: Option<PhaseDurationSlot<'_>>, mut
 fn try_prepare_program(
     options: &RunOptions,
 ) -> Result<Result<PreparedRun, RunAttempt>, std::io::Error> {
-    try_prepare_program_observed(options, None, true)
+    try_prepare_program_observed(options, None, CliLowering::SelectedEntry)
 }
 
 fn try_prepare_program_observed(
     options: &RunOptions,
     phase_times: Option<&mut RuntimePhaseTimes>,
-    scope_cli: bool,
+    cli_lowering: CliLowering,
 ) -> Result<Result<PreparedRun, RunAttempt>, std::io::Error> {
     let route_witness_context =
         match crate::runtime::eval::route_witness::ChildCaptureContext::from_inherited_descriptor()
@@ -538,7 +538,7 @@ fn try_prepare_program_observed(
         }
     };
     let entry_source = entry_source_from_bytes(&options.script, bytes);
-    Ok(prepare_entry_source(options, entry_source, route_witness, phase_times, scope_cli))
+    Ok(prepare_entry_source(options, entry_source, route_witness, phase_times, cli_lowering))
 }
 
 /// Reads the script, or returns `None` when SIGINT or SIGTERM arrives first.
@@ -596,7 +596,7 @@ fn prepare_entry_source(
     entry_source: EntrySource,
     route_witness: Option<crate::runtime::eval::route_witness::ChildCapture>,
     mut phase_times: Option<&mut RuntimePhaseTimes>,
-    scope_cli: bool,
+    cli_lowering: CliLowering,
 ) -> Result<PreparedRun, RunAttempt> {
     let source_id = entry_source.source_id;
     if !entry_source.diagnostics.is_empty() {
@@ -685,7 +685,7 @@ fn prepare_entry_source(
         let signature_cli = !declarations.cli_entries.is_empty();
         let plan = observe_phase_time(
             phase_times.map(|times| times.slot(|times| &mut times.lower_verify_install_exclusive)),
-            || if scope_cli {
+            || if cli_lowering == CliLowering::SelectedEntry {
                 evaluator.prepare_checked_compact_indexed_for_run(&arena, source_id, declarations)
             } else {
                 evaluator.prepare_checked_compact_indexed_only(&arena, source_id, false, declarations)
@@ -695,7 +695,7 @@ fn prepare_entry_source(
     });
     let plan = match plan {
         Ok(plan) => plan,
-        Err(diagnostic) if scope_cli && signature_cli => {
+        Err(diagnostic) if cli_lowering == CliLowering::SelectedEntry && signature_cli => {
             let sources = evaluator.into_sources();
             return Err(RunAttempt::Output(ScriptOutput {
                 status: 2,
