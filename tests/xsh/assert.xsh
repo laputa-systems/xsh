@@ -373,3 +373,13 @@ check()
   assert ! messaged.success, messaged.stderr
   assert "assertion failed: 1 < 3 and 3 < 2: chain context" in messaged.stderr, messaged.stderr
 }
+
+test test_assert_without_the_error_effect_names_assert { |ctx|
+  let ran = test.expect(
+    ctx,
+    "proc f() [io] {\n  assert true, \"m\"\n}\nf()\n",
+    status: 2,
+    stderr: ["err[check.effect-violation]: `assert` requires the `error` effect"],
+  )?
+  assert "`?`" not in ran.stderr, ran.stderr
+}
