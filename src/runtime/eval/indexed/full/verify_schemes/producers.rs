@@ -4448,6 +4448,9 @@ impl<'a> ProducerProof<'a> {
                 if let Some(receiver) = self.need_context(decoder, receiver.raw() as usize)? {
                     return decoder.checked_method_return_type(&receiver, name, &arguments).map(|ty| ty.map(Arc::new));
                 }
+                if let Some(receiver) = self.checked_fresh_collection_method_receiver(decoder, instruction, &Type::Any)? {
+                    return decoder.checked_method_return_type(&receiver, name, &arguments).map(|ty| ty.map(Arc::new));
+                }
                 None
             }
             schema::ExprView::Field { base, name, .. } => {
@@ -8107,17 +8110,27 @@ impl<'a> ProducerProof<'a> {
         let receiver = receiver.raw() as usize;
         let receiver_type = match expected {
             Type::Any => {
-                let Some([method]) = crate::modules::api_spec().method_overloads(crate::modules::MethodReceiver::Map, name) else { return Ok(None) };
-                if method.sig.op != super::super::RuntimeOp::MapSet || method.sig.params.len() != 2 || args.len() != 2 { return Ok(None); }
-                let source = if decoder.is_empty_map_module_call(receiver)? { Some(receiver) } else { self.contextual_empty_map_source(decoder, receiver)? };
-                if source.is_none() { return Ok(None); }
+                let empty_list = matches!(self.store.tags[receiver], FullTag::ExprList)
+                    && matches!(decoder.expression_view(receiver)?, schema::ExprView::List(items) if items.len() == 0)
+                    && self.declared_type(decoder, receiver)?.is_none();
+                let (receiver_kind, op, arity) = if empty_list {
+                    (crate::modules::MethodReceiver::List, super::super::RuntimeOp::ListPush, 1)
+                } else {
+                    (crate::modules::MethodReceiver::Map, super::super::RuntimeOp::MapSet, 2)
+                };
+                let Some([method]) = crate::modules::api_spec().method_overloads(receiver_kind, name) else { return Ok(None) };
+                if method.sig.op != op || method.sig.params.len() != arity || args.len() != arity { return Ok(None); }
+                if !empty_list {
+                    let source = if decoder.is_empty_map_module_call(receiver)? { Some(receiver) } else { self.contextual_empty_map_source(decoder, receiver)? };
+                    if source.is_none() { return Ok(None); }
+                }
                 self.budget.charge(args.len())?;
                 let arguments = args.map(|argument| argument.map(|argument| Some(argument.raw() as usize))).collect::<Result<Vec<_>, _>>()?;
                 for argument in &arguments {
                     if self.need_context(decoder, argument.unwrap())?.is_none() { return Ok(None); }
                 }
                 let Some(signature) = self.native_signature(decoder, &method.sig, &arguments, None)? else { return Ok(None) };
-                if !matches!(signature.return_ty, Type::Map(_, _)) { return Ok(None); }
+                if !matches!(signature.return_ty, Type::Map(_, _) | Type::List(_)) { return Ok(None); }
                 return self.checked_fresh_collection_method_receiver(decoder, instruction, &signature.return_ty);
             }
             Type::Map(_, _) => {
