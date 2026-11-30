@@ -161,7 +161,7 @@ impl Checker {
         if !allowed && !inferring {
             self.error(
                 span,
-                "`?` requires a Result-returning context",
+                &format!("{construct} requires a Result-returning context"),
                 DiagnosticCode::CheckTryContext,
             );
         }

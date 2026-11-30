@@ -1471,7 +1471,7 @@ impl Checker {
                 Err(error) => {
                     let error = match error {
                         crate::sema::constraints::ConstraintResolutionError::TypeDepth => StreamOriginBoundaryError::TypeDepth,
-                        _ => StreamOriginBoundaryError::Boundary,
+                        crate::sema::constraints::ConstraintResolutionError::ForeignVariable => StreamOriginBoundaryError::Boundary,
                     };
                     self.report_stream_origin_failure(span, error);
                     self.stream_expr_origins.insert(span, StreamOrigins::opaque());
@@ -1628,7 +1628,7 @@ impl Checker {
             ArenaExprKind::Null | ArenaExprKind::Bool(..) | ArenaExprKind::Int(..) | ArenaExprKind::Float(..) | ArenaExprKind::Duration(..) | ArenaExprKind::Str(..) | ArenaExprKind::PathStr(..) | ArenaExprKind::GlobStr(..) | ArenaExprKind::FmtString(..) | ArenaExprKind::PathFmtString(..) | ArenaExprKind::Bytes(..) | ArenaExprKind::Regex(..) | ArenaExprKind::ListComp { .. } | ArenaExprKind::MapComp { .. } | ArenaExprKind::PatternTest { .. } | ArenaExprKind::PatternCondition { .. } | ArenaExprKind::Unary { .. } | ArenaExprKind::Binary { .. } | ArenaExprKind::ValuePipelineCall { .. } | ArenaExprKind::Slice { .. } | ArenaExprKind::EnvString(..) | ArenaExprKind::EnvPathList | ArenaExprKind::Pipeline { .. } | ArenaExprKind::StructuredPipeline { .. } | ArenaExprKind::Run(..) | ArenaExprKind::Spawn(..) | ArenaExprKind::Wait(..) | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Collect { .. } | ArenaExprKind::Loop { .. } | ArenaExprKind::Retry { .. } | ArenaExprKind::ContextScope { .. } | ArenaExprKind::TempDirScope { .. } | ArenaExprKind::ResourceScope { .. } => None,
         };
         let mut origin = match origin {
-            Some(_) if Self::opaque_stream_value_overflows(ty) => return Err(StreamOriginBoundaryError::Boundary),
+            Some(_) if Self::opaque_stream_value_overflows(ty) => return Err(StreamOriginBoundaryError::TypeDepth),
             Some(origin) => origin,
             None => Self::opaque_stream_value(ty)?,
         };
