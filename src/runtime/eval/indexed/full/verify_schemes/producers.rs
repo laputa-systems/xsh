@@ -529,7 +529,7 @@ impl ProducerPrefixContext<'_> {
         if decoder.owner != self.owner || decoder.instruction_range != self.evidence.range
             || !self.evidence.range.contains(&condition) || !self.evidence.range.contains(&use_site)
         { return Err(IrVerifyError::new("driver condition context disagrees with its owner")); }
-        if super::super::driver_owner_index(decoder.owner).is_none() || !target.1.is_empty() { return Ok(false); }
+        if super::super::driver_owner_index(decoder.owner).is_none() { return Ok(false); }
         charge(1)?;
         let condition_binding = self.evidence.binding(decoder.store, decoder.owner, condition, slot)?;
         let target_binding = self.evidence.binding(decoder.store, decoder.owner, use_site, target.0)?;
@@ -564,7 +564,7 @@ impl ProducerPrefixContext<'_> {
         }
         let Some(writer_slot) = writer_slot else { return Ok(false) };
         if writer_evidence.visible_binding(decoder.store, writer_owner, initializer, writer_slot)? != Some(ProducerBinding::DriverBinding(writer_slot)) { return Ok(false); }
-        let writer_target = (writer_slot, Vec::new());
+        let writer_target = (writer_slot, target.1.clone());
         writer.checked_condition_proves_nonnull_with_prefix(initializer, when_true, false, initializer, &writer_target, expected_payload,
             super::super::GuardPathStability::ImmutableSnapshot, writer.producer_prefix.as_ref(), None, charge)
     }

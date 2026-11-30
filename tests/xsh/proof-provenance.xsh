@@ -82,6 +82,24 @@ print ${!absent and accept(missing)}
   assert output.stdout == "accepted\ndirect\ntrue\nfalse\n", output.stdout
 }
 
+test test_top_level_boolean_alias_carries_field_nonnull_proof_across_statements { |ctx|
+  let output = test.run_xsh(ctx, r"""type Inner = {value: Str?}
+type Outer = {x: Str?, inner: Inner}
+pure accept(s: Str) -> Bool { s != "" }
+let r: Outer = {x: "ready", inner: {value: "nested"}}
+let available = r.x != null
+let accepted = available and accept(r.x)
+if accepted { print "field" }
+let nested = r.inner.value != null
+if nested and accept(r.inner.value) { print "nested" }
+let missing: Outer = {x: null, inner: {value: null}}
+let absent = missing.x == null
+print ${absent or accept(missing.x)}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "field\nnested\ntrue\n", output.stdout
+}
+
 test test_record_projection_proofs_reject_mutation_shadowing_and_recovery { |ctx|
   for source in [
     """type Pair = {left: Str?, right: Int}
