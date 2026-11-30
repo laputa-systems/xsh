@@ -66,6 +66,22 @@ test test_record_projection_aliases_short_circuit_and_assert_success {
   assert proof_early_exit(report) == "ready"
 }
 
+test test_top_level_boolean_alias_carries_nonnull_proof_across_statements { |ctx|
+  let output = test.run_xsh(ctx, r"""pure accept(s: Str) -> Bool { s != "" }
+let x: Str? = "ready"
+let available = x != null
+let accepted = available and accept(x)
+if accepted { print "accepted" }
+if available and accept(x) { print "direct" }
+let missing: Str? = null
+let absent = missing == null
+print ${absent or accept(missing)}
+print ${!absent and accept(missing)}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "accepted\ndirect\ntrue\nfalse\n", output.stdout
+}
+
 test test_record_projection_proofs_reject_mutation_shadowing_and_recovery { |ctx|
   for source in [
     """type Pair = {left: Str?, right: Int}

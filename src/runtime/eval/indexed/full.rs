@@ -15326,7 +15326,9 @@ impl<'a> FullDecoder<'a> {
             match self.expression_view(condition)? {
                 schema::ExprView::Param(slot) => {
                     let Some(active_prefix) = prefix else { return Ok(false) };
-                    let Some((initializer, boolean)) = active_prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else { return Ok(false) };
+                    let Some((initializer, boolean)) = active_prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else {
+                        return active_prefix.driver_condition_proves_nonnull(self, condition, slot, when_true, use_site, target, expected_payload, charge);
+                    };
                     return self.checked_condition_proves_nonnull_with_prefix(initializer, when_true, boolean, use_site, target, expected_payload, stability, Some(active_prefix), source, charge);
                 }
                 schema::ExprView::ValueBlock { .. } => match prefix {
@@ -15354,7 +15356,9 @@ impl<'a> FullDecoder<'a> {
             return match schema::BoolView::decode_from_decoder(self, tag, payload)? {
                 schema::BoolView::Slot(slot) => {
                     let Some(active_prefix) = prefix else { return Ok(false) };
-                    let Some((initializer, boolean)) = active_prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else { return Ok(false) };
+                    let Some((initializer, boolean)) = active_prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else {
+                        return active_prefix.driver_condition_proves_nonnull(self, condition, slot, when_true, use_site, target, expected_payload, charge);
+                    };
                     self.checked_condition_proves_nonnull_with_prefix(initializer, when_true, boolean, use_site, target, expected_payload, stability, Some(active_prefix), source, charge)
                 }
                 schema::BoolView::Not(value) => self.checked_condition_proves_nonnull_with_prefix(
