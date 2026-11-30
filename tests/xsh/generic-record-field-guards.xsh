@@ -71,3 +71,21 @@ label({node: present})
 """)?
   assert !written.success and "check.type-mismatch" in written.stderr, written.stderr
 }
+
+test match_bound_record_field_narrowing_survives_a_later_list_read { |ctx|
+  let output = test.run_xsh(ctx, r"""type State = {transfer: Str?}
+proc lookup() -> Result[State] { State(transfer: "t-1") }
+var sent: List[Str] = []
+match lookup() {
+  Ok(state) => {
+    if state.transfer != null {
+      sent += [state.transfer]
+    }
+  }
+  Err(_) => {}
+}
+print f"{sent.len()}"
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "1\n"
+}
