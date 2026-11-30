@@ -80,12 +80,20 @@ export pure lookup_rows(database: Str, text: Str) -> Result[List[LookupRow], Err
   Ok(rows)
 }
 
-## Choose public local database files, retaining the existing passwd/group
-## fixture names. These overrides select data for read-only lookups.
+## Choose public local database files. Fixture overrides apply only in a
+## native test host; shipped builds select the canonical database.
+export pure selected_database(fixture_host: Bool, configured: Str, canonical: Path) -> Path {
+  return fp"{configured}" when fixture_host and configured != ""
+  canonical
+}
+
+## Choose the database file for a shipped lookup. Fixture passwd and group
+## overrides apply only in a native test host.
 export proc database_file(database: Str) [env] -> Result[Path, Error] {
+  let fixture = applet.test_host()
   match database {
-    "passwd" => Ok(fp"{env.get_or("XSH_PASSWD_FILE", "/etc/passwd") ?? "/etc/passwd"}")
-    "group" => Ok(fp"{env.get_or("XSH_GROUP_FILE", "/etc/group") ?? "/etc/group"}")
+    "passwd" => Ok(selected_database(fixture, env.get_or("XSH_PASSWD_FILE", "") ?? "", p"/etc/passwd"))
+    "group" => Ok(selected_database(fixture, env.get_or("XSH_GROUP_FILE", "") ?? "", p"/etc/group"))
     "hosts" => Ok(fp"{env.get_or("XSH_HOSTS_FILE", "/etc/hosts") ?? "/etc/hosts"}")
     "services" => Ok(fp"{env.get_or("XSH_SERVICES_FILE", "/etc/services") ?? "/etc/services"}")
     "protocols" => Ok(fp"{env.get_or("XSH_PROTOCOLS_FILE", "/etc/protocols") ?? "/etc/protocols"}")
@@ -122,7 +130,7 @@ export proc resolve_hosts(key: Str) [net, error] -> Result[List[Str], Error] {
 export proc login_user(name: Str, identity: UnixId) [fs, env, process, error] -> Result[auth.PasswdEntry, Error] {
   var entry: auth.PasswdEntry = auth.dummy_user()
   if applet.current_euid() == 0 {
-    env ({XSH_PASSWD_FILE: "/etc/passwd"}) { entry = auth.lookup_user(name)? }
+    entry = auth.lookup_canonical_user(name)?
   } else { entry = auth.lookup_user(name)? }
   if applet.current_euid() != 0 and (entry.uid != identity.uid or entry.uid != applet.current_euid() or entry.gid != identity.gid) {
     return Err(AccountError.Policy("fixture identity must match the caller"))
@@ -138,7 +146,7 @@ export proc login_user(name: Str, identity: UnixId) [fs, env, process, error] ->
 export proc authenticate(entry: auth.PasswdEntry) [fs, env, process, error, io] -> Result[Bool, Error] {
   var verified = false
   if applet.current_euid() == 0 {
-    env ({XSH_SHADOW_FILE: "/etc/shadow"}) { verified = auth.authenticate(entry)? }
+    verified = auth.authenticate_canonical(entry)?
   } else { verified = auth.authenticate(entry)? }
   Ok(verified)
 }
@@ -154,7 +162,7 @@ pure age_field(text: Str) -> Result[Int] {
 export proc check_expiration(entry: auth.PasswdEntry) [fs, env, process, time, error] -> Result[Unit, Error] {
   var records: List[auth.ShadowRecord] = []
   if applet.current_euid() == 0 {
-    env ({XSH_SHADOW_FILE: "/etc/shadow"}) { records = auth.read_shadow_records()? }
+    records = auth.read_canonical_shadow()?
   } else { records = auth.read_shadow_records()? }
   let today = time.now() / 86400000
   for item in records {
@@ -170,21 +178,24 @@ export proc check_expiration(entry: auth.PasswdEntry) [fs, env, process, time, e
   Ok()
 }
 
-## Select the maintenance notice. A privileged login ignores caller overrides.
+## Select the maintenance notice. A privileged or shipped login ignores caller overrides.
 export proc nologin_file() [env, process] -> Path {
-  if applet.current_euid() == 0 { p"/etc/nologin" } else { fp"{env.get_or("XSH_NOLOGIN_FILE", "/etc/nologin") ?? "/etc/nologin"}" }
+  if applet.current_euid() == 0 or !applet.test_host() { p"/etc/nologin" } else { fp"{env.get_or("XSH_NOLOGIN_FILE", "/etc/nologin") ?? "/etc/nologin"}" }
 }
 
 ## Collect supplemental groups before dropping credentials. Fixture data can
-## select groups only for a process that already owns the fixture UID/GID.
+## select groups only in a native test host for a process that already owns
+## the fixture UID/GID.
 export proc login_groups(entry: auth.PasswdEntry) [fs, env, process, error] -> Result[List[Int], Error] {
   return user.groups(entry.name, primary_gid: entry.gid) when applet.current_euid() == 0
-  if let Ok(configured) = e"XSH_GROUP_FILE" {
-    var groups = [entry.gid]
-    for group_entry in parse_groups(fp"{configured}".read_text()?) {
-      if entry.name in group_entry.members and group_entry.gid not in groups { groups += [group_entry.gid] }
+  if applet.test_host() {
+    if let Ok(configured) = e"XSH_GROUP_FILE" {
+      var groups = [entry.gid]
+      for group_entry in parse_groups(fp"{configured}".read_text()?) {
+        if entry.name in group_entry.members and group_entry.gid not in groups { groups += [group_entry.gid] }
+      }
+      return Ok(groups)
     }
-    return Ok(groups)
   }
   user.groups(entry.name, primary_gid: entry.gid)
 }

@@ -348,6 +348,7 @@ fn insmod_path(path: &Path, params: &str, span: Span) -> Result<(), RuntimeError
 }
 
 fn module_tree_dir(version: &str) -> io::Result<PathBuf> {
+    #[cfg(feature = "native-tests")]
     if let Some(path) = std::env::var_os("XSH_MODULES_DIR") {
         return Ok(PathBuf::from(path));
     }

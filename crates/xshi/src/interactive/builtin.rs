@@ -354,12 +354,6 @@ pub(super) fn run_fdu(args: &[String], stdout: &mut Vec<u8>, stderr: &mut Vec<u8
 
 fn resolve_core_script(name: &str) -> Option<PathBuf> {
     let file = format!("{name}.xsh");
-    if let Some(directory) = std::env::var_os("XSH_CORE_DIR") {
-        let candidate = Path::new(&directory).join(&file);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
     let executable = std::env::current_exe().ok()?;
     let installed = executable
         .parent()

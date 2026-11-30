@@ -20,24 +20,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-145 · P2 · Credential and module paths come from the caller's environment in shipped code
-
-- **Area:** Security
-- **Where:** `src/modules/user.rs:325-335`, `src/modules/group.rs:200-204`, `core/lib/auth.xsh:120-205` (`passwd_path`, `shadow_path`, `lookup_user`), `core/su.xsh`, `core/passwd.xsh`; current login guards at `core/lib/accounts.xsh:121-143`; `src/modules/linux/kernel.rs:350-352` (`XSH_MODULES_DIR`), `crates/xshi/src/interactive/builtin.rs:357` (`XSH_CORE_DIR`)
-- **Problem:** Test seams remain in shipped code: `XSH_PASSWD_FILE`, `XSH_SHADOW_FILE` and `XSH_GROUP_FILE` redirect the native account mutations, while `su` and `passwd` still call the environment-sensitive auth helpers directly. Current `login` is partially hardened: `accounts.login_user` and `accounts.authenticate` force canonical passwd/shadow paths for effective UID 0, and unprivileged fixture identities must match the caller. `XSH_MODULES_DIR` still chooses kernel-module images and `XSH_CORE_DIR` chooses core scripts. These environment-selected authorities become a security boundary when a caller reaches a more privileged execution context. unproven: no current privileged path preserving an attacker's environment has been demonstrated; this review did not qualify external Laputa privilege configuration.
-- **Recommendation:** Make production authority selection explicit and independent of an untrusted inherited environment at privileged boundaries. Move fixture roots behind a native test-host capability or a test-only feature excluded from shipped products, and audit the remaining auth, module and core-script callers. Retain the current login identity/canonical-path guards. Verify a shipped-feature build cannot redirect privileged credential reads or mutations through the fixture variables, without claiming a privilege escalation until a real privileged call path is demonstrated.
-- **Fix with:** security, isolate-effects
-- **Effort:** M
-
-### XSH-146 · P2 · Shipped products compile native-tests seams through feature unification
-
-- **Area:** Release
-- **Where:** `Cargo.toml:67-69` (`default` includes `native-tests`), `dev/dist.xsh:88-100`, `docs/RELENG.md:19-21`, `src/runtime/eval/modules.rs:167-185`, `src/runtime/eval/lowered_run.rs:6633-6789` (`test` module dispatch), `src/runtime/eval.rs:259,8863`
-- **Problem:** `cargo dev dist` builds `xsh`, `xsht` and `xshi` in one invocation, and `xsht/native-tests` enables `xsh/default`, which includes `native-tests`. Every shipped `xsh` therefore carries the native test machinery. The `test` module type-checks in ordinary scripts. `test.linux_fake` and `test.unix_fake` replace host `linux.*` and `unix.*` results. `test.mock` intercepts DNS and network results. Every DNS and network call appends a cloned request record to `evaluator.test_calls`, which is never cleared, for the evaluator's lifetime. `XSH_INTERNAL_TEST_FORCE_FRAMES` and `XSH_TEST_SMALL_EVAL_STACK` are honored. RELENG.md documents the unification but not these consequences.
-- **Recommendation:** Build `xsh` for distribution without `native-tests` (a separate cargo invocation for `xsht`, or a `native-tests` feature that only `xsht` enables), and record only on an installed mock. Add a check that the dist `xsh` rejects a script using `test.`.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** M
-
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
 - **Area:** Formal

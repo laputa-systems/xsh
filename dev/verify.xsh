@@ -102,9 +102,59 @@ export proc binary(ctx: context.Context, name: Str, run_help: Bool) [fs, process
   }
 }
 
-## Verifies every distribution product, executing help only when the host can run the target.
-export proc verify_all(ctx: context.Context, run_help: Bool) [fs, process, error, io] -> Result[Unit, Error] {
+# Proves a shipped `xsh` cannot reach native-test seams or fixture account
+# files through the environment.
+proc verify_shipped_seams(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
+  let product = fp"{ctx.target_dir}/{ctx.target.triple}/dist/xsh"
+  let work = fp"{ctx.root}/.work/tmp/dist-seams"
+  stages.ensure_dir(work)
+
+  let test_script = fp"{work}/test-module.xsh"
+  test_script.write("test.ok(true, \"native test host\")?\n")
+  let refused = run.capture --text product.display() $test_script
+  if refused.status.ok or "test" not in refused.stderr {
+    return Err(
+      stages.StageError.Failed(
+        stage: "verify-shipped-test-module",
+        target: ctx.target.triple,
+        detail: "dist xsh accepted the native test module",
+      ),
+    )
+  }
+
+  let fixture = fp"{work}/fixture-passwd"
+  fixture.write("root:x:424242:424242:Fixture:/:/bin/sh\n")
+  let account_script = fp"{work}/account.xsh"
+  account_script.write("use lib.auth\nlet entry = auth.lookup_user(\"root\")?\nprint $entry.uid\n")
+  let stdout = fp"{work}/account.stdout"
+  let stderr = fp"{work}/account.stderr"
+  let status = process.run(
+    process.command_argv(
+      product,
+      [product.display(), account_script.display()],
+      ctx.root,
+      {XSH_PASSWD_FILE: fixture.display(), XSH_MODULE_PATH: f"{ctx.root}/core"},
+      stdout: stdout,
+      stderr: stderr,
+    ),
+  )?
+  if ! status.ok or stdout.read_text()?.trim() == "424242" {
+    return Err(
+      stages.StageError.Failed(
+        stage: "verify-shipped-account-fixture",
+        target: ctx.target.triple,
+        detail: f"dist xsh did not use the canonical account database: {stderr.read_text()?}",
+      ),
+    )
+  }
+}
+
+## Verifies every distribution product, executing help and shipped-seam checks only when the host can run the target.
+export proc verify_all(ctx: context.Context, run_help: Bool) [fs, process, env, error, io] -> Result[Unit, Error] {
   for product in ["xsh", "xsht", "xshi"] {
     binary(ctx, product, run_help)
+  }
+  if run_help {
+    verify_shipped_seams(ctx)?
   }
 }

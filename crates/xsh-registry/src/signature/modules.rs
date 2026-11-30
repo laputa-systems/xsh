@@ -276,6 +276,10 @@ fn applet_module() -> ModuleSig {
             sig(Vec::new(), Type::Int, false, RuntimeOp::AppletCurrentEuid),
         ),
         (
+            "test_host",
+            sig(Vec::new(), Type::Bool, true, RuntimeOp::AppletTestHost),
+        ),
+        (
             "current_exe",
             sig(
                 Vec::new(),

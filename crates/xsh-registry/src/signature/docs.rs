@@ -542,6 +542,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The value describes the host process credentials, not the XSH source user record.",
             &["auth", "identity", "host-state"],
         )),
+        ("applet", "test_host") => Some((
+            "Reports whether this interpreter was built as a native test host.",
+            "Only a test host honors fixture account, kernel-module, and core-script environment overrides; shipped builds select canonical paths and reject the `test` module.",
+            &["applet", "native-tests", "host-state"],
+        )),
         ("applet", "current_exe") => Some((
             "Returns the executable path of the running applet process.",
             "The host may report an error when the executable path cannot be resolved.",

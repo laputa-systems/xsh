@@ -311,15 +311,19 @@ fn next_id(ids: impl Iterator<Item = i64>) -> i64 {
 }
 
 fn passwd_file() -> PathBuf {
-    std::env::var_os("XSH_PASSWD_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/passwd"))
+    #[cfg(feature = "native-tests")]
+    if let Some(path) = std::env::var_os("XSH_PASSWD_FILE") {
+        return PathBuf::from(path);
+    }
+    PathBuf::from("/etc/passwd")
 }
 
 fn shadow_file() -> PathBuf {
-    std::env::var_os("XSH_SHADOW_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/shadow"))
+    #[cfg(feature = "native-tests")]
+    if let Some(path) = std::env::var_os("XSH_SHADOW_FILE") {
+        return PathBuf::from(path);
+    }
+    PathBuf::from("/etc/shadow")
 }
 
 fn read_optional(path: &Path, span: Span, kind: &str) -> Result<String, RuntimeError> {
