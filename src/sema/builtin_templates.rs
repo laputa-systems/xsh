@@ -240,6 +240,7 @@ fn seed_receiver_domains(
     parameters: &mut BTreeMap<BuiltinTypeParameter, Type>,
 ) {
     match (template, actual) {
+        (Type::BuiltinParameter(BuiltinTypeParameter::Element), Type::Unknown) => {}
         (Type::BuiltinParameter(parameter), actual) => {
             parameters.insert(*parameter, actual.clone());
         }
