@@ -937,7 +937,7 @@ proc host_text(address: Str, names: Names) [env, net, error] -> Str {
   if let Ok(known) = names.hosts.get(address) { return known }
   # A fixture hosts file stands alone: the resolver is only consulted when
   # the default database is in use.
-  if e"XSH_HOSTS_FILE" is Err(_) {
+  if !accounts.fixture_hosts_database() {
     if let Ok(found) = dns.reverse(address) {
       return found[0] unless found.is_empty()
     }

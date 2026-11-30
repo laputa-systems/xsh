@@ -87,18 +87,23 @@ export pure selected_database(fixture_host: Bool, configured: Str, canonical: Pa
   canonical
 }
 
-## Choose the database file for a shipped lookup. Fixture passwd and group
-## overrides apply only in a native test host.
+## Choose the database file for a shipped lookup. Fixture overrides apply only
+## in a native test host.
 export proc database_file(database: Str) [env] -> Result[Path, Error] {
   let fixture = applet.test_host()
   match database {
     "passwd" => Ok(selected_database(fixture, env.get_or("XSH_PASSWD_FILE", "") ?? "", p"/etc/passwd"))
     "group" => Ok(selected_database(fixture, env.get_or("XSH_GROUP_FILE", "") ?? "", p"/etc/group"))
-    "hosts" => Ok(fp"{env.get_or("XSH_HOSTS_FILE", "/etc/hosts") ?? "/etc/hosts"}")
-    "services" => Ok(fp"{env.get_or("XSH_SERVICES_FILE", "/etc/services") ?? "/etc/services"}")
-    "protocols" => Ok(fp"{env.get_or("XSH_PROTOCOLS_FILE", "/etc/protocols") ?? "/etc/protocols"}")
+    "hosts" => Ok(selected_database(fixture, env.get_or("XSH_HOSTS_FILE", "") ?? "", p"/etc/hosts"))
+    "services" => Ok(selected_database(fixture, env.get_or("XSH_SERVICES_FILE", "") ?? "", p"/etc/services"))
+    "protocols" => Ok(selected_database(fixture, env.get_or("XSH_PROTOCOLS_FILE", "") ?? "", p"/etc/protocols"))
     else => Err(AccountError.Database(f"unknown database {database}"))
   }
+}
+
+## Report whether a native test host selected a fixture hosts database.
+export proc fixture_hosts_database() [env] -> Bool {
+  return applet.test_host() and e"XSH_HOSTS_FILE" is Ok(_)
 }
 
 pure numeric_address(value: Str) -> Bool {

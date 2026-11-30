@@ -49,7 +49,7 @@ proc main(...argv: List[Str]) [fs, env, process, io, error, net] {
     for item in rows {
       if sought in item.keys { gnu.write_text(item.text + "\n"); found = true; break when database != "hosts" }
     }
-    if !found and database == "hosts" and opts.service == null and e"XSH_HOSTS_FILE" is Err(_) {
+    if !found and database == "hosts" and opts.service == null and !accounts.fixture_hosts_database() {
       let resolved = accounts.resolve_hosts(key)
       if let Ok(entries) = resolved {
         for item in entries { gnu.write_text(item + "\n"); found = true }
