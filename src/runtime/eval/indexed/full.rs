@@ -51310,7 +51310,7 @@ pure apply_nested_write(container: Outer, n: Int) -> Int {
         let bound = 1764 + program.store.semantic.type_count() * crate::sema::constraints::MAX_TYPE_DEPTH;
         let mut budget = verify_schemes::SchemeInstantiationBudget::new(&program.store);
         assert!(budget.charge(bound).is_ok(), "the fixture's work bound covers its type pool");
-        assert!(budget.charge(1).is_err(), "the unchanged fixture stays within its work bound");
+        assert!(budget.charge(1).is_err(), "the fixture's work bound is exactly that size");
 
         let mut wrong_call_type = program.clone();
         let mut semantic = SemanticPoolBuilder::default();
