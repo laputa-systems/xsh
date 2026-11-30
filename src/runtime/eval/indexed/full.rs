@@ -12185,7 +12185,7 @@ impl<'a> FullDecoder<'a> {
             }
             let schema::ExprView::Field { base, name, .. } = self.expression_view(instruction)? else { return Ok(false); };
             let Some(Type::Module(module)) = self.derive_checked_expression_type(base.raw() as usize)?.map(Type::into_unvalidated) else { return Ok(false); };
-            return Ok(module.exact && *kind == callable.kind
+            return Ok(*kind == callable.kind
                 && module.exports.get(&Name::intern(name)).and_then(ModuleExportType::static_callable_value_type).as_ref() == Some(checked));
         }
         let (Type::Function(kind), Type::SchemeCallable(id)) = (registered, checked) else { return Ok(false); };
