@@ -297,6 +297,43 @@ test test_module_contract_failure_names_mismatched_exports { |ctx|
   }
 }
 
+type ContractDefault = module {
+  export pure label(value: Str = "x") -> Str
+}
+
+type DefaultedFixture = module {
+  export pure label(value: Str) -> Str
+}
+
+test test_module_contract_failure_names_mismatched_defaults { |ctx|
+  let fixture = contract_fixture(ctx)?
+  match module.load(fixture)?.require(ContractDefault) {
+    Ok(_) => test.fail("an export without the contract's default satisfied the contract")
+    Err(error) => {
+      assert error is MismatchedExport
+      assert "mismatched export `label`: expected `export pure label(value: Str = ...) -> Str`, found `export pure label(value: Str) -> Str`" in error.message, error.message
+      assert "(parameter 1 has a default in the contract, the export has none)" in error.message, error.message
+    }
+  }
+
+  let root = test.temp_dir(ctx, name: "contract-default")?
+  let defaulted = fp"{root}/defaulted.xsh"
+  defaulted.write("""##! An export with a default the contract lacks.
+## Labels a value.
+export pure label(value: Str = "x") -> Str {
+  f"label-{value}"
+}
+""")
+  match module.load(defaulted)?.require(DefaultedFixture) {
+    Ok(_) => test.fail("an export with a default satisfied a contract without one")
+    Err(error) => {
+      assert error is MismatchedExport
+      assert "(parameter 1 has a default in the export, the contract declares none)" in error.message, error.message
+    }
+  }
+  assert module.load(defaulted)?.require(ContractDefault)?.label() == "label-x"
+}
+
 test test_module_contract_failure_reports_both_categories { |ctx|
   let fixture = contract_fixture(ctx)?
   match module.load(fixture)?.require(MissingAndMismatched) {

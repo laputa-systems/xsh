@@ -1119,8 +1119,8 @@ catch-all. Two built-in enums may share a variant name.
 ```
 
 A module contract describes a runtime module's exports. Each entry's kind and
-full signature must match exactly; `optional` entries may be absent, and extra
-exports are allowed. An entry's effect clause matches the export's declared or
+full signature, including which parameters have defaults, must match exactly;
+`optional` entries may be absent, and extra exports are allowed. An entry's effect clause matches the export's declared or
 inferred effects as a set; an entry without a clause is unrestricted and
 accepts any effects. Statically imported modules satisfy contracts directly;
 `module.load` values are checked when `.require(Contract)` runs. Streams are

@@ -183,6 +183,19 @@ pub(super) fn signature_mismatch(found: &CallableType, expected: &CallableType) 
                 found.ty, expected.ty
             ));
         }
+        match (found.defaulted, expected.defaulted) {
+            (false, true) => {
+                return Some(format!(
+                    "parameter {position} has a default in the contract, the export has none"
+                ));
+            }
+            (true, false) => {
+                return Some(format!(
+                    "parameter {position} has a default in the export, the contract declares none"
+                ));
+            }
+            _ => {}
+        }
     }
     if !crate::sema::types::callable_effects_match(&found.effects, &expected.effects) {
         return Some(format!(
@@ -235,6 +248,9 @@ fn render_callable(keyword: &str, name: Name, sig: &CallableType) -> String {
             text.push_str("...");
         }
         let _ = write!(text, "{}: {}", param.name, param.ty);
+        if param.defaulted {
+            text.push_str(" = ...");
+        }
     }
     text.push(')');
     if let Some(effects) = render_effects(sig) {
