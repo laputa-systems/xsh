@@ -1863,7 +1863,7 @@ fn install_image_program(
             }).collect::<Option<Vec<_>>>(),
             _ => None,
         }).map_or_else(|| malformed("incoming script arguments must be a List[Str]"), Ok)?;
-        Ok(eval::SignatureCliRunPlan { commands, functions, argv })
+        Ok(eval::SignatureCliRunPlan { commands, functions, argv, preparation: eval::CliPreparationScope::Eager })
     }).transpose()?;
     let auto_main_required = signature_cli.is_some() || eval::compact_root_proc_main_requires_auto_call_indexed(arena, &root, &program)
         .or_else(|diagnostic| malformed(diagnostic.message))?;

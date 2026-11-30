@@ -303,8 +303,19 @@ pub(crate) struct CompactIndexedRunPlan {
 #[derive(Clone)]
 struct SignatureCliRunPlan {
     commands: crate::modules::cli::PreparedSignatureCommands,
+    /// The entry function of each command, in the commands' order.
     functions: Vec<Name>,
     argv: Vec<String>,
+    preparation: CliPreparationScope,
+}
+
+/// Which CLI entries preparation lowered and verified.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CliPreparationScope {
+    /// Every entry, as `xsht` and embedding paths prepare them.
+    Eager,
+    /// Only the entry argv selects; `None` when parsing stops or fails.
+    Selected(Option<usize>),
 }
 
 /// The text of a doc comment block without its `##` or `#!` markers.
@@ -5331,7 +5342,7 @@ impl Evaluator {
         let mut signature_cli = if scope_cli { self.prepare_signature_cli(program, &declarations)? } else { None };
         let selected = signature_cli.as_mut().map(|cli| {
             let selected = cli.commands.parse(&cli.argv, &self.command_name).ok().map(|(command, _)| command);
-            cli.functions.push(selected.map_or_else(|| Name::intern(""), |index| cli.functions[index]));
+            cli.preparation = CliPreparationScope::Selected(selected);
             selected
         });
         let selected_scope = selected.map(|selected| {
@@ -5378,10 +5389,9 @@ impl Evaluator {
             || compact_root_proc_main_requires_auto_call_indexed(program, &root, &indexed)?;
         let entry_functions = signature_cli
             .as_ref()
-            .map_or_else(|| vec![Name::intern("main")], |cli| match cli.functions.get(cli.commands.commands.len()) {
-                Some(name) if *name == Name::intern("") => Vec::new(),
-                Some(name) => vec![*name],
-                None => cli.functions.clone(),
+            .map_or_else(|| vec![Name::intern("main")], |cli| match cli.preparation {
+                CliPreparationScope::Selected(selected) => selected.map(|index| cli.functions[index]).into_iter().collect(),
+                CliPreparationScope::Eager => cli.functions.clone(),
             });
         if auto_main_required
             && !entry_functions.iter().all(|name| {
@@ -5580,6 +5590,7 @@ impl Evaluator {
                 },
                 functions,
                 argv,
+                preparation: CliPreparationScope::Eager,
             })
         }
         )
@@ -5750,11 +5761,12 @@ impl Evaluator {
         let mut main_cli_entry = None;
         if let Some(cli) = &plan.signature_cli {
             let parsed = cli.commands.parse(&cli.argv, &self.command_name);
-            if let Some(expected) = cli.functions.get(cli.commands.commands.len()) {
-                let selected = parsed.as_ref().ok().map(|(command, _)| cli.functions[*command]).unwrap_or_else(|| Name::intern(""));
-                assert_eq!(*expected, selected, "CLI selection changed after preparation");
-                if selected != Name::intern("") {
-                    assert!(self.indexed_program.as_ref().is_some_and(|indexed| indexed.contains_function(LoweredFunctionKey::Name(selected), CallableKind::Proc)), "selected CLI entry was not verified");
+            if let CliPreparationScope::Selected(expected) = cli.preparation {
+                let selected = parsed.as_ref().ok().map(|(command, _)| *command);
+                assert_eq!(expected, selected, "CLI selection changed after preparation");
+                if let Some(command) = selected {
+                    let entry = cli.functions[command];
+                    assert!(self.indexed_program.as_ref().is_some_and(|indexed| indexed.contains_function(LoweredFunctionKey::Name(entry), CallableKind::Proc)), "selected CLI entry was not verified");
                 }
             }
             match parsed {
