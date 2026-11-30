@@ -118,7 +118,7 @@ fn unreachable_import_functions_excluding(
     }
     for (module, user_module) in user_modules.iter().enumerate() {
         for statement in program.module_statements(user_module) {
-            if module_function_definition(program, statement).is_none() {
+            if module_function_definition(program, statement).is_none() && statement_may_run_code(program, statement) {
                 reach.visit(statement, &modules[module].context);
             }
         }
@@ -271,6 +271,14 @@ impl Reach<'_> {
         if !std::mem::replace(&mut self.kept[function], true) {
             self.pending.push(function);
         }
+    }
+}
+
+fn statement_may_run_code(program: &ArenaProgram, statement: StmtId) -> bool {
+    match program.arena.stmt_kind(statement) {
+        ArenaStmtKind::Export(inner) => statement_may_run_code(program, inner),
+        ArenaStmtKind::Use(_) | ArenaStmtKind::Const { .. } | ArenaStmtKind::TypeDef(_) | ArenaStmtKind::ErrorDef(_) => false,
+        _ => true,
     }
 }
 
