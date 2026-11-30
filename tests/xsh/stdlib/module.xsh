@@ -94,6 +94,27 @@ export proc build(root: Path) [fs, error] -> Result[Path, Error] {
   assert module.load(builder_path)?.require(Builder)?.label("x") == bound.label("x")
 }
 
+test test_module_function_export_binds_to_a_name_after_require { |ctx|
+  let root = test.temp_dir(ctx, name: "bound-export")?
+  let builder_path = fp"{root}/builder.xsh"
+  builder_path.write("""##! Test builder module.
+## Labels a value.
+export pure label(value: Str) -> Str {
+  f"built-{value}"
+}
+
+## Returns the root it was given.
+export proc build(root: Path) [fs, error] -> Result[Path, Error] {
+  root
+}
+""")
+  let builder = module.load(builder_path)?.require(Builder)?
+  let label = builder.label
+  let build = builder.build
+  assert label(value: "x") == "built-x"
+  assert build(root)? == root
+}
+
 test test_module_export_calls_preserve_explicit_and_default_order { |ctx|
   let root = test.temp_dir(ctx, name: "module-call-order")?
   let implementation = fp"{root}/ordered.xsh"
