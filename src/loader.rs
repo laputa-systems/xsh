@@ -743,7 +743,7 @@ pub(crate) struct DynamicLoadWorkspace {
 
 impl Default for DynamicLoadWorkspace {
     fn default() -> Self {
-        Self { sources: SourceMap::new(), program: ArenaProgram::default(), modules: FxHashMap::default(), records: Default::default() }
+        Self { sources: SourceMap::process_unique(), program: ArenaProgram::default(), modules: FxHashMap::default(), records: Default::default() }
     }
 }
 

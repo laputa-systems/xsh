@@ -3963,6 +3963,12 @@ impl Evaluator {
         )
     }
 
+    fn include_sources(&mut self, sources: &SourceMap) {
+        if sources.files().iter().any(|file| self.sources.get(file.id()).is_none()) {
+            Arc::make_mut(&mut self.sources).include(sources);
+        }
+    }
+
     pub fn into_sources(self) -> SourceMap {
         Arc::try_unwrap(Arc::clone(&self.sources)).unwrap_or_else(|sources| (*sources).clone())
     }
