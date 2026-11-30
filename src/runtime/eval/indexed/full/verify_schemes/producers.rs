@@ -1100,7 +1100,7 @@ impl ProducerPrefixContext<'_> {
     }
 
     pub(in crate::runtime::eval::indexed::full) fn optional_source_is_narrowed(&self, decoder: &FullDecoder<'_>, instruction: usize, source: usize,
-        checked_id: TypeId, checked: &Type, target: &(usize, Vec<Name>)) -> Result<bool, IrVerifyError> {
+        checked_id: TypeId, checked: &Type, target: &(usize, Vec<Name>), actual: Option<&Type>) -> Result<bool, IrVerifyError> {
         if decoder.owner != self.owner || decoder.instruction_range != self.evidence.range
             || !self.evidence.range.contains(&instruction) || !self.evidence.range.contains(&source)
         {
@@ -1126,7 +1126,8 @@ impl ProducerPrefixContext<'_> {
                 { return Ok(true); }
             }
             let binding = self.evidence.binding(decoder.store, decoder.owner, source, target.0)?;
-            self.evidence.optional_path_read_is_narrowed(decoder, source, target, checked, binding, Some(self), None,
+            let proven_source = actual.map(|actual| super::super::GuardedRecordSource { owner: decoder.owner, path: target.clone(), actual });
+            self.evidence.optional_path_read_is_narrowed(decoder, source, target, checked, binding, Some(self), proven_source.as_ref(),
                 &mut |amount| self.evidence.work.borrow_mut().charge(amount))
         })()?;
         if narrowed {
@@ -6802,7 +6803,7 @@ impl<'a> ProducerProof<'a> {
                                 .ok_or_else(|| IrVerifyError::new("checked optional payload has no verified owner prefix"))?;
                             let target = decoder.checked_binding_path(input, &mut |amount| prefix.charge_optional_path(amount))?
                                 .ok_or_else(|| IrVerifyError::new("checked optional field receiver has no non-null branch proof"))?;
-                            if !prefix.optional_source_is_narrowed(&decoder, instruction, input, check.ty.id, &checked, &target)? {
+                            if !prefix.optional_source_is_narrowed(&decoder, instruction, input, check.ty.id, &checked, &target, Some(&actual))? {
                                 return Err(IrVerifyError::new("checked optional field receiver has no non-null branch proof"));
                             }
                         }

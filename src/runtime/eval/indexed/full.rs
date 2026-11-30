@@ -15576,7 +15576,7 @@ impl<'a> FullDecoder<'a> {
         charge(1)?;
         if payload.as_ref() != checked { return Err(IrVerifyError::new("checked callable payload differs from its optional source")); }
         let narrowed = match &self.producer_prefix {
-            Some(prefix) => prefix.optional_source_is_narrowed(self, instruction, source, checked_id, checked, binding)?,
+            Some(prefix) => prefix.optional_source_is_narrowed(self, instruction, source, checked_id, checked, binding, None)?,
             None => self.checked_binding_path_is_narrowed(instruction, binding, payload, charge)?,
         };
         if !narrowed {
@@ -52134,6 +52134,26 @@ pure apply_optional_holder(holder: Holder?, n: Int) -> Int {
         malformed.store.binary_ops[op] = BinaryOp::Ne;
 
         assert!(FullVerifier::verify(&malformed).is_err());
+    }
+
+    #[test]
+    fn pattern_bound_optional_field_rejects_a_forged_null_guard() {
+        let program = fixture("pattern-bound-optional-guard.xsh", r#"type State = {transfer: Str?}
+proc lookup() -> Result[State] { State(transfer: "t-1") }
+var sent: List[Str] = []
+match lookup() {
+  Ok(state) => {
+    if state.transfer != null { sent += [state.transfer] }
+  }
+  Err(_) => {}
+}
+print f"{sent.len()}"
+"#);
+        FullVerifier::verify(&program).unwrap();
+        let mut forged = program;
+        let operation = forged.store.binary_ops.iter().position(|op| *op == BinaryOp::Ne).unwrap();
+        forged.store.binary_ops[operation] = BinaryOp::Eq;
+        assert!(FullVerifier::verify(&forged).is_err());
     }
 
     #[test]
