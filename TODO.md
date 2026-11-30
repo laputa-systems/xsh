@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 200
+Next: 201
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,15 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-200 · P1 · Wide nested record types exhaust memory during checking and verification
+
+- **Area:** Checker and IR verification
+- **Where:** src/sema/check/stream_origins.rs (ProjectionDomain::from_type), src/sema/constants.rs (RecordConstructors::expectation_definition), src/runtime/eval/indexed/full/verify_schemes.rs (SchemeInstantiationBudget::charge_clone), src/runtime/eval/indexed/semantic.rs (MAX_SEMANTIC_TYPE_MATERIALIZATION_WORK); limits in src/sema/constraints.rs (MAX_TYPE_DEPTH), semantic.rs (MAX_SEMANTIC_TYPE_DEPTH), full.rs (BINDING_PATH_STEP_LIMIT)
+- **Problem:** The checker bounds type depth (256) but not size. A record type built from four fields of the previous level, nested n levels over a 16-field leaf, is a small DAG of named types but a tree of about 16*4^n nodes, and several walkers expand it as a tree. At 5 levels `print (id(xs))` with `xs: List[L4]` is rejected with `generic call type materialization exceeds its work bound`, at 10 levels with `semantic type materialization exceeds its work limit` (xsht check uses 5.3 GB), and at 14 levels xsh and xsht check are killed (xsht check reached 51.7 GB). The verifier also restates the checker's depth limit as separate literals (256, and 257 for binding paths) and uses an absolute 100,000-unit materialization limit, so the checker and verifier can disagree.
+- **Recommendation:** Define one type size limit beside MAX_TYPE_DEPTH, computed from the cached TypeSummary (tree size, saturating, per shared node) so it stays cheap. Have the checker reject a declared or inferred type over the limit with a clear diagnostic, derive the verifier's depth and materialization limits from the same constants, and add boundary tests showing a type at the limit checks, verifies and runs in bounded time and memory, and one over it is rejected by the checker.
+- **Fix with:** root-cause
+- **Effort:** M
 
 ### XSH-145 · P2 · Credential and module paths come from the caller's environment in shipped code
 
