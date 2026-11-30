@@ -518,6 +518,57 @@ impl ProducerPrefixContext<'_> {
         Ok(self.tested_read_type(decoder, instruction, declared)?.filter(|ty| matches!(ty, Type::Validated(validated) if validated.base() == declared)))
     }
 
+    /// Proves `target` non-null from a condition read of an immutable binding
+    /// that an earlier step of the same driver program declared, by proving the
+    /// declaring step's initializer against the same immutable target binding.
+    pub(in crate::runtime::eval::indexed::full) fn driver_condition_proves_nonnull(&self, decoder: &FullDecoder<'_>,
+        condition: usize, slot: usize, when_true: bool, use_site: usize, target: &(usize, Vec<Name>),
+        expected_payload: super::super::GuardedReadContract<'_>,
+        charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
+    ) -> Result<bool, IrVerifyError> {
+        if decoder.owner != self.owner || decoder.instruction_range != self.evidence.range
+            || !self.evidence.range.contains(&condition) || !self.evidence.range.contains(&use_site)
+        { return Err(IrVerifyError::new("driver condition context disagrees with its owner")); }
+        if super::super::driver_owner_index(decoder.owner).is_none() || !target.1.is_empty() { return Ok(false); }
+        charge(1)?;
+        let condition_binding = self.evidence.binding(decoder.store, decoder.owner, condition, slot)?;
+        let target_binding = self.evidence.binding(decoder.store, decoder.owner, use_site, target.0)?;
+        if !self.immutable_driver_definition(decoder, condition_binding)? || !self.immutable_driver_definition(decoder, target_binding)? { return Ok(false); }
+        let (Some(condition_storage), Some(target_storage)) = (self.evidence.storage_bindings.get(&condition_binding), self.evidence.storage_bindings.get(&target_binding)) else { return Ok(false) };
+        let Some((_, step, _)) = self.index.binding_writers.get(condition_storage.identity as usize).copied().flatten() else { return Ok(false) };
+        let writer_owner = driver_owner(step).map_err(|_| IrVerifyError::new("driver condition step owner overflows"))?;
+        let writer_evidence = self.index.owners.get(&writer_owner).ok_or_else(|| IrVerifyError::new("driver condition step was not structurally verified"))?;
+        let mut writer = decoder_for_driver_step(decoder.store, step)?;
+        if writer.owner != writer_owner || writer.instruction_range != writer_evidence.range {
+            return Err(IrVerifyError::new("driver condition step disagrees with its structural proof"));
+        }
+        writer.borrowed_instruction_parents = Some(super::super::InstructionParentContext { owner: writer_owner, range: writer_evidence.range.clone(), parents: &writer_evidence.parents, statements: &writer_evidence.statements, children: &writer_evidence.children, siblings: &writer_evidence.siblings });
+        writer.producer_prefix = self.index.prefix_context(writer_owner, &writer.instruction_range)?;
+        writer.producer_demand = self.index.demand;
+        writer.function_signature_index.clone_from(&self.index.function_signatures);
+        *writer.return_analysis.borrow_mut() = Some(super::super::ReturnAnalysisSource::Shared(Rc::clone(&writer_evidence.return_analysis)));
+        let mut payload = super::super::FullCursor::new(decoder.store.payload(decoder.store.driver_steps[step].data.range())?);
+        let _: Name = super::super::FullCodec::decode(&writer, &mut payload)?;
+        let _: Option<super::super::LoweredType> = super::super::FullCodec::decode(&writer, &mut payload)?;
+        let _: Option<super::super::LoweredTypeCheck> = super::super::FullCodec::decode(&writer, &mut payload)?;
+        let _: Option<Type> = super::super::FullCodec::decode(&writer, &mut payload)?;
+        let mutable: bool = super::super::FullCodec::decode(&writer, &mut payload)?;
+        if mutable { return Ok(false); }
+        let initializer = payload.raw()? as usize;
+        if !writer_evidence.range.contains(&initializer) { return Err(IrVerifyError::new("driver condition initializer belongs to another owner")); }
+        let driver = decoder.store.driver_steps[step];
+        let mut writer_slot = None;
+        for candidate in bounded(driver.slots, &decoder.store.driver_slots, "driver condition slot range is invalid")? {
+            charge(1)?;
+            if candidate.binding_identity == target_storage.identity { writer_slot = Some(candidate.slot as usize); break; }
+        }
+        let Some(writer_slot) = writer_slot else { return Ok(false) };
+        if writer_evidence.visible_binding(decoder.store, writer_owner, initializer, writer_slot)? != Some(ProducerBinding::DriverBinding(writer_slot)) { return Ok(false); }
+        let writer_target = (writer_slot, Vec::new());
+        writer.checked_condition_proves_nonnull_with_prefix(initializer, when_true, false, initializer, &writer_target, expected_payload,
+            super::super::GuardPathStability::ImmutableSnapshot, writer.producer_prefix.as_ref(), None, charge)
+    }
+
     fn immutable_driver_definition(&self, decoder: &FullDecoder<'_>, binding: ProducerBinding) -> Result<bool, IrVerifyError> {
         let ProducerBinding::DriverBinding(_) = binding else { return Ok(false) };
         let Some(current) = super::super::driver_owner_index(decoder.owner) else { return Ok(false) };
