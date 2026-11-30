@@ -1458,6 +1458,10 @@ by a comparison: `.with_ext`, `.relative_to`, and `.components` return plain
 paths, and an `fp"..."` literal written where no `RelPath` is expected is a
 `Path`.
 
+`.with_ext(ext)` changes spelling only and never touches the filesystem: it
+replaces the final extension, and the empty string removes it. An extension
+containing `/` or NUL is rejected with `path-extension`.
+
 `p.strip_prefix(root)` on any `Path` returns `Result[RelPath]`: what is left
 of `p` beneath `root`, and `.` when `p` equals `root`. It is the operation
 that turns a path found under a directory into one that can be replayed

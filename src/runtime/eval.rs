@@ -8341,6 +8341,12 @@ pub(super) fn path_posix_extension(path: &PathValue) -> Option<String> {
 }
 
 pub(super) fn path_with_ext(path: &PathValue, ext: &str) -> Result<PathValue, RuntimeError> {
+    if ext.contains('/') || ext.contains('\0') {
+        return Err(RuntimeError::new(
+            "path-extension",
+            "path extensions cannot contain '/' or NUL",
+        ));
+    }
     let mut pathbuf = pathbuf_from_path_value(path);
     pathbuf.set_extension(ext);
     path_value_from_pathbuf(pathbuf)
@@ -9407,6 +9413,20 @@ mod compact_build_diagnostic_tests {
             assert!(!rendered.contains(other_location), "{rendered}");
             assert!(rendered.contains("invalid executable producer"), "{rendered}");
         }
+    }
+}
+
+#[cfg(test)]
+mod path_with_extension_tests {
+    use super::{PathValue, path_with_ext};
+
+    #[test]
+    fn extension_separators_and_nul_are_rejected_and_empty_removes() {
+        let path = PathValue::new(b"dir/file.txt".to_vec()).unwrap();
+        assert_eq!(path_with_ext(&path, "/../..").unwrap_err().kind, "path-extension");
+        assert_eq!(path_with_ext(&path, "a\0b").unwrap_err().kind, "path-extension");
+        assert_eq!(path_with_ext(&path, "").unwrap().bytes, b"dir/file");
+        assert_eq!(path_with_ext(&path, "bin").unwrap().bytes, b"dir/file.bin");
     }
 }
 
