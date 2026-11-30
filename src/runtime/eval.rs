@@ -309,6 +309,13 @@ struct SignatureCliRunPlan {
     preparation: CliPreparationScope,
 }
 
+/// Whether preparation lowers every signature CLI entry or only the one argv selects.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CliLowering {
+    EveryEntry,
+    SelectedEntry,
+}
+
 /// Which CLI entries preparation lowered and verified.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CliPreparationScope {
@@ -5243,7 +5250,7 @@ impl Evaluator {
             allow_checker_only,
             declarations,
             &scope,
-            false,
+            CliLowering::EveryEntry,
         )
     }
 
@@ -5257,7 +5264,14 @@ impl Evaluator {
             return Err(diagnostic.clone());
         }
         let scope = lower::CompactRootScope::whole_program(program);
-        self.prepare_compact_indexed_only_or_diagnostic_with_parts(program, source_id, false, declarations, &scope, true)
+        self.prepare_compact_indexed_only_or_diagnostic_with_parts(
+            program,
+            source_id,
+            false,
+            declarations,
+            &scope,
+            CliLowering::SelectedEntry,
+        )
     }
 
     pub(crate) fn prepare_checked_compact_indexed_only_with_view(
@@ -5281,7 +5295,7 @@ impl Evaluator {
             allow_checker_only,
             declarations,
             &scope,
-            false,
+            CliLowering::EveryEntry,
         )
     }
 
@@ -5292,7 +5306,7 @@ impl Evaluator {
         allow_checker_only: bool,
         declarations: CompactDeclOutput,
         scope: &lower::CompactRootScope<'_>,
-        scope_cli: bool,
+        cli_lowering: CliLowering,
     ) -> Result<CompactIndexedRunPlan, Diagnostic> {
         if !allow_checker_only
             && let Some(span) = compact_reveal_type_call_span(program, scope)
@@ -5339,16 +5353,17 @@ impl Evaluator {
                 DiagnosticCode::CompactIndexedSource,
             ));
         };
-        let mut signature_cli = if scope_cli { self.prepare_signature_cli(program, &declarations)? } else { None };
-        let selected = signature_cli.as_mut().map(|cli| {
+        let mut signature_cli = match cli_lowering {
+            CliLowering::SelectedEntry => self.prepare_signature_cli(program, &declarations)?,
+            CliLowering::EveryEntry => None,
+        };
+        let mut selected_scope = None;
+        if let Some(cli) = signature_cli.as_mut() {
             let selected = cli.commands.parse(&cli.argv, &self.command_name).ok().map(|(command, _)| command);
             cli.preparation = CliPreparationScope::Selected(selected);
-            selected
-        });
-        let selected_scope = selected.map(|selected| {
             let definition = selected.map(|index| declarations.cli_entries[index].definition);
-            scope.clone().reachable_from_entry(program, &declarations.bodies, &self.sources, definition)
-        });
+            selected_scope = Some(scope.clone().reachable_from_entry(program, &declarations.bodies, &self.sources, definition));
+        }
         let scope = selected_scope.as_ref().unwrap_or(scope);
         let indexed = FullBuilder::build_compact_with_scope(
             program,
@@ -5382,7 +5397,7 @@ impl Evaluator {
         }
         let signature_cli = match signature_cli {
             Some(cli) => Some(cli),
-            None if !scope_cli => self.prepare_signature_cli(program, &declarations)?,
+            None if cli_lowering == CliLowering::EveryEntry => self.prepare_signature_cli(program, &declarations)?,
             None => None,
         };
         let auto_main_required = signature_cli.is_some()
@@ -5766,7 +5781,10 @@ impl Evaluator {
                 assert_eq!(expected, selected, "CLI selection changed after preparation");
                 if let Some(command) = selected {
                     let entry = cli.functions[command];
-                    assert!(self.indexed_program.as_ref().is_some_and(|indexed| indexed.contains_function(LoweredFunctionKey::Name(entry), CallableKind::Proc)), "selected CLI entry was not verified");
+                    let verified = self.indexed_program.as_ref().is_some_and(|indexed| {
+                        indexed.contains_function(LoweredFunctionKey::Name(entry), CallableKind::Proc)
+                    });
+                    assert!(verified, "selected CLI entry was not verified");
                 }
             }
             match parsed {
