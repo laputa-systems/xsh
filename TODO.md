@@ -47,15 +47,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-150 · P2 · `Path.with_ext` panics when the extension contains a separator
-
-- **Area:** Runtime
-- **Where:** `src/runtime/eval.rs:7865-7869` (`PathBuf::set_extension` called without validating the extension)
-- **Problem:** `p"a".with_ext("/../..")` aborts the interpreter with exit 101 instead of returning a specified error. Rust's `set_extension` panics on an extension containing a path separator, and XSH passes the user string straight through.
-- **Recommendation:** Reject an extension containing `/` (or NUL) with a SPEC-named error before calling `set_extension`, document it in the SPEC's Path methods, and add native tests for the separator case and for `p"...b".with_ext("")`.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-151 · P2 · `.require` rejects every `stat: false` directory entry against a record schema
 
 - **Area:** Runtime

@@ -2178,7 +2178,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "with_ext") => Some((
             "Replaces a path extension.",
-            "The operation changes spelling only and does not rename or touch the filesystem path.",
+            "The operation changes spelling only and does not rename or touch the filesystem path. An extension containing `/` or NUL is rejected with `path-extension`; the empty string removes the extension.",
             &["path", "component"],
         )),
         ("Path", "exists" | "executable") => Some((

@@ -271,3 +271,11 @@ m /tmp/m/y n m
   assert repeated_succeeded, repeated_details
   assert candidate.read_text()? == fixed
 }
+
+test test_path_with_ext_rejects_path_separators_and_empty_removes { |ctx|
+  assert p"dir/file.b".with_ext("") == p"dir/file"
+  assert p"dir/file.b".with_ext("txt").name() == "file.txt"
+  let output = test.run_script(ctx, "let _ = p\"dir/file.b\".with_ext(\"/../..\")\n")?
+  assert output.status != 0
+  assert "path-extension" in output.stderr
+}
