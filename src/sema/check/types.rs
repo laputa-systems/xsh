@@ -72,6 +72,10 @@ impl Checker {
     }
 
     pub(super) fn check_propagation(&mut self, ty: &Type, span: Span) -> Type {
+        self.check_propagation_by(ty, span, "`?`")
+    }
+
+    pub(super) fn check_propagation_by(&mut self, ty: &Type, span: Span, construct: &str) -> Type {
         let resolved;
         let ty = if ty.contains_inference() {
             let resolved_type = match self.type_constraints.resolve(ty) {
@@ -118,8 +122,8 @@ impl Checker {
         self.check_required_effect_clause(
             Effect::Error,
             span,
-            "`?` requires the `error` effect",
-            "`?`",
+            &format!("{construct} requires the `error` effect"),
+            construct,
         );
         let Some((ok, err)) = result_types(ty) else {
             self.error(
