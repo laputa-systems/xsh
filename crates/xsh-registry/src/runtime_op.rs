@@ -8,6 +8,7 @@ pub enum RuntimeOp {
     AppletHashPassword,
     AppletVerifyPassword,
     AppletCurrentEuid,
+    AppletTestHost,
     AppletCurrentExe,
     AppletLoginSession,
     AppletSuSession,

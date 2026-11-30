@@ -15,11 +15,12 @@ profile each test and gate uses.
 
 `cargo dev dist` builds `dist` products under `target/$TARGET/dist`. It also
 rebuilds the standard library (`-Z build-std=std`) with
-`-Cpanic=immediate-abort` and `-Zlocation-detail=none`, requests
-`xsh/net xsh/tools xsht/native-tests`, and selects the target CPU in
+`-Cpanic=immediate-abort` and `-Zlocation-detail=none`, selects the target CPU in
 `dev/targets.xsh`: `x86-64-v3` for x86_64 and `neoverse-n2` without SVE for
-aarch64. `xsht/native-tests` enables `xsh/default`, including SSH, through
-Cargo feature unification. Linux products link statically against musl: with the
+aarch64. Shipped `xsh` and `xshi` request only `xsh/net xsh/tools`; `xsht`
+is built in a separate Cargo invocation with `xsht/native-tests`, so no
+shipped product enables the native-test module, host fakes, or fixture
+environment overrides. Linux products link statically against musl: with the
 host's mold on x86_64 Linux hosts, and with `rust-lld` (the image default) elsewhere.
 
 Darwin products link through the system C compiler driver without ICF: Apple's
@@ -182,7 +183,8 @@ for stripped x86_64 musl `dist` products. The baseline is `6ab55223c`.
 
 On 2026-11-16 the pinned x86_64 Linux image built source
 `12827bb0be864a42747ec82f60560fda1b8578cd` with the `release` profile,
-`xsh/net xsh/tools xsht/native-tests`, and static musl. GNU `strip --strip-all`
+`xsh/net xsh/tools xsht/native-tests` (the then-unified invocation), and
+static musl. GNU `strip --strip-all`
 produced these sizes. These are release-profile sizes, not `dist` sizes.
 
 | Product | Stripped `release` bytes |

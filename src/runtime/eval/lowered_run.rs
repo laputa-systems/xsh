@@ -4582,6 +4582,9 @@ impl Evaluator {
             callable; RuntimeOp::AppletCurrentEuid if values.is_empty() => {
                 LoweredValue::Int(rustix::process::geteuid().as_raw() as i64)
             }
+            callable; RuntimeOp::AppletTestHost if values.is_empty() => {
+                LoweredValue::Bool(cfg!(feature = "native-tests"))
+            }
             callable; RuntimeOp::AppletCurrentExe if values.is_empty() => match std::env::current_exe() {
                 Ok(path) => match path_value_from_pathbuf(path) {
                     Ok(path) => lowered_result_ok(LoweredValue::Path(path)),

@@ -117,23 +117,32 @@ export pure render_shadow(records: List[ShadowRecord]) -> Str {
 """
 }
 
+## Select a fixture account file only in a native test host; shipped builds
+## always use the canonical path.
+export pure account_file(fixture_host: Bool, configured: Str, canonical: Path) -> Path {
+  return fp"{configured}" when fixture_host and configured != ""
+  canonical
+}
+
 ## Public authentication helper for shipped core applets.
 export proc passwd_path() [env, error] -> Result[Path, Error] {
-  fp"{env.get_or("XSH_PASSWD_FILE", "/etc/passwd")?}"
+  Ok(account_file(applet.test_host(), env.get_or("XSH_PASSWD_FILE", "")?, p"/etc/passwd"))
 }
 
 ## Public authentication helper for shipped core applets.
 export proc shadow_path() [env, error] -> Result[Path, Error] {
-  fp"{env.get_or("XSH_SHADOW_FILE", "/etc/shadow")?}"
+  Ok(account_file(applet.test_host(), env.get_or("XSH_SHADOW_FILE", "")?, p"/etc/shadow"))
 }
 
 ## Public authentication helper for shipped core applets.
 export proc nologin_path() [env, error] -> Result[Path, Error] {
-  fp"{env.get_or("XSH_NOLOGIN_FILE", "/etc/nologin.txt")?}"
+  Ok(account_file(applet.test_host(), env.get_or("XSH_NOLOGIN_FILE", "")?, p"/etc/nologin.txt"))
 }
 
 ## Public authentication helper for shipped core applets.
 export proc passwd_file_configured() [env] -> Bool {
+  return false unless applet.test_host()
+
   var found = false
 
   match e"XSH_PASSWD_FILE" {
@@ -151,8 +160,10 @@ export proc read_passwd_entries() [fs, env, error] -> Result[List[PasswdEntry], 
 
 ## Public authentication helper for shipped core applets.
 export proc read_shadow_records() [fs, env, error] -> Result[List[ShadowRecord], Error] {
-  let path_value = shadow_path()?
+  read_shadow_at(shadow_path()?)
+}
 
+proc read_shadow_at(path_value: Path) [fs, error] -> Result[List[ShadowRecord], Error] {
   if ! path_value.exists() {
     let empty: List[ShadowRecord] = []
     return empty
@@ -161,19 +172,33 @@ export proc read_shadow_records() [fs, env, error] -> Result[List[ShadowRecord],
   parse_shadow(path_value.read_text()?)
 }
 
+## Read the canonical shadow database regardless of fixture overrides.
+export proc read_canonical_shadow() [fs, error] -> Result[List[ShadowRecord], Error] {
+  read_shadow_at(p"/etc/shadow")
+}
+
 ## Public authentication helper for shipped core applets.
 export proc write_shadow_records(records: List[ShadowRecord]) [fs, env, error] -> Result[Unit, Error] {
   shadow_path()?.write_atomic(render_shadow(records))
 }
 
+proc lookup_user_in(path_value: Path, name: Str) [fs, error] -> Result[PasswdEntry, Error] {
+  for entry in parse_passwd(path_value.read_text()?) {
+    return entry when entry.name == name
+  }
+
+  Err(AuthError.Failed(f"unknown user {name}"))
+}
+
+## Read the canonical passwd database regardless of fixture overrides.
+export proc lookup_canonical_user(name: Str) [fs, error] -> Result[PasswdEntry, Error] {
+  lookup_user_in(p"/etc/passwd", name)
+}
+
 ## Public authentication helper for shipped core applets.
 export proc lookup_user(name: Str) [fs, env, error] -> Result[PasswdEntry, Error] {
   if passwd_file_configured() {
-    for entry in read_passwd_entries()? {
-      return entry when entry.name == name
-    }
-
-    return Err(AuthError.Failed(f"unknown user {name}"))
+    return lookup_user_in(passwd_path()?, name)?
   }
 
   let account = user.lookup(name)?
@@ -249,18 +274,25 @@ export pure account_hash(user_entry: PasswdEntry, records: List[ShadowRecord]) -
   {found: false, password: ""}
 }
 
-## Public authentication helper for shipped core applets.
-export proc authenticate(user_entry: PasswdEntry) [fs, process, env, error, io] -> Result[Bool, Error] {
-  let records = read_shadow_records()?
+proc authenticate_records(user_entry: PasswdEntry, records: List[ShadowRecord]) [process, error, io] -> Result[Bool, Error] {
   let credential = account_hash(user_entry, records)
 
   return Err(AuthError.Failed(f"unknown user {user_entry.name}")) unless credential.found
 
   let password = tui.read_secret("Password: ")?
-
   return true when applet.verify_password(password, credential.password)
 
   Err(AuthError.Failed("incorrect password"))
+}
+
+## Public authentication helper for shipped core applets.
+export proc authenticate(user_entry: PasswdEntry) [fs, process, env, error, io] -> Result[Bool, Error] {
+  authenticate_records(user_entry, read_shadow_records()?)
+}
+
+## Authenticate against the canonical shadow database regardless of fixture overrides.
+export proc authenticate_canonical(user_entry: PasswdEntry) [fs, process, error, io] -> Result[Bool, Error] {
+  authenticate_records(user_entry, read_canonical_shadow()?)
 }
 
 ## Public authentication helper for shipped core applets.

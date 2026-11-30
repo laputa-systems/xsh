@@ -171,11 +171,13 @@ pub(super) fn intercept_test_host_call(
     args: RecordMap,
     span: Span,
 ) -> Option<Value> {
+    let Some(mocks) = evaluator.test_mocks.get_mut(op) else {
+        return None;
+    };
     evaluator.test_calls.push(TestCall {
         op: op.to_string(),
         args: args.clone(),
     });
-    let mocks = evaluator.test_mocks.get_mut(op)?;
     for mock in mocks.iter_mut().filter(|mock| mock.remaining > 0) {
         if test_record_matches(&mock.matcher, &args) {
             mock.remaining -= 1;

@@ -185,9 +185,11 @@ fn next_id(ids: impl Iterator<Item = i64>) -> i64 {
 }
 
 fn group_file() -> PathBuf {
-    std::env::var_os("XSH_GROUP_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/group"))
+    #[cfg(feature = "native-tests")]
+    if let Some(path) = std::env::var_os("XSH_GROUP_FILE") {
+        return PathBuf::from(path);
+    }
+    PathBuf::from("/etc/group")
 }
 
 fn read_optional(path: &Path, span: Span, kind: &str) -> Result<String, RuntimeError> {

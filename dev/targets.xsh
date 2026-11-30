@@ -3,8 +3,13 @@
 ## Product binaries that belong in every distribution.
 export const products = ["xsh", "xsht", "xshi"]
 
-## Cargo features used by release-like distribution builds.
-export const distribution_features = "xsh/net xsh/tools xsht/native-tests"
+## Cargo features used by release-like distribution builds. The shipped
+## `xsh` and `xshi` never enable native-test seams; `xsht` is the only
+## product that needs them and is built in a separate invocation.
+export const distribution_features = "xsh/net xsh/tools"
+
+## Cargo features for the separately built distribution test tool.
+export const distribution_test_features = "xsht/native-tests"
 
 ## All properties used by build, container, and verification policy.
 export type Target = {

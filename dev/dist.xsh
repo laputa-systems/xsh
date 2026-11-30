@@ -77,7 +77,7 @@ export proc native_dist(
     ctx.darwin_deployment_target,
   )?
   let build_std = cargo_words(env.get_or(build_std_variable, "-Z build-std=std")?)?
-  let argv = [
+  let product_argv = [
     "cargo",
     "build",
     "--locked",
@@ -89,16 +89,12 @@ export proc native_dist(
     "-p",
     "xsh",
     "-p",
-    "xsht",
-    "-p",
     "xshi",
     "--no-default-features",
     "--features",
     targets.distribution_features,
     "--bin",
     "xsh",
-    "--bin",
-    "xsht",
     "--bin",
     "xshi",
   ]
@@ -107,7 +103,34 @@ export proc native_dist(
       "dist-build",
       ctx.target.triple,
       "cargo",
-      argv,
+      product_argv,
+      ctx.root,
+      environment,
+    ),
+  )
+  let test_tool_argv = [
+    "cargo",
+    "build",
+    "--locked",
+    "--profile",
+    ctx.profile,
+    @build_std,
+    "--target",
+    ctx.target.triple,
+    "-p",
+    "xsht",
+    "--no-default-features",
+    "--features",
+    targets.distribution_test_features,
+    "--bin",
+    "xsht",
+  ]
+  cargo_steps.run_build(
+    stages.command(
+      "dist-test-tool-build",
+      ctx.target.triple,
+      "cargo",
+      test_tool_argv,
       ctx.root,
       environment,
     ),
