@@ -5,6 +5,15 @@ open Xsh.Core Xsh.Values
 abbrev T := ValueType String
 abbrev V := Value String Unit Unit
 
+def intFive : IntValue := ⟨5, by unfold signed64Min signed64Limit; omega⟩
+def intTen : IntValue := ⟨10, by unfold signed64Min signed64Limit; omega⟩
+def intEleven : IntValue := ⟨11, by unfold signed64Min signed64Limit; omega⟩
+
+def boundedZeroTen : Xsh.Validation.BoundedSpec :=
+  ⟨.int, 0, 10, by decide, by simp only [Xsh.Validation.IntegerBase.accepts]; (try unfold signed64Min); unfold signed64Limit; omega, by simp only [Xsh.Validation.IntegerBase.accepts]; (try unfold signed64Min); unfold signed64Limit; omega⟩
+def boundedOneFive : Xsh.Validation.BoundedSpec :=
+  ⟨.uint, 1, 5, by decide, by simp only [Xsh.Validation.IntegerBase.accepts]; (try unfold signed64Min); unfold signed64Limit; omega, by simp only [Xsh.Validation.IntegerBase.accepts]; (try unfold signed64Min); unfold signed64Limit; omega⟩
+
 def world : MembershipWorld String Unit Unit where
   entryFields := fun _ => []
   stream := fun _ _ => False
@@ -44,7 +53,9 @@ def types : List (String × T) := [
   ("map-duration-int", .map (.primitive .duration) (.primitive .integer)),
   ("set-str", .set (.primitive .string)), ("set-bool", .set (.primitive .boolean)),
   ("result-list-int-str", .result (.list (.primitive .integer)) (.primitive .string)),
-  ("union-list-map", .union (.list (.primitive .integer)) (.map (.primitive .string) (.primitive .integer)) .membersEmpty)]
+  ("union-list-map", .union (.list (.primitive .integer)) (.map (.primitive .string) (.primitive .integer)) .membersEmpty),
+  ("bounded-int-0-10", .boundedInteger boundedZeroTen), ("bounded-uint-1-5", .boundedInteger boundedOneFive),
+  ("list-bounded-0-10", .list (.boundedInteger boundedZeroTen))]
 
 def values : List (String × V) := [
   ("null", .scalar .null), ("bool", .scalar (.boolean true)),
@@ -82,7 +93,10 @@ def values : List (String × V) := [
   ("map-duration-int", .map [(.duration durationOne, .scalar (.integer intOne))]),
   ("set-bool", .set [.boolean true]), ("set-path", .set [.path ⟨[97], by decide⟩]),
   ("ok-list", .ok (.list [.scalar (.integer intOne)])),
-  ("ok-list-wrong", .ok (.list [.scalar (.string "a")]))]
+  ("ok-list-wrong", .ok (.list [.scalar (.string "a")])),
+  ("five", .scalar (.integer intFive)), ("ten", .scalar (.integer intTen)),
+  ("eleven", .scalar (.integer intEleven)),
+  ("list-five", .list [.scalar (.integer intFive)]), ("list-eleven", .list [.scalar (.integer intEleven)])]
 
 def main : IO Unit := do
   let out ← IO.getStdout
