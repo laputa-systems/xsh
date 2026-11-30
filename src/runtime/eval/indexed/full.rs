@@ -52153,7 +52153,7 @@ print f"{sent.len()}"
         let mut forged = program;
         let operation = forged.store.binary_ops.iter().position(|op| *op == BinaryOp::Ne).unwrap();
         forged.store.binary_ops[operation] = BinaryOp::Eq;
-        assert!(FullVerifier::verify(&forged).is_err());
+        assert!(FullVerifier::verify(&forged).is_err(), "a reversed null guard proves no narrowing");
     }
 
     #[test]
