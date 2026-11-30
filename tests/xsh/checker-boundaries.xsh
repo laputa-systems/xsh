@@ -151,3 +151,12 @@ test test_checker_callbacks_keep_enclosing_negative_effect_bounds { |ctx|
     stderr: ["err[check.effect-violation]"],
   )?
 }
+
+test test_checker_too_deep_inferred_type_is_reported_as_nesting_depth { |ctx|
+  var source = "pure wrap(x) { [x] }\nlet v0 = 1\n"
+  for index in range(1, 258) {
+    source += f"let v{index} = wrap(v{index - 1})\n"
+  }
+  let ran = test.expect(ctx, source, status: 2, stderr: ["exceeds the supported nesting depth"])?
+  assert "stream return provenance" not in ran.stderr, ran.stderr
+}
