@@ -355,6 +355,24 @@ export pure label(value: Str = "x") -> Str {
   assert module.load(defaulted)?.require(ContractDefault)?.label() == "label-x"
 }
 
+test test_module_loaded_export_errors_point_into_the_module { |ctx|
+  let root = test.temp_dir(ctx, name: "loaded-error-location")?
+  let module_path = fp"{root}/overflow.xsh"
+  module_path.write("""##! Overflows.
+## Overflows.
+export pure big(value: Int) -> Int { value * 9223372036854775807 }
+""")
+  let output = test.run_xsh(ctx, f"""type Api = module {{ export pure big(value: Int) -> Int }}
+let m = module.load(p"{module_path}")?.require(Api)?
+print ${{m.big(2)}}
+""")?
+  assert ! output.success, output.stderr
+  assert "integer overflow" in output.stderr, output.stderr
+  assert f"{module_path}:3:38" in output.stderr, output.stderr
+  assert "value * 9223372036854775807" in output.stderr, output.stderr
+  assert "module.load" not in output.stderr, output.stderr
+}
+
 test test_module_contract_failure_reports_both_categories { |ctx|
   let fixture = contract_fixture(ctx)?
   match module.load(fixture)?.require(MissingAndMismatched) {

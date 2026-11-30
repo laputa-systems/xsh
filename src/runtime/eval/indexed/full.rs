@@ -1586,6 +1586,10 @@ impl FullStore {
 }
 
 impl FullProgram {
+    pub(in crate::runtime::eval) fn shared_sources(&self) -> Arc<SourceMap> {
+        Arc::clone(&self.sources)
+    }
+
     fn assignment_storage_check(&self, owner: u32, instruction: u32, invocation: &PreparedInvocationBindings) -> Result<Option<LoweredTypeCheck>, IrVerifyError> {
         let Some((scheme, _, _)) = self.store.requirement_pack_at(owner, instruction)? else { return Ok(None) };
         let invocation = self.invocation_at(owner, instruction, invocation)?;
@@ -5932,7 +5936,8 @@ impl FullBuilder {
         identity: LoweredBindingIdentity,
     ) -> Result<u32, IrBuildError> {
         let name = self.intern_string(&identity.name.as_str())?.raw();
-        let location = self.intern_location(identity.span)?.raw();
+        let span = if identity.built_in { Span::at(self.store.source_id, 0) } else { identity.span };
+        let location = self.intern_location(span)?.raw();
         let owner = identity
             .owner
             .map(|owner| self.intern_string(&owner.as_str()).map(IrStringId::raw))

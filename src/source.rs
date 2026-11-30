@@ -249,9 +249,26 @@ fn resolve_source_path(name: String) -> String {
         .unwrap_or(name)
 }
 
+/// Source ids at or above this value come from maps that allocate process-unique
+/// ids, so spans from such a map stay distinct from every sequential map's spans
+/// and resolve in any map that includes its files.
+const PROCESS_UNIQUE_SOURCE_BASE: u32 = 1 << 31;
+
+static NEXT_PROCESS_UNIQUE_SOURCE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(PROCESS_UNIQUE_SOURCE_BASE);
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum SourceIdAllocation {
+    #[default]
+    Sequential,
+    ProcessUnique,
+}
+
+/// Source files ordered by id.
 #[derive(Clone, Debug, Default)]
 pub struct SourceMap {
     files: Arc<Vec<SourceFile>>,
+    allocation: SourceIdAllocation,
 }
 
 impl SourceMap {
@@ -259,11 +276,33 @@ impl SourceMap {
         Self::default()
     }
 
+    /// A map whose ids are unique across the process, for sources loaded while
+    /// another program runs and whose spans that program may report.
+    pub fn process_unique() -> Self {
+        Self { files: Arc::default(), allocation: SourceIdAllocation::ProcessUnique }
+    }
+
+    fn next_id(&self) -> SourceId {
+        match self.allocation {
+            SourceIdAllocation::Sequential => SourceId::new(self.files.partition_point(|file| file.id().0 < PROCESS_UNIQUE_SOURCE_BASE)),
+            SourceIdAllocation::ProcessUnique => {
+                let raw = NEXT_PROCESS_UNIQUE_SOURCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                assert!(raw >= PROCESS_UNIQUE_SOURCE_BASE, "process-unique source ids are exhausted");
+                SourceId(raw)
+            }
+        }
+    }
+
+    fn insert(&mut self, file: SourceFile) {
+        let at = self.files.partition_point(|existing| existing.id() < file.id());
+        Arc::make_mut(&mut self.files).insert(at, file);
+    }
+
     pub fn add_file(&mut self, name: impl Into<String>, text: impl Into<String>) -> SourceId {
-        let id = SourceId::new(self.files.len());
+        let id = self.next_id();
         let name = name.into();
         let resolved = resolve_source_path(name);
-        Arc::make_mut(&mut self.files).push(SourceFile::new(id, resolved, text));
+        self.insert(SourceFile::new(id, resolved, text));
         id
     }
 
@@ -272,16 +311,35 @@ impl SourceMap {
         name: impl Into<String>,
         bytes: Vec<u8>,
     ) -> Result<SourceId, SourceLoadError> {
-        let id = SourceId::new(self.files.len());
+        let id = self.next_id();
         let name = name.into();
         let resolved = resolve_source_path(name);
         let file = SourceFile::from_utf8(id, resolved, bytes)?;
-        Arc::make_mut(&mut self.files).push(file);
+        self.insert(file);
         Ok(id)
     }
 
+    /// Adds the files of `other` that this map lacks, keeping their ids.
+    pub fn include(&mut self, other: &SourceMap) {
+        if Arc::ptr_eq(&self.files, &other.files) {
+            return;
+        }
+        for file in other.files.iter() {
+            if self.get(file.id()).is_none() {
+                self.insert(file.clone());
+            }
+        }
+    }
+
     pub fn get(&self, id: SourceId) -> Option<&SourceFile> {
-        self.files.get(id.raw())
+        match self.files.get(id.raw()) {
+            Some(file) if file.id() == id => Some(file),
+            _ => self
+                .files
+                .binary_search_by_key(&id, SourceFile::id)
+                .ok()
+                .map(|index| &self.files[index]),
+        }
     }
 
     pub fn location(&self, source_id: SourceId, offset: usize) -> Option<SourceLocation> {

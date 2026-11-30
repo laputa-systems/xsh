@@ -1461,6 +1461,7 @@ struct ModuleTopLevelValues {
     dynamic_functions: Arc<FxHashMap<QualifiedName, super::DynamicFunction>>,
     export_signatures: Arc<FxHashMap<FunctionName, super::ModuleExportSignature>>,
     module_cache: Arc<FxHashMap<String, CachedModule>>,
+    sources: Arc<crate::source::SourceMap>,
 }
 
 type PreparedDynamicModules = std::sync::Mutex<FxHashMap<String, Arc<PreparedDynamicModule>>>;
@@ -7658,7 +7659,10 @@ impl Evaluator {
         if let (Some(cached), Some(current)) = (self.module_value_cache.get(&key), &current)
             && Arc::ptr_eq(&cached.prepared, current)
         {
-            return Ok(cached.record.clone());
+            let record = cached.record.clone();
+            let sources = cached.prepared.module_program.shared_sources();
+            self.include_sources(&sources);
+            return Ok(record);
         }
         self.expose_prepared_stdlib_implementations();
         if self.active_modules.iter().any(|active| active == &key) {
@@ -7678,6 +7682,7 @@ impl Evaluator {
                 prepared
             }
         };
+        self.include_sources(&prepared.module_program.shared_sources());
         let PreparedDynamicModule {
             export_callable_aliases,
             declarations,
@@ -7734,6 +7739,7 @@ impl Evaluator {
         self.profile_exit();
         self.active_modules.retain(|active| active != &key);
         let values = child_output.map_err(|error| error.with_span(span))?;
+        self.include_sources(&values.sources);
         self.indexed_dynamic_functions = values.dynamic_functions;
         self.dynamic_functions_revision = self.dynamic_functions_revision.wrapping_add(1);
         self.module_export_signatures = values.export_signatures;
@@ -7945,6 +7951,7 @@ impl Evaluator {
             dynamic_functions: Arc::clone(&self.indexed_dynamic_functions),
             export_signatures: Arc::clone(&self.module_export_signatures),
             module_cache: Arc::clone(&self.module_value_cache),
+            sources: Arc::clone(&self.sources),
         })
     }
 
