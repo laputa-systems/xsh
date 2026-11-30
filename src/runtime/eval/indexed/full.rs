@@ -51307,8 +51307,10 @@ pure apply_nested_write(container: Outer, n: Int) -> Int {
             "the intermediate field retains both optional boundaries");
         assert_eq!(decoder.derive_checked_expression_type(holder_read.raw() as usize).unwrap().as_ref(),
             inner_fields.get(&Name::intern("holder")), "the later field retains its stored optional type");
+        let bound = 1764 + program.store.semantic.type_count() * crate::sema::constraints::MAX_TYPE_DEPTH;
         let mut budget = verify_schemes::SchemeInstantiationBudget::new(&program.store);
-        assert!(budget.charge(1765).is_err(), "the unchanged fixture stays within its work bound");
+        assert!(budget.charge(bound).is_ok(), "the fixture's work bound covers its type pool");
+        assert!(budget.charge(1).is_err(), "the unchanged fixture stays within its work bound");
 
         let mut wrong_call_type = program.clone();
         let mut semantic = SemanticPoolBuilder::default();

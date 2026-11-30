@@ -331,7 +331,6 @@ impl SemanticPools {
         self.shape_fields.shrink_to_fit();
     }
 
-    #[cfg(test)]
     pub(super) fn type_count(&self) -> usize {
         self.type_tags.len()
     }

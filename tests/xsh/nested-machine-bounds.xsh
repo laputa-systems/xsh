@@ -259,3 +259,21 @@ print restored
   )?
   assert output.stderr == "", output.stderr
 }
+
+test deep_types_within_the_checker_limit_verify_and_run { |ctx|
+  var open = ""
+  var close = ""
+  for _ in range(0, 120) {
+    open += "["
+    close += "]"
+  }
+  let literal = test.expect(ctx, f"let w = {open}1{close}\nprint (w.len())\n", status: 0)?
+  assert literal.stdout == "1\n", literal.stderr
+  var source = "pure wrap(x) { [x] }\nlet v0 = 1\n"
+  for index in range(1, 251) {
+    source += f"let v{index} = wrap(v{index - 1})\n"
+  }
+  source += "print (v250.len())\n"
+  let chained = test.expect(ctx, source, status: 0)?
+  assert chained.stdout == "1\n", chained.stderr
+}
