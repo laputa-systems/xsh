@@ -1,5 +1,6 @@
 use crate::sema::types::Composite;
 use crate::runtime::eval::indexed::full::decode::ValueCheckView;
+use crate::runtime::eval::indexed::full::GuardedRecordSource;
 use super::{
     BTreeMap, BTreeSet, CheckedArgumentType, FullCallableContract, FullDecoder, FullStore, FullTag,
     IR_NONE, IrFunctionId, IrVerifyError, Name, SchemeInstantiationBudget, Type, TypeId, bounded,
@@ -1073,7 +1074,7 @@ impl ProducerPrefixContext<'_> {
         let Some(target) = decoder.checked_binding_path(instruction, charge)? else { return Ok(false) };
         let binding = self.evidence.binding(decoder.store, decoder.owner, instruction, target.0)?;
         charge(target.1.len())?;
-        let source = super::super::GuardedRecordSource { owner: decoder.owner, path: target.clone(), actual };
+        let source = GuardedRecordSource { owner: decoder.owner, path: target.clone(), actual };
         let proven = decoder.checked_declared_type_matches_narrowed_fact_with_optional_proof(
             target, actual, expected,
             &mut |target, payload, charge| {
@@ -1126,7 +1127,7 @@ impl ProducerPrefixContext<'_> {
                 { return Ok(true); }
             }
             let binding = self.evidence.binding(decoder.store, decoder.owner, source, target.0)?;
-            let proven_source = actual.map(|actual| super::super::GuardedRecordSource { owner: decoder.owner, path: target.clone(), actual });
+            let proven_source = actual.map(|actual| GuardedRecordSource { owner: decoder.owner, path: target.clone(), actual });
             self.evidence.optional_path_read_is_narrowed(decoder, source, target, checked, binding, Some(self), proven_source.as_ref(),
                 &mut |amount| self.evidence.work.borrow_mut().charge(amount))
         })()?;
