@@ -11,7 +11,7 @@ use std::sync::Arc;
 /// Types a map key or set element may have (SPEC 4.5), plus `Any`; a key view
 /// is only checked against these.
 const KEY_TYPES: [&str; 8] = ["any", "bool", "int", "uint", "str", "bytes", "duration", "path"];
-const KEY_ROWS: usize = 56;
+const KEY_ROWS: usize = 80;
 
 #[test]
 #[ignore = "manual Lean-generated production/model differential check"]
@@ -19,6 +19,7 @@ fn production_matches_lean_membership() {
     SymbolOwner::new().with_current(|| {
         let x = Name::intern("x");
         let y = Name::intern("y");
+        let bounded = |low, high, base| Type::bounded(crate::sema::validated::IntRange::new(low, high).expect("fixture bounds are ordered"), base).expect("fixture bounds fit their base");
         let types = vec![
             ("any", Type::Any), ("null", Type::Null), ("bool", Type::Bool),
             ("int", Type::Int), ("uint", Type::UInt), ("float", Type::Float),
@@ -49,6 +50,8 @@ fn production_matches_lean_membership() {
             ("set-str", Type::Set(Box::new(Type::Str))), ("set-bool", Type::Set(Box::new(Type::Bool))),
             ("result-list-int-str", Type::Result(Box::new(Type::List(Box::new(Type::Int))), Box::new(Type::Str))),
             ("union-list-map", Type::Union(vec![Type::List(Box::new(Type::Int)), Type::Map(Box::new(Type::Str), Box::new(Type::Int))])),
+            ("bounded-int-0-10", bounded(0, 10, Type::Int)), ("bounded-uint-1-5", bounded(1, 5, Type::UInt)),
+            ("list-bounded-0-10", Type::List(Box::new(bounded(0, 10, Type::Int)))),
         ];
         let key = || MapKey::Str(Arc::from("a"));
         let string = || Value::Str(Arc::from("a"));
@@ -95,10 +98,12 @@ fn production_matches_lean_membership() {
             ("set-path", Value::Set(BTreeSet::from([MapKey::Path(Arc::from(&b"a"[..]))]))),
             ("ok-list", Value::Result(ResultValue::Ok(Box::new(Value::List(vec![Value::Int(1)]))))),
             ("ok-list-wrong", Value::Result(ResultValue::Ok(Box::new(Value::List(vec![string()]))))),
+            ("five", Value::Int(5)), ("ten", Value::Int(10)), ("eleven", Value::Int(11)),
+            ("list-five", Value::List(vec![Value::Int(5)])), ("list-eleven", Value::List(vec![Value::Int(11)])),
         ];
         let lowered: Vec<_> = values.iter().map(|(_, value)| lowered_value_from_runtime_any(value).expect("fixture cannot be lowered")).collect();
-        assert_eq!(types.len(), 41);
-        assert_eq!(values.len(), 49);
+        assert_eq!(types.len(), 44);
+        assert_eq!(values.len(), 54);
         let path = std::env::var_os("XSH_MEMBERSHIP_CASES").expect("XSH_MEMBERSHIP_CASES is required");
         let mut lines = BufReader::new(std::fs::File::open(path).expect("cannot open membership corpus")).lines();
         assert_eq!(lines.next().expect("missing header").expect("invalid header"), "membership-v1");
@@ -107,7 +112,7 @@ fn production_matches_lean_membership() {
         let mut key_rows = 0;
         for line in lines {
             let line = line.expect("invalid corpus input");
-            assert!(count < 2009, "corpus exceeds bound");
+            assert!(count < 2376, "corpus exceeds bound");
             let fields: Vec<_> = line.split(' ').collect();
             assert_eq!(fields.len(), 3, "malformed row {}: {line}", count + 2);
             let ty = types.iter().find(|(name, _)| *name == fields[0]).expect("out-of-domain type");
@@ -128,7 +133,7 @@ fn production_matches_lean_membership() {
             }
             count += 1;
         }
-        assert_eq!(count, 2009, "incomplete corpus");
+        assert_eq!(count, 2376, "incomplete corpus");
         assert_eq!(key_rows, KEY_ROWS, "key view rows changed");
         println!("membership rows: {count}");
     });
