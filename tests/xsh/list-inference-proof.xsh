@@ -26,3 +26,27 @@ test test_inferred_lists_do_not_invent_unvalidated_any_fields { |ctx|
     assert output.stdout == ""
   }
 }
+
+test test_fresh_empty_list_push_takes_element_type_from_context { |ctx|
+  for source in [
+    r"""pure count(tasks: List[Int]) -> Int { tasks.len() }
+let input: Any = 1
+print ${count([].push(input))}
+""",
+    r"""let input: Any = 1
+let tasks: List[Int] = [].push(input)
+print ${tasks.len()}
+""",
+    r"""pure count(input: Any) -> Int { let tasks: List[Int] = [].push(input); tasks.len() }
+print ${count(1)}
+""",
+  ] {
+    test.expect(ctx, source, status: 2, stderr: ["[check.dynamic-boundary]"])?
+  }
+  let accepted = test.expect(ctx, r"""pure count(tasks: List[Int]) -> Int { tasks.len() }
+let input: Any = 1
+let opaque: List[Any] = [].push(input)
+print ${count([].push(3)) + opaque.len()}
+""", status: 0)?
+  assert accepted.stdout == "2\n", accepted.stdout
+}
