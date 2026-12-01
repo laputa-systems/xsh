@@ -922,8 +922,8 @@ fn global_bindings_by_namespace<'a>(declarations: &'a CompactDeclOutput, namespa
     for (id, declaration) in &declarations.bodies.resolved_bindings.declarations {
         if *id == BindingId::args() {
             for bindings in global_bindings.values_mut() { bindings.push((id, declaration)); }
-        } else if declaration.global {
-            if let Some(bindings) = global_bindings.get_mut(&declaration.namespace) { bindings.push((id, declaration)); }
+        } else if declaration.global && let Some(bindings) = global_bindings.get_mut(&declaration.namespace) {
+            bindings.push((id, declaration));
         }
     }
     global_bindings

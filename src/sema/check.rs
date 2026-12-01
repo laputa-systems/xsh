@@ -1538,55 +1538,6 @@ impl DeclarationInference {
     }
 }
 
-#[cfg(test)]
-mod declaration_inference_tests {
-    use super::{DeclarationInference, EffectDeclarationId, FunctionDeclarationId, PendingCallable, PendingFunctionSig, TypeAuthority};
-    use crate::source::{SourceId, Span};
-    use std::collections::BTreeMap;
-
-    fn pending_signature() -> PendingFunctionSig {
-        PendingFunctionSig {
-            kind: crate::sema::types::CallableKind::Pure,
-            exported: false,
-            effect_declaration: None,
-            is_alias: false,
-            definition: None,
-            definition_target: None,
-            solver_level: 1,
-            return_authority: TypeAuthority::Explicit,
-            body_checked: false,
-            constructor_instances: BTreeMap::new(),
-            callable: PendingCallable::Rejected,
-        }
-    }
-
-    #[test]
-    fn declaration_states_resolve_by_identity_and_iterate_in_identity_order() {
-        let owner = crate::symbol::SymbolOwner::new();
-        let body = |start| Span::new(SourceId::new(0), start, start + 1);
-        let ids = [
-            EffectDeclarationId { namespace: Some(owner.intern("zeta_declarations")), body: body(1) },
-            EffectDeclarationId { namespace: None, body: body(9) },
-            EffectDeclarationId { namespace: Some(owner.intern("alpha_declarations")), body: body(5) },
-            EffectDeclarationId { namespace: None, body: body(2) },
-            EffectDeclarationId { namespace: Some(owner.intern("alpha_declarations")), body: body(3) },
-        ].map(FunctionDeclarationId::new);
-        let mut inference = DeclarationInference::default();
-        for id in ids { inference.insert_pending(id, pending_signature()); }
-        let mut sorted = ids;
-        sorted.sort();
-        assert_eq!(inference.pending_entries().map(|(id, _)| id).collect::<Vec<_>>(), sorted);
-        for (level, signature) in inference.pending_iter_mut().enumerate() {
-            signature.solver_level = u32::try_from(level).unwrap() + 10;
-        }
-        for (level, id) in sorted.into_iter().enumerate() {
-            assert_eq!(inference.pending(id).map(PendingFunctionSig::solver_level), Some(u32::try_from(level).unwrap() + 10));
-            assert!(inference.checked(id).is_none());
-        }
-        let absent = FunctionDeclarationId::new(EffectDeclarationId { namespace: None, body: body(7) });
-        assert!(inference.pending(absent).is_none() && inference.pending_mut(absent).is_none() && inference.checked(absent).is_none());
-    }
-}
 
 #[derive(Clone, Debug)]
 pub struct TagVariantInfo {
@@ -3250,4 +3201,54 @@ fn byte_argument_main_with_statements(
     parameter.rest && parameter.default.is_none()
         && matches!(parameter_types.get(&program.arena.span(parameter.span)),
             Some(Type::List(item)) if item.as_ref() == &Type::Bytes)
+}
+
+#[cfg(test)]
+mod declaration_inference_tests {
+    use super::{DeclarationInference, EffectDeclarationId, FunctionDeclarationId, PendingCallable, PendingFunctionSig, TypeAuthority};
+    use crate::source::{SourceId, Span};
+    use std::collections::BTreeMap;
+
+    fn pending_signature() -> PendingFunctionSig {
+        PendingFunctionSig {
+            kind: crate::sema::types::CallableKind::Pure,
+            exported: false,
+            effect_declaration: None,
+            is_alias: false,
+            definition: None,
+            definition_target: None,
+            solver_level: 1,
+            return_authority: TypeAuthority::Explicit,
+            body_checked: false,
+            constructor_instances: BTreeMap::new(),
+            callable: PendingCallable::Rejected,
+        }
+    }
+
+    #[test]
+    fn declaration_states_resolve_by_identity_and_iterate_in_identity_order() {
+        let owner = crate::symbol::SymbolOwner::new();
+        let body = |start| Span::new(SourceId::new(0), start, start + 1);
+        let ids = [
+            EffectDeclarationId { namespace: Some(owner.intern("zeta_declarations")), body: body(1) },
+            EffectDeclarationId { namespace: None, body: body(9) },
+            EffectDeclarationId { namespace: Some(owner.intern("alpha_declarations")), body: body(5) },
+            EffectDeclarationId { namespace: None, body: body(2) },
+            EffectDeclarationId { namespace: Some(owner.intern("alpha_declarations")), body: body(3) },
+        ].map(FunctionDeclarationId::new);
+        let mut inference = DeclarationInference::default();
+        for id in ids { inference.insert_pending(id, pending_signature()); }
+        let mut sorted = ids;
+        sorted.sort();
+        assert_eq!(inference.pending_entries().map(|(id, _)| id).collect::<Vec<_>>(), sorted);
+        for (level, signature) in inference.pending_iter_mut().enumerate() {
+            signature.solver_level = u32::try_from(level).unwrap() + 10;
+        }
+        for (level, id) in sorted.into_iter().enumerate() {
+            assert_eq!(inference.pending(id).map(PendingFunctionSig::solver_level), Some(u32::try_from(level).unwrap() + 10));
+            assert!(inference.checked(id).is_none());
+        }
+        let absent = FunctionDeclarationId::new(EffectDeclarationId { namespace: None, body: body(7) });
+        assert!(inference.pending(absent).is_none() && inference.pending_mut(absent).is_none() && inference.checked(absent).is_none());
+    }
 }

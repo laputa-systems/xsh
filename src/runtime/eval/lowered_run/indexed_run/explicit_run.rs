@@ -2671,10 +2671,6 @@ fn take_consumed_receiver(
 }
 
 /// What one pull of a producer did.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "boxing producer state would allocate on every yielded or delegated item",
-)]
 pub(super) enum ProducerStep {
     /// The body reached a `yield`; the value is the pulled item and the frame
     /// state is the continuation.
@@ -2697,6 +2693,7 @@ pub(super) enum ProducerStep {
 pub(in crate::runtime::eval) struct FrameScratch {
     work: Vec<Vec<FrameWork>>,
     slot_scopes: Vec<Vec<u64>>,
+    #[expect(clippy::vec_box, reason = "reuses continuation allocations")]
     continuations: Vec<Box<FrameContinuation>>,
     empty_applications: PreparedInvocationBindings,
     /// A frame's block scopes and their defer offsets, taken when the frame
@@ -4562,10 +4559,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             if let Some(profile) = &mut self.evaluator.profile {
                 let text = execution.sources().span_text(definition_span).unwrap_or("");
                 let declared = text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|word| !word.is_empty()).take_while(|word| matches!(*word, "export" | "pure" | "proc" | "stream" | "optional")).any(|word| matches!(word, "pure" | "proc" | "stream"));
-                let function_name = declared.then(|| {
-                    let name = match function { LoweredFunctionKey::Name(name) => name, LoweredFunctionKey::Qualified(name) => name.member };
-                    name
-                });
+                let function_name = declared.then_some(match function { LoweredFunctionKey::Name(name) => name, LoweredFunctionKey::Qualified(name) => name.member });
                 profile.enter(crate::runtime::eval::SiteKey { kind, definition: Some(definition_span), call_site: Some(call_span), module: None, function_name });
             }
         }

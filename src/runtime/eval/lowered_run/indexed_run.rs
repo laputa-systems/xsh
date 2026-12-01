@@ -1981,15 +1981,14 @@ impl Evaluator {
                 self.pending_traceback = None;
                 return match self.eval_indexed_expr(execution, value.raw(), slots, call_span)? {
                     ControlFlow::Break(value) => Ok(ControlFlow::Break(value)),
-                    ControlFlow::Continue(value) => match {
+                    ControlFlow::Continue(value) => {
                         if self.coverage.is_some() { self.coverage_try(execution.sources(), span, &value); }
-                        self.indexed_question_value(value, span)?
-                    }
-                    {
-                        Ok(value) => Ok(ControlFlow::Continue(value)),
-                        // Statement consumers must distinguish propagation from lexical return.
-                        Err(value) => {
-                            Ok(self.preserve_lexical_expression_flow(StmtFlow::Propagate(value)))
+                        match self.indexed_question_value(value, span)? {
+                            Ok(value) => Ok(ControlFlow::Continue(value)),
+                            // Statement consumers must distinguish propagation from lexical return.
+                            Err(value) => {
+                                Ok(self.preserve_lexical_expression_flow(StmtFlow::Propagate(value)))
+                            }
                         }
                     },
                 };

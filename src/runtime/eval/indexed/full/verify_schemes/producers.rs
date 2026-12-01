@@ -202,7 +202,7 @@ pub(in crate::runtime::eval::indexed::full) struct GroundProducerIndex {
     binding_writers: Vec<Option<(usize, usize, u32)>>,
     storage_writers: BTreeMap<u32, Vec<StorageWriter>>,
     module_exports: BTreeMap<u32, Vec<(Name, u32)>>,
-    function_signatures: Option<Arc<super::super::FunctionSignatureIndex>>,
+    function_signatures: Option<Rc<super::super::FunctionSignatureIndex>>,
     work: Option<Rc<RefCell<SchemeInstantiationBudget>>>,
 }
 
@@ -8440,10 +8440,9 @@ impl<'a> ProducerProof<'a> {
                     self.slot(decoder.owner, instruction, slot, ty)?;
                 }
                 // Execution expects `crate::arith::checked_int_binary` to decide the row.
-                schema::IntView::Binary { op, .. } => {
-                    if !matches!(op, super::super::BinaryOp::Add | super::super::BinaryOp::Sub | super::super::BinaryOp::Mul | super::super::BinaryOp::Div | super::super::BinaryOp::Rem) {
-                        return Err(IrVerifyError::new("integer binary row has a non-arithmetic operator"));
-                    }
+                schema::IntView::Binary { op, .. }
+                    if !matches!(op, super::super::BinaryOp::Add | super::super::BinaryOp::Sub | super::super::BinaryOp::Mul | super::super::BinaryOp::Div | super::super::BinaryOp::Rem) => {
+                    return Err(IrVerifyError::new("integer binary row has a non-arithmetic operator"));
                 }
                 _ => {}
             },

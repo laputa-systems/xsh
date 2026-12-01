@@ -1416,14 +1416,13 @@ fn tty_path_for(id: &str, invocation: &ProcessInvocation, test_host: bool) -> Pa
     if id.contains('/') {
         return PathBuf::from(id);
     }
-    if test_host {
-        if let Some(directory) = invocation
-            .env
-            .get(b"XSH_UNIX_TTY_DIR".as_slice())
-            .or_else(|| invocation.env.get(b"SEED_INIT_TTY_DIR".as_slice()))
-        {
-            return PathBuf::from(os_string_from_bytes(directory)).join(id);
-        }
+    if test_host
+        && let Some(directory) = invocation
+        .env
+        .get(b"XSH_UNIX_TTY_DIR".as_slice())
+        .or_else(|| invocation.env.get(b"SEED_INIT_TTY_DIR".as_slice()))
+    {
+        return PathBuf::from(os_string_from_bytes(directory)).join(id);
     }
     PathBuf::from("/dev").join(id)
 }

@@ -4306,13 +4306,12 @@ impl Checker {
                         binding.latent_stream_error
                     })
             });
-            if may_error {
-                if let Some(scope) = self.scopes.iter().rposition(|scope| scope.contains_key(name))
-                    && self.scopes[scope].get(name).is_some_and(|binding| binding.proof.same_binding(&initial.proof) && !binding.latent_stream_error)
-                    && let Some(binding) = self.scopes[scope].get_mut(name)
-                {
-                    binding.latent_stream_error = true;
-                }
+            if may_error
+                && let Some(scope) = self.scopes.iter().rposition(|scope| scope.contains_key(name))
+                && self.scopes[scope].get(name).is_some_and(|binding| binding.proof.same_binding(&initial.proof) && !binding.latent_stream_error)
+                && let Some(binding) = self.scopes[scope].get_mut(name)
+            {
+                binding.latent_stream_error = true;
             }
         }
         let mut facts = Vec::new();

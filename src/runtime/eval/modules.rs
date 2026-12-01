@@ -171,9 +171,7 @@ pub(super) fn intercept_test_host_call(
     args: RecordMap,
     span: Span,
 ) -> Option<Value> {
-    let Some(mocks) = evaluator.test_mocks.get_mut(op) else {
-        return None;
-    };
+    let mocks = evaluator.test_mocks.get_mut(op)?;
     evaluator.test_calls.push(TestCall {
         op: op.to_string(),
         args: args.clone(),

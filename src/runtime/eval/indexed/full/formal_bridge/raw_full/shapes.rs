@@ -386,7 +386,7 @@ pub(super) fn semantic_symbol_positions(tables: &RawSemanticTables) -> Result<Ve
 }
 
 impl SemanticSymbol {
-    pub(super) fn word<'a>(self, tables: &'a mut RawSemanticTables) -> &'a mut u32 {
+    pub(super) fn word(self, tables: &mut RawSemanticTables) -> &mut u32 {
         match self {
             Self::TypeLhs(index) => &mut tables.type_data[index].lhs,
             Self::TypeRhs(index) => &mut tables.type_data[index].rhs,

@@ -310,6 +310,29 @@ impl ExpressionSpans {
     }
 }
 
+
+#[cfg(test)]
+impl std::ops::Index<&Span> for ExpressionTypes {
+    type Output = super::Type;
+    fn index(&self, span: &Span) -> &Self::Output { self.get(span).expect("expression type not found") }
+}
+
+#[cfg(test)]
+impl ExpressionTypes {
+    pub(super) fn len(&self) -> usize {
+        self.active.iter().filter(|&&slot| self.value(slot as usize).is_some()).count() + self.other.len()
+    }
+}
+
+#[cfg(test)]
+impl From<std::collections::BTreeMap<Span, super::Type>> for ExpressionTypes {
+    fn from(other: std::collections::BTreeMap<Span, super::Type>) -> Self {
+        let mut result = Self::default();
+        for (span, ty) in other { result.insert(span, ty); }
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,27 +482,5 @@ mod tests {
         facts.remove(&program.arena.expr_span(condition));
         facts.insert_expr(&program, condition, super::super::Type::Bool);
         assert_eq!(facts.into_map().len(), 1);
-    }
-}
-
-#[cfg(test)]
-impl std::ops::Index<&Span> for ExpressionTypes {
-    type Output = super::Type;
-    fn index(&self, span: &Span) -> &Self::Output { self.get(span).expect("expression type not found") }
-}
-
-#[cfg(test)]
-impl ExpressionTypes {
-    pub(super) fn len(&self) -> usize {
-        self.active.iter().filter(|&&slot| self.value(slot as usize).is_some()).count() + self.other.len()
-    }
-}
-
-#[cfg(test)]
-impl From<std::collections::BTreeMap<Span, super::Type>> for ExpressionTypes {
-    fn from(other: std::collections::BTreeMap<Span, super::Type>) -> Self {
-        let mut result = Self::default();
-        for (span, ty) in other { result.insert(span, ty); }
-        result
     }
 }
