@@ -304,6 +304,12 @@ A test whose fixture needs a facility macOS lacks skips with the facility's
 name, through `core/tests/support/requires.xsh` or the
 `system.uname()?.sysname != "Linux"` idiom. Linux runs every such test.
 
+SQLite's native gate passed all 20 cases with zero skips on macOS arm64 at
+`1c7184014`. Run it with
+`cargo dev gate --case native-tests/xsh/stdlib/sqlite.xsh`. The
+[settings example](../examples/sqlite-settings.xsh) exercises commit and
+rollback against a database opened by the bundled engine.
+
 The latest complete run on m1-max (2026-11-19, `4704619ba`) ran 15,805
 tests: 14,479 passed, 1,320 skipped with named limitations, and 6 failed. The
 host was shared, with a load average above 20 throughout. The tty, sparse-copy,
