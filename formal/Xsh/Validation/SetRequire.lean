@@ -1,6 +1,5 @@
 import Xsh.Collections.KeyOrder
 import Xsh.Values.OrderedSet
-import Lean.Elab.Tactic.Omega
 
 /-!
 An independent finite model of `.require(Set[T])`. A finite ordinal indexes
