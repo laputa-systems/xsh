@@ -12,17 +12,13 @@ def generateScopedFunctionBody (fuel : Nat) (unit : SourceUnit) (declaration : N
   pure nodes
 
 def actualScopedCheckDecoded (unit : SourceUnit) (facts : ScopedFactsDocument) (scopes : List (SourceSite × List Nat)) : Except ValidationError Substitution := do
-  let some intName := sourceName unit.names "Int" | throw .mismatch
-  let some boolName := sourceName unit.names "Bool" | throw .mismatch
-  let some stringName := sourceName unit.names "Str" | throw .mismatch
-  let some resultName := sourceName unit.names "Result" | throw .mismatch
+  let some names := sourceTypeNames unit | throw .mismatch
   let some valueName := sourceName unit.names "value" | throw .mismatch
   let typeVar : Variable := ⟨0, .value⟩
   let completion : Variable := ⟨1, .value⟩
   let input : BinderId := ⟨⟨0, by decide⟩⟩
   let localBinder : BinderId := ⟨⟨1, by decide⟩⟩
   let parameters : List Binding := [⟨valueName, input, .immutable, ⟨[], .variable typeVar, []⟩⟩]
-  let names : TypeNames := ⟨intName, boolName, stringName, resultName⟩
   let candidate ← generateScopedFunctionBody 128 unit 0 names parameters (.variable typeVar)
   let ordered : List Constraint := [.equal (.variable completion) (.primitive .unit),
     .equal (.variable typeVar) (.variable typeVar), .store (.variable typeVar) (.variable typeVar)]

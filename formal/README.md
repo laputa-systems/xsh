@@ -1924,8 +1924,12 @@ derived machine equals its earlier hand-written one, and forged arguments,
 instantiations, roles, sites, targets and indices are rejected. For the scoped mutable-local fixture, Lean generates the executable body from the
 admitted declaration and checks those nodes against the published facts. Replacing
 the assigned parameter with `false` produces a Boolean node and the original facts
-fail validation. The store certificate and function-table entry are still
-supplied explicitly. The published Int call grounds the generated body and
+fail validation. Lean builds the function entry from the generated body, published
+parameter list and scheme, and the substitution returned by validation. For every
+entry this checker accepts, its nodes type-check under every well-sorted
+substitution satisfying the published requirements. The scoped execution proof
+still supplies the store certificate and ordered constraint derivation. The
+published Int call grounds the generated body and
 closes its storage tag. Its source-selected literal argument initializes a
 typed invocation whose finite model executions preserve typing, exclude internal
 faults, and retain safe progress. Rust execution correspondence remains open.
