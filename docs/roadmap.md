@@ -15,7 +15,8 @@ This is the single plan for this repository: all current and future work, and th
 - The scalar producer regression for XSH-203 passed the pinned Linux gate with integer, string, Boolean and path literals and a computed integer. SQL1 passed its macOS arm64 qualification.
 - XSH-204 passed all 59 pinned Linux module tests. Exported record and list callbacks retain their own generation across reload. A generalized helper satisfies a concrete callable field when its owning module has already checked that instance. XSH-207 tracks raw generalized exports that would need cross-program specialization.
 - The Darwin direct spawn path passed all 1,829 selected macOS runtime cases. It uses the kernel's close-on-exec default and preserves the caller's signal mask and selected standard streams. XSH-198 remains open for launches with child hooks or physically absent standard descriptors.
-- Continue the `TODO.md` queue. XSH-206 tracks a callable-map verifier failure that reproduces without module loading. XSH-185 records why tracking named calls alone misses writes through an erased callable.
+- XSH-206 passed the pinned Linux callable-map case and both focused verifier controls for an invalid empty factory and a forged callable element type.
+- Continue the `TODO.md` queue. XSH-185 records why tracking named calls alone misses writes through an erased callable.
 
 ## Charter
 
