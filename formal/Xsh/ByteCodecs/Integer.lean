@@ -1,4 +1,3 @@
-import Lean.Elab.Tactic.Omega
 import Xsh.Values.Scalars
 
 /-!

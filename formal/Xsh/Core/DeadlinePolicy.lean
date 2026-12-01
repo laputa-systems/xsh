@@ -1,5 +1,4 @@
 import Init.Data.List.MinMaxOn
-import Lean.Elab.Tactic.Omega
 
 namespace Xsh.Core.DeadlinePolicy
 
