@@ -3281,19 +3281,19 @@ pub(crate) struct ScopedProducerContext {
     env: Option<RuntimeEnv>,
 }
 
-#[derive(Clone, Debug)]
-enum RuntimeEnv {
-    Inherited,
-    Snapshot(BTreeMap<Vec<u8>, Vec<u8>>),
+#[derive(Clone, Debug, Default)]
+struct RuntimeEnv {
+    values: Option<BTreeMap<Vec<u8>, Vec<u8>>>,
+    par_map_depth: usize,
 }
 
 impl RuntimeEnv {
     fn inherited() -> Self {
-        Self::Inherited
+        Self::default()
     }
 
     fn from_snapshot(env: BTreeMap<Vec<u8>, Vec<u8>>) -> Self {
-        Self::Snapshot(env)
+        Self { values: Some(env), par_map_depth: 0 }
     }
 
     fn snapshot(&mut self) -> &BTreeMap<Vec<u8>, Vec<u8>> {
@@ -3301,14 +3301,7 @@ impl RuntimeEnv {
     }
 
     fn snapshot_mut(&mut self) -> &mut BTreeMap<Vec<u8>, Vec<u8>> {
-        match self {
-            Self::Inherited => *self = Self::Snapshot(initial_env()),
-            Self::Snapshot(_) => {}
-        }
-        match self {
-            Self::Inherited => unreachable!("runtime env snapshot was initialized"),
-            Self::Snapshot(env) => env,
-        }
+        self.values.get_or_insert_with(initial_env)
     }
 
     fn snapshot_clone(&mut self) -> BTreeMap<Vec<u8>, Vec<u8>> {
@@ -3316,11 +3309,11 @@ impl RuntimeEnv {
     }
 
     fn get_owned(&self, key: &[u8]) -> Option<Vec<u8>> {
-        match self {
-            Self::Inherited if route_witness::is_harness_control_env_name_bytes(key) => None,
-            Self::Inherited => std::env::var_os(OsStr::from_bytes(key))
+        match &self.values {
+            None if route_witness::is_harness_control_env_name_bytes(key) => None,
+            None => std::env::var_os(OsStr::from_bytes(key))
                 .map(|value| value.as_os_str().as_bytes().to_vec()),
-            Self::Snapshot(env) => env.get(key).cloned(),
+            Some(env) => env.get(key).cloned(),
         }
     }
 
@@ -3338,10 +3331,35 @@ impl RuntimeEnv {
     }
 
     fn into_snapshot(self) -> BTreeMap<Vec<u8>, Vec<u8>> {
-        match self {
-            Self::Inherited => initial_env(),
-            Self::Snapshot(env) => env,
+        self.values.unwrap_or_else(initial_env)
+    }
+}
+
+struct ParMapItemGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for ParMapItemGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Evaluator {
+    fn par_map_depth(&self) -> usize {
+        self.par_map_depth.as_ref().map_or(0, |depth| depth.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn enter_par_map_item(&mut self) -> ParMapItemGuard {
+        let depth = self.par_map_depth.get_or_insert_with(Arc::default);
+        depth.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ParMapItemGuard(Arc::clone(depth))
+    }
+
+    fn check_env_write(&self, span: Span) -> Result<(), RuntimeError> {
+        if self.par_map_depth() > self.env.par_map_depth {
+            return Err(RuntimeError::new("par-map-captured-write",
+                "a par-map callback cannot write its caller's environment").with_span(span));
         }
+        Ok(())
     }
 }
 
@@ -3459,6 +3477,7 @@ pub struct Evaluator {
     signal_state: EvaluatorSignalState,
     /// Non-forced shutdown stops ordinary work but lets registered cleanup finish.
     cleanup_depth: usize,
+    par_map_depth: Option<Arc<std::sync::atomic::AtomicUsize>>,
     /// Native machine activations share a depth across recursively entered work.
     frame_machine_depth: Arc<std::sync::atomic::AtomicUsize>,
     /// The frame engine's reusable scratch vectors.
@@ -3592,6 +3611,7 @@ fn coverage_count(coverage: &CoverageCounts, sources: &SourceMap, span: Span, ou
 }
 
 struct LoweredSharedState {
+    par_map_depth: usize,
     /// The `within` scopes open where the workers were started. A worker
     /// obeys them too, and its timeout error unwinds in the evaluator that
     /// owns the scope.
@@ -3926,6 +3946,7 @@ impl Evaluator {
             owned_scope_counts: FxHashMap::default(),
             signal_state: EvaluatorSignalState::default(),
             cleanup_depth: 0,
+            par_map_depth: None,
             frame_machine_depth: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             frame_scratch:
                 crate::runtime::eval::lowered_run::indexed_run::explicit_run::FrameScratch::default(
@@ -4174,6 +4195,7 @@ impl Evaluator {
 
     fn lowered_shared_state(&self) -> Arc<LoweredSharedState> {
         Arc::new(LoweredSharedState {
+            par_map_depth: self.par_map_depth(),
             within_deadlines: self.within_deadlines.clone(),
             sources: self.sources.clone(),
             coverage: self.coverage.clone(),
@@ -4298,6 +4320,7 @@ impl Evaluator {
             owned_scope_counts: FxHashMap::default(),
             signal_state: EvaluatorSignalState::default(),
             cleanup_depth: 0,
+            par_map_depth: (shared.par_map_depth > 0).then(|| Arc::new(shared.par_map_depth.into())),
             frame_machine_depth: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             frame_scratch:
                 crate::runtime::eval::lowered_run::indexed_run::explicit_run::FrameScratch::default(

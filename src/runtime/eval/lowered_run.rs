@@ -6107,6 +6107,7 @@ impl Evaluator {
                 let value = values.pop().expect("checked value length");
                 let name = lowered_str_arg_owned(values.pop(), "", "env", span)?;
                 let value = value_to_env_bytes(value.into_value(), span)?;
+                self.check_env_write(span)?;
                 self.env.insert(name.into_bytes(), value);
                 LoweredValue::Unit
             }
@@ -6927,7 +6928,7 @@ impl Evaluator {
     fn lowered_set_env_path_entries(
         &mut self,
         entries: &[PathValue],
-        _span: Span,
+        span: Span,
     ) -> Result<(), RuntimeError> {
         let pathbufs: Vec<PathBuf> = entries.iter().map(pathbuf_from_path_value).collect();
         let value = std::env::join_paths(&pathbufs)
@@ -6935,6 +6936,7 @@ impl Evaluator {
             .as_os_str()
             .as_bytes()
             .to_vec();
+        self.check_env_write(span)?;
         self.env.insert(b"PATH".to_vec(), value);
         Ok(())
     }
@@ -7735,6 +7737,7 @@ impl Evaluator {
         self.active_modules.push(key.clone());
         let mut child = Evaluator::new_lowered_worker(harvest);
         child.cwd = self.cwd.clone();
+        child.par_map_depth = self.par_map_depth.clone();
         child.env = self.env.clone();
         child.binding_values = Arc::clone(&self.binding_values);
         child.binding_namespace_leases = self.binding_namespace_leases.clone();

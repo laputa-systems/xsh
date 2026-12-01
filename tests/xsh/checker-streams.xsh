@@ -372,6 +372,16 @@ test test_checker_list_splice_errors_cover_the_original_splice_span { |ctx|
 test test_checker_rejects_par_map_writes_to_captured_bindings { |ctx|
   expect_rejected(
     ctx,
+    "let y = [1] |> par-map { |item| e\"XSH_PAR_MAP_WRITE\" = \"outside\"; item }\n",
+    ["check.par-map-captured-write"],
+  )
+  expect_rejected(
+    ctx,
+    "var shared = 0\nlet y = [1, 2] |> par-map { |item|\n  proc local() { shared += 1 }\n  item\n}\n",
+    ["check.par-map-captured-write"],
+  )
+  expect_rejected(
+    ctx,
     "var b = 0\nlet y = [1, 2, 7] |> par-map { b += 1; . } |> collect()\n",
     ["check.par-map-captured-write"],
   )

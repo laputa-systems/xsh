@@ -54,6 +54,7 @@ impl Evaluator {
         item: LoweredValue,
         span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
+        let _guard = self.enter_par_map_item();
         slots[slot] = item;
         let item_result = if let Some(body) = body {
             match self.eval_indexed_statement_block(execution, body, slots, span) {

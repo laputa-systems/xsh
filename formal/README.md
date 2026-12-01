@@ -1139,10 +1139,12 @@ files record finite conformance evidence against the L1 verification binary.
 due on normal exit. These examples are finite evidence, not universal
 refinement of the binary.
 
-`l1-par-map` records the called-procedure disagreement in XSH-185: the
-single-worker run retains three writes while the two-worker run loses them;
-both retain the first two mapped values in input order. Captured-write
-isolation is outside PAR-BOUND's scope; XSH-185 tracks that runtime defect.
+`l1-par-map` records the historical L1 binary's called-procedure disagreement:
+the single-worker run retained three writes and the two-worker run lost them.
+The current runtime rejects an attempted captured write on both routes.
+`tests/xsh/par-map-result.xsh` exercises the runtime rule. PAR-BOUND covers
+worker bounds and order.
+
 `l1-producer-env` records the XSH-184 disagreement on the historical L1 binary.
 The model shares the environment and omits private `env` scopes. The producer
 cases in `tests/xsh/context-scopes.xsh` exercise the current scope rule.
