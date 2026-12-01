@@ -1462,6 +1462,10 @@ paths, and an `fp"..."` literal written where no `RelPath` is expected is a
 replaces the final extension, and the empty string removes it. An extension
 containing `/` or NUL is rejected with `path-extension`.
 
+`p.relative_to(base)` returns the remainder after a matching whole-component
+prefix as a plain `Path`, or `.` when the remainder is empty. If the prefix
+does not match, it returns `p` unchanged. This is a lexical operation.
+
 `p.strip_prefix(root)` on any `Path` returns `Result[RelPath]`: what is left
 of `p` beneath `root`, and `.` when `p` equals `root`. It is the operation
 that turns a path found under a directory into one that can be replayed
@@ -5594,6 +5598,9 @@ Contracts worth knowing without consulting the reference:
 - `net.pool` `idle_timeout` and every HTTP request timeout (`timeout`,
   `dns_timeout`, `connect_timeout`, `tls_timeout`, `headers_timeout`, and
   `body_idle_timeout`) must be positive.
+- HTTP requests from the `net` module send `User-Agent: xsh/<version>` by
+  default. A supplied `User-Agent` header replaces the default regardless of
+  the header name's case.
 - `net.request`, `net.download` and `net.upload` follow up to `redirects`
   redirects (default 3). `redirect_limit: "return"` makes a redirect they will
   not follow the result instead of a `NetError.Redirect` failure, so a caller

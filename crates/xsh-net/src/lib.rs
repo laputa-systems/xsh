@@ -8,6 +8,7 @@ use h12tiny_client::{
     Protocol as H12Protocol, RequestOptions as H12RequestOptions, TcpConnected, TcpDialFuture, TcpDialer,
 };
 use http::{Request, Response};
+use http::header::{HeaderValue, USER_AGENT};
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use rustc_hash::FxHashSet;
@@ -1147,6 +1148,10 @@ fn h12_request(request: &HttpRequest) -> NetResult<Request<Full<Bytes>>> {
     }
     if !request.body.is_empty() && !has_content_length {
         builder = builder.header("Content-Length", request.body.len());
+    }
+    if let Some(headers) = builder.headers_mut() {
+        headers.entry(USER_AGENT)
+            .or_insert(HeaderValue::from_static(concat!("xsh/", env!("CARGO_PKG_VERSION"))));
     }
     builder
         .body(Full::new(Bytes::copy_from_slice(&request.body)))

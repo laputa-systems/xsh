@@ -207,6 +207,7 @@ pub const CORE_LANGUAGE_ITEMS: &[&str] = &[
     "source-files",
     "comments",
     "statements",
+    "parentheses",
     "assertions",
     "membership",
     "assert",
@@ -845,6 +846,10 @@ fn core_doc(item: &str) -> ReferenceDoc {
         "statements" => (
             "Defines statement sequencing and result propagation.",
             "Checked statement position asserts Bool values and propagates Result[Unit] failures. Value position preserves Bool values; exhaustive if/match tails and their lexical multi-statement branches can supply function and callback values.",
+        ),
+        "parentheses" => (
+            "Groups expressions where parentheses change how the program parses.",
+            "Write `total += size + 1`. The checker rejects `total += (size + 1)` with `check.redundant-parens` and accepts `total += (size + 1) * 2` because the parentheses change precedence.",
         ),
         "compatibility-vocabulary" => (
             "Exposes one canonical spelling for exact compatibility aliases.",
