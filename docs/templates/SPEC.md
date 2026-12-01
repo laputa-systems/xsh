@@ -1126,7 +1126,8 @@ accepts any effects. Statically imported modules satisfy contracts directly;
 `module.load` values are checked when `.require(Contract)` runs. Streams are
 not contract members. Loading the same file again returns the same exports
 while the module and its imports are unchanged on disk, and reloads it once
-they change.
+they change. Previously returned exports keep the code and captured values of
+the version that produced them.
 
 A failed `.require(Contract)` on a module reports every violation in one
 error, not only the first. Its message names each missing required export

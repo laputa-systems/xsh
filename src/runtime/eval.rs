@@ -680,6 +680,7 @@ struct PrunedBindings {
 
 #[derive(Clone, Default)]
 pub(super) struct BindingNamespaceLeases {
+    generation_revision: Arc<std::sync::atomic::AtomicU64>,
     active: Arc<Mutex<FxHashMap<u64, usize>>>,
 }
 
@@ -750,8 +751,20 @@ struct RegisteredIndexedSignalBody {
     slot_count: usize,
 }
 
+pub(in crate::runtime) struct ModuleGeneration {
+    _lease: BindingNamespaceLease,
+    revision: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Drop for ModuleGeneration {
+    fn drop(&mut self) {
+        self.revision.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
 #[derive(Clone)]
 struct DynamicFunction {
+    generation: Option<std::sync::Weak<ModuleGeneration>>,
     program: Arc<FullProgram>,
     function: LoweredFunctionKey,
     kind: CallableKind,
@@ -3352,6 +3365,7 @@ pub struct Evaluator {
     binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
     binding_keys_revision: u64,
     dynamic_functions_revision: u64,
+    pruned_generation_revision: u64,
     prunable_binding_namespaces: FxHashSet<u64>,
     pruned_bindings: Option<PrunedBindings>,
     binding_namespace_leases: BindingNamespaceLeases,
@@ -3845,6 +3859,7 @@ impl Evaluator {
             binding_values: Arc::new(FxHashMap::default()),
             binding_keys_revision: 0,
             dynamic_functions_revision: 0,
+            pruned_generation_revision: 0,
             prunable_binding_namespaces: FxHashSet::default(),
             pruned_bindings: None,
             binding_namespace_leases: BindingNamespaceLeases::default(),
@@ -4203,6 +4218,7 @@ impl Evaluator {
             binding_values: shared.binding_values.clone(),
             binding_keys_revision: 0,
             dynamic_functions_revision: 0,
+            pruned_generation_revision: 0,
             prunable_binding_namespaces: FxHashSet::default(),
             pruned_bindings: None,
             binding_namespace_leases: shared.binding_namespace_leases.clone(),
@@ -7067,6 +7083,20 @@ impl Evaluator {
     }
 
     fn prune_binding_values(&mut self) {
+        let generation_revision = self.binding_namespace_leases.generation_revision.load(std::sync::atomic::Ordering::Acquire);
+        if generation_revision != self.pruned_generation_revision {
+            self.pruned_generation_revision = generation_revision;
+            let dead_functions: Vec<_> = self.indexed_dynamic_functions.iter()
+                .filter_map(|(&name, function)| function.generation.as_ref()
+                    .filter(|generation| generation.strong_count() == 0).map(|_| name))
+                .collect();
+            if !dead_functions.is_empty() {
+                let functions = self.dynamic_functions_mut();
+                for name in &dead_functions { functions.remove(name); }
+                let signatures = Arc::make_mut(&mut self.module_export_signatures);
+                for name in dead_functions { signatures.remove(&FunctionName::qualified(name)); }
+            }
+        }
         let program_namespace = self.indexed_program.as_ref().map(|program| program.binding_namespace());
         let current = self.pruned_bindings.as_ref().is_some_and(|pruned| {
             pruned.keys_revision == self.binding_keys_revision
