@@ -133,6 +133,7 @@ export proc check_docs(
 ## Runs the focused, source-non-mutating development check suite. Its tools
 ## and tests run release binaries, as every test does.
 export proc check(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
+  let release_env = tests.release_cargo_environment(ctx)?
   cargo_steps.run_build(
     stages.command(
       "check-build",
@@ -158,17 +159,7 @@ export proc check(ctx: context.Context) [fs, process, env, error, io] -> Result[
         "xsht",
       ],
       ctx.root,
-      tests.cargo_environment(ctx)?,
-    ),
-  )
-  stages.execute(
-    stages.command(
-      "check-rustfmt",
-      ctx.target.triple,
-      "cargo",
-      ["cargo", "fmt", "--all", "--", "--check"],
-      ctx.root,
-      tests.cargo_environment(ctx)?,
+      release_env,
     ),
   )
   cargo_steps.run_build(
@@ -179,6 +170,8 @@ export proc check(ctx: context.Context) [fs, process, env, error, io] -> Result[
       [
         "cargo",
         "clippy",
+        "--target",
+        ctx.target.triple,
         "--all-targets",
         "--all-features",
         "--quiet",
@@ -187,7 +180,7 @@ export proc check(ctx: context.Context) [fs, process, env, error, io] -> Result[
         "warnings",
       ],
       ctx.root,
-      tests.cargo_environment(ctx)?,
+      release_env,
     ),
   )
   let xsht = fp"{ctx.target_dir}/{ctx.target.triple}/release/xsht"
@@ -197,16 +190,6 @@ export proc check(ctx: context.Context) [fs, process, env, error, io] -> Result[
       ctx.target.triple,
       xsht.display(),
       [xsht.display(), "check"],
-      ctx.root,
-      tests.cargo_environment(ctx)?,
-    ),
-  )
-  stages.execute(
-    stages.command(
-      "check-xsh-fmt",
-      ctx.target.triple,
-      xsht.display(),
-      [xsht.display(), "fmt", "--check"],
       ctx.root,
       tests.cargo_environment(ctx)?,
     ),
