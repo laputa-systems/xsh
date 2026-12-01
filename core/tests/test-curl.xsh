@@ -1,5 +1,5 @@
-use core.tests.support.http_tls
 use core.lib.http_transfer
+use core.tests.support.http_tls
 
 type Ran = {status: Int, stdout: Str, stderr: Str, dir: Path}
 type Server = {base: Str, handle: ProcessHandle}
