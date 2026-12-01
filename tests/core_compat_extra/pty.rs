@@ -19,13 +19,14 @@ impl Terminal {
     fn new(rows: u16, columns: u16) -> Self {
         let mut master = -1;
         let mut slave = -1;
-        let size = libc::winsize {
+        let mut size = libc::winsize {
             ws_row: rows, ws_col: columns,
             ws_xpixel: columns * 8, ws_ypixel: rows * 10,
         };
+        let size_ptr = &raw mut size;
         assert_eq!(
-            // SAFETY: Both descriptors and the window size are initialized and valid for the call.
-            unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &size) },
+            // SAFETY: Descriptor out-pointers are writable, size is initialized, and the optional pointers can be null.
+            unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), size_ptr) },
             0, "open terminal: {}", std::io::Error::last_os_error());
         let terminal = Self {
             master: unsafe { File::from_raw_fd(master) },
