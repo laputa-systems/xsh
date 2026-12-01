@@ -13312,7 +13312,11 @@ impl<'a> FullDecoder<'a> {
                 }
             }
             schema::ExprView::ModuleCall { op, .. } => {
-                if Self::registered_api_operation_return_type(op)? != ty {
+                if Self::registered_api_operation_return_type(op)? != ty
+                    && !(fact.function_ref().is_none()
+                        && matches!(ty, Type::Map(_, _) | Type::Set(_))
+                        && self.is_empty_collection_module_call(instruction, &ty)?)
+                {
                     return Err(IrVerifyError::new(
                         "checked module call result disagrees with its registry signature",
                     ));
