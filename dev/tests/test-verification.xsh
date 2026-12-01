@@ -1,6 +1,7 @@
 use context
 use dist as distributions
 use fixtures
+use stage as stages
 use verify
 
 pure verification_context(root: Path, profile = "dist") -> Result[context.Context] {
@@ -49,6 +50,50 @@ test test_binary_verification_rejects_missing_and_non_elf_products { |ctx|
   match verify.binary(verify_ctx, "xsh", false) {
     Ok(_) => test.fail("non-ELF product passed verification")
     Err(error) => assert "StageError.Failed" in error.message, error.message
+  }
+}
+
+test test_shipped_seams_accept_only_the_unresolved_test_module_diagnostic { |ctx|
+  let root = test.temp_dir(ctx, name: "verify-seams-expected")?
+  let verify_ctx = verification_context(root)?
+  let product = fp"{root}/target/x86_64-unknown-linux-musl/dist/xsh"
+  product.parent().mkdir()
+  write_fake_tool(
+    product,
+    ctx.xsh_bin,
+    """let script = Path(args[0]).read_text()?
+if "native test host" in script {
+  eprint "err[check.unresolved-name]: unresolved name `test`"
+  exit 2
+}
+print "0"
+""",
+  )
+
+  verify.verify_shipped_seams(verify_ctx)?
+}
+
+test test_shipped_seams_reject_an_unrelated_diagnostic_mentioning_test { |ctx|
+  let root = test.temp_dir(ctx, name: "verify-seams-unrelated")?
+  let verify_ctx = verification_context(root)?
+  let product = fp"{root}/target/x86_64-unknown-linux-musl/dist/xsh"
+  product.parent().mkdir()
+  write_fake_tool(
+    product,
+    ctx.xsh_bin,
+    """let script = Path(args[0]).read_text()?
+if "native test host" in script {
+  eprint "err[check.unexpected]: the test fixture could not load"
+  exit 2
+}
+print "0"
+""",
+  )
+
+  match verify.verify_shipped_seams(verify_ctx) {
+    Ok(_) => test.fail("an unrelated diagnostic mentioning test passed the shipped seam check")
+    Err(stages.StageError.Failed {stage, ..}) => assert stage == "verify-shipped-test-module", stage
+    Err(_) => test.fail("unexpected failure variant")
   }
 }
 
