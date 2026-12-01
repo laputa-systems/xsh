@@ -3,7 +3,7 @@ use super::type_view::{
     CallableContractView, RetainedValueContract, ValueView, value_matches_static_type,
     value_matches_type_with_contracts,
 };
-use super::{LoweredValue, MapKey, ResultValue, Type, Value};
+use super::{Evaluator, FullBuilder, LoweredFunctionKey, LoweredValue, MapKey, ResultValue, Type, Value};
 use crate::map_key::MapKeyRef;
 use crate::runtime::process::ProcessStatus;
 use crate::runtime::value::{
@@ -230,7 +230,7 @@ fn prepared_types(x: Name) -> Vec<(&'static str, Type)> {
     ]
 }
 
-fn prepared_values(x: Name) -> Vec<(&'static str, Value)> {
+fn prepared_values(x: Name, stream: Value) -> Vec<(&'static str, Value)> {
     vec![
         ("env-paths", environment_paths()),
         ("env-paths-empty", Value::EnvPathList(EnvPathListSnapshot::from_environment(vec![]))),
@@ -240,11 +240,34 @@ fn prepared_values(x: Name) -> Vec<(&'static str, Value)> {
         ("module-f-generic", module_value(vec![(Name::intern("f"), callable_value(CallableKind::Pure, "fixture"))])),
         ("module-f-callable", module_value(vec![(Name::intern("f"), callable_value(CallableKind::Pure, "fixture"))])),
         ("callable-pure", callable_value(CallableKind::Pure, "fixture")),
-        ("callable-procedure", callable_value(CallableKind::Proc, "fixture")),
-        ("stream", Value::Stream(Box::new(StreamValue::from_values(vec![])))),
+        ("callable-procedure", callable_value(CallableKind::Proc, "procedure")),
+        ("stream", stream),
         ("status-ok", Value::Status(ProcessStatus::exited(0))),
         ("fs-entry", filesystem_entry()),
     ]
+}
+
+fn prepared_fixture() -> (Evaluator, crate::source::Span, Value) {
+    let source = "pure fixture() -> Int { 1 }\nproc procedure() -> Int { 1 }\nstream numbers() -> Stream[Int] { yield 1 }\n";
+    let mut sources = crate::source::SourceMap::new();
+    let id = sources.add_file("membership.xsh", source);
+    let parsed = crate::syntax::parser::Parser::parse_source_arena_only(id, source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let declarations = crate::sema::check::Checker::check_compact_declarations(&parsed.arena, &sources, id);
+    assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+    let program = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), id)
+        .expect("membership fixture passes IR verification");
+    let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+    evaluator.install_compact_runtime_declarations(&declarations);
+    let program = Arc::new(program);
+    evaluator.indexed_program = Some(Arc::clone(&program));
+    let span = crate::source::Span::at(id, 0);
+    let stream = program.symbol_owner().with_current(|| {
+        let producer = LoweredFunctionKey::Name(Name::intern("numbers"));
+        evaluator.call_indexed_direct(producer, CallableKind::Stream, &[], span)
+            .expect("numbers is available").expect("producer creates a stream")
+    });
+    (evaluator, span, stream)
 }
 
 fn prepared_contract(value: ValueView<'_>, contract: RetainedValueContract<'_>) -> bool {
@@ -362,13 +385,16 @@ fn production_matches_lean_membership() {
 #[test]
 #[ignore = "manual Lean-generated prepared-route differential check"]
 fn production_matches_lean_prepared_membership() {
-    SymbolOwner::new().with_current(|| {
+    let (evaluator, span, stream) = prepared_fixture();
+    let program = evaluator.indexed_program.as_ref().unwrap();
+    program.symbol_owner().with_current(|| {
         let x = Name::intern("x");
         let types = prepared_types(x);
-        let values = prepared_values(x);
+        let values = prepared_values(x, stream);
         let lowered = lowered_values(&values);
         assert_eq!((types.len(), values.len()), (PREPARED_TYPES, PREPARED_VALUES));
         let mut callback = prepared_contract;
+        let mut real_rows = 0;
         for (row, (type_name, value_name, expected)) in corpus_rows(
             "XSH_MEMBERSHIP_PREPARED_CASES",
             "membership-prepared-v1",
@@ -399,7 +425,20 @@ fn production_matches_lean_prepared_membership() {
                 "prepared model/source disagreement in lowered view at row {}: {type_name} {value_name}",
                 row + 2
             );
+            if !matches!(type_name.as_str(), "scheme-decl" | "module-generic-pure")
+                && value_name != "module-f-generic"
+            {
+                for view in [ValueView::Runtime(&values[index].1), ValueView::Lowered(&lowered[index])] {
+                    assert_eq!(
+                        evaluator.prepared_value_matches(program, view, &ty.1, span).unwrap(),
+                        expected, "prepared program disagrees at row {}: {type_name} {value_name}", row + 2,
+                    );
+                }
+                real_rows += 1;
+            }
         }
+        assert_eq!(real_rows, 176);
+        println!("source-backed prepared membership rows: {real_rows}");
         println!("prepared membership rows: {}", PREPARED_TYPES * PREPARED_VALUES);
     });
 }
