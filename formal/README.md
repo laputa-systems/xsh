@@ -1932,7 +1932,9 @@ still supplies the store certificate and ordered constraint derivation. The
 published Int call grounds the generated body and
 closes its storage tag. Its source-selected literal argument initializes a
 typed invocation whose finite model executions preserve typing, exclude internal
-faults, and retain safe progress. Rust execution correspondence remains open.
+faults, and retain safe progress. A 16-step execution returns the source-selected
+integer 7 with an empty stack. The same derivation returns any supplied integer
+for this checked function body. Rust execution correspondence remains open.
 A Result slice carries `Ok` construction, `Err` construction and `?` propagation
 through the connected path for one test-only fixture of two single-return pure
 functions over `Int`, `Str` and `Result`: `Ok(r?)` for a `Result[Int, Str]`
