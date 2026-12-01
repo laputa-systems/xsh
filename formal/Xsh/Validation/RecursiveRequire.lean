@@ -1,5 +1,4 @@
 import Xsh.Validation.Nominal
-import Lean.Elab.Tactic.Omega
 
 /-!
 A finite-fuel model of recursive `.require` checks for scalar, list, optional,
