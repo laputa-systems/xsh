@@ -1,10 +1,10 @@
 import http.server
 import os
-from pathlib import Path
 import socket
 import ssl
 import sys
 import urllib.request
+from pathlib import Path
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
