@@ -12515,6 +12515,15 @@
       "boundary": "The accepted pure Int fact grammar intersected with the Lean lowerer: values, calls, conditionals and supported literal lets. No Bool-return, Result, assigned or computed-let fact derivation, or universal Rust conformance."
     },
     {
+      "id": "fragment.Xsh.Conformance.Vertical.FactsIR.checked_submission_matches_scenario",
+      "module": "Xsh.Conformance.Vertical.FactsIRConsistency",
+      "declaration": "Xsh.Conformance.Vertical.FactsIR.checked_submission_matches_scenario",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For every accepted four-document submission, the decoded source, facts and IR agree under the vertical correspondence theorem, and the IR observation records equal the independently supplied scenario in order, arguments and outcome.",
+      "boundary": "The pure integer fact and lowering grammar only. The caller supplies the expected scenario. The theorem concerns the Lean decisions on the supplied documents. Rust execution, the command's file I/O and whole-core CERT-SOUND remain outside its conclusion."
+    },
+    {
       "id": "fragment.Xsh.Conformance.Vertical.FactsIR.checked_facts_exclude_unsupported_propagation",
       "module": "Xsh.Conformance.Vertical.FactsIRConsistency",
       "declaration": "Xsh.Conformance.Vertical.FactsIR.checked_facts_exclude_unsupported_propagation",
