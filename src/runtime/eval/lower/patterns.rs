@@ -534,17 +534,24 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     cleanup,
                 ))
             }
-            ArenaPatternKind::Facet(facet) => Some((
-                push_build_row!(
-                    self,
-                    pattern,
-                    BuildPatternRow::Facet {
-                        facet: *facet,
-                        result_wrapped: false,
-                    }
-                ),
-                Vec::new(),
-            )),
+            ArenaPatternKind::Facet(facet) => {
+                let facet = if facet.as_str().contains('.') {
+                    self.compact_qualified_pattern_facet(*facet)?
+                } else {
+                    *facet
+                };
+                Some((
+                    push_build_row!(
+                        self,
+                        pattern,
+                        BuildPatternRow::Facet {
+                            facet,
+                            result_wrapped: false,
+                        }
+                    ),
+                    Vec::new(),
+                ))
+            }
             ArenaPatternKind::Constructor { name, arg } => {
                 if let Some(arg) = arg
                     && !matches!(
