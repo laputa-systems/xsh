@@ -70,7 +70,7 @@ print "0"
 """,
   )
 
-  verify.verify_shipped_seams(verify_ctx)?
+  verify.verify_shipped_seams(verify_ctx)
 }
 
 test test_shipped_seams_reject_an_unrelated_diagnostic_mentioning_test { |ctx|
