@@ -6,7 +6,7 @@
 //! of every category it contains.
 
 use super::{Evaluator, LoweredValue, ModuleExportSignature, Name, RuntimeError, Span, ValueView};
-use crate::sema::types::{CallableType, ModuleExportType, ModuleType};
+use crate::sema::types::{CallableEffects, CallableType, ModuleExportType, ModuleType, Type};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -114,34 +114,19 @@ fn export_mismatch(
 ) -> Result<Option<String>, RuntimeError> {
     Ok(match (expected, value) {
         (ModuleExportType::Value { ty, .. }, value) => {
-            if matches!(value, LoweredValue::Callable(_)) {
-                Some("the contract declares a value, the module exports a callable".to_string())
-            } else if super::value_matches_static_type(ValueView::Lowered(value), ty) {
-                None
-            } else {
-                Some("the value type differs".to_string())
+            match (ty, value) {
+                (Type::Callable(expected), LoweredValue::Callable(_)) => {
+                    callable_export_mismatch(evaluator, value, expected.kind, &expected.sig, span)?
+                }
+                _ if super::value_matches_static_type(ValueView::Lowered(value), ty) => None,
+                _ if matches!(value, LoweredValue::Callable(_)) => {
+                    Some("the contract declares a value, the module exports a callable".to_string())
+                }
+                _ => Some("the value type differs".to_string()),
             }
         }
-        (ModuleExportType::Callable { kind, sig, .. }, LoweredValue::Callable(function)) => {
-            let found = function.kind();
-            if *kind != found {
-                Some(match (*kind, found) {
-                    (crate::sema::types::CallableKind::Proc, crate::sema::types::CallableKind::Pure) => "the contract declares a proc, the module exports a pure function".to_string(),
-                    (crate::sema::types::CallableKind::Pure, crate::sema::types::CallableKind::Proc) => "the contract declares a pure function, the module exports a proc".to_string(),
-                    _ => format!("the contract declares {}, the module exports {}", kind.value_type_name(), found.value_type_name()),
-                })
-            } else if function.instance().is_none()
-                && let Some(captured) = evaluator.lookup_module_export_signature(function.identity())
-            {
-                if captured.kind != *kind {
-                    return Err(RuntimeError::new("indexed-ir", "captured callable kind disagrees with its value").with_span(span));
-                }
-                signature_mismatch(&captured.sig, sig)
-            } else {
-                let actual = evaluator.retained_callable_type(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), span)?
-                    .ok_or_else(|| RuntimeError::new("indexed-ir", "callable export has no retained signature").with_span(span))?;
-                signature_mismatch(&actual.sig, sig)
-            }
+        (ModuleExportType::Callable { kind, sig, .. }, LoweredValue::Callable(_)) => {
+            callable_export_mismatch(evaluator, value, *kind, sig, span)?
         }
         (ModuleExportType::Callable { .. }, _) => {
             Some("the contract declares a callable, the module exports a value".to_string())
@@ -154,6 +139,52 @@ fn export_mismatch(
             }
         }
     })
+}
+
+fn callable_export_mismatch(
+    evaluator: &Evaluator,
+    value: &LoweredValue,
+    kind: crate::sema::types::CallableKind,
+    sig: &CallableType,
+    span: Span,
+) -> Result<Option<String>, RuntimeError> {
+    let LoweredValue::Callable(function) = value else {
+        return Ok(Some("the contract declares a callable, the module exports a value".to_string()));
+    };
+    let found = function.kind();
+    if kind != found {
+        return Ok(Some(match (kind, found) {
+            (crate::sema::types::CallableKind::Proc, crate::sema::types::CallableKind::Pure) => "the contract declares a proc, the module exports a pure function".to_string(),
+            (crate::sema::types::CallableKind::Pure, crate::sema::types::CallableKind::Proc) => "the contract declares a pure function, the module exports a proc".to_string(),
+            _ => format!("the contract declares {}, the module exports {}", kind.value_type_name(), found.value_type_name()),
+        }));
+    }
+    if function.instance().is_none()
+        && let Some(captured) = evaluator.lookup_module_export_signature(function.identity())
+    {
+        if captured.kind != kind {
+            return Err(RuntimeError::new("indexed-ir", "captured callable kind disagrees with its value").with_span(span));
+        }
+        return Ok(callable_signature_mismatch(&captured.sig, sig, kind));
+    }
+    let actual = evaluator.retained_callable_type(evaluator.indexed_program.as_deref(), ValueView::Lowered(value), span)?
+        .ok_or_else(|| RuntimeError::new("indexed-ir", "callable export has no retained signature").with_span(span))?;
+    Ok(callable_signature_mismatch(&actual.sig, sig, kind))
+}
+
+fn callable_signature_mismatch(
+    found: &CallableType,
+    expected: &CallableType,
+    kind: crate::sema::types::CallableKind,
+) -> Option<String> {
+    if kind == crate::sema::types::CallableKind::Pure
+        && !matches!(found.effects.concrete(), Ok(Some(_)))
+    {
+        let mut normalized = found.clone();
+        normalized.effects = CallableEffects::finite([]);
+        return signature_mismatch(&normalized, expected);
+    }
+    signature_mismatch(found, expected)
 }
 
 pub(super) fn signature_mismatch(found: &CallableType, expected: &CallableType) -> Option<String> {
