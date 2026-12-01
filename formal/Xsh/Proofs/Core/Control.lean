@@ -423,6 +423,23 @@ theorem runSegments_refines {world : World Declaration Identity Source} (context
         · exact valued_refl _
       · exact valued_refl _
 
+theorem keyedValues_refines_local {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    {scope scope' : Frame world → Option (Value Declaration Identity Source) →
+      List (Xsh.Syntax.RawName × Value Declaration Identity Source) → List Xsh.Syntax.Statement → Valued world}
+    (each : ∀ frame item captures body, Valued.Refines (scope frame item captures body) (scope' frame item captures body))
+    (mode : String) (parameter : Option Xsh.Syntax.RawName) (body : List Xsh.Syntax.Statement) :
+    ∀ (frame : Frame world) reduced items, Valued.Refines (keyedValues context scope mode parameter body frame reduced items)
+      (keyedValues context scope' mode parameter body frame reduced items)
+  | _, _, [] => valued_refl _
+  | frame, reduced, _ :: rest => by
+    simp only [keyedValues]
+    refine valued_bind_refines (each _ _ _ _) fun _ _ => ?_
+    repeat' (first
+      | exact valued_refl _
+      | exact keyedValues_refines_local context each mode parameter body _ _ rest
+      | split)
+
+
 theorem closePipeline_refines {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
     {evaluate evaluate' : Frame world → Xsh.Syntax.Expr → Valued world}
     {scope scope' : Frame world → Option (Value Declaration Identity Source) →
@@ -437,6 +454,7 @@ theorem closePipeline_refines {world : World Declaration Identity Source} (conte
     | exact valued_refl _
     | refine valued_bind_refines (expressions _ _) fun _ _ => foldValues_refines scopes _ _ _ _ _ _
     | refine valued_bind_refines (expressions _ _) fun _ _ => ?_
+    | exact keyedValues_refines_local _ scopes _ _ _ _ _ _
     | refine valued_bind_refines (keyItems_refines scopes _ _ _ _) fun _ _ => ?_
     | split)
 
@@ -749,6 +767,38 @@ structure Refining {world : World Declaration Identity Source} (machine : Machin
   matchValues : ∀ frame value arms,
     Valued.Refines (matchValue machine fuel frame value arms) (matchValue machine bigger frame value arms)
 
+omit [DecidableEq Declaration] in
+theorem keyedItems_refines {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    {scope scope' : Frame world → Option (Value Declaration Identity Source) →
+      List (Xsh.Syntax.RawName × Value Declaration Identity Source) → List Xsh.Syntax.Statement → Valued world}
+    (each : ∀ frame item captures body, Valued.Refines (scope frame item captures body) (scope' frame item captures body))
+    (index : Nat) (limit : Option Nat) (mode : String) (parameter : Option Xsh.Syntax.RawName) (body : List Xsh.Syntax.Statement) :
+    ∀ (frame : Frame world) items, Exec.Refines (gatherKeyedItems context scope index limit mode parameter body frame items)
+      (gatherKeyedItems context scope' index limit mode parameter body frame items)
+  | _, [] => exec_refl _
+  | frame, _ :: rest => by
+    simp only [gatherKeyedItems]
+    repeat' (first
+      | exact exec_refl _
+      | refine toExec_refines (each _ _ _ _) fun _ _ => ?_
+      | refine andThen_refines (exec_refl _) fun _ => keyedItems_refines context each index limit mode parameter body _ rest
+      | split)
+
+omit [DecidableEq Declaration] in
+theorem keyed_refines {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    {scope scope' : Frame world → Option (Value Declaration Identity Source) →
+      List (Xsh.Syntax.RawName × Value Declaration Identity Source) → List Xsh.Syntax.Statement → Valued world}
+    (each : ∀ frame item captures body, Valued.Refines (scope frame item captures body) (scope' frame item captures body))
+    (frame : Frame world) (index : Nat) (limit : Option Nat) (mode : String) (parameter : Option Xsh.Syntax.RawName)
+    (body : List Xsh.Syntax.Statement) (out : Value Declaration Identity Source) :
+    Exec.Refines (frame.gatherKeyed context scope index limit mode parameter body out)
+      (frame.gatherKeyed context scope' index limit mode parameter body out) := by
+  unfold Frame.gatherKeyed
+  split
+  · exact keyedItems_refines context each index limit mode parameter body _ _
+  · exact exec_refl _
+
+
 set_option hygiene false in
 /-- Close a refinement goal between the same machine step at two fuels, given
 `inner` for the lower fuels. -/
@@ -805,6 +855,7 @@ local macro "close_refines" : tactic => `(tactic| repeat' (first
   | exact invokeSupplied_refines machine inner.expr inner.call _ _ _
   | refine resumeProducer_refines _ ?_
   | refine resumeStaged_refines _ _ _ _ ?_
+  | exact keyed_refines _ inner.handlers _ _ _ _ _ _ _
   | refine delegateItems_refines (fun _ _ => ?_) _ _
   | refine settle_refines (inner.leaves _) (leaveBlock_outOfFuel _ _ _) ?_
   | refine inner.leaves _ _ _ ?_
@@ -1365,6 +1416,23 @@ theorem runSegments_persists {world : World Declaration Identity Source} (contex
         · exact fun _ present => by cases present
       · exact fun _ present => by cases present
 
+theorem keyedValues_persists_local {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    {scope : Frame world → Option (Value Declaration Identity Source) →
+      List (Xsh.Syntax.RawName × Value Declaration Identity Source) → List Xsh.Syntax.Statement → Valued world}
+    (each : ∀ frame item captures body, VKeeps frame.store (scope frame item captures body))
+    (mode : String) (parameter : Option Xsh.Syntax.RawName) (body : List Xsh.Syntax.Statement) :
+    ∀ (frame : Frame world) reduced items, VKeeps frame.store (keyedValues context scope mode parameter body frame reduced items)
+  | frame, _, [] => persists_refl _
+  | frame, reduced, _ :: rest => by
+    simp only [keyedValues]
+    refine vbind_persists (each _ _ _ _) fun _ _ => ?_
+    repeat' (first
+      | exact fun _ present => by cases present; exact persists_refl _
+      | exact fun _ present => by cases present
+      | exact keyedValues_persists_local context each mode parameter body _ _ rest
+      | split)
+
+
 theorem closePipeline_persists {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
     {evaluate : Frame world → Xsh.Syntax.Expr → Valued world}
     {scope : Frame world → Option (Value Declaration Identity Source) →
@@ -1381,6 +1449,7 @@ theorem closePipeline_persists {world : World Declaration Identity Source} (cont
     | exact finishPipeline_persists _ _ _ _
     | refine vbind_persists (expressions _ _) fun _ _ => foldValues_persists scopes _ _ _ _ _ _
     | refine vbind_persists (expressions _ _) fun _ _ => ?_
+    | exact keyedValues_persists_local _ scopes _ _ _ _ _ _
     | refine vbind_persists (keyItems_persists scopes _ _ _ _) fun _ _ => ?_
     | split)
 
@@ -1487,6 +1556,57 @@ theorem gatherAll_persists {world : World Declaration Identity Source} (frame : 
     | exact fun _ present => by cases present; exact persists_refl _
     | exact fun _ present => by cases present
     | split)
+
+theorem gatherExtrema_persists {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    (frame : Frame world) (index : Nat) (limit : Option Nat) (largest : Option Bool)
+    (out : Value Declaration Identity Source) : Keeps frame.store (frame.gatherExtrema context index limit largest out) := by
+  unfold Frame.gatherExtrema
+  repeat' (first
+    | exact gatherAll_persists _ _ _ _
+    | exact fun _ present => by cases present; exact persists_refl _
+    | exact fun _ present => by cases present
+    | dsimp only
+    | split)
+
+theorem keyedItems_persists {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    {scope : Frame world → Option (Value Declaration Identity Source) →
+      List (Xsh.Syntax.RawName × Value Declaration Identity Source) → List Xsh.Syntax.Statement → Valued world}
+    (each : ∀ frame item captures body, VKeeps frame.store (scope frame item captures body))
+    (index : Nat) (limit : Option Nat) (mode : String) (parameter : Option Xsh.Syntax.RawName) (body : List Xsh.Syntax.Statement) :
+    ∀ (frame : Frame world) items, Keeps frame.store (gatherKeyedItems context scope index limit mode parameter body frame items)
+  | frame, [] => fun _ present => by cases present; exact persists_refl _
+  | frame, _ :: rest => by
+    simp only [gatherKeyedItems]
+    repeat' (first
+      | exact fun _ present => by cases present; exact persists_refl _
+      | exact fun _ present => by cases present
+      | refine toExec_persists (each _ _ _ _) fun _ _ => ?_
+      | refine andThen_persists (gatherAll_persists _ _ _ _) fun _ => keyedItems_persists context each index limit mode parameter body _ rest
+      | split)
+
+theorem keyed_persists {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    {scope : Frame world → Option (Value Declaration Identity Source) →
+      List (Xsh.Syntax.RawName × Value Declaration Identity Source) → List Xsh.Syntax.Statement → Valued world}
+    (each : ∀ frame item captures body, VKeeps frame.store (scope frame item captures body))
+    (frame : Frame world) (index : Nat) (limit : Option Nat) (mode : String) (parameter : Option Xsh.Syntax.RawName)
+    (body : List Xsh.Syntax.Statement) (out : Value Declaration Identity Source) :
+    Keeps frame.store (frame.gatherKeyed context scope index limit mode parameter body out) := by
+  unfold Frame.gatherKeyed
+  split
+  · exact keyedItems_persists context each index limit mode parameter body _ _
+  · exact fun _ present => by cases present
+
+
+theorem finishKeyed_persists_local {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    (mode : String) (out : Value Declaration Identity Source) (frame : Frame world) :
+    VKeeps frame.store (finishKeyed context mode out frame) := by
+  unfold finishKeyed
+  repeat' (first
+    | exact persists_refl _
+    | exact fun _ present => by cases present; exact persists_refl _
+    | exact fun _ present => by cases present
+    | split)
+
 
 theorem resumeProducer_persists {world : World Declaration Identity Source} (producer : Frame world)
     {before : Store world} {outcome : Exec world} (kept : Keeps before outcome) :
@@ -1891,6 +2011,9 @@ local macro "close_persists" : tactic => `(tactic| repeat' (first
   | refine gathered_persists _ _ ?_
   | exact gather_persists _ _ _
   | exact gatherAll_persists _ _ _ _
+  | exact gatherExtrema_persists _ _ _ _ _ _
+  | exact keyed_persists _ inner.handlers _ _ _ _ _ _ _
+  | exact finishKeyed_persists_local _ _ _ _
   | refine consumeProducer_persists _ ?_
   | refine delegatedStream_persists ?_
   | exact invokeSupplied_persists machine inner.expr inner.call _ _ _
@@ -1908,7 +2031,7 @@ local macro "close_persists" : tactic => `(tactic| repeat' (first
   | split))
 
 -- The macro closes every `evalExpr` arm in one search, and its cost grows with the arms.
-set_option maxHeartbeats 400000 in
+set_option maxHeartbeats 1000000 in
 theorem persisting_expr {world : World Declaration Identity Source} (machine : Machine world) (fuel : Nat)
     (inner : Persisting machine fuel) :
     ∀ frame expression, VKeeps frame.store (evalExpr machine (fuel + 1) frame expression) := by
@@ -1939,7 +2062,8 @@ theorem persisting_expr {world : World Declaration Identity Source} (machine : M
     | exact writePaths_persists _ _ _ _
     | exact runSegments_persists _ inner.expr inner.handlers inner.stageItems _ _ _ _ _
     | exact closePipeline_persists _ inner.expr inner.handlers _ _ _
-    | refine vbind_persists (runPipeline_persists _ (fun _ _ _ _ => runSegments_persists _ inner.expr
+    | exact finishKeyed_persists_local _ _ _ _
+      | refine vbind_persists (runPipeline_persists _ (fun _ _ _ _ => runSegments_persists _ inner.expr
         inner.handlers inner.stageItems _ _ _ _ _) _ _ _ _ _) fun _ _ => ?_
     | refine restageWith_persists _ _ ?_
     | exact finishPipeline_persists _ _ _ _
@@ -2493,6 +2617,22 @@ theorem runSegments_restores {world : World Declaration Identity Source} (contex
         · exact vrestores_none rfl
       · exact vrestores_none rfl
 
+theorem keyedValues_restores_local {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    {scope : Frame world → Option (Value Declaration Identity Source) →
+      List (Xsh.Syntax.RawName × Value Declaration Identity Source) → List Xsh.Syntax.Statement → Valued world}
+    (each : ∀ frame item captures body, VRestores frame (scope frame item captures body))
+    (mode : String) (parameter : Option Xsh.Syntax.RawName) (body : List Xsh.Syntax.Statement) :
+    ∀ (frame : Frame world) reduced items, VRestores frame (keyedValues context scope mode parameter body frame reduced items)
+  | _, _, [] => ⟨rfl, rfl⟩
+  | frame, reduced, _ :: rest => by
+    simp only [keyedValues]
+    refine vbind_restores (each _ _ _ _) fun _ _ => ?_
+    repeat' (first
+      | exact fun _ present => by cases present; exact ⟨rfl, rfl⟩
+      | exact fun _ present => by cases present
+      | exact keyedValues_restores_local context each mode parameter body _ _ rest
+      | split)
+
 theorem closePipeline_restores {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
     {evaluate : Frame world → Xsh.Syntax.Expr → Valued world}
     {scope : Frame world → Option (Value Declaration Identity Source) →
@@ -2509,6 +2649,7 @@ theorem closePipeline_restores {world : World Declaration Identity Source} (cont
     | exact finishPipeline_restores _ _ _ _
     | refine vbind_restores (expressions _ _) fun _ _ => foldValues_restores scopes _ _ _ _ _ _
     | refine vbind_restores (expressions _ _) fun _ _ => ?_
+    | exact keyedValues_restores_local _ scopes _ _ _ _ _ _
     | refine vbind_restores (keyItems_restores scopes _ _ _ _) fun _ _ => ?_
     | split)
 
@@ -2611,6 +2752,63 @@ theorem gatherAll_restores {world : World Declaration Identity Source} (frame : 
     (limit : Option Nat) (out : Value Declaration Identity Source) : Restores frame (frame.gatherAll index limit out) := by
   unfold Frame.gatherAll
   repeat' (first
+    | exact fun _ present => by cases present; exact ⟨rfl, rfl⟩
+    | exact fun _ present => by cases present
+    | split)
+
+theorem gatherExtrema_restores {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    (frame : Frame world) (index : Nat) (limit : Option Nat) (largest : Option Bool)
+    (out : Value Declaration Identity Source) : Restores frame (frame.gatherExtrema context index limit largest out) := by
+  unfold Frame.gatherExtrema
+  repeat' (first
+    | exact gatherAll_restores _ _ _ _
+    | exact fun _ present => by cases present; exact ⟨rfl, rfl⟩
+    | exact fun _ present => by cases present
+    | dsimp only
+    | split)
+
+theorem andThen_restores_local {world : World Declaration Identity Source} {frame : Frame world} {first : Exec world}
+    {next : Frame world → Exec world} (head : Restores frame first) (tail : ∀ middle, Restores middle (next middle)) :
+    Restores frame (first.andThen next) := by
+  cases first with
+  | normal middle => exact restores_trans (head middle rfl) (tail middle)
+  | _ => exact head
+
+theorem keyedItems_restores {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    {scope : Frame world → Option (Value Declaration Identity Source) →
+      List (Xsh.Syntax.RawName × Value Declaration Identity Source) → List Xsh.Syntax.Statement → Valued world}
+    (each : ∀ frame item captures body, VRestores frame (scope frame item captures body))
+    (index : Nat) (limit : Option Nat) (mode : String) (parameter : Option Xsh.Syntax.RawName) (body : List Xsh.Syntax.Statement) :
+    ∀ (frame : Frame world) items, Restores frame (gatherKeyedItems context scope index limit mode parameter body frame items)
+  | frame, [] => fun _ present => by cases present; exact ⟨rfl, rfl⟩
+  | frame, _ :: rest => by
+    simp only [gatherKeyedItems]
+    repeat' (first
+      | exact fun _ present => by cases present; exact ⟨rfl, rfl⟩
+      | exact fun _ present => by cases present
+      | refine toExec_restores (each _ _ _ _) fun _ _ => ?_
+      | refine andThen_restores_local (gatherAll_restores _ _ _ _) fun _ => keyedItems_restores context each index limit mode parameter body _ rest
+      | split)
+
+theorem keyed_restores {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    {scope : Frame world → Option (Value Declaration Identity Source) →
+      List (Xsh.Syntax.RawName × Value Declaration Identity Source) → List Xsh.Syntax.Statement → Valued world}
+    (each : ∀ frame item captures body, VRestores frame (scope frame item captures body))
+    (frame : Frame world) (index : Nat) (limit : Option Nat) (mode : String) (parameter : Option Xsh.Syntax.RawName)
+    (body : List Xsh.Syntax.Statement) (out : Value Declaration Identity Source) :
+    Restores frame (frame.gatherKeyed context scope index limit mode parameter body out) := by
+  unfold Frame.gatherKeyed
+  split
+  · exact keyedItems_restores context each index limit mode parameter body _ _
+  · exact fun _ present => by cases present
+
+
+theorem finishKeyed_restores_local {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    (mode : String) (out : Value Declaration Identity Source) (frame : Frame world) :
+    VRestores frame (finishKeyed context mode out frame) := by
+  unfold finishKeyed
+  repeat' (first
+    | exact ⟨rfl, rfl⟩
     | exact fun _ present => by cases present; exact ⟨rfl, rfl⟩
     | exact fun _ present => by cases present
     | split)
@@ -2995,6 +3193,9 @@ local macro "close_restores" : tactic => `(tactic| repeat' (first
   | refine gathered_restores _ _ ?_
   | exact gather_restores _ _ _
   | exact gatherAll_restores _ _ _ _
+  | exact gatherExtrema_restores _ _ _ _ _ _
+  | exact keyed_restores _ inner.handlers _ _ _ _ _ _ _
+  | exact finishKeyed_restores_local _ _ _ _
   | refine consumeProducer_restores _ ?_
   | exact invokeSupplied_restores _ _ (callBlock_restores _ _) _ _ _
   | refine settle_restores (leave_restores _ _ _) (leaveBlock_normal _ _ _) ?_

@@ -151,4 +151,11 @@ def choose {D I S : Type} (largest : Bool) (held next : Value D I S) : Except St
   let ordering ← compareKeys nextKey previousKey
   .ok (if ordering = (if largest then .gt else .lt) then next else held)
 
+def validateSequence {D I S : Type} (largest : Bool) : List (Value D I S) → Except String Unit
+  | [] => .ok ()
+  | first :: rest => do
+    let _ ← key first
+    let _ ← rest.foldl (fun selected item => selected.bind fun previous => choose largest previous item) (.ok first)
+    .ok ()
+
 end Xsh.Semantics.CoreExtrema
