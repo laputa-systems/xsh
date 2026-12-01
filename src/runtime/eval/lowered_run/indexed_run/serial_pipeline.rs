@@ -17,6 +17,15 @@ use crate::runtime::eval::indexed::full::{LoweredPipelineStage, StageView};
 use super::pipeline::IndexedItemPredicate;
 use crate::map_key::MapKey;
 
+fn compare_lowered_sort_direction(
+    left: &LoweredValue,
+    right: &LoweredValue,
+    descending: bool,
+) -> std::cmp::Ordering {
+    let ordering = compare_lowered_sort_keys(left, right);
+    if descending { ordering.reverse() } else { ordering }
+}
+
 // Serial stages run on each live source item before the next pull. Bounded
 // terminals close a producer when they have enough input.
 pub(super) enum IndexedPipelineItems {
@@ -447,10 +456,9 @@ impl IndexedKeyedStage {
                     )
                     .with_span(span));
                 }
-                values.sort_by(|(left, _), (right, _)| compare_lowered_sort_keys(left, right));
-                if descending {
-                    values.reverse();
-                }
+                values.sort_by(|(left, _), (right, _)| {
+                    compare_lowered_sort_direction(left, right, descending)
+                });
                 Ok(LoweredValue::List(
                     values.into_iter().map(|(_, item)| item).collect(),
                 ))
@@ -1646,10 +1654,9 @@ impl IndexedMaterializedStage {
                     .transpose()?
                     .unwrap_or(false);
                 let mut items = evaluator.lowered_pipeline_input_items(input, span)?;
-                items.sort_by(compare_lowered_sort_keys);
-                if descending {
-                    items.reverse();
-                }
+                items.sort_by(|left, right| {
+                    compare_lowered_sort_direction(left, right, descending)
+                });
                 Ok(LoweredValue::List(items))
             }
             FullStageTag::Shuffle => {
