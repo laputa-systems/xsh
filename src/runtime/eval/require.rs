@@ -303,6 +303,14 @@ impl PreparedSchema {
             }
             Self::Record(fields) => {
                 let value = match value {
+                    LoweredValue::FsEntry(entry) => {
+                        for (field, _) in fields {
+                            if let Some(Err(error)) = entry.field_value(&field.as_str()) {
+                                return Err(error.with_span(span));
+                            }
+                        }
+                        filesystem_entry_fields(&entry).unwrap_or(LoweredValue::FsEntry(entry))
+                    }
                     LoweredValue::Stats { blanks, code, comments } if policy != UnknownFields::Preserve =>
                         LoweredValue::RecordVec(Arc::new(super::lowered_inline_stats_to_record_vec(blanks, code, comments))),
                     LoweredValue::StatsBlob(stats) if policy != UnknownFields::Preserve =>
@@ -481,6 +489,19 @@ pub(super) fn require_module_contract(
         }
         _ => None,
     }
+}
+
+fn filesystem_entry_fields(entry: &crate::runtime::value::FsEntryValue) -> Option<LoweredValue> {
+    let mut fields = Vec::new();
+    for name in [
+        "accessed", "blocks_512", "executable", "ext", "gid", "group_executable", "kind",
+        "mode", "modified", "name", "other_executable", "owner_executable", "path", "setgid",
+        "setuid", "size", "sticky", "uid", "world_writable",
+    ] {
+        let Some(Ok(value)) = entry.field_value(name) else { continue; };
+        fields.push((Name::intern(name), super::lowered_ops::lowered_value_from_runtime_any(&value)?));
+    }
+    Some(LoweredValue::RecordVec(Arc::new(fields)))
 }
 
 pub(super) fn decode_lexical(evaluator: &Evaluator, format: crate::modules::codec::Format, text: &str, check: &LoweredTypeCheck, span: Span) -> Result<LoweredValue, RuntimeError> {

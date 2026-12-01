@@ -136,3 +136,28 @@ match loaded {
 
   assert "expected Record, found Module" in output.stdout, output.stdout
 }
+
+type EntryName = {name: Str}
+type SizedEntry = {name: Str, size: Int}
+
+test test_unstat_entries_expose_their_available_record_fields { |ctx|
+  let root = test.temp_dir(ctx, name: "schema-entry-fields")?
+  fp"{root}/a.txt".write("")
+  let entry = fs.children(root, stat: false, ordered: true)? |> first()?
+
+  let kept = entry.require(EntryName)?
+  assert kept.name == "a.txt"
+  let stripped = entry.require_stripped(EntryName)?
+  assert stripped.name == "a.txt"
+  assert entry.require_exact(EntryName) is Err(_)
+
+  match entry.require(SizedEntry) {
+    Ok(_) => test.fail("a stat field was accepted without metadata")
+    Err(failure) => assert "stat=true" in failure.message, failure.message
+  }
+
+  let sized_entry = fs.children(root, stat: true, ordered: true)? |> first()?
+  let sized = sized_entry.require(SizedEntry)?
+  assert sized.name == "a.txt"
+  assert sized.size == 0
+}
