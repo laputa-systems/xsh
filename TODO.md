@@ -84,15 +84,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-206 · P3 · The indexed verifier rejects typed callables stored through map.empty
-
-- **Area:** Indexed IR verifier
-- **Where:** src/runtime/eval/indexed/full.rs, module call result authentication
-- **Problem:** A script defines pure helper() -> Int, binds map.empty().set("run", helper), retrieves the entry with named.get("run")?, then invokes it. Preparation fails with checked module call result disagrees with its registry signature. It reproduces without loading a module, independently of XSH-204.
-- **Recommendation:** Trace the receiver and registry result refinements for a callable map value. Preserve authenticated call targets and add a native regression whose retrieved callable returns 11.
-- **Fix with:** error-model
-- **Effort:** S
-
 ### XSH-207 · P3 · Dynamic module contracts cannot specialize raw nested generalized callables
 
 - **Area:** Dynamic module call dispatch and verified generic invocation
