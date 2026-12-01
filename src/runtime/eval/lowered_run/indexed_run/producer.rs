@@ -80,7 +80,6 @@ pub(super) struct ScriptProducer {
     /// A delegated child retains its one-shot cursor while this frame suspends.
     /// A proc that returns a stream uses the same cursor after its frame ends.
     delegated: Option<DelegatedSource>,
-    context: Option<crate::runtime::eval::ScopedProducerContext>,
 }
 
 /// A single active source; List and Stream cursors cannot coexist.
@@ -214,6 +213,11 @@ impl crate::runtime::value::ScriptStream for ScriptProducer {
         self.delegated = None;
     }
 
+    fn replace_delegated_context(&mut self, context: crate::runtime::eval::ScopedProducerContext) {
+        self.frame.as_mut().expect("delegating context belongs to a suspended frame")
+            .replace_suspended_context(context);
+    }
+
     fn take_delegated(
         &mut self,
     ) -> (
@@ -233,7 +237,8 @@ impl crate::runtime::value::ScriptStream for ScriptProducer {
         } else {
             Vec::new()
         };
-        (child, scopes, self.context.clone())
+        let context = self.frame.as_mut().and_then(ProducerFrameState::suspended_context);
+        (child, scopes, context)
     }
 
     fn cancel(&mut self, evaluator: &mut Evaluator, span: Span) -> Result<(), RuntimeError> {
@@ -293,38 +298,12 @@ impl Evaluator {
             started: false,
             finished: false,
             delegated: None,
-            context: None,
         });
         Ok(state)
     }
 
     /// Resume the frame or hand a retained child to the pull driver.
     pub(super) fn pull_script_producer(
-        &mut self,
-        producer: &mut ScriptProducer,
-        span: Span,
-    ) -> Result<ScriptStreamStep, RuntimeError> {
-        let consumer = self.producer_context();
-        let resumed_context = producer.context.take();
-        let isolated = resumed_context.is_some();
-        if let Some(context) = resumed_context {
-            self.swap_producer_context(context);
-        }
-        let result = self.pull_script_producer_active(producer, span);
-        let suspended_scope = producer
-            .frame
-            .as_ref()
-            .is_some_and(ProducerFrameState::has_context_scope);
-        if suspended_scope {
-            producer.context = Some(self.producer_context());
-        }
-        if isolated || suspended_scope {
-            self.swap_producer_context(consumer);
-        }
-        result
-    }
-
-    fn pull_script_producer_active(
         &mut self,
         producer: &mut ScriptProducer,
         span: Span,
@@ -387,7 +366,7 @@ impl Evaluator {
             // to, which is not necessarily the one the consumer is running.
             let step = {
                 let mut evaluator = IndexedProgramGuard::new(self, Arc::clone(&program));
-                let call = CallFrame::from_state(
+                let mut call = CallFrame::from_state(
                     Arc::clone(&program),
                     producer.function,
                     producer.kind,
@@ -406,6 +385,7 @@ impl Evaluator {
                     )
                     .with_span(span)
                 })?;
+                call.resume_context(&mut evaluator);
                 // The body is on the call path only while it runs: a suspended
                 // producer must not appear in tracebacks of its consumer.
                 evaluator.push_producer_traceback_frame(producer);
@@ -413,18 +393,20 @@ impl Evaluator {
                 frames.run_producer(call)
             };
             match step {
-                ProducerStep::Yielded { value, state } => {
+                ProducerStep::Yielded { value, mut state } => {
                     self.call_stack.pop();
                     // The suspension point decides which scopes the body has open,
                     // which may be more than it had at the start of this pull.
                     let open = state.open_scopes().len();
                     self.detach_owned_host_scopes(open);
+                    state.suspend_context(self);
                     producer.frame = Some(state);
                     return Ok(ScriptStreamStep::Yielded(value.into_value()));
                 }
-                ProducerStep::Delegated { value, span, state } => {
+                ProducerStep::Delegated { value, span, mut state } => {
                     self.call_stack.pop();
                     self.detach_owned_host_scopes(state.open_scopes().len());
+                    state.suspend_context(self);
                     producer.frame = Some(state);
                     match DelegatedSource::new(self, value, span) {
                         Ok(source) => producer.delegated = Some(source),
@@ -460,20 +442,6 @@ impl Evaluator {
         producer: &mut ScriptProducer,
         span: Span,
     ) -> Result<(), RuntimeError> {
-        let context = producer.context.take();
-        let consumer = context.map(|context| self.swap_producer_context(context));
-        let result = self.cancel_script_producer_active(producer, span);
-        if let Some(consumer) = consumer {
-            self.swap_producer_context(consumer);
-        }
-        result
-    }
-
-    fn cancel_script_producer_active(
-        &mut self,
-        producer: &mut ScriptProducer,
-        span: Span,
-    ) -> Result<(), RuntimeError> {
         if producer.finished {
             return Ok(());
         }
@@ -501,7 +469,7 @@ impl Evaluator {
                     .hydrate_captures(self, &producer.header, span)?;
                 let program = Arc::clone(&producer.program);
                 let mut evaluator = IndexedProgramGuard::new(self, Arc::clone(&program));
-                let call = CallFrame::from_state(
+                let mut call = CallFrame::from_state(
                     Arc::clone(&program),
                     producer.function,
                     producer.kind,
@@ -520,6 +488,7 @@ impl Evaluator {
                     )
                     .with_span(span)
                 })?;
+                call.resume_context(&mut evaluator);
                 evaluator.push_producer_traceback_frame(producer);
                 let mut frames = ExplicitFrames::new(&mut evaluator, program.as_ref());
                 frames.run_cancelled_producer(call, span)
@@ -581,9 +550,8 @@ impl Evaluator {
                         scopes,
                         context: producer
                             .frame
-                            .as_ref()
-                            .is_some_and(ProducerFrameState::has_context_scope)
-                            .then(|| self.producer_context()),
+                            .as_mut()
+                            .and_then(ProducerFrameState::suspended_context),
                     }));
                 }
                 (value.next_live(*span), *span)

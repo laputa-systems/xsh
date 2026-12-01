@@ -298,6 +298,76 @@ delegator consumer
 """
 }
 
+test test_suspended_producer_restores_the_current_outer_environment { |ctx|
+  let output = test.expect(ctx, r"""
+stream values() [env, error] -> Stream[Str] {
+  e"XSH_PRODUCER_SHARED" = "before-scope"
+  env ({XSH_PRODUCER_SCOPED: "overlay"}) {
+    e"XSH_PRODUCER_SHARED" = "private"
+    yield env.get("XSH_PRODUCER_SCOPED")?
+    yield env.get("XSH_PRODUCER_SHARED")?
+  }
+  yield env.get("XSH_PRODUCER_SHARED")?
+  e"XSH_PRODUCER_SHARED" = "after-scope"
+  yield env.get("XSH_PRODUCER_SHARED")?
+}
+
+for item in values() {
+  print $item ${env.get("XSH_PRODUCER_SHARED")?} ${env.get("XSH_PRODUCER_SCOPED")?}
+  if item == "overlay" { e"XSH_PRODUCER_SHARED" = "consumer" }
+}
+""", status: 0, env: {XSH_PRODUCER_SHARED: "initial", XSH_PRODUCER_SCOPED: "outer"})?
+  assert output.stdout == "overlay before-scope outer\nprivate consumer outer\nconsumer consumer outer\nafter-scope after-scope outer\n", output.stdout
+}
+
+test test_suspended_directory_scope_shares_environment_writes_through_cancellation { |ctx|
+  let output = test.expect(ctx, r"""
+stream values(dir: Path) [env, fs, error] -> Stream[Path] {
+  cd (dir) {
+    defer { e"XSH_PRODUCER_SHARED" = "deferred" }
+    e"XSH_PRODUCER_SHARED" = "inside-cd"
+    yield fs.cwd()?
+    yield fs.cwd()?
+  }
+}
+
+let outer = fs.cwd()?
+let dir = p"/"
+for item in values(dir) {
+  assert item == dir
+  assert fs.cwd()? == outer
+  print ${env.get("XSH_PRODUCER_SHARED")?}
+  break
+}
+assert fs.cwd()? == outer
+print ${env.get("XSH_PRODUCER_SHARED")?}
+""", status: 0, env: {XSH_PRODUCER_SHARED: "initial"})?
+  assert output.stdout == "inside-cd\ndeferred\n", output.stdout
+}
+
+test test_delegated_writes_survive_pulls_inside_the_parent_scope { |ctx|
+  let output = test.expect(ctx, r"""
+stream child() [env, error] -> Stream[Str] {
+  defer { e"XSH_PRODUCER_SHARED" = "child-cleanup" }
+  e"XSH_PRODUCER_SHARED" = "child-write"
+  yield "child-first"
+  yield env.get("XSH_PRODUCER_SHARED")?
+}
+
+stream parent() [env, error] -> Stream[Str] {
+  env ({XSH_PRODUCER_SHARED: "parent-overlay"}) {
+    defer { print ${env.get("XSH_PRODUCER_SHARED")?} }
+    yield @ child()
+  }
+}
+
+for item in parent() { print $item ${env.get("XSH_PRODUCER_SHARED")?} }
+for item in parent() { print $item ${env.get("XSH_PRODUCER_SHARED")?}; break }
+print ${env.get("XSH_PRODUCER_SHARED")?}
+""", status: 0, env: {XSH_PRODUCER_SHARED: "consumer"})?
+  assert output.stdout == "child-first consumer\nchild-write consumer\nchild-cleanup\nchild-first consumer\nchild-cleanup\nconsumer\n", output.stdout
+}
+
 test test_cancelled_producer_defers_see_its_context_before_restoration { |ctx|
   let output = test.run_script(
     ctx,
