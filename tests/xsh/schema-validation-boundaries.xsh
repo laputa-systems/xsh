@@ -112,3 +112,27 @@ test test_map_requirements_still_reject_other_shapes {
   let object = json.decode(r"""{"1": 1}""")?
   assert object.require(Map[Int, Int]) is Err(_)
 }
+
+test test_module_values_are_not_record_schemas { |ctx|
+  let root = test.temp_dir(ctx, name: "schema-module-record")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write_atomic(r"""##! A module with a value export.
+## The exported value.
+export let x: Int = 3
+""")
+
+  let output = test.expect(
+    ctx,
+    r"""type Fields = {x: Int}
+let loaded = module.load(Path(args[0]))?.require(Fields)
+match loaded {
+  Ok(value) => print f"unexpected {value.x}"
+  Err(failure) => print $failure.message
+}
+""",
+    status: 0,
+    args: [plugin],
+  )?
+
+  assert "expected Record, found Module" in output.stdout, output.stdout
+}
