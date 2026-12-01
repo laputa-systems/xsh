@@ -655,6 +655,13 @@ impl Checker {
                         return Type::Invalid;
                     }
                 };
+                let static_extremum = arguments.iter().flatten().any(|argument| {
+                    argument.name.is_some_and(|name| matches!(name.as_str().as_str(), "min" | "max"))
+                        && matches!(argument.value, crate::sema::arguments::ArgumentValueSource::Expression(expr) if matches!(arena.arena.expr_kind(expr), ArenaExprKind::Bool(true)))
+                });
+                if static_extremum {
+                    self.require_pipeline_key_domain(crate::sema::sealed_operation::TypeDomain::MinMaxItem, &value_ty, stage_span);
+                }
                 Type::Map(Box::new(Type::Str), Box::new(value_ty))
             }
         }
@@ -737,8 +744,7 @@ impl Checker {
             Err(error) => { self.error(span, &format!("pipeline key cannot be resolved: {error:?}"), DiagnosticCode::CheckLocalInference); return; }
         };
         let code = match domain { crate::sema::sealed_operation::TypeDomain::SortKey => DiagnosticCode::CheckStreamSort, crate::sema::sealed_operation::TypeDomain::CountKey => DiagnosticCode::CheckStreamCountKey, crate::sema::sealed_operation::TypeDomain::CollectItem => DiagnosticCode::CheckYieldStream, crate::sema::sealed_operation::TypeDomain::MinMaxItem => DiagnosticCode::CheckDynamicBoundary, crate::sema::sealed_operation::TypeDomain::OrderingOperand | crate::sema::sealed_operation::TypeDomain::NegationOperand => DiagnosticCode::CheckOperatorType };
-        let unchecked = if domain == crate::sema::sealed_operation::TypeDomain::MinMaxItem { key == Type::Any } else { key.contains_any() };
-        if unchecked {
+        if key.contains_any() {
             self.reject_dynamic_use(match domain { crate::sema::sealed_operation::TypeDomain::SortKey => "a sort key", crate::sema::sealed_operation::TypeDomain::CountKey => "a count key", crate::sema::sealed_operation::TypeDomain::CollectItem => "a collected item", crate::sema::sealed_operation::TypeDomain::MinMaxItem | crate::sema::sealed_operation::TypeDomain::OrderingOperand => "an ordering operand", crate::sema::sealed_operation::TypeDomain::NegationOperand => "a negation operand" }, None, span);
             return;
         }

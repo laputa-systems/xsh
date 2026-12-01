@@ -4998,6 +4998,8 @@ impl Checker {
         let saved_capture_scopes = self.scopes.clone();
         let local_constraints = self.begin_local_body_constraints();
         let enclosing_boundary = self.enter_callable_boundary();
+        self.boundary.parallel_callback_depth = enclosing_boundary.parallel_callback_depth;
+        self.boundary.env_scope_parallel_depth = enclosing_boundary.env_scope_parallel_depth;
         let stream_owner = self.effect_declaration_id(arena, def.body);
         let enclosing_stream_owner = self.stream_origin_owner.replace(stream_owner);
         self.boundary.effect_owner = (!pure).then(|| self.effect_declaration_id(arena, def.body));
@@ -5936,6 +5938,10 @@ impl Checker {
             span,
             "environment assignment",
         );
+        if self.boundary.parallel_callback_depth > self.boundary.env_scope_parallel_depth {
+            self.error(span, "a par-map callback cannot write its caller's environment",
+                DiagnosticCode::CheckParMapCapturedWrite);
+        }
         if self.boundary.in_pure {
             self.error(
                 span,

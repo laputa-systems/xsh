@@ -67,10 +67,6 @@ proc generic_reduce_by() -> Result[Unit] {
   assert (typed_integer_keys([2, 2]).get("2") ?? 0) == 2
   assert (nominal_reduction([2, 3]).get("bucket") ?? 0) == 5
   assert (typed_minimum(["b", "a"]).get("bucket") ?? "") == "a"
-  let retained: Result[Int, Str] = Err("data")
-  let opaque = minimum_by_key(retained)
-  assert "bucket" in opaque
-  assert (opaque.get("bucket") ?? retained) == retained
   assert (observed_reduction(7)?.get("bucket") ?? 0) == 14
   assert reduction_configuration == "smj"
   assert reduction_calls == 2

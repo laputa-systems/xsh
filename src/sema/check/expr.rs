@@ -1108,6 +1108,10 @@ impl Checker {
                         }
                     }
                 }
+                let outer_env_depth = self.boundary.env_scope_parallel_depth;
+                if matches!(kind, ContextScopeKind::Env) {
+                    self.boundary.env_scope_parallel_depth = self.boundary.parallel_callback_depth;
+                }
                 self.boundary.context_scope_depths.push(self.scopes.len());
                 self.push_scope();
                 let within = usize::from(matches!(kind, ContextScopeKind::Within));
@@ -1133,6 +1137,7 @@ impl Checker {
                 self.boundary.within_block_depth -= within;
                 self.pop_scope();
                 self.boundary.context_scope_depths.pop();
+                self.boundary.env_scope_parallel_depth = outer_env_depth;
                 if !body_type.can_escape_context_scope() {
                     self.error(
                         expr.span,

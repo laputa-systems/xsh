@@ -1053,6 +1053,31 @@ impl FullStore {
         unsafe { self.extra.get_unchecked(start..end) }
     }
 
+    fn mutable_outer_slot(&self, owner: u32, slot: usize) -> Result<Option<(u32, TypeId)>, IrVerifyError> {
+        if let Some(step) = driver_owner_index(owner) {
+            let driver = self.driver_steps.get(step)
+                .ok_or_else(|| IrVerifyError::new("storage read driver owner is out of bounds"))?;
+            let bindings = driver.slots.bounds(self.driver_slots.len())
+                .ok_or_else(|| IrVerifyError::new("storage read driver range is invalid"))?;
+            Ok(self.driver_slots[bindings].iter().find(|binding| {
+                binding.slot as usize == slot && binding.flags & DRIVER_SLOT_MUTABLE != 0
+                    && binding.flags & (DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_DEFINITION) == 0
+                    && binding.binding_identity != IR_NONE
+            }).map(|binding| (binding.name, binding.type_id)))
+        } else {
+            let id = IrFunctionId::from_raw(owner)
+                .ok_or_else(|| IrVerifyError::new("capture read owner is invalid"))?;
+            let function = self.functions.get(id.index())
+                .ok_or_else(|| IrVerifyError::new("capture read owner is out of bounds"))?;
+            let captures = function.captures.bounds(self.captures.len())
+                .ok_or_else(|| IrVerifyError::new("capture read range is invalid"))?;
+            Ok(self.captures[captures].iter().find(|capture| {
+                (capture.slot_and_flags & !(1 << 31)) as usize == slot
+                    && capture.slot_and_flags & (1 << 31) != 0
+            }).map(|capture| (capture.name, capture.type_id)))
+        }
+    }
+
     #[inline(always)]
     fn string(&self, raw: u32) -> Result<&str, IrVerifyError> {
         let id = IrStringId::from_raw(raw)
@@ -7182,6 +7207,11 @@ impl<'p> FullExecution<'p> {
             .expect("verified resource-transfer instruction ID is in bounds")
     }
 
+    pub(in crate::runtime::eval) fn mutable_outer_slot_name(&self, slot: usize) -> Result<Option<&str>, IrVerifyError> {
+        self.store().mutable_outer_slot(self.owner, slot)?
+            .map(|(name, _)| self.store().string(name)).transpose()
+    }
+
     pub(in crate::runtime::eval) fn function_identity(
         &self,
     ) -> Result<(LoweredFunctionKey, CallableKind), IrVerifyError> {
@@ -8372,18 +8402,7 @@ impl<'a> FullDecoder<'a> {
     fn checked_slot_type(&self, slot: usize) -> Result<Option<TypeId>, IrVerifyError> {
         let fact = self.slot_type_fact(slot)?;
         let fact = if fact.is_none() && self.producer_demand == crate::runtime::eval::ProducerDemand::Needed {
-            if let Some(step) = driver_owner_index(self.owner) {
-                let driver = self.store.driver_steps.get(step).ok_or_else(|| IrVerifyError::new("storage read driver owner is out of bounds"))?;
-                self.store.driver_slots[driver.slots.bounds(self.store.driver_slots.len()).ok_or_else(|| IrVerifyError::new("storage read driver range is invalid"))?].iter()
-                    .find(|binding| binding.slot as usize == slot && binding.flags & DRIVER_SLOT_MUTABLE != 0 && binding.flags & (DRIVER_SLOT_TEMPORARY | DRIVER_SLOT_DEFINITION) == 0 && binding.binding_identity != IR_NONE)
-                    .map(|binding| binding.type_id)
-            } else {
-                let function = IrFunctionId::from_raw(self.owner).ok_or_else(|| IrVerifyError::new("capture read owner is invalid"))?;
-                let function = self.store.functions.get(function.index()).ok_or_else(|| IrVerifyError::new("capture read owner is out of bounds"))?;
-                self.store.captures[function.captures.bounds(self.store.captures.len()).ok_or_else(|| IrVerifyError::new("capture read range is invalid"))?].iter()
-                    .find(|capture| (capture.slot_and_flags & !(1 << 31)) as usize == slot && capture.slot_and_flags & (1 << 31) != 0)
-                    .map(|capture| capture.type_id)
-            }
+            self.store.mutable_outer_slot(self.owner, slot)?.map(|(_, ty)| ty)
         } else { fact };
         if driver_owner_index(self.owner).is_some()
             && self.is_temporary_slot(slot, &mut |_| Ok(()))?
