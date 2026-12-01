@@ -1,3 +1,4 @@
+use core.tests.support.http_tls
 type Ran = {status: Int, stdout: Str, stderr: Str, dir: Path}
 type Server = {base: Str, handle: ProcessHandle}
 
@@ -501,39 +502,8 @@ test test_wget_version_and_help { |ctx|
   assert "Usage: wget [OPTION]... [URL]...\n" in help.stdout
 }
 
-# openssl generates a throwaway CA and an `s_server` with a leaf for 127.0.0.1;
-# both tools are optional, so the TLS test skips without them.
-type TlsFixture = {url: Str, ca: Path, handle: ProcessHandle}
-
-proc start_tls_server(ctx: TestContext) [fs, process, time, error] -> Result[TlsFixture?] {
-  if process.which("openssl") is Err(_) { test.skip("requires openssl for the TLS fixture"); return Ok(null) }
-  if process.which("perl") is Err(_) { test.skip("requires perl for the TLS fixture"); return Ok(null) }
-
-  let root = test.temp_dir(ctx, name: "wget-tls")?
-  let authority = run.capture --text openssl req -x509 -newkey rsa:2048 -nodes -keyout ${root}/ca.key -out ${root}/ca.pem -days 2 -subj "/CN=Fixture CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign"
-  assert authority.status.ok, f"openssl CA generation failed: {authority.stderr}"
-  let leaf = run.capture --text openssl req -newkey rsa:2048 -nodes -keyout ${root}/leaf.key -out ${root}/leaf.csr -subj "/CN=localhost"
-  assert leaf.status.ok, f"openssl leaf generation failed: {leaf.stderr}"
-  fp"{root}/ext.cnf".write("subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")
-  let signed = run.capture --text openssl x509 -req -in ${root}/leaf.csr -CA ${root}/ca.pem -CAkey ${root}/ca.key -CAcreateserial -out ${root}/leaf.pem -days 2 -extfile ${root}/ext.cnf
-  assert signed.status.ok, f"openssl certificate signing failed: {signed.stderr}"
-
-  let number = run.text perl -MIO::Socket::INET -e r"my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => '127.0.0.1', LocalPort => 0) or die; print $s->sockport"
-  let accept = f"127.0.0.1:{number.trim()}"
-  let handle = spawn run openssl s_server -accept $accept -cert ${root}/leaf.pem -key ${root}/leaf.key -www -quiet > /dev/null ?
-  let started = time.now()
-  while time.now() - started < 30000 {
-    let probe = run.capture --text openssl s_client -connect $accept -brief < /dev/null
-    if probe.status.ok { return Ok({url: f"https://{accept}/", ca: fp"{root}/ca.pem", handle: handle}) }
-    time.sleep(100ms)
-  }
-  handle.cancel(signal: "KILL", kill_after: 0ms)
-  Err(error.failure(f"openssl s_server readiness timed out after 30s at {accept}"))
-}
-
 test test_wget_tls_verification { |ctx|
-  let started = start_tls_server(ctx)?
-  guard let tls = started else { test.skip("requires openssl and perl for the TLS fixture"); return }
+  let tls = http_tls.start(ctx)?
   defer tls.handle.cancel(kill_after: 100ms)
 
   let untrusted = wget(ctx, ["-O", "/dev/null", tls.url])?
@@ -543,8 +513,9 @@ test test_wget_tls_verification { |ctx|
 
   let insecure = wget(ctx, ["--no-check-certificate", "-q", "-O", "-", tls.url])?
   assert insecure.status == 0, insecure.stderr
-  assert "s_server" in insecure.stdout
+  assert insecure.stdout == "http-tls fixture\n"
 
   let trusted = wget(ctx, [f"--ca-certificate={tls.ca}", "-q", "-O", "-", tls.url])?
   assert trusted.status == 0, trusted.stderr
+  assert trusted.stdout == "http-tls fixture\n"
 }
