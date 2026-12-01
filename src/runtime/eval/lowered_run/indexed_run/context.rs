@@ -216,15 +216,9 @@ impl Evaluator {
         slots: &mut [LoweredValue],
         span: Span,
     ) -> Result<(), RuntimeError> {
-        // Cleanup is never cut short by a `within` deadline: the scopes that
-        // are open are set aside while the action runs, and a deadline that
-        // passes meanwhile is delivered at the first checkpoint after it. A
-        // scope the action opens itself applies to it as usual.
-        let shielded = self.shield_within_deadlines();
-        self.cleanup_depth += 1;
+        let shield = self.enter_cleanup_action();
         let result = self.eval_indexed_expr(execution, value, slots, span);
-        self.cleanup_depth -= 1;
-        self.unshield_within_deadlines(shielded);
+        self.leave_cleanup_action(shield);
         let pending = self.pending_value_block_flow.take();
         self.normalize_indexed_deferred_result(result?, pending, span)
     }

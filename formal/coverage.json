@@ -13241,7 +13241,7 @@
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "Deadline selection and policy updates over arbitrary finite scope lists, generic identities and metadata, and supplied natural monotonic ticks, including duplicate identities. Selection is eligible, earliest by deadline and outermost on ties; delivery, close, first-match finish, rearming and cleanup shielding retain their stated data.",
-      "boundary": "The supplied-time production selector has a separate finite comparison against choose: all 2925 inputs with zero to three scopes, ticks zero through three, delivered flags, and observation ticks zero through four. This is not universal Rust refinement or a frozen-ledger conformance claim. Other policy updates remain model-only; clock observations and conversion, Instant checked addition, scope-ID allocation, checkpoint coverage, resource execution, error construction and absent-ID fallback remain open. CTRL-DEADLINE remains planned."
+      "boundary": "The supplied-time production selector has a finite comparison against choose over all 2925 inputs with zero to three scopes, ticks zero through three, delivery flags and observation ticks zero through four. A deterministic Rust test checks rearming, nested cleanup shielding, restoration and closing, including ordinary and forced shutdown during cleanup. Universal Rust refinement, clock observations and conversion, Instant checked addition, scope-ID allocation, checkpoint coverage, resource execution, error construction and absent-ID fallback remain open. CTRL-DEADLINE remains planned."
     },
     {
       "id": "fragment.Xsh.Semantics.Connected.actual_scoped_function_certified",

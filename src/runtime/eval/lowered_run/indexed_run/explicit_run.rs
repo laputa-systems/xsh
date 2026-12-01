@@ -1920,9 +1920,8 @@ impl ScanLinesSource {
     }
 }
 
-/// Keeps cleanup-only evaluator state balanced while a deferred expression suspends.
 struct CleanupActionGuard {
-    shielded_deadlines: Vec<crate::runtime::eval::WithinDeadline>,
+    shield: crate::runtime::eval::CleanupShield,
     previous_cleanup_contexts: Vec<crate::runtime::value::ErrorContext>,
 }
 
@@ -10319,13 +10318,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &mut self,
         guard: CleanupActionGuard,
     ) -> Vec<crate::runtime::value::ErrorContext> {
-        self.evaluator.cleanup_depth = self
-            .evaluator
-            .cleanup_depth
-            .checked_sub(1)
-            .expect("deferred action cleanup depth is balanced");
-        self.evaluator
-            .unshield_within_deadlines(guard.shielded_deadlines);
+        self.evaluator.leave_cleanup_action(guard.shield);
         std::mem::replace(
             &mut self.evaluator.cleanup_error_contexts,
             guard.previous_cleanup_contexts,
@@ -10393,13 +10386,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             group.next_defer = next;
             let deferred = group.defers[next];
             let guard = CleanupActionGuard {
-                shielded_deadlines: self.evaluator.shield_within_deadlines(),
+                shield: self.evaluator.enter_cleanup_action(),
                 previous_cleanup_contexts: std::mem::replace(
                     &mut self.evaluator.cleanup_error_contexts,
                     std::mem::take(&mut group.cleanup_contexts),
                 ),
             };
-            self.evaluator.cleanup_depth += 1;
             self.calls[index].cancelled = false;
             self.calls[index]
                 .work
