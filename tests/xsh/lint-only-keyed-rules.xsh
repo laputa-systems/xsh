@@ -85,6 +85,35 @@ test test_item_shorthand_uses_project_width_for_single_line_eligibility { |ctx|
   assert "this string makes the callback longer than forty columns" in linted.stderr, linted.stderr
 }
 
+test test_item_shorthand_preserves_inferred_variants_in_handlers { |ctx|
+  let root = test.temp_dir(ctx, name: "item-shorthand-inferred-variant")?
+  let code = "lint.prefer-item-shorthand"
+  fp"{root}/main.xsh".write("""
+error ParseFailure = Refused
+
+proc parse(text: Str) -> Result[Int, ParseFailure] {
+  let value = text.parse_int() ?? { |failure|
+    fail .Refused(failure.message)
+  }
+  Ok(value)
+}
+""")
+  assert findings(root, ["--only", code], code)? == 0
+
+  fp"{root}/main.xsh".write("""
+let value = "bad".parse_int() ?? { |failure| failure.message.byte_len() }
+assert value > 0
+""")
+  assert findings(root, ["--only", code], code)? == 1
+  let fixed = cd (root) {
+    run.capture --text "xsht" lint --fix --only $code main.xsh
+  }?
+  assert "err[" not in fixed.stderr, fixed.stderr
+  assert ".message.byte_len()" in fp"{root}/main.xsh".read_text()?
+  let checked = run.capture --text "xsht" check fp"{root}/main.xsh"
+  assert checked.status.exited_with(0), checked.stderr
+}
+
 # A project whose `check --annotate` writes return annotations keeps them: the
 # two rules that remove a return stay off there however they are asked for.
 test test_only_does_not_remove_returns_that_annotate_writes { |ctx|
