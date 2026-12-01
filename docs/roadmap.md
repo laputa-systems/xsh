@@ -4,13 +4,13 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-- **Active 2026-12-01.** XSH-184 and the two native fixture repairs are integrated at `2b436d4a5`. Finish XSH-180 and XSH-185, then run the pinned Linux aggregate on the combined revision. Run one full native suite at a time.
+- **Active 2026-12-01.** XSH-180, XSH-184, XSH-185 and the two native fixture repairs are integrated at `c359c1cac`. Asterinas native qualification is running on XSH `c83d64b7b` with Laputa `f4dab3bf`. After it finishes, run the pinned Linux aggregate on the integrated revision. Run one full native suite at a time.
 - SQL1 passed native macOS arm64 qualification. XSH-203 and XSH-204 passed their pinned Linux native gates, including 59/59 module tests for XSH-204. XSH-206 passed its pinned native callable-map regression and both verifier controls. XSH-207 tracks owner-authenticated cross-program specialization of raw generalized exports.
 - **Linux qualification is open.** At `47dbc408f`, the pinned Linux run passed the 300 integration cases, 18 soundness cases, 3,195 Rust library tests and 170 tooling integration tests. Native results were 15,497 passed, two failed and 222 skipped. The signal-hook test counted source preparation against its delivery deadline, and a shell could not execute the freshly written tail shim. Both repaired fixtures passed on `2b436d4a5`. The last green full native result is `0e0dc01c7` (15,472 passed, 222 skipped).
 - The Darwin direct descriptor fix passed 1,829 selected macOS runtime cases at `b73a793bc`. XSH-198 remains open for hook-bearing launches and physically absent standard descriptors. Parked `roadmap/xsh-198` at `d1bfb0295` contains the rejected fork-path experiment. Resume only with an async-signal-safe fallback that preserves explicit descriptors and error reporting.
-- **XSH-149.** On `roadmap/control-serial` at `1b722dfe5`, the clean build passed 380 jobs with the 8 GiB limit. The first independent kernel exceeded 1,620 seconds. Two raw-IR certificate modules each exceeded 240 seconds in diagnostic replay. Recheck the reduced import closure and its Aeneas implementation-proof records. The inventory still counts 9 of 77 closed universal obligations.
+- **XSH-149.** On `roadmap/control-serial` at `e8271476f`, the clean build passed 380 jobs with the 8 GiB limit. All nine closed proof roots passed fresh replay. The axiom audit checked 57,910 project declarations and the Aeneas implementation proofs passed. The inventory still counts nine of 77 closed universal obligations. The first independent kernel exceeded the 1,620-second whole-project limit. All six kernels passed on the toolchain-only control in 649 seconds. Work continues on replay of the raw-IR certificates.
 - Parked `roadmap/control-memory` at `ec0f00a1a` contains the superseded proof split. Its clean build still failed in Witness, and its inventory census test still expects the original fragment count. Revisit only if a module split has independent value.
-- **Stream contracts.** XSH-184 shares ordinary environment writes across producer suspension and restores private scope overrides. The pinned products passed 28 context-scope and eight stream-producer tests. For XSH-180, `min` and `max` order scalars and records, reject NaN and retain the first tie. For XSH-185, preserve check-time errors for known writes and reject hidden writes at the assignment on every execution route. Both changes require their native and verifier gates before integration.
+- **Stream contracts.** XSH-184 shares ordinary environment writes across producer suspension and restores private scope overrides. The pinned products passed 28 context-scope and eight stream-producer tests. XSH-180 implements the [extrema ordering](rfc/XSH-180-min-max-ordering.md) for scalars and records, rejects NaN and retains the first tie. XSH-185 rejects known captured writes in `par-map` at check time and hidden writes at the assignment on every execution route. All 52 selected Linux gate cases passed in two groups of 26 on `c359c1cac`. The keyed reduction fixture and all three root-only workflow tests also passed on that revision.
 - Parked performance work: `lane/b2` remains parked under the final checker architecture decision in this roadmap. `lane/g2c-verify` lacked a measured gain. `lane/s9-origins` needs proof that a record holds no resource. `lane/typed-tail` needs a typed IR value form and certificate. `lane/g1-lower` and `lane/mg2` are superseded and await owner retirement review. `parked/winddown/20261128/{probe,reccap-probe}` retain counters and Lean edits for review before retirement.
 - Parked prior qualification and review branches await a scope-specific comparison against current master before integration or retirement: `camp/*`, `campaign/full-inference-*`, `mac/*`, `macos2/uu`, `parked/winddown/20261113/*`, `parked/winddown/source-*`, `feat/fsroot-exec`, `fix/gate-correctness-once`, `integrate`, `integrate-xsh-147`, `lane/{cleanup-inventory,clippy-green-20261118,close-r2-20261118,debloat-xsh,gate-correctness-20261116,gate-guest-budget-20261116,ln-force-replace-20261116,millipede-arith,r5-lsipc-20261117,suite-wall,ul-a,ul-b,ul4-*,ur-*,xsh-112,xsh200,xsh3-tools-20261116}`, `perf/{finish-linux,reference-9d-qualification,xsh-14-lint-candidates}`, `proof/connected-machine-safety`, `qualify/connected-machine`, `refactor/drop-linux-interfaces`, and `review/{accounts,download,formal-scripts,numeric,shadow-mode,shutdown}`.
 - Laputa master `f4dab3bf` contains the validated allocator repair, libffi 3.8.2 package qualification, packaged compiler-runtime proof, and host Libabigail experiment. The installed graphical dependency graphs were unchanged by the libffi upgrade.
@@ -162,10 +162,10 @@ Recommendation: no design meets all five criteria. The target needs a contract c
 
 ### Decisions
 
-- **D1 (owner, 2026-11-23).** A `par-map` callback that writes a captured
-  binding is rejected at check time (XSH-185). Writes inside a parallel
-  callback then cannot depend on the route, and S0's reproducer is the first
-  profiler fidelity fixture.
+- **D1 (owner, 2026-11-23, extended 2026-12-01).** The checker rejects
+  known writes to captured bindings in a `par-map` callback. When a callback
+  hides the write from the checker, the assignment raises a runtime error on
+  every route. S0's reproducer is the first profiler fidelity fixture.
 - **D2 (owner, 2026-11-23).** Bounded streaming parallelism (lazy `par-map`
   with a bounded window) is out of scope before M2. Today's eager
   `par-map` is specified behavior. Changing it alters upstream effects,
@@ -448,7 +448,6 @@ ordinary XSH libraries over narrow host operations.
 ## Later
 
 - XSH-66: remaining inference comparison drift; see [inference evidence](PERFORMANCE-INFERENCE.md#campaign-close).
-- XSH-180 follows the approved scalar and record ordering in the [extrema RFC](rfc/XSH-180-min-max-ordering.md).
 - LAP-20: remain parked by owner choice to retain gnu-stubs.
 - LAP-52: owner-deferred platform work.
 - LAP-87, LAP-88: complete the aarch64 musl and zlib security proofs where the host can run them.
