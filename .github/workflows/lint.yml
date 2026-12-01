@@ -24,6 +24,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true
+          persist-credentials: false
+
+      - uses: laputa-systems/buildlib/setup@e17359d523dcc5eaa2639e675b98c40b3a17294d # v0.5.0
+        with:
+          tools: kache
+          lock: .github/tools.lock.json
+
+      - id: kache
+        uses: laputa-systems/buildlib/kache-restore@e17359d523dcc5eaa2639e675b98c40b3a17294d # v0.5.0
+        with:
+          target: aarch64-unknown-linux-musl
 
       - name: Pull pinned Linux test image
         run: |
@@ -34,17 +45,14 @@ jobs:
           docker pull --platform linux/arm64 "$image"
 
       - name: Ensure XSH checks, lints and generated docs pass
-        run: |
-          docker run --rm --init --platform linux/arm64 \
-            -v "$PWD:/work" -w /work \
-            -e CARGO_INCREMENTAL=0 \
-            -e CARGO_BUILD_TARGET=aarch64-unknown-linux-musl \
-            -e TARGET=aarch64-unknown-linux-musl \
-            -e 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol' \
-            "$(sed -n '1p' dev/images.lock)" sh -ec '
-              cargo build --release -p xsht --bin xsht
-              target/aarch64-unknown-linux-musl/release/xsht check
-              target/aarch64-unknown-linux-musl/release/xsht lint
-              cargo dev docs check
-            '
+        run: python3 dev/ci_lint.py
+
+      - name: Check lint container failure handling
+        run: python3 -m unittest dev.test_ci_lint
+
+      - uses: laputa-systems/buildlib/kache-save@e17359d523dcc5eaa2639e675b98c40b3a17294d # v0.5.0
+        with:
+          key: ${{ steps.kache.outputs.key }}
+          cache-hit: ${{ steps.kache.outputs.cache-hit }}
+          container: 'true'
 
