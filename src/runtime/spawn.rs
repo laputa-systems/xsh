@@ -498,7 +498,9 @@ mod direct {
                         if flags < 0 {
                             let error = io::Error::last_os_error();
                             if error.raw_os_error() != Some(libc::EBADF) { return Err(error); }
-                        } else if flags & libc::FD_CLOEXEC == 0 {
+                        } else if !rustix::io::FdFlags::from_bits_retain(flags as u32)
+                            .contains(rustix::io::FdFlags::CLOEXEC)
+                        {
                             // SAFETY: the actions are initialized and target is a descriptor number.
                             check(unsafe { posix_spawn_file_actions_addinherit_np(&mut actions.0, target) })?;
                         }
@@ -587,16 +589,13 @@ mod direct {
 mod tests {
     use super::{ChildStdio, Command, SignalReset};
     use std::io::Read;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::AsRawFd;
 
     #[test]
     fn spawned_children_keep_stdio_without_inheriting_unselected_descriptors() {
         let file = std::fs::File::open("/dev/null").unwrap();
-        // SAFETY: F_DUPFD duplicates a valid open descriptor.
-        let raw = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 100) };
-        assert!(raw >= 100);
-        // SAFETY: F_DUPFD returned a new owned descriptor.
-        let descriptor = unsafe { OwnedFd::from_raw_fd(raw) };
+        let descriptor = rustix::io::fcntl_dupfd_cloexec(file, 100).unwrap();
+        rustix::io::fcntl_setfd(&descriptor, rustix::io::FdFlags::empty()).unwrap();
         let mut command = Command::new("/bin/sh");
         let script = format!("test ! -e /dev/fd/{} && printf retained", descriptor.as_raw_fd());
         command.args(["-c", &script]).stdout(ChildStdio::Piped);
@@ -617,7 +616,7 @@ mod tests {
         if pid == 0 {
             // SAFETY: the child closes its own stdin and terminates without running destructors.
             unsafe {
-                libc::close(libc::STDIN_FILENO);
+                rustix::io::close(libc::STDIN_FILENO);
                 libc::_exit(if super::direct::standard_descriptors_open() { 1 } else { 0 });
             }
         }
