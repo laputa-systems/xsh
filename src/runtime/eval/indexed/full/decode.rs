@@ -1181,7 +1181,7 @@ impl FullCodec for LoweredValueCheck {
 
 struct_schema!(ScanBytes => ScanBytesView {
     line_slot: usize, block_depth_slot: usize, code_seen_slot: usize, comment_seen_slot: usize,
-    in_string_slot: usize, string_delim_slot: usize, escaped_slot: usize, nested: bool, span: Span,
+    in_string_slot: usize, string_delim_slot: usize, escaped_slot: usize, span: Span,
 });
 struct_schema!(ScanCheck => ScanCheckView {
     condition: ScanCondition, counter_slot: usize,

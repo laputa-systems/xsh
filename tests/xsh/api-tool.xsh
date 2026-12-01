@@ -120,6 +120,13 @@ test test_api_boolean_guards_explains_exits_refinements_and_no_error_input {
   )
 }
 
+test test_api_core_explains_redundant_parentheses {
+  api(["language:core.parentheses"])? |> assert_contains(
+    _,
+    ["check.redundant-parens", "total += size + 1", "total += (size + 1) * 2"],
+  )
+}
+
 test test_api_mixed_batch_preserves_query_order {
   let stdout = api(["api:json.read", "method:Path.read_text", "record:FsEntry", "language:run.status"])?
   assert_contains(
@@ -206,11 +213,18 @@ test test_api_time_monotonic_documents_its_duration_contract {
   )
 }
 
-test test_api_filesystem_walk_contract_documents_hidden_default {
+test test_api_filesystem_walk_contract_documents_defaults_and_named_arguments {
   let stdout = api(["api:fs.files", "api:fs.walk"])?
   assert occurrences(stdout, "hidden: false") == 2, stdout
   assert occurrences(stdout, "dot-prefixed files and directories") == 2, stdout
-  assert_contains(stdout, ["query: api:fs.files", "query: api:fs.walk"])
+  assert occurrences(stdout, "gitignore: Bool = true") == 2, stdout
+  assert occurrences(stdout, "stat: Bool = true") == 2, stdout
+  assert occurrences(stdout, "hidden: Bool = false") == 2, stdout
+  assert_contains(
+    stdout,
+    ["query: api:fs.files", "query: api:fs.walk", "exts: List[Str] = []", "named arguments as `name: value`"],
+  )
+  assert "positional-only" not in stdout, stdout
 }
 
 test test_api_language_group_includes_the_language_contract {
@@ -323,11 +337,13 @@ test test_api_search_is_local_and_deterministic {
   )
 }
 
-test test_api_defaulted_parameters_explain_positional_only_calls {
-  api(["api:fs.files"])? |> assert_contains(
+test test_api_defaulted_parameters_explain_named_arguments_and_omission {
+  api(["method:List.join", "api:csv.encode"])? |> assert_contains(
     _,
     [
-      "Function arguments are positional-only; parameters marked `= default` may be omitted, but cannot be supplied as `name = value`.",
+      "Write named arguments as `name: value`.",
+      "Parameters with defaults may be omitted.",
+      "Some parameters require their name.",
     ],
   )
 }

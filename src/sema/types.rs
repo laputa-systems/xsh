@@ -1495,6 +1495,9 @@ impl Type {
                     && actual.base().matches_stored(expected.base())
             }
             (Self::Validated(actual), expected) => actual.base().matches_stored(expected),
+            (Self::Callable(actual), Self::Callable(expected)) => {
+                expected.mismatch(actual.kind, &actual.sig, true).is_none()
+            }
             _ => self.matches_invariant(expected),
         }
     }

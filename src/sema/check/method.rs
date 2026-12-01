@@ -7,7 +7,7 @@ use super::{
 };
 use crate::diagnostic::DiagnosticCode;
 use crate::sema::check::{ApiArgCheck, MethodSig, ModuleFnSig};
-use crate::syntax::arena::{ArenaCallArg, ArenaProgram};
+use crate::syntax::arena::{ArenaCallArg, ArenaCallArgKind, ArenaProgram};
 
 mod host_obligations;
 pub(super) use host_obligations::HostObligations;
@@ -590,9 +590,7 @@ impl Checker {
             );
         }
         self.check_opaque_callable_effects("Proc.call", span);
-        for arg in args {
-            self.check_call_arg_arena(arena, source, &arg.kind, None);
-        }
+        self.check_opaque_call_arguments(arena, source, args);
         Type::Result(Box::new(Type::Any), Box::new(Type::Error))
     }
 
@@ -609,10 +607,26 @@ impl Checker {
             return Type::Unknown;
         }
         self.check_opaque_callable_effects("Pure.call", span);
+        self.check_opaque_call_arguments(arena, source, args);
+        Type::Any
+    }
+
+    fn check_opaque_call_arguments(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        args: &[ArenaCallArg],
+    ) {
         for arg in args {
+            if let ArenaCallArgKind::Named { span, .. } = arg.kind {
+                self.error(
+                    arena.arena.span(span),
+                    "named arguments require a statically checked callable signature",
+                    DiagnosticCode::CheckNamedArg,
+                );
+            }
             self.check_call_arg_arena(arena, source, &arg.kind, None);
         }
-        Type::Any
     }
 
     pub(super) fn check_registered_method_arena(

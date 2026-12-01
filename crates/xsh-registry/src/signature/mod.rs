@@ -839,6 +839,11 @@ pub fn labeled_param(name: &'static str, ty: Type) -> ParamSig {
 /// every runtime path reads the value here.
 pub const REMOVE_MISSING_OK_DEFAULT: bool = true;
 
+/// Defaults for omitted options to `fs.walk`, `fs.files`, and `fs.dirs`.
+pub const WALK_GITIGNORE_DEFAULT: bool = true;
+pub const WALK_STAT_DEFAULT: bool = true;
+pub const WALK_HIDDEN_DEFAULT: bool = false;
+
 pub fn result(ok: Type) -> Type {
     Type::Result(Box::new(ok), Box::new(Type::Error))
 }

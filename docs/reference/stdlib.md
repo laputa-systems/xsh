@@ -157,9 +157,9 @@ Filesystem reads, writes, metadata, links, permissions, locking, and installatio
 - `fs.data_ranges(path: Path) -> Result[List[{length: Int, offset: Int}], Error]` — Lists the runs of allocated data in a possibly sparse file.
 - `fs.dev_major(dev: Int) -> Int` — Converts between a device number and its major and minor parts.
 - `fs.dev_minor(dev: Int) -> Int` — Converts between a device number and its major and minor parts.
-- `fs.dirs(path: Path, gitignore: Bool = default, stat: Bool = default, hidden: Bool = default) -> Result[Stream[{accessed: Int, blocks_512: Int, executable: Bool, ext: Str, gid: Int, group_executable: Bool, kind: Str, mode: Int, modified: Int, name: Str, other_executable: Bool, owner_executable: Bool, path: Path, setgid: Bool, setuid: Bool, size: Int, sticky: Bool, uid: Int, world_writable: Bool}], Error]` — Produces lazy structured filesystem entries.
+- `fs.dirs(path: Path, gitignore: Bool = true, stat: Bool = true, hidden: Bool = false) -> Result[Stream[{accessed: Int, blocks_512: Int, executable: Bool, ext: Str, gid: Int, group_executable: Bool, kind: Str, mode: Int, modified: Int, name: Str, other_executable: Bool, owner_executable: Bool, path: Path, setgid: Bool, setuid: Bool, size: Int, sticky: Bool, uid: Int, world_writable: Bool}], Error]` — Produces lazy structured filesystem entries.
 - `fs.executable(mode: Int) -> Bool` — Inspects one permission bit on a filesystem path.
-- `fs.files(path: Path, gitignore: Bool = default, stat: Bool = default, exts: List[Str] = default, hidden: Bool = default) -> Result[Stream[{accessed: Int, blocks_512: Int, executable: Bool, ext: Str, gid: Int, group_executable: Bool, kind: Str, mode: Int, modified: Int, name: Str, other_executable: Bool, owner_executable: Bool, path: Path, setgid: Bool, setuid: Bool, size: Int, sticky: Bool, uid: Int, world_writable: Bool}], Error]` — Produces lazy structured filesystem entries.
+- `fs.files(path: Path, gitignore: Bool = true, stat: Bool = true, exts: List[Str] = [], hidden: Bool = false) -> Result[Stream[{accessed: Int, blocks_512: Int, executable: Bool, ext: Str, gid: Int, group_executable: Bool, kind: Str, mode: Int, modified: Int, name: Str, other_executable: Bool, owner_executable: Bool, path: Path, setgid: Bool, setuid: Bool, size: Int, sticky: Bool, uid: Int, world_writable: Bool}], Error]` — Produces lazy structured filesystem entries.
 - `fs.filesystem_stats(path: Path) -> Result[{available_1k: Int, blocks_1k: Int, capacity_percent: Int, used_1k: Int}, Error]` — Reads filesystem capacity statistics for a path.
 - `fs.fsync(path: Path) -> Result[Unit, Error]` — Flushes file or filesystem state to the host.
 - `fs.gitroot() -> Result[Path, Error]` — Finds the Git worktree root containing a path.
@@ -201,7 +201,7 @@ Filesystem reads, writes, metadata, links, permissions, locking, and installatio
 - `fs.umask() -> Result[Int, Error]` — Returns the process file-creation mask.
 - `fs.unlock(lock: FsLock) -> Result[Unit, Error]` — Releases an opaque filesystem lock handle.
 - `fs.user_root(kind: Str) -> Result[FsRoot, Error]` — Opens a configured user directory as an owned filesystem root.
-- `fs.walk(path: Path, gitignore: Bool = default, stat: Bool = default, hidden: Bool = default) -> Result[Stream[{accessed: Int, blocks_512: Int, executable: Bool, ext: Str, gid: Int, group_executable: Bool, kind: Str, mode: Int, modified: Int, name: Str, other_executable: Bool, owner_executable: Bool, path: Path, setgid: Bool, setuid: Bool, size: Int, sticky: Bool, uid: Int, world_writable: Bool}], Error]` — Produces lazy structured filesystem entries.
+- `fs.walk(path: Path, gitignore: Bool = true, stat: Bool = true, hidden: Bool = false) -> Result[Stream[{accessed: Int, blocks_512: Int, executable: Bool, ext: Str, gid: Int, group_executable: Bool, kind: Str, mode: Int, modified: Int, name: Str, other_executable: Bool, owner_executable: Bool, path: Path, setgid: Bool, setuid: Bool, size: Int, sticky: Bool, uid: Int, world_writable: Bool}], Error]` — Produces lazy structured filesystem entries.
 - `fs.world_writable(mode: Int) -> Bool` — Inspects one permission bit on a filesystem path.
 - `fs.xattr_get(path: Path, name: Str, follow_symlinks: Bool = default) -> Result[Bytes, Error]` — Reads an extended attribute as raw bytes.
 - `fs.xattr_list(path: Path, follow_symlinks: Bool = default) -> Result[List[Str], Error]` — Lists extended attribute names in sorted order.
@@ -891,7 +891,7 @@ YAML 1.2 decoding, encoding, and files.
 - `Path.read_lines() -> Result[List[Str], Error]` — Reads a UTF-8 file into a list of its lines.
 - `Path.read_text() -> Result[Str, Error]` — Reads a UTF-8 file into Str.
 - `Path.readlink() -> Result[Path, Error]` — Reads a symbolic link target.
-- `Path.relative_to(base: Path) -> Path` — Computes a path relative to an explicit base.
+- `Path.relative_to(base: Path) -> Path` — Removes a matching base prefix or returns the original path.
 - `Path.remove(missing_ok: Bool = default) -> Result[Unit, Error]` — Removes a file, symlink, or directory tree, leaving the path gone.
 - `Path.remove_dir() -> Result[Unit, Error]` — Removes an empty directory.
 - `Path.rename(to: Path, overwrite: Bool = default) -> Result[Unit, Error]` — Renames a path to an explicit destination.

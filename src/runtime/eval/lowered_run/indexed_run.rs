@@ -1037,10 +1037,11 @@ fn indexed_frame_apply_host_value(
         ExprView::FsFiles { gitignore, stat, hidden, exts, result_wrapped, span, .. }
         | ExprView::FsWalk { gitignore, stat, hidden, exts, result_wrapped, span, .. } => {
             let root = values.next().expect("filesystem walk root operand").path();
-            let gitignore = gitignore.is_none_or(|_| values.next().expect("gitignore operand").bool());
-            let stat = stat.is_none_or(|_| values.next().expect("stat operand").bool());
+            use xsh_registry::signature::{WALK_GITIGNORE_DEFAULT, WALK_HIDDEN_DEFAULT, WALK_STAT_DEFAULT};
+            let gitignore = gitignore.map_or(WALK_GITIGNORE_DEFAULT, |_| values.next().expect("gitignore operand").bool());
+            let stat = stat.map_or(WALK_STAT_DEFAULT, |_| values.next().expect("stat operand").bool());
             let exts = exts.map_or_else(Vec::new, |_| values.next().expect("extensions operand").string_list());
-            let hidden = hidden.is_some_and(|_| values.next().expect("hidden operand").bool());
+            let hidden = hidden.map_or(WALK_HIDDEN_DEFAULT, |_| values.next().expect("hidden operand").bool());
             assert!(values.next().is_none(), "filesystem walk operand count mismatch");
             let emit = if tag == FullTag::ExprFsFiles { fs_module::WalkEmit::Files } else { fs_module::WalkEmit::All };
             let mut stream = match fs_module::walk_filesystem(

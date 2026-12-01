@@ -159,6 +159,9 @@ fn item_shorthand(
     let inside =
         |span: Span, outer: Span| outer.start() <= span.start() && span.end() <= outer.end();
     let root_span = local.span(local.block(snippet.block).span);
+    if callback == Callback::Handler && local.expr_tags.contains(&ArenaExprTag::Item) {
+        return None;
+    }
     let uses = (0..local.expr_tags.len())
         .map(ExprId::from_index)
         .filter(|&expr| {

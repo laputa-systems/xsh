@@ -1526,7 +1526,7 @@ test test_a_partly_excluded_native_module_is_reported_with_counts_and_its_scenar
   var excluded: List[Str] = [@gate_lane.root_tests, @gate_lane.namespace_tests]
   for exclusion in gate_lane.lane_exclusions { excluded += exclusion.tests }
   let cases = [
-    {applet: "lslocks", scenarios: ["lane/namespace-native"]},
+    {applet: "lslocks", scenarios: []},
     {applet: "chroot", scenarios: ["lane/root-native"]},
     {applet: "lsns", scenarios: ["lane/namespace-native"]},
     {applet: "unshare", scenarios: ["lane/namespace-native"]},
@@ -2744,6 +2744,29 @@ test test_performance_python_owners_select_contract_tests {
       test.fail("native lease Python owner did not select its contract test")
     }
   }
+}
+
+test test_product_observer_can_run_after_cargo_relinks_the_driver { |ctx|
+  return when system.uname()?.sysname != "Linux"
+
+  let repo = fs.cwd()?
+  let scratch = test.temp_dir(ctx, name: "gate-observer-relink")?
+  let driver = fp"{scratch}/xsh"
+  fs.install(ctx.xsh_bin, driver, 0o755)
+  let script = fp"{scratch}/observe.xsh"
+  script.write("""
+use gates
+use targets
+
+Path(args[0]).remove()
+let executable = gates.product_observer_program(targets.Linux)?
+run $executable (Path(args[1])) -- (Path(args[2]))
+""")
+  let observed = env ({XSH_MODULE_PATH: fp"{repo}/dev".display()}) {
+    run.capture --text (driver) $script -- $driver fp"{repo}/dev/gate_product.xsh" (ctx.xsh_bin)
+  }?
+  assert observed.status.exited_with(0), observed.stderr
+  assert hash.sha256(ctx.xsh_bin)?.hex() in observed.stdout, observed.stdout
 }
 
 test test_focused_json_n_binds_prepared_product_and_rejects_incomplete_report { |ctx|

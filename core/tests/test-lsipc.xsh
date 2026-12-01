@@ -1602,18 +1602,18 @@ test test_lsipc_creator_command_preserves_and_escapes_bytes { |ctx|
   let script = uu.at(s, "command-keeper.py")
   uu.write(s, "command-keeper.py",
     """
-    import ctypes, os, signal, sys
-    if len(sys.argv) == 1:
-        os.execv(os.fsencode(sys.executable), [os.fsencode(sys.executable), os.fsencode(__file__), b'', bytes([195,169,92,34,36]), b'a`b', bytes([255]), b'A' * 1100])
-    libc = ctypes.CDLL(None, use_errno=True)
-    identity = libc.shmget(0, 4096, 0o1600)
-    if identity < 0: raise OSError(ctypes.get_errno(), 'shmget')
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
-    try:
-        print(identity, flush=True)
-        sys.stdin.readline()
-    finally:
-        libc.shmctl(identity, 0, None)
+import ctypes, os, signal, sys
+if len(sys.argv) == 1:
+    os.execv(os.fsencode(sys.executable), [os.fsencode(sys.executable), os.fsencode(__file__), b'', bytes([195,169,92,34,36]), b'a`b', bytes([255]), b'A' * 1100])
+libc = ctypes.CDLL(None, use_errno=True)
+identity = libc.shmget(0, 4096, 0o1600)
+if identity < 0: raise OSError(ctypes.get_errno(), 'shmget')
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+try:
+    print(identity, flush=True)
+    sys.stdin.readline()
+finally:
+    libc.shmctl(identity, 0, None)
 
     """)
   let keeper = ul.start_keeper(s, script, [])?

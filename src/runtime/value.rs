@@ -722,7 +722,7 @@ pub struct CallableValue {
 
 #[derive(Clone)]
 enum CallableRepresentation {
-    Named { kind: crate::sema::types::CallableKind, identity: FunctionName },
+    Named { kind: crate::sema::types::CallableKind, identity: FunctionName, _generation: Option<Arc<crate::runtime::eval::ModuleGeneration>> },
     Prepared {
         identity: FunctionName,
         instance: Arc<crate::runtime::eval::PreparedCallable>,
@@ -731,7 +731,11 @@ enum CallableRepresentation {
 
 impl CallableValue {
     pub fn named(kind: crate::sema::types::CallableKind, identity: FunctionName) -> Self {
-        Self { representation: CallableRepresentation::Named { kind, identity } }
+        Self { representation: CallableRepresentation::Named { kind, identity, _generation: None } }
+    }
+
+    pub(in crate::runtime) fn module_export(kind: crate::sema::types::CallableKind, identity: FunctionName, generation: Arc<crate::runtime::eval::ModuleGeneration>) -> Self {
+        Self { representation: CallableRepresentation::Named { kind, identity, _generation: Some(generation) } }
     }
 
     pub fn kind(&self) -> crate::sema::types::CallableKind {
