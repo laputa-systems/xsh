@@ -1,4 +1,5 @@
 import Xsh.Semantics.CoreEval
+import Xsh.Semantics.CoreExtrema
 import Xsh.Validation.Core.Require
 import Xsh.Values.BaseCodec
 import Xsh.Values.CaseText
@@ -1220,19 +1221,13 @@ def pipelineSum (context : Context Declaration Identity Source) :
         | failed => some failed)
       ((validateInt? 0).map fun zero => .ok (.scalar (.integer zero)))
 
-/-- `min()` or `max()` over the items that reached it, ordered by `<`: `min`
-keeps the earlier of equal items and `max` the later, as the runtime's
-`min_by` and `max_by` do. Items `<` does not order are outside the model
-(SPEC 13.3 and the XSH-180 ordering draft). -/
-def extremum (context : Context Declaration Identity Source) (largest : Bool) :
+def extremum (largest : Bool) :
     Value Declaration Identity Source → List (Value Declaration Identity Source) →
-      Option (Value Declaration Identity Source)
-  | chosen, [] => some chosen
-  | chosen, item :: rest =>
-    match binary context .lt item chosen with
-    | .value (.scalar (.boolean before)) =>
-      extremum context largest (if before != largest then item else chosen) rest
-    | _ => none
+      Except String (Value Declaration Identity Source)
+  | chosen, [] => (CoreExtrema.key chosen).map fun _ => chosen
+  | chosen, item :: rest => do
+    let next ← CoreExtrema.choose largest chosen item
+    extremum largest next rest
 
 /-- A count as an `Int`, when it is in range. -/
 def countValue (count : Nat) : Option (Value Declaration Identity Source) :=
@@ -1836,9 +1831,9 @@ def finishPipeline {world : World Declaration Identity Source} (context : Contex
   | .minimum | .maximum =>
     match listValues out with
     | some (item :: rest) =>
-      match extremum context (ending matches .maximum) item rest with
-      | some chosen => .value (.ok chosen) last
-      | none => .exec .stuck
+      match extremum (ending matches .maximum) item rest with
+      | .ok chosen => .value (.ok chosen) last
+      | .error message => .exec (.failed (.runtime (context.errors.described "unordered-extrema" message)) last)
     | some [] => .value (.err context.errors.streamEmpty) last
     | none => .exec .stuck
   | .folded _ _ _ _ | .countedBy _ _ | .reducedBy _ _ _ _ => .exec .unsupported
@@ -1869,29 +1864,20 @@ def countByText (counts : List (MapKey × Value Declaration Identity Source)) :
       (validateInt? (held + 1)).bind fun next =>
         countByText (Xsh.Semantics.CoreWrites.upsert (.string text) (.scalar (.integer next)) counts) rest
 
-/-- How `reduce-by` combines a key's values: `sum` adds them as `+` does,
-`min` keeps the earlier of two unless the later is `<` it, and `max` the
-earlier unless it is `<` the later. -/
 def combineReduced (context : Context Declaration Identity Source) (mode : String)
-    (held next : Value Declaration Identity Source) : Option (Value Declaration Identity Source) :=
+    (held next : Value Declaration Identity Source) : Option (Except String (Value Declaration Identity Source)) :=
   if mode = "sum" then
     match binary context .add held next with
-    | .value combined => some combined
+    | .value combined => some (.ok combined)
     | _ => none
-  else if mode ≠ "min" ∧ mode ≠ "max" then none
-  else
-    let (first, second) := if mode = "min" then (next, held) else (held, next)
-    match binary context .lt first second with
-    | .value (.scalar (.boolean true)) => some next
-    | .value (.scalar (.boolean false)) => some held
-    | _ => none
+  else if mode = "min" then some (CoreExtrema.choose false held next)
+  else if mode = "max" then some (CoreExtrema.choose true held next)
+  else none
 
-/-- `reduce-by`'s map: each `{key, value}` record's value combined into the
-entry for its key's text, entries in key order. -/
 def reduceByText (context : Context Declaration Identity Source) (mode : String)
     (reduced : List (MapKey × Value Declaration Identity Source)) :
-    List (Value Declaration Identity Source) → Option (List (MapKey × Value Declaration Identity Source))
-  | [] => some reduced
+    List (Value Declaration Identity Source) → Option (Except String (List (MapKey × Value Declaration Identity Source)))
+  | [] => some (.ok reduced)
   | pair :: rest =>
     match pair.eraseNominal with
     | .record fields =>
@@ -1899,9 +1885,11 @@ def reduceByText (context : Context Declaration Identity Source) (mode : String)
         (fields.lookup "value").bind fun value =>
           let combined := match reduced.lookup (.string text) with
             | some held => combineReduced context mode held value
-            | none => some value
-          combined.bind fun next =>
-            reduceByText context mode (Xsh.Semantics.CoreWrites.upsert (.string text) next reduced) rest
+            | none => if mode = "min" ∨ mode = "max" then some ((CoreExtrema.key value).map fun _ => value)
+                else some (.ok value)
+          combined.bind fun
+            | .error message => some (.error message)
+            | .ok next => reduceByText context mode (Xsh.Semantics.CoreWrites.upsert (.string text) next reduced) rest
     | _ => none
 
 /-- A fold's accumulator over the items that reached it: each runs the
@@ -1940,7 +1928,8 @@ def closePipeline {world : World Declaration Identity Source} (context : Context
         | .scalar (.boolean true) =>
           (keyItems scope parameter body after items).bind fun keyed done =>
             match reduceByText context (context.spelling mode) [] (keyed.map Prod.fst) with
-            | some reduced => .value (.map reduced) done
+            | some (.ok reduced) => .value (.map reduced) done
+            | some (.error message) => .exec (.failed (.runtime (context.errors.described "unordered-extrema" message)) done)
             | none => .exec .stuck
         | _ => .exec .unsupported
     | none => .exec .stuck

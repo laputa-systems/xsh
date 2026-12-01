@@ -761,3 +761,143 @@ theorem early_batch_limit_rejected :
 end Witness
 
 end Xsh.Proofs.Core.Pipelines
+
+namespace Xsh.Proofs.Core.Extrema
+
+set_option maxRecDepth 10000
+
+open Xsh.Values Xsh.Values.FloatOps Xsh.Core Xsh.Semantics.CoreControl
+open Xsh.Proofs.Core.EvalStatements.Witness
+
+abbrev V := Value Unit Unit Unit
+
+def f (bits : FloatBits) : V := .scalar (.float bits)
+def i (value : IntValue) : V := .scalar (.integer value)
+def t (value : String) : V := .scalar (.string value)
+def pair (value : V) : V := .record [("key", t "all"), ("value", value)]
+
+def selectedFloat : Except String V → Option Nat
+  | .ok (.scalar (.float bits)) => some bits.val
+  | _ => none
+
+def selectedInt : Except String V → Option Int
+  | .ok (.scalar (.integer value)) => some value.val
+  | _ => none
+
+def selectedRecordFloat : Except String V → Option Nat
+  | .ok (.record [("v", .scalar (.float bits))]) => some bits.val
+  | _ => none
+
+def failure : Except String V → Option String
+  | .error message => some message
+  | _ => none
+
+def reducedFloat : Option (Except String (List (MapKey × V))) → Option Nat
+  | some (.ok [(.string "all", .scalar (.float bits))]) => some bits.val
+  | _ => none
+
+def reducedFailure : Option (Except String (List (MapKey × V))) → Option String
+  | some (.error message) => some message
+  | _ => none
+
+def one : IntValue := ⟨1, by decide⟩
+def nine : IntValue := ⟨9, by decide⟩
+
+theorem singleton_nan_and_nested_nan_rejected :
+    failure (extremum false (f floatQuietNaN) []) = some "min/max cannot order NaN" ∧
+    failure (extremum true (.record [("v", f floatQuietNaN)]) []) = some "min/max cannot order NaN" ∧
+    reducedFailure (reduceByText context "min" [] [pair (f floatQuietNaN)]) = some "min/max cannot order NaN" := by
+  decide +kernel
+
+theorem scalar_order_and_first_ties :
+    selectedInt (extremum false (i nine) [i one]) = some 1 ∧
+    selectedInt (extremum true (i one) [i nine]) = some 9 ∧
+    selectedFloat (extremum false (f floatFifth) [f floatTenth]) = some floatTenth.val ∧
+    selectedFloat (extremum true (f floatNegativeZero) [f floatPositiveZero]) = some floatNegativeZero.val ∧
+    selectedFloat (extremum false (f floatPositiveZero) [f floatNegativeZero]) = some floatPositiveZero.val ∧
+    reducedFloat (reduceByText context "max" [] [pair (f floatNegativeZero), pair (f floatPositiveZero)]) = some floatNegativeZero.val := by
+  decide +kernel
+
+theorem records_and_incomparable_items :
+    selectedRecordFloat (extremum false (.record [("v", f floatFifth)]) [.record [("v", f floatTenth)]]) = some floatTenth.val ∧
+    failure (extremum false (i one) [t "a"]) = some "min/max cannot compare Int and Str" ∧
+    failure (extremum false (.record [("v", i one)]) [.record [("v", t "a")]]) = some "min/max cannot compare Int and Str" ∧
+    reducedFailure (reduceByText context "min" [] [pair (i one), pair (t "a")]) = some "min/max cannot compare Int and Str" ∧
+    failure (extremum false (.list [i one]) []) = some "min/max cannot order List" := by
+  decide +kernel
+
+def duration (millis : DurationValue) : V := .scalar (.duration millis)
+def selectedDuration : Except String V → Option Nat
+  | .ok (.scalar (.duration value)) => some value.val
+  | _ => none
+
+def sortedValues : Option (List (V × V)) → Option (List Int)
+  | some values => values.mapM fun
+    | (_, .scalar (.integer value)) => some value.val
+    | _ => none
+  | none => none
+
+theorem duration_infinity_and_record_field_order :
+    selectedDuration (extremum false (duration ⟨9, by decide⟩) [duration ⟨1, by decide⟩]) = some 1 ∧
+    selectedFloat (extremum true (f floatNegativeInfinity) [f floatPositiveInfinity]) = some floatPositiveInfinity.val ∧
+    failure (extremum false
+      (.record [("z", i one), ("a", i one)])
+      [.record [("a", i nine), ("z", t "a")]]) = some "min/max cannot compare Int and Str" := by
+  constructor
+  · decide +kernel
+  constructor
+  · decide +kernel
+  · decide +kernel
+
+theorem sort_and_empty_keyed_controls :
+    sortedValues (sortByKeys context [(i nine, i nine), (i one, i one)]) = some [1, 9] ∧
+    (match reduceByText context "min" [] [] with | some (.ok []) => true | _ => false) = true := by
+  decide +kernel
+
+end Xsh.Proofs.Core.Extrema
+
+namespace Xsh.Proofs.Core.Extrema
+
+open Xsh.Values Xsh.Core Xsh.Semantics.CoreControl
+
+def nested (value : V) : V := .record [("outer", .record [("inner", value)])]
+
+theorem nested_records_and_late_field_rejection :
+    failure (extremum false (nested (i one)) [nested (t "a")]) = some "min/max cannot compare Int and Str" ∧
+    failure (extremum false (nested (f floatQuietNaN)) []) = some "min/max cannot order NaN" ∧
+    (match extremum false
+      (.record [("z", i nine), ("a", i one)])
+      [.record [("a", i nine), ("z", i one)]] with
+      | .ok (.record [("z", _), ("a", _)]) => true | _ => false) = true := by
+  constructor
+  · decide +kernel
+  constructor
+  · decide +kernel
+  · decide +kernel
+
+end Xsh.Proofs.Core.Extrema
+
+namespace Xsh.Proofs.Core.Extrema
+
+open Xsh.Semantics.CoreControl Xsh.Semantics.CoreWorld Xsh.Semantics.CoreEval Xsh.Semantics.Environments
+open Xsh.Proofs.Core.Env.Witness Xsh.Proofs.Core.EvalStatements.Witness
+
+def sampleFrame : Frame witnessWorld :=
+  Frame.ofScope ⟨emptyLexicalEnvironment, []⟩ (fun _ => none) [] none ⟨0, [], none⟩
+
+def describedContext : Context Unit Unit Unit :=
+  { context with errors := { context.errors with
+    described := fun kind message => .record [("kind", t kind), ("message", t message)] } }
+
+def terminalError : Valued witnessWorld → Option (String × String)
+  | .exec (.failed (.runtime (.record [("kind", .scalar (.string kind)), ("message", .scalar (.string message))])) _) => some (kind, message)
+  | _ => none
+
+theorem terminal_reports_runtime_error_and_empty_result :
+    terminalError (finishPipeline describedContext .minimum (.list [f Xsh.Values.floatQuietNaN]) sampleFrame) =
+      some ("unordered-extrema", "min/max cannot order NaN") ∧
+    (match finishPipeline describedContext .maximum (.list []) sampleFrame with
+      | .value (.err (.scalar (.string "stream was empty"))) _ => true | _ => false) = true := by
+  decide +kernel
+
+end Xsh.Proofs.Core.Extrema
