@@ -145,6 +145,7 @@ impl Command {
             && self.reset.is_some()
             && self.hooks.is_empty()
             && Path::new(&self.program).is_absolute()
+            && direct::standard_descriptors_open()
     }
 
     pub(crate) fn spawn(self) -> io::Result<Child> {
@@ -322,7 +323,7 @@ impl Child {
     }
 }
 
-#[cfg(all(target_os = "linux", target_env = "musl"))]
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "musl")))]
 mod direct {
     use super::{Child, ChildStdio, Command, SignalReset};
     use std::ffi::{CString, OsStr};
@@ -332,6 +333,18 @@ mod direct {
     use std::process::{ChildStderr, ChildStdin, ChildStdout};
 
     pub(super) const SUPPORTED: bool = true;
+
+    pub(super) fn standard_descriptors_open() -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            (0..=libc::STDERR_FILENO).all(|fd| {
+                // SAFETY: F_GETFD reads descriptor flags without dereferencing pointers.
+                unsafe { libc::fcntl(fd, libc::F_GETFD) >= 0 }
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        { true }
+    }
 
     struct SpawnAttributes(libc::posix_spawnattr_t);
 
@@ -384,7 +397,15 @@ mod direct {
     }
 
     fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-        rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).map_err(io::Error::from)
+        #[cfg(target_os = "macos")]
+        {
+            let (read, write) = io::pipe()?;
+            Ok((read.into(), write.into()))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).map_err(io::Error::from)
+        }
     }
 
     fn signal_set(signals: &[libc::c_int]) -> libc::sigset_t {
@@ -431,18 +452,24 @@ mod direct {
 
         let mut attributes = SpawnAttributes::new()?;
         let mut actions = FileActions::new()?;
-        let mut flags = libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETSIGMASK;
+        let mut flags = libc::POSIX_SPAWN_SETSIGDEF;
+        #[cfg(target_os = "macos")]
+        { flags |= libc::POSIX_SPAWN_CLOEXEC_DEFAULT; }
+        #[cfg(not(target_os = "macos"))]
+        { flags |= libc::POSIX_SPAWN_SETSIGMASK; }
 
         let mut default_signals = signals.to_vec();
         if !sigpipe_ignored {
             default_signals.push(libc::SIGPIPE);
         }
         let defaults = signal_set(&default_signals);
-        let empty_mask = signal_set(&[]);
-        // SAFETY: the attributes were initialized and the sets are valid.
-        unsafe {
-            check(libc::posix_spawnattr_setsigdefault(&mut attributes.0, &defaults))?;
-            check(libc::posix_spawnattr_setsigmask(&mut attributes.0, &empty_mask))?;
+        // SAFETY: the attributes were initialized and the signal set is valid.
+        check(unsafe { libc::posix_spawnattr_setsigdefault(&mut attributes.0, &defaults) })?;
+        #[cfg(not(target_os = "macos"))]
+        {
+            let empty_mask = signal_set(&[]);
+            // SAFETY: the attributes were initialized and the signal set is valid.
+            check(unsafe { libc::posix_spawnattr_setsigmask(&mut attributes.0, &empty_mask) })?;
         }
         if let Some(pgid) = group {
             flags |= libc::POSIX_SPAWN_SETPGROUP;
@@ -457,7 +484,26 @@ mod direct {
         for (target, choice) in stdio.into_iter().enumerate() {
             let target = target as libc::c_int;
             match choice {
-                None | Some(ChildStdio::Inherit) => {}
+                None | Some(ChildStdio::Inherit) => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        unsafe extern "C" {
+                            unsafe fn posix_spawn_file_actions_addinherit_np(
+                                actions: *mut libc::posix_spawn_file_actions_t,
+                                fd: libc::c_int,
+                            ) -> libc::c_int;
+                        }
+                        // SAFETY: F_GETFD reads flags for a descriptor number without dereferencing pointers.
+                        let flags = unsafe { libc::fcntl(target, libc::F_GETFD) };
+                        if flags < 0 {
+                            let error = io::Error::last_os_error();
+                            if error.raw_os_error() != Some(libc::EBADF) { return Err(error); }
+                        } else if flags & libc::FD_CLOEXEC == 0 {
+                            // SAFETY: the actions are initialized and target is a descriptor number.
+                            check(unsafe { posix_spawn_file_actions_addinherit_np(&mut actions.0, target) })?;
+                        }
+                    }
+                }
                 Some(ChildStdio::Null) => {
                     let access = if target == 0 { libc::O_RDONLY } else { libc::O_WRONLY };
                     // SAFETY: the actions were initialized and the path is a C string literal.
@@ -522,14 +568,96 @@ mod direct {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_env = "musl")))]
+#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "musl"))))]
 mod direct {
     use super::{Child, Command};
     use std::io;
 
     pub(super) const SUPPORTED: bool = false;
 
+    pub(super) fn standard_descriptors_open() -> bool { false }
+
     pub(super) fn spawn(_command: Command) -> io::Result<Child> {
         unreachable!("direct spawning is not supported on this target")
     }
+}
+
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::{ChildStdio, Command, SignalReset};
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    #[test]
+    fn spawned_children_keep_stdio_without_inheriting_unselected_descriptors() {
+        let file = std::fs::File::open("/dev/null").unwrap();
+        // SAFETY: F_DUPFD duplicates a valid open descriptor.
+        let raw = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 100) };
+        assert!(raw >= 100);
+        // SAFETY: F_DUPFD returned a new owned descriptor.
+        let descriptor = unsafe { OwnedFd::from_raw_fd(raw) };
+        let mut command = Command::new("/bin/sh");
+        let script = format!("test ! -e /dev/fd/{} && printf retained", descriptor.as_raw_fd());
+        command.args(["-c", &script]).stdout(ChildStdio::Piped);
+        command.reset_signals(SignalReset { signals: &[], sigpipe_ignored: true });
+        assert!(command.spawns_directly());
+        let mut child = command.spawn().unwrap();
+        let mut output = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(output, "retained");
+    }
+
+    #[test]
+    fn direct_spawn_requires_open_standard_descriptors() {
+        // SAFETY: the child calls only close, fcntl, and _exit before terminating.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            // SAFETY: the child closes its own stdin and terminates without running destructors.
+            unsafe {
+                libc::close(libc::STDIN_FILENO);
+                libc::_exit(if super::direct::standard_descriptors_open() { 1 } else { 0 });
+            }
+        }
+        let mut status = 0;
+        // SAFETY: pid names the child just created and status is writable.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(libc::WEXITSTATUS(status), 0);
+    }
+
+    #[test]
+    fn direct_spawn_inherits_the_thread_signal_mask() {
+        struct RestoreMask(libc::sigset_t);
+        impl Drop for RestoreMask {
+            fn drop(&mut self) {
+                // SAFETY: the saved signal set was initialized by pthread_sigmask.
+                unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut()); }
+            }
+        }
+
+        // SAFETY: sigemptyset initializes the signal set.
+        let mut mask: libc::sigset_t = unsafe { std::mem::zeroed() };
+        // SAFETY: mask is valid writable storage.
+        assert_eq!(unsafe { libc::sigemptyset(&mut mask) }, 0);
+        // SAFETY: mask is an initialized signal set and SIGUSR1 is valid.
+        assert_eq!(unsafe { libc::sigaddset(&mut mask, libc::SIGUSR1) }, 0);
+        // SAFETY: pthread_sigmask initializes the previous set on success.
+        let mut previous: libc::sigset_t = unsafe { std::mem::zeroed() };
+        // SAFETY: both signal sets are valid and previous is writable.
+        assert_eq!(unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &mask, &mut previous) }, 0);
+        let _restore = RestoreMask(previous);
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "kill -USR1 $$; printf retained"]).stdout(ChildStdio::Piped);
+        command.reset_signals(SignalReset { signals: &[libc::SIGUSR1], sigpipe_ignored: true });
+        assert!(command.spawns_directly());
+        let mut child = command.spawn().unwrap();
+        let mut output = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(output, "retained");
+    }
+
 }
