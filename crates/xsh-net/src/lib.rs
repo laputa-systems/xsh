@@ -224,10 +224,10 @@ fn lookup_dns_server(
     socket
         .set_write_timeout(Some(timeout))
         .map_err(|error| NetError::from_io("dns-server", error))?;
-    socket.send_to(&query, server).map_err(dns_io_error)?;
+    socket.send_to(&query, server).map_err(dns_timeout_error)?;
 
     let mut response = [0_u8; 1232];
-    let (len, peer) = socket.recv_from(&mut response).map_err(dns_io_error)?;
+    let (len, peer) = socket.recv_from(&mut response).map_err(dns_timeout_error)?;
     if peer != server {
         return Err(NetError::new(
             "dns-response",
@@ -697,6 +697,15 @@ fn dns_io_error(error: io::Error) -> NetError {
         _ => "dns-lookup",
     };
     NetError::new(kind, error.to_string())
+}
+
+fn dns_timeout_error(error: io::Error) -> NetError {
+    match error.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
+            NetError::new("dns-timeout", error.to_string())
+        }
+        _ => dns_io_error(error),
+    }
 }
 
 #[derive(Clone)]
