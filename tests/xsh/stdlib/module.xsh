@@ -373,6 +373,25 @@ print ${{m.big(2)}}
   assert "module.load" not in output.stderr, output.stderr
 }
 
+test test_module_loaded_assertion_reports_its_expression { |ctx|
+  let root = test.temp_dir(ctx, name: "loaded-assertion-location")?
+  let module_path = fp"{root}/loaded.xsh"
+  module_path.write("""##! Fails at run time.
+## Asserts a false condition.
+export proc execute() -> Int {
+  assert 1 > 2, "too small"
+  1
+}
+""")
+  let output = test.run_xsh(ctx, f"""type Runner = module {{ export proc execute() -> Int }}
+let loaded = module.load(p"{module_path}")?.require(Runner)?
+print ${{loaded.execute()}}
+""")?
+  assert ! output.success, output.stderr
+  assert "assertion failed: 1 > 2: too small" in output.stderr, output.stderr
+  assert f"{module_path}:4:10" in output.stderr, output.stderr
+}
+
 test test_module_contract_failure_reports_both_categories { |ctx|
   let fixture = contract_fixture(ctx)?
   match module.load(fixture)?.require(MissingAndMismatched) {
