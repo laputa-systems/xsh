@@ -5630,7 +5630,7 @@ mod tests {
         crate::symbol::SymbolOwner::new().with_current(|| {
             let record = |count: usize| {
                 let fields = (0..count)
-                    .map(|index| (crate::symbol::Name::intern(&format!("f{index}")), Type::Int))
+                    .map(|index| (crate::symbol::Name::intern(format!("f{index}")), Type::Int))
                     .collect::<BTreeMap<_, _>>();
                 Type::Record(Composite::new(fields))
             };

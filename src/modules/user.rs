@@ -163,7 +163,7 @@ pub(crate) fn remove(name: &str, remove_home: bool, span: Span) -> Result<Value,
     super::fs::write_atomic(passwd_path, filtered.as_bytes(), span).map_err(|error| account_write_error(error, "user-remove"))?;
     if !shadow_text.is_empty() { super::fs::write_atomic(shadow_path, shadow.as_bytes(), span).map_err(|error| account_write_error(error, "user-remove"))?; }
     if remove_home {
-        let _ = fs::remove_dir_all(&entry.home);
+        let _ = fs::remove_dir_all(entry.home);
     }
     Ok(Value::Unit)
 }

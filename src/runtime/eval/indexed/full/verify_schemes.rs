@@ -37,6 +37,7 @@ use crate::sema::validated::{IntRange, ValidatedType, Validation};
 use crate::symbol::Name;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -392,7 +393,7 @@ pub(super) fn prepare_tables(store: &FullStore) -> Result<VerifiedSchemeScopes, 
     Ok(VerifiedSchemeScopes { scopes, invocations, constructor_parameters })
 }
 
-pub(super) fn verify<'a>(store: &'a FullStore, producer_index: &'a GroundProducerIndex, contexts: producers::ProducerContexts<'a>, function_signatures: &Arc<super::FunctionSignatureIndex>, tables: &'a super::VerificationTables<'a>) -> Result<Vec<(u32, super::ExecutableOwner, Arc<Type>)>, IrVerifyError> {
+pub(super) fn verify<'a>(store: &'a FullStore, producer_index: &'a GroundProducerIndex, contexts: producers::ProducerContexts<'a>, function_signatures: &Rc<super::FunctionSignatureIndex>, tables: &'a super::VerificationTables<'a>) -> Result<Vec<(u32, super::ExecutableOwner, Arc<Type>)>, IrVerifyError> {
     let scopes = &producer_index.scheme_scopes(store)?.scopes;
     scheme_values::verify_relationships(store, scopes)?;
     let mut requests = verify_scheme_body_facts(store, scopes, producer_index, function_signatures)?;
@@ -1833,7 +1834,7 @@ fn verify_scheme_body_facts(
     store: &FullStore,
     scopes: &[Option<SchemeScope>],
     producer_index: &GroundProducerIndex,
-    function_signatures: &Arc<super::FunctionSignatureIndex>,
+    function_signatures: &Rc<super::FunctionSignatureIndex>,
 ) -> Result<producers::SchemeProducerRequests, IrVerifyError> {
     let mut requests = producers::SchemeProducerRequests::default();
     let mut covered = vec![false; store.scheme_body_facts.len()];
@@ -1955,7 +1956,7 @@ fn verify_scheme_body_facts(
             }
         }
         let mut decoder = decoder_for_function(store, function_index)?;
-        decoder.function_signature_index = Some(Arc::clone(function_signatures));
+        decoder.function_signature_index = Some(Rc::clone(function_signatures));
         decoder.producer_demand = producer_index.demand();
         let producer_prefix = producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?;
         decoder.borrowed_instruction_parents = producer_prefix.as_ref().map(ProducerPrefixContext::instruction_forest);
@@ -3486,7 +3487,7 @@ fn verify_call_instantiations(
     store: &FullStore,
     scopes: &[Option<SchemeScope>],
     requests: &mut producers::SchemeProducerRequests,
-    function_signatures: &Arc<super::FunctionSignatureIndex>,
+    function_signatures: &Rc<super::FunctionSignatureIndex>,
     producer_proof: &mut producers::ProducerProof<'_>,
 ) -> Result<(), IrVerifyError> {
     let decoders = InstructionDecoders::new(store, function_signatures);
@@ -7148,12 +7149,12 @@ enum InstructionOwner {
 
 struct InstructionDecoders<'store> {
     store: &'store FullStore,
-    function_signatures: Arc<super::FunctionSignatureIndex>,
+    function_signatures: Rc<super::FunctionSignatureIndex>,
     owners: Vec<Option<InstructionOwner>>,
 }
 
 impl<'store> InstructionDecoders<'store> {
-    fn new(store: &'store FullStore, function_signatures: &Arc<super::FunctionSignatureIndex>) -> Self {
+    fn new(store: &'store FullStore, function_signatures: &Rc<super::FunctionSignatureIndex>) -> Self {
         let mut owners = vec![None; store.tags.len()];
         let mut resolve = |range: std::ops::Range<usize>, owner: InstructionOwner| {
             for slot in &mut owners[range] {
@@ -7173,7 +7174,7 @@ impl<'store> InstructionDecoders<'store> {
                 resolve(range, InstructionOwner::Driver(index));
             }
         }
-        Self { store, function_signatures: Arc::clone(function_signatures), owners }
+        Self { store, function_signatures: Rc::clone(function_signatures), owners }
     }
 
     fn decoder(&self, instruction: usize) -> Result<FullDecoder<'store>, IrVerifyError> {
@@ -7182,7 +7183,7 @@ impl<'store> InstructionDecoders<'store> {
             Some(InstructionOwner::Driver(index)) => decoder_for_driver_step(self.store, index)?,
             None => return decoder_for_instruction(self.store, instruction, &self.function_signatures),
         };
-        decoder.function_signature_index = Some(Arc::clone(&self.function_signatures));
+        decoder.function_signature_index = Some(Rc::clone(&self.function_signatures));
         Ok(decoder)
     }
 }
@@ -7190,13 +7191,13 @@ impl<'store> InstructionDecoders<'store> {
 fn decoder_for_instruction<'store>(
     store: &'store FullStore,
     instruction: usize,
-    function_signatures: &Arc<super::FunctionSignatureIndex>,
+    function_signatures: &Rc<super::FunctionSignatureIndex>,
 ) -> Result<FullDecoder<'store>, IrVerifyError> {
     for (index, function) in store.functions.iter().enumerate() {
         let range = store.function_instruction_range(index)?;
         if range.contains(&instruction) {
             let mut decoder = decoder_for_function(store, index)?;
-            decoder.function_signature_index = Some(Arc::clone(function_signatures));
+            decoder.function_signature_index = Some(Rc::clone(function_signatures));
             return Ok(decoder);
         }
         let _ = function;
@@ -7205,7 +7206,7 @@ fn decoder_for_instruction<'store>(
         let range = store.driver_instruction_range(index)?;
         if range.contains(&instruction) {
             let mut decoder = decoder_for_driver_step(store, index)?;
-            decoder.function_signature_index = Some(Arc::clone(function_signatures));
+            decoder.function_signature_index = Some(Rc::clone(function_signatures));
             return Ok(decoder);
         }
     }

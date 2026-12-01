@@ -338,7 +338,7 @@ impl CompactBodyFacts {
                 facts.requirement_targets.insert(id, value.clone());
             }
         }
-        for (span, _value) in &checked.projections {
+        for span in checked.projections.keys() {
             for id in matching_ids!(*span) {
                 facts.projections.insert(id);
             }

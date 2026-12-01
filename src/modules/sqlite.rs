@@ -172,43 +172,6 @@ fn bind(statement: &mut Statement<'_>, values: &[SqlValue]) -> Result<(), Error>
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Database, Error, bind_values};
-    use crate::runtime::value::{FloatValue, Value};
-    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
-    use std::time::Duration;
-
-    #[test]
-    fn invalid_sqlite_text_is_rejected_without_conversion() {
-        let db = Database::memory(Duration::ZERO).unwrap();
-        let error = match db.query("SELECT CAST(x'80' AS TEXT)", &[]) {
-            Err(error) => error,
-            Ok(_) => panic!("invalid UTF-8 was accepted"),
-        };
-        assert!(matches!(error, Error::InvalidData("TEXT is not UTF-8")));
-    }
-
-    #[test]
-    fn dynamic_parameter_boundary_rejects_unsupported_and_nonfinite_values() {
-        assert!(matches!(bind_values(&[Value::List(Vec::new())]), Err(Error::Invalid(_))));
-        assert!(matches!(bind_values(&[Value::Float(FloatValue(f64::INFINITY))]), Err(Error::Invalid(_))));
-        assert!(matches!(bind_values(&[Value::Float(FloatValue(f64::NAN))]), Err(Error::Invalid(_))));
-    }
-
-    #[test]
-    fn progress_callback_interrupts_before_first_row_and_connection_recovers() {
-        let mut db = Database::memory(Duration::ZERO).unwrap();
-        let called = Arc::new(AtomicBool::new(false));
-        let seen = Arc::clone(&called);
-        db.set_interrupt(move || { seen.store(true, Ordering::Relaxed); true }).unwrap();
-        let result = db.query("WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x + 1 FROM n WHERE x < 10000000) SELECT sum(x) FROM n", &[]);
-        assert!(result.is_err());
-        assert!(called.load(Ordering::Relaxed));
-        db.clear_interrupt().unwrap();
-        assert!(db.query("SELECT 1", &[]).is_ok());
-    }
-}
 
 pub(crate) fn failure(operation: &str, error: Error, span: crate::source::Span) -> crate::runtime::value::RuntimeError {
     use rusqlite::ffi::ErrorCode;
@@ -271,4 +234,42 @@ pub(crate) fn closed(operation: &str, span: crate::source::Span) -> crate::runti
         (Arc::from("extended_code"), Value::Null),
     ]);
     RuntimeError::structured("SqliteError", "Closed", payload, Vec::new(), message).with_span(span)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Database, Error, bind_values};
+    use crate::runtime::value::{FloatValue, Value};
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    use std::time::Duration;
+
+    #[test]
+    fn invalid_sqlite_text_is_rejected_without_conversion() {
+        let db = Database::memory(Duration::ZERO).unwrap();
+        let error = match db.query("SELECT CAST(x'80' AS TEXT)", &[]) {
+            Err(error) => error,
+            Ok(_) => panic!("invalid UTF-8 was accepted"),
+        };
+        assert!(matches!(error, Error::InvalidData("TEXT is not UTF-8")));
+    }
+
+    #[test]
+    fn dynamic_parameter_boundary_rejects_unsupported_and_nonfinite_values() {
+        assert!(matches!(bind_values(&[Value::List(Vec::new())]), Err(Error::Invalid(_))));
+        assert!(matches!(bind_values(&[Value::Float(FloatValue(f64::INFINITY))]), Err(Error::Invalid(_))));
+        assert!(matches!(bind_values(&[Value::Float(FloatValue(f64::NAN))]), Err(Error::Invalid(_))));
+    }
+
+    #[test]
+    fn progress_callback_interrupts_before_first_row_and_connection_recovers() {
+        let mut db = Database::memory(Duration::ZERO).unwrap();
+        let called = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&called);
+        db.set_interrupt(move || { seen.store(true, Ordering::Relaxed); true }).unwrap();
+        let result = db.query("WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x + 1 FROM n WHERE x < 10000000) SELECT sum(x) FROM n", &[]);
+        assert!(result.is_err());
+        assert!(called.load(Ordering::Relaxed));
+        db.clear_interrupt().unwrap();
+        assert!(db.query("SELECT 1", &[]).is_ok());
+    }
 }

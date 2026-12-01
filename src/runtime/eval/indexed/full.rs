@@ -2836,7 +2836,7 @@ impl FullProgram {
         &'a self,
         owned_blocks: &FxHashMap<u32, usize>,
         in_place_marks: &mut [bool],
-        function_signature_index: Arc<FunctionSignatureIndex>,
+        function_signature_index: Rc<FunctionSignatureIndex>,
         producer_index: &mut verify_schemes::GroundProducerIndex,
         tables: &'a VerificationTables<'a>,
     ) -> Result<(), IrVerifyError> {
@@ -3003,7 +3003,7 @@ impl FullProgram {
         identity_writers: &mut [Option<(usize, usize, u32)>],
         owned_blocks: &FxHashMap<u32, usize>,
         in_place_marks: &mut [bool],
-        function_signature_index: &Arc<FunctionSignatureIndex>,
+        function_signature_index: &Rc<FunctionSignatureIndex>,
         producer_index: &mut verify_schemes::GroundProducerIndex,
         tables: &'a VerificationTables<'a>,
     ) -> Result<(), IrVerifyError> {
@@ -3104,7 +3104,7 @@ impl FullProgram {
         identity_writers: &mut [Option<(usize, usize, u32)>],
         owned_blocks: &FxHashMap<u32, usize>,
         in_place_marks: &mut [bool],
-        function_signature_index: &Arc<FunctionSignatureIndex>,
+        function_signature_index: &Rc<FunctionSignatureIndex>,
         program_owner: u32,
         visible_bindings: &FxHashMap<u32, u32>,
         registered_module_types: &FxHashMap<Name, RegisteredModuleType>,
@@ -7547,7 +7547,7 @@ pub(in crate::runtime::eval) struct FullDecoder<'a> {
     /// captures, fail-closed scalar statements) never enter it.
     proven_callable_writers: RefCell<BTreeSet<usize>>,
     decoded_views: DecodedViews<'a>,
-    function_signature_index: Option<Arc<FunctionSignatureIndex>>,
+    function_signature_index: Option<Rc<FunctionSignatureIndex>>,
     return_analysis: RefCell<Option<ReturnAnalysisSource>>,
     producer_demand: crate::runtime::eval::ProducerDemand,
     prepared_constant_work: Cell<usize>,
@@ -19984,7 +19984,7 @@ impl FullVerifier {
                 "canonical nominal pattern declarations do not match checked pattern schemas",
             ));
         }
-        let function_signature_index = Arc::new(FunctionSignatureIndex::build(store)?);
+        let function_signature_index = Rc::new(FunctionSignatureIndex::build(store)?);
         let mut previous_checked_expression = None;
         for fact in &store.checked_expr_types {
             let instruction = fact.instruction as usize;
@@ -20769,7 +20769,7 @@ impl FullVerifier {
             program.verify_driver(
                 &owned_blocks,
                 &mut in_place_marks,
-                Arc::clone(&function_signature_index),
+                Rc::clone(&function_signature_index),
                 &mut producer_index,
                 &tables,
             )?;
@@ -36461,7 +36461,7 @@ assert through(null) == null
             }
         }
         let mut decoder = stage_view_decoder(&program.store);
-        decoder.function_signature_index = Some(Arc::new(program.symbol_owner().with_current(|| FunctionSignatureIndex::build(&program.store).unwrap())));
+        decoder.function_signature_index = Some(Rc::new(program.symbol_owner().with_current(|| FunctionSignatureIndex::build(&program.store).unwrap())));
         let reference = |name| {
             let target = scheme_fixture_root_function(&program, name);
             program.store.tags.iter().enumerate().find_map(|(instruction, tag)| {
@@ -36512,7 +36512,7 @@ assert apply(null, other) == 0
             }
         }
         let mut decoder = stage_view_decoder(&program.store);
-        decoder.function_signature_index = Some(Arc::new(program.symbol_owner().with_current(|| FunctionSignatureIndex::build(&program.store).unwrap())));
+        decoder.function_signature_index = Some(Rc::new(program.symbol_owner().with_current(|| FunctionSignatureIndex::build(&program.store).unwrap())));
         let reference = |name| {
             let target = scheme_fixture_root_function(&program, name);
             program.store.tags.iter().enumerate().find_map(|(instruction, tag)| {
@@ -37756,7 +37756,7 @@ assert results == [4]
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
             decoded_views: DecodedViews::default(),
-            function_signature_index: Some(Arc::new(program.symbol_owner().with_current(|| {
+            function_signature_index: Some(Rc::new(program.symbol_owner().with_current(|| {
                 FunctionSignatureIndex::build(&program.store)
                     .expect("fixture signatures are valid")
             }))),
