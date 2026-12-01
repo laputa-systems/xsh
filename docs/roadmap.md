@@ -65,7 +65,7 @@ This is the single plan for this repository: all current and future work, and th
 
 ### Goal and state
 
-Make `xsht` profile real XSH and Laputa workloads faithfully without external profilers, then use that evidence to optimize natural, well-factored XSH. The campaign is active again (owner, 2026-11-27): M1 and M2 are met, and the `pm --help` 200M target was closed on 2026-11-30 at 1.091G instructions (about 0.14 s); work now follows user-visible latency, see **Status**. No R1 language change has landed. The broad Lean sweep stays paused; targeted proofs served this campaign. See the [ticket backlog](../TODO.md) and [workload matrix](../dev/performance/MATRIX.md).
+Make `xsht` profile real XSH and Laputa workloads faithfully without external profilers, then use that evidence to optimize natural, well-factored XSH. The campaign is active again (owner, 2026-11-27): M1 and M2 are met, and the `pm --help` 200M target was closed on 2026-11-30 at 1.091G instructions (about 0.14 s); work now follows user-visible latency, see **Status**. No R1 language change has landed. Targeted proofs served the performance campaign. The owner resumed the whole-core proof campaign on 2026-11-29. See the [ticket backlog](../TODO.md) and [workload matrix](../dev/performance/MATRIX.md).
 
 ### Slice record
 

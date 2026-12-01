@@ -1,24 +1,21 @@
 # XSH semantic soundness campaign
 
-**Status:** paused 2026-11-23; per the owner (2026-11-23) Lean continues
-only as the focused lane L1 to L3 of `dev/campaign/CAMPAIGN-2026-11-23.md`.
-First command `cd formal && lake build`. Last accepted
-revision `2c7959ff9` on `master`, green (build, axiom audit, inventory tests,
-`check-inventory.py`, `leanchecker --fresh` 0); commits after `34a7deaf8`
-are unpushed. Inventory: 1,312 roots; 8 of 77 obligations closed;
-`formal/README.md` lists each fragment and gap. Kept:
-`lane/lean-effects` (`.work/wt/lean-effects`), whose commits are on `master` by
-patch; delete it once its worktree is removed.
-Next slices, each verified against `target/verification/xsh`: (1) `env.list()`
+The owner resumed the whole-core campaign on 2026-11-29. The
+[roadmap status](docs/roadmap.md#status) records current qualification and
+the next integrated check. The [formal inventory](formal/coverage.json)
+tracks all 77 universal obligations. The [formal guide](formal/README.md)
+describes the domain of each proof and its connection to the implementation.
+
+Remaining runtime cases for the model include (1) `env.list()`
 and `env.entries()` from a `hostNames` oracle, names in byte order, list failing
 `invalid-utf8` (`src/runtime/eval/lowered_run/module_env.rs:147`); (2)
 `shuffle(seed)` as a materializing stage, the LCG in
 `src/runtime/eval/lowered_run/indexed_run/serial_pipeline.rs:1653`, seed 0 when
 omitted (binary: `bcdae`, `acedb`, `bfdeacg` for letters `a`–`e`
 `shuffle(7)`, `shuffle()`, and `a`–`g` `shuffle(9223372036854775807)`); (3)
-`par-map` as an eager stage that keeps input order; captured writes are a
-check error once XSH-185 lands. `within` waits for a cancellation model; the producer `env` scope rule
-waits on XSH-184.
+`par-map` as an eager stage that keeps input order. XSH-185 rejects known
+captured writes at check time and hidden writes at assignment. The model also
+owes `within` cancellation and the producer environment behavior from XSH-184.
 
 Fragment proofs hold for their models only. The certified source/IR vertical
 covers the Lean lowerer on admitted integer, Bool-comparison, `Result`, `?`,
@@ -27,9 +24,9 @@ execution of IR rest on the recorded artifacts and runs. The shared `Xsh.Core`
 foundation (types, values, reference validity, store, contract substitution,
 effect predicates and membership) closes no universal obligation.
 
-**Next:** connect the production membership operation through the first
-[functional-core pilot](docs/ROADMAP.md#internal-functional-cores), alongside
-the source, facts and IR work below. Complete one connected compiler proof
+The first [functional-core pilot](docs/roadmap.md#campaign-internal-functional-cores)
+compares production membership with Lean over its admitted finite cases.
+Complete one connected compiler proof
 milestone (see [the typing and formal successor
 requirements](#typing-and-formal-successor-requirements))
 while retaining the full-core obligations and the G0b source freeze. Typing
@@ -679,7 +676,7 @@ Review theorem statements and `formal/coverage.json`, especially each `EXTERNAL_
 
 The owner adopted these requirements on 2026-10-15. Phases A to E governed the
 consolidation and inference campaigns, which are closed (see [the
-roadmap](docs/ROADMAP.md)); the full adopted text is in Git history at
+roadmap](docs/roadmap.md)); the full adopted text is in Git history at
 `git show 7cd552301:dev/consolidation/CAMPAIGN.md`. Phase F governs this
 campaign and is kept here verbatim.
 
