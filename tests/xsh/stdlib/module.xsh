@@ -606,6 +606,35 @@ export let version = """
   assert module.load(versioned)?.require(VersionedModule)?.version == 2
 }
 
+test test_module_reload_retains_earlier_exports { |ctx|
+  let root = test.temp_dir(ctx, name: "retained-module-exports")?
+  let plugin = fp"{root}/plugin.xsh"
+  let first_source = r"""##! First module version.
+let number = 10
+## Returns the captured number.
+export pure value() -> Int { number + 1 }
+"""
+  let second_source = r"""##! Second module version.
+let number = 20
+## Returns the captured number.
+export proc value() -> Int { number + 2 }
+"""
+  plugin.write(first_source)
+  let output = test.expect(ctx, r"""type Reader = module { export pure value() -> Int }
+type UpdatedReader = module { export proc value() -> Int }
+let plugin = Path(args[0])
+let raw = module.load(plugin)?
+let first = raw.require(Reader)?
+let unchanged = module.load(plugin)?.require(Reader)?
+let saved = first.value
+plugin.write(args[1])?
+let second = module.load(plugin)?.require(UpdatedReader)?
+let checked_again = raw.require(Reader)?
+print f"{first.value()} {unchanged.value()} {saved()} {checked_again.value()} {second.value()}"
+""", status: 0, args: [plugin, second_source], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "11 11 11 11 22\n", output.stdout
+}
+
 test test_module_reload_keeps_inflight_old_capture_values { |ctx|
   let root = test.temp_dir(ctx, name: "inflight-module-reload")?
   let plugin_path = fp"{root}/plugin.xsh"

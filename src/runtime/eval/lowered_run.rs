@@ -7610,6 +7610,7 @@ impl Evaluator {
                         additions.push((
                             qualified,
                             DynamicFunction {
+                                generation: None,
                                 program: Arc::clone(&program),
                                 function: key,
                                 kind,
@@ -7697,12 +7698,18 @@ impl Evaluator {
         } = &*prepared;
         let exported_functions = exported_functions.clone();
         let exported_let_names = exported_let_names.clone();
-        let dynamic_namespace = Name::intern(format!("dynamic:{key}"));
+        let dynamic_namespace = module_program.symbol_owner().with_current(||
+            Name::intern(format!("dynamic:{}", module_program.binding_namespace())));
+        let generation = Arc::new(super::ModuleGeneration {
+            _lease: self.retain_binding_namespace(module_program.binding_namespace()),
+            revision: Arc::clone(&self.binding_namespace_leases.generation_revision),
+        });
         for (name, kind) in &exported_functions {
             let qualified = QualifiedName::new(dynamic_namespace, *name);
             self.dynamic_functions_mut().insert(
                 qualified,
                 DynamicFunction {
+                    generation: Some(Arc::downgrade(&generation)),
                     program: Arc::clone(module_program),
                     function: LoweredFunctionKey::Name(*name),
                     kind: *kind,
@@ -7790,6 +7797,7 @@ impl Evaluator {
                     self.dynamic_functions_mut().insert(
                         qualified,
                         DynamicFunction {
+                            generation: Some(Arc::downgrade(&generation)),
                             program: Arc::clone(module_program),
                             function: target,
                             kind: alias.kind,
@@ -7803,7 +7811,7 @@ impl Evaluator {
                             sig: alias.signature.clone(),
                         },
                     );
-                    Value::Callable(crate::runtime::value::CallableValue::named(alias.kind, function))
+                    Value::Callable(crate::runtime::value::CallableValue::module_export(alias.kind, function, Arc::clone(&generation)))
                 } else {
                     value.clone()
                 };
@@ -7815,7 +7823,7 @@ impl Evaluator {
                 dynamic_namespace,
                 name,
             ));
-            let value = Value::Callable(crate::runtime::value::CallableValue::named(kind, function));
+            let value = Value::Callable(crate::runtime::value::CallableValue::module_export(kind, function, Arc::clone(&generation)));
             record_fields.push((name, value));
         }
         let record = RecordMap::from_name_values(record_fields);
