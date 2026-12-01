@@ -280,10 +280,12 @@ theorem statement_resolves {world : World Declaration Identity Source} (machine 
       split at finished
       · cases finished
         exact keep _ environment
-      · split at finished <;> (try split at finished) <;> first
+      · repeat' (first
           | exact keep _ ((gather_normal finished).1.trans environment)
           | exact keep _ ((resumeStaged_normal finished).1.trans environment)
           | exact keep _ ((resumeProducer_normal finished).1.trans environment)
+          | (cases finished; done)
+          | split at finished)
       · cases finished
     | yieldDelegate value =>
       simp only [runStatement] at ran
@@ -298,10 +300,12 @@ theorem statement_resolves {world : World Declaration Identity Source} (machine 
           exact keep _ environment
         · cases finished
       · exact keep _ ((delegateItems_normal (fun _ _ _ resumed => by
-          split at resumed <;> (try split at resumed) <;> first
+          repeat' (first
             | exact gather_normal resumed
             | exact resumeStaged_normal resumed
-            | exact resumeProducer_normal resumed) _ _ _
+            | exact resumeProducer_normal resumed
+            | (cases resumed; done)
+            | split at resumed)) _ _ _
           finished).1.trans environment)
       · cases finished
     | assert condition message =>
