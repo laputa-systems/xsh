@@ -66,10 +66,8 @@ not part of the cold first-run proof.
 
 `cargo dev check` is a non-mutating development gate. It builds the release
 products and runs clippy, `xsht check`, `xsht lint`, the core contracts, the
-generated-documentation check, the deprecated-import contract and `git diff
---check`, together with `cargo fmt --check` and `xsht fmt --check`. The sources
-are not currently kept formatted, so those two formatter stages fail on a clean
-checkout; [TODO](../TODO.md) XSH-168 tracks that.
+generated-documentation check, the deprecated-import contract and
+`git diff --check`.
 
 ## Cold capsule costs
 

@@ -1150,7 +1150,12 @@ fn command_from_invocation_cwd(
     span: Span,
 ) -> Result<Command, RuntimeError> {
     let executable = resolve_executable(invocation)
-        .map_err(|error| RuntimeError::new(error.kind, error.message).with_span(span))?;
+        .map_err(|error| {
+            let facets = error.facets();
+            let mut runtime = RuntimeError::new(error.kind, error.message).with_span(span);
+            runtime.facets = facets;
+            runtime
+        })?;
     let mut command = Command::new(executable);
     command
         .args(

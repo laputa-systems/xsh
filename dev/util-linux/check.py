@@ -24,11 +24,9 @@ from leases import campaign_leases, ensure_lease_files, LEASE_NAMES, LeaseBusy, 
 
 
 ROOT = Path(__file__).resolve().parents[2]
-IMAGE_ID = json.loads((ROOT / "bench/consolidation/versions.lock.json").read_text(encoding="utf-8"))["base_images"]["amd64"]
-if re.fullmatch(r"sha256:[0-9a-f]{64}", IMAGE_ID) is None:
-    raise ValueError("versions.lock.json must name a lowercase sha256 amd64 base image")
-
-IMAGE = IMAGE_ID
+IMAGE = json.loads((ROOT / "bench/consolidation/versions.lock.json").read_text(encoding="utf-8"))["base_images"]["amd64"]
+if re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", IMAGE) is None:
+    raise ValueError("versions.lock.json must pin the amd64 base image by registry reference and digest")
 COHORT = ("lslocks", "lsipc", "lsmem", "mountpoint", "namei")
 PACKAGE_COMMIT = "087ea48145e24307010ba91f403c5ff8f402568c"
 PRODUCT_SOURCE = ""

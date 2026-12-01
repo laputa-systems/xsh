@@ -846,7 +846,7 @@ impl CompactLowerConstructProbe<'_, '_> {
             let escaped_slot = self.scan_bytes_expr_nested_slot(&branches[1].1)?;
             let string_delim_slot =
                 self.scan_bytes_expr_delimiter_assignment(&branches[2].1, ch_slot)?;
-            let mut config = ScanBytes {
+            let config = ScanBytes {
                 line_slot,
                 block_depth_slot,
                 code_seen_slot,
@@ -854,11 +854,10 @@ impl CompactLowerConstructProbe<'_, '_> {
                 in_string_slot,
                 string_delim_slot,
                 escaped_slot,
-                nested: false,
                 span,
             };
             if slot_types.get(config.block_depth_slot) != Some(&Some(super::Type::Int)) || !self.scan_guard(body, while_index, index_slot, line_len_slot, ch_slot, next_slot, &config) { return None; }
-            config.nested = self.scan_exact_body(loop_body[2], &config, index_slot, line_len_slot, ch_slot, next_slot)?;
+            self.scan_exact_body(loop_body[2], &config, index_slot, line_len_slot, ch_slot, next_slot)?;
             let scan = push_build_row!(self, stmt, BuildStmtRow::ScanBytes { config });
             let mut scratch = self.scratch.borrow_mut();
             scratch.statement_spans[scan.index()] = scratch.statement_spans[while_id.index()];
@@ -897,7 +896,7 @@ impl CompactLowerConstructProbe<'_, '_> {
         {
             return None;
         }
-        let mut config = ScanBytes {
+        let config = ScanBytes {
             line_slot,
             block_depth_slot,
             code_seen_slot,
@@ -905,11 +904,10 @@ impl CompactLowerConstructProbe<'_, '_> {
             in_string_slot,
             string_delim_slot,
             escaped_slot,
-            nested: false,
             span,
         };
         if slot_types.get(config.block_depth_slot) != Some(&Some(super::Type::Int)) || !self.scan_guard(body, while_index, index_slot, line_len_slot, ch_slot, next_slot, &config) { return None; }
-        config.nested = self.scan_exact_body(loop_body[2], &config, index_slot, line_len_slot, ch_slot, next_slot)?;
+        self.scan_exact_body(loop_body[2], &config, index_slot, line_len_slot, ch_slot, next_slot)?;
         let scan = push_build_row!(self, stmt, BuildStmtRow::ScanBytes { config });
 
         let mut scratch = self.scratch.borrow_mut();
@@ -1093,7 +1091,7 @@ impl CompactLowerConstructProbe<'_, '_> {
         })
     }
 
-    fn scan_exact_body(&self, control: BuildStmtId, config: &ScanBytes, index: usize, line_len: usize, ch: usize, next: usize) -> Option<bool> {
+    fn scan_exact_body(&self, control: BuildStmtId, config: &ScanBytes, index: usize, line_len: usize, ch: usize, next: usize) -> Option<()> {
         let (branches, else_body) = self.scan_if(control)?;
         if branches.len() != 5 { return None; }
         let mut quotes = Vec::new();
@@ -1143,7 +1141,7 @@ impl CompactLowerConstructProbe<'_, '_> {
             || !self.scan_assign_bool(inner[0].1[0], config.code_seen_slot, true) { return None; }
         let (left, right) = self.scan_condition_binary(inner[0].0, BinaryOp::And)?;
         if !self.scan_condition_const(left, BinaryOp::Ne, ch, 32) || !self.scan_condition_const(right, BinaryOp::Ne, ch, 9) { return None; }
-        Some(false)
+        Some(())
     }
 
     fn scan_guard(&self, body: &[BuildStmtId], while_index: usize, index: usize, line_len: usize, ch: usize, next: usize, config: &ScanBytes) -> bool {

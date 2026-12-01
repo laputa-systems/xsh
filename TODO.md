@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 203
+Next: 206
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -18,69 +18,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** After a clean build (298 jobs), the bundled lean4lean paranoid check of all 35,093 project declarations ran past its 1,620-second cap on one 4-CPU Lean slot and was terminated. Several decode certificates take 1-4.5 s each in lean4lean (`actual_scoped_facts_are_checked` 4.0 s, `scoped_fixture_accepted` 4.6 s). The plan requires every production proof root to pass a separate fresh kernel recheck, and G10 runs it over the whole root import, so the fixed gate cannot pass as the project grows. An exceeded cap is inconclusive evidence, not a pass.
 - **Recommendation:** Recheck each closed root's import closure (`leanchecker --fresh <module>`) as the per-closure gate. Size the whole-project paranoid run from a measured baseline: give it its own budget within the plan's 45-minute clean-room cap, or run the paranoid kernel with more threads in a dedicated slot. Record the measured time per run, and treat certificate-heavy modules as the first optimization target.
 - **Fix with:** make-it-fast
-- **Effort:** M
-
-### XSH-151 · P2 · `.require` rejects every `stat: false` directory entry against a record schema
-
-- **Area:** Runtime
-- **Where:** Entry `.require`/`.require_exact`/`.require_stripped` for `fs.children(path, stat: false)`; define `type EntryName = {name: Str}` and call `entry.require(EntryName)` (and the other two policies)
-- **Problem:** An unstat'd entry fails a non-empty named record schema under all three field policies with `expected Record, found Record`, while a stat'd entry exposes its record fields. Reproduced at 956a67a with the pinned-nightly verification-profile binary on native Linux GNU: keep, exact and stripped each returned status 3 for an available `name` field. SPEC 5.3 says the policy does not change which containers a slot admits. Use a named type alias in the reproducer; inline `.require({name: Str})` is not current type-argument syntax.
-- **Recommendation:** Make an unstat'd entry expose its available fields as a record for schema checks (or reject with a message naming the missing fields), and add native tests for keep, exact and stripped against `stat: false` entries.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-152 · P2 · Module values enter record schemas and later fail internal runtime guards
-
-- **Area:** Runtime
-- **Where:** `.require(T)` on a loaded module where `T` is a named record type: `type Fields = {x: Int}`; for the enum witness define `enum Kind: Str { One = "one" }` and `type Fields = {tag: Kind}`. Use `module.load(p"plug.xsh")?.require(Fields)?` with the corresponding export.
-- **Problem:** At 956a67a, requiring a module with a plain Int export against a named record schema accepts the conversion, then using the result fails the driver's checked-type guard. A Str-backed enum field still fails internally with `lowered expression expected Record`. Both cases were reproduced with the pinned-nightly verification-profile binary on native Linux GNU. The SPEC provides module contracts (`module { ... }`) for checking module values, not a conversion into record representations. Neither an accepted schema conversion followed by an internal guard failure nor an internal enum-field diagnostic gives the caller an ordinary schema error. Use named record aliases; inline `.require({x: Int})` is invalid current syntax.
-- **Recommendation:** Reject a module value against a record schema with a schema error naming the kinds, unless the SPEC is changed to allow it; add native tests for a plain field and an enum field.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-160 · P2 · An importer's `is mod.Facet` never matches the facet of an imported error
-
-- **Area:** Runtime
-- **Where:** importer-side lowering of qualified facet patterns, `compact_qualified_pattern_facet` in `src/runtime/eval/lower/patterns.rs`; reproducers `bench/codemode/defects/d1-imported-facet/` and its `narrowed/`
-- **Problem:** With `export error LibError = Down : Transient | Gone` in `lib.xsh`, an importer's `Err(is lib.Transient)` and `retry ... on (is lib.Transient)` never match `lib.LibError.Down`, while `error is Transient` inside `lib.xsh` is true for the same value wherever it was built. The checker accepts the pattern and even suggests `lib.Transient`, so a retry on a module's transient facet silently runs once. SPEC 4.10 says `is Facet` matches every variant that implements the facet. Found by the code mode experiment while writing service bindings; variant patterns (`lib.LibError.Down {..}`) do match.
-- **Recommendation:** Match the facet name an imported pattern resolves to against the names the error value carries, and add a native test that an importer's facet pattern and `retry on (is mod.Facet)` match errors built in either module.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-164 · P2 · A top-level `Str +=` statement checks but fails at run time
-
-- **Area:** Runtime
-- **Where:** top-level compound assignment on `Str`; reproducer `bench/codemode/defects/d3-top-level-str-append/main.xsh`
-- **Problem:** `var text = "a"` then `text += "b"` at the top level of a script passes `xsht check` and fails at run time with `+= assignment cannot combine Str and Str`; it takes the same top-level driver path as the `Duration` case that XSH-158 fixed by routing Int and Duration through the shared decisions; `Str` still has no arm there. The same statement inside a `for` body or a `proc` works, and `Int +=` works at top level. A model's program in the code mode revision run hit it.
-- **Recommendation:** Find why the top-level lowering of `+=` rejects two `Str` operands, fix it, and add a native test for top-level `Str +=` beside the loop and proc forms.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-165 · P2 · `sort-by(desc: true)` reverses items with equal keys
-
-- **Area:** Runtime
-- **Where:** the `sort-by` stage with `desc: true`; reproducer `bench/codemode/defects/d4-descending-sort/main.xsh`
-- **Problem:** `xsht api language:stream.sort-by` says the sort is stable, so equal keys keep their source order and the two-pass idiom gives a compound order. With `desc: true`, `[a:1, b:1, c:2, d:1] |> sort-by(desc: true) .n` yields `c d b a`: equal keys come out reversed, so sorting by a secondary key and then descending by a primary key silently gives the wrong secondary order. The held-out author of the code mode experiment found it.
-- **Recommendation:** Make the descending order stable (reverse the comparison, not the result), or document that `desc: true` is not stable; add a native test with equal keys under `desc: true`.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-169 · P2 · Explicit-server DNS timeouts become generic lookup failures on Unix
-
-- **Area:** Networking
-- **Where:** `crates/xsh-net/src/lib.rs:189-234,690-696` (`lookup_dns_server`, `dns_io_error`), `tests/runtime/modules.rs` (`LocalDnsServer`), `tests/xsh/stdlib/dns.xsh`
-- **Problem:** Explicit-server `dns.lookup` sets a blocking UDP socket timeout, but `dns_io_error` recognizes only `ErrorKind::TimedOut`. [Rust documents](https://doc.rust-lang.org/stable/std/net/struct.UdpSocket.html#method.set_read_timeout) that Unix socket timeouts typically return `WouldBlock`, which this code maps to `dns-lookup`. Reproduced at 956a67a with the pinned-nightly verification-profile binary on native Linux GNU: a loopback UDP endpoint withholding its reply to `dns.lookup("fixture.test", "A", "127.0.0.1:<port>", 20ms)?` produced status 3 and `dns-lookup: Resource temporarily unavailable (os error 11)`. Callers cannot consistently identify deadline expiry. The test server handles both error kinds, but current transport tests exercise successful replies. Pinned Linux/musl and macOS qualification remain outstanding.
-- **Recommendation:** Extend the existing loopback DNS fixture to receive a query and withhold its reply. Normalize `WouldBlock` and `TimedOut` to `dns-timeout` at the configured blocking-socket timeout boundary, without reclassifying unrelated resolver errors. Cover both error kinds directly and assert the native timeout kind and bounded completion; retain successful A/AAAA cases and bounded fixture cleanup. The regression needs no external DNS or new daemon. Qualify it through the applicable pinned Linux/musl gate and existing macOS path.
-- **Fix with:** error-model, os-boundaries
-- **Effort:** S
-
-### XSH-173 · P2 · a hoisted call fails on any earlier top-level binding that has not run, read or not
-
-- **Area:** Lowering and hoisting
-- **Where:** src/runtime/eval/lower.rs:2874 (append_immutable_top_level_captures gets `reads: None` for every non-generic callable); src/runtime/eval/lowered_run.rs:7181; docs/templates/SPEC.md 3.1
-- **Problem:** A non-generic `proc` or `pure` has no scheme body facts, so lowering captures every top-level binding declared before it, read or not. A hoisted call made before such a binding's statement has run then fails with `runtime.error` `unknown captured name` (exit 3): `print (first()); let b = 3; proc first() -> Int { 2 }` fails on `b`, and `let r = first(); proc first() -> Int { 2 }` fails on `r`. SPEC 3.1 makes a call fail only when it reads a binding before that binding's statement has run, and the Lean machine (Scripts.hoisted_scopes) follows the SPEC.
-- **Recommendation:** Capture only the bindings `bodies.binding_reads.read_within` finds in the body and its default expressions (it includes assignment targets). A patch doing exactly that fixes both cases and passes declaration-hoisting, lowering-coverage, test-type-agreement and test-runtime, but changes slot counts in the exported IR: 13 test-lowering and test-runtime-unit cases fail, 10 of them the Lean-certified arithmetic and raw-IR documents (for example `excess` drops from 3 to 2 slots) and 3 verifier mutation tests that target a capture. Land it as a Lean-campaign slice that regenerates the documents with `write_lean_raw_ir_modules`, re-proves the artifact certificates, and updates those verifier tests. A runtime-only skip keyed on `use_location` is unsound: it misses tail and record-shorthand reads. Acceptance: tests/xsh/declaration-hoisting.xsh gains a case that prints 2, 2, 5 for `let r = first(); print (r); print (first()); let later = 3; print (later + first()); proc first() -> Int { 2 }`, the uninitialized-read and write-only capture cases still pass, and `lake build` plus check-inventory pass with the regenerated documents.
-- **Fix with:** none
 - **Effort:** M
 
 ### XSH-180 · P2 · min and max have no specified order for NaN, ties and non-numeric items
@@ -107,7 +44,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Area:** Runtime parallelism
 - **Where:** `src/runtime/eval/lowered_run/indexed_run/serial_pipeline.rs:1306-1307` (route selection: `!evaluator.trace_enabled && jobs > 1 && item_count > 1`), `src/runtime/eval/lowered_run/indexed_run/pipeline.rs:102` (workers start from cloned `base_slots`); `src/sema/check/stmt.rs` (`check.par-map-captured-write`)
 - **Problem:** On the parallel route each worker runs on a copy of the evaluator's state, so writes a callback makes outside its own locals are lost, while the sequential route (one item, `jobs: 1`, or `xsht trace`) keeps them. A program's result therefore depended on item count, `jobs:`, available CPUs and whether it was traced. `formal/tests/fixtures/l1-par-map.xsh` reproduces the called-procedure case: the serial stage records three writes, the parallel stage records none, and both return the first two ordered values. The checker now rejects direct writes in the callback to captured bindings, their fields and their elements (`check.par-map-captured-write`, SPEC 13.5). Three write paths still pass the checker and are lost on the parallel route: a called `proc` that assigns a top-level `var` (`via-proc=0` for three items in the verification binary); an `e"NAME" = ...` assignment in the callback, which leaves the variable unset after the stage; and a local `proc` declared inside the callback that assigns an outer binding.
-- **Recommendation:** Reject the remaining paths at check time: a callback's call to a callable whose inferred writes reach state outside the callback, and environment assignment in a callback. Alternatively, specify one route-independent rule for them in SPEC 13.5. Keep a native test for each path.
+- **Recommendation:** Preserve SPEC 13.5's check-time diagnostic for captured writes. A baseline probe returning a writer as a type-erased `Proc` produced three writes with `jobs: 1` and zero with `jobs: 2`, so a graph of statically named calls alone cannot enforce the rule. Decide whether to carry captured-state writes through callable contracts or change the SPEC to allow a route-independent runtime rejection at the actual write. Preserve independent I/O and keep native tests for the named, type-erased, local-procedure, and environment routes.
 - **Fix with:** lifecycle-concurrency, error-model
 - **Effort:** M
 
@@ -129,24 +66,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-193 · P2 · Errors raised inside a `module.load` program render against the loading program's sources
-
-- **Area:** Runtime modules, diagnostics
-- **Where:** `DynamicLoadWorkspace` in `src/loader.rs` (fresh `SourceMap` per workspace, so loaded source IDs restart at 0); `indexed_assertion_failed` in `src/runtime/eval/lowered_run/indexed_run/values.rs` (formats the expression text from `Evaluator::sources`, the entry program's map)
-- **Problem:** A failure inside a loaded module is reported with the entry file's name and line, and assertion messages quote the entry file's text at the loaded file's offsets. Reproduction: `loaded.xsh` holds `##! Fails at run time.` / `## Asserts a false condition.` / `export proc execute() -> Int { assert 1 > 2, "too small"; 1 }` (on separate lines); `main.xsh` declares `type Runner = module { export proc execute() -> Int }`, then `let loaded = module.load(p"DIR/loaded.xsh")?.require(Runner)?` and `print ${loaded.execute()}`. It prints `assertion failed: repos: too small` at `main.xsh:4:39`; it should print `assertion failed: 1 > 2: too small` at `loaded.xsh:5`.
-- **Recommendation:** Give loaded programs source IDs disjoint from the entry program's and register their sources where runtime errors are rendered, and format assertion text from the running frame's program (`execution.program().sources()`). Add a native test asserting the message and the reported file and line.
-- **Fix with:** error-model
-- **Effort:** M
-
-### XSH-194 · P2 · A callable-valued export required through a module contract fails to build
-
-- **Area:** Runtime modules, lowering
-- **Where:** module-call lowering (`ExprModuleCall`) in `src/runtime/eval/lower.rs`
-- **Problem:** `q.xsh` exports `export let quadrupler = quadruple` for a private `pure quadruple(value: Int) -> Int`. `type Quadrupling = module { export let quadrupler: pure(value: Int) -> Int }`, `let loaded = module.load(p"DIR/q.xsh")?.require(Quadrupling)?` and `print ${loaded.quadrupler(3)}` fails with `compact.indexed-build ... ground callable has no resolved lexical function identity for ExprModuleCall`; it should print `12`.
-- **Recommendation:** Lower a call through a required callable-valued export as a call of the exported value, or resolve its lexical identity from the loaded program's export, with a native test calling the export through the contract.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-198 · P2 · macOS children inherit descriptors other threads are creating
 
 - **Area:** Runtime processes, macOS
@@ -155,105 +74,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Spawn on macOS with `posix_spawn` and `POSIX_SPAWN_CLOEXEC_DEFAULT`, mapping the intended stdio and any explicitly passed descriptors through file actions, so nothing else crosses `exec`; keep the `pre_exec` path only where hooks require it and close inherited descriptors there. Regression: the sort limit test beside the network tests, repeated, and a child that lists `/dev/fd` while another thread opens sockets.
 - **Fix with:** root-cause
 - **Effort:** M
-
-### XSH-148 · P3 · The checker rejects validated callable returns inside collections
-
-- **Area:** Checker
-- **Where:** `src/sema/types.rs` (`matches_stored`, no callable arm; falls through to `matches_invariant`), SPEC `docs/templates/SPEC.md:1594-1602` (callable fit: a validated return may stand for its base at any depth), formal `Xsh.Validation.Core.Widen.Witness.callable_return_view_is_derived` (lane/lean-foundation)
-- **Problem:** `let ys: List[pure() -> Path] = xs` with `xs: List[pure() -> RelPath]` fails with `check.type-mismatch`, while the direct binding `let f: pure() -> Path = name` for a `pure() -> RelPath` function is accepted. The SPEC lets a validated type stand where its base is written in a callable's return type at any depth, and the Lean model derives this view. Rust's stored-value matcher has no callable arm, so a callable nested in a collection, record or union loses the return widening the SPEC grants.
-- **Recommendation:** Add a callable arm to `matches_stored` that applies the SPEC's callable fit (same kind, labels and parameter types; return compared by the stored view; effects may be fewer), with native tests for List, record and union nesting and a rejected case that changes a parameter type.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-154 · P3 · A path write to a missing map key raises `missing-field` with a Debug-formatted key
-
-- **Area:** Runtime
-- **Where:** `src/runtime/eval/lowered_run/indexed_run/assignments.rs:149-165` (write path) versus `src/runtime/eval/lowered_ops.rs:2612` (read path, `map-missing`)
-- **Problem:** Reading a missing key fails with `map-missing`, but a compound update or deeper path write through a missing key (`m["k"] += 1`, `m["k"].x = 1`) fails with `missing-field` and a message rendering the key as `Str("k")`. The two paths name the same condition differently and the write message leaks Rust Debug formatting.
-- **Recommendation:** Raise the read path's kind and message for a missing key on the write path, state the kind in the SPEC's map-assignment rules, and add native tests for compound and nested writes through a missing key.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-161 · P3 · `Path.relative_to` returns a path outside its base unchanged
-
-- **Area:** Runtime
-- **Where:** `Path.relative_to`; reproducer `bench/codemode/defects/d2-relative-to/main.xsh`
-- **Problem:** `xsht api method:Path.relative_to` says "The result is an error when the path is not below the requested base", but the signature returns `Path` and `p"/etc/hosts".relative_to(p"/srv/app")` returns `/etc/hosts`, so a caller cannot tell a relative result from the unchanged input.
-- **Recommendation:** Decide the contract: return `Result[Path]` and fail outside the base, or keep `Path` and state that an outside path is returned unchanged; align the registry text and add a native test for the outside case.
-- **Fix with:** error-model
-- **Effort:** S
-
-### XSH-162 · P3 · `xsht api` misstates named arguments and omits the walk `.gitignore` default
-
-- **Area:** Docs
-- **Where:** `crates/xsht/src/api.rs:688` (`POSITIONAL_ONLY_NOTE` and its API-contract consumers); `fs.walk` and `fs.files` signatures/default rendering
-- **Problem:** Many contracts say "Function arguments are positional-only; parameters marked `= default` may be omitted, but cannot be supplied as `name = value`", while `name: value` arguments such as `fs.walk(root, gitignore: false, hidden: true)` and `archive.create(..., collision: .Replace)` check and run, and some functions require them: `csv.encode(rows, true, ",", columns)` is `check.named-arg` for `headers`, `delimiter` and `columns`, and `path.rename(dest, true)` for `to`, so following the text literally is rejected. In the held-out runs this was the most frequent diagnostic, in 18 programs under both XSH contexts. `fs.walk` and `fs.files` obey `.gitignore` files by default, also outside a Git checkout, but the signature shows only `gitignore: Bool = default`. Agents in the code mode experiment had to learn both from failures.
-- **Recommendation:** State which spellings are accepted (`name: value` yes, `name = value` no) and print each default's value in signatures, starting with `gitignore`.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-163 · P3 · The tour and core API omit the redundant-parenthesis hard error
-
-- **Area:** Checker
-- **Where:** `check.redundant-parens`; `docs/templates/user-tour.md`; `xsht api language:core`; existing guidance in `docs/templates/agent-context.md:25` and `docs/templates/getting-started.md:65`
-- **Problem:** Parentheses that do not change parsing, such as `x += (a + b)` or `and (id not in seen)`, are check errors. The code mode development runs recorded 8 of 24 failed programs from this rule. The compact agent context and getting-started guide now explain the hard error, but the tour and `xsht api language:core` still omit it. The earlier claim that no guide mentions the rule is no longer current.
-- **Recommendation:** Document the current hard-error rule in the generated tour source and `language:core`, with accepted and rejected examples. Any later proposal to change it into a lint should be a separate language-policy decision; do not silently change checker behavior while filling this documentation gap.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-168 · P3 · `cargo dev check` runs formatter checks the tree is not meant to pass
-
-- **Area:** Tooling
-- **Where:** `dev/build.xsh:166` (`check-rustfmt`: `cargo fmt --all -- --check`), the later `xsht fmt --check` stage of `cargo dev check`
-- **Problem:** `cargo dev check` fails on every checkout: `cargo fmt --check` reports diffs in `build.rs`, `crates/` and `tests/`, and `xsht fmt --check` reports 1,045 unformatted files. The repository does not run formatters (AGENTS.md), and no gate or CI path runs these stages, so the command is permanently red and a newcomer following it cannot tell a real failure from the expected one. The cold Ubuntu 24.04 capsule run of 2026-11-21 stopped there after build and clippy passed.
-- **Recommendation:** Decide whether formatting is checked. If not, drop the two formatter stages from `cargo dev check` and keep clippy, `xsht check`, `xsht lint` and the remaining contracts; if it is, format once and keep the stages. Until then docs/DEVELOPMENT.md leaves `cargo dev check` out of the newcomer path.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-170 · P3 · named, spread and splice arguments to a callable value's .call are rejected although SPEC 6.3 allows them
-
-- **Area:** Checker and calls
-- **Where:** src/sema (call checking for callable values); docs/templates/SPEC.md 6.3
-- **Problem:** SPEC 6.3 lets a record spread target a local that holds a callable value and allows named arguments in calls. For a callable value, the verification binary rejects f.call(...pair)? with check.named-spread (named argument spreading requires a statically checked callable signature), and the formal foundation lane found a named argument to a dynamic .call fails to compile (compact.indexed-build) and an @ splice there is check.call-splice. The Lean machine follows the SPEC (root call_arguments), so its named .call witness has no binary match.
-- **Recommendation:** Decide whether the SPEC or the checker is right. Either type a callable value's .call against the referenced declaration's signature so named, spread and splice arguments work, or narrow SPEC 6.3 and 4.x to say those forms need a statically known callee. Acceptance: a native test pins the chosen behaviour for named, spread and splice arguments through .call, and the call_arguments root's boundary row matches it.
-- **Fix with:** checker or SPEC
-- **Effort:** M
-
-### XSH-172 · P3 · lane/namespace-native always skips its 13 lsipc and lslocks tests
-
-- **Area:** Gates
-- **Where:** dev/gate_lane.xsh namespace_tests; core/tests/support/util_linux.xsh:187 (require_private_namespace); dev/util-linux/check.py:518
-- **Problem:** namespace_tests lists 13 core/tests/test-lsipc.xsh and test-lslocks.xsh tests, but they run only when XSH_UTIL_LINUX_PRIVATE=1 and the parent IPC, mount and PID namespace identities are exported, and only dev/util-linux/check.py sets those. In lane/namespace-native each one reports "requires private util-linux IPC, mount and PID namespaces", so the lane ends incomplete (84 passed, 13 skipped, exit 2) on every run, including master 3155adf2a before the capsule merge, and the tests run under no gate.
-- **Recommendation:** Have the namespace lane enter the private IPC, mount and PID namespaces the way dev/util-linux/check.py does and export the marker and parent identities, or move these tests to the group that names the util-linux harness as their owner. Acceptance: `cargo dev gate --case lane/namespace-native` exits 0 with the 13 tests passing, or the tests leave namespace_tests and the lane exits 0.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-174 · P3 · "executable not found" does not name the program
-
-- **Area:** Process API errors
-- **Where:** src/runtime/process.rs:4202, 4339, 4750 (RunError "not-found"); core/env.xsh:368 matches the message text
-- **Problem:** process.which, run and spawn report `not-found: executable not found` without the program name. A Laputa capsule run on a fresh Ubuntu host failed five PM tests with that message alone; finding the missing tools (cc, readelf, python3) took reading each test and recipe.
-- **Recommendation:** Carry the requested program in the error, for example `executable not found: readelf`, and match on the error kind rather than the message in core/env.xsh. Acceptance: a native test shows process.which("no-such-tool") and run of a missing program both name it, and the env.xsh fallback still works.
-- **Fix with:** error-model
-- **Effort:** S
-
-### XSH-175 · P3 · net.download and net.request send no User-Agent
-
-- **Area:** Network API
-- **Where:** `crates/xsh-net/src/lib.rs:1125-1141` (`h12_request`), `:1699-1706` (`request_builder`), `:1603-1636` (`run_download`); `src/runtime/eval/modules/net.rs:86-131,265-286`
-- **Problem:** The native net API sends no User-Agent unless the caller supplies one. At 956a67a, two real loopback net.download requests from the pinned-nightly verification-profile binary on native Linux GNU contained Host but no User-Agent; request and batch download use the same header builder by source inspection. The existing report records git.kernel.org returning 403 without an agent and Laputa adding its own header in 601e4597; that external service behavior was not requalified in this review. The core curl/wget applets already add their own agents.
-- **Recommendation:** Send a default `User-Agent: xsh/<version>` that a caller's header replaces, and document it in the net reference. Acceptance: a native test against a local server sees the default agent, and a caller-supplied User-Agent replaces it rather than duplicating it.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-176 · P3 · prefer-item-shorthand suggests a rewrite that breaks inferred variants
-
-- **Area:** Lints
-- **Where:** crates/xsht lint.prefer-item-shorthand; Laputa xinfra/lib/infra/mutate.xsh:164, 169 and transport.xsh:227, 230, 233, 336
-- **Problem:** In a `?? { |error| ... }` handler whose body builds inferred variants such as `.Stage(...)` or `.Refused(error.message)`, the lint reports that `error` is only read through its fields and suggests leaving the parameter implicit. Doing so makes the checker read `.Stage`, `.NotSubmitted(...)` and `.Refused(...)` as members of the item, failing with check.unknown-field and check.unknown-method. Laputa excludes the rule for those two files.
-- **Recommendation:** Do not report a handler whose body uses a leading-dot inferred variant, or make the implicit-item form keep leading-dot variants as variants. Acceptance: a native lint test with such a handler reports nothing, and its suggested rewrite of an ordinary handler still checks.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
@@ -264,30 +84,30 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-195 · P3 · Records from an earlier `module.load` call into the reloaded program
+### XSH-203 · P3 · The verifier rejects scalar literal branches of unions containing callable records
 
-- **Area:** Runtime modules, semantics
-- **Where:** dynamic function table in `src/runtime/eval/lowered_run.rs` (entries are keyed by `dynamic:{key}` and overwritten on reload)
-- **Problem:** Loading a module, rewriting its file, and loading it again makes the first record's functions call the new program: with `version()` returning 1 and then 2, `print "${first.version()} ${second.version()}"` prints `2 2`. The SPEC says only that a changed file is loaded again, so whether an earlier record keeps its program is unspecified.
-- **Recommendation:** Keep each record bound to the program it was loaded from (`1 2`), since a record is a value and should not change after it is created; state the rule in the SPEC's module-loading section and add a native test.
-- **Fix with:** none
+- **Area:** Indexed IR verifier
+- **Where:** `src/runtime/eval/indexed/full.rs`, structural producer proofs for checked callable-bearing expressions
+- **Problem:** A list typed List[Union[RelativeRecord, Int]] where RelativeRecord is {get: pure() -> RelPath} fails to prepare when initialized with [rec, 17]. The verifier reports `compact.indexed-build: checked callable expression child has no structural producer proof`. This reproduces before and after XSH-148. A typed Int local in place of the literal prepares and the list length is 2.
+- **Recommendation:** Trace the scalar producer through the selected union arm and preserve verifier checks on the callable-bearing branch. Add a native test for the literal initializer with a locally defined pure function returning a RelPath.
+- **Fix with:** error-model
 - **Effort:** S
 
-### XSH-166 · P4 · A user type named like a built-in record cascades into a misleading mismatch
+### XSH-204 · P3 · A dynamic module cannot dispatch private helpers inside exported collections
 
-- **Area:** Checker
-- **Where:** `check.duplicate-name` for types; reproducer `bench/codemode/defects/d5-builtin-type-name/main.xsh`
-- **Problem:** `type Group = {name: Str, size: Int}` is correctly rejected with `check.duplicate-name` ("type name conflicts with a built-in type"), but every later use is then checked against the built-in `Group` record and reports a second `check.type-mismatch` ("expected {gid: Int, members: List[Str], name: Str}, found {name: Str, size: Int}") that points away from the real cause.
-- **Recommendation:** After a duplicate type name, check its uses against the user's declaration (or suppress follow-on mismatches) and name the built-in record in the first diagnostic.
-- **Fix with:** none
-- **Effort:** S
+- **Area:** Dynamic module call dispatch
+- **Where:** `src/runtime/eval/lowered_run.rs`, export_callable_aliases and loading exported let values
+- **Problem:** A module with `pure helper() -> Int { 11 }` and `export let callbacks = {run: helper}` can be loaded and required through an interface exporting callbacks of type `{run: pure() -> Int}`. Calling `loaded.callbacks.run()` fails with `unresolved-lowered-call: helper` on the initial load. A list containing a local helper fails too. The behavior predates XSH-195 and survives its fix, while nested references to callable values returned from another module load work.
+- **Recommendation:** Bind nested checked local callable exports to their prepared module, keeping their captured state and identity valid for the lifetime of the exported value. Verify record and list examples on initial load and after reload.
+- **Fix with:** lifecycle-concurrency
+- **Effort:** M
 
-### XSH-186 · P4 · The byte scanner's nested flag is never read
+### XSH-205 · P3 · cargo dev check reaches Clippy but fails on existing denied lints
 
-- **Area:** Runtime lowering
-- **Where:** `src/runtime/eval.rs:2029` (`ScanBytes.nested`), `src/runtime/eval/lower/scalar.rs` (`scan_exact_body` always returns `false`), `src/runtime/eval/indexed/full/decode.rs:1153`, the formal-bridge program image
-- **Problem:** The fused `ScanBytes` runtime implements only the non-nesting comment scanner and never reads `nested`; the matcher now admits only exact non-nesting scanners and always sets it to `false`. The field is carried through lowering, decoding and the program image with no consumer.
-- **Recommendation:** Remove the field and its encoding. Add nesting only with a runtime that implements it and a native test that compares fused and unfused results.
-- **Fix with:** none
-- **Effort:** S
+- **Area:** Development checks
+- **Where:** `dev/test_workflows.xsh` and the diagnostics from the workspace Clippy stage
+- **Problem:** After removing formatter enforcement and fixing target selection in XSH-168, the x86_64-unknown-linux-musl Clippy stage reports 12 errors for the xsh library and 20 for the library test target. Examples in pre-existing lines include collapsible_if in `src/modules/unix.rs`, arc_with_non_send_sync in the indexed evaluator and items_after_test_module. Later checks are blocked by the Clippy exit status.
+- **Recommendation:** Reproduce with cargo dev check on the pinned toolchain. Address the reported denied lints without changing the formatter policy. Verify the full command through the documented workflow.
+- **Fix with:** error-model
+- **Effort:** M
 

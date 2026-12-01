@@ -365,7 +365,7 @@ proc run_command(command_argv: List[Bytes], cwd: Path?, environment: Map[Str, By
       Ok(_) => return
       Err(failure) => {
         let number = gnu.errno(failure)
-        if failure.message == "executable not found" or number == 2 {
+        if failure is NotFound or number == 2 {
           gnu.error(f"{gnu.quote_bytes(command_argv[0])}: No such file or directory")
           if let Ok(command_text) = command_argv[0].utf8() {
             if command_text.find(" ") != null { gnu.error("use -[v]S to pass options in shebang lines") }

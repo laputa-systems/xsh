@@ -76,6 +76,40 @@ export pure cargo_environment(ctx: context.Context) -> Result[Record, Error] {
   {MACOSX_DEPLOYMENT_TARGET: ctx.darwin_deployment_target}
 }
 
+## Selects release-build flags for the host or a caller-selected target linker.
+export proc release_cargo_environment(ctx: context.Context) [env, error] -> Result[Record, Error] {
+  let defaults = cargo_environment(ctx)?
+  match ctx.target.triple {
+    "x86_64-unknown-linux-musl" => {
+      let rustflags = env.get_or("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS", "")?
+      if rustflags != "" {
+        return {CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: rustflags}
+      }
+      return {CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: targets.host_driver_rustflags} when env.get_or("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER", "")? == ""
+      defaults
+    }
+    "aarch64-unknown-linux-musl" => {
+      let rustflags = env.get_or("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS", "")?
+      if rustflags != "" {
+        return {CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: rustflags}
+      }
+      return {CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: targets.host_driver_rustflags} when env.get_or("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER", "")? == ""
+      defaults
+    }
+    "aarch64-apple-darwin" => {
+      let rustflags = env.get_or("CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS", "")?
+      if rustflags != "" {
+        return {
+          MACOSX_DEPLOYMENT_TARGET: ctx.darwin_deployment_target,
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: rustflags,
+        }
+      }
+      defaults
+    }
+    else => defaults
+  }
+}
+
 ## Builds the exact release XSHT integration command for the repository lint budget test.
 export pure repository_lint_budget_test(ctx: context.Context) -> Result[contract.CommandSpec, Error] {
   stages.command(

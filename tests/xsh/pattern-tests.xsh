@@ -718,3 +718,48 @@ broad
 true missing local
 """
 }
+
+test test_imported_facet_patterns_match_errors_from_either_module { |ctx|
+  let root = test.temp_dir(ctx, name: "imported-facet")?
+  fp"{root}/lib.xsh".write("""
+##! Imported facet fixture module.
+## A failure.
+export error LibError = Down : Transient | Gone
+## Fails with the transient variant.
+export pure fail_here() -> Result[Int, LibError] { Err(LibError.Down("inside")) }
+""")
+  let output = test.run_script(
+    ctx,
+    r"""
+use lib
+let inside = lib.fail_here()
+let outside: Result[Int, lib.LibError] = Err(lib.LibError.Down("outside"))
+match inside {
+  Err(is lib.Transient) => print "inside facet"
+  Err(_) => print "inside no"
+}
+match outside {
+  Err(is lib.Transient) => print "outside facet"
+  Err(_) => print "outside no"
+}
+var attempts = 0
+proc flaky() -> Result[Int, lib.LibError] {
+  attempts += 1
+  if attempts < 3 { return Err(lib.LibError.Down("again")) }
+  Ok(attempts)
+}
+let retried = retry [0ms, 0ms] on (is lib.Transient) { flaky()? }
+print f"{retried ?? -1} {attempts}"
+""",
+    [],
+    {XSH_MODULE_PATH: root},
+  )?
+  {
+    let {success: assertion_condition, stderr: assertion_message, ..} = output
+    assert assertion_condition, assertion_message
+  }
+  assert output.stdout == """inside facet
+outside facet
+3 3
+"""
+}

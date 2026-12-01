@@ -675,7 +675,7 @@ fn item_from_docs(
         id,
         kind,
         summary: docs.summary.clone(),
-        contract: contract_with_calling_convention(&docs.contract, &signatures),
+        contract: contract_with_calling_convention(&docs.contract, kind, &signatures),
         example: docs.example.clone(),
         effects,
         tags: docs.tags.clone(),
@@ -684,20 +684,19 @@ fn item_from_docs(
     }
 }
 
-fn contract_with_calling_convention(contract: &str, signatures: &[String]) -> String {
-    const POSITIONAL_ONLY_NOTE: &str = "Function arguments are positional-only; parameters marked `= default` may be omitted, but cannot be supplied as `name = value`.";
+fn contract_with_calling_convention(contract: &str, kind: &str, signatures: &[String]) -> String {
+    const CALLING_CONVENTION: &str = "Write named arguments as `name: value`. Parameters with defaults may be omitted. Some parameters require their name.";
 
-    if !signatures
-        .iter()
-        .any(|signature| signature.contains(" = default"))
+    if !matches!(kind, "module" | "module-function" | "method" | "constructor-reference")
+        || !signatures.iter().any(|signature| signature.contains(" = "))
     {
         return contract.to_string();
     }
 
     if contract.is_empty() {
-        POSITIONAL_ONLY_NOTE.to_string()
+        CALLING_CONVENTION.to_string()
     } else {
-        format!("{contract} {POSITIONAL_ONLY_NOTE}")
+        format!("{contract} {CALLING_CONVENTION}")
     }
 }
 
@@ -803,9 +802,26 @@ fn method_effects(overloads: &[xsh::api::MethodSig]) -> Vec<String> {
 }
 
 fn module_signature(module: &str, function: &str, signature: &ModuleFnSig) -> String {
+    let params = render_params(&signature.params, |param| {
+        if module == "fs" && matches!(function, "walk" | "files" | "dirs") {
+            use xsh_registry::signature::{WALK_GITIGNORE_DEFAULT, WALK_HIDDEN_DEFAULT, WALK_STAT_DEFAULT};
+            match param {
+                "gitignore" => Some(WALK_GITIGNORE_DEFAULT.to_string()),
+                "stat" => Some(WALK_STAT_DEFAULT.to_string()),
+                "hidden" => Some(WALK_HIDDEN_DEFAULT.to_string()),
+                "exts" => Some("[]".to_string()),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    });
+    let params = match signature.binding {
+        xsh::api::ImplBinding::Schema(_) => format!("{params}, T"),
+        _ => params,
+    };
     format!(
-        "{module}.{function}({}) -> {}",
-        match signature.binding { xsh::api::ImplBinding::Schema(_) => format!("{}, T", render_params(&signature.params)), _ => render_params(&signature.params) },
+        "{module}.{function}({params}) -> {}",
         render_type(&signature.return_ty)
     )
 }
@@ -823,16 +839,24 @@ fn method_signature(
             .as_ref()
             .map(render_type)
             .unwrap_or_else(|| receiver_name(receiver).to_string()),
-        render_params(&signature.sig.params)
+        render_params(&signature.sig.params, |_| None)
     )
 }
 
-fn render_params(params: &[xsh::api::ParamSig]) -> String {
+fn render_params(
+    params: &[xsh::api::ParamSig],
+    default_value: impl Fn(&str) -> Option<String>,
+) -> String {
     params
         .iter()
         .map(|param| {
-            let suffix = if param.defaulted { " = default" } else { "" };
-            format!("{}: {}{suffix}", param.name, render_type(&param.ty))
+            let ty = render_type(&param.ty);
+            if param.defaulted {
+                let default = default_value(param.name).unwrap_or_else(|| "default".to_string());
+                format!("{}: {ty} = {default}", param.name)
+            } else {
+                format!("{}: {ty}", param.name)
+            }
         })
         .collect::<Vec<_>>()
         .join(", ")

@@ -1126,7 +1126,8 @@ accepts any effects. Statically imported modules satisfy contracts directly;
 `module.load` values are checked when `.require(Contract)` runs. Streams are
 not contract members. Loading the same file again returns the same exports
 while the module and its imports are unchanged on disk, and reloads it once
-they change.
+they change. Previously returned exports keep the code and captured values of
+the version that produced them.
 
 A failed `.require(Contract)` on a module reports every violation in one
 error, not only the first. Its message names each missing required export
@@ -1461,6 +1462,10 @@ paths, and an `fp"..."` literal written where no `RelPath` is expected is a
 `.with_ext(ext)` changes spelling only and never touches the filesystem: it
 replaces the final extension, and the empty string removes it. An extension
 containing `/` or NUL is rejected with `path-extension`.
+
+`p.relative_to(base)` returns the remainder after a matching whole-component
+prefix as a plain `Path`, or `.` when the remainder is empty. If the prefix
+does not match, it returns `p` unchanged. This is a lexical operation.
 
 `p.strip_prefix(root)` on any `Path` returns `Result[RelPath]`: what is left
 of `p` beneath `root`, and `.` when `p` equals `root`. It is the operation
@@ -1974,6 +1979,8 @@ Functions are called with expression syntax: `f(x, y)`, `module.f(x)`,
 `value.method(x)`. Arguments may be positional, named (`jobs: 4`), punned
 (`jobs:` means `jobs: jobs`), spread from a record (`...opts`), or spliced
 from a list (`@xs`, positional only).
+Calls through `.call` on an erased `Proc` or `Pure` whose signature is
+unknown take ordinary positional arguments.
 
 ```xsh
 {{.spec.call_arguments.source}}
@@ -5594,6 +5601,9 @@ Contracts worth knowing without consulting the reference:
 - `net.pool` `idle_timeout` and every HTTP request timeout (`timeout`,
   `dns_timeout`, `connect_timeout`, `tls_timeout`, `headers_timeout`, and
   `body_idle_timeout`) must be positive.
+- HTTP requests from the `net` module send `User-Agent: xsh/<version>` by
+  default. A supplied `User-Agent` header replaces the default regardless of
+  the header name's case.
 - `net.request`, `net.download` and `net.upload` follow up to `redirects`
   redirects (default 3). `redirect_limit: "return"` makes a redirect they will
   not follow the result instead of a `NetError.Redirect` failure, so a caller
