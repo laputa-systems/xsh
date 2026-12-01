@@ -152,6 +152,15 @@ test test_scan_statement_cohort_runs_on_forced_frames {
   assert scan_slash_text(b"/* open\r\nstill comment\r\n*/\r\n\"//\" // comment")
 }
 
+test test_scan_bytes_preserves_ordinary_and_nested_comment_semantics {
+  for text in [b"/* note */ code", b"/* note */", b"code", b""] {
+    assert scan_slash_text(text) == scan_slash_nested(text)
+  }
+  let nested = b"/* /* */ code */"
+  assert scan_slash_text(nested)
+  assert ! scan_slash_nested(nested)
+}
+
 pure scan_extra_block(text: Bytes) -> Bool {
   var block_depth = 0
   var any_code = false

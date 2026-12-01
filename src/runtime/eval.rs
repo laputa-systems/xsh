@@ -2107,7 +2107,6 @@ struct ScanBytes {
     in_string_slot: usize,
     string_delim_slot: usize,
     escaped_slot: usize,
-    nested: bool,
     span: Span,
 }
 

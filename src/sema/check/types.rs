@@ -919,6 +919,9 @@ impl Checker {
             return builtin;
         }
         if let Some(record) = standard_record_type(&name.as_str()) {
+            if let Some(body) = self.type_defs.get(&name).cloned() {
+                return self.type_from_body(name, body, span);
+            }
             return record;
         }
         if self.error_families.contains_key(&name) {
