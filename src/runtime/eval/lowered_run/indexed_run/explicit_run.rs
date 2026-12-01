@@ -4977,6 +4977,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     )?,
                 };
                 if matches {
+                    Self::check_par_map_assignment(self.evaluator, &call.execution, check.counter_slot, span)?;
                     if let LoweredValue::Int(ref mut value) = call.slots[check.counter_slot] {
                         *value += 1;
                     }
@@ -5031,6 +5032,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             if block_depth > 0 {
                 comment_seen = true;
                 if byte == 42 && next_byte == 47 {
+                    Self::check_par_map_assignment(self.evaluator, &call.execution, config.block_depth_slot, config.span)?;
                     block_depth -= 1;
                     index += 2;
                 } else {
@@ -5056,6 +5058,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 index = bytes.len();
             } else if byte == 47 && next_byte == 42 {
                 comment_seen = true;
+                Self::check_par_map_assignment(self.evaluator, &call.execution, config.block_depth_slot, config.span)?;
                 block_depth = 1;
                 index += 2;
             } else {
@@ -9282,6 +9285,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
     }
 
+    fn check_par_map_assignment(evaluator: &Evaluator, execution: &FullExecution<'_>, slot: usize, span: Span) -> Result<(), RuntimeError> {
+        if evaluator.par_map_depth() > 0
+            && let Some(name) = execution.mutable_outer_slot_name(slot).map_err(|error| indexed_error(error, span))?
+        {
+            return Err(RuntimeError::new("par-map-captured-write",
+                format!("a par-map callback cannot assign to captured binding `{name}`")).with_span(span));
+        }
+        Ok(())
+    }
+
     fn check_context_assignment(
         &self,
         index: usize,
@@ -9289,6 +9302,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         value: &LoweredValue,
         span: Span,
     ) -> Result<(), RuntimeError> {
+        Self::check_par_map_assignment(self.evaluator, &self.calls[index].execution, slot, span)?;
         if !Evaluator::context_scope_value_escapes(value) {
             return Ok(());
         }

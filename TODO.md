@@ -39,15 +39,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** lifecycle-concurrency, test-audit
 - **Effort:** S
 
-### XSH-185 · P2 · par-map still loses writes made through calls and environment assignment
-
-- **Area:** Runtime parallelism
-- **Where:** `src/runtime/eval/lowered_run/indexed_run/serial_pipeline.rs:1306-1307` (route selection: `!evaluator.trace_enabled && jobs > 1 && item_count > 1`), `src/runtime/eval/lowered_run/indexed_run/pipeline.rs:102` (workers start from cloned `base_slots`); `src/sema/check/stmt.rs` (`check.par-map-captured-write`)
-- **Problem:** On the parallel route each worker runs on a copy of the evaluator's state, so writes a callback makes outside its own locals are lost, while the sequential route (one item, `jobs: 1`, or `xsht trace`) keeps them. A program's result therefore depended on item count, `jobs:`, available CPUs and whether it was traced. `formal/tests/fixtures/l1-par-map.xsh` reproduces the called-procedure case: the serial stage records three writes, the parallel stage records none, and both return the first two ordered values. The checker now rejects direct writes in the callback to captured bindings, their fields and their elements (`check.par-map-captured-write`, SPEC 13.5). Three write paths still pass the checker and are lost on the parallel route: a called `proc` that assigns a top-level `var` (`via-proc=0` for three items in the verification binary); an `e"NAME" = ...` assignment in the callback, which leaves the variable unset after the stage; and a local `proc` declared inside the callback that assigns an outer binding.
-- **Recommendation:** Preserve SPEC 13.5's check-time diagnostic for captured writes. A baseline probe returning a writer as a type-erased `Proc` produced three writes with `jobs: 1` and zero with `jobs: 2`, so a graph of statically named calls alone cannot enforce the rule. Decide whether to carry captured-state writes through callable contracts or change the SPEC to allow a route-independent runtime rejection at the actual write. Preserve independent I/O and keep native tests for the named, type-erased, local-procedure, and environment routes.
-- **Fix with:** lifecycle-concurrency, error-model
-- **Effort:** M
-
 ### XSH-188 · P2 · Dynamic module loads re-lower their static import closure
 
 - **Area:** Runtime modules, performance
