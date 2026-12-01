@@ -37,19 +37,6 @@ export const root_tests = [
 
 ## Tests that need user namespaces, which Docker's default seccomp profile refuses; lane/namespace-native runs them.
 export const namespace_tests = [
-  "core/tests/test-lsipc.xsh::test_lsipc_missing_system_v_table",
-  "core/tests/test-lsipc.xsh::test_lsipc_proc_subset_diagnostic",
-  "core/tests/test-lsipc.xsh::test_lsipc_global_page_sum_exceeds_int",
-  "core/tests/test-lsipc.xsh::test_lsipc_missing_global_limits",
-  "core/tests/test-lslocks.xsh::test_lslocks_overlay_descriptor_path",
-  "core/tests/test-lslocks.xsh::test_lslocks_filter_empty_size_comparisons",
-  "core/tests/test-lslocks.xsh::test_lslocks_filter_empty_blocker_comparisons",
-  "core/tests/test-lslocks.xsh::test_lslocks_filter_empty_holders_comparisons",
-  "core/tests/test-lslocks.xsh::test_lslocks_json_unresolved_path_is_null",
-  "core/tests/test-lslocks.xsh::test_lslocks_descriptor_device_collision",
-  "core/tests/test-lsipc.xsh::test_lsipc_global_shared_memory_overflow",
-  "core/tests/test-lsipc.xsh::test_lsipc_inaccessible_semaphore_elements",
-  "core/tests/test-lsipc.xsh::test_lsipc_posix_shmem_symlink_targets",
   "core/tests/test-arp.xsh::test_arp_lists_resolved_pending_and_permanent_entries",
   "core/tests/test-arp.xsh::test_arp_rejects_bad_set_and_delete_forms",
   "core/tests/test-arp.xsh::test_arp_reports_hosts_and_filters_with_no_match",
@@ -141,6 +128,21 @@ export const other_platform = "the test covers a platform other than Linux"
 
 ## Tests no gate lane can run: the lane lacks a service, resource, platform or the skip outcome is the subject.
 export const lane_exclusions: List[Exclusion] = [
+  Exclusion(missing: "private IPC, mount and PID namespaces supplied by dev/util-linux/check.py parity", tests: [
+    "core/tests/test-lsipc.xsh::test_lsipc_missing_system_v_table",
+    "core/tests/test-lsipc.xsh::test_lsipc_proc_subset_diagnostic",
+    "core/tests/test-lsipc.xsh::test_lsipc_global_page_sum_exceeds_int",
+    "core/tests/test-lsipc.xsh::test_lsipc_missing_global_limits",
+    "core/tests/test-lslocks.xsh::test_lslocks_overlay_descriptor_path",
+    "core/tests/test-lslocks.xsh::test_lslocks_filter_empty_size_comparisons",
+    "core/tests/test-lslocks.xsh::test_lslocks_filter_empty_blocker_comparisons",
+    "core/tests/test-lslocks.xsh::test_lslocks_filter_empty_holders_comparisons",
+    "core/tests/test-lslocks.xsh::test_lslocks_json_unresolved_path_is_null",
+    "core/tests/test-lslocks.xsh::test_lslocks_descriptor_device_collision",
+    "core/tests/test-lsipc.xsh::test_lsipc_global_shared_memory_overflow",
+    "core/tests/test-lsipc.xsh::test_lsipc_inaccessible_semaphore_elements",
+    "core/tests/test-lsipc.xsh::test_lsipc_posix_shmem_symlink_targets",
+  ]),
   Exclusion(missing: "an unmasked /proc, which no confined gate container grants", tests: [
     "core/tests/test-unshare.xsh::test_unshare_mount_proc_accepts_a_directory",
     "core/tests/test-unshare.xsh::test_unshare_mount_proc_shows_the_new_pid_namespace",
