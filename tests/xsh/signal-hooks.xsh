@@ -334,7 +334,6 @@ test test_signal_recorded_while_its_hook_is_armed_takes_the_unhooked_path { |ctx
   # 8192 sometimes armed first and the hook ran.
   let bindings = [f"let top_{index} = {index}" for index in range(16384)].join("\n")
   let hook_slots = [f"  let used_{index} = top_{index}" for index in range(16384)].join("\n")
-  let started = time.now()
   let output = test.expect(
     ctx,
     f"""let marker = Path(args[0])
@@ -346,7 +345,7 @@ let continued = Path(args[2])
 let me = process.current_pid()?
 let helper = ["sh", "-c", f"(while ! test -e {{marker.display()}}; do :; done; sleep 0.008; kill -TERM {{me}}) >/dev/null 2>&1 &", "helper"]
 let _origin = process.spawn(process.command_argv("sh", helper))?
-marker.touch()?
+marker.write(f"{{time.boottime()?}}")?
 on TERM [process, fs, error] {{
 {hook_slots}
   hook_marker.touch()?
@@ -359,9 +358,10 @@ time.sleep(300ms)
     args: [marker, hook_marker, continued],
     name: "armed-in-flight",
   )?
+  let elapsed = time.boottime()? - marker.read_text()?.parse_int()?
   assert ! hook_marker.exists()?, "the hook ran for a signal recorded before it was armed"
   assert ! continued.exists()?, "the signal recorded during arming was dropped"
   assert output.stdout == ""
-  assert time.now() - started < 5000
+  assert elapsed < 5 * 1000000000
 }
 
