@@ -196,9 +196,7 @@ proc read_accounts() [fs, env, error] -> List[auth.PasswdEntry] {
 # `XSH_UTMP_FILE` replaces /var/run/utmp the way `XSH_PASSWD_FILE` replaces
 # /etc/passwd, so tests can supply sessions; GNU pinky has no FILE operand.
 proc utmp_path() [env] -> Path {
-  let named = env_text("XSH_UTMP_FILE") ?? ""
-
-  if named == "" { p"/var/run/utmp" } else { fp"{named}" }
+  auth.account_file(applet.test_host(), env_text("XSH_UTMP_FILE") ?? "", p"/var/run/utmp")
 }
 
 # User sessions only. A missing or unreadable file lists nobody, as glibc does,

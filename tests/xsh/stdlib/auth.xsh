@@ -4,6 +4,16 @@ type AuthModule = module {
   export pure parse_passwd(text: Str) -> Result[List[auth_types.PasswdEntry], Error]
   export pure parse_shadow(text: Str) -> List[auth_types.ShadowRecord]
   export pure render_shadow(records: List[auth_types.ShadowRecord]) -> Str
+  export pure account_file(fixture_host: Bool, configured: Str, canonical: Path) -> Path
+}
+
+test test_account_file_overrides_require_a_native_test_host {
+  let auth = module.load(p"core/lib/auth.xsh")?.require(AuthModule)?
+  let canonical = p"/etc/passwd"
+
+  assert auth.account_file(true, "/fixture/passwd", canonical) == p"/fixture/passwd"
+  assert auth.account_file(true, "", canonical) == canonical
+  assert auth.account_file(false, "/fixture/passwd", canonical) == canonical
 }
 
 test test_auth_lib_passwd_and_shadow_parse_render {
