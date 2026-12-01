@@ -5036,10 +5036,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             let next_byte = bytes.get(index + 1).copied().map(i64::from).unwrap_or(-1);
             if block_depth > 0 {
                 comment_seen = true;
-                if config.nested && byte == 47 && next_byte == 42 {
-                    block_depth += 1;
-                    index += 2;
-                } else if byte == 42 && next_byte == 47 {
+                if byte == 42 && next_byte == 47 {
                     block_depth -= 1;
                     index += 2;
                 } else {
