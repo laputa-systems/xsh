@@ -1,4 +1,5 @@
 use core.lib.http_transfer
+use core.tests.support.http_tls
 
 type Ran = {status: Int, stdout: Str, stderr: Str, dir: Path}
 type Server = {base: Str, handle: ProcessHandle}
@@ -781,40 +782,8 @@ test test_curl_unreadable_trust_file_is_a_usage_error { |ctx|
   assert result.stderr == "curl: The file '/nonexistent/ca.pem' provided to --cacert does not exist\ncurl: option --cacert: is badly used here\ncurl: try 'curl --help' or 'curl --manual' for more information\n", result.stderr
 }
 
-# openssl generates a throwaway CA and an `s_server` with a leaf for 127.0.0.1;
-# both tools are optional, so each TLS test skips without them.
-type TlsFixture = {url: Str, ca: Path, handle: ProcessHandle}
-
-proc start_tls_server(ctx: TestContext) [fs, process, time, error] -> Result[TlsFixture?] {
-  if process.which("openssl") is Err(_) { test.skip("requires openssl for the TLS fixture"); return Ok(null) }
-  if process.which("perl") is Err(_) { test.skip("requires perl for the TLS fixture"); return Ok(null) }
-
-  let root = test.temp_dir(ctx, name: "curl-tls")?
-  let quiet = run.capture --text openssl req -x509 -newkey rsa:2048 -nodes -keyout ${root}/ca.key -out ${root}/ca.pem -days 2 -subj "/CN=Fixture CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign"
-  assert quiet.status.ok, f"openssl CA generation failed: {quiet.stderr}"
-  let leaf = run.capture --text openssl req -newkey rsa:2048 -nodes -keyout ${root}/leaf.key -out ${root}/leaf.csr -subj "/CN=localhost"
-  assert leaf.status.ok, f"openssl leaf generation failed: {leaf.stderr}"
-  fp"{root}/ext.cnf".write("subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")
-  let signed = run.capture --text openssl x509 -req -in ${root}/leaf.csr -CA ${root}/ca.pem -CAkey ${root}/ca.key -CAcreateserial -out ${root}/leaf.pem -days 2 -extfile ${root}/ext.cnf
-  assert signed.status.ok, f"openssl certificate signing failed: {signed.stderr}"
-
-  let number = run.text perl -MIO::Socket::INET -e r"my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => '127.0.0.1', LocalPort => 0) or die; print $s->sockport"
-  let accept = f"127.0.0.1:{number.trim()}"
-  let handle = spawn run openssl s_server -accept $accept -cert ${root}/leaf.pem -key ${root}/leaf.key -www -quiet > /dev/null ?
-  # s_server prints nothing when ready, so poll until a TLS connection works.
-  let started = time.now()
-  while time.now() - started < 30000 {
-    let probe = run.capture --text openssl s_client -connect $accept -brief < /dev/null
-    if probe.status.ok { return Ok({url: f"https://{accept}/", ca: fp"{root}/ca.pem", handle: handle}) }
-    time.sleep(100ms)
-  }
-  handle.cancel(signal: "KILL", kill_after: 0ms)
-  Err(error.failure(f"openssl s_server readiness timed out after 30s at {accept}"))
-}
-
 test test_curl_tls_verification { |ctx|
-  let started = start_tls_server(ctx)?
-  guard let tls = started else { test.skip("requires openssl and perl for the TLS fixture"); return }
+  let tls = http_tls.start(ctx)?
   defer tls.handle.cancel(kill_after: 100ms)
 
   let untrusted = curl(ctx, ["-sS", tls.url])?
@@ -846,8 +815,7 @@ test test_curl_plain_http_needs_no_trust_store { |ctx|
 }
 
 test test_curl_https_with_an_empty_trust_store_fails_unless_told_otherwise { |ctx|
-  let started = start_tls_server(ctx)?
-  guard let tls = started else { test.skip("requires openssl and perl for the TLS fixture"); return }
+  let tls = http_tls.start(ctx)?
   defer tls.handle.cancel(kill_after: 100ms)
 
   let distrusted = curl_without_trust_store(ctx, ["-sS", tls.url])?
