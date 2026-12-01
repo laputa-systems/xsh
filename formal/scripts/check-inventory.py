@@ -2072,7 +2072,7 @@ def validate_obligation_entries(
 def resolve_git_object(root: Path, revision: str, description: str) -> str:
     try:
         result = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--verify", "--end-of-options", revision],
+            ["git", "-C", str(root), "-c", f"safe.directory={root}", "rev-parse", "--verify", "--end-of-options", revision],
             capture_output=True,
             check=False,
             text=True,
