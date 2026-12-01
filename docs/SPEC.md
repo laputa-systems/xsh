@@ -6092,11 +6092,19 @@ building a list. `break`, `continue`, errors, and `take` close the source.
 
 Inferred pipeline bodies retain the `sum()` input requirement `Int` and its
 `Int` result. `min()` and `max()` retain their actual item type in `Result[T]`.
-Their inferred `MinMaxItem(T)` predicate rejects an item whose type is `Any`.
-It preserves the existing typed behavior for Float, lists, records containing
-Any, and Result values used as data. It does not apply the sort-key domain.
-Empty selections return an error. Source failures and cleanup keep the ordinary
-pipeline behavior.
+Their inferred `MinMaxItem(T)` predicate admits Bool, Int, UInt, Float,
+Duration, Str, Path, and records whose fields recursively satisfy this predicate.
+Lists, Result values, Any, and other opaque values are rejected. Records compare
+lexicographically by sorted field name and then by field value; a shorter record
+precedes a longer record when all shared fields compare equal. Floats compare
+numerically, including infinities, and signed zeros compare equal. NaN anywhere
+in an item produces an `unordered-extrema` error, even in a singleton input.
+Values of different scalar kinds cannot be compared and produce an
+`unordered-extrema` error, including in corresponding record fields. Equal
+extrema retain the first item. `reduce-by(min: true)` and
+`reduce-by(max: true)` apply the same ordering to projected values. This domain
+is distinct from the sort-key domain. Empty selections return an error. Source
+failures and cleanup keep the ordinary pipeline behavior.
 
 The adapters `text.lines()`, `bytes.chunks(size)`, `json.lines()`, and
 `json.stream()` are valid only as the first stage.
@@ -6175,12 +6183,17 @@ it never finds a worker running, and none of them can leave while the stage
 runs. Only what happens inside an item, or outside the script, ends the stage
 early.
 
-Each worker runs its items on its own copy of the bindings the callback
-captures, so a callback cannot assign to a binding declared outside it,
-including a field or element of one (`check.par-map-captured-write`). Such a
-write would be lost on the parallel route and kept on the sequential one. The
-callback may read captured bindings and assign its own locals. To combine
-items, return the value and fold it after the stage, or use `reduce-by`.
+A callback may read bindings declared outside it and assign to its own locals.
+The checker rejects a direct assignment to an outer binding, field or element,
+including in a procedure declared inside the callback. It also rejects a
+direct environment assignment unless the callback has opened its own `env`
+scope (`check.par-map-captured-write`). When a called procedure attempts one
+of these writes, the item fails at the assignment with
+`par-map-captured-write`. This rule also applies to a call through an erased
+`Proc`, to a single item or worker, to tracing, and to a fused reduction.
+An `env` scope opened inside the callback gives it a private environment.
+Independent I/O remains available. To combine items, return their values and
+fold them after the stage, or use `reduce-by`.
 
 An item fails when a failure leaves its callback: a `?` on an `Err`, a failed
 statement-position `Result[Unit]`, a failed command or assertion, a runtime

@@ -20,25 +20,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-180 · P2 · min and max have no specified order for NaN, ties and non-numeric items
-
-- **Area:** Runtime ordering
-- **Where:** `src/sema/sealed_operation.rs:25-40`; `src/sema/check/stream.rs:499-509`; `src/runtime/eval/lowered_ops.rs:833-848`; `src/runtime/eval/lowered_run/indexed_run/serial_pipeline.rs:1754-1762`; `crates/xsh-registry/src/reference.rs:601-608`; `tests/fixtures/runtime/generic-pipeline-aggregates.xsh:53-54`
-- **Problem:** MinMaxItem admits Float and Duration, and before 2026-11-22 min/max compared them by type name, so `[9.0, 1.0] |> min()` gave `9.0`. Finite Float and Duration extrema now compare by value on the list, live, generic and reduce-by routes (`tests/xsh/numeric-aggregate-regressions.xsh`). NaN falls back to the sort comparator, and the SPEC still accepts List, Result and opaque items without defining their order; those are open decisions, not proved bugs.
-- **Recommendation:** Decide NaN, tie and non-numeric ordering through the linked draft RFC, update the SPEC, and replace the remaining sort-comparator fallback in `compare_lowered_extrema` to match; do not silently turn the RFC into an approved language change.
-- **Fix with:** typing-audit, make-invalid-states-unrepresentable, test-audit
-- **Effort:** S
-- **Design:** docs/rfc/XSH-180-min-max-ordering.md
-
-### XSH-185 · P2 · par-map still loses writes made through calls and environment assignment
-
-- **Area:** Runtime parallelism
-- **Where:** `src/runtime/eval/lowered_run/indexed_run/serial_pipeline.rs:1306-1307` (route selection: `!evaluator.trace_enabled && jobs > 1 && item_count > 1`), `src/runtime/eval/lowered_run/indexed_run/pipeline.rs:102` (workers start from cloned `base_slots`); `src/sema/check/stmt.rs` (`check.par-map-captured-write`)
-- **Problem:** On the parallel route each worker runs on a copy of the evaluator's state, so writes a callback makes outside its own locals are lost, while the sequential route (one item, `jobs: 1`, or `xsht trace`) keeps them. A program's result therefore depended on item count, `jobs:`, available CPUs and whether it was traced. `formal/tests/fixtures/l1-par-map.xsh` reproduces the called-procedure case: the serial stage records three writes, the parallel stage records none, and both return the first two ordered values. The checker now rejects direct writes in the callback to captured bindings, their fields and their elements (`check.par-map-captured-write`, SPEC 13.5). Three write paths still pass the checker and are lost on the parallel route: a called `proc` that assigns a top-level `var` (`via-proc=0` for three items in the verification binary); an `e"NAME" = ...` assignment in the callback, which leaves the variable unset after the stage; and a local `proc` declared inside the callback that assigns an outer binding.
-- **Recommendation:** Preserve SPEC 13.5's check-time diagnostic for captured writes. A baseline probe returning a writer as a type-erased `Proc` produced three writes with `jobs: 1` and zero with `jobs: 2`, so a graph of statically named calls alone cannot enforce the rule. Decide whether to carry captured-state writes through callable contracts or change the SPEC to allow a route-independent runtime rejection at the actual write. Preserve independent I/O and keep native tests for the named, type-erased, local-procedure, and environment routes.
-- **Fix with:** lifecycle-concurrency, error-model
-- **Effort:** M
-
 ### XSH-188 · P2 · Dynamic module loads re-lower their static import closure
 
 - **Area:** Runtime modules, performance

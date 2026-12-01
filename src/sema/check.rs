@@ -1901,6 +1901,7 @@ struct BoundaryContext {
     /// A producer cannot suspend while its deadline remains open.
     within_block_depth: usize,
     parallel_callback_depth: usize,
+    env_scope_parallel_depth: usize,
     loop_depth: usize,
     value_loops: Vec<ValueLoopResult>,
     stream_loops: Vec<stream_origins::StreamLoopFrame>,

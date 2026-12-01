@@ -2,7 +2,7 @@ use super::{
     Arc, BTreeMap, ControlFlow, DEFAULT_PAR_MAP_WORKERS, Evaluator, FullExecution,
     FullStageTag, FullTag,
     LoweredValue, RuntimeError, SmallVec, Span, StreamValue, TraceError, TraceKind,
-    TracePayload, ReduceByOp, btree_map, bytes_module, checked_int_binary, compare_lowered_extrema, compare_lowered_sort_keys,
+    TracePayload, ReduceByOp, btree_map, bytes_module, checked_int_binary, select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys,
     indexed_allocation_error, indexed_error, indexed_range_values, indexed_value,
     lowered_bytes_value, lowered_count_key, lowered_nonnegative_count, lowered_pipeline_input,
     lowered_pipeline_item_count, lowered_pipeline_record_list,
@@ -394,7 +394,7 @@ struct IndexedParMapStage {
     results: Vec<LoweredValue>,
     awaiting_body: bool,
     awaiting_value: bool,
-    active_item: Option<usize>,
+    active_item: Option<(usize, crate::runtime::eval::ParMapItemGuard)>,
 }
 
 impl IndexedKeyedStage {
@@ -843,8 +843,8 @@ impl IndexedMaterializedStage {
     fn pending_item_error(&self) -> Option<(&'static str, usize)> {
         self.par_map.as_ref().and_then(|par_map| {
             par_map
-                .active_item
-                .map(|item_index| ("par-map", item_index))
+                .active_item.as_ref()
+                .map(|(item_index, _)| ("par-map", *item_index))
         })
     }
 
@@ -1268,7 +1268,7 @@ impl IndexedMaterializedStage {
                 }
             };
             slots[par_map.slot] = LoweredValue::Unit;
-            let item_index = par_map.active_item.take().expect("par-map item is active");
+            let (item_index, _) = par_map.active_item.take().expect("par-map item is active");
             if evaluator.trace_enabled {
                 evaluator.trace_lowered_parallel_job(
                     TraceKind::ParallelJobEnd,
@@ -1393,7 +1393,7 @@ impl IndexedMaterializedStage {
             .map(|item| std::mem::replace(item, LoweredValue::Unit))
             .expect("par-map item index is in bounds");
         slots[par_map.slot] = item;
-        par_map.active_item = Some(item_index);
+        par_map.active_item = Some((item_index, evaluator.enter_par_map_item()));
         if evaluator.trace_enabled {
             evaluator.trace_lowered_parallel_job(
                 TraceKind::ParallelJobStart,
@@ -1756,20 +1756,13 @@ impl IndexedMaterializedStage {
                 let selected = (|| -> Result<Option<LoweredValue>, RuntimeError> {
                     let mut selected = None;
                     while let Some(item) = items.next(evaluator, span)? {
+                        if self.tag != FullStageTag::Last { validate_lowered_extrema_item(&item, span)?; }
                         selected = Some(match selected {
                             None => item,
                             Some(previous) => match self.tag {
                                 FullStageTag::Last => item,
-                                FullStageTag::Min => std::cmp::min_by(
-                                    previous,
-                                    item,
-                                    compare_lowered_extrema,
-                                ),
-                                FullStageTag::Max => std::cmp::max_by(
-                                    previous,
-                                    item,
-                                    compare_lowered_extrema,
-                                ),
+                                FullStageTag::Min => select_lowered_extremum(previous, item, std::cmp::Ordering::Less, span)?,
+                                FullStageTag::Max => select_lowered_extremum(previous, item, std::cmp::Ordering::Greater, span)?,
                                 _ => unreachable!(),
                             },
                         });
@@ -1803,11 +1796,11 @@ impl IndexedMaterializedStage {
             return Ok(());
         }
         self.finished = true;
-        if evaluator.trace_enabled
-            && let Some(item_index) = self
+        if let Some((item_index, _)) = self
                 .par_map
                 .as_mut()
                 .and_then(|par_map| par_map.active_item.take())
+            && evaluator.trace_enabled
         {
             evaluator.trace_lowered_parallel_job(
                 TraceKind::ParallelJobEnd,
