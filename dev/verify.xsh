@@ -102,9 +102,15 @@ export proc binary(ctx: context.Context, name: Str, run_help: Bool) [fs, process
   }
 }
 
-# Proves a shipped `xsh` cannot reach native-test seams or fixture account
-# files through the environment.
-proc verify_shipped_seams(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
+## A shipped build has no `test` module, so its checker names the module as an
+## unresolved name. Any other failure mentioning `test` is not that refusal.
+export pure refused_native_test_module(stderr: Str) -> Bool {
+  "err[check.unresolved-name]" in stderr and "unresolved name `test`" in stderr
+}
+
+## Proves a shipped `xsh` cannot reach native-test seams or fixture account
+## files through the environment.
+export proc verify_shipped_seams(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
   let product = fp"{ctx.target_dir}/{ctx.target.triple}/dist/xsh"
   let work = fp"{ctx.root}/.work/tmp/dist-seams"
   stages.ensure_dir(work)
@@ -112,7 +118,7 @@ proc verify_shipped_seams(ctx: context.Context) [fs, process, env, error, io] ->
   let test_script = fp"{work}/test-module.xsh"
   test_script.write("test.ok(true, \"native test host\")?\n")
   let refused = run.capture --text product.display() $test_script
-  if refused.status.ok or "test" not in refused.stderr {
+  if refused.status.ok or !refused_native_test_module(refused.stderr) {
     return Err(
       stages.StageError.Failed(
         stage: "verify-shipped-test-module",
