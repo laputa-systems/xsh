@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 201
+Next: 203
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,15 +10,6 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
-
-### XSH-200 · P1 · Wide nested record types exhaust memory during checking and verification
-
-- **Area:** Checker and IR verification
-- **Where:** src/sema/check/stream_origins.rs (ProjectionDomain::from_type), src/sema/constants.rs (RecordConstructors::expectation_definition), src/runtime/eval/indexed/full/verify_schemes.rs (SchemeInstantiationBudget::charge_clone), src/runtime/eval/indexed/semantic.rs (MAX_SEMANTIC_TYPE_MATERIALIZATION_WORK); limits in src/sema/constraints.rs (MAX_TYPE_DEPTH), semantic.rs (MAX_SEMANTIC_TYPE_DEPTH), full.rs (BINDING_PATH_STEP_LIMIT)
-- **Problem:** The checker bounds type depth (256) but not size. A record type built from four fields of the previous level, nested n levels over a 16-field leaf, is a small DAG of named types but a tree of about 16*4^n nodes, and several walkers expand it as a tree. At 5 levels `print (id(xs))` with `xs: List[L4]` is rejected with `generic call type materialization exceeds its work bound`, at 10 levels with `semantic type materialization exceeds its work limit` (xsht check uses 5.3 GB), and at 14 levels xsh and xsht check are killed (xsht check reached 51.7 GB). The verifier also restates the checker's depth limit as separate literals (256, and 257 for binding paths) and uses an absolute 100,000-unit materialization limit, so the checker and verifier can disagree.
-- **Recommendation:** Define one type size limit beside MAX_TYPE_DEPTH, computed from the cached TypeSummary (tree size, saturating, per shared node) so it stays cheap. Have the checker reject a declared or inferred type over the limit with a clear diagnostic, derive the verifier's depth and materialization limits from the same constants, and add boundary tests showing a type at the limit checks, verifies and runs in bounded time and memory, and one over it is rejected by the checker.
-- **Fix with:** root-cause
-- **Effort:** M
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
@@ -165,6 +156,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
+### XSH-202 · P2 · Shipped tty and utmp paths remain environment-selectable
+
+- **Area:** Security
+- **Where:** src/modules/unix.rs:1412 (`XSH_UNIX_TTY_DIR`, `SEED_INIT_TTY_DIR`), core/pinky.xsh:199 (`XSH_UTMP_FILE`)
+- **Problem:** The 2026-11-30 seam removal gated fixture account databases, the kernel-module tree and the core-script directory behind the native-test host. Two environment overrides still choose shipped behavior from the caller: `XSH_UNIX_TTY_DIR`/`SEED_INIT_TTY_DIR` select the terminal device opened by `unix.spawn_with_tty`, and `XSH_UTMP_FILE` selects the utmp database read by `pinky`. Found by the delayed standards review of 61330ca3a..05a493044; not reproduced against a dist product.
+- **Recommendation:** Gate both reads on `applet.test_host()` like the account fixtures, and add native tests proving a shipped product ignores an environment-selected tty directory and utmp file.
+- **Fix with:** root-cause
+- **Effort:** S
+
 ### XSH-148 · P3 · The checker rejects validated callable returns inside collections
 
 - **Area:** Checker
@@ -280,6 +280,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** Loading a module, rewriting its file, and loading it again makes the first record's functions call the new program: with `version()` returning 1 and then 2, `print "${first.version()} ${second.version()}"` prints `2 2`. The SPEC says only that a changed file is loaded again, so whether an earlier record keeps its program is unspecified.
 - **Recommendation:** Keep each record bound to the program it was loaded from (`1 2`), since a record is a value and should not change after it is created; state the rule in the SPEC's module-loading section and add a native test.
 - **Fix with:** none
+- **Effort:** S
+
+### XSH-201 · P3 · The shipped-seam verifier accepts any stderr containing `test`
+
+- **Area:** Release verification
+- **Where:** dev/verify.xsh:115
+- **Problem:** `verify_shipped_seams` runs a script that calls the native test module and treats the check as passed when the product fails and stderr contains the substring `test`. An unrelated diagnostic that mentions a test therefore passes, so the check does not prove the native-test module is absent. Found by the delayed standards review of 61330ca3a..05a493044.
+- **Recommendation:** Assert the specific diagnostic code or module name a shipped product emits for a missing `test` module, and add a mutation case where the expected error is replaced by an unrelated diagnostic containing `test`.
+- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-166 · P4 · A user type named like a built-in record cascades into a misleading mismatch
