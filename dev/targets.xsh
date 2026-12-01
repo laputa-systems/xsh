@@ -6,7 +6,7 @@ export const products = ["xsh", "xsht", "xshi"]
 ## Cargo features used by release-like distribution builds. The shipped
 ## `xsh` and `xshi` never enable native-test seams; `xsht` is the only
 ## product that needs them and is built in a separate invocation.
-export const distribution_features = "xsh/net xsh/tools"
+export const distribution_features = "xsh/net xsh/ssh xsh/tools"
 
 ## Cargo features for the separately built distribution test tool.
 export const distribution_test_features = "xsht/native-tests"
