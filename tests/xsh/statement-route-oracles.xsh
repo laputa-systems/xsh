@@ -630,3 +630,22 @@ print ${answer()}
     stdout: ["5"],
   )?
 }
+
+test test_stmt_str_compound_assignment_on_top_loop_and_proc_routes { |ctx|
+  test.expect(
+    ctx,
+    r"""var top = "a"
+top += "b"
+var looped = "a"
+for item in [0] { looped += "b" }
+proc append() -> Str {
+  var text = "a"
+  text += "b"
+  return text
+}
+print $top ${looped} ${append()}
+""",
+    status: 0,
+    stdout: ["ab ab ab"],
+  )?
+}

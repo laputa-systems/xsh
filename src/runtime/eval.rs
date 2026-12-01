@@ -8613,6 +8613,11 @@ fn compound_assignment_value(
             items.extend(right);
             Ok(Value::List(items))
         }
+        (Some(BinaryOp::Add), Value::Str(left), Value::Str(right)) => {
+            let mut text = left.to_string();
+            text.push_str(&right);
+            Ok(Value::Str(text.into()))
+        }
         (Some(binary), Value::Int(left), Value::Int(right)) => {
             lowered_ops::checked_int_binary(binary, left, right, span).map(Value::Int)
         }
