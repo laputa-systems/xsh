@@ -3276,11 +3276,9 @@ mod cleanup_order_conformance;
 #[cfg(test)]
 mod membership_conformance;
 
-/// A suspended producer's evaluator context is reattached only while it runs.
-#[derive(Clone)]
 pub(crate) struct ScopedProducerContext {
-    cwd: PathBuf,
-    env: RuntimeEnv,
+    cwd: Option<PathBuf>,
+    env: Option<RuntimeEnv>,
 }
 
 #[derive(Clone, Debug)]
@@ -7432,17 +7430,10 @@ impl Evaluator {
         self.cleanup_scope_process_handles(scope_id, primary)
     }
 
-    fn producer_context(&self) -> ScopedProducerContext {
-        ScopedProducerContext {
-            cwd: self.cwd.clone(),
-            env: self.env.clone(),
-        }
-    }
-
     fn swap_producer_context(&mut self, context: ScopedProducerContext) -> ScopedProducerContext {
         ScopedProducerContext {
-            cwd: std::mem::replace(&mut self.cwd, context.cwd),
-            env: std::mem::replace(&mut self.env, context.env),
+            cwd: context.cwd.map(|cwd| std::mem::replace(&mut self.cwd, cwd)),
+            env: context.env.map(|env| std::mem::replace(&mut self.env, env)),
         }
     }
 

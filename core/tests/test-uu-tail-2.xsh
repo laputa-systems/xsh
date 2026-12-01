@@ -113,10 +113,6 @@ proc checkpoint(p: Live, file: Path, expected: Str) [fs, process, time, error] {
   Ok()
 }
 
-pure shell_quote(word: Path) -> Str {
-  "'" + word.display().replace("'", with: "'\"'\"'") + "'"
-}
-
 # origin: uutils test_tail::test_negative_indexing
 test test_uu_tail_negative_indexing { |ctx|
   let s = scene(ctx)?
@@ -1291,15 +1287,10 @@ test test_uu_tail_stdin_redirect_offset2 { |ctx|
 test test_uu_tail_stdin_via_script_redirection_and_pipe { |ctx|
   let s = scene(ctx)?
   uu.write(s, "file.txt", "line1\nline2\n")
-  uu.write(s, "test.sh", "#!/usr/bin/env sh\ntail\n")
-  uu.set_mode(s, "test.sh", 0o755)
-  let bin = test.temp_dir(ctx, name: "tail-bin")?
-  let shim = fp"{bin}/tail"
-  let vars = {PATH: f"{bin}:/usr/local/bin:/usr/bin:/bin"}
-  let argv = uu.argv(s, "tail", [], vars)?
-  shim.write("#!/bin/sh\nexec " + [shell_quote(word) for word in argv].join(" ") + "\n", mode: 0o755)
-  for script in ["./test.sh < file.txt", "cat file.txt | ./test.sh"] {
-    let r = wrapped(s, [], [p"/bin/sh", p"-c", fp"{script}"], vars)?
+  uu.write(s, "test.sh", "exec \"$@\"\n")
+  let argv = uu.argv(s, "tail", [])?
+  for script in ["sh test.sh \"$@\" < file.txt", "cat file.txt | sh test.sh \"$@\""] {
+    let r = wrapped(s, [], [p"/bin/sh", p"-c", fp"{script}", p"sh"].extend(argv))?
     uu.succeeds(r)
     uu.stdout_only(r, "line1\nline2\n")
   }

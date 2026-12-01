@@ -5153,8 +5153,13 @@ destination, so use `try` to capture the whole operation. Scopes never change
 the host process's own cwd or environment. A value containing a live
 `Stream[T]`, `ProcessHandle`, or `NetJob` cannot escape a `cd`, `env`, or
 `within` context scope as its value, through an outer assignment, a `return`,
-or a `yield`; consume it inside. A producer that yields from inside a `cd` or
-`env` scope keeps its own directory and environment between pulls.
+or a `yield`; consume it inside. A suspended producer keeps its `cd` directory
+and its `env` scope's environment private between pulls. A `cd` scope
+affects only the directory. Environment writes outside a producer's own `env`
+scopes are shared with its consumer as soon as they occur, including writes
+before entering a scope or during cleanup. Writes within an `env` scope stay in
+that scope until it ends. On exit the producer resumes with the consumer's
+current outer environment, including any writes the consumer made between pulls.
 
 `tempdir` is the scope for scratch space. It has two heads:
 

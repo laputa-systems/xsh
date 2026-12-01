@@ -533,8 +533,8 @@ Expressions:
   error
 - equality of filesystem entries, commands and the owner-less streams
   `fs.ls` builds, which compare by their buffered items (P)
-- the environment a producer that yields from inside an `env` scope keeps to
-  itself between pulls, whose intended rule is open as XSH-184 (P)
+- the private environment retained when a producer yields inside an `env`
+  scope (P)
 - methods other than the numeric, list, map, set, record and `Bytes`
   methods, the `Path` and `Digest` methods, and the text
   methods `byte_len`, `count_chars`, `is_empty`, `starts_with`, `ends_with`,
@@ -1143,10 +1143,9 @@ refinement of the binary.
 single-worker run retains three writes while the two-worker run loses them;
 both retain the first two mapped values in input order. Captured-write
 isolation is outside PAR-BOUND's scope; XSH-185 tracks that runtime defect.
-`l1-producer-env`
-records the already open XSH-184 producer environment disagreement; the scope
-rule is unresolved and the model continues to share the environment. Neither
-probe settles those tickets.
+`l1-producer-env` records the XSH-184 disagreement on the historical L1 binary.
+The model shares the environment and omits private `env` scopes. The producer
+cases in `tests/xsh/context-scopes.xsh` exercise the current scope rule.
 
 Reproduce from the repository root, setting `XSH_L1_BINARY` to the supplied
 verification binary if it lives elsewhere. Each invocation must exit 0, write

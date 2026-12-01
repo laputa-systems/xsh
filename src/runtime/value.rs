@@ -1181,6 +1181,11 @@ pub(crate) trait ScriptStream: Send {
     /// Resume this frame after its delegated child has exhausted.
     fn delegated_finished(&mut self);
 
+    /// Stores the private context after the driver detaches a delegated parent.
+    fn replace_delegated_context(&mut self, _context: crate::runtime::eval::ScopedProducerContext) {
+        unreachable!("only a scoped script producer supplies a delegated context");
+    }
+
     /// Removes an active child before cancellation, retaining parent scopes
     /// while the driver stops the child first.
     fn take_delegated(

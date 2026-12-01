@@ -1,10 +1,28 @@
 #![allow(clippy::single_call_fn)]
 
-use super::Evaluator;
+use super::{Evaluator, ScopedProducerContext};
 use crate::runtime::value::{
     LiveStream, RuntimeError, ScriptStreamState, ScriptStreamStep, StreamValue, Value,
 };
 use crate::source::Span;
+
+struct AttachedScriptParent {
+    state: ScriptStreamState,
+    span: Span,
+    scope_count: usize,
+    consumer: Option<ScopedProducerContext>,
+}
+
+impl AttachedScriptParent {
+    fn detach(&mut self, evaluator: &mut Evaluator) -> Result<(), RuntimeError> {
+        evaluator.detach_owned_host_scopes(self.scope_count);
+        if let Some(consumer) = self.consumer.take() {
+            let context = evaluator.swap_producer_context(consumer);
+            self.state.lock(self.span)?.replace_delegated_context(context);
+        }
+        Ok(())
+    }
+}
 
 impl Evaluator {
     /// A delegated producer exposes only its script state to the pull loop, so
@@ -94,12 +112,7 @@ impl Evaluator {
         span: Span,
     ) -> Result<Option<Value>, RuntimeError> {
         let consumer_scope = self.current_scope_id();
-        let mut parents: Vec<(
-            ScriptStreamState,
-            Span,
-            usize,
-            Option<super::ScopedProducerContext>,
-        )> = Vec::new();
+        let mut parents: Vec<AttachedScriptParent> = Vec::new();
         let mut seen = rustc_hash::FxHashSet::default();
         let mut current = root.clone();
         let mut current_span = span;
@@ -121,11 +134,8 @@ impl Evaluator {
                     context,
                 }) => {
                     if let Err(error) = self.validate_delegated_script_owner(&child, child_span) {
-                        for (_, _, count, context) in parents.iter().rev() {
-                            self.detach_owned_host_scopes(*count);
-                            if let Some(context) = context {
-                                self.swap_producer_context(context.clone());
-                            }
+                        for parent in parents.iter_mut().rev() {
+                            let _ = parent.detach(self);
                         }
                         let _ = current
                             .lock(child_span)
@@ -134,11 +144,8 @@ impl Evaluator {
                         return Err(error);
                     }
                     if !seen.insert(child.identity()) {
-                        for (_, _, count, context) in parents.iter().rev() {
-                            self.detach_owned_host_scopes(*count);
-                            if let Some(context) = context {
-                                self.swap_producer_context(context.clone());
-                            }
+                        for parent in parents.iter_mut().rev() {
+                            let _ = parent.detach(self);
                         }
                         let _ = self.cancel_script_state(root, span);
                         return Err(
@@ -148,34 +155,31 @@ impl Evaluator {
                     }
                     self.reattach_owned_host_scopes(&scopes);
                     let consumer = context.map(|context| self.swap_producer_context(context));
-                    parents.push((current, current_span, scopes.len(), consumer));
+                    parents.push(AttachedScriptParent {
+                        state: current, span: current_span, scope_count: scopes.len(), consumer,
+                    });
                     current = child;
                     current_span = child_span;
                 }
                 Ok(ScriptStreamStep::Yielded(value)) => {
-                    let escaped = parents.iter().any(|(_, _, _, context)| context.is_some())
+                    let escaped = parents.iter().any(|parent| parent.consumer.is_some())
                         && Self::context_scope_runtime_value_escapes(&value);
                     // A delegated item crosses every retained producer boundary.
                     // Validate only this item, then stop child and parent frames on failure.
-                    let validated = current
+                    let mut validated = current
                         .lock(current_span)
                         .and_then(|producer| producer.validate_item(&value, current_span))
                         .and_then(|()| {
-                            for (parent, parent_span, _, _) in parents.iter().rev() {
-                                parent
-                                    .lock(*parent_span)?
-                                    .validate_item(&value, *parent_span)?;
+                            for parent in parents.iter().rev() {
+                                parent.state.lock(parent.span)?.validate_item(&value, parent.span)?;
                             }
                             Ok(())
                         });
                     if !escaped && validated.is_ok() {
                         self.transfer_owned_host_resources_in_value(&value, consumer_scope);
                     }
-                    for (_, _, count, context) in parents.iter().rev() {
-                        self.detach_owned_host_scopes(*count);
-                        if let Some(context) = context {
-                            self.swap_producer_context(context.clone());
-                        }
+                    for parent in parents.iter_mut().rev() {
+                        validated = validated.and(parent.detach(self));
                     }
                     if escaped {
                         let _ = self.cancel_script_state(root, span);
@@ -193,40 +197,30 @@ impl Evaluator {
                 }
                 Ok(ScriptStreamStep::Finished) => {
                     seen.remove(&current.identity());
-                    let Some((parent, parent_span, count, context)) = parents.pop() else {
+                    let Some(mut parent) = parents.pop() else {
                         return Ok(None);
                     };
-                    self.detach_owned_host_scopes(count);
-                    if let Some(context) = context {
-                        self.swap_producer_context(context);
-                    }
-                    if let Err(error) = parent
-                        .lock(parent_span)
-                        .map(|mut producer| producer.delegated_finished())
-                    {
-                        for (_, _, count, context) in parents.iter().rev() {
-                            self.detach_owned_host_scopes(*count);
-                            if let Some(context) = context {
-                                self.swap_producer_context(context.clone());
-                            }
+                    let finished = parent.detach(self).and_then(|()| {
+                        parent.state.lock(parent.span).map(|mut producer| producer.delegated_finished())
+                    });
+                    if let Err(error) = finished {
+                        for parent in parents.iter_mut().rev() {
+                            let _ = parent.detach(self);
                         }
                         let _ = self.cancel_script_state(root, span);
                         return Err(error);
                     }
-                    current = parent;
-                    current_span = parent_span;
+                    current = parent.state;
+                    current_span = parent.span;
                 }
                 Err(error) => {
-                    let escaped = parents.iter().any(|(_, _, _, context)| context.is_some())
+                    let escaped = parents.iter().any(|parent| parent.consumer.is_some())
                         && Self::context_scope_runtime_error_escapes(&error);
                     if !escaped {
                         self.transfer_owned_host_resources_in_runtime_error(&error, consumer_scope);
                     }
-                    for (_, _, count, context) in parents.iter().rev() {
-                        self.detach_owned_host_scopes(*count);
-                        if let Some(context) = context {
-                            self.swap_producer_context(context.clone());
-                        }
+                    for parent in parents.iter_mut().rev() {
+                        let _ = parent.detach(self);
                     }
                     // A delegated failure stops every suspended ancestor. The
                     // child's original error remains the primary failure.
@@ -274,7 +268,7 @@ impl Evaluator {
                     } else {
                         None
                     };
-                    pending.push((current, count, consumer, !finished));
+                    pending.push((AttachedScriptParent { state: current, span, scope_count: count, consumer }, finished));
                     let Some(child) = child else {
                         break;
                     };
@@ -286,15 +280,14 @@ impl Evaluator {
                 }
             }
         }
-        for (state, count, context, should_cancel) in pending.into_iter().rev() {
-            self.detach_owned_host_scopes(count);
-            if let Some(context) = context {
-                self.swap_producer_context(context);
+        for (mut parent, finished) in pending.into_iter().rev() {
+            if let Err(error) = parent.detach(self) {
+                first_error.get_or_insert(error);
             }
-            if !should_cancel {
+            if finished {
                 continue;
             }
-            if let Err(error) = state
+            if let Err(error) = parent.state
                 .lock(span)
                 .and_then(|mut producer| producer.cancel(self, span))
             {
