@@ -2354,6 +2354,11 @@ test test_sort_by_compound_record_keys_and_stability {
   let stable = repeats |> sort-by .count
   assert stable == repeats
 
+  # Descending reverses the comparison, not the result, so equal keys keep
+  # source order.
+  let stable_desc = repeats |> sort-by(desc: true) .count
+  assert stable_desc == repeats
+
   # Whole-record sort uses the same record ordering.
   let whole = records |> sort
   assert whole == direct
