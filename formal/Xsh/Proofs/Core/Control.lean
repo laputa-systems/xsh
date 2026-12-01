@@ -1376,6 +1376,7 @@ theorem closePipeline_persists {world : World Declaration Identity Source} (cont
   unfold closePipeline
   repeat' (first
     | exact persists_refl _
+    | exact fun _ present => by cases present; exact persists_refl _
     | exact fun _ present => by cases present
     | exact finishPipeline_persists _ _ _ _
     | refine vbind_persists (expressions _ _) fun _ _ => foldValues_persists scopes _ _ _ _ _ _
@@ -2503,6 +2504,7 @@ theorem closePipeline_restores {world : World Declaration Identity Source} (cont
   unfold closePipeline
   repeat' (first
     | exact ⟨rfl, rfl⟩
+    | exact fun _ present => by cases present; exact ⟨rfl, rfl⟩
     | exact vrestores_none rfl
     | exact finishPipeline_restores _ _ _ _
     | refine vbind_restores (expressions _ _) fun _ _ => foldValues_restores scopes _ _ _ _ _ _

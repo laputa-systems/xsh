@@ -1234,9 +1234,8 @@ block and passes the item on, and a closing `each` runs its block and gives
 and `meme`; a closing `count { key }` counts the items by their key's text
 (`Str`, `Int` in decimal, `Bool`) into a map in key order, and a closing
 `reduce-by(sum:|min:|max: true) { {key, value} }` combines each record's
-value into the entry for its key's text, `sum` adding as `+` does and `min`
-and `max` keeping the earlier value unless `<` prefers the later; both
-materialize their input first, as the binary logs `mmmkkk`. A `take(n)` that ends the transformations is evaluated
+value into the entry for its key's text. `sum` adds as `+` does. `min` and
+`max` use the extrema ordering below. The model materializes their input first. A `take(n)` that ends the transformations is evaluated
 once before the source is pulled and stops pulling once `n` items have
 reached it: a list's later items never run, and a producer stops as on its
 consumer's `break`, so its `defer`s run. As the binary records `[1,2]` for
@@ -1254,12 +1253,36 @@ passes the block; `first()`, `any` and `all` stop pulling once the answer is
 known. As the binary gives `11`, `Ok(7)`, `Err("stream was empty")`, `true`
 with the producer stopped after its second yield, and `false` without testing
 `7`, so do the witnesses, which reject an `any` that tests every item.
-`last()` gives `Ok` of the last item, and `min()` and `max()` the least or
-greatest item by `<`, `min` keeping the earlier of equal items and `max` the
-later, as the runtime's `min_by` and `max_by` do; each gives the stream-empty
-`Err` with no items. The binary gives `1 7 1` over `[2, 7, 1]`; items `<` does
-not order, such as NaN, are the XSH-180 draft's open question and stay
-outside the model.
+`last()` gives `Ok` of the last item. `min()` and `max()` compare ordered
+scalars and recursively ordered record fields, retaining the first equal item.
+Both reject NaN, unsupported values, and different kinds in corresponding
+fields with `unordered-extrema`. Empty extrema give the stream-empty `Err`.
+The keyed reductions use the same rules. The model materializes producer input
+before checking extrema. If a producer yields NaN and then fails, the runtime
+closes it at NaN and does not pull the later failure; the model instead reaches
+the later failure. That error precedence and cleanup timing remain outside this
+fragment. The model assumes record field names are unique, as in runtime
+records. A model record has one retained field order, while the runtime's map
+and vector representations can validate multiple invalid fields in different
+orders. The model does not determine the runtime's first error in that case.
+The binary gives `1 7 1` over `[2, 7, 1]`.
+
+This producer demonstrates the error-precedence boundary:
+
+```xsh
+error Later = Failed(message: Str)
+proc fail() -> Result[Unit, Later] { Err(Later.Failed(message: "later")) }
+stream values() [error] {
+  defer { print "closed" }
+  yield 0.0 / 0.0
+  print "pulled later"
+  fail()?
+}
+let _ = values() |> min()
+```
+
+The runtime reports `unordered-extrema`, prints `closed`, and does not print
+`pulled later`. The model runs the producer before closing the pipeline.
 
 The `parameters_and_maps` fragment root adds default and rest parameters
 (SPEC 9.2: defaults "are evaluated in the callee's declaration scope, cannot
