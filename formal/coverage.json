@@ -13316,6 +13316,15 @@
       "boundary": "The call and body facts are Rust test-only export evidence; supported callers are the scoped fixture's top-level assertion calls only. Source parsing equivalence with Rust and the declaration-to-function-table correspondence remain open."
     },
     {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_types_every_instance",
+      "module": "Xsh.Semantics.Connected.SafetyDerivedInvocation",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_types_every_instance",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every accepted scoped function entry uses its generated source body, the binders derived from its published parameters, and the published scheme. Its nodes type-check under every well-sorted later substitution that solves the published requirements.",
+      "boundary": "The checker takes ordered constraints, derivation steps, binder types, field results and a ground instance. Grounding the machine and Rust execution correspondence remain open in general."
+    },
+    {
       "id": "fragment.Xsh.Semantics.Connected.derived_invocation_machine_typed",
       "module": "Xsh.Semantics.Connected.SafetyDerivedInvocation",
       "declaration": "Xsh.Semantics.Connected.derived_invocation_machine_typed",
@@ -13357,8 +13366,8 @@
       "declaration": "Xsh.Semantics.Connected.actual_derived_scoped_invocation_execution_safe",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
-      "scope": "For the scoped fixture, the admitted declaration generates the machine body. The published facts validate its nodes and select the call. The resulting machine is typed with integer-only faults and safe progress.",
-      "boundary": "The ordered constraints, binder types, store certificate and function-table entry are still supplied explicitly. Rust execution correspondence and raw-IR simulation remain open."
+      "scope": "For the scoped fixture, the admitted declaration generates the machine body. The published facts validate its nodes and select the call. The checked body, parameter binders, published scheme and validated substitution construct the function entry. The resulting machine is typed with integer-only faults and safe progress.",
+      "boundary": "The ordered constraints, derivation steps, binder types and store certificate are still supplied explicitly. Rust execution correspondence and raw-IR simulation remain open."
     },
     {
       "id": "fragment.Xsh.Semantics.Connected.derived_invocation_follows_the_source_literal",

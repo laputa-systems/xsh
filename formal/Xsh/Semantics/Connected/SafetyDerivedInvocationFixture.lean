@@ -26,12 +26,27 @@ theorem scoped_document_publishes_fixture_scheme :
   subst body
   exact scoped_fixture_scheme_decodes
 
+theorem scoped_function_entry_is_derived (principal : Substitution)
+    (accepted : validateSourceScopedDecoded 128 scopedUnit scopedDocument scopedScopes 0 0 scopedFixtureNames
+      scopedFixtureParameters [] (.variable scopedFixtureTypeVar) scopedFixtureOrdered [.bindLeft, .reflexive] 2
+      scopedFixtureCandidate scopedFixtureBinders (fun _ => none) scopedFixtureInhabitant = .ok principal) :
+    buildScopedEntry 128 scopedUnit scopedDocument scopedScopes 0 0 scopedFixtureOrdered [.bindLeft, .reflexive] 2
+      scopedFixtureBinders (fun _ => none) scopedFixtureInhabitant = .ok (scopedFixtureFunction principal) := by
+  change (validateSourceScopedDecoded 128 scopedUnit scopedDocument scopedScopes 0 0 scopedFixtureNames
+    scopedFixtureParameters [] (.variable scopedFixtureTypeVar) scopedFixtureOrdered [.bindLeft, .reflexive] 2
+    scopedFixtureCandidate scopedFixtureBinders (fun _ => none) scopedFixtureInhabitant >>= fun elaboration =>
+      .ok (scopedFixtureFunction elaboration)) = _
+  rw [accepted]
+  rfl
+
 theorem actual_derived_scoped_invocation_execution_safe (base : Machine) (response : Xsh.Values.IntValue) :
     ∃ principal selected,
       admitSource 0 actualScopedSource = .ok scopedUnit ∧
       decodeScopedFactsDocument 128 (sourceNameResolver scopedUnit) scopedFactsCodes = some (scopedDocument, scopedScopes) ∧
       deriveSelectedInvocation scopedUnit scopedDocument scopedScopes 0 0 = some selected ∧
       selected.arguments = [LiteralScalar.integer scopedFixtureArgument] ∧
+      buildScopedEntry 128 scopedUnit scopedDocument scopedScopes 0 0 scopedFixtureOrdered [.bindLeft, .reflexive] 2
+        scopedFixtureBinders (fun _ => none) scopedFixtureInhabitant = .ok (scopedFixtureFunction principal) ∧
       generateScopedFunctionBody 128 scopedUnit 0 scopedFixtureNames scopedFixtureParameters
         (.variable scopedFixtureTypeVar) = .ok (scopedFixtureFunction principal).body ∧
       validateSourceScopedDecoded 128 scopedUnit scopedDocument scopedScopes 0 0 scopedFixtureNames
@@ -53,7 +68,7 @@ theorem actual_derived_scoped_invocation_execution_safe (base : Machine) (respon
   obtain ⟨faults, progress⟩ := derived_invocation_execution_safe base scopedUnit scopedDocument scopedScopes 0 0
     derivedScopedInvocation (scopedFixtureFunction principal) response derived published certified
   exact ⟨principal, derivedScopedInvocation, actual_scoped_source_is_admitted, scoped_document_decodes, derived, rfl,
-    rfl, accepted, typed, faults, progress⟩
+    scoped_function_entry_is_derived principal accepted, rfl, accepted, typed, faults, progress⟩
 
 def scopedUnitCalling (argument : CallArgument) : SourceUnit :=
   { scopedUnit with declarations := [.function scopedFunction, .statement (.assert scopedAssert none)

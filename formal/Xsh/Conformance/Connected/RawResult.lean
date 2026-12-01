@@ -71,18 +71,6 @@ def resultCalleeBinders (count : Nat) : CalleeBinders := fun binder =>
     some (.function (binder.value - resultFunctionBinderBase))
   else none
 
-def resultTypeNames (unit : SourceUnit) : Option TypeNames := do
-  pure ⟨← sourceName unit.names "Int", ← sourceName unit.names "Bool", ← sourceName unit.names "Str",
-    ← sourceName unit.names "Result"⟩
-
-def resultParameterBindingsFor (names : List String) (parameters : List (String × MonoType)) :
-    Option (List Binding) :=
-  (parameters.zipIdx).mapM fun ((text, ty), index) => do
-    pure ⟨← sourceName names text, ← BinderId.decode? index, .immutable, ⟨[], ty, []⟩⟩
-
-def resultParameterBindings (unit : SourceUnit) (parameters : List (String × MonoType)) : Option (List Binding) :=
-  resultParameterBindingsFor unit.names parameters
-
 def resultBuiltinBindings (unit : SourceUnit) : List Binding :=
   [("Ok", resultOkBinder, okScheme), ("Err", resultErrorBinder, errorScheme)].filterMap fun (text, binder, scheme) =>
     (sourceName unit.names text).map fun name => ⟨name, binder, .immutable, scheme⟩
@@ -97,15 +85,15 @@ def resultFunctionBindingsFor (names : List String) (signatures : List ResultSig
 
 def resultScope (unit : SourceUnit) (signatures : List ResultSignature) (signature : ResultSignature) :
     Option Scope := do
-  pure ((← resultParameterBindings unit signature.parameters) ++ resultBuiltinBindings unit ++
+  pure ((← sourceParameterBindings unit signature.parameters) ++ resultBuiltinBindings unit ++
     (← resultFunctionBindingsFor unit.names signatures))
 
 def validateResultFunction (unit : SourceUnit) (signatures : List ResultSignature) (index : Nat)
     (candidate : List StatementNode) (steps : List DerivationStep) : Except ValidationError Unit := do
   let some signature := signatures[index]? | throw .mismatch
   let some (.function source) := unit.declarations[index]? | throw .mismatch
-  let some names := resultTypeNames unit | throw .unsupported
-  let some parameters := resultParameterBindings unit signature.parameters | throw .mismatch
+  let some names := sourceTypeNames unit | throw .unsupported
+  let some parameters := sourceParameterBindings unit signature.parameters | throw .mismatch
   let some scope := resultScope unit signatures signature | throw .mismatch
   requireCheck (decide (sourceName unit.names signature.name = some source.name) &&
     decide (signature.body = source.bodySite) && decide (source.kind = .pure) &&
@@ -159,7 +147,7 @@ def resultExpressionTypes (unit : SourceUnit) (signatures : List ResultSignature
     Option (List SourceSite × List MonoType) := do
   let signature ← signatures[index]?
   let some (.function source) := unit.declarations[index]? | none
-  let names ← resultTypeNames unit
+  let names ← sourceTypeNames unit
   let scope ← resultScope unit signatures signature
   let (_, state) ← ((block 48 names scope signature.result source.body).run
     (initialBlockState scope signature.result)).toOption
@@ -270,7 +258,7 @@ def rawResultReturnCheckFor (names : List String) (rows : RawInstructionRows) (f
     Bool :=
   match signatures[index]?, functions.functions[index]? with
   | some signature, some function =>
-      match resultParameterBindingsFor names signature.parameters, returnedNode candidate,
+      match parameterBindingsForNames names signature.parameters, returnedNode candidate,
           rawFunctionReturn rows functions index with
       | some parameters, some node, some row =>
           decide (function.parameters.length = parameters.length) &&
@@ -317,7 +305,7 @@ theorem validated_result_function_is_typed (unit : SourceUnit) (signatures : Lis
     ∃ signature source names scope,
       signatures[index]? = some signature ∧
       unit.declarations[index]? = some (.function source) ∧
-      resultTypeNames unit = some names ∧
+      sourceTypeNames unit = some names ∧
       resultScope unit signatures signature = some scope ∧
       ∃ generated state solution,
         (block 48 names scope signature.result source.body).run
@@ -334,10 +322,10 @@ theorem validated_result_function_is_typed (unit : SourceUnit) (signatures : Lis
   cases entry with
   | statement _ _ _ => simp [signatureFound, declaration] at validated
   | function source =>
-  cases namesFound : resultTypeNames unit with
+  cases namesFound : sourceTypeNames unit with
   | none => simp [signatureFound, declaration, namesFound] at validated
   | some names =>
-  cases parametersFound : resultParameterBindings unit signature.parameters with
+  cases parametersFound : sourceParameterBindings unit signature.parameters with
   | none => simp [signatureFound, declaration, namesFound, parametersFound] at validated
   | some parameters =>
   cases scopeFound : resultScope unit signatures signature with
@@ -358,7 +346,7 @@ theorem raw_result_return_check_matches_the_checked_node (names : List String) (
       signatures[index]? = some signature ∧
       functions.functions[index]? = some function ∧
       readRawStringBytes rows function.name = some (rawBytes signature.name) ∧
-      resultParameterBindingsFor names signature.parameters = some parameters ∧
+      parameterBindingsForNames names signature.parameters = some parameters ∧
       (∀ slot binding, parameters[slot]? = some binding →
         RawParameterNamesBinding (namesRawBytes names) rows table function slot binding) ∧
       returnedNode candidate = some node ∧
@@ -374,7 +362,7 @@ theorem raw_result_return_check_matches_the_checked_node (names : List String) (
   cases functionFound : functions.functions[index]? with
   | none => simp [signatureFound, functionFound] at checked
   | some function =>
-  cases parametersFound : resultParameterBindingsFor names signature.parameters with
+  cases parametersFound : parameterBindingsForNames names signature.parameters with
   | none => simp [signatureFound, functionFound, parametersFound] at checked
   | some parameters =>
   cases nodeFound : returnedNode candidate with

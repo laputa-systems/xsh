@@ -7,6 +7,18 @@ namespace Xsh.Conformance.Connected
 open Xsh.Typing.Connected
 open Xsh.Conformance.Transport
 
+def sourceTypeNames (unit : SourceUnit) : Option TypeNames := do
+  pure ⟨← sourceName unit.names "Int", ← sourceName unit.names "Bool", ← sourceName unit.names "Str",
+    ← sourceName unit.names "Result"⟩
+
+def parameterBindingsForNames (names : List String) (parameters : List (String × MonoType)) :
+    Option (List Binding) :=
+  (parameters.zipIdx).mapM fun ((text, ty), index) => do
+    pure ⟨← sourceName names text, ← Xsh.Foundation.BinderId.decode? index, .immutable, ⟨[], ty, []⟩⟩
+
+def sourceParameterBindings (unit : SourceUnit) (parameters : List (String × MonoType)) : Option (List Binding) :=
+  parameterBindingsForNames unit.names parameters
+
 def qualifiedExpressionFactChecks (fuel : Nat) (scope : Scope) (principal : Substitution)
     (requirements : List Constraint) (fields : FieldResults) (pairs : List PairedExpression)
     (fact : Nat × SourceSite × MonoType) : Bool :=
