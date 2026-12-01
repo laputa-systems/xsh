@@ -606,6 +606,68 @@ export let version = """
   assert module.load(versioned)?.require(VersionedModule)?.version == 2
 }
 
+test test_module_reload_retains_earlier_exports { |ctx|
+  let root = test.temp_dir(ctx, name: "retained-module-exports")?
+  let plugin = fp"{root}/plugin.xsh"
+  let first_source = r"""##! First module version.
+let number = 10
+## Returns the captured number.
+export pure value() -> Int { number + 1 }
+"""
+  let second_source = r"""##! Second module version.
+let number = 20
+## Returns the captured number.
+export proc value() -> Int { number + 2 }
+"""
+  plugin.write(first_source)
+  let output = test.expect(ctx, r"""type Reader = module { export pure value() -> Int }
+type UpdatedReader = module { export proc value() -> Int }
+let plugin = Path(args[0])
+let raw = module.load(plugin)?
+let first = raw.require(Reader)?
+let unchanged = module.load(plugin)?.require(Reader)?
+let saved = first.value
+plugin.write(args[1])?
+let second = module.load(plugin)?.require(UpdatedReader)?
+let checked_again = raw.require(Reader)?
+print f"{first.value()} {unchanged.value()} {saved()} {checked_again.value()} {second.value()}"
+""", status: 0, args: [plugin, second_source], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "11 11 11 11 22\n", output.stdout
+}
+
+test test_module_reload_retains_nested_callable_exports { |ctx|
+  let root = test.temp_dir(ctx, name: "nested-module-reload")?
+  let leaf = fp"{root}/leaf.xsh"
+  let outer = fp"{root}/outer.xsh"
+  leaf.write(r"""##! First nested callable origin.
+let count = 10
+## Returns the captured value.
+export pure value() -> Int { count + 1 }
+""")
+  outer.write(f"""##! Module containing another module's callable.
+type Reader = module {{ export pure value() -> Int }}
+let leaf = module.load(p"{leaf}")?.require(Reader)?
+## Exposes a nested callable.
+export let callbacks = {{value: leaf.value}}
+""")
+  let replacement = r"""##! Second nested callable origin.
+let count = 20
+## Returns the captured value.
+export pure value() -> Int { count + 2 }
+"""
+  let output = test.expect(ctx, r"""type Callbacks = {value: pure() -> Int}
+type Plugin = module { export let callbacks: Callbacks }
+type Reader = module { export pure value() -> Int }
+let first = module.load(Path(args[0]))?.require(Plugin)?
+print f"before {first.callbacks.value()}"
+let leaf = Path(args[1])
+leaf.write(args[2])?
+let second = module.load(leaf)?.require(Reader)?
+print f"after {first.callbacks.value()} {second.value()}"
+""", status: 0, args: [outer, leaf, replacement], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "before 11\nafter 11 22\n", output.stdout
+}
+
 test test_module_reload_keeps_inflight_old_capture_values { |ctx|
   let root = test.temp_dir(ctx, name: "inflight-module-reload")?
   let plugin_path = fp"{root}/plugin.xsh"
