@@ -672,6 +672,7 @@ test test_module_reload_retains_local_callables_in_collections { |ctx|
   let root = test.temp_dir(ctx, name: "local-nested-callables")?
   let plugin = fp"{root}/plugin.xsh"
   let first_source = r"""##! First module version.
+type GenericCallbacks = {run: pure(value: Int) -> Int}
 let count = 10
 pure helper() -> Int { count + 1 }
 pure preserve(value) { if count > 0 { value } else { value } }
@@ -680,9 +681,10 @@ export let callbacks = {run: helper}
 ## Exposes the helper in a list.
 export let handlers = [helper]
 ## Exposes a generalized helper.
-export let generic = {run: preserve}
+export let generic: GenericCallbacks = {run: preserve}
 """
   let second_source = r"""##! Second module version.
+type GenericCallbacks = {run: pure(value: Int) -> Int}
 let count = 20
 pure helper() -> Int { count + 2 }
 pure preserve(value) { if count > 0 { value } else { value } }
@@ -691,7 +693,7 @@ export let callbacks = {run: helper}
 ## Exposes the helper in a list.
 export let handlers = [helper]
 ## Exposes a generalized helper.
-export let generic = {run: preserve}
+export let generic: GenericCallbacks = {run: preserve}
 """
   plugin.write(first_source)
   let output = test.expect(ctx, r"""type Callbacks = {run: pure() -> Int}
@@ -709,6 +711,42 @@ let second = module.load(plugin_path)?.require(Plugin)?
 print f"after {first.callbacks.run()} {first.handlers[0]()} {first.generic.run(7)} {second.callbacks.run()} {second.handlers[0]()} {second.generic.run(8)}"
 """, status: 0, args: [plugin, second_source], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "before 11 11 7\nafter 11 11 7 22 22 8\n", output.stdout
+}
+
+test test_module_contract_rejects_unchecked_nested_callables { |ctx|
+  let root = test.temp_dir(ctx, name: "nested-callable-contract")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(r"""##! Incompatible nested callables.
+pure wrong(value: Int) -> Str { "wrong" }
+pure generic(value) { value }
+## Exposes a wrong return type.
+export let wrong_callbacks = {run: wrong}
+## Exposes a generalized function without an instance.
+export let generic_callbacks = {run: generic}
+## Exposes an incompatible callable in a list.
+export let wrong_list = [wrong]
+## Exposes an unspecialized callable in a list.
+export let generic_list = [generic]
+""")
+  let output = test.expect(ctx, r"""type Callbacks = {run: pure(value: Int) -> Int}
+type Plugin = module {
+  export let wrong_callbacks: Callbacks
+  export let generic_callbacks: Callbacks
+  export let wrong_list: List[pure(value: Int) -> Int]
+  export let generic_list: List[pure(value: Int) -> Int]
+}
+match module.load(Path(args[0]))?.require(Plugin) {
+  Ok(_) => print "unexpected acceptance"
+  Err(error) => {
+    assert error is MismatchedExport
+    print $error.message
+  }
+}
+""", status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
+  assert "mismatched export `wrong_callbacks`" in output.stdout, output.stdout
+  assert "mismatched export `generic_callbacks`" in output.stdout, output.stdout
+  assert "mismatched export `wrong_list`" in output.stdout, output.stdout
+  assert "mismatched export `generic_list`" in output.stdout, output.stdout
 }
 
 test test_module_reload_keeps_inflight_old_capture_values { |ctx|

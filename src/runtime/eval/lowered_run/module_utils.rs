@@ -116,6 +116,48 @@ impl Evaluator {
             .map(Some).map_err(|error| super::indexed_run::indexed_error(error, span))
     }
 
+    pub(in crate::runtime::eval) fn module_value_matches(
+        &self, value: super::ValueView<'_>, ty: &Type, span: Span,
+    ) -> Result<bool, RuntimeError> {
+        use crate::runtime::eval::type_view::{RetainedValueContract, value_matches_type_with_contracts};
+        let context = self.indexed_program.as_deref();
+        let mut proof_error = None;
+        let matches = value_matches_type_with_contracts(value, ty, &mut |value, contract| {
+            let result = match contract {
+                RetainedValueContract::Callable(expected) => {
+                    match self.actual_callable_target(context, value, span) {
+                        Ok(Some(target)) => {
+                            match target.program.function_requires_invocation(target.function) {
+                                Ok(true) if target.invocation.is_none() => Ok(false),
+                                Ok(_) => {
+                                    let empty = PreparedInvocationBindings::default();
+                                    target.program.invocation_callable_type(target.function, target.invocation.unwrap_or(&empty))
+                                        .map(|actual| expected.accepts(&actual))
+                                        .map_err(|error| super::indexed_run::indexed_error(error, span))
+                                }
+                                Err(error) => Err(super::indexed_run::indexed_error(error, span)),
+                            }
+                        }
+                        Ok(None) => Ok(false),
+                        Err(error) => Err(error),
+                    }
+                }
+                RetainedValueContract::GenericCallable(kind) => self.retained_generic_callable_matches(context, value, kind, span),
+                RetainedValueContract::SchemeCallable(id) => match context {
+                    Some(program) => self.prepared_scheme_callable_matches(program, value, id, span),
+                    None => Ok(false),
+                },
+                RetainedValueContract::Stream(_) => Ok(value.stream().is_some()),
+                RetainedValueContract::EnvironmentPathList => Ok(value.environment_path_snapshot().is_some()),
+            };
+            match result {
+                Ok(matches) => matches,
+                Err(error) => { proof_error = Some(error); false }
+            }
+        });
+        if matches { Ok(true) } else { proof_error.map_or(Ok(false), Err) }
+    }
+
     pub(in crate::runtime::eval) fn retained_generic_callable_matches(
         &self, context: Option<&FullProgram>, value: super::ValueView<'_>, kind: crate::sema::types::CallableKind, span: Span,
     ) -> Result<bool, RuntimeError> {
