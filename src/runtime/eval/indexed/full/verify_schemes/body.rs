@@ -1224,6 +1224,26 @@ pub(super) fn verify_body(
                                     let row = BodyTypeRef::Scheme(&row).unvalidated();
                                     if row.record_shape().is_none() || row.field(Name::intern("key")).is_none() { return Err(IrVerifyError::new("generic reduce-by callback has no key record")); }
                                     let value_type = row.field(Name::intern("value")).ok_or_else(|| IrVerifyError::new("generic reduce-by callback has no value field"))?.materialize(budget)?;
+                                    let static_extremum = match stage.view {
+                                        super::super::StageView::ReduceBy { op, .. } => matches!(op, crate::runtime::eval::ReduceByOp::Min | crate::runtime::eval::ReduceByOp::Max),
+                                        super::super::StageView::ReduceByConfigured { configuration, .. } => {
+                                            if let schema::ExprView::Record(entries) = decoder.expression_view(configuration.raw() as usize)? {
+                                                let mut selected = false;
+                                                for entry in entries {
+                                                    budget.charge(1)?;
+                                                    if let super::super::decode::RecordEntryView::Field(name, value) = entry?
+                                                        && matches!(name.as_str().as_str(), "min" | "max")
+                                                        && matches!(decoder.expression_view(value.raw() as usize)?, schema::ExprView::Bool(true))
+                                                    { selected = true; }
+                                                }
+                                                selected
+                                            } else { false }
+                                        }
+                                        _ => false,
+                                    };
+                                    if static_extremum {
+                                        super::operations::verify_key_domain(store, scheme_scope, crate::sema::sealed_operation::TypeDomain::MinMaxItem, &value_type, budget)?;
+                                    }
                                     match stage.view {
                                         super::super::StageView::ReduceBy { jobs: Some(jobs), .. } => {
                                             if !body_type_matches(&expression_type(types, jobs.raw() as usize, budget)?, &SchemeType::Ground(Type::Int), budget)? { return Err(IrVerifyError::new("generic reduce-by jobs is not Int")); }
@@ -11333,22 +11353,12 @@ let kept = observed(nested, false, opaque)
     }
 
     #[test]
-    fn generic_pipeline_aggregate_null_item_preserves_closed_null() {
-        prepare("pure minimum(values) { values |> min() }\nassert minimum([null])? == null\n");
-    }
-
-    #[test]
-    fn typed_pipeline_aggregates_preserve_existing_item_domains() {
+    fn typed_pipeline_aggregates_order_supported_items() {
         prepare(r#"
 pure total(values: List[Int]) -> Int { values |> sum() }
-pure least(values: List[Result[Int, Str]]) -> Result[Result[Int, Str]] { values |> min() }
-pure greatest(values: List[List[Int]]) -> Result[List[Int]] { values |> max() }
 pure least_float(values: List[Float]) -> Result[Float] { values |> min() }
-let opaque: Result[Int, Str] = Err("data")
 assert total([1, 2, 3]) == 6
-assert least([opaque]) == Ok(opaque)
-assert greatest([[2], [1]]) == Ok([1])
-assert least_float([9.0, 1.0]) == Ok(9.0)
+assert least_float([9.0, 1.0]) == Ok(1.0)
 "#);
     }
 
@@ -11360,8 +11370,8 @@ pure least(value) { [value] |> min() }
 pure greatest(value) { [value] |> max() }
 let opaque: Result[Int, Str] = Err("data")
 assert total(opaque, [1, 2, 3]) == 6
-assert least(opaque) == Ok(opaque)
-assert greatest([1]) == Ok([1])
+assert least(2) == Ok(2)
+assert greatest("a") == Ok("a")
 "#);
     }
 

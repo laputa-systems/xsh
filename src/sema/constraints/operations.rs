@@ -319,12 +319,12 @@ impl TypeConstraints {
                             if let Some(record) = this.record_binding(*variable)? {
                                 let fields = this.resolve_row(&record.shape)?.fields;
                                 match domain {
-                                    crate::sema::sealed_operation::TypeDomain::SortKey => {
+                                    crate::sema::sealed_operation::TypeDomain::SortKey | crate::sema::sealed_operation::TypeDomain::MinMaxItem => {
                                         for ty in fields.values() {
                                             if !domain.may_accept(ty) { return Err(SealedOperationError::UnsupportedTypePredicate { domain, subject: ty.clone() }); }
                                         }
                                     }
-                                    crate::sema::sealed_operation::TypeDomain::CollectItem | crate::sema::sealed_operation::TypeDomain::MinMaxItem => {},
+                                    crate::sema::sealed_operation::TypeDomain::CollectItem => {},
                                     crate::sema::sealed_operation::TypeDomain::CountKey | crate::sema::sealed_operation::TypeDomain::OrderingOperand | crate::sema::sealed_operation::TypeDomain::NegationOperand => return Err(SealedOperationError::UnsupportedTypePredicate { domain, subject: key }),
                                 }
                             }

@@ -26,24 +26,28 @@ pub(crate) enum TypeDomain { SortKey, CountKey, CollectItem, MinMaxItem, Orderin
 
 impl TypeDomain {
     pub(crate) fn may_accept(self, ty: &Type) -> bool {
-        if self == Self::MinMaxItem { return !ty.contains_recovery() && ty != &Type::Any; }
         match ty.unvalidated() {
             Type::Inference(_) => true,
-            Type::Record(fields) if self == Self::SortKey => fields.values().all(|ty| self.may_accept(ty)),
+            Type::Record(fields) if matches!(self, Self::SortKey | Self::MinMaxItem) => {
+                fields.values().all(|ty| self.may_accept(ty))
+            }
             ty => self.accepts(ty),
         }
     }
 
     pub(crate) fn accepts(self, ty: &Type) -> bool {
         if ty.contains_recovery() { return false; }
-        if self == Self::MinMaxItem { return !ty.contains_inference() && ty != &Type::Any; }
         match (self, ty.unvalidated()) {
             (Self::CollectItem, ty) => !matches!(ty, Type::Stream(_) | Type::Inference(_)),
             (Self::OrderingOperand, ty) => ty.can_be_ordering_operand(),
             (Self::NegationOperand, ty) => matches!(ty, Type::Int | Type::Float),
             (Self::SortKey, Type::Int | Type::Str | Type::Bool | Type::Path)
-            | (Self::CountKey, Type::Int | Type::UInt | Type::Str | Type::Bool) => true,
-            (Self::SortKey, Type::Record(fields)) => fields.values().all(|ty| self.accepts(ty)),
+            | (Self::CountKey, Type::Int | Type::UInt | Type::Str | Type::Bool)
+            | (Self::MinMaxItem, Type::Bool | Type::Path) => true,
+            (Self::SortKey | Self::MinMaxItem, Type::Record(fields)) => {
+                fields.values().all(|ty| self.accepts(ty))
+            }
+            (Self::MinMaxItem, ty) => ty.can_be_ordering_operand(),
             _ => false,
         }
     }

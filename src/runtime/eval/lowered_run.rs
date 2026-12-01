@@ -91,7 +91,7 @@ use super::lower::{
 };
 use super::lowered_ops::{
     append_lowered_list_element, append_lowered_map_literal, checked_int_binary,
-    compare_lowered_extrema, compare_lowered_sort_keys, lowered_assign_value, lowered_binary_value, lowered_bytes_arg,
+    select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys, lowered_assign_value, lowered_binary_value, lowered_bytes_arg,
     lowered_bytes_parts, lowered_bytes_value, lowered_contains_value, lowered_index_from_end_value,
     lowered_index_value, lowered_map_key_value, lowered_map_literal_key, lowered_method_value,
     lowered_nonnegative_count, lowered_path_method_value, lowered_return_value,
@@ -894,20 +894,8 @@ fn lowered_reduce_combine(
 ) -> Result<LoweredValue, RuntimeError> {
     match op {
         ReduceByOp::Sum => lowered_reduce_sum(acc, value, span),
-        ReduceByOp::Min => Ok(
-            if compare_lowered_extrema(&value, &acc) == std::cmp::Ordering::Less {
-                value
-            } else {
-                acc
-            },
-        ),
-        ReduceByOp::Max => Ok(
-            if compare_lowered_extrema(&value, &acc) == std::cmp::Ordering::Greater {
-                value
-            } else {
-                acc
-            },
-        ),
+        ReduceByOp::Min => select_lowered_extremum(acc, value, std::cmp::Ordering::Less, span),
+        ReduceByOp::Max => select_lowered_extremum(acc, value, std::cmp::Ordering::Greater, span),
     }
 }
 
@@ -946,6 +934,7 @@ fn lowered_reduce_group_insert(
     op: ReduceByOp,
     span: Span,
 ) -> Result<(), RuntimeError> {
+    if op != ReduceByOp::Sum { validate_lowered_extrema_item(&value, span)?; }
     match groups.entry(key) {
         std::collections::btree_map::Entry::Vacant(slot) => {
             slot.insert(value);
