@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 207
+Next: 208
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -84,15 +84,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-204 · P3 · A dynamic module cannot dispatch private helpers inside exported collections
-
-- **Area:** Dynamic module call dispatch
-- **Where:** `src/runtime/eval/lowered_run.rs`, export_callable_aliases and loading exported let values
-- **Problem:** A module with `pure helper() -> Int { 11 }` and `export let callbacks = {run: helper}` can be loaded and required through an interface exporting callbacks of type `{run: pure() -> Int}`. Calling `loaded.callbacks.run()` fails with `unresolved-lowered-call: helper` on the initial load. A list containing a local helper fails too. The behavior predates XSH-195 and survives its fix, while nested references to callable values returned from another module load work.
-- **Recommendation:** Bind nested checked local callable exports to their prepared module, keeping their captured state and identity valid for the lifetime of the exported value. Verify record and list examples on initial load and after reload.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** M
-
 ### XSH-206 · P3 · The indexed verifier rejects typed callables stored through map.empty
 
 - **Area:** Indexed IR verifier
@@ -101,4 +92,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Trace the receiver and registry result refinements for a callable map value. Preserve authenticated call targets and add a native regression whose retrieved callable returns 11.
 - **Fix with:** error-model
 - **Effort:** S
+
+### XSH-207 · P3 · Dynamic module contracts cannot specialize raw nested generalized callables
+
+- **Area:** Dynamic module call dispatch and verified generic invocation
+- **Where:** src/runtime/eval/lowered_run/module_utils.rs, src/runtime/eval/indexed/full/verify_schemes.rs
+- **Problem:** A module exports {run: preserve} with a generalized preserve(value) helper and no type annotation. The consuming contract requires {run: pure(value: Int) -> Int}. The owner FullProgram has no checked invocation instance, so .require correctly rejects the export. Annotating the exported record in the owning module supplies the checked instance and works on initial load and reload.
+- **Recommendation:** Determine how to authenticate cross-program specialization. Any admitted instance must have the owning program's checked substitution, argument and result signature, operations, guards and layout evidence. Require tests for incompatible signatures and distinct module generations.
+- **Fix with:** error-model, lifecycle-concurrency
+- **Effort:** M
 
