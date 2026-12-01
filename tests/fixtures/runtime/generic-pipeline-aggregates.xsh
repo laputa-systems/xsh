@@ -1,8 +1,6 @@
 pure typed_total(values: List[Int]) -> Int { values |> sum() }
 pure typed_minimum(values: List[Int]) -> Result[Int] { values |> min() }
 pure typed_maximum(values: List[Int]) -> Result[Int] { values |> max() }
-pure typed_minimum_result(values: List[Result[Int, Str]]) -> Result[Result[Int, Str]] { values |> min() }
-pure typed_maximum_list(values: List[List[Int]]) -> Result[List[Int]] { values |> max() }
 pure typed_minimum_float(values: List[Float]) -> Result[Float] { values |> min() }
 
 pure list_identity(value) { value }
@@ -40,7 +38,6 @@ proc generic_aggregates() -> Result[Unit] {
   let wrapped: Result[List[Int], Str] = Ok([2, 3])
   assert total(wrapped) == 5
   let opaque: Result[Int, Str] = Err("data")
-  let other: Result[Int, Str] = Ok(7)
   assert total_with_marker(opaque, [1, 2]) == 3
   assert minimum([7, 2]) == typed_minimum([7, 2])
   assert maximum([7, 2]) == typed_maximum([7, 2])
@@ -48,16 +45,11 @@ proc generic_aggregates() -> Result[Unit] {
   assert maximum([false, true])? == true
   assert minimum([p"z", p"a"])? == p"a"
   assert minimum([{value: 3}, {value: 1}])? == {value: 1}
-  assert minimum([opaque, other]) == typed_minimum_result([opaque, other])
-  assert minimum([opaque])? == opaque
-  assert maximum([[2], [1]]) == typed_maximum_list([[2], [1]])
-  assert minimum([9.0, 1.0]) == typed_minimum_float([9.0, 1.0])
+  assert minimum([9.0, 1.0])? == 1.0
+  assert typed_minimum_float([9.0, 1.0])? == 1.0
   let unchecked: Any = 7
   let nested: List[Any] = [unchecked]
   assert list_identity([nested]) == [nested]
-  assert minimum([nested])? == nested
-  assert maximum([{value: unchecked}])? == {value: unchecked}
-  assert mapped_minimum(opaque)? == opaque
   assert total(aggregate_values(4, 6)) == 10
   assert aggregate_pulls == 2 and aggregate_closed == 1
   assert minimum(aggregate_values(7, 2))? == 2
@@ -86,7 +78,7 @@ proc generic_aggregates() -> Result[Unit] {
     Ok(_) => assert false
   }
   assert aggregate_pulls == 8 and aggregate_closed == 8
-  match try { maximum(failing_aggregate(opaque))? } {
+  match try { maximum(failing_aggregate(7))? } {
     Err(error) => assert error.message == "upstream failed"
     Ok(_) => assert false
   }

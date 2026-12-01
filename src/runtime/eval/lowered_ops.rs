@@ -830,11 +830,69 @@ pub(super) fn lowered_sort_key_orderable(value: &LoweredValue) -> bool {
     }
 }
 
-pub(super) fn compare_lowered_extrema(left: &LoweredValue, right: &LoweredValue) -> Ordering {
+pub(super) fn validate_lowered_extrema_item(value: &LoweredValue, span: Span) -> Result<(), RuntimeError> {
+    match value {
+        LoweredValue::Float(value) if value.0.is_nan() => Err(RuntimeError::new(
+            "unordered-extrema", "min/max cannot order NaN",
+        ).with_span(span)),
+        LoweredValue::Float(_) | LoweredValue::Duration(_) | LoweredValue::Int(_)
+        | LoweredValue::Bool(_) | LoweredValue::Str(_) | LoweredValue::StrView(_)
+        | LoweredValue::Path(_) => Ok(()),
+        LoweredValue::Record(fields) => fields.values().try_for_each(|field| validate_lowered_extrema_item(field, span)),
+        LoweredValue::RecordVec(fields) => fields.iter().try_for_each(|(_, field)| validate_lowered_extrema_item(field, span)),
+        other => Err(RuntimeError::new(
+            "unordered-extrema", format!("min/max cannot order {}", other.type_name()),
+        ).with_span(span)),
+    }
+}
+
+fn validate_lowered_extrema_pair(left: &LoweredValue, right: &LoweredValue, span: Span) -> Result<(), RuntimeError> {
     match (left, right) {
-        (LoweredValue::Float(left), LoweredValue::Float(right))
-            if left.0.is_finite() && right.0.is_finite() => left.0.partial_cmp(&right.0).unwrap(),
+        (LoweredValue::Int(_), LoweredValue::Int(_))
+        | (LoweredValue::Float(_), LoweredValue::Float(_))
+        | (LoweredValue::Duration(_), LoweredValue::Duration(_))
+        | (LoweredValue::Bool(_), LoweredValue::Bool(_))
+        | (LoweredValue::Path(_), LoweredValue::Path(_)) => Ok(()),
+        (LoweredValue::Str(_) | LoweredValue::StrView(_), LoweredValue::Str(_) | LoweredValue::StrView(_)) => Ok(()),
+        (LoweredValue::Record(_) | LoweredValue::RecordVec(_), LoweredValue::Record(_) | LoweredValue::RecordVec(_)) => {
+            let left_fields = lowered_record_sort_fields(left);
+            let right_fields = lowered_record_sort_fields(right);
+            let mut left_fields = left_fields.iter().peekable();
+            let mut right_fields = right_fields.iter().peekable();
+            while let (Some(left_field), Some(right_field)) = (left_fields.peek(), right_fields.peek()) {
+                match left_field.0.cmp(&right_field.0) {
+                    Ordering::Less => { left_fields.next(); }
+                    Ordering::Greater => { right_fields.next(); }
+                    Ordering::Equal => {
+                        validate_lowered_extrema_pair(left_field.1, right_field.1, span)?;
+                        left_fields.next();
+                        right_fields.next();
+                    }
+                }
+            }
+            Ok(())
+        }
+        _ => Err(RuntimeError::new(
+            "unordered-extrema", format!("min/max cannot compare {} and {}", left.type_name(), right.type_name()),
+        ).with_span(span)),
+    }
+}
+
+pub(super) fn select_lowered_extremum(
+    previous: LoweredValue, item: LoweredValue, prefer: Ordering, span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    validate_lowered_extrema_pair(&previous, &item, span)?;
+    Ok(if compare_lowered_extrema(&item, &previous) == prefer { item } else { previous })
+}
+
+fn compare_lowered_extrema(left: &LoweredValue, right: &LoweredValue) -> Ordering {
+    match (left, right) {
+        (LoweredValue::Float(left), LoweredValue::Float(right)) => left.0.partial_cmp(&right.0).expect("validated extrema exclude NaN"),
         (LoweredValue::Duration(left), LoweredValue::Duration(right)) => left.millis.cmp(&right.millis),
+        (
+            LoweredValue::Record(_) | LoweredValue::RecordVec(_),
+            LoweredValue::Record(_) | LoweredValue::RecordVec(_),
+        ) => compare_lowered_record_keys(left, right, compare_lowered_extrema),
         _ => compare_lowered_sort_keys(left, right),
     }
 }
@@ -850,16 +908,14 @@ pub(super) fn compare_lowered_sort_keys(left: &LoweredValue, right: &LoweredValu
         (
             LoweredValue::Record(_) | LoweredValue::RecordVec(_),
             LoweredValue::Record(_) | LoweredValue::RecordVec(_),
-        ) => compare_lowered_record_sort_keys(left, right),
+        ) => compare_lowered_record_keys(left, right, compare_lowered_sort_keys),
         _ => left.type_name().cmp(right.type_name()),
     }
 }
 
-/// Lexicographic record comparison for sort keys: fields compare one by one in
-/// sorted field-name order, and a shorter record precedes a longer one when
-/// every shared field is equal. Normalizing field order makes the comparison
-/// independent of how the record was built (map or vec representation).
-fn compare_lowered_record_sort_keys(left: &LoweredValue, right: &LoweredValue) -> Ordering {
+fn compare_lowered_record_keys(
+    left: &LoweredValue, right: &LoweredValue, compare_fields: fn(&LoweredValue, &LoweredValue) -> Ordering,
+) -> Ordering {
     let left_fields = lowered_record_sort_fields(left);
     let right_fields = lowered_record_sort_fields(right);
     for (left_field, right_field) in left_fields.iter().zip(right_fields.iter()) {
@@ -867,7 +923,7 @@ fn compare_lowered_record_sort_keys(left: &LoweredValue, right: &LoweredValue) -
             Ordering::Equal => {}
             ordering => return ordering,
         }
-        match compare_lowered_sort_keys(left_field.1, right_field.1) {
+        match compare_fields(left_field.1, right_field.1) {
             Ordering::Equal => {}
             ordering => return ordering,
         }

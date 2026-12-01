@@ -10,11 +10,15 @@ test generic_aggregate_domains { |ctx|
     assert output.status == 2
     assert "check.dynamic-boundary" in output.stderr
   }
+  for value in ["[1]", "Ok(1)", "{nested: [1]}"] {
+    let output = test.run_xsh(ctx, "pure selected(value) { [value] |> min() }\nlet _ = selected(" + value + ")\n")?
+    assert output.status == 2
+  }
   let output = test.run_xsh(ctx, "pure total(marker, values: List[Int]) -> Int { let _ = marker; values |> sum() }\nlet _ = total(true, [\"wrong\"])\n")?
   assert output.status == 2
   assert "check.type-mismatch" in output.stderr
 }
 
-test generic_aggregate_null_item { |ctx|
-  test.expect(ctx, "pure minimum(values) { values |> min() }\nassert minimum([null])? == null\n", status: 0)?
+test generic_aggregate_rejects_null_item { |ctx|
+  test.expect(ctx, "pure minimum(values) { values |> min() }\nlet _ = minimum([null])\n", status: 2)?
 }

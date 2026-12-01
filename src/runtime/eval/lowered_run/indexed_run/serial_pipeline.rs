@@ -2,7 +2,7 @@ use super::{
     Arc, BTreeMap, ControlFlow, DEFAULT_PAR_MAP_WORKERS, Evaluator, FullExecution,
     FullStageTag, FullTag,
     LoweredValue, RuntimeError, SmallVec, Span, StreamValue, TraceError, TraceKind,
-    TracePayload, ReduceByOp, btree_map, bytes_module, checked_int_binary, compare_lowered_extrema, compare_lowered_sort_keys,
+    TracePayload, ReduceByOp, btree_map, bytes_module, checked_int_binary, select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys,
     indexed_allocation_error, indexed_error, indexed_range_values, indexed_value,
     lowered_bytes_value, lowered_count_key, lowered_nonnegative_count, lowered_pipeline_input,
     lowered_pipeline_item_count, lowered_pipeline_record_list,
@@ -1756,20 +1756,13 @@ impl IndexedMaterializedStage {
                 let selected = (|| -> Result<Option<LoweredValue>, RuntimeError> {
                     let mut selected = None;
                     while let Some(item) = items.next(evaluator, span)? {
+                        if self.tag != FullStageTag::Last { validate_lowered_extrema_item(&item, span)?; }
                         selected = Some(match selected {
                             None => item,
                             Some(previous) => match self.tag {
                                 FullStageTag::Last => item,
-                                FullStageTag::Min => std::cmp::min_by(
-                                    previous,
-                                    item,
-                                    compare_lowered_extrema,
-                                ),
-                                FullStageTag::Max => std::cmp::max_by(
-                                    previous,
-                                    item,
-                                    compare_lowered_extrema,
-                                ),
+                                FullStageTag::Min => select_lowered_extremum(previous, item, std::cmp::Ordering::Less, span)?,
+                                FullStageTag::Max => select_lowered_extremum(previous, item, std::cmp::Ordering::Greater, span)?,
                                 _ => unreachable!(),
                             },
                         });

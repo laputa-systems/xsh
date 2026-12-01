@@ -70,3 +70,87 @@ test overflow_closes_a_live_source { |ctx|
   let outcome = test.expect(ctx, source, status: 3, stdout: ["closed"], stderr: ["integer-overflow: integer overflow"])?
   assert "pulled" not in outcome.stdout, outcome.stdout
 }
+
+test ordered_extrema_keep_first_ties_and_compare_records { |ctx|
+  test.expect(ctx, r"""
+pure minimum(values) { values |> min() }
+stream items(a, b) { yield a; yield b }
+let large: UInt = 9
+let small: UInt = 1
+assert [large, small] |> min()? == 1
+assert [small, large] |> max()? == 9
+let neg = -0.0
+let pos = 0.0
+assert 1.0 / ([neg, pos] |> max()?) == -1.0 / 0.0
+assert 1.0 / minimum(items(pos, neg))? == 1.0 / 0.0
+assert [{a: {v: 9.0}}, {a: {v: 1.0}}] |> min()? == {a: {v: 1.0}}
+let reduced = [neg, pos] |> reduce-by(max: true) { |item| {key: "all", value: item} }
+assert 1.0 / reduced["all"] == -1.0 / 0.0
+assert [1.0 / 0.0, -1.0 / 0.0] |> min()? == -1.0 / 0.0
+""", status: 0)?
+}
+
+test nan_extrema_fail_and_close_live_sources { |ctx|
+  for expression in [
+    "[nan] |> min()",
+    "[{value: nan}] |> max()",
+    "items(nan) |> min()",
+    "items(nan) |> reduce-by(min: true) { |item| {key: \"all\", value: item} }",
+    "[nan] |> reduce-by(min: true) { |item| {key: \"all\", value: item} }",
+  ] {
+    let source = "stream items(value: Float) { defer { print \"closed\" }; yield value; print \"pulled\"; yield 1.0 }\nlet nan = 0.0 / 0.0\nlet _ = " + expression + "\n"
+    let outcome = test.expect(ctx, source, status: 3, stderr: ["unordered-extrema: min/max cannot order NaN"])?
+    assert "pulled" not in outcome.stdout
+    if expression.starts_with("items(nan)") { assert "closed" in outcome.stdout }
+  }
+}
+
+test extrema_reject_unordered_items { |ctx|
+  for expression in [
+    "[[1], [2]] |> min()",
+    "[{value: [1]}] |> max()",
+    "[[1]] |> reduce-by(min: true) { |item| {key: \"all\", value: item} }",
+  ] {
+    test.expect(ctx, "let _ = " + expression + "\n", status: 2)?
+  }
+}
+
+test fused_keyed_extrema_order_whole_records { |ctx|
+  test.expect(ctx, r"""
+let rows = [{bucket: "all", amount: 9.0}, {bucket: "all", amount: 1.0}]
+let result = rows |> par-map(jobs: 2) { |row| [row] } |> flat-map { |items| items } |> reduce-by(min: true) { |row| {key: row.bucket, value: {total: row.amount}} }
+assert result["all"] == {total: 1.0}
+let zeros = [-0.0, 0.0]
+let tied = zeros |> par-map(jobs: 2) { |item| [item] } |> flat-map { |items| items } |> reduce-by(max: true) { |item| {key: "all", value: item} }
+assert 1.0 / tied["all"] == -1.0 / 0.0
+""", status: 0)?
+}
+
+test dynamic_keyed_modes_validate_only_selected_extrema { |ctx|
+  test.expect(ctx, r"""
+pure reduce(values, sum: Bool, min: Bool) {
+  values |> reduce-by(sum: sum, min: min) { |value| {key: "all", value: value} }
+}
+assert reduce([2, 3], true, false)["all"] == 5
+assert reduce([2, 3], false, true)["all"] == 2
+""", status: 0)?
+  test.expect(ctx, r"""
+pure reduce(values, min: Bool) {
+  values |> reduce-by(min: min) { |value| {key: "all", value: value} }
+}
+let _ = reduce([0.0 / 0.0], true)
+""", status: 3, stderr: ["unordered-extrema: min/max cannot order NaN"])?
+  test.expect(ctx, r"""
+pure reduce(values, min: Bool) {
+  values |> reduce-by(min: min) { |value| {key: "all", value: value} }
+}
+let _ = reduce([[1]], true)
+""", status: 3, stderr: ["unordered-extrema: min/max cannot order List"])?
+}
+
+test dynamic_extrema_reject_mixed_scalar_kinds { |ctx|
+  for values in ["[item(true), item(false)]", "[{value: item(true)}, {value: item(false)}]"] {
+    let source = "pure item(flag: Bool) -> Union[Int, Str] { if flag { 1 } else { \"a\" } }\npure reduce(values, enabled: Bool) { values |> reduce-by(min: enabled) { |item| {key: \"all\", value: item} } }\nlet _ = reduce(" + values + ", true)\n"
+    test.expect(ctx, source, status: 3, stderr: ["unordered-extrema: min/max cannot compare Int and Str"])?
+  }
+}

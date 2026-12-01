@@ -599,14 +599,14 @@ fn stream_doc(stage: &str) -> ReferenceDoc {
             "sum() -> Int",
         ),
         "min" => (
-            "Reduces a numeric stream to its minimum value.",
-            "The source is consumed to completion and the item type must satisfy the terminal's numeric contract.",
+            "Selects the minimum ordered item.",
+            "Items must be ordered scalars or recursively ordered records. NaN and comparisons of different scalar kinds produce an unordered-extrema error; equal items retain the first. Empty input returns Err.",
             &["stream", "terminal", "reduction"],
             "min() -> Result[T, Error]",
         ),
         "max" => (
-            "Reduces a numeric stream to its maximum value.",
-            "The source is consumed to completion and the item type must satisfy the terminal's numeric contract.",
+            "Selects the maximum ordered item.",
+            "Items must be ordered scalars or recursively ordered records. NaN and comparisons of different scalar kinds produce an unordered-extrema error; equal items retain the first. Empty input returns Err.",
             &["stream", "terminal", "reduction"],
             "max() -> Result[T, Error]",
         ),
@@ -630,7 +630,7 @@ fn stream_doc(stage: &str) -> ReferenceDoc {
         ),
         "reduce-by" => (
             "Reduces keyed values in source order.",
-            "Exactly one of sum, min, or max must be enabled. The projection produces {key, value}; sums combine numeric values or compatible records field by field. The jobs parameter must be positive when supplied and keeps the ordinary serial reduction boundary, disabling adjacent worker aggregation fusion. Configuration arguments run once in written order before pulling the reduction input.",
+            "Exactly one of sum, min, or max must be enabled. The projection produces {key, value}; sums combine numeric values or compatible records field by field; extrema use the min/max ordering and retain the first equal value. The jobs parameter must be positive when supplied and keeps the ordinary serial reduction boundary, disabling adjacent worker aggregation fusion. Configuration arguments run once in written order before pulling the reduction input.",
             &["stream", "reduction", "grouping"],
             "reduce-by(sum: Bool = false, min: Bool = false, max: Bool = false, jobs: Int = serial, block) -> Map[V]",
         ),
