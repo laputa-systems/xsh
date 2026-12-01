@@ -1,3 +1,4 @@
+import Xsh.Conformance.Vertical.Submission
 import Xsh.Conformance.Vertical.FactsCertificate
 import Xsh.Conformance.Vertical.LoweringSound
 import Xsh.Conformance.Vertical.SourceAdmissionSound
@@ -638,6 +639,42 @@ theorem certified_facts_match_certified_ir {sourceCodes factsCodes irCodes : Exc
   obtain ⟨consistent, meaning⟩ := accepted_facts_match_ir (validate_facts_iff.mpr holds) lowers
   exact ⟨source, facts, raw, functions, sourceAt, factsAt, rawAt, factsId, rawId, parsed,
     consistent, meaning, valid, named⟩
+
+theorem checked_submission_matches_scenario {sourceCodes factsCodes irCodes expected : ExchangeCodes}
+    (accepted : checkSubmission sourceCodes factsCodes irCodes expected = .ok ()) :
+    ∃ source facts raw functions results,
+      decodeSourceDocument sourceCodes = some source ∧
+      decodeFactsDocument factsCodes = some facts ∧ decodeRawDocument irCodes = some raw ∧
+      facts.sourceId = source.id ∧ raw.sourceId = source.id ∧
+      parseSource source.text = some functions ∧ Consistent raw functions facts.functions ∧
+      functionPrograms raw = sourcePrograms functions ∧ validateArtifact raw = true ∧
+      namedResults raw = some results ∧ decodeExpectedObservations expected = some raw.observations := by
+  cases expectedAt : decodeExpectedObservations expected with
+  | none => simp [checkSubmission, expectedAt] at accepted
+  | some observations =>
+    cases sourceAt : decodeSourceDocument sourceCodes with
+    | none => simp [checkSubmission, expectedAt, sourceAt] at accepted
+    | some source =>
+      cases checked : certifiesFacts sourceCodes factsCodes with
+      | false => simp [checkSubmission, expectedAt, sourceAt, checked] at accepted
+      | true =>
+        cases rawAt : decodeRawDocument irCodes with
+        | none => simp [checkSubmission, expectedAt, sourceAt, checked, rawAt] at accepted
+        | some raw =>
+          cases certified : certifyDecoded source raw with
+          | none => simp [checkSubmission, expectedAt, sourceAt, checked, rawAt, certified] at accepted
+          | some results =>
+            have same : raw.observations = observations := by
+              by_cases eq : raw.observations = observations
+              · exact eq
+              · simp [checkSubmission, expectedAt, sourceAt, checked, rawAt, certified, eq] at accepted
+            have pair := (certify_from_source_of_decodes sourceAt rawAt).trans certified
+            obtain ⟨src, facts, artifact, functions, hs, hf, hi, ids, idr, parsed, consistent, means, valid, named⟩ :=
+              certified_facts_match_certified_ir checked pair
+            have hraw := Option.some.inj (hi.symm.trans rawAt)
+            subst artifact
+            exact ⟨src, facts, raw, functions, results, sourceAt.symm.trans hs, hf, rfl, ids, idr, parsed,
+              consistent, means, valid, named, congrArg some same.symm⟩
 
 theorem checked_facts_exclude_unsupported_propagation {functions : List SourceFunction}
     {candidate : List FunctionFacts} (checked : validateFacts functions candidate = true) :

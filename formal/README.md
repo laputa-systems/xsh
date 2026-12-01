@@ -27,6 +27,42 @@ suite, and replay runner have not been introduced. The ledger's bridge cases are
 the fourteen named arithmetic and facts tests; other private bridge fixtures
 are not conformance cases.
 
+### Checking a candidate arithmetic translation
+
+After building the Lean project, run the private checker from the repository root.
+
+```sh
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/CheckTranslation.lean source.json facts.json raw-ir.json expected.json
+```
+
+Supply an `xsh-source-v1` document, an `xsh-checked-facts-v1` document and
+the vertical `xsh-raw-ir-v1` document for that source. Supply the expected
+calls from the test scenario independently of the candidate. The last file
+is the ordered JSON array of observation records in the raw-IR format.
+For example, this scenario calls function 1 with integers 12 and 9 and
+expects it to return 3.
+
+```json
+[{"function":"00000001","arguments":["000000000000000c","0000000000000009"],"outcome":"value","detail":"0000000000000003"}]
+```
+
+Exit 0 prints `{"verdict":"accepted"}`. The checked facts and modeled
+translation agree on the admitted source, and the recorded calls match the
+scenario in order, arguments and outcome. Exit 1 prints `rejected` with the
+first failed check. Inspect the named document, facts, translation or
+observation sequence. Unsupported source and IR forms also take this exit.
+Exit 2 reports a usage or file error. Pass four readable UTF-8 files of at
+most 65,536 bytes each. Run with `--help` for the invocation.
+
+The theorem `checked_submission_matches_scenario` connects every accepted
+submission to `certified_facts_match_certified_ir` and the independent
+observation records.
+A run provides empirical evidence for the four files. A kernel-certified
+artifact needs a theorem about those exact bytes. The calls fixture has a
+positive scenario and an omitted-call control in
+[`scripts/TranslationSubmissionCases.lean`](scripts/TranslationSubmissionCases.lean).
+Actual Rust execution and the whole-core CERT-SOUND obligation remain open.
+
 The vertical raw-IR exchange carries the string pool and canonical record-label
 table under `integer-calls-conditional-local-fixture-v4`. The record-local source
 and raw-IR pair is certified for four recorded calls, including division by zero
