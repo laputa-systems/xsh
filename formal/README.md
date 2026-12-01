@@ -1921,10 +1921,12 @@ admitted source and the decoded call and body facts, and proves the invocation
 machine typed with integer-only faults and safe progress for any function entry
 carrying the published scheme with a certified body. The scoped fixture's
 derived machine equals its earlier hand-written one, and forged arguments,
-instantiations, roles, sites, targets and indices are rejected. The body
-candidate, store certificate and function-table entry remain hand-written. For the scoped
-mutable-local fixture, its actual published Int call grounds the checked body
-and closes its storage tag. Its source-selected literal argument initializes a
+instantiations, roles, sites, targets and indices are rejected. For the scoped mutable-local fixture, Lean generates the executable body from the
+admitted declaration and checks those nodes against the published facts. Replacing
+the assigned parameter with `false` produces a Boolean node and the original facts
+fail validation. The store certificate and function-table entry are still
+supplied explicitly. The published Int call grounds the generated body and
+closes its storage tag. Its source-selected literal argument initializes a
 typed invocation whose finite model executions preserve typing, exclude internal
 faults, and retain safe progress. Rust execution correspondence remains open.
 A Result slice carries `Ok` construction, `Err` construction and `?` propagation

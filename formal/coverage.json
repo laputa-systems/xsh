@@ -13357,8 +13357,8 @@
       "declaration": "Xsh.Semantics.Connected.actual_derived_scoped_invocation_execution_safe",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
-      "scope": "For the scoped fixture, the call is derived from admitted source and the decoded Rust call fact, the body candidate validates, and the derived invocation machine is typed with integer-only faults and safe progress.",
-      "boundary": "The candidate body, ordered constraints and function-table entry are still written by hand and validated; Rust execution correspondence and raw-IR simulation remain open."
+      "scope": "For the scoped fixture, the admitted declaration generates the machine body. The published facts validate its nodes and select the call. The resulting machine is typed with integer-only faults and safe progress.",
+      "boundary": "The ordered constraints, binder types, store certificate and function-table entry are still supplied explicitly. Rust execution correspondence and raw-IR simulation remain open."
     },
     {
       "id": "fragment.Xsh.Semantics.Connected.derived_invocation_follows_the_source_literal",
