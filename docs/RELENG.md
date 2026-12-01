@@ -17,10 +17,10 @@ profile each test and gate uses.
 rebuilds the standard library (`-Z build-std=std`) with
 `-Cpanic=immediate-abort` and `-Zlocation-detail=none`, selects the target CPU in
 `dev/targets.xsh`: `x86-64-v3` for x86_64 and `neoverse-n2` without SVE for
-aarch64. Shipped `xsh` and `xshi` request only `xsh/net xsh/tools`; `xsht`
+aarch64. Shipped `xsh` and `xshi` request `xsh/net xsh/ssh xsh/tools`; `xsht`
 is built in a separate Cargo invocation with `xsht/native-tests`, so no
-shipped product enables the native-test module, host fakes, or fixture
-environment overrides. Linux products link statically against musl: with the
+shipped product other than `xsht` enables the native-test module, host fakes,
+or fixture environment overrides. Linux products link statically against musl: with the
 host's mold on x86_64 Linux hosts, and with `rust-lld` (the image default) elsewhere.
 
 Darwin products link through the system C compiler driver without ICF: Apple's
