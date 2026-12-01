@@ -1276,7 +1276,9 @@ and `meme`; a closing `count { key }` counts the items by their key's text
 (`Str`, `Int` in decimal, `Bool`) into a map in key order, and a closing
 `reduce-by(sum:|min:|max: true) { {key, value} }` combines each record's
 value into the entry for its key's text. `sum` adds as `+` does. `min` and
-`max` use the extrema ordering below. The model materializes their input first. A `take(n)` that ends the transformations is evaluated
+`max` use the extrema ordering below. Without a materializing stage or ending
+`take`, a keyed reduction runs its callback and combines each item before
+requesting the next one. A `take(n)` that ends the transformations is evaluated
 once before the source is pulled and stops pulling once `n` items have
 reached it: a list's later items never run, and a producer stops as on its
 consumer's `break`, so its `defer`s run. As the binary records `[1,2]` for
@@ -1298,32 +1300,18 @@ with the producer stopped after its second yield, and `false` without testing
 scalars and recursively ordered record fields, retaining the first equal item.
 Both reject NaN, unsupported values, and different kinds in corresponding
 fields with `unordered-extrema`. Empty extrema give the stream-empty `Err`.
-The keyed reductions use the same rules. The model materializes producer input
-before checking extrema. If a producer yields NaN and then fails, the runtime
-closes it at NaN and does not pull the later failure; the model instead reaches
-the later failure. That error precedence and cleanup timing remain outside this
-fragment. The model assumes record field names are unique, as in runtime
-records. A model record has one retained field order, while the runtime's map
-and vector representations can validate multiple invalid fields in different
-orders. The model does not determine the runtime's first error in that case.
-The binary gives `1 7 1` over `[2, 7, 1]`.
-
-This producer demonstrates the error-precedence boundary:
-
-```xsh
-error Later = Failed(message: Str)
-proc fail() -> Result[Unit, Later] { Err(Later.Failed(message: "later")) }
-stream values() [error] {
-  defer { print "closed" }
-  yield 0.0 / 0.0
-  print "pulled later"
-  fail()?
-}
-let _ = values() |> min()
-```
-
-The runtime reports `unordered-extrema`, prints `closed`, and does not print
-`pulled later`. The model runs the producer before closing the pipeline.
+The keyed reductions use the same rules. For a producer without a materializing
+stage or ending `take`, terminal extrema validate each yielded item before the
+next pull. A keyed reduction evaluates its mode before pulling and runs its
+callback and reduction on each resulting item. Both stop the producer on an
+extrema error, so its defer runs before the error leaves. A materializing stage
+exhausts the producer before later stages. An ending `take` stops the producer
+at its bound before the terminal or keyed reduction runs. A model record has
+one retained field order. The runtime's map and vector representations can
+validate multiple invalid fields in different orders. The model does not determine the runtime's
+first error in that case. The model assumes record field names are unique.
+The live witnesses cover delegated lists. They do not establish nested stream
+delegation, which requires a witness machine with distinct stream identities.
 
 The `parameters_and_maps` fragment root adds default and rest parameters
 (SPEC 9.2: defaults "are evaluated in the callee's declaration scope, cannot
