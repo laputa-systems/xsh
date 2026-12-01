@@ -199,6 +199,22 @@ test test_run_unknown_name_returns_process_error {
   env ({PATH: "/bin:/usr/bin"}) {
     let missing = try run.text command-not-builtin
     test.error_kind(missing, "not-found")
+    if let Err(failure) = missing {
+      assert "command-not-builtin" in failure.message
+    }
+  }
+}
+
+test test_spawn_identifies_the_target_when_its_interpreter_is_missing { |ctx|
+  let root = test.temp_dir(ctx, name: "spawn-missing-interpreter")?
+  let target = fp"{root}/script"
+  target.write(f"#!{root}/missing\n", mode: 0o755)
+  match process.spawn(process.command_argv(target, [target])) {
+    Err(failure) => {
+      assert failure is NotFound
+      assert "script" in failure.message
+    }
+    Ok(_) => test.fail("started a script with a missing interpreter")
   }
 }
 

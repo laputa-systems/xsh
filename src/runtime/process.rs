@@ -1401,7 +1401,7 @@ fn start_pipeline(
                 segment_statuses[index] = Some(exec_failure_segment(
                     index,
                     &invocation.target,
-                    map_spawn_error(error),
+                    map_exec_error(error, &invocation.target),
                 ));
                 previous_stdout = None;
                 if stage_failure == StageFailure::Skip {
@@ -1611,7 +1611,7 @@ fn run_capture_stdio(
         1 | if capture_stderr { 0 } else { 4 },
     )?
     .spawn()
-    .map_err(map_spawn_error)?;
+    .map_err(|error| map_exec_error(error, &invocation.target))?;
     let pid = Some(child.id());
     let group = ProcessGroup::from_child(&child);
     assign_child_to_process_group(&child, group);
@@ -1842,7 +1842,9 @@ fn spawn_managed_inner(
     } else {
         None
     };
-    let mut child = command.spawn().map_err(map_spawn_error)?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| map_exec_error(error, &invocation.target))?;
     let pid = child.id();
     let timed_identity = launch_authority
         .as_mut()
@@ -4160,7 +4162,8 @@ pub fn resolve_executable(invocation: &ProcessInvocation) -> Result<PathBuf, Run
         } else {
             invocation.cwd.join(path)
         };
-        validate_executable(&executable)?;
+        validate_executable(&executable)
+            .map_err(|error| name_missing_executable(error, &invocation.target))?;
         return Ok(executable);
     }
 
@@ -4205,7 +4208,7 @@ pub fn resolve_executable(invocation: &ProcessInvocation) -> Result<PathBuf, Run
             "executable was found but is not executable",
         ))
     } else {
-        Err(RunError::new("not-found", "executable not found"))
+        Err(missing_executable(&invocation.target))
     }
 }
 
@@ -4762,6 +4765,23 @@ fn map_spawn_error(error: io::Error) -> RunError {
             _ => RunError::new("spawn", error.to_string()),
         },
     }
+}
+
+fn missing_executable(target: &[u8]) -> RunError {
+    let target = String::from_utf8_lossy(target);
+    RunError::new("not-found", format!("executable not found: {target:?}"))
+}
+
+fn name_missing_executable(error: RunError, target: &[u8]) -> RunError {
+    if error.kind == "not-found" {
+        missing_executable(target)
+    } else {
+        error
+    }
+}
+
+fn map_exec_error(error: io::Error, target: &[u8]) -> RunError {
+    name_missing_executable(map_spawn_error(error), target)
 }
 
 fn map_cgroup_error(error: CgroupError) -> RunError {
