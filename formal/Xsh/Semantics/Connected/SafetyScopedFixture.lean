@@ -11,23 +11,41 @@ def scopedFixtureLocal : BinderId := ⟨⟨1, by decide⟩⟩
 def scopedFixtureNames : TypeNames := ⟨scopedName 0 (by decide), scopedName 1 (by decide),
   scopedName 2 (by decide), scopedName 3 (by decide)⟩
 def scopedFixtureParameters : List Binding := [⟨scopedInput, scopedFixtureInput, .immutable, ⟨[], .variable scopedFixtureTypeVar, []⟩⟩]
-def scopedFixtureCandidate : List StatementNode := [
+def scopedFixtureCandidate : List StatementNode :=
+  ((generateScopedFunctionBody 128 scopedUnit 0 scopedFixtureNames scopedFixtureParameters
+    (.variable scopedFixtureTypeVar)).toOption).get (by decide)
+
+theorem scoped_fixture_generated_nodes : scopedFixtureCandidate = [
   .binding scopedFixtureLocal .mutable (.variable scopedFixtureTypeVar) (.read scopedFixtureInput []),
-  .evaluated (.valueBlock (.primitive .unit) [.assignment scopedFixtureLocal (.read scopedFixtureInput [])]),
-  .evaluated (.read scopedFixtureLocal [])]
+  .evaluated (.valueBlock (.variable scopedFixtureCompletion) [.assignment scopedFixtureLocal (.read scopedFixtureInput [])]),
+  .evaluated (.read scopedFixtureLocal [])] := by rfl
+
 def scopedFixtureOrdered : List Constraint := [.equal (.variable scopedFixtureCompletion) (.primitive .unit),
   .equal (.variable scopedFixtureTypeVar) (.variable scopedFixtureTypeVar),
   .store (.variable scopedFixtureTypeVar) (.variable scopedFixtureTypeVar)]
 def scopedFixtureBinders : BinderTypes := fun binder => if binder = scopedFixtureLocal then some (.variable scopedFixtureTypeVar) else none
 def scopedFixtureInhabitant : List (Variable × MonoType) := [(scopedFixtureTypeVar, .primitive .integer)]
 
+private def alteredScopedAssignmentChecked : Bool := Id.run do
+  let .ok unit := admitSource 0 "pure scoped(value) { var current = value; without time { current = false }; current }\nassert scoped(7) == 7\n"
+    | return false
+  let .ok [.binding .., .evaluated (.valueBlock _ [.assignment _ (.boolean false)]), .evaluated ..] :=
+    generateScopedFunctionBody 128 unit 0 scopedFixtureNames scopedFixtureParameters (.variable scopedFixtureTypeVar)
+    | return false
+  return match actualScopedCheckDecoded unit scopedDocument scopedScopes with
+    | .error .mismatch => true
+    | _ => false
+
+set_option maxRecDepth 10000 in
+theorem changed_assignment_generates_new_nodes_and_rejects_original_facts :
+    alteredScopedAssignmentChecked = true := by decide +kernel
+
 theorem scoped_fixture_accepted : ∃ principal,
     validateSourceScopedDecoded 128 scopedUnit scopedDocument scopedScopes 0 0 scopedFixtureNames
       scopedFixtureParameters [] (.variable scopedFixtureTypeVar) scopedFixtureOrdered [.bindLeft, .reflexive] 2
       scopedFixtureCandidate scopedFixtureBinders (fun _ => none) scopedFixtureInhabitant = .ok principal := by
   have checked := actual_scoped_facts_are_checked
-  unfold actualScopedCheck at checked
-  simp only [source_scoped_validation_reduces] at checked
+  rw [actual_scoped_check_decodes] at checked
   change (match validateSourceScopedDecoded 128 scopedUnit scopedDocument scopedScopes 0 0 scopedFixtureNames
     scopedFixtureParameters [] (.variable scopedFixtureTypeVar) scopedFixtureOrdered [.bindLeft, .reflexive] 2
     scopedFixtureCandidate scopedFixtureBinders (fun _ => none) scopedFixtureInhabitant with
@@ -158,7 +176,7 @@ theorem scoped_fixture_candidate_grounded (solution : Substitution) (tag : Runti
       (substitute solution (.variable scopedFixtureTypeVar))
       (some (substitute solution (.variable scopedFixtureTypeVar))) scopedFixtureCandidate := by
   have parametersUnique : (scopedFixtureParameters.map Binding.binder).Nodup := by decide
-  unfold scopedFixtureCandidate at typed ⊢
+  rw [scoped_fixture_generated_nodes] at typed ⊢
   cases typed with
   | binding initializerTyped compatible fresh tail =>
     rename_i name initializerType
@@ -188,6 +206,8 @@ theorem scoped_fixture_candidate_grounded (solution : Substitution) (tag : Runti
           cases valueEq
           cases emptyTyped with
           | nil emptyAccepts =>
+            have completion : substitute solution (.variable scopedFixtureCompletion) = .primitive .unit := by
+              simpa [CompletionAccepts] using emptyAccepts
             have assignedGround := ground_monomorphic_read (localBinding :: scopedFixtureParameters) solution solution
               (fun _ => .ordinary) (substitute solution (.variable scopedFixtureTypeVar)) scopedInput scopedFixtureInput .immutable
               (.variable scopedFixtureTypeVar) _ tag assignedTyped scopeUnique
@@ -198,7 +218,7 @@ theorem scoped_fixture_candidate_grounded (solution : Substitution) (tag : Runti
                 (fun _ => .ordinary) (substitute solution (.variable scopedFixtureTypeVar)) name scopedFixtureLocal .mutable
                 (.variable scopedFixtureTypeVar) _ tag resultRead scopeUnique (by simp [localBinding]) storageClosed rfl
               exact .binding initializerGround compatible storageClosed storageClosed (Or.inr rfl) rfl fresh
-                (.evaluatedNext (.valueBlock (.assignment found mutable assignedGround assignmentCompatible (.nil emptyAccepts)) rfl)
+                (.evaluatedNext (.valueBlock (.assignment found mutable assignedGround assignmentCompatible (.nil emptyAccepts)) (by rw [completion]; rfl))
                   (.evaluatedTail resultGround resultAccepts))
 
 end Xsh.Semantics.Connected
@@ -472,7 +492,7 @@ theorem scoped_fixture_function_certified (state : Machine) (principal : Substit
   simp only [scopedFixtureFunction, identityRuntime, List.append_nil]
   refine ⟨identity_well_sorted, runtimeSorted, runtimeSorted, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, closed, ?_, ?_, ?_⟩
   all_goals try simp [ScopeValuesAgree, ScopeWritableContract, MutableCellsAgree, SchemaMatches]
-  all_goals try simp [scopedFixtureParameters, scopedFixtureCandidate, declaredBinders, nodeDeclaredBinders, scopedFixtureInput, scopedFixtureLocal]
+  all_goals try simp [scopedFixtureParameters, scoped_fixture_generated_nodes, declaredBinders, nodeDeclaredBinders, scopedFixtureInput, scopedFixtureLocal]
   all_goals try simp [PropagationMatches, blockPropagationErrors, statementPropagationErrors, propagationErrors]
   · rw [parameterShape]
     exact .cons closed .nil

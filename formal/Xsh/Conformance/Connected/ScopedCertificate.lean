@@ -3,6 +3,14 @@ import Xsh.Conformance.Connected.ScopedDecode
 namespace Xsh.Conformance.Connected
 open Xsh.Foundation Xsh.Syntax Xsh.Typing.Connected Xsh.Conformance.Transport
 
+def generateScopedFunctionBody (fuel : Nat) (unit : SourceUnit) (declaration : Nat)
+    (names : TypeNames) (scope : List Binding) (result : MonoType) :
+    Except ValidationError (List StatementNode) := do
+  let some (.function source) := unit.declarations[declaration]? | throw .mismatch
+  let (nodes, _) ← ((block fuel names scope result source.body).run
+    (initialBlockState scope result)).mapError generationFailure
+  pure nodes
+
 def actualScopedCheckDecoded (unit : SourceUnit) (facts : ScopedFactsDocument) (scopes : List (SourceSite × List Nat)) : Except ValidationError Substitution := do
   let some intName := sourceName unit.names "Int" | throw .mismatch
   let some boolName := sourceName unit.names "Bool" | throw .mismatch
@@ -14,48 +22,33 @@ def actualScopedCheckDecoded (unit : SourceUnit) (facts : ScopedFactsDocument) (
   let input : BinderId := ⟨⟨0, by decide⟩⟩
   let localBinder : BinderId := ⟨⟨1, by decide⟩⟩
   let parameters : List Binding := [⟨valueName, input, .immutable, ⟨[], .variable typeVar, []⟩⟩]
-  let candidate : List StatementNode := [
-    .binding localBinder .mutable (.variable typeVar) (.read input []),
-    .evaluated (.valueBlock (.primitive .unit) [.assignment localBinder (.read input [])]),
-    .evaluated (.read localBinder [])]
+  let names : TypeNames := ⟨intName, boolName, stringName, resultName⟩
+  let candidate ← generateScopedFunctionBody 128 unit 0 names parameters (.variable typeVar)
   let ordered : List Constraint := [.equal (.variable completion) (.primitive .unit),
     .equal (.variable typeVar) (.variable typeVar), .store (.variable typeVar) (.variable typeVar)]
   validateSourceScopedDecoded 128 unit facts scopes 0 0
-    ⟨intName, boolName, stringName, resultName⟩ parameters [] (.variable typeVar) ordered
+    names parameters [] (.variable typeVar) ordered
     [.bindLeft, .reflexive] 2 candidate
     (fun binder => if binder = localBinder then some (.variable typeVar) else none) (fun _ => none)
     [(typeVar, .primitive .integer)]
 
 def actualScopedCheck : Except ValidationError Substitution := do
-  let unit := scopedUnit
-  let some intName := sourceName unit.names "Int" | throw .mismatch
-  let some boolName := sourceName unit.names "Bool" | throw .mismatch
-  let some stringName := sourceName unit.names "Str" | throw .mismatch
-  let some resultName := sourceName unit.names "Result" | throw .mismatch
-  let some valueName := sourceName unit.names "value" | throw .mismatch
-  let typeVar : Variable := ⟨0, .value⟩
-  let completion : Variable := ⟨1, .value⟩
-  let input : BinderId := ⟨⟨0, by decide⟩⟩
-  let localBinder : BinderId := ⟨⟨1, by decide⟩⟩
-  let parameters : List Binding := [⟨valueName, input, .immutable, ⟨[], .variable typeVar, []⟩⟩]
-  let candidate : List StatementNode := [
-    .binding localBinder .mutable (.variable typeVar) (.read input []),
-    .evaluated (.valueBlock (.primitive .unit) [.assignment localBinder (.read input [])]),
-    .evaluated (.read localBinder [])]
-  let ordered : List Constraint := [.equal (.variable completion) (.primitive .unit),
-    .equal (.variable typeVar) (.variable typeVar), .store (.variable typeVar) (.variable typeVar)]
-  validateSourceScopedFacts 128 0 actualScopedSource scopedFactsCodes 0 0
-    ⟨intName, boolName, stringName, resultName⟩ parameters [] (.variable typeVar) ordered
-    [.bindLeft, .reflexive] 2 candidate
-    (fun binder => if binder = localBinder then some (.variable typeVar) else none) (fun _ => none)
-    [(typeVar, .primitive .integer)]
+  let unit ← (admitSource 0 actualScopedSource).mapError (fun _ => ValidationError.unsupported)
+  let some (facts, scopes) := decodeScopedFactsDocument 128 (sourceNameResolver unit) scopedFactsCodes
+    | throw .mismatch
+  actualScopedCheckDecoded unit facts scopes
+
+theorem actual_scoped_check_decodes :
+    actualScopedCheck = actualScopedCheckDecoded scopedUnit scopedDocument scopedScopes := by
+  unfold actualScopedCheck
+  rw [scoped_admission_maps]
+  simp only [Bind.bind, Except.bind]
+  rw [scoped_document_decodes]
 
 set_option maxRecDepth 100000 in
 theorem actual_scoped_facts_are_checked :
     (match actualScopedCheck with | .ok _ => true | .error _ => false) = true := by
-  unfold actualScopedCheck
-  simp only [source_scoped_validation_reduces]
-  change (match actualScopedCheckDecoded scopedUnit scopedDocument scopedScopes with | .ok _ => true | .error _ => false) = true
+  rw [actual_scoped_check_decodes]
   decide +kernel
 
 def scopedMutatedBodies : List ScopedBodyDocument :=
