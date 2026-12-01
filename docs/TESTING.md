@@ -499,7 +499,8 @@ or an invalid selection exits 2; a failing test exits 1.
 An execution plan with no cases also exits 2, including a change whose only
 available check is a manually requested scenario. Plan inspection remains available.
 
-After focused product preparation, the gate records digests and modes of selected
+The Linux gate builds and runs its container launcher with the selected test
+profile. After focused product preparation, the gate records digests and modes of selected
 XSH, XSHT, and XSHI products. It checks them before and after successful leaf
 commands and between native discovery and execution. A changed or unavailable
 product makes the scope incomplete. Prepared Cargo test harnesses are also
