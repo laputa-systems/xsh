@@ -310,7 +310,7 @@ impl PreparedSchema {
                     value => value,
                 };
                 let has_fields = matches!(value, LoweredValue::Record(_) | LoweredValue::RecordVec(_))
-                    || (!fields.is_empty() && matches!(value, LoweredValue::Module(_) | LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_)));
+                    || (!fields.is_empty() && matches!(value, LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_)));
                 if !has_fields {
                     return Err(failure(format!("expected Record, found {}", value.type_name())));
                 }
