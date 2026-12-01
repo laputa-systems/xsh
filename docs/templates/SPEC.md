@@ -5152,11 +5152,19 @@ building a list. `break`, `continue`, errors, and `take` close the source.
 
 Inferred pipeline bodies retain the `sum()` input requirement `Int` and its
 `Int` result. `min()` and `max()` retain their actual item type in `Result[T]`.
-Their inferred `MinMaxItem(T)` predicate rejects an item whose type is `Any`.
-It preserves the existing typed behavior for Float, lists, records containing
-Any, and Result values used as data. It does not apply the sort-key domain.
-Empty selections return an error. Source failures and cleanup keep the ordinary
-pipeline behavior.
+Their inferred `MinMaxItem(T)` predicate admits Bool, Int, UInt, Float,
+Duration, Str, Path, and records whose fields recursively satisfy this predicate.
+Lists, Result values, Any, and other opaque values are rejected. Records compare
+lexicographically by sorted field name and then by field value; a shorter record
+precedes a longer record when all shared fields compare equal. Floats compare
+numerically, including infinities, and signed zeros compare equal. NaN anywhere
+in an item produces an `unordered-extrema` error, even in a singleton input.
+Values of different scalar kinds cannot be compared and produce an
+`unordered-extrema` error, including in corresponding record fields. Equal
+extrema retain the first item. `reduce-by(min: true)` and
+`reduce-by(max: true)` apply the same ordering to projected values. This domain
+is distinct from the sort-key domain. Empty selections return an error. Source
+failures and cleanup keep the ordinary pipeline behavior.
 
 The adapters `text.lines()`, `bytes.chunks(size)`, `json.lines()`, and
 `json.stream()` are valid only as the first stage.
