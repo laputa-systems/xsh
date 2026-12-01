@@ -57,7 +57,6 @@ This is the single plan for this repository: all current and future work, and th
 | IFC-1 | Functional cores: extend structural membership correspondence | `src/runtime/eval/type_view.rs`, production adapters, `formal/Xsh/Core/Membership*.lean` | finite domain and retained contract assumptions in `formal/README.md` | `cargo dev gate src/runtime/eval/type_view.rs` and `formal/scripts/check-inventory.py`; compare production acceptance and rejection with Lean. |
 | IFC-2 | Functional cores: extend cleanup boundary only where it removes runner complexity | `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`, `formal/` | accepted pilot boundaries and deadline shielding | `cargo dev gate src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` and `formal/scripts/check-inventory.py`; preserve cleanup ordering and failure precedence. |
 | L2 | Performance / semantic soundness: bring forward `MODE-EQUIV`, `STREAM-CURSOR` or `CLEAN-ORDER` | `formal/` | dependent optimization slice | `formal/scripts/check-inventory.py` and `leanchecker --fresh`; close the relevant obligation in `formal/coverage.json`. |
-| SQL1 | SQLite: first-class `sqlite` stdlib module over bundled `rusqlite` | `crates/xsh-registry/src/`, `src/modules/`, resource and lowered value paths, `tests/xsh/stdlib/`, docs templates, `Cargo.toml`/`Cargo.lock` | none | `cargo dev gate` on changed paths, native SQLite tests, musl product with no `libsqlite3` dependency, measured size delta; see the campaign's acceptance. |
 | MG1 | Performance: migrate excluded lint rules | corpus `.xsh`, `xsht-config.ini` | after M2; complete 2026-11-28 (`a836ad16e`) | `xsht lint --only RULE` and `cargo dev test linux`; rule reports nothing and native suite passes. |
 
 ## Campaign: performance and profiling
@@ -273,29 +272,6 @@ The following is the historical pre-campaign baseline at `43e41840f`, not a clai
 - Contract changes for the owner: D1 (a new check diagnostic, or a SPEC 13.5
   rule); a versioned `xsht profile` interface and report format; corpus-wide
   rewrites from MG1; and any R1 language change.
-
-## Campaign: SQLite standard library
-
-### Goal and state
-
-**Status: landed (2026-11-27) at `b5d882a6f`; macOS unverified (no host).** XSH programs open SQLite databases, bind native values, execute one SQL statement at a time, read structured results and run transactions without an external executable. The implementation uses upstream `rusqlite` with its bundled SQLite engine, present in the standard shipped build; the public script contract does not depend on Rust details. The owner's grant supersedes the persistence-boundary note in [Design](DESIGN.md) that deferred SQLite; that note is narrowed, keeping its distinction between database transactions and filesystem publication, external effects, recovery and early boot.
-
-### Contract
-
-- Module `sqlite`, one opaque managed resource `SqliteDb` that follows the `FsRoot`, `FsLock` and `SshSession` path through registry, checker types, resource detection, lowering, the indexed verifier, execution and cleanup. No `Any` handle, no runtime-only builtin.
-- `sqlite.open(path, mode:, busy_timeout:)` and `sqlite.memory(busy_timeout:)` return `Result[SqliteDb]`. Open modes: read-only (SQLite's own read-only flag; never creates), read/write-existing, read/write-or-create (default). Paths keep native bytes and scoped working-directory semantics and are never read as URIs. Busy timeout defaults to 5 s; a checked nonnegative `Duration` overrides it, zero included.
-- `db.execute(sql, params)` returns the change count; `db.query(sql, params)` returns `{columns: List[Str], rows: List[List[cell]]}`, keeping column order, duplicate names and zero-row metadata. Exactly one statement each, checked by SQLite's preparation and trailing-statement rules, never by splitting text or reading the first keyword. `execute` rejects a statement with result columns before stepping, so a misrouted `INSERT ... RETURNING` writes nothing; `query` rejects one without columns and runs a statement to completion. Results are materialized under a documented size limit whose breach is an error, never a truncation.
-- Parameters: positional lists for `?` and `?NNN`, counted by SQLite's highest index; missing or excess parameters and named placeholders are rejected using statement metadata. Values: NULL/`null`, INTEGER/`Int` (exact 64-bit), REAL/`Float` (non-finite rejected), TEXT/`Str` (Unicode and NUL kept, invalid UTF-8 a structured error), BLOB/`Bytes`; `Bool` binds as 0/1 on input only. Records, nested lists, resources and implicit conversions are rejected before execution. Values are bound through rusqlite's value APIs, never interpolated or serialized.
-- Transactions: `db.begin(mode:)` with deferred (default), immediate and exclusive; `commit`, `rollback`, `in_transaction()` read from SQLite's own state; nested `begin` fails. `db.close()` is fallible and rolls back unfinished work. Scope cleanup and `with` release close and roll back, never commit, and follow existing primary/secondary failure ordering and the release-if-open convention. Closed, aliased, stale and foreign handles cannot reach a live connection.
-- Effects: database operations are stateful host operations, memory databases included, using the existing filesystem effect; both module-call and method-call attribution (`Effect::from_module_call`, `method_required_effects`) are wired. Errors are a small `SqliteError` family with SQLite primary and extended codes where they exist and no bound values in diagnostics. Cancellation and deadlines interrupt long statements through rusqlite's progress or interrupt mechanism, never from a signal handler; the busy timeout bounds lock waiting only.
-- Connections enable foreign keys, keep default durability and journal settings, and leave extension loading off. Cross-worker use is rejected rather than allowed to interleave transactions; a connection inherited across `fork` is never touched in the child.
-- Out of scope: ORM, query builder, migrations, daemon, pool, async runtime, public statement handles, cursors, VFS, SQLCipher, extensions, user SQL functions, named parameters, savepoint helpers, new syntax, other repositories.
-
-### Acceptance
-
-- Native XSH tests own the behavior groups: opening and persistence, values and parameters, statement and result semantics, transactions, ownership, contention and cancellation (bounded coordination, no timing sleeps), checker and tooling integration (`xsht api`), and external commands while a database is open. Rust tests cover only host boundaries the native harness cannot express.
-- `cargo dev gate` on the changed paths passes; the standard Linux product builds through the pinned musl container, stays static and has no `libsqlite3` or `sqlite3` dependency; macOS is verified where a host is available, otherwise named as unverified.
-- Docs: SPEC/stdlib sources and templates regenerated with `make docs`, a runnable transactional example, and the selected rusqlite and SQLite versions, features and measured same-target, same-profile binary size delta recorded in [Release engineering](RELENG.md).
 
 ## Campaign: semantic soundness
 
