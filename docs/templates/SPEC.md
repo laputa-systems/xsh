@@ -1974,6 +1974,8 @@ Functions are called with expression syntax: `f(x, y)`, `module.f(x)`,
 `value.method(x)`. Arguments may be positional, named (`jobs: 4`), punned
 (`jobs:` means `jobs: jobs`), spread from a record (`...opts`), or spliced
 from a list (`@xs`, positional only).
+Calls through `.call` on an erased `Proc` or `Pure` whose signature is
+unknown take ordinary positional arguments.
 
 ```xsh
 {{.spec.call_arguments.source}}
