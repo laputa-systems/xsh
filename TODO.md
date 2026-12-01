@@ -156,15 +156,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-202 · P2 · Shipped tty and utmp paths remain environment-selectable
-
-- **Area:** Security
-- **Where:** src/modules/unix.rs:1412 (`XSH_UNIX_TTY_DIR`, `SEED_INIT_TTY_DIR`), core/pinky.xsh:199 (`XSH_UTMP_FILE`)
-- **Problem:** The 2026-11-30 seam removal gated fixture account databases, the kernel-module tree and the core-script directory behind the native-test host. Two environment overrides still choose shipped behavior from the caller: `XSH_UNIX_TTY_DIR`/`SEED_INIT_TTY_DIR` select the terminal device opened by `unix.spawn_with_tty`, and `XSH_UTMP_FILE` selects the utmp database read by `pinky`. Found by the delayed standards review of 61330ca3a..05a493044; not reproduced against a dist product.
-- **Recommendation:** Gate both reads on `applet.test_host()` like the account fixtures, and add native tests proving a shipped product ignores an environment-selected tty directory and utmp file.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-148 · P3 · The checker rejects validated callable returns inside collections
 
 - **Area:** Checker
@@ -280,15 +271,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** Loading a module, rewriting its file, and loading it again makes the first record's functions call the new program: with `version()` returning 1 and then 2, `print "${first.version()} ${second.version()}"` prints `2 2`. The SPEC says only that a changed file is loaded again, so whether an earlier record keeps its program is unspecified.
 - **Recommendation:** Keep each record bound to the program it was loaded from (`1 2`), since a record is a value and should not change after it is created; state the rule in the SPEC's module-loading section and add a native test.
 - **Fix with:** none
-- **Effort:** S
-
-### XSH-201 · P3 · The shipped-seam verifier accepts any stderr containing `test`
-
-- **Area:** Release verification
-- **Where:** dev/verify.xsh:115
-- **Problem:** `verify_shipped_seams` runs a script that calls the native test module and treats the check as passed when the product fails and stderr contains the substring `test`. An unrelated diagnostic that mentions a test therefore passes, so the check does not prove the native-test module is absent. Found by the delayed standards review of 61330ca3a..05a493044.
-- **Recommendation:** Assert the specific diagnostic code or module name a shipped product emits for a missing `test` module, and add a mutation case where the expected error is replaced by an unrelated diagnostic containing `test`.
-- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-166 · P4 · A user type named like a built-in record cascades into a misleading mismatch
