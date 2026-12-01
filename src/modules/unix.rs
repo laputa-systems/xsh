@@ -1404,16 +1404,23 @@ fn create_process_group() -> io::Result<()> {
 }
 
 fn tty_path(id: &str, invocation: &ProcessInvocation) -> PathBuf {
+    tty_path_for(id, invocation, cfg!(feature = "native-tests"))
+}
+
+fn tty_path_for(id: &str, invocation: &ProcessInvocation, test_host: bool) -> PathBuf {
     if id.contains('/') {
         return PathBuf::from(id);
     }
-    invocation
-        .env
-        .get(b"XSH_UNIX_TTY_DIR".as_slice())
-        .or_else(|| invocation.env.get(b"SEED_INIT_TTY_DIR".as_slice()))
-        .map(|value| PathBuf::from(os_string_from_bytes(value)))
-        .unwrap_or_else(|| PathBuf::from("/dev"))
-        .join(id)
+    if test_host {
+        if let Some(directory) = invocation
+            .env
+            .get(b"XSH_UNIX_TTY_DIR".as_slice())
+            .or_else(|| invocation.env.get(b"SEED_INIT_TTY_DIR".as_slice()))
+        {
+            return PathBuf::from(os_string_from_bytes(directory)).join(id);
+        }
+    }
+    PathBuf::from("/dev").join(id)
 }
 
 fn spawn_argv(target: &[u8], argv: &[Vec<u8>]) -> Vec<String> {
@@ -2036,7 +2043,10 @@ fn error_value(kind: &str, message: impl Into<String>, span: Span) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, Value, matching_targets};
+    use super::{Arc, Value, matching_targets, tty_path_for};
+    use crate::runtime::process::ProcessInvocation;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
 
     fn process(pid: i64, command: &str, argv0: &str) -> Value {
         Value::Record(crate::runtime::value::RecordMap::from([
@@ -2098,6 +2108,50 @@ mod tests {
         assert_eq!(
             matches.iter().map(|item| item.pid).collect::<Vec<_>>(),
             [11]
+        );
+    }
+
+    fn tty_invocation(variable: &[u8], directory: &str) -> ProcessInvocation {
+        ProcessInvocation {
+            target: Vec::new(),
+            argv: Vec::new(),
+            cwd: PathBuf::from("/"),
+            env: BTreeMap::from([(variable.to_vec(), directory.as_bytes().to_vec())]),
+            env_overlay: BTreeMap::new(),
+            redirections: Vec::new(),
+            timeout: None,
+            cpu_max: None,
+            accepted_exit_codes: None,
+            namespaces: None,
+            confinement: None,
+            rooted_executable: None,
+        }
+    }
+
+    #[test]
+    fn tty_directory_override_is_a_native_test_seam() {
+        let xsh = tty_invocation(b"XSH_UNIX_TTY_DIR", "/fixture/tty");
+        assert_eq!(
+            tty_path_for("tty-test", &xsh, false),
+            PathBuf::from("/dev/tty-test")
+        );
+        assert_eq!(
+            tty_path_for("tty-test", &xsh, true),
+            PathBuf::from("/fixture/tty/tty-test")
+        );
+        assert_eq!(
+            tty_path_for("/absolute/tty", &xsh, false),
+            PathBuf::from("/absolute/tty")
+        );
+
+        let seed = tty_invocation(b"SEED_INIT_TTY_DIR", "/fixture/seed");
+        assert_eq!(
+            tty_path_for("tty-test", &seed, false),
+            PathBuf::from("/dev/tty-test")
+        );
+        assert_eq!(
+            tty_path_for("tty-test", &seed, true),
+            PathBuf::from("/fixture/seed/tty-test")
         );
     }
 }
