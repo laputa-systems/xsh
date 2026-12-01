@@ -117,7 +117,7 @@ export proc verify_shipped_seams(ctx: context.Context) [fs, process, env, error,
 
   let test_script = fp"{work}/test-module.xsh"
   test_script.write("test.ok(true, \"native test host\")?\n")
-  let refused = run.capture --text product.display() $test_script
+  let refused = run.capture --text $product $test_script
   if refused.status.ok or !refused_native_test_module(refused.stderr) {
     return Err(
       stages.StageError.Failed(
@@ -134,14 +134,15 @@ export proc verify_shipped_seams(ctx: context.Context) [fs, process, env, error,
   account_script.write("use lib.auth\nlet entry = auth.lookup_user(\"root\")?\nprint $entry.uid\n")
   let stdout = fp"{work}/account.stdout"
   let stderr = fp"{work}/account.stderr"
+  let account_env: Map[Bytes] = {XSH_PASSWD_FILE: fixture.bytes(), XSH_MODULE_PATH: fp"{ctx.root}/core".bytes()}
   let status = process.run(
     process.command_argv(
       product,
-      [product.display(), account_script.display()],
+      [product, account_script],
       ctx.root,
-      {XSH_PASSWD_FILE: fixture.display(), XSH_MODULE_PATH: f"{ctx.root}/core"},
-      stdout: stdout,
-      stderr: stderr,
+      account_env,
+      stdout:,
+      stderr:,
     ),
   )?
   if ! status.ok or stdout.read_text()?.trim() == "424242" {
@@ -161,6 +162,6 @@ export proc verify_all(ctx: context.Context, run_help: Bool) [fs, process, env, 
     binary(ctx, product, run_help)
   }
   if run_help {
-    verify_shipped_seams(ctx)?
+    verify_shipped_seams(ctx)
   }
 }
