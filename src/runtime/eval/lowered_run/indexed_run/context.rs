@@ -40,6 +40,7 @@ impl Evaluator {
         overlay: BTreeMap<Vec<u8>, Vec<u8>>,
     ) -> ContextScopeRestore {
         let previous = self.env.clone();
+        self.env.par_map_depth = self.par_map_depth();
         self.env.extend(overlay);
         ContextScopeRestore::Env(previous)
     }
