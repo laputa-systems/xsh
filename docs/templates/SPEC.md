@@ -1128,6 +1128,11 @@ not contract members. Loading the same file again returns the same exports
 while the module and its imports are unchanged on disk, and reloads it once
 they change. Previously returned exports keep the code and captured values of
 the version that produced them.
+Callable values nested in exported records or lists are checked against the
+full callable signature in the owning module. To satisfy a concrete callable
+field with a generalized function, the module must instantiate it against that
+concrete type before export, for example with a type annotation. A generalized
+value without such an instance does not satisfy the concrete field contract.
 
 A failed `.require(Contract)` on a module reports every violation in one
 error, not only the first. Its message names each missing required export

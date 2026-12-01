@@ -901,7 +901,7 @@ fn prepare_indexed_callable(
                 .map_err(|error| indexed_error(error, span))?)
         }
     };
-    let callable = crate::runtime::value::CallableValue::prepared(callable.identity(), Arc::new(crate::runtime::eval::PreparedCallable {
+    let callable = callable.reprepare(Arc::new(crate::runtime::eval::PreparedCallable {
         program, function, kind: actual_kind, state,
     }));
     Ok(LoweredValue::Callable(callable))
@@ -922,7 +922,7 @@ pub(super) fn materialize_indexed_scheme_value(
     program.validate_scheme_callable_target(*source, target, prepared.kind).map_err(|error| indexed_error(error, span))?;
     program.validate_scheme_callable_target(relationship, target, prepared.kind).map_err(|error| indexed_error(error, span))?;
     let applications = program.invocation_applications(instruction, target, invocation).map_err(|error| indexed_error(error, span))?;
-    Ok(LoweredValue::Callable(crate::runtime::value::CallableValue::prepared(callable.identity(), Arc::new(crate::runtime::eval::PreparedCallable {
+    Ok(LoweredValue::Callable(callable.reprepare(Arc::new(crate::runtime::eval::PreparedCallable {
         program: Arc::clone(&prepared.program), function: prepared.function, kind: prepared.kind,
         state: crate::runtime::eval::PreparedCallableState::Instance(applications),
     }))))
