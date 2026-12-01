@@ -3412,7 +3412,8 @@ Compound assignments use the ordinary operator domains and keep that storage
 type. Selectors evaluate once before the right side; a compound assignment reads
 the current target value after the right side. Ordinary unsigned checks remain
 active, including within records that also contain quantified fields. Earlier
-aliases keep their contents, and a failed update returns no partial value.
+aliases keep their contents, and a failed update returns no partial value. An
+assignment path that selects a missing map key fails with `map-missing`.
 A nested binding cannot escape its scope. Pattern bindings belong to their own match arm; guards retain the
 ordinary strict `Bool` contract. Value-loop results share constraints from
 reachable breaks belonging to that loop, including `Unit` for a bare break.
