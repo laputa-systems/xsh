@@ -1991,9 +1991,27 @@ fn awk_program_image_round_trip_matches_the_checked_run() {
 }
 
 const COLLISION_SCRIPT: &str = "tests/fixtures/runtime/formal-raw-ir-collision.xsh";
+const REKEY_WORKER: &str = "XSH_TEST_PROGRAM_IMAGE_REKEY_WORKER";
 
 #[test]
 fn program_image_rekeys_symbols_reallocated_to_other_spellings() {
+    if std::env::var_os(REKEY_WORKER).is_none() {
+        let thread = std::thread::current();
+        let test_name = thread.name().expect("named test thread");
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", test_name, "--nocapture"])
+            .env(REKEY_WORKER, "1")
+            .output()
+            .expect("run symbol rekey regression with a private interner");
+        assert!(
+            output.status.success(),
+            "symbol rekey regression exited with {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
     super::super::super::tests::run_with_large_stack(|| {
         let (image, spellings) = {
             let entry = prepare_checked(COLLISION_SCRIPT, &[]);

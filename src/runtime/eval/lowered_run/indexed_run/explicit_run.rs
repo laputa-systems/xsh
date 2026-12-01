@@ -2822,8 +2822,26 @@ impl ProducerFrameState {
         scopes
     }
 
-    pub(super) fn has_context_scope(&self) -> bool {
-        self.work.iter().any(FrameWork::is_context_scope)
+    pub(super) fn suspend_context(&mut self, evaluator: &mut Evaluator) {
+        ScopeRestores::outermost(&mut self.work).swap(evaluator);
+    }
+
+    pub(super) fn suspended_context(&mut self) -> Option<crate::runtime::eval::ScopedProducerContext> {
+        let restores = ScopeRestores::outermost(&mut self.work);
+        restores.has_scope.then(|| crate::runtime::eval::ScopedProducerContext {
+            cwd: restores.cwd.as_deref().cloned(),
+            env: restores.env.as_deref().cloned(),
+        })
+    }
+
+    pub(super) fn replace_suspended_context(&mut self, context: crate::runtime::eval::ScopedProducerContext) {
+        let restores = ScopeRestores::outermost(&mut self.work);
+        if let Some((slot, cwd)) = restores.cwd.zip(context.cwd) {
+            *slot = cwd;
+        }
+        if let Some((slot, env)) = restores.env.zip(context.env) {
+            *slot = env;
+        }
     }
 
     pub(super) fn owned_scope_id(&self) -> u64 { self.scope_id }
@@ -2917,6 +2935,10 @@ impl ProducerFrameState {
 }
 
 impl<'p> CallFrame<'p> {
+    pub(super) fn resume_context(&mut self, evaluator: &mut Evaluator) {
+        ScopeRestores::outermost(&mut self.work).swap(evaluator);
+    }
+
     fn owns_scope(&self) -> bool {
         !matches!(
             self.owner,
@@ -3019,6 +3041,43 @@ impl<'p> CallFrame<'p> {
             block_defer_offsets: state.block_defer_offsets,
             return_to: None,
         }))
+    }
+}
+
+#[derive(Default)]
+struct ScopeRestores<'a> {
+    has_scope: bool,
+    cwd: Option<&'a mut std::path::PathBuf>,
+    env: Option<&'a mut crate::runtime::eval::RuntimeEnv>,
+}
+
+impl<'a> ScopeRestores<'a> {
+    fn outermost(work: &'a mut [FrameWork]) -> Self {
+        let mut restores = Self::default();
+        for work in work {
+            let FrameWork::ExpressionBoundary(state) = work else { continue; };
+            let ExpressionBoundaryPolicy::Scope(restore) = &mut state.policy else { continue; };
+            restores.has_scope = true;
+            match restore {
+                super::ContextScopeRestore::Cwd { previous, .. } if restores.cwd.is_none() => {
+                    restores.cwd = Some(previous);
+                }
+                super::ContextScopeRestore::Env(previous) if restores.env.is_none() => {
+                    restores.env = Some(previous);
+                }
+                _ => {}
+            }
+        }
+        restores
+    }
+
+    fn swap(self, evaluator: &mut Evaluator) {
+        if let Some(cwd) = self.cwd {
+            std::mem::swap(cwd, &mut evaluator.cwd);
+        }
+        if let Some(env) = self.env {
+            std::mem::swap(env, &mut evaluator.env);
+        }
     }
 }
 

@@ -594,7 +594,7 @@ mod tests {
     #[test]
     fn spawned_children_keep_stdio_without_inheriting_unselected_descriptors() {
         let file = std::fs::File::open("/dev/null").unwrap();
-        let descriptor = rustix::io::fcntl_dupfd_cloexec(file, 100).unwrap();
+        let descriptor = rustix::io::fcntl_dupfd_cloexec(&file, 100).unwrap();
         rustix::io::fcntl_setfd(&descriptor, rustix::io::FdFlags::empty()).unwrap();
         let mut command = Command::new("/bin/sh");
         let script = format!("test ! -e /dev/fd/{} && printf retained", descriptor.as_raw_fd());

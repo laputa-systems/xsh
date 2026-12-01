@@ -30,15 +30,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Effort:** S
 - **Design:** docs/rfc/XSH-180-min-max-ordering.md
 
-### XSH-184 · P2 · A producer's environment is swapped wholesale around a suspension inside a scope
-
-- **Area:** Runtime streams
-- **Where:** `src/runtime/eval/lowered_run/indexed_run/producer.rs:301-325` (`pull_script_producer`); SPEC 10.4 ("A producer that yields from inside a `cd` or `env` scope keeps its own directory and environment between pulls")
-- **Problem:** When a producer suspends inside a `cd` or `env` scope, `pull_script_producer` saves the producer's whole context and restores the consumer's context from the start of the pull. Plain `e"NAME" = ...` writes the producer made earlier in that pull, before entering the scope, are therefore lost to the consumer. When the producer later yields outside any scope, its saved context is dropped and the next pull runs it on the consumer's environment, so it loses its own earlier writes too. Reproducer (verification binary): a producer that sets `e"XSH_PA" = "before-scope"`, yields once inside `env ({XSH_PB: "scoped"}) { ... }`, then yields twice after it, over a loop that sets `e"XSH_PC" = "loop"`. It prints `before-scope/scoped`, then `before-scope/unset/unset`, then `unset/unset/loop`, and the loop sees `XSH_PA` unset throughout. Without a scope, the same writes are shared both ways. `formal/tests/fixtures/l1-producer-env.xsh` records this sequence and the consumer observations. The SPEC sentence does not say which of these is intended. unproven: whether this is a defect or intended isolation is an owner decision.
-- **Recommendation:** Decide the rule and state it in SPEC 10.4. Either isolate only the scope's own overrides, sharing plain writes as in the unscoped case, or isolate the whole environment for the producer's lifetime. Make `pull_script_producer` follow it, and add the reproducer as a native test. The Lean model (`formal/README.md`, stream producers) shares the environment and records this as an open gap until the rule is decided.
-- **Fix with:** lifecycle-concurrency, test-audit
-- **Effort:** S
-
 ### XSH-185 · P2 · par-map still loses writes made through calls and environment assignment
 
 - **Area:** Runtime parallelism
