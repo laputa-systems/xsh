@@ -13366,7 +13366,7 @@
       "declaration": "Xsh.Semantics.Connected.actual_derived_scoped_invocation_execution_safe",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
-      "scope": "For the scoped fixture, the admitted declaration generates the machine body. The published facts validate its nodes and select the call. The checked body, parameter binders, published scheme and validated substitution construct the function entry. The resulting machine is typed with integer-only faults and safe progress.",
+      "scope": "For the scoped fixture, the admitted declaration generates the machine body. The published facts validate its nodes and select the call. The checked body, parameter binders, published scheme and validated substitution construct the function entry. The resulting machine is typed with integer-only faults and safe progress. A 16-step internal execution returns the selected integer with an empty stack.",
       "boundary": "The ordered constraints, derivation steps, binder types and store certificate are still supplied explicitly. Rust execution correspondence and raw-IR simulation remain open."
     },
     {
