@@ -7,9 +7,10 @@ test test_process_which_takes_a_path_or_text {
   assert process.which(fp"{sh.name()}")? == sh
   test.error_kind(process.which(p"xsh-no-such-program"), "not-found")
   test.error_kind(process.which("xsh-no-such-program"), "not-found")
-  match process.which("xsh-no-such-program") {
-    Err(failure) => assert "xsh-no-such-program" in failure.message
-    Ok(_) => test.fail("missing program resolved")
+  if let Err(failure) = process.which("xsh-no-such-program") {
+    assert "xsh-no-such-program" in failure.message
+  } else {
+    test.fail("missing program resolved")
   }
 }
 

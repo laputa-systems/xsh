@@ -2763,7 +2763,7 @@ let executable = gates.product_observer_program(targets.Linux)?
 run $executable (Path(args[1])) -- (Path(args[2]))
 """)
   let observed = env ({XSH_MODULE_PATH: fp"{repo}/dev".display()}) {
-    run.capture --text (driver) $script -- $driver fp"{repo}/dev/gate_product.xsh" (ctx.xsh_bin)
+    run.capture --text $driver $script -- $driver fp"{repo}/dev/gate_product.xsh" $ctx.xsh_bin
   }?
   assert observed.status.exited_with(0), observed.stderr
   assert hash.sha256(ctx.xsh_bin)?.hex() in observed.stdout, observed.stdout
