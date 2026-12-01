@@ -4776,9 +4776,10 @@ impl Evaluator {
                 }
             }
             callable; RuntimeOp::FsDirs if (1..=4).contains(&values.len()) => {
-                let hidden = lowered_bool_arg_or(values.get(3).cloned(), false, "fs.dirs", span)?;
-                let stat = lowered_bool_arg_or(values.get(2).cloned(), true, "fs.dirs", span)?;
-                let gitignore = lowered_bool_arg_or(values.get(1).cloned(), true, "fs.dirs", span)?;
+                use xsh_registry::signature::{WALK_GITIGNORE_DEFAULT, WALK_HIDDEN_DEFAULT, WALK_STAT_DEFAULT};
+                let hidden = lowered_bool_arg_or(values.get(3).cloned(), WALK_HIDDEN_DEFAULT, "fs.dirs", span)?;
+                let stat = lowered_bool_arg_or(values.get(2).cloned(), WALK_STAT_DEFAULT, "fs.dirs", span)?;
+                let gitignore = lowered_bool_arg_or(values.get(1).cloned(), WALK_GITIGNORE_DEFAULT, "fs.dirs", span)?;
                 let path = lowered_path_arg(values.remove(0), "fs.dirs", span)?;
                 self.lowered_materialized_stream_result(
                     fs_module::walk_filesystem(

@@ -1,6 +1,6 @@
 [package]
 name = "xsh"
-version = "0.0.1"
+version.workspace = true
 edition = "2024"
 publish = false
 # Keep the integration suites in explicit aggregator targets below; otherwise
@@ -19,6 +19,9 @@ members = [
     "crates/xshi",
     "crates/xsht",
 ]
+
+[workspace.package]
+version = "0.0.1"
 
 [workspace.lints.clippy]
 nursery = { level = "allow", priority = -2 }

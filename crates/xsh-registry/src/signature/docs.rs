@@ -399,7 +399,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "files" | "walk") => Some((
             "Produces lazy structured filesystem entries.",
-            "Order and traversal behavior are explicit in the options; hidden: false by default omits dot-prefixed files and directories, while hidden: true includes them. Use stream terminals to choose materialization.",
+            "Honors .gitignore files even outside a Git checkout. Use gitignore: false to include ignored entries. The default hidden: false omits dot-prefixed files and directories. Use stream terminals to choose materialization.",
             &["filesystem", "streaming", "walk"],
         )),
         ("fs", "dirs") => Some((
@@ -514,7 +514,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("net", "request") => Some((
             "Performs one structured HTTP request; timeouts must be positive.",
-            "All request timeouts (timeout, dns_timeout, connect_timeout, tls_timeout, headers_timeout, body_idle_timeout) must be positive. Network, timeout, and response failures remain typed error data: a NetError variant (Dns, Connect, ConnectTimeout, Timeout, Tls, Certificate, TrustStore, EmptyReply, Status, Redirect, Unsupported, Write, Io, Other) to branch on, never a boolean. redirects bounds how many redirects are followed (default 3) and redirect_limit selects what happens to a redirect that is not followed: error (default) fails with NetError.Redirect, return hands back the 3xx response with its Location header. A followed 301 or 302 answer to POST, and a 303 answer to any method but GET and HEAD, is repeated as GET without a body; 307 and 308 repeat the method and body; Authorization, Cookie and an explicit Host header are dropped when the redirect leaves the origin.",
+            "All request timeouts (timeout, dns_timeout, connect_timeout, tls_timeout, headers_timeout, body_idle_timeout) must be positive. Sends `User-Agent: xsh/<version>` by default. Supply a `User-Agent` header to replace it. Network, timeout, and response failures remain typed error data: a NetError variant (Dns, Connect, ConnectTimeout, Timeout, Tls, Certificate, TrustStore, EmptyReply, Status, Redirect, Unsupported, Write, Io, Other) to branch on, never a boolean. redirects bounds how many redirects are followed (default 3) and redirect_limit selects what happens to a redirect that is not followed: error (default) fails with NetError.Redirect, return hands back the 3xx response with its Location header. A followed 301 or 302 answer to POST, and a 303 answer to any method but GET and HEAD, is repeated as GET without a body; 307 and 308 repeat the method and body; Authorization, Cookie and an explicit Host header are dropped when the redirect leaves the origin.",
             &["net", "http", "status-data"],
         )),
         ("net", "start") => Some((
@@ -1282,7 +1282,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("net", "download") => Some((
             "Downloads one HTTP response to a destination path; timeouts must be positive.",
-            "All request timeouts must be positive. The destination write and response status are explicit failures; a network response is not implicitly text. redirects, redirect_limit and fail_status behave as for net.request, and effective_url and redirect_count describe the redirects followed.",
+            "All request timeouts must be positive. Sends `User-Agent: xsh/<version>` by default. Supply a `User-Agent` header to replace it. The destination write and response status are explicit failures; a network response is not implicitly text. redirects, redirect_limit and fail_status behave as for net.request, and effective_url and redirect_count describe the redirects followed.",
             &["net", "http", "filesystem"],
         )),
         ("net", "upload") => Some((
@@ -2097,8 +2097,8 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             &["path", "filesystem", "atomic"],
         )),
         ("Path", "relative_to") => Some((
-            "Computes a path relative to an explicit base.",
-            "The result is an error when the path is not below the requested base.",
+            "Removes a matching base prefix or returns the original path.",
+            "Compares whole path components without accessing the filesystem. Equal paths yield `.`. Use `strip_prefix` when the remainder must be confined beneath the base.",
             &["path", "filesystem", "relative"],
         )),
         ("Result", "context") => Some((

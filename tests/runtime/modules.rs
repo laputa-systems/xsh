@@ -395,6 +395,38 @@ print ${{responses[0]?.bytes}} ${{responses[1]?.bytes}}
 
 #[cfg(feature = "net")]
 #[test]
+fn net_module_sends_default_and_custom_user_agents() {
+    let server = LocalHttpServer::spawn(2);
+    let dest = temp_path("net-user-agent-download.txt");
+    let source = format!(
+        r#"
+let response = net.request({{method: "GET", url: "{url}/hello"}})?
+assert response.status == 200
+let download = net.download({{
+  url: "{url}/hello",
+  dest: Path({dest}),
+  overwrite: true,
+  headers: [{{name: "uSeR-aGeNt", value: "fixture-client/1"}}],
+}})?
+assert download.status == 200
+"#,
+        url = server.url,
+        dest = xsh_string_literal(dest.to_str().unwrap()),
+    );
+    let output = run_temp_script("net-user-agent", &source);
+    let summary = server.join();
+    let _ = std::fs::remove_file(dest);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(summary.requests.len(), 2);
+    assert_eq!(
+        summary.requests[0].header("user-agent"),
+        Some(concat!("xsh/", env!("CARGO_PKG_VERSION"))),
+    );
+    assert_eq!(summary.requests[1].header("user-agent"), Some("fixture-client/1"));
+}
+
+#[cfg(feature = "net")]
+#[test]
 fn net_module_download_many_follows_redirects_and_keeps_atomic_destination_on_limit() {
     let server = LocalHttpServer::spawn(3);
     let redirected = temp_path("net-download-many-redirected.txt");
@@ -1684,7 +1716,13 @@ fn handle_local_http_connection(
                 break;
             }
             if let Some((name, value)) = line.split_once(':') {
-                headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+                let value = value.trim();
+                headers.entry(name.trim().to_ascii_lowercase())
+                    .and_modify(|joined: &mut String| {
+                        joined.push_str(", ");
+                        joined.push_str(value);
+                    })
+                    .or_insert_with(|| value.to_string());
             }
         }
         let content_length = headers

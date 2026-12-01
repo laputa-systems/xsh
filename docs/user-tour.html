@@ -426,6 +426,7 @@ data=/srv/db-01/data replicas=db-02,db-03
 cpu=2 owner=nobody</code></pre></figure>
 <p>Every value has a type, and the checker infers most of them: <code>Str</code>, <code>Int</code>, <code>Float</code>, <code>Duration</code>, <code>Path</code>, <code>List[Str]</code>, a record <code>{cpu: Int, memory_mb: Int}</code>, and an optional <code>Str?</code>. <code>const</code> is data fixed when the script is checked, <code>let</code> is an immutable runtime binding, and <code>var</code> is mutable. <code>f"..."</code> interpolates <code>{expr}</code>; plain <code>"..."</code> never interpolates.</p>
 <p>There are no implicit conversions. <code>"8080" + 1</code> is a check error, and <code>"8080".parse_int()</code> returns <code>Result[Int]</code> because parsing can fail. You will see that pattern everywhere: anything that can fail says so in its type. <code>"8080" as Int</code> is the same parse with the failure propagated, for the usual case where bad input should stop the function.</p>
+<p>Parentheses that do not change parsing are a check error (<code>check.redundant-parens</code>). Write <code>total += size + 1</code>. The checker rejects <code>total += (size + 1)</code> and accepts grouping that changes precedence, such as <code>total += (size + 1) * 2</code>.</p>
 </section>
 <section class="chapter">
 <h2 id="commands-and-argv"><a class="anchor" href="#commands-and-argv">Commands and argv</a></h2>

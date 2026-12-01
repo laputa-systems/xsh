@@ -3,6 +3,14 @@ test test_path_absolute {
   assert absolute.display().ends_with("/docs")
 }
 
+test test_path_relative_to_preserves_paths_outside_the_base {
+  let base = p"/srv/app"
+  assert p"/srv/app/logs/a.log".relative_to(base) == p"logs/a.log"
+  assert base.relative_to(base) == p"."
+  assert p"/srv/application/a.log".relative_to(base) == p"/srv/application/a.log"
+  assert p"/etc/hosts".relative_to(base) == p"/etc/hosts"
+}
+
 test test_membership_operator_supports_strings_lists_bytes_and_paths {
   assert "lib" in "usr/lib/libz.so"
   assert "libz.so" in ["libz.so", "libc.so"]
