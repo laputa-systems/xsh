@@ -26,7 +26,7 @@ use crate::runtime::run::execute_run_with_policy;
 use crate::runtime::value::{
     CommandPlan, CommandRedirection, CommandRedirectionMode, CommandRedirectionStream,
     DurationValue, FunctionName, LiveStream, PathValue, ProcessHandleValue, RecordMap, RegexValue,
-    RunError, RuntimeError, StreamItemErrorAttribution, StreamValue, Value, error_constructor,
+    ResultValue, RunError, RuntimeError, StreamItemErrorAttribution, StreamValue, Value, error_constructor,
     identified_structured_error_constructor,
 };
 use crate::sema::types::Type;
@@ -7814,7 +7814,9 @@ impl Evaluator {
                     );
                     Value::Callable(crate::runtime::value::CallableValue::module_export(alias.kind, function, Arc::clone(&generation)))
                 } else {
-                    value.clone()
+                    let mut value = value.clone();
+                    self.bind_module_collection_callables(&mut value, dynamic_namespace, module_program, &generation);
+                    value
                 };
                 record_fields.push((name, value));
             }
@@ -7837,6 +7839,75 @@ impl Evaluator {
             },
         );
         Ok(record)
+    }
+
+    fn has_module_collection_callables(value: &Value, program: &Arc<super::indexed::full::FullProgram>) -> bool {
+        match value {
+            Value::List(items) => items.iter().any(|item| Self::has_module_collection_callables(item, program)),
+            Value::Record(fields) => fields.values().any(|item| Self::has_module_collection_callables(item, program)),
+            Value::Map(items) => items.values().any(|item| Self::has_module_collection_callables(item, program)),
+            Value::Result(ResultValue::Ok(item) | ResultValue::Err(item)) => Self::has_module_collection_callables(item, program),
+            Value::Tag { fields, .. } => fields.iter().any(|item| Self::has_module_collection_callables(item, program)),
+            Value::Callable(callable) => {
+                if let Some(instance) = callable.instance() {
+                    Arc::ptr_eq(&instance.program, program) && program.contains_function(instance.function, instance.kind)
+                } else {
+                    callable.identity().as_name().is_some_and(|name| program.contains_function(LoweredFunctionKey::Name(name), callable.kind()))
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn bind_module_collection_callables(
+        &mut self,
+        value: &mut Value,
+        namespace: Name,
+        program: &Arc<super::indexed::full::FullProgram>,
+        generation: &Arc<super::ModuleGeneration>,
+    ) {
+        if !Self::has_module_collection_callables(value, program) { return; }
+        match value {
+            Value::List(items) => {
+                for item in items { self.bind_module_collection_callables(item, namespace, program, generation); }
+            }
+            Value::Record(fields) => {
+                fields.for_each_value_mut(|item| self.bind_module_collection_callables(item, namespace, program, generation));
+            }
+            Value::Map(items) => {
+                for item in items.values_mut() { self.bind_module_collection_callables(item, namespace, program, generation); }
+            }
+            Value::Result(result) => {
+                let (ResultValue::Ok(item) | ResultValue::Err(item)) = result;
+                self.bind_module_collection_callables(item, namespace, program, generation);
+            }
+            Value::Tag { fields, .. } => {
+                for item in fields { self.bind_module_collection_callables(item, namespace, program, generation); }
+            }
+            Value::Callable(callable) => {
+                if let Some(instance) = callable.instance() {
+                    if Arc::ptr_eq(&instance.program, program) && program.contains_function(instance.function, instance.kind) {
+                        callable.retain_module_generation(Arc::clone(generation));
+                    }
+                    return;
+                }
+                let Some(name) = callable.identity().as_name() else { return; };
+                let kind = callable.kind();
+                let target = LoweredFunctionKey::Name(name);
+                if !program.contains_function(target, kind) { return; }
+                let qualified = QualifiedName::new(namespace, name);
+                self.dynamic_functions_mut().insert(qualified, DynamicFunction {
+                    generation: Some(Arc::downgrade(generation)),
+                    program: Arc::clone(program),
+                    function: target,
+                    kind,
+                });
+                *callable = crate::runtime::value::CallableValue::module_export(
+                    kind, crate::runtime::value::FunctionName::qualified(qualified), Arc::clone(generation),
+                );
+            }
+            _ => {}
+        }
     }
 
     /// Enumerate the module file's top-level `export let` binding names.

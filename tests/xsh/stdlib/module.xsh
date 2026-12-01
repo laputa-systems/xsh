@@ -668,6 +668,49 @@ print f"after {first.callbacks.value()} {second.value()}"
   assert output.stdout == "before 11\nafter 11 22\n", output.stdout
 }
 
+test test_module_reload_retains_local_callables_in_collections { |ctx|
+  let root = test.temp_dir(ctx, name: "local-nested-callables")?
+  let plugin = fp"{root}/plugin.xsh"
+  let first_source = r"""##! First module version.
+let count = 10
+pure helper() -> Int { count + 1 }
+pure preserve(value) { if count > 0 { value } else { value } }
+## Exposes the helper in a record.
+export let callbacks = {run: helper}
+## Exposes the helper in a list.
+export let handlers = [helper]
+## Exposes a generalized helper.
+export let generic = {run: preserve}
+"""
+  let second_source = r"""##! Second module version.
+let count = 20
+pure helper() -> Int { count + 2 }
+pure preserve(value) { if count > 0 { value } else { value } }
+## Exposes the helper in a record.
+export let callbacks = {run: helper}
+## Exposes the helper in a list.
+export let handlers = [helper]
+## Exposes a generalized helper.
+export let generic = {run: preserve}
+"""
+  plugin.write(first_source)
+  let output = test.expect(ctx, r"""type Callbacks = {run: pure() -> Int}
+type GenericCallbacks = {run: pure(value: Int) -> Int}
+type Plugin = module {
+  export let callbacks: Callbacks
+  export let handlers: List[pure() -> Int]
+  export let generic: GenericCallbacks
+}
+let plugin_path = Path(args[0])
+let first = module.load(plugin_path)?.require(Plugin)?
+print f"before {first.callbacks.run()} {first.handlers[0]()} {first.generic.run(7)}"
+plugin_path.write(args[1])?
+let second = module.load(plugin_path)?.require(Plugin)?
+print f"after {first.callbacks.run()} {first.handlers[0]()} {first.generic.run(7)} {second.callbacks.run()} {second.handlers[0]()} {second.generic.run(8)}"
+""", status: 0, args: [plugin, second_source], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "before 11 11 7\nafter 11 11 7 22 22 8\n", output.stdout
+}
+
 test test_module_reload_keeps_inflight_old_capture_values { |ctx|
   let root = test.temp_dir(ctx, name: "inflight-module-reload")?
   let plugin_path = fp"{root}/plugin.xsh"
