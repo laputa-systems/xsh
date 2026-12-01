@@ -452,6 +452,13 @@ impl RecordMap {
         }
     }
 
+    pub(crate) fn for_each_value_mut(&mut self, mut visit: impl FnMut(&mut Value)) {
+        match self {
+            Self::Dynamic(fields) => fields.values_mut().for_each(visit),
+            Self::Shaped { values, .. } => Arc::make_mut(values).iter_mut().for_each(&mut visit),
+        }
+    }
+
     pub fn iter(&self) -> RecordIter<'_> {
         match self {
             Self::Dynamic(fields) => RecordIter::Dynamic(fields.iter()),
@@ -726,6 +733,7 @@ enum CallableRepresentation {
     Prepared {
         identity: FunctionName,
         instance: Arc<crate::runtime::eval::PreparedCallable>,
+        _generation: Option<Arc<crate::runtime::eval::ModuleGeneration>>,
     },
 }
 
@@ -752,8 +760,22 @@ impl CallableValue {
         }
     }
 
+    #[cfg(test)]
     pub(in crate::runtime) fn prepared(identity: FunctionName, instance: Arc<crate::runtime::eval::PreparedCallable>) -> Self {
-        Self { representation: CallableRepresentation::Prepared { identity, instance } }
+        Self { representation: CallableRepresentation::Prepared { identity, instance, _generation: None } }
+    }
+
+    pub(in crate::runtime) fn reprepare(&self, instance: Arc<crate::runtime::eval::PreparedCallable>) -> Self {
+        let generation = match &self.representation {
+            CallableRepresentation::Named { _generation, .. } | CallableRepresentation::Prepared { _generation, .. } => _generation.clone(),
+        };
+        Self { representation: CallableRepresentation::Prepared { identity: self.identity(), instance, _generation: generation } }
+    }
+
+    pub(in crate::runtime) fn retain_module_generation(&mut self, generation: Arc<crate::runtime::eval::ModuleGeneration>) {
+        if let CallableRepresentation::Prepared { _generation, .. } = &mut self.representation {
+            *_generation = Some(generation);
+        }
     }
 
     pub(in crate::runtime) fn instance(&self) -> Option<&Arc<crate::runtime::eval::PreparedCallable>> {
