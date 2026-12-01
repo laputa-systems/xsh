@@ -134,12 +134,13 @@ export proc verify_shipped_seams(ctx: context.Context) [fs, process, env, error,
   account_script.write("use lib.auth\nlet entry = auth.lookup_user(\"root\")?\nprint $entry.uid\n")
   let stdout = fp"{work}/account.stdout"
   let stderr = fp"{work}/account.stderr"
+  let account_env: Map[Bytes] = {XSH_PASSWD_FILE: fixture.bytes(), XSH_MODULE_PATH: fp"{ctx.root}/core".bytes()}
   let status = process.run(
     process.command_argv(
       product,
       [product, account_script],
       ctx.root,
-      {XSH_PASSWD_FILE: fixture, XSH_MODULE_PATH: f"{ctx.root}/core"},
+      account_env,
       stdout:,
       stderr:,
     ),
