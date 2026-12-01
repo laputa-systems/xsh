@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 206
+Next: 207
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -84,15 +84,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-203 · P3 · The verifier rejects scalar literal branches of unions containing callable records
-
-- **Area:** Indexed IR verifier
-- **Where:** `src/runtime/eval/indexed/full.rs`, structural producer proofs for checked callable-bearing expressions
-- **Problem:** A list typed List[Union[RelativeRecord, Int]] where RelativeRecord is {get: pure() -> RelPath} fails to prepare when initialized with [rec, 17]. The verifier reports `compact.indexed-build: checked callable expression child has no structural producer proof`. This reproduces before and after XSH-148. A typed Int local in place of the literal prepares and the list length is 2.
-- **Recommendation:** Trace the scalar producer through the selected union arm and preserve verifier checks on the callable-bearing branch. Add a native test for the literal initializer with a locally defined pure function returning a RelPath.
-- **Fix with:** error-model
-- **Effort:** S
-
 ### XSH-204 · P3 · A dynamic module cannot dispatch private helpers inside exported collections
 
 - **Area:** Dynamic module call dispatch
@@ -101,4 +92,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Bind nested checked local callable exports to their prepared module, keeping their captured state and identity valid for the lifetime of the exported value. Verify record and list examples on initial load and after reload.
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
+
+### XSH-206 · P3 · The indexed verifier rejects typed callables stored through map.empty
+
+- **Area:** Indexed IR verifier
+- **Where:** src/runtime/eval/indexed/full.rs, module call result authentication
+- **Problem:** A script defines pure helper() -> Int, binds map.empty().set("run", helper), retrieves the entry with named.get("run")?, then invokes it. Preparation fails with checked module call result disagrees with its registry signature. It reproduces without loading a module, independently of XSH-204.
+- **Recommendation:** Trace the receiver and registry result refinements for a callable map value. Preserve authenticated call targets and add a native regression whose retrieved callable returns 11.
+- **Fix with:** error-model
+- **Effort:** S
 
