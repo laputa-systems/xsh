@@ -784,12 +784,15 @@ test test_gate_docker_argv_names_a_cidfile_so_the_container_can_be_removed_by_id
 }
 
 test test_a_gate_container_runs_the_built_xsh_directly_so_signals_reach_its_hooks {
+  for profile in ["verification", "release"] {
+    let ctx = fixtures.linux_context(p"/repo", profile)?
+    let argv = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", ["--case", "x"])?
+    assert "cargo" not in argv and "sh" not in argv
+    assert argv[argv.len() - 7..] == [f"/work/target/x86_64-unknown-linux-musl/{profile}/xsh", "dev/main.xsh", "--", "internal", "gate-lane", "--case", "x"]
+    let build = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", ["--case", "x"], build_only: true)?
+    assert build[build.len() - 11..] == ["cargo", "build", "--quiet", "--profile", profile, "--target", "x86_64-unknown-linux-musl", "-p", "xsh", "--bin", "xsh"]
+  }
   let ctx = fixtures.linux_context(p"/repo", "verification")?
-  let argv = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", ["--case", "x"])?
-  assert "cargo" not in argv and "sh" not in argv
-  assert argv[argv.len() - 7..] == ["/work/target/x86_64-unknown-linux-musl/debug/xsh", "dev/main.xsh", "--", "internal", "gate-lane", "--case", "x"]
-  let build = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", ["--case", "x"], build_only: true)?
-  assert build[build.len() - 9..] == ["cargo", "build", "--quiet", "--target", "x86_64-unknown-linux-musl", "-p", "xsh", "--bin", "xsh"]
   let dist = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "dist", false, 1000, 1000, "", [])?
   assert "cargo" in dist and "run" in dist
 }
