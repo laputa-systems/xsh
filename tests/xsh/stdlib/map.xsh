@@ -391,3 +391,33 @@ test test_map_iteration_binding_is_entry_record_and_result_sources_need_error { 
     assert "check.effect-violation" in output.stderr
   }
 }
+
+type MapWriteBox = {x: Int}
+
+test test_map_writes_through_a_missing_key_report_map_missing { |ctx|
+  test.expect(
+    ctx,
+    r"""var values: Map[Int] = {}
+values["missing"] += 1
+""",
+    status: 3,
+    stderr: ["map-missing", "map has no key"],
+  )?
+  test.expect(
+    ctx,
+    r"""type Box = {x: Int}
+var values: Map[Box] = {}
+values["missing"].x = 1
+""",
+    status: 3,
+    stderr: ["map-missing", "map has no key"],
+  )?
+  test.expect(
+    ctx,
+    r"""var values: Map[Int, Int] = {}
+values[5] += 1
+""",
+    status: 3,
+    stderr: ["map-missing", "map has no key"],
+  )?
+}

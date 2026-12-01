@@ -146,7 +146,8 @@ pub(super) fn apply_indexed_path_assignment(
                     break;
                 }
                 map.get(key).ok_or_else(|| {
-                    RuntimeError::new("missing-field", format!("{key:?}")).with_span(span)
+                    RuntimeError::new("map-missing", format!("map has no key {key:?}"))
+                        .with_span(span)
                 })?
             }
             (ResolvedAssignStep::List(index), LoweredValue::Map(map)) => {
@@ -158,8 +159,10 @@ pub(super) fn apply_indexed_path_assignment(
                 if position + 1 == path.len() && op == AssignOp::Set {
                     break;
                 }
-                map.get(&MapKey::Int(*index)).ok_or_else(|| {
-                    RuntimeError::new("missing-field", index.to_string()).with_span(span)
+                let key = MapKey::Int(*index);
+                map.get(&key).ok_or_else(|| {
+                    RuntimeError::new("map-missing", format!("map has no key {key:?}"))
+                        .with_span(span)
                 })?
             }
             (ResolvedAssignStep::List(index), LoweredValue::List(list)) => {
