@@ -1,6 +1,9 @@
 import Xsh.Semantics.CoreControl
 import Xsh.Proofs.Core.EvalStatements
 
+-- Async elaboration of this file reaches the fresh build's 8 GiB address-space limit.
+set_option Elab.async false
+
 namespace Xsh.Proofs.Core.Control
 
 open Xsh.Foundation
