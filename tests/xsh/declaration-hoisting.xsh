@@ -53,6 +53,18 @@ proc read() -> Int {
   assert "unknown captured name `count`" in result.errors, result.errors
 }
 
+test test_a_hoisted_callable_ignores_bindings_it_does_not_read { |ctx|
+  let result = run_script(ctx, "unused-captures", r"""let r = first()
+print (r)
+print (first())
+let later = 3
+print (later + first())
+proc first() -> Int { 2 }
+""")
+  assert result.status == 0, result.errors
+  assert result.output == "2\n2\n5\n", result.output
+}
+
 test test_a_callable_does_not_see_top_level_bindings_declared_after_it { |ctx|
   let result = run_script(ctx, "later-binding", r"""proc read() -> Int {
   count
