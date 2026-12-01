@@ -7,6 +7,7 @@ use gate_execution
 use gate_lane
 use stage as stages
 use stage_contract as contract
+use targets
 use test_workflows as tests
 
 ## Gate families owned by the repository's testing contract.
@@ -2156,13 +2157,18 @@ type ProductBinding = {product: tests.Product, digest: Str, mode: Int}
 type InputObservation = {output: Str, diagnostics: Str, status: Int}
 enum InputObserver { ProductObserver, SourceObserver }
 
+## Launch path for the running product observer even if Cargo relinks the on-disk binary.
+export proc product_observer_program(host_os: targets.HostOs) [process, error] -> Result[Path, Error] {
+  if host_os == .Linux { p"/proc/self/exe" } else { applet.current_exe()? }
+}
+
 proc observe_input(ctx: context.Context, observer: InputObserver, arguments: List[Str], case_id: Str, available_ns: Int) [fs, process, env, time, error, io] -> Result[InputObservation, Error] {
   return Err(ExecutionError.BudgetExpired(case_id:)) when available_ns < 1000000
   stages.ensure_dir(fp"{ctx.root}/.work/tmp")
   let scratch = fs.tempdir_in(fp"{ctx.root}/.work/tmp")?
   let output = fp"{scratch.host_path()?}/output"
   let diagnostics = fp"{scratch.host_path()?}/stderr"
-  let executable = match observer { ProductObserver => applet.current_exe()?.display(), SourceObserver => "python3" }
+  let executable = match observer { ProductObserver => product_observer_program(ctx.host_os)?.display(), SourceObserver => "python3" }
   let argv = match observer {
     ProductObserver => [executable, fp"{ctx.root}/dev/gate_product.xsh".display(), "--", @arguments]
     SourceObserver => [executable, "-B", fp"{ctx.root}/dev/gate_source.py".display()]
