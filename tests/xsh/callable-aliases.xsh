@@ -314,3 +314,22 @@ test test_long_callable_alias_chain_keeps_every_branch_producer { |ctx|
   assert result.status == 0, result.stderr
   assert result.stdout == "42\n"
 }
+
+test test_callable_valued_export_called_through_module_contract { |ctx|
+  let root = test.temp_dir(ctx, name: "callable-valued-export")?
+  fp"{root}/q.xsh".write("""
+##! Quadrupling.
+pure quadruple(value: Int) -> Int { value * 4 }
+## The exported callable.
+export let quadrupler = quadruple
+""")
+  let main = fp"{root}/main.xsh"
+  main.write(f"""
+type Quadrupling = module {{ export let quadrupler: pure(value: Int) -> Int }}
+let loaded = module.load(p"{root}/q.xsh")?.require(Quadrupling)?
+print ${{loaded.quadrupler(3)}}
+""")
+  let result = test.run_xsh(ctx, main.read_text()?, env: {XSH_MODULE_PATH: root})?
+  assert result.success, result.stderr
+  assert result.stdout == "12\n"
+}
