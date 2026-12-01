@@ -9,6 +9,7 @@ import sys
 def main() -> None:
     mode = sys.argv[1:]
     if mode in (["--lint-container"], ["--test-container"]):
+        os.environ["PATH"] = f"/opt/cpython/bin:{os.environ['PATH']}"
         commands = [
             ["cargo", "build", "--release", "-p", "xsht", "--bin", "xsht"],
             ["target/aarch64-unknown-linux-musl/release/xsht", "check"],
