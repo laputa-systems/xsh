@@ -2118,7 +2118,7 @@ altered corpora reject with the expected diagnostics, including a wrong decision
 a missing input, duplicates, and invalid or unsupported fields. Ordinary Rust
 tests require neither Lean nor these generated corpora.
 
-The membership comparison uses the Cartesian product of 44 types and 54
+The static membership comparison uses the Cartesian product of 58 types and 66
 value fixtures in `MembershipCases.lean` and `membership_conformance.rs`.
 The types include Any, Null, Bool, Int, UInt, Float, Str, Bytes, Duration,
 Digest, Regex, Path, Unit, List[Int], NonEmpty[Int], Map[Str, Int],
@@ -2128,7 +2128,11 @@ record{x: Int} | Bool, erased record, two enum tag types, Error,
 ProcessError, an error family and variant, an error facet, maps keyed by Bool,
 Bytes, Path and Duration with Int values, Set[Str], Set[Bool],
 Result[List[Int], Str], List[Int] | Map[Str, Int], bounded Int 0..10, bounded
-UInt 1..5, and List of bounded Int 0..10.
+UInt 1..5, List of bounded Int 0..10, Status, a dynamic module, environment
+paths, List[Path], NonEmpty[Path], open and exact module contracts for
+`x: Int` and an optional `y: Int`, a module with a generic `f` export, a
+record requiring `name: Str`, a pure callable returning Int, a scheme callable,
+Stream[Int], and a pure function class.
 Values include scalar representatives (including negative and zero integers),
 empty and populated containers, mismatched elements and keys, and records with
 missing, wrong, and extra fields, both result arms with matching and mismatched
@@ -2136,7 +2140,10 @@ payloads, nested valid and invalid containers, tags with and without fields,
 structured errors of two families and variants, a process error, one-entry
 maps keyed by Bool, Bytes, Path and Duration, sets of Bool and Path, and
 success results holding a matching and a mismatched list, the integers 5, 10
-and 11, and the lists [5] and [11]. The Result error payloads are
+and 11, the lists [5] and [11], an exited and a signaled Status, module values
+exporting `x`, `y`, both, or nothing, a non-empty and an empty environment-path
+snapshot, a filesystem entry whose computed fields expose `name: Str`, pure and
+procedure callables, and a stream. The Result error payloads are
 raw Str and Int candidates, not claims that source execution constructs them.
 Records are open: extra fields are accepted.
 String-keyed maps also accept records whose field values match. Map and set keys
@@ -2148,17 +2155,32 @@ the same values and types on both sides; their preservation through execution
 and source type admissibility are assumptions, not established here.
 
 Nominal record identity is excluded: Rust has no runtime representation for it
-and relies on the checker. Other unions and results, modules, filesystem entries, Status, environment paths
-and other constructors are outside this corpus. Unknown and Invalid recovery types are excluded. Stream,
-callable, scheme, generic and environment-path contracts are also excluded;
-the Lean world sets retained predicates false and no admitted case consults
-them. Rust static validation recognizes environment-path snapshots, streams by
-presence and non-stream callables by kind, and rejects scheme and generic
-contracts; runtime type checks also reject environment-path contracts. Prepared
-validation instead authenticates callable, scheme and generic contracts and
-stream item contracts, inspecting already stored items when no contract exists;
-it recognizes environment-path snapshots. Correspondence, validity and
-preservation of those retained facts remain assumptions and are not tested.
+and relies on the checker. Other unions and results, and the remaining reference
+constructors, are outside this corpus. Unknown and Invalid recovery types are
+excluded. For the static route the Lean world makes stream and callable facts
+available: a stream value matches any stream type by presence, and a callable
+matches its kind; scheme and generic contracts are false, matching static
+validation. Runtime type checks also reject environment-path contracts. The
+filesystem entry's fields come from the world's computed entry fields on the
+Lean side and from the production field view on the Rust side.
+
+The prepared route is a second corpus: 18 types and 12 values in
+`MembershipPreparedCases.lean` and `membership_conformance.rs`. Its Lean world
+retains Stream[Int], a pure callable returning Int, the scheme declaration
+`decl`, and the generic kind `pure`. The types are environment paths,
+List[Path], NonEmpty[Path], open and exact module contracts, module callable and
+generic exports, callable types for the Int and Str signatures, a scheme
+callable, Stream[Int], Stream[Str], pure and procedure function classes,
+Status, erased record, and a record requiring `name: Str`. The values are
+empty and non-empty environment-path snapshots, module values with `x`, `y`,
+nothing, a pure generic export and a pure callable export, pure and procedure
+callables, a stream, an exited Status, and a filesystem entry. The Rust callback
+supplies the same retained facts: stream membership requires the retained Int
+item type, callable membership requires the kind and the retained Int
+signature, scheme membership accepts a callable, generic membership requires
+the requested kind, and the module export contracts use those callable
+decisions. Correspondence, validity and preservation of those retained facts
+remain assumptions even though the finite decisions agree.
 
 ### Pilot 1A common domain and retained facts
 
@@ -2172,8 +2194,10 @@ production `MapKeyRef::from_value`, against each admitted key type (Any, Bool,
 Int, UInt, Str, Bytes, Duration, Path): 80 rows, each agreeing with the Lean
 decision. Key views are not compared against other types, which the checker
 rejects as key types (`check.map-key-type`, `check.set-element-type`); the
-production key interface rejects them. Computed-field views are not covered. The closed types are
-exactly the 44 listed above, with no type variables, `Unknown`, or `Invalid`. The fixture
+production key interface rejects them. Computed-field views for filesystem
+entries are covered by the static corpus through the record `name` field. The
+closed types are exactly the 58 listed above, with no type variables, `Unknown`,
+or `Invalid`. The fixture
 names and payloads in the Lean generator and Rust consumer define the finite
 domain; the names are an assumed correspondence, not a serialization proof.
 
@@ -2231,16 +2255,14 @@ schema conversion are separate operations, not consequences of membership. Schem
 decoding passes its immutable `&Evaluator` to module-contract authentication;
 this shared reference alone does not establish which observations it needs.
 
-For a future comparison involving retained references, Lean's
-`ContractDecisions.stream`, `.callable`, `.scheme`, and `.generic` must decide
-respectively the same route-specific facts as the Rust callback for the mapped
-reference and requested type, signature, declaration, or kind. Callable and
-generic Lean judgments additionally require kind equality. Environment paths
-are a distinct Lean value constructor, not a `ContractDecisions` predicate;
-its primitive judgment recognizes that constructor. Thus runtime's deliberate
-false result has no such direct correspondence without restricting the domain
-or choosing another model. The existing finite corpus has no such values or
-contract types, so its false Lean predicates are never consulted.
+The prepared corpus's Lean `ContractDecisions.stream`, `.callable`, `.scheme`,
+and `.generic` decide the same route-specific facts as the Rust callback for
+the mapped reference and requested type, signature, declaration, or kind.
+Callable and generic Lean judgments additionally require kind equality.
+Environment paths are a distinct Lean value constructor, not a
+`ContractDecisions` predicate; its primitive judgment recognizes that
+constructor. The runtime type-check route's deliberate false results remain
+outside the admitted domain.
 
 Validity assumptions are that fixture mappings preserve representations and
 identity, types and retained metadata are well formed, and each selected
@@ -2268,17 +2290,19 @@ PATH="$HOME/.local/lib/lean4/v4.35.0-prebuilt/bin:$PATH" lake --dir="$PWD/.work"
 python3 formal/scripts/check-inventory.py
 python3 formal/tests/inventory/test_check_inventory.py
 PATH="$HOME/.local/lib/lean4/v4.35.0-prebuilt/bin:$PATH" LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/MembershipCases.lean > "$TMPDIR/membership-cases.txt"
-wc -l "$TMPDIR/membership-cases.txt"
-sha256sum "$TMPDIR/membership-cases.txt"
+PATH="$HOME/.local/lib/lean4/v4.35.0-prebuilt/bin:$PATH" LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/MembershipPreparedCases.lean > "$TMPDIR/membership-prepared-cases.txt"
+wc -l "$TMPDIR/membership-cases.txt" "$TMPDIR/membership-prepared-cases.txt"
+sha256sum "$TMPDIR/membership-cases.txt" "$TMPDIR/membership-prepared-cases.txt"
 XSH_MEMBERSHIP_CASES="$TMPDIR/membership-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::membership_conformance::production_matches_lean_membership -- --ignored --exact
+XSH_MEMBERSHIP_PREPARED_CASES="$TMPDIR/membership-prepared-cases.txt" cargo test --locked --profile verification -p xsh --lib runtime::eval::membership_conformance::production_matches_lean_prepared_membership -- --ignored --exact
 cargo test --locked --profile verification -p xsh --lib runtime::eval::type_view
 ```
 
-Each exited 0 on 2026-11-29: the build completed 380 jobs, inventory reported
-77 obligations and its 90 tests passed, the corpus contained 2376 rows plus its header (2377
-lines), the comparison passed,
-and all five type-view tests passed. The following controls generate six altered
-corpora and run the same test against each:
+Each exited 0 on 2026-12-01: the static corpus contained 3828 rows plus its
+header (3829 lines), the prepared corpus contained 216 rows plus its header
+(217 lines), both comparisons passed, and all five type-view tests passed. The
+following controls generate six altered static corpora and run the same test
+against each:
 
 ```sh
 python3 - <<'PYCONTROL'
@@ -2304,8 +2328,10 @@ done
 
 Each test exited 101 with, respectively, `model/source disagreement`,
 `incomplete corpus`, `duplicate input`, `out-of-domain type`, `malformed row`,
-and `corpus exceeds bound`. The loop itself exited 0. The 2376-row corpus has SHA-256
-`a9c5cc1b1a5d5268b42cbea940270b1285df31d847652de2be3668e33a80afbb`.
+and `incomplete corpus`. The loop itself exited 0. The 3828-row static corpus
+has SHA-256 `9e0bd5204ab108b7c8b90d5f6e305a61a9fc58ec67db00e8938689c13c9b46e5`;
+the 216-row prepared corpus has SHA-256
+`05e19b43625c88be161c19eb4acc85982f0c475e5cbb978e183e76149256d50e`.
 
 From `formal/`, run the [project axiom audit](scripts/audit-axioms.sh), its
 self-test, and the [fresh paranoid check](scripts/check-fresh.py):
