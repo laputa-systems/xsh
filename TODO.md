@@ -102,12 +102,3 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
-### XSH-205 · P3 · cargo dev check reaches Clippy but fails on existing denied lints
-
-- **Area:** Development checks
-- **Where:** `dev/test_workflows.xsh` and the diagnostics from the workspace Clippy stage
-- **Problem:** After removing formatter enforcement and fixing target selection in XSH-168, the x86_64-unknown-linux-musl Clippy stage reports 12 errors for the xsh library and 20 for the library test target. Examples in pre-existing lines include collapsible_if in `src/modules/unix.rs`, arc_with_non_send_sync in the indexed evaluator and items_after_test_module. Later checks are blocked by the Clippy exit status.
-- **Recommendation:** Reproduce with cargo dev check on the pinned toolchain. Address the reported denied lints without changing the formatter policy. Verify the full command through the documented workflow.
-- **Fix with:** error-model
-- **Effort:** M
-
