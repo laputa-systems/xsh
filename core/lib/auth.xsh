@@ -164,7 +164,7 @@ export proc read_shadow_records() [fs, env, error] -> Result[List[ShadowRecord],
 }
 
 proc read_shadow_at(path_value: Path) [fs, error] -> Result[List[ShadowRecord], Error] {
-  if ! path_value.exists() {
+  guard path_value.exists() else {
     let empty: List[ShadowRecord] = []
     return empty
   }
@@ -197,9 +197,7 @@ export proc lookup_canonical_user(name: Str) [fs, error] -> Result[PasswdEntry, 
 
 ## Public authentication helper for shipped core applets.
 export proc lookup_user(name: Str) [fs, env, error] -> Result[PasswdEntry, Error] {
-  if passwd_file_configured() {
-    return lookup_user_in(passwd_path()?, name)?
-  }
+  return lookup_user_in(passwd_path()?, name)? when passwd_file_configured()
 
   let account = user.lookup(name)?
 
