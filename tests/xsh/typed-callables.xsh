@@ -489,8 +489,8 @@ test test_callable_return_widens_inside_stored_values {
   assert path_record.get() == p"entry"
 
   let relative_record = relative_records[0]
-  let count: Int = 17
-  let relative_choices: List[Union[RelativeRecord, Int]] = [relative_record, count]
+  let number = 17
+  let relative_choices: List[Union[RelativeRecord, Int]] = [relative_record, number]
   let path_choices: List[Union[PathRecord, Int]] = relative_choices
   assert path_choices.len() == 2
 }
