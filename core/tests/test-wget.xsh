@@ -1,3 +1,4 @@
+use core.tests.support.http_tls
 type Ran = {status: Int, stdout: Str, stderr: Str, dir: Path}
 type Server = {base: Str, handle: ProcessHandle}
 
@@ -501,29 +502,8 @@ test test_wget_version_and_help { |ctx|
   assert "Usage: wget [OPTION]... [URL]...\n" in help.stdout
 }
 
-type TlsFixture = {url: Str, ca: Path, handle: ProcessHandle}
-
-proc start_tls_server(ctx: TestContext) [fs, process, time, error] -> Result[TlsFixture] {
-  let root = test.temp_dir(ctx, name: "http-tls")?
-  let fixture = fp"{ctx.core_dir}/tests/fixtures/http-tls"
-  let script = fp"{fixture}/server.py"
-  let port_file = fp"{root}/port"
-  let handle = spawn run python3 $script $port_file ?
-  let started = time.now()
-  while time.now() - started < 30000 {
-    if port_file.exists() {
-      let url = f"https://127.0.0.1:{port_file.read_text()?.trim()}/"
-      let probe = run.capture --text python3 $script probe $url
-      if probe.status.ok { return Ok({url: url, ca: fp"{fixture}/ca.pem", handle: handle}) }
-    }
-    time.sleep(100ms)
-  }
-  handle.cancel(signal: "KILL", kill_after: 0ms)
-  Err(error.failure("HTTP TLS fixture readiness timed out after 30s"))
-}
-
 test test_wget_tls_verification { |ctx|
-  let tls = start_tls_server(ctx)?
+  let tls = http_tls.start(ctx)?
   defer tls.handle.cancel(kill_after: 100ms)
 
   let untrusted = wget(ctx, ["-O", "/dev/null", tls.url])?

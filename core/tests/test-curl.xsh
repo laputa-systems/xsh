@@ -1,3 +1,4 @@
+use core.tests.support.http_tls
 use core.lib.http_transfer
 
 type Ran = {status: Int, stdout: Str, stderr: Str, dir: Path}
@@ -781,29 +782,8 @@ test test_curl_unreadable_trust_file_is_a_usage_error { |ctx|
   assert result.stderr == "curl: The file '/nonexistent/ca.pem' provided to --cacert does not exist\ncurl: option --cacert: is badly used here\ncurl: try 'curl --help' or 'curl --manual' for more information\n", result.stderr
 }
 
-type TlsFixture = {url: Str, ca: Path, handle: ProcessHandle}
-
-proc start_tls_server(ctx: TestContext) [fs, process, time, error] -> Result[TlsFixture] {
-  let root = test.temp_dir(ctx, name: "http-tls")?
-  let fixture = fp"{ctx.core_dir}/tests/fixtures/http-tls"
-  let script = fp"{fixture}/server.py"
-  let port_file = fp"{root}/port"
-  let handle = spawn run python3 $script $port_file ?
-  let started = time.now()
-  while time.now() - started < 30000 {
-    if port_file.exists() {
-      let url = f"https://127.0.0.1:{port_file.read_text()?.trim()}/"
-      let probe = run.capture --text python3 $script probe $url
-      if probe.status.ok { return Ok({url: url, ca: fp"{fixture}/ca.pem", handle: handle}) }
-    }
-    time.sleep(100ms)
-  }
-  handle.cancel(signal: "KILL", kill_after: 0ms)
-  Err(error.failure("HTTP TLS fixture readiness timed out after 30s"))
-}
-
 test test_curl_tls_verification { |ctx|
-  let tls = start_tls_server(ctx)?
+  let tls = http_tls.start(ctx)?
   defer tls.handle.cancel(kill_after: 100ms)
 
   let untrusted = curl(ctx, ["-sS", tls.url])?
@@ -835,7 +815,7 @@ test test_curl_plain_http_needs_no_trust_store { |ctx|
 }
 
 test test_curl_https_with_an_empty_trust_store_fails_unless_told_otherwise { |ctx|
-  let tls = start_tls_server(ctx)?
+  let tls = http_tls.start(ctx)?
   defer tls.handle.cancel(kill_after: 100ms)
 
   let distrusted = curl_without_trust_store(ctx, ["-sS", tls.url])?
