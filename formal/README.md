@@ -2180,8 +2180,19 @@ supplies the same retained facts: stream membership requires the retained Int
 item type, callable membership requires the kind and the retained Int
 signature, scheme membership accepts a callable, generic membership requires
 the requested kind, and the module export contracts use those callable
-decisions. Correspondence, validity and preservation of those retained facts
-remain assumptions even though the finite decisions agree.
+decisions. The test also compiles two zero-argument functions returning Int,
+one pure and one procedure, and opens a suspended Stream[Int] producer. For
+the 16 types and 11 values whose retained facts these declarations supply,
+it checks the same 176 Lean decisions against the evaluator, once with runtime
+values and once with lowered values. The omitted types are the scheme
+declaration and generic module contract. The omitted value is the module
+carrying a generic export. Those cases use the supplied callback.
+
+Prepared argument checks, scheme-bearing returns and stored stream items all
+use this evaluator operation. Resolving a retained contract can return an
+error. The finite Boolean comparison covers successful decisions on the
+identified program. Preservation across other programs and executions remains
+an assumption.
 
 ### Pilot 1A common domain and retained facts
 
@@ -2278,9 +2289,8 @@ The comparison calls the same `value_matches_static_type` used by argument
 validation and its shared borrowed structural decision. Lean's `Membership.check`
 is proved equivalent to `Membership.value` by `check_iff`; agreement with Rust
 on this finite domain is evidence, not universal refinement. TYPE-MEMBER
-remains planned, with 68 other whole-core obligations; eight of the 77 are
-closed. Ordinary Rust tests do not need
-the corpus or Lean.
+remains planned. The inventory tracks closure across all 77 obligations.
+Ordinary Rust tests do not need the corpus or Lean.
 
 Host verification with Lean 4.35.0 used these commands from the repository root:
 

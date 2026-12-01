@@ -3,6 +3,7 @@ use super::{
     NativeArgumentValues, RuntimeError, RuntimeOp, Span, TraceKind, TracePayload,
     lowered_value_from_runtime_any, utils_cache_key,
 };
+use crate::runtime::eval::type_view::{RetainedValueContract, ValueView, value_matches_type_with_contracts};
 use crate::runtime::value::Value;
 use crate::sema::types::Type;
 
@@ -119,7 +120,6 @@ impl Evaluator {
     pub(in crate::runtime::eval) fn module_value_matches(
         &self, value: super::ValueView<'_>, ty: &Type, span: Span,
     ) -> Result<bool, RuntimeError> {
-        use crate::runtime::eval::type_view::{RetainedValueContract, value_matches_type_with_contracts};
         let context = self.indexed_program.as_deref();
         let mut proof_error = None;
         let matches = value_matches_type_with_contracts(value, ty, &mut |value, contract| {
@@ -195,36 +195,38 @@ impl Evaluator {
             return Err(RuntimeError::new("indexed-ir", "live stream has no retained item contract").with_span(span));
         }
         for item in &stream.items {
-            let mut proof_error = None;
-            let matches = crate::runtime::eval::type_view::value_matches_type_with_contracts(super::ValueView::Runtime(&item.value), expected, &mut |value, contract| {
-                let result = match contract {
-                    crate::runtime::eval::type_view::RetainedValueContract::Callable(callable) => self.prepared_callable_matches(program, value, callable, span),
-                    crate::runtime::eval::type_view::RetainedValueContract::SchemeCallable(id) => self.prepared_scheme_callable_matches(program, value, id, span),
-                    crate::runtime::eval::type_view::RetainedValueContract::GenericCallable(kind) => self.retained_generic_callable_matches(Some(program), value, kind, span),
-                    crate::runtime::eval::type_view::RetainedValueContract::Stream(item) => self.prepared_stream_matches(program, value, item, span),
-                    crate::runtime::eval::type_view::RetainedValueContract::EnvironmentPathList => Ok(value.environment_path_snapshot().is_some()),
-                };
-                match result { Ok(matches) => matches, Err(error) => { proof_error = Some(error); false } }
-            });
-            if !matches { return proof_error.map_or(Ok(false), Err); }
+            if !self.prepared_value_matches(program, ValueView::Runtime(&item.value), expected, span)? {
+                return Ok(false);
+            }
         }
         Ok(true)
     }
 
-    pub(super) fn validate_scheme_callable_value(&self, program: &FullProgram, value: super::ValueView<'_>, ty: &Type, span: Span) -> Result<(), RuntimeError> {
-        if !ty.contains_scheme_callable() { return Ok(()); }
+    pub(in crate::runtime::eval) fn prepared_value_matches(
+        &self, program: &FullProgram, value: ValueView<'_>, ty: &Type, span: Span,
+    ) -> Result<bool, RuntimeError> {
         let mut proof_error = None;
-        let accepted = crate::runtime::eval::type_view::value_matches_type_with_contracts(value, ty, &mut |value, contract| {
+        let accepted = value_matches_type_with_contracts(value, ty, &mut |value, contract| {
             let result = match contract {
-                crate::runtime::eval::type_view::RetainedValueContract::SchemeCallable(id) => self.prepared_scheme_callable_matches(program, value, id, span),
-                crate::runtime::eval::type_view::RetainedValueContract::Callable(callable) => self.prepared_callable_matches(program, value, callable, span),
-                crate::runtime::eval::type_view::RetainedValueContract::GenericCallable(kind) => self.retained_generic_callable_matches(Some(program), value, kind, span),
-                crate::runtime::eval::type_view::RetainedValueContract::Stream(item) => self.prepared_stream_matches(program, value, item, span),
-                crate::runtime::eval::type_view::RetainedValueContract::EnvironmentPathList => Ok(value.environment_path_snapshot().is_some()),
+                RetainedValueContract::SchemeCallable(id) => self.prepared_scheme_callable_matches(program, value, id, span),
+                RetainedValueContract::Callable(callable) => self.prepared_callable_matches(program, value, callable, span),
+                RetainedValueContract::GenericCallable(kind) => self.retained_generic_callable_matches(Some(program), value, kind, span),
+                RetainedValueContract::Stream(item) => self.prepared_stream_matches(program, value, item, span),
+                RetainedValueContract::EnvironmentPathList => Ok(value.environment_path_snapshot().is_some()),
             };
-            match result { Ok(accepted) => accepted, Err(error) => { proof_error = Some(error); false } }
+            match result {
+                Ok(matches) => matches,
+                Err(error) => { proof_error = Some(error); false }
+            }
         });
-        if accepted { Ok(()) } else { Err(proof_error.unwrap_or_else(|| RuntimeError::new("type-error", "value violates its retained scheme callable relationship").with_span(span))) }
+        if accepted { Ok(true) } else { proof_error.map_or(Ok(false), Err) }
+    }
+
+    pub(super) fn validate_scheme_callable_value(&self, program: &FullProgram, value: ValueView<'_>, ty: &Type, span: Span) -> Result<(), RuntimeError> {
+        if !ty.contains_scheme_callable() || self.prepared_value_matches(program, value, ty, span)? {
+            return Ok(());
+        }
+        Err(RuntimeError::new("type-error", "value violates its retained scheme callable relationship").with_span(span))
     }
 
     pub(super) fn validate_scheme_callable_slots(&self, program: &FullProgram, target: usize, invocation: &PreparedInvocationBindings, slots: &[LoweredValue], span: Span) -> Result<(), RuntimeError> {
@@ -252,24 +254,13 @@ impl Evaluator {
             .header().map_err(|error| super::indexed_run::indexed_error(error, span))?;
         let slots = self.bind_lowered_values(&header, values, span)?;
         let result = types.iter().zip(&slots).enumerate().try_for_each(|(slot, (ty, value))| {
-            let mut proof_error = None;
-            let matches = matches!(value, LoweredValue::OmittedArgument)
-                || crate::runtime::eval::type_view::value_matches_type_with_contracts(super::ValueView::Lowered(value), ty, &mut |value, expected| {
-                    let result = match expected {
-                        crate::runtime::eval::type_view::RetainedValueContract::Callable(expected) => self.prepared_callable_matches(program, value, expected, span),
-                        crate::runtime::eval::type_view::RetainedValueContract::SchemeCallable(id) => self.prepared_scheme_callable_matches(program, value, id, span),
-                    crate::runtime::eval::type_view::RetainedValueContract::GenericCallable(kind) => self.retained_generic_callable_matches(Some(program), value, kind, span),
-                        crate::runtime::eval::type_view::RetainedValueContract::Stream(item) => self.prepared_stream_matches(program, value, item, span),
-                    crate::runtime::eval::type_view::RetainedValueContract::EnvironmentPathList => Ok(value.environment_path_snapshot().is_some()),
-                    };
-                    match result {
-                        Ok(matches) => matches,
-                        Err(error) => { proof_error = Some(error); false }
-                    }
-                });
-            if matches { Ok(()) }
-            else if let Some(error) = proof_error.take() { Err(error) }
-            else { Err(RuntimeError::new("type-error", format!("argument {} violates its prepared callable type", slot + 1)).with_span(span)) }
+            if matches!(value, LoweredValue::OmittedArgument)
+                || self.prepared_value_matches(program, ValueView::Lowered(value), ty, span)?
+            {
+                Ok(())
+            } else {
+                Err(RuntimeError::new("type-error", format!("argument {} violates its prepared callable type", slot + 1)).with_span(span))
+            }
         });
         self.recycle_lowered_slots(slots);
         result
