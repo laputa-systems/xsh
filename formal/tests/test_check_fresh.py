@@ -177,22 +177,26 @@ class ParanoidCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / ".work/tmp") as directory:
             workspace = Path(directory)
             source = workspace / "source"
-            source.write_text("proof")
-            probe = (
-                "import os; from pathlib import Path; "
-                f"p=Path({str(source)!r}); assert p.read_text() == 'proof'; "
-                f"assert not Path({str(ROOT / 'AGENTS.md')!r}).exists(); "
-                "assert Path('/run/user').is_dir(); "
-                "assert os.environ['LEAN_NUM_THREADS'] == '3'; "
-                "assert os.environ['LEAN_STACK_SIZE_KB'] == '32768'; "
-                "assert not os.access(p, os.W_OK)"
-            )
+            source.write_text("proof\n")
+            probe = """
+                IFS= read -r contents < "$1"
+                test "$contents" = proof
+                test ! -e "$2"
+                test -d /run/user
+                test "$LEAN_NUM_THREADS" = 3
+                test "$LEAN_STACK_SIZE_KB" = 32768
+                if (: >> "$1") 2>/dev/null; then
+                    echo "sandbox source opened for writing" >&2
+                    exit 1
+                fi
+            """
             args = [
                 "--ro-bind", "/", "/", "--tmpfs", "/home", "--tmpfs", "/root",
                 "--tmpfs", "/run/user", "--tmpfs", "/tmp", "--dev", "/dev",
                 "--proc", "/proc", "--clearenv", "--ro-bind", str(workspace), str(workspace),
                 "--unshare-all", "--die-with-parent", "--chdir", str(workspace),
-                "--", sys.executable, "-c", probe,
+                "--", "/bin/sh", "-eu", "-c", probe, "sandbox-check",
+                str(source), str(ROOT / "AGENTS.md"),
             ]
             command = [sys.executable, str(ROOT / "formal/scripts/check-sandbox.py"),
                        bwrap, "3", "32768", *args]
