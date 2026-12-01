@@ -95,6 +95,30 @@ print ${{aaaa[0].name}} ${{aaaa[0].record}} ${{aaaa[0].value}} ${{aaaa[0].ttl}}
 
 #[cfg(feature = "net")]
 #[test]
+fn dns_module_reports_a_withheld_reply_as_timeout() {
+    let server = LocalDnsServer::withhold(1);
+    let source = format!(
+        r#"
+let a = dns.lookup("fixture.test", "A", "{server}", 20ms)?
+print ${{a[0].value}}
+"#,
+        server = server.addr
+    );
+
+    let output = run_temp_script("dns-withheld-reply", &source);
+    let summary = server.join();
+
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("dns-timeout"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(summary.expect("DNS server").handled, 1);
+}
+
+#[cfg(feature = "net")]
+#[test]
 fn net_module_transfers_files_and_uses_named_pool() {
     let server = LocalHttpServer::spawn(10);
     let dest = temp_path("net-download.txt");
@@ -1077,6 +1101,14 @@ struct LocalDnsSummary {
 #[cfg(feature = "net")]
 impl LocalDnsServer {
     fn spawn(expected: usize) -> Self {
+        Self::spawn_with(expected, true)
+    }
+
+    fn withhold(expected: usize) -> Self {
+        Self::spawn_with(expected, false)
+    }
+
+    fn spawn_with(expected: usize, reply: bool) -> Self {
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind DNS listener");
         socket
             .set_read_timeout(Some(Duration::from_millis(5)))
@@ -1101,8 +1133,10 @@ impl LocalDnsServer {
                     }
                     Err(error) => panic!("read DNS request: {error}"),
                 };
-                let response = local_dns_response(&request[..len]);
-                socket.send_to(&response, peer).expect("write DNS response");
+                if reply {
+                    let response = local_dns_response(&request[..len]);
+                    socket.send_to(&response, peer).expect("write DNS response");
+                }
                 handled += 1;
             }
             LocalDnsSummary { handled }
