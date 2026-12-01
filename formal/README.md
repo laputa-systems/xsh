@@ -224,7 +224,12 @@ flags, and observation ticks zero through four. Inputs embed ticks as nanosecond
 after one common epoch and retain duplicate identities. Strict decoding and
 unique-input accounting reject unsupported, missing or repeated cases. Rust
 tests also check identity and order through rearming, cleanup shielding,
-restoration and closing with supplied instants. These are test evidence, not
+restoration and closing with supplied instants. Both the top-level driver and
+suspended frame runner enter a deferred action by saving its outer deadlines
+and increasing cleanup depth. Leaving the action restores the saved deadlines
+and decreases the depth. A nested-action test checks that ordinary shutdown
+waits for the outermost cleanup and forced shutdown reaches the inner action.
+These are test evidence, not
 universal Rust refinement. Clock domain and unit correspondence, representable
 instants and checked deadline addition, identity allocation, checkpoints, error
 construction and resource execution remain host or implementation obligations.
