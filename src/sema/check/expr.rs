@@ -2434,10 +2434,15 @@ impl Checker {
             );
         }
         if let Some(origins) = origins { self.record_local_aggregate_fields(span, origins); }
+        let ty = Type::Record(record.into());
+        if ty.exceeds_type_size_limit() {
+            self.error(span, "type exceeds the supported size", DiagnosticCode::CheckTypeSize);
+            return Type::Invalid;
+        }
         if let Some(receiver) = open_spread {
             return self.check_sealed_postfix_operation(span, DiagnosticCode::CheckSpreadNotRecord, |result| crate::sema::sealed_operation::SealedOperation::RecordOverride { receiver, overrides: overrides.into(), result, span });
         }
-        Type::Record(record.into())
+        ty
     }
 
     fn closed_type_shared_by(&self, present: &Type, absent: &Type) -> Option<Type> {
@@ -3885,11 +3890,12 @@ impl Checker {
     fn resolve_operator_operand(&mut self, ty: Type, span: Span) -> Result<Type, ()> {
         if !ty.contains_inference() { return Ok(ty); }
         self.type_constraints.resolve(&ty).map_err(|error| {
-            let message = match error {
-                crate::sema::constraints::ConstraintResolutionError::ForeignVariable => "compared type belongs to another inference problem",
-                crate::sema::constraints::ConstraintResolutionError::TypeDepth => "compared type exceeds the supported nesting depth",
+            let (message, code) = match error {
+                crate::sema::constraints::ConstraintResolutionError::ForeignVariable => ("compared type belongs to another inference problem", DiagnosticCode::CheckLocalInference),
+                crate::sema::constraints::ConstraintResolutionError::TypeDepth => ("compared type exceeds the supported nesting depth", DiagnosticCode::CheckLocalInference),
+                crate::sema::constraints::ConstraintResolutionError::TypeSize => ("compared type exceeds the supported size", DiagnosticCode::CheckTypeSize),
             };
-            self.error(span, message, DiagnosticCode::CheckLocalInference);
+            self.error(span, message, code);
         })
     }
 
@@ -3898,6 +3904,10 @@ impl Checker {
             Ok(resolved) => Ok(resolved),
             Err(crate::sema::constraints::ConstraintResolutionError::TypeDepth) => {
                 self.expect_type(ty, ty, span);
+                Err(())
+            }
+            Err(crate::sema::constraints::ConstraintResolutionError::TypeSize) => {
+                self.error(span, "field type exceeds the supported size", DiagnosticCode::CheckTypeSize);
                 Err(())
             }
             Err(crate::sema::constraints::ConstraintResolutionError::ForeignVariable) => {

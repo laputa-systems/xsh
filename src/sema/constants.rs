@@ -448,6 +448,16 @@ impl SchemaTypeError {
     }
 }
 
+fn bounded_type_size(ty: Type) -> Result<Type, SchemaTypeError> {
+    if ty.exceeds_type_size_limit() {
+        return Err(SchemaTypeError::new(
+            DiagnosticCode::CheckTypeSize,
+            "type exceeds the supported size",
+        ));
+    }
+    Ok(ty)
+}
+
 /// Checked application identity is retained separately from the structural
 /// record type. Parameters absent from fields still constrain construction.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1145,13 +1155,14 @@ impl RecordConstructors {
         ty: TypeExprId,
         namespace: Option<Name>,
     ) -> Result<Type, SchemaTypeError> {
-        self.resolve_instance_annotation(
+        let ty = self.resolve_instance_annotation(
             arena,
             ty,
             namespace,
             &FxHashMap::default(),
             &mut Vec::new(),
-        )
+        )?;
+        bounded_type_size(ty)
     }
 
     /// Rigid parameter identities make defaults valid only when they work for every substitution.
@@ -1851,6 +1862,7 @@ impl RecordConstructors {
             )),
         };
         active.pop();
+        let result = result.and_then(bounded_type_size);
         if cacheable && let Ok(ty) = &result {
             self.instances.lock().expect("schema instance cache").push((
                 id,
@@ -2262,6 +2274,34 @@ mod instance_tests {
                 nested,
                 Type::Record(BTreeMap::from([(Name::intern("value"), count)]).into())
             );
+        });
+    }
+
+    #[test]
+    fn declared_type_over_the_size_limit_is_rejected() {
+        let mut source = String::from(
+            "type L0 = {f0: Int, f1: Int, f2: Int, f3: Int, f4: Int, f5: Int, f6: Int, f7: Int, f8: Int, f9: Int, f10: Int, f11: Int, f12: Int, f13: Int, f14: Int, f15: Int}\n",
+        );
+        for level in 1..=6 {
+            let previous = if level == 1 { "L0".to_owned() } else { format!("L{}", level - 1) };
+            source.push_str(&format!(
+                "type L{level} = {{a0: {previous}, a1: {previous}, a2: {previous}, a3: {previous}}}\n"
+            ));
+        }
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+        assert!(parsed.diagnostics.is_empty());
+        parsed.arena.symbol_owner().with_current(|| {
+            let view = CheckBundleView::new(&parsed.arena, None, Some(SourceId::new(0)));
+            let index = RecordConstructors::collect_bundle(&view);
+            let definition = |name: &str| index.definition(None, Name::intern(name)).unwrap();
+            let accepted = index
+                .resolve_definition_checked(&parsed.arena.arena, definition("L4"))
+                .unwrap();
+            assert_eq!(accepted.summary().node_count, 4_437);
+            let rejected = index
+                .resolve_definition_checked(&parsed.arena.arena, definition("L6"))
+                .unwrap_err();
+            assert_eq!(rejected.code, DiagnosticCode::CheckTypeSize);
         });
     }
 }

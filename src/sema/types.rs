@@ -1197,6 +1197,10 @@ impl Type {
     /// schema instances, or runtime checks.
     pub fn contains_inference(&self) -> bool { self.summary().inference }
 
+    pub(crate) fn exceeds_type_size_limit(&self) -> bool {
+        self.summary().node_count > crate::sema::constraints::MAX_TYPE_SIZE
+    }
+
     /// Whether a callable type appears anywhere a value of this type holds one.
     pub fn contains_typed_callable(&self) -> bool {
         match self {

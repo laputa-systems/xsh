@@ -922,18 +922,20 @@ impl Checker {
         }
         valid &= failures.is_empty();
         for (binding, initializer, failure) in failures {
-            if !self.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckLocalInference)
+            if !self.diagnostics.iter().any(|diagnostic| matches!(diagnostic.code, Some(DiagnosticCode::CheckLocalInference | DiagnosticCode::CheckTypeSize))
                 && diagnostic.labels.iter().any(|label| label.span == initializer))
             {
-                let (message, label) = match failure {
+                let (message, label, code) = match failure {
                     LocalInferenceFailure::Unbound =>
-                        ("local type needs an annotation", "no unique concrete type or input relationship is established for this initializer"),
+                        ("local type needs an annotation", "no unique concrete type or input relationship is established for this initializer", DiagnosticCode::CheckLocalInference),
                     LocalInferenceFailure::Resolution(crate::sema::constraints::ConstraintResolutionError::ForeignVariable) =>
-                        ("local type cannot be established", "inference variables must belong to one bounded checking problem"),
+                        ("local type cannot be established", "inference variables must belong to one bounded checking problem", DiagnosticCode::CheckLocalInference),
                     LocalInferenceFailure::Resolution(crate::sema::constraints::ConstraintResolutionError::TypeDepth) =>
-                        ("local type cannot be established", "type inference exceeds the supported nesting depth"),
+                        ("local type cannot be established", "type inference exceeds the supported nesting depth", DiagnosticCode::CheckLocalInference),
+                    LocalInferenceFailure::Resolution(crate::sema::constraints::ConstraintResolutionError::TypeSize) =>
+                        ("local type cannot be established", "type inference exceeds the supported size", DiagnosticCode::CheckTypeSize),
                 };
-                self.diagnostics.push(Diagnostic::error(message).with_code(DiagnosticCode::CheckLocalInference)
+                self.diagnostics.push(Diagnostic::error(message).with_code(code)
                     .with_label(Label::primary(initializer, label)));
             }
             self.local_inference.checked_bindings.insert(binding, Type::Invalid);

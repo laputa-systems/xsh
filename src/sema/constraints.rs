@@ -48,6 +48,11 @@ static NEXT_ROW_VARIABLE: AtomicU64 = AtomicU64::new(1);
 #[cfg(test)]
 static NEXT_RIGID_ROW: AtomicU64 = AtomicU64::new(1);
 pub(crate) const MAX_TYPE_DEPTH: usize = 256;
+pub(crate) const MAX_TYPE_SIZE: usize = 65_536;
+
+fn check_type_size(ty: &Type) -> Result<(), ConstraintResolutionError> {
+    if ty.exceeds_type_size_limit() { Err(ConstraintResolutionError::TypeSize) } else { Ok(()) }
+}
 
 /// A transient semantic identity. It never names dynamic data or a recovery
 /// type, and must be substituted before a checked contract is published.
@@ -796,6 +801,7 @@ impl Drop for ConstraintTrial<'_> {
 pub enum ConstraintResolutionError {
     ForeignVariable,
     TypeDepth,
+    TypeSize,
 }
 
 #[derive(Clone, Debug)]
@@ -2111,6 +2117,23 @@ impl TypeConstraints {
     }
 
     fn instantiate_scheme_type(
+        &mut self,
+        ty: &SchemeType,
+        type_arguments: &BTreeMap<SchemeTypeParameterId, Type>,
+        row_arguments: &BTreeMap<SchemeRowParameterId, RowVariableId>,
+        effect_arguments: &BTreeMap<SchemeEffectParameterId, EffectVariableId>,
+        level: u32,
+        origin: Span,
+        depth: usize,
+    ) -> Result<Type, SchemeOperationError> {
+        let instantiated = self.instantiate_scheme_type_inner(ty, type_arguments, row_arguments, effect_arguments, level, origin, depth)?;
+        if depth == 0 {
+            check_type_size(&instantiated).map_err(SchemeOperationError::Resolution)?;
+        }
+        Ok(instantiated)
+    }
+
+    fn instantiate_scheme_type_inner(
         &mut self,
         ty: &SchemeType,
         type_arguments: &BTreeMap<SchemeTypeParameterId, Type>,
@@ -4415,6 +4438,7 @@ impl TypeConstraints {
         annotation: bool,
         changes: &mut Vec<ConstraintChange>,
     ) -> Result<(), ConstraintResolutionError> {
+        check_type_size(&binding)?;
         let root = self
             .representative(id, Some(changes))
             .expect("constraint variable belongs to this problem");
@@ -4577,13 +4601,15 @@ impl TypeConstraints {
     ) -> Result<Type, ConstraintResolutionError> {
         let mut resolved = ty.clone();
         self.resolve_depth_inner(&mut resolved, depth, access)?;
+        check_type_size(&resolved)?;
         Ok(resolved)
     }
 
     /// `resolve` without rebuilding the type: only inference identities are
     /// rewritten. On error the type may be partially rewritten.
     pub fn resolve_in_place(&self, ty: &mut Type) -> Result<(), ConstraintResolutionError> {
-        self.resolve_depth(ty, 0)
+        self.resolve_depth(ty, 0)?;
+        check_type_size(ty)
     }
 
     fn resolve_depth(&self, ty: &mut Type, depth: usize) -> Result<(), ConstraintResolutionError> {
@@ -5597,6 +5623,24 @@ mod tests {
         let mut too_deep = Type::Int;
         for _ in 0..=MAX_TYPE_DEPTH { too_deep = Type::List(Box::new(too_deep)); }
         assert_eq!(constraints.variable_ids(&too_deep), Err(ConstraintResolutionError::TypeDepth));
+    }
+
+    #[test]
+    fn resolution_rejects_types_over_the_size_limit() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let record = |count: usize| {
+                let fields = (0..count)
+                    .map(|index| (crate::symbol::Name::intern(&format!("f{index}")), Type::Int))
+                    .collect::<BTreeMap<_, _>>();
+                Type::Record(Composite::new(fields))
+            };
+            assert!(!record(MAX_TYPE_SIZE - 1).exceeds_type_size_limit());
+            let at_limit = record(MAX_TYPE_SIZE - 1);
+            assert!(TypeConstraints::default().resolve(&at_limit).is_ok());
+            let over_limit = record(MAX_TYPE_SIZE);
+            assert!(over_limit.exceeds_type_size_limit());
+            assert_eq!(TypeConstraints::default().resolve(&over_limit).err(), Some(ConstraintResolutionError::TypeSize));
+        });
     }
 
     #[test]

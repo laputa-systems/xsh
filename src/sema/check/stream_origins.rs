@@ -15,6 +15,7 @@ struct ProjectionPath(Vec<StreamProjection>);
 pub(super) enum StreamOriginBoundaryError {
     Boundary,
     TypeDepth,
+    TypeSize,
 }
 
 impl ProjectionPath {
@@ -1063,11 +1064,12 @@ impl Checker {
 
     pub(super) fn report_stream_origin_failure(&mut self, span: Span, error: StreamOriginBoundaryError) {
         self.stream_origin_inputs.transfers.reject_closure();
-        let message = match error {
-            StreamOriginBoundaryError::Boundary => "stream return provenance exceeds its checked projection boundary",
-            StreamOriginBoundaryError::TypeDepth => "type exceeds the supported nesting depth",
+        let (message, code) = match error {
+            StreamOriginBoundaryError::Boundary => ("stream return provenance exceeds its checked projection boundary", crate::diagnostic::DiagnosticCode::CheckLocalInference),
+            StreamOriginBoundaryError::TypeDepth => ("type exceeds the supported nesting depth", crate::diagnostic::DiagnosticCode::CheckLocalInference),
+            StreamOriginBoundaryError::TypeSize => ("type exceeds the supported size", crate::diagnostic::DiagnosticCode::CheckTypeSize),
         };
-        self.error(span, message, crate::diagnostic::DiagnosticCode::CheckLocalInference);
+        self.error(span, message, code);
     }
 
     pub(super) fn stream_expr_origin(&self, arena: &ArenaProgram, expression: ExprId) -> StreamOrigins {
@@ -1471,6 +1473,7 @@ impl Checker {
                 Err(error) => {
                     let error = match error {
                         crate::sema::constraints::ConstraintResolutionError::TypeDepth => StreamOriginBoundaryError::TypeDepth,
+                        crate::sema::constraints::ConstraintResolutionError::TypeSize => StreamOriginBoundaryError::TypeSize,
                         crate::sema::constraints::ConstraintResolutionError::ForeignVariable => StreamOriginBoundaryError::Boundary,
                     };
                     self.report_stream_origin_failure(span, error);

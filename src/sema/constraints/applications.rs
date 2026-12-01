@@ -49,6 +49,7 @@ impl std::fmt::Display for CallableApplicationError {
         match self {
             Self::Resolution(ConstraintResolutionError::ForeignVariable) => formatter.write_str("application refers to a type outside its inference scope"),
             Self::Resolution(ConstraintResolutionError::TypeDepth) => formatter.write_str("application exceeds the type-depth limit"),
+            Self::Resolution(ConstraintResolutionError::TypeSize) => formatter.write_str("application exceeds the type-size limit"),
             Self::Constraint(conflict) => write!(formatter, "expected `{}`, found `{}`", conflict.expected, conflict.actual),
             Self::Layout(error) => formatter.write_str(&error.message),
             Self::Kind { required, actual } => {
@@ -62,6 +63,7 @@ impl std::fmt::Display for CallableApplicationError {
             Self::Effects(error) => match error {
                 super::EffectConstraintError::Resolution(ConstraintResolutionError::ForeignVariable) => formatter.write_str("application effects refer to another inference scope"),
                 super::EffectConstraintError::Resolution(ConstraintResolutionError::TypeDepth) => formatter.write_str("application effects exceed the type-depth limit"),
+                super::EffectConstraintError::Resolution(ConstraintResolutionError::TypeSize) => formatter.write_str("application effects exceed the type-size limit"),
                 super::EffectConstraintError::Mismatch => formatter.write_str("application effects violate the required contract"),
                 super::EffectConstraintError::Unresolved => formatter.write_str("application effect relationship remains unresolved"),
             },

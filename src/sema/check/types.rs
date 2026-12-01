@@ -81,13 +81,15 @@ impl Checker {
             let resolved_type = match self.type_constraints.resolve(ty) {
                 Ok(resolved) => resolved,
                 Err(error) => {
-                    let message = match error {
+                    let (message, code) = match error {
                         crate::sema::constraints::ConstraintResolutionError::ForeignVariable =>
-                            "propagated type belongs to another inference problem",
+                            ("propagated type belongs to another inference problem", DiagnosticCode::CheckLocalInference),
                         crate::sema::constraints::ConstraintResolutionError::TypeDepth =>
-                            "propagated type exceeds the supported nesting depth",
+                            ("propagated type exceeds the supported nesting depth", DiagnosticCode::CheckLocalInference),
+                        crate::sema::constraints::ConstraintResolutionError::TypeSize =>
+                            ("propagated type exceeds the supported size", DiagnosticCode::CheckTypeSize),
                     };
-                    self.error(span, message, DiagnosticCode::CheckLocalInference);
+                    self.error(span, message, code);
                     return Type::Invalid;
                 }
             };
@@ -507,6 +509,9 @@ impl Checker {
                     Ok(Some(missing)) => {
                         self.report_unknown_field(span, missing, std::iter::empty());
                     }
+                    Err(crate::sema::constraints::ConstraintResolutionError::TypeSize) => {
+                        self.error(span, "type exceeds the supported size", DiagnosticCode::CheckTypeSize);
+                    }
                     Ok(None)
                     | Err(
                         crate::sema::constraints::ConstraintResolutionError::ForeignVariable
@@ -734,6 +739,14 @@ impl Checker {
 
     pub(super) fn type_from_arena(&mut self, program: &ArenaProgram, type_id: TypeExprId) -> Type {
         let ty = self.resolve_type_expression(program, type_id);
+        if ty.exceeds_type_size_limit() {
+            self.error(
+                program.arena.type_expr_span(type_id),
+                "type exceeds the supported size",
+                DiagnosticCode::CheckTypeSize,
+            );
+            return Type::Invalid;
+        }
         self.resolved_type_expressions.annotations.insert((self.current_namespace, type_id), ty.clone());
         ty
     }

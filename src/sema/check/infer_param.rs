@@ -166,6 +166,14 @@ impl Checker {
                     );
                     Type::Invalid
                 }
+                Err(crate::sema::constraints::ConstraintResolutionError::TypeSize) => {
+                    self.error(
+                        span,
+                        "parameter type exceeds the supported size",
+                        DiagnosticCode::CheckTypeSize,
+                    );
+                    Type::Invalid
+                }
             };
         }
         if let Some(default) = param.default {
