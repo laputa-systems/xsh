@@ -181,8 +181,9 @@ theorem arity_checked_at_runtime :
       runtimeFailure fewerRun = some "expected 2 arguments, found 1" := by
   decide +kernel
 
-/-- `[sub][0].call(right: 2, left: 7)?` binds by label, which SPEC 6.3 allows;
-Rust does not compile a named argument to a dynamic `.call`. -/
+/-- This model call exercises the binder with a known callee. A source call
+through an erased handle with an unknown signature must use positional
+arguments (SPEC 6.3). -/
 def namedCallRun : Exec witnessWorld :=
   runArguments [declareSub,
     letOf rName (.tryExpr (.call (.field (.index (.list [ident subName]) (int "0") false) callName)

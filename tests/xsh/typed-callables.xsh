@@ -470,6 +470,64 @@ test test_nonempty_nested_callable_lists_fit_a_spliced_list {
   assert callbacks[1][0](4) == 12
 }
 
+pure relative_entry() -> RelPath { p"entry" }
+
+type RelativeGetter = pure() -> RelPath
+type PathGetter = pure() -> Path
+type RelativeRecord = {get: RelativeGetter}
+type PathRecord = {get: PathGetter}
+
+test test_callable_return_widens_inside_stored_values {
+  let relative: List[RelativeGetter] = [relative_entry]
+  let paths: List[PathGetter] = relative
+  let get_path = paths[0]
+  assert get_path() == p"entry"
+
+  let relative_records: List[RelativeRecord] = [{get: relative_entry}]
+  let path_records: List[PathRecord] = relative_records
+  let path_record = path_records[0]
+  assert path_record.get() == p"entry"
+
+  let relative_record = relative_records[0]
+  let count: Int = 17
+  let relative_choices: List[Union[RelativeRecord, Int]] = [relative_record, count]
+  let path_choices: List[Union[PathRecord, Int]] = relative_choices
+  assert path_choices.len() == 2
+}
+
+test test_callable_parameter_stays_invariant_inside_stored_values { |ctx|
+  test.expect(
+    ctx,
+    r"""pure echo_path(path: RelPath) -> RelPath { path }
+let relative: List[pure(path: RelPath) -> RelPath] = [echo_path]
+let paths: List[pure(path: Path) -> Path] = relative
+""",
+    status: 2,
+    stderr: ["check.type-mismatch"],
+  )?
+}
+
+test test_erased_call_without_a_signature_accepts_only_positional_arguments { |ctx|
+  for {kind, handle} in [{kind: "pure", handle: "Pure"}, {kind: "proc", handle: "Proc"}] {
+    let head = f"""{kind} combine(a: Int, b: Int) -> Int {{ a * 10 + b }}
+let value: {handle} = combine
+let items = [1, 2]
+"""
+    let invoke = if handle == "Proc" { "value.call(1, 2)?" } else { "value.call(1, 2)" }
+    test.expect(
+      ctx, head + f"let result = {invoke}\nprint (result.require(Int)?)\n",
+      status: 0, stdout: ["12"],
+    )?
+    for {arguments, diagnostic} in [
+      {arguments: "b: 2, a: 1", diagnostic: "check.named-arg"},
+      {arguments: "...{b: 2, a: 1}", diagnostic: "check.named-spread"},
+      {arguments: "@items", diagnostic: "check.call-splice"},
+    ] {
+      test.expect(ctx, head + f"let _ = value.call({arguments})\n", status: 2, stderr: [diagnostic])?
+    }
+  }
+}
+
 test test_pure_typed_callable_is_callable_from_pure_code {
   let scale: Scale = if true { triple } else { double }
   assert scale(5) == 15
