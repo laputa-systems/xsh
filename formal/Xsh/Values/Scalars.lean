@@ -1,4 +1,3 @@
-import Lean.Elab.Tactic.Omega
 import Init.Data.BitVec.Lemmas
 import Xsh.Foundation
 
