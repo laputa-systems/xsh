@@ -118,7 +118,7 @@ fn export_mismatch(
                 (Type::Callable(expected), LoweredValue::Callable(_)) => {
                     callable_export_mismatch(evaluator, value, expected.kind, &expected.sig, span)?
                 }
-                _ if super::value_matches_static_type(ValueView::Lowered(value), ty) => None,
+                _ if evaluator.module_value_matches(ValueView::Lowered(value), ty, span)? => None,
                 _ if matches!(value, LoweredValue::Callable(_)) => {
                     Some("the contract declares a value, the module exports a callable".to_string())
                 }
