@@ -635,6 +635,39 @@ print f"{first.value()} {unchanged.value()} {saved()} {checked_again.value()} {s
   assert output.stdout == "11 11 11 11 22\n", output.stdout
 }
 
+test test_module_reload_retains_nested_callable_exports { |ctx|
+  let root = test.temp_dir(ctx, name: "nested-module-reload")?
+  let leaf = fp"{root}/leaf.xsh"
+  let outer = fp"{root}/outer.xsh"
+  leaf.write(r"""##! First nested callable origin.
+let count = 10
+## Returns the captured value.
+export pure value() -> Int { count + 1 }
+""")
+  outer.write(f"""##! Module containing another module's callable.
+type Reader = module {{ export pure value() -> Int }}
+let leaf = module.load(p"{leaf}")?.require(Reader)?
+## Exposes a nested callable.
+export let callbacks = {{value: leaf.value}}
+""")
+  let replacement = r"""##! Second nested callable origin.
+let count = 20
+## Returns the captured value.
+export pure value() -> Int { count + 2 }
+"""
+  let output = test.expect(ctx, r"""type Callbacks = {value: pure() -> Int}
+type Plugin = module { export let callbacks: Callbacks }
+type Reader = module { export pure value() -> Int }
+let first = module.load(Path(args[0]))?.require(Plugin)?
+print f"before {first.callbacks.value()}"
+let leaf = Path(args[1])
+leaf.write(args[2])?
+let second = module.load(leaf)?.require(Reader)?
+print f"after {first.callbacks.value()} {second.value()}"
+""", status: 0, args: [outer, leaf, replacement], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "before 11\nafter 11 22\n", output.stdout
+}
+
 test test_module_reload_keeps_inflight_old_capture_values { |ctx|
   let root = test.temp_dir(ctx, name: "inflight-module-reload")?
   let plugin_path = fp"{root}/plugin.xsh"
