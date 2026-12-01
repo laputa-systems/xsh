@@ -103,7 +103,7 @@ export proc database_file(database: Str) [env] -> Result[Path, Error] {
 
 ## Report whether a native test host selected a fixture hosts database.
 export proc fixture_hosts_database() [env] -> Bool {
-  return applet.test_host() and e"XSH_HOSTS_FILE" is Ok(_)
+  return applet.test_host() and (env.get_or("XSH_HOSTS_FILE", "") ?? "") != ""
 }
 
 pure numeric_address(value: Str) -> Bool {
