@@ -11024,6 +11024,13 @@ impl<'a> FullDecoder<'a> {
                 "checked expression child type disagrees with its producer",
             ));
         }
+        if let Type::Union(members) = expected
+            && let Some(actual) = self.derive_checked_expression_type(instruction)?
+            && matches!(actual, Type::Unit | Type::Null | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Bool | Type::Str | Type::Bytes | Type::Regex | Type::Path)
+            && members.iter().any(|member| !member.contains_typed_callable() && actual.matches_expected(member))
+        {
+            return Ok(());
+        }
         match self.expression_view(instruction)? {
             schema::ExprView::Param(slot) => {
                 if matches!(expected, Type::Callable(_))
