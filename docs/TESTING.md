@@ -451,7 +451,9 @@ without `CAP_SYS_ADMIN`; the kernel still checks capabilities in the target user
 container gets no added capability and no device, and `/proc` stays masked and its system
 paths stay read-only. Three tests need an unmasked `/proc` (a `procfs` mount inside the new
 namespace, or credential transitions that depend on one), so they are declared outside every
-lane. A native file whose every test is declared outside the unprivileged lane is a reported gap
+lane. The private `lsipc` and `lslocks` cases run through
+`dev/util-linux/check.py parity`, which sets up their IPC, mount and PID namespaces.
+A native file whose every test is declared outside the unprivileged lane is a reported gap
 that names these scenarios, not a case. A single native file with only some tests outside the
 lane is incomplete, exit 2, whether it is requested by path or by `--case native-FILE`: planning
 reports the counts as unresolved scope and lists the scenarios that cover its root and namespace

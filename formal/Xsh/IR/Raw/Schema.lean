@@ -141,7 +141,7 @@ def instructionSchema : List TagSchema := [
   ⟨"StmtForRecord", 140, .stmt, [.recur "LoweredCompTarget", .word .expr, .block true (.many (.word .stmt)), .word .location]⟩,
   ⟨"StmtForStrLines", 141, .stmt, [.word .slot, .word .expr, .block true (.many (.word .stmt)), .word .location]⟩,
   ⟨"StmtScanLines", 142, .stmt, [.word .slot, .word .slot, .block false (.many (.seq [.recur "ScanCondition", .word .slot])), .word .location]⟩,
-  ⟨"StmtScanBytes", 143, .stmt, [.seq [.word .slot, .word .slot, .word .slot, .word .slot, .word .slot, .word .slot, .word .slot, .choice [0, 1] [.seq [], .seq []], .word .location]]⟩,
+  ⟨"StmtScanBytes", 143, .stmt, [.seq [.word .slot, .word .slot, .word .slot, .word .slot, .word .slot, .word .slot, .word .slot, .word .location]]⟩,
   ⟨"StmtPrint", 144, .stmt, [.block false (.many (.word .expr)), .choice [0, 1] [.seq [], .seq []], .choice [0, 1] [.seq [], .seq []], .choice [0, 1] [.seq [], .seq []], .word .location]⟩,
   ⟨"StmtRun", 148, .stmt, [.word .expr, .choice [0, 1] [.seq [], .seq []]]⟩,
   ⟨"StmtLoop", 149, .stmt, [.block true (.many (.word .stmt))]⟩,

@@ -1539,7 +1539,7 @@ impl Checker {
                     if is_builtin_or_standard_record_type_name(def.name.as_str()) {
                         self.error(
                             span,
-                            "type name conflicts with a built-in type",
+                            &format!("type name `{}` conflicts with a built-in type", def.name),
                             DiagnosticCode::CheckDuplicateName,
                         );
                     }
@@ -1760,7 +1760,7 @@ impl Checker {
                     if is_builtin_or_standard_record_type_name(def.name.as_str()) {
                         self.error(
                             span,
-                            "type name conflicts with a built-in type",
+                            &format!("type name `{}` conflicts with a built-in type", def.name),
                             DiagnosticCode::CheckDuplicateName,
                         );
                     }

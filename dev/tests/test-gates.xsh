@@ -1526,7 +1526,7 @@ test test_a_partly_excluded_native_module_is_reported_with_counts_and_its_scenar
   var excluded: List[Str] = [@gate_lane.root_tests, @gate_lane.namespace_tests]
   for exclusion in gate_lane.lane_exclusions { excluded += exclusion.tests }
   let cases = [
-    {applet: "lslocks", scenarios: ["lane/namespace-native"]},
+    {applet: "lslocks", scenarios: []},
     {applet: "chroot", scenarios: ["lane/root-native"]},
     {applet: "lsns", scenarios: ["lane/namespace-native"]},
     {applet: "unshare", scenarios: ["lane/namespace-native"]},

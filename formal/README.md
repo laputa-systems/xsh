@@ -1373,9 +1373,11 @@ that `try` does not capture. The witnesses match the verification binary:
 callable value, `let pick: Op = sub`, is called by name with the callee's own
 result, so `pick(7, 2)` and `pick(right: 2, left: 7)` give `5 5`; `[sub][0].call(7, 2)?`
 gives `5`, and `call(1, 2, 7)` and `call(1)` fail with `expected 2 arguments,
-found 3` and `found 1`, escaping `try`. Rust does not compile a named argument
-to a dynamic `.call` and rejects a spread or splice there, where SPEC 6.3
-allows named arguments; the machine follows the SPEC. A mutant for each check
+found 3` and `found 1`, escaping `try`. SPEC 6.3 limits an erased `.call` with
+an unknown signature to ordinary positional arguments. The checker rejects
+named arguments, record spreads and splices at that boundary. The
+proof model's binder also accepts those forms with the callee available.
+A mutant for each check
 (dropping unknown labels, keeping the first of two, `null` for a missing
 parameter, dropping extra arguments) is rejected. Constructors take their
 arguments, puns and `...base` spreads through the same `threadArguments`.
