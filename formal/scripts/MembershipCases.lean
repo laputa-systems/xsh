@@ -14,16 +14,19 @@ def boundedZeroTen : Xsh.Validation.BoundedSpec :=
 def boundedOneFive : Xsh.Validation.BoundedSpec :=
   ⟨.uint, 1, 5, by decide, by simp only [Xsh.Validation.IntegerBase.accepts]; (try unfold signed64Min); unfold signed64Limit; omega, by simp only [Xsh.Validation.IntegerBase.accepts]; (try unfold signed64Min); unfold signed64Limit; omega⟩
 
+def intSignature : TypeVariableFreeTerm 0 String String .signature :=
+  .signature .pure .argumentsEmpty (.primitive .integer)
+
 def world : MembershipWorld String Unit Unit where
-  entryFields := fun _ => []
-  stream := fun _ _ => False
-  callable := fun _ _ => False
+  entryFields := fun _ => [("name", .scalar (.string "a"))]
+  stream := fun _ _ => True
+  callable := fun _ _ => True
   scheme := fun _ _ => False
   generic := fun _ _ => False
 
 def contracts : ContractDecisions world where
-  stream := fun _ _ => isFalse (fun ⟨_, retained, _⟩ => retained)
-  callable := fun _ _ => isFalse (fun ⟨_, retained, _⟩ => retained)
+  stream := fun _ type => isTrue ⟨type, trivial, .refl type⟩
+  callable := fun _ type => isTrue ⟨type, trivial, .refl type⟩
   scheme := fun _ _ => isFalse id
   generic := fun _ _ => isFalse id
 
@@ -55,7 +58,17 @@ def types : List (String × T) := [
   ("result-list-int-str", .result (.list (.primitive .integer)) (.primitive .string)),
   ("union-list-map", .union (.list (.primitive .integer)) (.map (.primitive .string) (.primitive .integer)) .membersEmpty),
   ("bounded-int-0-10", .boundedInteger boundedZeroTen), ("bounded-uint-1-5", .boundedInteger boundedOneFive),
-  ("list-bounded-0-10", .list (.boundedInteger boundedZeroTen))]
+  ("list-bounded-0-10", .list (.boundedInteger boundedZeroTen)),
+  ("status", .primitive .status), ("dynamic-module", .primitive .dynamicModule),
+  ("environment-paths", .primitive .environmentPaths),
+  ("list-path", .list (.primitive .path)), ("nonempty-path", .nonEmpty (.primitive .path)),
+  ("module-x", .module .open (.exportValue "x" .required (.primitive .integer) .exportsEmpty)),
+  ("module-exact-x", .module .exact (.exportValue "x" .required (.primitive .integer) .exportsEmpty)),
+  ("module-optional-y", .module .exact (.exportValue "y" .optional (.primitive .integer) .exportsEmpty)),
+  ("module-generic-pure", .module .open (.exportGenericCallable "f" .required .pure .exportsEmpty)),
+  ("record-name-str", .record (.rowField "name" (.primitive .string) .rowEmpty)),
+  ("callable-int", .callable intSignature), ("scheme-decl", .schemeCallable "decl"),
+  ("stream-int", .stream (.primitive .integer)), ("function-pure", .functionClass .pure)]
 
 def values : List (String × V) := [
   ("null", .scalar .null), ("bool", .scalar (.boolean true)),
@@ -96,7 +109,19 @@ def values : List (String × V) := [
   ("ok-list-wrong", .ok (.list [.scalar (.string "a")])),
   ("five", .scalar (.integer intFive)), ("ten", .scalar (.integer intTen)),
   ("eleven", .scalar (.integer intEleven)),
-  ("list-five", .list [.scalar (.integer intFive)]), ("list-eleven", .list [.scalar (.integer intEleven)])]
+  ("list-five", .list [.scalar (.integer intFive)]), ("list-eleven", .list [.scalar (.integer intEleven)]),
+  ("status-ok", .status ⟨true, .exit, some intZero, []⟩),
+  ("status-failed", .status ⟨false, .signal, some intOne, []⟩),
+  ("module-x", .module ⟨()⟩ [("x", .scalar (.integer intOne))]),
+  ("module-y", .module ⟨()⟩ [("y", .scalar (.integer intOne))]),
+  ("module-empty", .module ⟨()⟩ []),
+  ("module-x-y", .module ⟨()⟩ [("x", .scalar (.integer intOne)), ("y", .scalar (.integer intOne))]),
+  ("env-paths", .environmentPaths [⟨[97], by decide⟩]),
+  ("env-paths-empty", .environmentPaths []),
+  ("fs-entry", .filesystemEntry ⟨()⟩),
+  ("callable-pure", .callable ⟨()⟩ .pure),
+  ("callable-procedure", .callable ⟨()⟩ .procedure),
+  ("stream", .stream ⟨()⟩)]
 
 def main : IO Unit := do
   let out ← IO.getStdout

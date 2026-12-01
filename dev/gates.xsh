@@ -528,7 +528,7 @@ export pure areas_for(changed_path: Str) -> Result[List[Area], Error] {
   return [Docs, Api] when changed_path.starts_with("docs/snippets/api/")
   return [Docs] when changed_path.starts_with("docs/")
   return [Examples] when changed_path.starts_with("examples/")
-  return [Formal] when changed_path in ["formal/coverage.json", "formal/Xsh/IR/Raw/Schema.lean", "formal/Xsh/IR/Raw/Exported.lean", "formal/Xsh/IR/Raw/ExportedFeatures.lean"]
+  return [Formal] when changed_path in ["formal/coverage.json", "formal/Xsh/IR/Raw/Schema.lean", "formal/Xsh/IR/Raw/Exported.lean", "formal/Xsh/IR/Raw/ExportedFeatures.lean", "formal/README.md"] or changed_path.starts_with("formal/scripts/") or changed_path.starts_with("formal/tests/")
   return [Core] when changed_path.starts_with("core/")
   return [Showcase] when changed_path.starts_with("showcase/")
   return [Automation] when changed_path.starts_with("dev/") or changed_path.starts_with("tools/") or changed_path == "Makefile"

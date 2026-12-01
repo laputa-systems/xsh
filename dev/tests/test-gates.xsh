@@ -579,6 +579,9 @@ test test_changed_paths_select_and_deduplicate_their_verification_owners {
   assert gates.areas_for("examples/sqlite-settings.xsh")? == [gates.Examples]
   assert gates.areas_for("formal/coverage.json")? == [gates.Formal]
   assert gates.areas_for("formal/Xsh/IR/Raw/Exported.lean")? == [gates.Formal]
+  assert gates.areas_for("formal/README.md")? == [gates.Formal]
+  assert gates.areas_for("formal/scripts/MembershipCases.lean")? == [gates.Formal]
+  assert gates.areas_for("formal/tests/inventory/test_check_inventory.py")? == [gates.Formal]
   let baseline = gates.select(["dev/ratchets.json"])?
   assert baseline.areas.is_empty()
   assert baseline.native_files == ["dev/tests/test-source-metrics.xsh", "dev/tests/test-ratchets.xsh"]
