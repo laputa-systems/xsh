@@ -64,13 +64,14 @@ impl Checker {
             Ok(()) => true,
             Err(crate::sema::constraints::ConversionConstraintError::Invalid { .. }) => false,
             Err(error) => {
-                let message = match error {
-                    crate::sema::constraints::ConversionConstraintError::Resolution(crate::sema::constraints::ConstraintResolutionError::ForeignVariable) => "conversion operand belongs to another inference problem",
-                    crate::sema::constraints::ConversionConstraintError::Resolution(crate::sema::constraints::ConstraintResolutionError::TypeDepth) => "conversion operand exceeds the supported nesting depth",
-                    crate::sema::constraints::ConversionConstraintError::Incompatible => "value conversion requirements have no common input type",
+                let (message, code) = match error {
+                    crate::sema::constraints::ConversionConstraintError::Resolution(crate::sema::constraints::ConstraintResolutionError::ForeignVariable) => ("conversion operand belongs to another inference problem", DiagnosticCode::CheckLocalInference),
+                    crate::sema::constraints::ConversionConstraintError::Resolution(crate::sema::constraints::ConstraintResolutionError::TypeDepth) => ("conversion operand exceeds the supported nesting depth", DiagnosticCode::CheckLocalInference),
+                    crate::sema::constraints::ConversionConstraintError::Resolution(crate::sema::constraints::ConstraintResolutionError::TypeSize) => ("conversion operand exceeds the supported size", DiagnosticCode::CheckTypeSize),
+                    crate::sema::constraints::ConversionConstraintError::Incompatible => ("value conversion requirements have no common input type", DiagnosticCode::CheckLocalInference),
                     crate::sema::constraints::ConversionConstraintError::Invalid { .. } => unreachable!(),
                 };
-                self.error(span, message, DiagnosticCode::CheckLocalInference);
+                self.error(span, message, code);
                 true
             }
         }

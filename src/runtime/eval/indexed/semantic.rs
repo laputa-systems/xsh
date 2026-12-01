@@ -51,8 +51,8 @@ impl ModuleExportHeader {
     }
 }
 
-const MAX_SEMANTIC_TYPE_DEPTH: usize = 256;
-const MAX_SEMANTIC_TYPE_MATERIALIZATION_WORK: usize = 100_000;
+const MAX_SEMANTIC_TYPE_DEPTH: usize = crate::sema::constraints::MAX_TYPE_DEPTH;
+const MAX_SEMANTIC_TYPE_MATERIALIZATION_WORK: usize = crate::sema::constraints::MAX_TYPE_SIZE;
 
 pub(super) struct TypeMaterializationBudget {
     expanded_nodes: usize,
@@ -64,8 +64,8 @@ impl Default for TypeMaterializationBudget {
 }
 
 impl TypeMaterializationBudget {
-    pub(super) fn with_additional_work(additional: usize) -> Self {
-        Self { expanded_nodes: 0, limit: MAX_SEMANTIC_TYPE_MATERIALIZATION_WORK.saturating_add(additional) }
+    pub(super) fn with_limit(limit: usize) -> Self {
+        Self { expanded_nodes: 0, limit }
     }
 
     fn enter(&mut self, depth: usize) -> Result<(), IrVerifyError> {

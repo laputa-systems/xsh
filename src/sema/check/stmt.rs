@@ -4393,11 +4393,12 @@ impl Checker {
     pub(super) fn resolve_iteration_source_type(&mut self, ty: Type, span: Span) -> Result<Type, ()> {
         if !ty.contains_inference() { return Ok(ty); }
         self.type_constraints.resolve(&ty).map_err(|error| {
-            let message = match error {
-                crate::sema::constraints::ConstraintResolutionError::ForeignVariable => "iteration source type belongs to another inference problem",
-                crate::sema::constraints::ConstraintResolutionError::TypeDepth => "iteration source type exceeds the supported nesting depth",
+            let (message, code) = match error {
+                crate::sema::constraints::ConstraintResolutionError::ForeignVariable => ("iteration source type belongs to another inference problem", DiagnosticCode::CheckLocalInference),
+                crate::sema::constraints::ConstraintResolutionError::TypeDepth => ("iteration source type exceeds the supported nesting depth", DiagnosticCode::CheckLocalInference),
+                crate::sema::constraints::ConstraintResolutionError::TypeSize => ("iteration source type exceeds the supported size", DiagnosticCode::CheckTypeSize),
             };
-            self.error(span, message, DiagnosticCode::CheckLocalInference);
+            self.error(span, message, code);
         })
     }
 

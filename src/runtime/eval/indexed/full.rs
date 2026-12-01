@@ -14251,7 +14251,7 @@ impl<'a> FullDecoder<'a> {
         self.derive_checked_field_type(instruction).map(Some)
     }
 
-    const BINDING_PATH_STEP_LIMIT: usize = 257;
+    const BINDING_PATH_STEP_LIMIT: usize = crate::sema::constraints::MAX_TYPE_DEPTH + 1;
 
     fn checked_binding_path(
         &self,
@@ -51316,7 +51316,7 @@ pure apply_nested_write(container: Outer, n: Int) -> Int {
             "the intermediate field retains both optional boundaries");
         assert_eq!(decoder.derive_checked_expression_type(holder_read.raw() as usize).unwrap().as_ref(),
             inner_fields.get(&Name::intern("holder")), "the later field retains its stored optional type");
-        let bound = 1764 + program.store.semantic.type_count() * crate::sema::constraints::MAX_TYPE_DEPTH;
+        let bound = 1764 + program.store.semantic.type_count() * crate::sema::constraints::MAX_TYPE_SIZE;
         let mut budget = verify_schemes::SchemeInstantiationBudget::new(&program.store);
         assert!(budget.charge(bound).is_ok(), "the fixture's work bound covers its type pool");
         assert!(budget.charge(1).is_err(), "the fixture's work bound is exactly that size");

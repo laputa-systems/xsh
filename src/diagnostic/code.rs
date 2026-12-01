@@ -469,6 +469,7 @@ diagnostic_codes! {
         CheckTypeArity = "check.type-arity", error, "Reject a generic type used with the wrong number of type arguments";
         CheckTypeMismatch = "check.type-mismatch", error, "Reject a value whose type does not match the expected type";
         CheckTypeParameters = "check.type-parameters", error, "Reject duplicate, reserved, or unsupported type parameters";
+        CheckTypeSize = "check.type-size", error, "Reject a type whose expanded size exceeds the supported limit";
         CheckUndefinedName = "check.undefined-name", error, "Reject assignment to a name that was never declared with `let` or `var`";
         CheckUnknownEnvNamespace = "check.unknown-env-namespace", error, "Reject an unknown `env` namespace";
         CheckUnknownField = "check.unknown-field", error, "Reject access to a field or export that the known type does not have";

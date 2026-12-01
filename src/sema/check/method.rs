@@ -87,6 +87,10 @@ impl Checker {
                 self.error(span, "host inference exceeds the type depth limit", DiagnosticCode::CheckLocalInference);
                 Type::Invalid
             }
+            crate::sema::constraints::ConstraintResolutionError::TypeSize => {
+                self.error(span, "host inference exceeds the supported size", DiagnosticCode::CheckTypeSize);
+                Type::Invalid
+            }
         }
     }
 

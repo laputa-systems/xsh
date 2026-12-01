@@ -160,3 +160,69 @@ test test_checker_too_deep_inferred_type_is_reported_as_nesting_depth { |ctx|
   let ran = test.expect(ctx, source, status: 2, stderr: ["exceeds the supported nesting depth"])?
   assert "stream return provenance" not in ran.stderr, ran.stderr
 }
+
+test wide_shared_types_obey_the_type_size_limit { |ctx|
+  test.expect(
+    ctx,
+    r"""type Leaf = {f0: Int, f1: Int, f2: Int, f3: Int, f4: Int, f5: Int, f6: Int, f7: Int, f8: Int, f9: Int, f10: Int, f11: Int, f12: Int, f13: Int, f14: Int, f15: Int}
+type L1 = {a0: Leaf, a1: Leaf, a2: Leaf, a3: Leaf}
+type L2 = {a0: L1, a1: L1, a2: L1, a3: L1}
+type L3 = {a0: L2, a1: L2, a2: L2, a3: L2}
+type L4 = {a0: L3, a1: L3, a2: L3, a3: L3}
+pure id(x: List[L4]) -> Int { x.len() }
+let xs: List[L4] = []
+print (id(xs))
+""",
+    status: 0,
+    stdout: ["0\n"],
+  )?
+  test.expect(
+    ctx,
+    r"""type Leaf = {f0: Int, f1: Int, f2: Int, f3: Int, f4: Int, f5: Int, f6: Int, f7: Int, f8: Int, f9: Int, f10: Int, f11: Int, f12: Int, f13: Int, f14: Int, f15: Int}
+type L1 = {a0: Leaf, a1: Leaf, a2: Leaf, a3: Leaf}
+type L2 = {a0: L1, a1: L1, a2: L1, a3: L1}
+type L3 = {a0: L2, a1: L2, a2: L2, a3: L2}
+type L4 = {a0: L3, a1: L3, a2: L3, a3: L3}
+type L5 = {a0: L4, a1: L4, a2: L4, a3: L4}
+type L6 = {a0: L5, a1: L5, a2: L5, a3: L5}
+pure id(x: List[L6]) -> Int { x.len() }
+let xs: List[L6] = []
+print (id(xs))
+""",
+    status: 2,
+    stderr: ["check.type-size"],
+  )?
+}
+
+test wide_type_size_boundary_checks_and_rejects { |ctx|
+  let at_limit = [f"f{index}: Int" for index in range(0, 65535)].join(", ")
+  let accepted = test.expect(
+    ctx,
+    f"type Wide = {{{at_limit}}}\npure id(a: Wide, b: Wide) -> Int {{ 0 }}\n",
+    status: 0,
+  )?
+  assert accepted.stdout == "", accepted.stdout
+  let over_limit = [f"f{index}: Int" for index in range(0, 65536)].join(", ")
+  test.expect(
+    ctx,
+    f"type Wide = {{{over_limit}}}\npure id(x: Wide) -> Int {{ 0 }}\n",
+    status: 2,
+    stderr: ["check.type-size"],
+  )?
+}
+
+test inferred_wide_record_types_obey_the_type_size_limit { |ctx|
+  var definitions = "type L0 = {f0: Int, f1: Int, f2: Int, f3: Int, f4: Int, f5: Int, f6: Int, f7: Int, f8: Int, f9: Int, f10: Int, f11: Int, f12: Int, f13: Int, f14: Int, f15: Int}\n"
+  for level in range(1, 6) {
+    definitions += f"type L{level} = {{a0: L{level - 1}, a1: L{level - 1}, a2: L{level - 1}, a3: L{level - 1}}}\n"
+  }
+  let names = [f"v{index}" for index in range(0, 15)]
+  let parameters = [f"{name}: L5" for name in names].join(", ")
+  let fields = [f"{name}: {name}" for name in names].join(", ")
+  test.expect(
+    ctx,
+    f"{definitions}pure wide({parameters}) -> Int {{ let _ = {{{fields}}}\n  0 }}\n",
+    status: 2,
+    stderr: ["check.type-size"],
+  )?
+}

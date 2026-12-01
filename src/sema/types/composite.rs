@@ -74,22 +74,26 @@ impl<T: fmt::Debug> fmt::Debug for Composite<T> {
 /// deepest node below the type, one level per `Type::for_each_child` step.
 /// `resolve_height` counts levels as constraint resolution does, which puts a
 /// module's callable export parameters and returns two levels below it.
+/// `node_count` is the size of the type expanded as a tree: a shared node
+/// contributes its own cached count once per reference.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct TypeSummary {
     pub inference: bool,
     pub scheme_callable: bool,
     pub walk_height: usize,
     pub resolve_height: usize,
+    pub node_count: usize,
 }
 
 impl TypeSummary {
-    const LEAF: Self = Self { inference: false, scheme_callable: false, walk_height: 0, resolve_height: 0 };
+    const LEAF: Self = Self { inference: false, scheme_callable: false, walk_height: 0, resolve_height: 0, node_count: 1 };
 
     fn include(&mut self, below: Self, walk: usize, resolve: usize) {
         self.inference |= below.inference;
         self.scheme_callable |= below.scheme_callable;
         self.walk_height = self.walk_height.max(walk + below.walk_height);
         self.resolve_height = self.resolve_height.max(resolve + below.resolve_height);
+        self.node_count = self.node_count.saturating_add(below.node_count);
     }
 }
 
@@ -147,7 +151,7 @@ fn complete(mut pending: Vec<&Type>) {
 }
 
 fn local_summary<'a>(root: &'a Type, uncached: &mut Vec<&'a Type>) -> Option<TypeSummary> {
-    let mut summary = TypeSummary::LEAF;
+    let mut summary = TypeSummary { node_count: 0, ..TypeSummary::LEAF };
     let mut stack: SummaryStack<'a> = SmallVec::new();
     visit_node(root, 0, 0, &mut summary, &mut stack);
     while let Some((ty, walk, resolve)) = stack.pop() {
@@ -173,6 +177,7 @@ fn visit_node<'a>(
 ) {
     summary.walk_height = summary.walk_height.max(walk);
     summary.resolve_height = summary.resolve_height.max(resolve);
+    summary.node_count = summary.node_count.saturating_add(1);
     match ty {
         Type::Inference(_) => summary.inference = true,
         Type::SchemeCallable(_) => summary.scheme_callable = true,
@@ -217,9 +222,9 @@ mod tests {
     fn summary_reports_inference_and_heights_through_wrappers() {
         SymbolOwner::new().with_current(|| {
             let plain = record(vec![("a", Type::List(Box::new(Type::Int)))]);
-            assert_eq!(plain.summary(), TypeSummary { inference: false, scheme_callable: false, walk_height: 2, resolve_height: 2 });
+            assert_eq!(plain.summary(), TypeSummary { inference: false, scheme_callable: false, walk_height: 2, resolve_height: 2, node_count: 3 });
             let nested = Type::Optional(Box::new(record(vec![("a", record(vec![("b", variable())]))])));
-            assert_eq!(nested.summary(), TypeSummary { inference: true, scheme_callable: false, walk_height: 3, resolve_height: 3 });
+            assert_eq!(nested.summary(), TypeSummary { inference: true, scheme_callable: false, walk_height: 3, resolve_height: 3, node_count: 4 });
         });
     }
 
@@ -260,6 +265,7 @@ mod tests {
             for _ in 0..200 { ty = record(vec![("left", ty.clone()), ("right", ty)]); }
             let summary = ty.summary();
             assert_eq!(summary.walk_height, 200);
+            assert_eq!(summary.node_count, usize::MAX);
             assert!(!summary.inference);
         });
     }
@@ -269,7 +275,9 @@ mod tests {
         SymbolOwner::new().with_current(|| {
             let mut ty = Type::Int;
             for _ in 0..100_000 { ty = record(vec![("next", ty)]); }
-            assert_eq!(ty.summary().walk_height, 100_000);
+            let summary = ty.summary();
+            assert_eq!(summary.walk_height, 100_000);
+            assert_eq!(summary.node_count, 100_001);
             while let Type::Record(fields) = ty {
                 let mut fields = Composite::unwrap_or_clone(fields);
                 ty = fields.pop_first().map_or(Type::Int, |(_, next)| next);

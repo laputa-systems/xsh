@@ -27,11 +27,12 @@ impl Checker {
         match self.type_constraints.require_map_key(element, span) {
             Ok(()) => {}
             Err(crate::sema::constraints::MapKeyConstraintError::Resolution(error)) => {
-                let message = match error {
-                    crate::sema::constraints::ConstraintResolutionError::ForeignVariable => "Set element inference does not belong to this checking problem",
-                    crate::sema::constraints::ConstraintResolutionError::TypeDepth => "Set element inference exceeds the supported nesting depth",
+                let (message, code) = match error {
+                    crate::sema::constraints::ConstraintResolutionError::ForeignVariable => ("Set element inference does not belong to this checking problem", DiagnosticCode::CheckLocalInference),
+                    crate::sema::constraints::ConstraintResolutionError::TypeDepth => ("Set element inference exceeds the supported nesting depth", DiagnosticCode::CheckLocalInference),
+                    crate::sema::constraints::ConstraintResolutionError::TypeSize => ("Set element inference exceeds the supported size", DiagnosticCode::CheckTypeSize),
                 };
-                self.error(span, message, DiagnosticCode::CheckLocalInference);
+                self.error(span, message, code);
             }
             Err(crate::sema::constraints::MapKeyConstraintError::Invalid(actual)) => {
                 self.error(span, &format!("Set elements require Str, Int, UInt, Bool, Bytes, Path, or Duration, not {actual}"), DiagnosticCode::CheckSetElementType);

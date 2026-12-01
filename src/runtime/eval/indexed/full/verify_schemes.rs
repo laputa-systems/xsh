@@ -242,8 +242,12 @@ impl SchemeInstantiationBudget {
             remaining: scheme_type_work_limit(store)
                 .saturating_add(store.tags.len().saturating_mul(PRODUCER_WORK_PER_INSTRUCTION))
                 .saturating_add(store.extra.len())
-                .saturating_add(store.semantic.type_count().saturating_mul(crate::sema::constraints::MAX_TYPE_DEPTH)),
-            semantic_types: TypeMaterializationBudget::with_additional_work(store.tags.len().saturating_mul(SEMANTIC_TYPE_WORK_PER_INSTRUCTION)),
+                .saturating_add(store.semantic.type_count().saturating_mul(crate::sema::constraints::MAX_TYPE_SIZE)),
+            semantic_types: TypeMaterializationBudget::with_limit(
+                crate::sema::constraints::MAX_TYPE_SIZE
+                    .saturating_mul(store.semantic.type_count().max(1))
+                    .saturating_add(store.tags.len().saturating_mul(SEMANTIC_TYPE_WORK_PER_INSTRUCTION)),
+            ),
         }
     }
 
