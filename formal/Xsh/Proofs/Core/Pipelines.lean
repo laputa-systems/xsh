@@ -65,12 +65,47 @@ theorem structured_pipelines [DecidableEq Declaration] {world : World Declaratio
             | some (index, some _), some 0 => closePipeline machine.context (evalExpr machine fuel) (handlerScope machine fuel)
                 (pipelineSplit stages).2.2 (.list []) (after.consume index)
             | some (index, some (closure, supplied)), _ =>
+              match (pipelineSplit stages).2.2 with
+              | .reducedBy mode flag parameter body =>
+                if (liveSplit prepared).2.isEmpty && explicit.isNone then
+                  (evalExpr machine fuel after flag).bind fun chosen ready =>
+                    match chosen.eraseNominal with
+                    | .scalar (.boolean true) =>
+                      (gathered ready index (invokeSupplied machine (evalExpr machine fuel) (callBlock machine fuel)
+                        { ready with
+                          streams := ready.streams.set index (.gathering [])
+                          consumers := { sinkConsumer ready index with
+                            stages := (liveSplit prepared).1
+                            limit := limit
+                            keyed := some (machine.context.spelling mode, parameter, body) } :: ready.consumers }
+                        closure supplied)).bind fun out last => finishKeyed machine.context (machine.context.spelling mode) out last
+                    | _ => .exec .unsupported
+                else
+                  (gathered after index (invokeSupplied machine (evalExpr machine fuel) (callBlock machine fuel)
+                    { after with
+                      streams := after.streams.set index (.gathering [])
+                      consumers := { sinkConsumer after index with
+                        stages := (liveSplit prepared).1
+                        limit := if (liveSplit prepared).2.isEmpty then limit else none } :: after.consumers }
+                    closure supplied)).bind fun out last =>
+                    (match listValues out with
+                      | some items => runSegments machine.context (evalExpr machine fuel) (handlerScope machine fuel) (stageItems machine fuel)
+                          ((liveSplit prepared).2.length + 1) last (liveSplit prepared).2 limit items
+                      | none => .exec .stuck).bind fun rest final =>
+                      closePipeline machine.context (evalExpr machine fuel) (handlerScope machine fuel) (pipelineSplit stages).2.2 rest final
+              | _ =>
               (gathered after index (invokeSupplied machine (evalExpr machine fuel) (callBlock machine fuel)
                   { after with
                     streams := after.streams.set index (.gathering [])
                     consumers := { sinkConsumer after index with
                       stages := (liveSplit prepared).1
-                      limit := if (liveSplit prepared).2.isEmpty then limit else none } ::
+                      limit := if (liveSplit prepared).2.isEmpty then limit else none
+                      extrema := if (liveSplit prepared).2.isEmpty && explicit.isNone then
+                        match (pipelineSplit stages).2.2 with
+                        | .minimum => some false
+                        | .maximum => some true
+                        | _ => none
+                        else none } ::
                       after.consumers }
                   closure supplied)).bind fun out last =>
                 (match listValues out with
@@ -761,3 +796,465 @@ theorem early_batch_limit_rejected :
 end Witness
 
 end Xsh.Proofs.Core.Pipelines
+
+namespace Xsh.Proofs.Core.Extrema
+
+open Xsh.Values Xsh.Values.FloatOps Xsh.Core Xsh.Semantics.CoreControl
+open Xsh.Proofs.Core.EvalStatements.Witness
+
+abbrev V := Value Unit Unit Unit
+
+def f (bits : FloatBits) : V := .scalar (.float bits)
+def i (value : IntValue) : V := .scalar (.integer value)
+def t (value : String) : V := .scalar (.string value)
+def pair (value : V) : V := .record [("key", t "all"), ("value", value)]
+
+def selectedFloat : Except String V → Option Nat
+  | .ok (.scalar (.float bits)) => some bits.val
+  | _ => none
+
+def selectedInt : Except String V → Option Int
+  | .ok (.scalar (.integer value)) => some value.val
+  | _ => none
+
+def selectedRecordFloat : Except String V → Option Nat
+  | .ok (.record [("v", .scalar (.float bits))]) => some bits.val
+  | _ => none
+
+def failure : Except String V → Option String
+  | .error message => some message
+  | _ => none
+
+def reducedFloat : Option (Except String (List (MapKey × V))) → Option Nat
+  | some (.ok [(.string "all", .scalar (.float bits))]) => some bits.val
+  | _ => none
+
+def reducedFailure : Option (Except String (List (MapKey × V))) → Option String
+  | some (.error message) => some message
+  | _ => none
+
+def one : IntValue := ⟨1, by decide⟩
+def nine : IntValue := ⟨9, by decide⟩
+
+theorem singleton_nan_and_nested_nan_rejected :
+    failure (extremum false (f floatQuietNaN) []) = some "min/max cannot order NaN" ∧
+    failure (extremum true (.record [("v", f floatQuietNaN)]) []) = some "min/max cannot order NaN" ∧
+    reducedFailure (reduceByText context "min" [] [pair (f floatQuietNaN)]) = some "min/max cannot order NaN" := by
+  decide +kernel
+
+theorem scalar_order_and_first_ties :
+    selectedInt (extremum false (i nine) [i one]) = some 1 ∧
+    selectedInt (extremum true (i one) [i nine]) = some 9 ∧
+    selectedFloat (extremum false (f floatFifth) [f floatTenth]) = some floatTenth.val ∧
+    selectedFloat (extremum true (f floatNegativeZero) [f floatPositiveZero]) = some floatNegativeZero.val ∧
+    selectedFloat (extremum false (f floatPositiveZero) [f floatNegativeZero]) = some floatPositiveZero.val ∧
+    reducedFloat (reduceByText context "max" [] [pair (f floatNegativeZero), pair (f floatPositiveZero)]) = some floatNegativeZero.val := by
+  decide +kernel
+
+theorem records_and_incomparable_items :
+    selectedRecordFloat (extremum false (.record [("v", f floatFifth)]) [.record [("v", f floatTenth)]]) = some floatTenth.val ∧
+    failure (extremum false (i one) [t "a"]) = some "min/max cannot compare Int and Str" ∧
+    failure (extremum false (.record [("v", i one)]) [.record [("v", t "a")]]) = some "min/max cannot compare Int and Str" ∧
+    reducedFailure (reduceByText context "min" [] [pair (i one), pair (t "a")]) = some "min/max cannot compare Int and Str" ∧
+    failure (extremum false (.list [i one]) []) = some "min/max cannot order List" := by
+  decide +kernel
+
+def duration (millis : DurationValue) : V := .scalar (.duration millis)
+def selectedDuration : Except String V → Option Nat
+  | .ok (.scalar (.duration value)) => some value.val
+  | _ => none
+
+def sortedValues : Option (List (V × V)) → Option (List Int)
+  | some values => values.mapM fun
+    | (_, .scalar (.integer value)) => some value.val
+    | _ => none
+  | none => none
+
+theorem duration_infinity_and_record_field_order :
+    selectedDuration (extremum false (duration ⟨9, by decide⟩) [duration ⟨1, by decide⟩]) = some 1 ∧
+    selectedFloat (extremum true (f floatNegativeInfinity) [f floatPositiveInfinity]) = some floatPositiveInfinity.val ∧
+    failure (extremum false
+      (.record [("z", i one), ("a", i one)])
+      [.record [("a", i nine), ("z", t "a")]]) = some "min/max cannot compare Int and Str" := by
+  constructor
+  · decide +kernel
+  constructor
+  · decide +kernel
+  · decide +kernel
+
+theorem sort_and_empty_keyed_controls :
+    sortedValues (sortByKeys context [(i nine, i nine), (i one, i one)]) = some [1, 9] ∧
+    (match reduceByText context "min" [] [] with | some (.ok []) => true | _ => false) = true := by
+  decide +kernel
+
+end Xsh.Proofs.Core.Extrema
+
+namespace Xsh.Proofs.Core.Extrema
+
+open Xsh.Values Xsh.Core Xsh.Semantics.CoreControl
+
+def nested (value : V) : V := .record [("outer", .record [("inner", value)])]
+
+theorem nested_records_and_late_field_rejection :
+    failure (extremum false (nested (i one)) [nested (t "a")]) = some "min/max cannot compare Int and Str" ∧
+    failure (extremum false (nested (f floatQuietNaN)) []) = some "min/max cannot order NaN" ∧
+    (match extremum false
+      (.record [("z", i nine), ("a", i one)])
+      [.record [("a", i nine), ("z", i one)]] with
+      | .ok (.record [("z", _), ("a", _)]) => true | _ => false) = true := by
+  constructor
+  · decide +kernel
+  constructor
+  · decide +kernel
+  · decide +kernel
+
+end Xsh.Proofs.Core.Extrema
+
+namespace Xsh.Proofs.Core.Extrema
+
+open Xsh.Semantics.CoreControl Xsh.Semantics.CoreWorld Xsh.Semantics.CoreEval Xsh.Semantics.Environments
+open Xsh.Proofs.Core.Env.Witness Xsh.Proofs.Core.EvalStatements.Witness
+
+def sampleFrame : Frame witnessWorld :=
+  Frame.ofScope ⟨emptyLexicalEnvironment, []⟩ (fun _ => none) [] none ⟨0, [], none⟩
+
+def describedContext : Context Unit Unit Unit :=
+  { context with errors := { context.errors with
+    described := fun kind message => .record [("kind", t kind), ("message", t message)] } }
+
+def terminalError : Valued witnessWorld → Option (String × String)
+  | .exec (.failed (.runtime (.record [("kind", .scalar (.string kind)), ("message", .scalar (.string message))])) _) => some (kind, message)
+  | _ => none
+
+theorem terminal_reports_runtime_error_and_empty_result :
+    terminalError (finishPipeline describedContext .minimum (.list [f Xsh.Values.floatQuietNaN]) sampleFrame) =
+      some ("unordered-extrema", "min/max cannot order NaN") ∧
+    (match finishPipeline describedContext .maximum (.list []) sampleFrame with
+      | .value (.err (.scalar (.string "stream was empty"))) _ => true | _ => false) = true := by
+  decide +kernel
+
+end Xsh.Proofs.Core.Extrema
+
+namespace Xsh.Proofs.Core.ExtremaLive
+
+open Xsh.Values Xsh.Core Xsh.Semantics.CoreControl Xsh.Semantics.CoreEval
+open Xsh.Semantics.Environments Xsh.Semantics.CoreStatements Xsh.Semantics.CoreWorld
+open Xsh.Proofs.Core.Control.Witness Xsh.Proofs.Core.Scripts.Witness Xsh.Proofs.Core.Callables.Witness
+open Xsh.Proofs.Core.Producers.Witness Xsh.Proofs.Core.Pipelines.Witness Xsh.Proofs.Core.Env.Witness
+
+def producerName : Xsh.Syntax.RawName := name 481 (by decide)
+def zeroFloat : Xsh.Syntax.Expr := .literal (.float "0.0")
+def nanExpr : Xsh.Syntax.Expr := .binary .div zeroFloat zeroFloat
+
+def liveMachine : Machine witnessWorld :=
+  { optionMachine with context := { optionMachine.context with
+    literals := { optionMachine.context.literals with float := fun _ => some floatPositiveZero } } }
+
+def liveScript (delegated materialized zero : Bool) (ending : Xsh.Syntax.StreamStageKind) : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []),
+   .functionDef .stream producerName [] none none
+     [.defer .exit (.valueBlock [note "7"]),
+      if delegated then .yieldDelegate (.list [nanExpr]) else .yield nanExpr,
+      note "8", failing "later"] none false,
+   letOf closingVar (.structuredPipeline (.call (ident producerName) [])
+     ((if materialized then [.stream .sort [] none] else []) ++
+      (if zero then [take "0"] else []) ++ [.stream ending [] none]))]
+
+def liveOutcome (delegated materialized zero : Bool) (ending : Xsh.Syntax.StreamStageKind) : Exec witnessWorld :=
+  runScript liveMachine 90 fullStart (liveScript delegated materialized zero ending)
+
+def liveError : Exec witnessWorld → Option (Bool × String)
+  | .failed (.raised (.scalar (.string message))) _ => some (true, message)
+  | .failed (.runtime (.scalar (.string message))) _ => some (false, message)
+  | _ => none
+
+def liveTrace (result : Exec witnessWorld) : Option (List Int) :=
+  (frameOf result).bind fun frame => readList traceVar (.normal frame)
+
+theorem live_extrema_precede_later_errors :
+    liveError (liveOutcome false false false .min) = some (false, "min/max cannot order NaN") ∧
+    liveTrace (liveOutcome false false false .min) = some [7] ∧
+    liveError (liveOutcome true false false .max) = some (false, "min/max cannot order NaN") ∧
+    liveTrace (liveOutcome true false false .max) = some [7] := by
+  decide +kernel
+
+theorem materialization_and_take_keep_their_order :
+    liveError (liveOutcome false true false .min) = some (true, "later") ∧
+    liveTrace (liveOutcome false true false .min) = some [8, 7] ∧
+    liveTrace (liveOutcome false false true .min) = some [] := by
+  decide +kernel
+
+
+def keyedLiveScript (bad delegated : Bool) : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []),
+   .functionDef .stream producerName [] none none
+     ([.defer .exit (.valueBlock [note "7"])] ++
+       (if delegated then [.yieldDelegate (.list [if bad then nanExpr else int "2", int "1"])]
+        else [.yield (if bad then nanExpr else int "2"), .yield (int "1")]) ++
+       (if bad then [note "8", failing "later"] else [])) none false,
+   letOf closingVar (.structuredPipeline (.call (ident producerName) [])
+     [.stream .reduceBy [.named minName (.valueBlock [note "2", .expression (.literal (.bool true))])]
+       (some ([], [note "1", .expression (keyed (.literal (.string "all")) .item)]))])]
+
+def keyedLiveOutcome (bad delegated : Bool) : Exec witnessWorld :=
+  runScript liveMachine 90 fullStart (keyedLiveScript bad delegated)
+
+theorem keyed_extrema_run_configuration_and_callback_per_item :
+    liveError (keyedLiveOutcome true false) = some (false, "min/max cannot order NaN") ∧
+    liveTrace (keyedLiveOutcome true false) = some [2, 1, 7] ∧
+    liveError (keyedLiveOutcome true true) = some (false, "min/max cannot order NaN") ∧
+    liveTrace (keyedLiveOutcome true true) = some [2, 1, 7] ∧
+    readCounts (keyedLiveOutcome false false) = some [("all", 1)] ∧
+    liveTrace (keyedLiveOutcome false false) = some [2, 1, 1, 7] ∧
+    readCounts (keyedLiveOutcome false true) = some [("all", 1)] ∧
+    liveTrace (keyedLiveOutcome false true) = some [2, 1, 1, 7] := by
+  decide +kernel
+
+
+def keyedExpansionScript (badFirst : Bool) : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []),
+   .functionDef .stream producerName [] none none
+     [.defer .exit (.valueBlock [note "7"]), .yield (int "2"), note "8", failing "later"] none false,
+   letOf closingVar (.structuredPipeline (.call (ident producerName) [])
+     ([.stream .flatMap [] (some ([], [.expression (.list (if badFirst then [nanExpr, zeroFloat] else [zeroFloat, nanExpr]))]))] ++
+      (if badFirst then [] else [take "1"]) ++
+      [.stream .reduceBy [.named minName (.valueBlock [note "2", .expression (.literal (.bool true))])]
+        (some ([], [note "1", .expression (keyed (.literal (.string "all")) .item)]))]))]
+
+def keyedExpansionOutcome (badFirst : Bool) : Exec witnessWorld :=
+  runScript liveMachine 90 fullStart (keyedExpansionScript badFirst)
+
+theorem expanded_keyed_items_stop_before_later_callbacks :
+    liveError (keyedExpansionOutcome true) = some (false, "min/max cannot order NaN") ∧
+    liveTrace (keyedExpansionOutcome true) = some [2, 1, 7] ∧
+    liveError (keyedExpansionOutcome false) = none ∧
+    liveTrace (keyedExpansionOutcome false) = some [7, 2, 1] := by
+  decide +kernel
+
+
+def keyedDelegatedDrop : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []),
+   .functionDef .stream producerName [] none none
+     [.defer .exit (.valueBlock [note "7"]), .yieldDelegate (.list [int "2", int "1"])] none false,
+   letOf closingVar (.structuredPipeline (.call (ident producerName) [])
+     [drop (int "1"),
+      .stream .reduceBy [.named minName (.valueBlock [note "2", .expression (.literal (.bool true))])]
+        (some ([], [note "1", .expression (keyed (.literal (.string "all")) .item)]))])]
+
+theorem delegated_items_retain_stage_state :
+    readCounts (runScript liveMachine 90 fullStart keyedDelegatedDrop) = some [("all", 1)] ∧
+    liveTrace (runScript liveMachine 90 fullStart keyedDelegatedDrop) = some [2, 1, 7] := by
+  decide +kernel
+
+
+def materializedKeyedFailure : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []),
+   .functionDef .stream producerName [] none none
+     [.defer .exit (.valueBlock [note "7"]), .yield nanExpr, note "8", failing "later"] none false,
+   letOf closingVar (.structuredPipeline (.call (ident producerName) [])
+     [.stream .sort [] none,
+      .stream .reduceBy [.named minName (.valueBlock [note "2", .expression (.literal (.bool true))])]
+        (some ([], [note "1", .expression (keyed (.literal (.string "all")) .item)]))])]
+
+theorem keyed_configuration_follows_materializing_source :
+    liveError (runScript liveMachine 90 fullStart materializedKeyedFailure) = some (true, "later") ∧
+    liveTrace (runScript liveMachine 90 fullStart materializedKeyedFailure) = some [8, 7] := by
+  decide +kernel
+
+
+def keyedFailureScript (callbackFails : Bool) : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []),
+   .functionDef .stream producerName [] none none
+     [.defer .exit (.valueBlock [note "7"]), .yield (int "2"), note "8", failing "later"] none false,
+   letOf closingVar (.structuredPipeline (.call (ident producerName) [])
+     [.stream .reduceBy [.named minName (.valueBlock [note "2", .expression (.literal (.bool true))])]
+       (some ([], [note "1"] ++ (if callbackFails then [failing "callback"] else []) ++
+         [.expression (keyed (.literal (.string "all")) .item)]))])]
+
+theorem keyed_failures_preserve_first_error_and_cleanup :
+    liveError (runScript liveMachine 90 fullStart (keyedFailureScript true)) = some (true, "callback") ∧
+    liveTrace (runScript liveMachine 90 fullStart (keyedFailureScript true)) = some [2, 1, 7] ∧
+    liveError (runScript liveMachine 90 fullStart (keyedFailureScript false)) = some (true, "later") ∧
+    liveTrace (runScript liveMachine 90 fullStart (keyedFailureScript false)) = some [2, 1, 8, 7] := by
+  decide +kernel
+
+
+def stagedDelegatedScript (keyedEnding : Bool) : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []),
+   .functionDef .stream producerName [] none none
+     [.defer .exit (.valueBlock [note "7"]), .yieldDelegate (.list [nanExpr, zeroFloat]), note "8"] none false,
+   letOf closingVar (.structuredPipeline (.call (ident producerName) [])
+     ([mapStage none [note "1", .expression .item]] ++
+      if keyedEnding then
+        [.stream .reduceBy [.named minName (.valueBlock [note "2", .expression (.literal (.bool true))])]
+          (some ([], [note "8", .expression (keyed (.literal (.string "all")) .item)]))]
+      else [.stream .min [] none]))]
+
+theorem delegated_staged_extrema_validate_before_next_item :
+    liveError (runScript liveMachine 90 fullStart (stagedDelegatedScript false)) = some (false, "min/max cannot order NaN") ∧
+    liveTrace (runScript liveMachine 90 fullStart (stagedDelegatedScript false)) = some [1, 7] ∧
+    liveError (runScript liveMachine 90 fullStart (stagedDelegatedScript true)) = some (false, "min/max cannot order NaN") ∧
+    liveTrace (runScript liveMachine 90 fullStart (stagedDelegatedScript true)) = some [2, 1, 8, 7] := by
+  decide +kernel
+
+def materializedKeyedNan (producer : Bool) : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []),
+   .functionDef .stream producerName [] none none
+     [.defer .exit (.valueBlock [note "7"]), .yield (int "1"), .yield (int "2")] none false,
+   letOf closingVar (.structuredPipeline
+     (if producer then .call (ident producerName) [] else items ["1", "2"])
+     [.stream .sort [] none,
+      .stream .reduceBy [.named minName (.valueBlock [note "2", .expression (.literal (.bool true))])]
+        (some ([], [note "1", .expression (keyed (.literal (.string "all")) nanExpr)]))])]
+
+theorem materialized_keyed_stops_on_first_invalid_projection :
+    liveError (runScript liveMachine 90 fullStart (materializedKeyedNan true)) = some (false, "min/max cannot order NaN") ∧
+    liveTrace (runScript liveMachine 90 fullStart (materializedKeyedNan true)) = some [7, 2, 1] ∧
+    liveError (runScript liveMachine 90 fullStart (materializedKeyedNan false)) = some (false, "min/max cannot order NaN") ∧
+    liveTrace (runScript liveMachine 90 fullStart (materializedKeyedNan false)) = some [2, 1] := by
+  decide +kernel
+
+
+def boundedFailureScript (keyedEnding : Bool) : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []),
+   .functionDef .stream producerName [] none none
+     [.defer .exit (.valueBlock [note "7"]), .yield nanExpr, note "8", failing "later"] none false,
+   letOf closingVar (.structuredPipeline (.call (ident producerName) [])
+     ([take "2"] ++
+      if keyedEnding then
+        [.stream .reduceBy [.named minName (.valueBlock [note "2", .expression (.literal (.bool true))])]
+          (some ([], [note "1", .expression (keyed (.literal (.string "all")) .item)]))]
+      else [.stream .min [] none]))]
+
+theorem bounded_take_preserves_source_failure_precedence :
+    liveError (runScript liveMachine 90 fullStart (boundedFailureScript false)) = some (true, "later") ∧
+    liveTrace (runScript liveMachine 90 fullStart (boundedFailureScript false)) = some [8, 7] ∧
+    liveError (runScript liveMachine 90 fullStart (boundedFailureScript true)) = some (true, "later") ∧
+    liveTrace (runScript liveMachine 90 fullStart (boundedFailureScript true)) = some [8, 7] := by
+  decide +kernel
+
+
+private def nestedWorld : World Unit Nat Unit where
+  membership := {
+    entryFields := fun _ => []
+    stream := fun _ _ => False
+    callable := fun _ _ => False
+    scheme := fun _ _ => False
+    generic := fun _ _ => False
+  }
+  references := fun _ => True
+
+private def nestedMessage (text : String) : Value Unit Nat Unit := .scalar (.string text)
+
+private def nestedContext : Context Unit Nat Unit where
+  literals := liveMachine.context.literals
+  errors := {
+    integer := fun _ => nestedMessage "integer"
+    duration := fun _ => nestedMessage "duration"
+    indexOutOfRange := nestedMessage "index-out-of-range"
+    missingField := nestedMessage "missing-field"
+    mapMissing := nestedMessage "missing-key"
+    bitset := nestedMessage "bitset"
+    floatConversion := nestedMessage "float-conversion"
+    parseFloat := nestedMessage "parse-float"
+    matchNoArm := nestedMessage "match-no-arm"
+    streamEmpty := nestedMessage "stream was empty"
+    listGet := fun _ => nestedMessage "list-get"
+    mapGet := fun _ => nestedMessage "map-get"
+    textByteSlice := nestedMessage
+    described := fun _ => nestedMessage
+  }
+  policy := liveMachine.context.policy
+  spelling := liveMachine.context.spelling
+  functions := fun _ => none
+  sameDeclaration := fun _ _ => true
+  sameIdentity := fun a b => a == b
+  sameSource := fun _ _ => true
+
+private def nestedMachine : Machine nestedWorld where
+  context := nestedContext
+  decisions := {
+    contracts := {
+      stream := fun _ _ => isFalse (fun ⟨_, held, _⟩ => held)
+      callable := fun _ _ => isFalse (fun ⟨_, held, _⟩ => held)
+      scheme := fun _ _ => instDecidableFalse
+      generic := fun _ _ => instDecidableFalse
+    }
+    references := fun _ => instDecidableTrue
+  }
+  raises := {
+    indexOutOfRange := nestedMessage "index-out-of-range"
+    missingKey := nestedMessage "missing-key"
+    schema := nestedMessage "schema"
+    nulArgv := nestedMessage "nul-argv"
+  }
+  operate := operate nestedContext (fun _ _ _ => .error (nestedMessage "unexpected operator"))
+  resolution := Xsh.Proofs.Core.Control.canonicalResolution {
+    spelling := nestedContext.spelling
+    evaluate := fun _ store _ => .error (.runtime (.scalar .null), store)
+    selector := fun _ store _ _ => .error (.runtime (.scalar .null), store)
+    declaration := fun _ _ => none
+    argv := fun _ => none
+  } fun _ _ => some (.primitive .any)
+  assertion := fun value => value.getD (nestedMessage "assertion")
+  activationStep := 1
+  conversion := fun _ _ => none
+  typeOf := fun _ => none
+  resultSubject := fun _ _ => true
+  callableReference := fun _ => ⟨0⟩
+  callableCell := fun _ => none
+  declarations := []
+  identity := fun _ => ()
+  argumentError := fun _ _ _ => nestedMessage "argument"
+  uninitialized := fun _ => nestedMessage "uninitialized"
+  enums := ⟨fun _ => none⟩
+  schemaFamily := ()
+  exitStatus := nestedMessage "exit-status"
+  retryClock := fun _ => 0
+  streamReference := fun index => ⟨index⟩
+  streamIndex := fun reference => some reference.identity
+  hostEnvironment := fun _ => none
+  envMissing := nestedMessage
+  invalidUtf8 := nestedMessage
+  startDirectory := liveMachine.startDirectory
+  directoryError := fun _ => none
+
+private def nestedStart : Frame nestedWorld :=
+  Frame.ofScope ⟨emptyLexicalEnvironment, []⟩ (fun _ => none) [] none ⟨0, [], none⟩
+
+private def nestedExtrema (ending : List Xsh.Syntax.PipeStage) : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []),
+   .functionDef .stream producerName [] none none
+     [.defer .exit (.valueBlock [note "2"]), .yield nanExpr, note "8", .yield zeroFloat] none false,
+   .functionDef .stream outerFn [] none none
+     [.defer .exit (.valueBlock [note "7"]), .yieldDelegate (.call (ident producerName) []), note "1"] none false,
+   letOf closingVar (.structuredPipeline (.call (ident outerFn) []) ending)]
+
+private def nestedOutcome (keyedEnding : Bool) : Option (String × List Int × List Bool) :=
+  match runScript nestedMachine 90 nestedStart (nestedExtrema
+    (if keyedEnding then
+      [.stream .reduceBy [.named minName (.literal (.bool true))]
+        (some ([], [note "1", .expression (keyed (.literal (.string "all")) .item)]))]
+    else [.stream .min [] none])) with
+  | .failed (.runtime (.scalar (.string message))) frame => do
+    let cell ← (frame.environment.cellOf traceVar).toOption
+    let stored ← frame.store cell
+    match stored.contents.value with
+    | .list values =>
+      let trace ← values.mapM fun
+        | .scalar (.integer value) => some value.val
+        | _ => none
+      let pending := frame.streams.map fun
+        | .pending _ _ => true
+        | _ => false
+      some (message, trace, pending)
+    | _ => none
+  | _ => none
+
+theorem nested_delegation_closes_both_producers_before_resuming :
+    nestedOutcome false = some ("min/max cannot order NaN", [2, 7], [false, false]) ∧
+    nestedOutcome true = some ("min/max cannot order NaN", [1, 2, 7], [false, false]) := by
+  decide +kernel
+
+
+end Xsh.Proofs.Core.ExtremaLive

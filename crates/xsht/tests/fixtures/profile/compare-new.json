@@ -1,0 +1,26 @@
+{
+  "format": "xsht-profile/1",
+  "completeness": {"overhead_ns_per_hook": 1},
+  "sites": [
+    {
+      "kind": "pure", "name": "changed", "file": "compare.xsh",
+      "definition_span": {"start": 0}, "calls": 2,
+      "inclusive_ns": 2000, "exclusive_ns": 2000
+    },
+    {
+      "kind": "pure", "name": "stable", "file": "compare.xsh",
+      "definition_span": {"start": 30}, "calls": 2,
+      "inclusive_ns": 1000, "exclusive_ns": 1000
+    },
+    {
+      "kind": "pure", "name": "below_threshold", "file": "compare.xsh",
+      "definition_span": {"start": 60}, "calls": 2,
+      "inclusive_ns": 1090, "exclusive_ns": 1090
+    },
+    {
+      "kind": "pure", "name": "at_calibration_floor", "file": "compare.xsh",
+      "definition_span": {"start": 100}, "calls": 2,
+      "inclusive_ns": 120, "exclusive_ns": 120
+    }
+  ]
+}

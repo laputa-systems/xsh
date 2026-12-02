@@ -88,14 +88,25 @@ fn selection_and_scope_transitions_preserve_deadlines() {
     assert_eq!(rearmed, original.iter().map(|&(id, at, limit, span, _)|
         (id, at, limit, span, false)).collect::<Vec<_>>());
     assert_eq!(select(&evaluator.within_deadlines, 5), Some(20));
-    let saved = evaluator.shield_within_deadlines();
-    assert_eq!(snapshot(&saved), rearmed);
+    evaluator.signal_state.shutdown_complete = true;
+    assert!(evaluator.shutting_down());
+    let saved = evaluator.enter_cleanup_action();
+    assert!(!evaluator.shutting_down());
     assert_eq!(select(&evaluator.within_deadlines, 9), None);
     evaluator.within_deadlines.push(WithinDeadline {
         id: 50, at: epoch, limit: Duration::ZERO, span: zero_span(), delivered: false,
     });
     assert_eq!(select(&evaluator.within_deadlines, 9), Some(50));
-    evaluator.unshield_within_deadlines(saved);
+    let nested = evaluator.enter_cleanup_action();
+    assert_eq!(select(&evaluator.within_deadlines, 9), None);
+    evaluator.signal_state.shutdown_force = true;
+    assert!(evaluator.shutting_down());
+    evaluator.signal_state.shutdown_force = false;
+    evaluator.leave_cleanup_action(nested);
+    assert!(!evaluator.shutting_down());
+    assert_eq!(select(&evaluator.within_deadlines, 9), Some(50));
+    evaluator.leave_cleanup_action(saved);
+    assert!(evaluator.shutting_down());
     assert_eq!(snapshot(&evaluator.within_deadlines), rearmed);
     assert_eq!(select(&evaluator.within_deadlines, 5), Some(20));
     evaluator.close_within_deadline(20);

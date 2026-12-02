@@ -9,6 +9,6 @@ proc main(...argv: List[Str]) [process, net, error] {
   let address = wire.ip_parse(argv[1]) ?? 0
   let host = address - address % (4294967296 - mask)
   let broadcast = wire.ip_text(host + (4294967295 - mask))
-  fixture.link_up(argv[0])
   fixture.address_add4(argv[0], argv[1], prefix, broadcast, "")
+  fixture.link_up(argv[0])
 }

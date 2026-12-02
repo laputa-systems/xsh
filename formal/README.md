@@ -27,6 +27,42 @@ suite, and replay runner have not been introduced. The ledger's bridge cases are
 the fourteen named arithmetic and facts tests; other private bridge fixtures
 are not conformance cases.
 
+### Checking a candidate arithmetic translation
+
+After building the Lean project, run the private checker from the repository root.
+
+```sh
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/CheckTranslation.lean source.json facts.json raw-ir.json expected.json
+```
+
+Supply an `xsh-source-v1` document, an `xsh-checked-facts-v1` document and
+the vertical `xsh-raw-ir-v1` document for that source. Supply the expected
+calls from the test scenario independently of the candidate. The last file
+is the ordered JSON array of observation records in the raw-IR format.
+For example, this scenario calls function 1 with integers 12 and 9 and
+expects it to return 3.
+
+```json
+[{"function":"00000001","arguments":["000000000000000c","0000000000000009"],"outcome":"value","detail":"0000000000000003"}]
+```
+
+Exit 0 prints `{"verdict":"accepted"}`. The checked facts and modeled
+translation agree on the admitted source, and the recorded calls match the
+scenario in order, arguments and outcome. Exit 1 prints `rejected` with the
+first failed check. Inspect the named document, facts, translation or
+observation sequence. Unsupported source and IR forms also take this exit.
+Exit 2 reports a usage or file error. Pass four readable UTF-8 files of at
+most 65,536 bytes each. Run with `--help` for the invocation.
+
+The theorem `checked_submission_matches_scenario` connects every accepted
+submission to `certified_facts_match_certified_ir` and the independent
+observation records.
+A run provides empirical evidence for the four files. A kernel-certified
+artifact needs a theorem about those exact bytes. The calls fixture has a
+positive scenario and an omitted-call control in
+[`scripts/TranslationSubmissionCases.lean`](scripts/TranslationSubmissionCases.lean).
+Actual Rust execution and the whole-core CERT-SOUND obligation remain open.
+
 The vertical raw-IR exchange carries the string pool and canonical record-label
 table under `integer-calls-conditional-local-fixture-v4`. The record-local source
 and raw-IR pair is certified for four recorded calls, including division by zero
@@ -224,7 +260,12 @@ flags, and observation ticks zero through four. Inputs embed ticks as nanosecond
 after one common epoch and retain duplicate identities. Strict decoding and
 unique-input accounting reject unsupported, missing or repeated cases. Rust
 tests also check identity and order through rearming, cleanup shielding,
-restoration and closing with supplied instants. These are test evidence, not
+restoration and closing with supplied instants. Both the top-level driver and
+suspended frame runner enter a deferred action by saving its outer deadlines
+and increasing cleanup depth. Leaving the action restores the saved deadlines
+and decreases the depth. A nested-action test checks that ordinary shutdown
+waits for the outermost cleanup and forced shutdown reaches the inner action.
+These are test evidence, not
 universal Rust refinement. Clock domain and unit correspondence, representable
 instants and checked deadline addition, identity allocation, checkpoints, error
 construction and resource execution remain host or implementation obligations.
@@ -1234,9 +1275,10 @@ block and passes the item on, and a closing `each` runs its block and gives
 and `meme`; a closing `count { key }` counts the items by their key's text
 (`Str`, `Int` in decimal, `Bool`) into a map in key order, and a closing
 `reduce-by(sum:|min:|max: true) { {key, value} }` combines each record's
-value into the entry for its key's text, `sum` adding as `+` does and `min`
-and `max` keeping the earlier value unless `<` prefers the later; both
-materialize their input first, as the binary logs `mmmkkk`. A `take(n)` that ends the transformations is evaluated
+value into the entry for its key's text. `sum` adds as `+` does. `min` and
+`max` use the extrema ordering below. Without a materializing stage or ending
+`take`, a keyed reduction runs its callback and combines each item before
+requesting the next one. A `take(n)` that ends the transformations is evaluated
 once before the source is pulled and stops pulling once `n` items have
 reached it: a list's later items never run, and a producer stops as on its
 consumer's `break`, so its `defer`s run. As the binary records `[1,2]` for
@@ -1254,12 +1296,25 @@ passes the block; `first()`, `any` and `all` stop pulling once the answer is
 known. As the binary gives `11`, `Ok(7)`, `Err("stream was empty")`, `true`
 with the producer stopped after its second yield, and `false` without testing
 `7`, so do the witnesses, which reject an `any` that tests every item.
-`last()` gives `Ok` of the last item, and `min()` and `max()` the least or
-greatest item by `<`, `min` keeping the earlier of equal items and `max` the
-later, as the runtime's `min_by` and `max_by` do; each gives the stream-empty
-`Err` with no items. The binary gives `1 7 1` over `[2, 7, 1]`; items `<` does
-not order, such as NaN, are the XSH-180 draft's open question and stay
-outside the model.
+`last()` gives `Ok` of the last item. `min()` and `max()` compare ordered
+scalars and recursively ordered record fields, retaining the first equal item.
+Both reject NaN, unsupported values, and different kinds in corresponding
+fields with `unordered-extrema`. Empty extrema give the stream-empty `Err`.
+The keyed reductions use the same rules. For a producer without a materializing
+stage or ending `take`, terminal extrema validate each yielded item before the
+next pull. A keyed reduction evaluates its mode before pulling and runs its
+callback and reduction on each resulting item. Both stop the producer on an
+extrema error, so its defer runs before the error leaves. A materializing stage
+exhausts the producer before later stages. An ending `take` stops the producer
+at its bound before the terminal or keyed reduction runs. A model record has
+one retained field order. The runtime's map and vector representations can
+validate multiple invalid fields in different orders. The model does not determine the runtime's
+first error in that case. The model assumes record field names are unique.
+The live witnesses cover delegated lists and nested streams with distinct
+creation identities. In the nested terminal and keyed NaN cases the child
+defer runs before the parent defer. Neither producer resumes after its yield
+or remains pending. A native regression checks the same cleanup order and
+the keyed callback's position before cleanup.
 
 The `parameters_and_maps` fragment root adds default and rest parameters
 (SPEC 9.2: defaults "are evaluated in the callee's declaration scope, cannot
@@ -1869,12 +1924,20 @@ admitted source and the decoded call and body facts, and proves the invocation
 machine typed with integer-only faults and safe progress for any function entry
 carrying the published scheme with a certified body. The scoped fixture's
 derived machine equals its earlier hand-written one, and forged arguments,
-instantiations, roles, sites, targets and indices are rejected. The body
-candidate, store certificate and function-table entry remain hand-written. For the scoped
-mutable-local fixture, its actual published Int call grounds the checked body
-and closes its storage tag. Its source-selected literal argument initializes a
+instantiations, roles, sites, targets and indices are rejected. For the scoped mutable-local fixture, Lean generates the executable body from the
+admitted declaration and checks those nodes against the published facts. Replacing
+the assigned parameter with `false` produces a Boolean node and the original facts
+fail validation. Lean builds the function entry from the generated body, published
+parameter list and scheme, and the substitution returned by validation. For every
+entry this checker accepts, its nodes type-check under every well-sorted
+substitution satisfying the published requirements. The scoped execution proof
+still supplies the store certificate and ordered constraint derivation. The
+published Int call grounds the generated body and
+closes its storage tag. Its source-selected literal argument initializes a
 typed invocation whose finite model executions preserve typing, exclude internal
-faults, and retain safe progress. Rust execution correspondence remains open.
+faults, and retain safe progress. A 16-step execution returns the source-selected
+integer 7 with an empty stack. The same derivation returns any supplied integer
+for this checked function body. Rust execution correspondence remains open.
 A Result slice carries `Ok` construction, `Err` construction and `?` propagation
 through the connected path for one test-only fixture of two single-return pure
 functions over `Int`, `Str` and `Result`: `Ok(r?)` for a `Result[Int, Str]`

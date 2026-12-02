@@ -1,5 +1,4 @@
 import Xsh.Validation.Boundary
-import Lean.Elab.Tactic.Omega
 
 /-!
 Same-base interval containment is an independent mathematical relation here:

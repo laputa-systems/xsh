@@ -1,7 +1,5 @@
 type Ran = {status: Int, stdout: Str, stderr: Str}
 
-const INODE = rx"[0-9]{7,}"
-
 proc run_unshare(ctx: TestContext, args: List[Str]) [fs, process, error] -> Result[Ran] {
   let root = test.temp_dir(ctx, name: "lsns")?
   let out = fp"{root}/stdout"
@@ -75,7 +73,7 @@ test test_lsns_filters_by_type_and_hides_headings { |ctx|
   guard require_user_namespaces(ctx) else { return }
   let ran = lsns_in_userns(ctx, [], ["-t", "user", "-n", "-o", "NS,TYPE"])?
   assert ran.status == 0, ran.stderr
-  assert rx"^[0-9]{10} user\n$".matches(ran.stdout), ran.stdout
+  assert rx"^ *[1-9][0-9]* user\n$".matches(ran.stdout), ran.stdout
 }
 
 test test_lsns_raw_format_escapes_blanks_and_keeps_headings { |ctx|
@@ -92,7 +90,7 @@ test test_lsns_json_format_types_numbers_and_strings { |ctx|
   guard require_user_namespaces(ctx) else { return }
   let ran = lsns_in_userns(ctx, [], ["-J", "-t", "user", "-o", "NS,TYPE,NPROCS,UID,NETNSID,NSFS"])?
   assert ran.status == 0, ran.stderr
-  let shaped = INODE.replace(ran.stdout, with: "INODE")
+  let shaped = rx"\x22ns\x22: [1-9][0-9]*,".replace(ran.stdout, with: "\"ns\": INODE,")
   let expected = """{
    "namespaces": [
       {
@@ -176,7 +174,7 @@ test test_lsns_network_listing_adds_the_id_and_mount_columns { |ctx|
   assert ran.status == 0, ran.stderr
   let lines = ran.stdout.lines()
   assert rx"^ +NS TYPE NPROCS +PID USER +NETNSID NSFS COMMAND$".matches(lines[0]), lines[0]
-  assert rx"^[0-9]{10} net +1 +[0-9]+ [a-z0-9]+ unassigned +".matches(lines[1]), lines[1]
+  assert rx"^ *[1-9][0-9]* net +1 +[0-9]+ [a-z0-9]+ unassigned +".matches(lines[1]), lines[1]
 }
 
 test test_lsns_lists_where_a_namespace_file_is_bound { |ctx|
@@ -201,8 +199,8 @@ exit status.shell_code()?
   assert ran.status == 0, ran.stderr
   let lines = ran.stdout.lines()
   assert lines[0] == "NS NSFS"
-  assert rx"^[0-9]{10} ".matches(lines[1]), lines[1]
-  assert lines[1].byte_slice(11) == f"{first},{second}", lines[1]
+  let shaped = rx"^ *[1-9][0-9]* ".replace(lines[1], with: "INODE ")
+  assert shaped == f"INODE {first},{second}", lines[1]
 }
 
 test test_lsns_rejects_invalid_arguments { |ctx|
