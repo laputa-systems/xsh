@@ -4172,13 +4172,40 @@
       "boundary": "No Rust effect extraction, diagnostics, source-site classification, or runtime effect claim."
     },
     {
+      "id": "fragment.Xsh.Semantics.Effects.Solver.DiagnosticChain.best_chain_present_iff_unresolved",
+      "module": "Xsh.Effects.DiagnosticChain",
+      "declaration": "Xsh.Semantics.Effects.Solver.DiagnosticChain.best_chain_present_iff_unresolved",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A chain exists exactly when the finite solver marks the declaration unresolved, given matching direct seeds and declared contracts on contract-reading edges.",
+      "boundary": "Agreement between Lean models on internal calls. Rust extraction, imports and symbolic specialization remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Solver.DiagnosticChain.complete_sweeps_choose_best",
+      "module": "Xsh.Effects.DiagnosticChain",
+      "declaration": "Xsh.Semantics.Effects.Solver.DiagnosticChain.complete_sweeps_choose_best",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "On every finite seeded graph, complete edge passes yield an attained shortest diagnostic chain with lexicographic tie breaking, independent of visit order, by the node-count bound.",
+      "boundary": "Internal summary edges and supplied nonempty direct chains. Rust graph construction, symbolic specialization, external summaries and rendering remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Solver.DiagnosticChain.unchanged_sweep_chooses_best",
+      "module": "Xsh.Effects.DiagnosticChain",
+      "declaration": "Xsh.Semantics.Effects.Solver.DiagnosticChain.unchanged_sweep_chooses_best",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An unchanged complete pass returns the same diagnostic chains as the bounded solution.",
+      "boundary": "Internal summary edges and supplied nonempty direct chains. Rust graph construction, symbolic specialization, external summaries and rendering remain open."
+    },
+    {
       "id": "fragment.Xsh.Semantics.Effects.Solver.InPlace.complete_sweeps_solve",
       "module": "Xsh.Effects.InPlace",
       "declaration": "Xsh.Semantics.Effects.Solver.InPlace.complete_sweeps_solve",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "Every complete sequence of in-place edge passes on a finite graph reaches the least synchronous solution at the rank bound; any earlier unchanged pass already has that solution.",
-      "boundary": "Finite effect membership and the unknown bit only. Rust graph construction, external summaries, symbolic calls and diagnostic-chain improvement remain open."
+      "boundary": "Finite effect membership and the unknown bit only. Rust graph construction, external summaries and symbolic calls remain open. Diagnostic chains have a separate model."
     },
     {
       "id": "fragment.Xsh.Semantics.Effects.Solver.InPlace.node_traversal_terminates",
@@ -4187,7 +4214,7 @@
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "Walking every declaration and its outgoing call edges in any order gives an unchanged pass by one pass after the finite rank bound.",
-      "boundary": "Finite effect membership and the unknown bit only. Rust graph construction, external summaries, symbolic calls and diagnostic-chain improvement remain open."
+      "boundary": "Finite effect membership and the unknown bit only. Rust graph construction, external summaries and symbolic calls remain open. Diagnostic chains have a separate model."
     },
     {
       "id": "fragment.Xsh.Semantics.Effects.Solver.solve_least_closed",
