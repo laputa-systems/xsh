@@ -12,6 +12,7 @@ pub struct ProfileOptions {
     pub args: Vec<String>,
     pub json: Option<String>,
     pub folded: Option<String>,
+    pub quiet: bool,
     pub compare: Option<(String, String, f64)>,
 }
 
@@ -26,7 +27,7 @@ struct Opaque { kind: String, span: Option<Location>, wall_ns: u64, count: u64, 
 #[derive(deser::Serialize)]
 struct Completeness { mode: &'static str, overhead_ns_per_hook: u64, dropped: u64, blocked_time_rule: &'static str, opaque_regions: Vec<Opaque> }
 #[derive(deser::Serialize)]
-struct Report { complete: bool, format: &'static str, completeness: Completeness, sites: Vec<Site>, edges: Vec<Edge>, stages: Vec<Stage>, critical_path: Vec<CriticalSite>, unobserved: Vec<&'static str> }
+struct Report { complete: bool, execution_status: u8, format: &'static str, completeness: Completeness, sites: Vec<Site>, edges: Vec<Edge>, stages: Vec<Stage>, critical_path: Vec<CriticalSite>, critical_path_kind: &'static str, unobserved: Vec<&'static str> }
 #[derive(deser::Serialize)]
 struct Worker { items: u64, start_delay_ns: u64, setup_ns: u64, busy_ns: u64, wall_ns: u64, worker_alloc_peak_bytes: u64 }
 #[derive(deser::Serialize)]
@@ -53,7 +54,10 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
     fn failure(message: String) -> CliOutput {
         CliOutput { status: 2, stdout: Vec::new(), stderr: text_bytes(message), trace_text: String::new(), syscall_summary: None }
     }
-    if let Some((base, new, threshold)) = &options.compare { return compare_profiles(base, new, *threshold, options.json.as_deref()); }
+    if let Some((base, new, threshold)) = &options.compare {
+        if options.quiet { return failure("xsht profile: --quiet cannot be combined with --compare\n".into()); }
+        return compare_profiles(base, new, *threshold, options.json.as_deref());
+    }
     let bytes = match fs::read(&options.script) { Ok(bytes) => bytes, Err(error) => return failure(format!("xsht profile: failed to read '{}': {error}\n", options.script)) };
     let entry = entry_source_from_bytes(&options.script, bytes);
     let source_id = entry.source_id;
@@ -110,7 +114,7 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
         }
         parent = Some(index as u32);
     }
-    let report = Report { complete: profile.dropped == 0, format: "xsht-profile/1", completeness: Completeness { mode: "attribution", overhead_ns_per_hook: overhead, dropped: profile.dropped, blocked_time_rule: "Evaluator host-call and parallel wait wall time; overlapping lifetimes are opaque.", opaque_regions }, sites, edges, stages, critical_path, unobserved: vec!["entry-script preparation (see xsht runtime-stats)", "fused par-map/reduce workers", "external command internals", "cross-thread frees debit the freeing thread, not the allocating site", "per-worker critical path frames"] };
+    let report = Report { complete: profile.dropped == 0, execution_status: status, format: "xsht-profile/1", completeness: Completeness { mode: "attribution", overhead_ns_per_hook: overhead, dropped: profile.dropped, blocked_time_rule: "Evaluator host-call and parallel wait wall time; overlapping lifetimes are opaque.", opaque_regions }, sites, edges, stages, critical_path, critical_path_kind: "dominant-aggregate-stack", unobserved: vec!["entry-script preparation (see xsht runtime-stats)", "fused par-map/reduce workers", "external command internals", "cross-thread frees debit the freeing thread, not the allocating site", "per-worker critical path frames"] };
     if let Some(path) = options.json {
         let json = deser_json::to_string(&report).expect("profile report encodes");
         if let Err(error) = fs::write(&path, format!("{json}\n")) { push_text(&mut stderr, &format!("xsht profile: failed to write '{path}': {error}\n")); return CliOutput { status: 4, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
@@ -127,32 +131,37 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
         }
         if let Err(error) = fs::write(&path, folded) { push_text(&mut stderr, &format!("xsht profile: failed to write '{path}': {error}\n")); return CliOutput { status: 4, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
     }
+    if options.quiet { return CliOutput { status, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
     let mut stdout = output.stdout;
     let mut ranked: Vec<_> = report.sites.iter().collect();
     ranked.sort_by_key(|site| std::cmp::Reverse(site.exclusive_ns));
     push_text(&mut stdout, &format!("profile: complete: {}\n", report.complete));
     push_text(&mut stdout, "profile: exclusive ns  calls  site\n");
     for site in ranked.iter().take(20) { push_text(&mut stdout, &format!("{:>20} {:>6}  {} {}:{}\n", site.exclusive_ns, site.calls, site.name, site.file, site.line)); }
-    push_text(&mut stdout, "profile: critical path\n");
+    push_text(&mut stdout, "profile: dominant aggregate stack\n");
     for site in &report.critical_path { push_text(&mut stdout, &format!("  {} ns {} {} {}:{}\n", site.inclusive_ns, site.kind, site.name, site.file, site.line)); }
     for stage in &report.stages { push_text(&mut stdout, &format!("profile: stage {}:{} imbalance {:.2}\n", stage.file, stage.line, stage.imbalance)); }
     CliOutput { status, stdout, stderr, trace_text: String::new(), syscall_summary: None }
 }
 
 #[derive(deser::Deserialize)]
-struct CompareInput { format: String, completeness: CompareCompleteness, sites: Vec<CompareSite> }
+struct CompareInput { format: String, execution_status: Option<u8>, complete: Option<bool>, completeness: Option<CompareCompleteness>, sites: Option<Vec<CompareSite>> }
 #[derive(deser::Deserialize)]
-struct CompareCompleteness { overhead_ns_per_hook: u64 }
+struct CompareCompleteness { mode: Option<String>, dropped: Option<u64>, overhead_ns_per_hook: Option<u64> }
 #[derive(deser::Deserialize)]
 struct CompareLocation { start: usize }
 #[derive(deser::Deserialize)]
-struct CompareSite { kind: String, name: String, file: String, definition_span: Option<CompareLocation>, calls: u64, inclusive_ns: u64, exclusive_ns: u64 }
-#[derive(Default)]
+struct CompareSite { kind: String, name: String, file: String, definition_span: Option<CompareLocation>, call_site_span: Option<CompareLocation>, calls: u64, inclusive_ns: u64, exclusive_ns: u64 }
+#[derive(Clone, Copy, Default)]
 struct Totals { calls: u64, inclusive_ns: u64, exclusive_ns: u64 }
 #[derive(deser::Serialize)]
-struct ComparisonRow { kind: String, name: String, file: String, definition_start: Option<usize>, status: String, exclusive_delta_ns: i128, inclusive_delta_ns: i128, calls_delta: i128, regressed: bool }
+struct ComparisonRow { kind: String, name: String, file: String, definition_start: Option<usize>, new_definition_start: Option<usize>, match_method: &'static str, side: Option<&'static str>, status: &'static str, exclusive_delta_ns: i128, inclusive_delta_ns: i128, calls_delta: i128, regressed: bool }
 #[derive(deser::Serialize)]
-struct Comparison { format: &'static str, threshold_pct: f64, sites: Vec<ComparisonRow> }
+struct Comparison { format: &'static str, threshold_pct: f64, outcome: &'static str, reasons: Vec<String>, sites: Vec<ComparisonRow> }
+
+type ProfileIdentity = (String, String, String);
+type ProfileLocation = (u8, Option<usize>);
+type ProfileGroups = std::collections::BTreeMap<ProfileIdentity, [std::collections::BTreeMap<ProfileLocation, Totals>; 2]>;
 
 fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -> CliOutput {
     fn read(path: &str) -> Result<CompareInput, String> {
@@ -161,46 +170,103 @@ fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -
         if report.format != "xsht-profile/1" { return Err(format!("{path}: unsupported profile format")); }
         Ok(report)
     }
-    let result = (|| -> Result<(String, bool), String> {
+    let result = (|| -> Result<(String, u8), String> {
         let base = read(base)?;
         let new = read(new)?;
-        let overhead = base.completeness.overhead_ns_per_hook.max(new.completeness.overhead_ns_per_hook);
-        let mut sites = std::collections::BTreeMap::new();
+        let mut reasons = Vec::new();
+        match (base.execution_status, new.execution_status) {
+            (Some(before), Some(after)) if before == after => {}
+            (Some(_), Some(_)) => reasons.push("workload exit statuses differ".into()),
+            _ => reasons.push("workload exit status is missing".into()),
+        }
+        let mut overhead = 0;
+        let mut groups = ProfileGroups::new();
+        let mut total = [0u128; 2];
         for (side, report) in [(0, base), (1, new)] {
-            for site in report.sites {
-                let key = (site.kind, site.name, site.file, site.definition_span.map(|span| span.start));
-                let pair: &mut [Option<Totals>; 2] = sites.entry(key).or_insert_with(|| [None, None]);
-                let totals = pair[side].get_or_insert_with(Totals::default);
+            let label = if side == 0 { "base" } else { "new" };
+            if report.complete != Some(true) { reasons.push(format!("{label} profile is incomplete or missing completeness")); }
+            match report.completeness {
+                Some(meta) => {
+                    if meta.mode.as_deref() != Some("attribution") { reasons.push(format!("{label} profile has missing or unsupported collection mode")); }
+                    if meta.dropped != Some(0) { reasons.push(format!("{label} profile has dropped or unknown attribution")); }
+                    if let Some(value) = meta.overhead_ns_per_hook { overhead = overhead.max(value); }
+                    else { reasons.push(format!("{label} profile has no calibration")); }
+                }
+                None => reasons.push(format!("{label} profile has no collection metadata")),
+            }
+            let Some(sites) = report.sites else {
+                reasons.push(format!("{label} profile has no sites"));
+                continue;
+            };
+            for site in sites {
+                let location = if let Some(span) = site.definition_span { (0, Some(span.start)) }
+                    else if let Some(span) = site.call_site_span { (1, Some(span.start)) }
+                    else { (2, None) };
+                let identity = (site.kind, site.name, site.file);
+                let sides = groups.entry(identity).or_default();
+                let totals = sides[side].entry(location).or_default();
                 totals.calls = totals.calls.saturating_add(site.calls);
                 totals.inclusive_ns = totals.inclusive_ns.saturating_add(site.inclusive_ns);
                 totals.exclusive_ns = totals.exclusive_ns.saturating_add(site.exclusive_ns);
+                total[side] = total[side].saturating_add(u128::from(site.exclusive_ns));
             }
         }
         let mut rows = Vec::new();
         let mut text = String::from("profile comparison: exclusive ns  inclusive ns  calls  site\n");
-        let mut any = false;
-        for ((kind, name, file, definition_start), [before, after]) in sites {
-            let status = match (&before, &after) { (None, _) => "added", (_, None) => "removed", _ => "matched" };
-            let before = before.unwrap_or_default();
-            let after = after.unwrap_or_default();
-            let delta = i128::from(after.exclusive_ns) - i128::from(before.exclusive_ns);
-            let noise = u128::from(overhead).saturating_mul(10).saturating_mul(u128::from(before.calls.max(after.calls)));
-            let regressed = status == "matched" && delta > 0 && (delta as u128) > noise && (after.exclusive_ns as f64) > (before.exclusive_ns as f64) * (1.0 + threshold / 100.0);
-            any |= regressed;
-            let inclusive_delta_ns = i128::from(after.inclusive_ns) - i128::from(before.inclusive_ns);
-            let calls_delta = i128::from(after.calls) - i128::from(before.calls);
-            text.push_str(&format!("{delta:+} {inclusive_delta_ns:+} {calls_delta:+} {name} {file} {status}{}\n", if regressed { " REGRESSED" } else { "" }));
-            rows.push(ComparisonRow { kind, name, file, definition_start, status: status.into(), exclusive_delta_ns: delta, inclusive_delta_ns, calls_delta, regressed });
+        let mut unmatched = [0u128; 2];
+        let mut matched = 0usize;
+        let mut any_regression = false;
+        for ((kind, name, file), [before, after]) in groups {
+            let identifiable = !file.is_empty() && !name.is_empty()
+                && before.keys().all(|location| location.0 < 2) && after.keys().all(|location| location.0 < 2);
+            let exact = identifiable && !before.is_empty() && before.keys().eq(after.keys());
+            let unique = identifiable && before.len() == 1 && after.len() == 1
+                && before.keys().next().map(|location| location.0) == after.keys().next().map(|location| location.0);
+            if exact || unique {
+                for ((before_location, before), (after_location, after)) in before.into_iter().zip(after) {
+                    let delta = i128::from(after.exclusive_ns) - i128::from(before.exclusive_ns);
+                    let noise = u128::from(overhead).saturating_mul(10).saturating_mul(u128::from(before.calls.max(after.calls)));
+                    let regressed = delta > 0 && (delta as u128) > noise && (after.exclusive_ns as f64) > (before.exclusive_ns as f64) * (1.0 + threshold / 100.0);
+                    any_regression |= regressed;
+                    matched += 1;
+                    let inclusive_delta_ns = i128::from(after.inclusive_ns) - i128::from(before.inclusive_ns);
+                    let calls_delta = i128::from(after.calls) - i128::from(before.calls);
+                    text.push_str(&format!("{delta:+} {inclusive_delta_ns:+} {calls_delta:+} {name} {file} matched{}\n", if regressed { " REGRESSED" } else { "" }));
+                    rows.push(ComparisonRow { kind: kind.clone(), name: name.clone(), file: file.clone(), definition_start: if before_location.0 == 0 { before_location.1 } else { None }, new_definition_start: if after_location.0 == 0 { after_location.1 } else { None }, match_method: if before_location == after_location { "location" } else { "unique-name" }, side: None, status: "matched", exclusive_delta_ns: delta, inclusive_delta_ns, calls_delta, regressed });
+                }
+            } else {
+                let ambiguous = !before.is_empty() && !after.is_empty();
+                for (side, sites) in [(0, before), (1, after)] {
+                    for (location, site) in sites {
+                        unmatched[side] = unmatched[side].saturating_add(u128::from(site.exclusive_ns));
+                        let sign = if side == 0 { -1i128 } else { 1i128 };
+                        let status = if ambiguous { "ambiguous" } else if side == 0 { "removed" } else { "added" };
+                        let delta = sign * i128::from(site.exclusive_ns);
+                        let inclusive_delta_ns = sign * i128::from(site.inclusive_ns);
+                        let calls_delta = sign * i128::from(site.calls);
+                        text.push_str(&format!("{delta:+} {inclusive_delta_ns:+} {calls_delta:+} {name} {file} {status} {}\n", if side == 0 { "base" } else { "new" }));
+                        rows.push(ComparisonRow { kind: kind.clone(), name: name.clone(), file: file.clone(), definition_start: if location.0 == 0 { location.1 } else { None }, new_definition_start: if side == 1 && location.0 == 0 { location.1 } else { None }, match_method: "none", side: Some(if side == 0 { "base" } else { "new" }), status, exclusive_delta_ns: delta, inclusive_delta_ns, calls_delta, regressed: false });
+                    }
+                }
+            }
         }
+        if matched == 0 { reasons.push("no unambiguous matching sites".into()); }
+        for side in 0..2 {
+            if total[side] == 0 { reasons.push(format!("{} profile has no attributed exclusive time", if side == 0 { "base" } else { "new" })); }
+            else if unmatched[side].saturating_mul(10) >= total[side] { reasons.push(format!("{} profile has at least 10% unmatched exclusive time", if side == 0 { "base" } else { "new" })); }
+        }
+        let (outcome, status) = if !reasons.is_empty() { ("inconclusive", 3) } else if any_regression { ("regressed", 1) } else { ("clean", 0) };
+        text.push_str(&format!("profile comparison: {outcome}\n"));
+        for reason in &reasons { text.push_str(&format!("  {reason}\n")); }
         if let Some(path) = json {
-            let report = Comparison { format: "xsht-profile-comparison/1", threshold_pct: threshold, sites: rows };
+            let report = Comparison { format: "xsht-profile-comparison/1", threshold_pct: threshold, outcome, reasons, sites: rows };
             let data = deser_json::to_string(&report).map_err(|error| error.to_string())?;
             fs::write(path, format!("{data}\n")).map_err(|error| format!("{path}: {error}"))?;
         }
-        Ok((text, any))
+        Ok((text, status))
     })();
     match result {
-        Ok((text, any)) => CliOutput { status: u8::from(any), stdout: text_bytes(text), stderr: Vec::new(), trace_text: String::new(), syscall_summary: None },
+        Ok((text, status)) => CliOutput { status, stdout: text_bytes(text), stderr: Vec::new(), trace_text: String::new(), syscall_summary: None },
         Err(error) => CliOutput { status: 2, stdout: Vec::new(), stderr: text_bytes(format!("xsht profile: {error}\n")), trace_text: String::new(), syscall_summary: None },
     }
 }

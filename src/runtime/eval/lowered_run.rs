@@ -1453,7 +1453,6 @@ struct ModuleTopLevelValues {
     dynamic_functions: Arc<FxHashMap<QualifiedName, super::DynamicFunction>>,
     export_signatures: Arc<FxHashMap<FunctionName, super::ModuleExportSignature>>,
     module_cache: Arc<FxHashMap<String, CachedModule>>,
-    sources: Arc<crate::source::SourceMap>,
 }
 
 type PreparedDynamicModules = std::sync::Mutex<FxHashMap<String, Arc<PreparedDynamicModule>>>;
@@ -7775,11 +7774,22 @@ impl Evaluator {
         child.route_witness_sink = self.route_witness_sink.clone();
         child.route_witness_invocation = self.route_witness_invocation.clone();
         if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::ModuleInit, definition: None, call_site: Some(span), module, function_name: None }); }
+        child.profile = self.profile.take();
+        child.trace_enabled = self.trace_enabled;
+        child.trace_limit = self.trace_limit;
+        child.trace_events = std::mem::take(&mut self.trace_events);
+        child.trace_dropped_events = std::mem::take(&mut self.trace_dropped_events);
+        child.event_stack = std::mem::take(&mut self.event_stack);
+        child.coverage = self.coverage.clone();
         let child_output = child.run_prepared_module_top_level(&exported_let_names, span);
+        self.profile = child.profile.take();
+        self.trace_events = std::mem::take(&mut child.trace_events);
+        self.trace_dropped_events = child.trace_dropped_events;
+        self.event_stack = std::mem::take(&mut child.event_stack);
+        self.include_sources(&child.sources);
         self.profile_exit();
         self.active_modules.retain(|active| active != &key);
         let values = child_output.map_err(|error| error.with_span(span))?;
-        self.include_sources(&values.sources);
         self.indexed_dynamic_functions = values.dynamic_functions;
         self.dynamic_functions_revision = self.dynamic_functions_revision.wrapping_add(1);
         self.module_export_signatures = values.export_signatures;
@@ -8094,7 +8104,6 @@ impl Evaluator {
             dynamic_functions: Arc::clone(&self.indexed_dynamic_functions),
             export_signatures: Arc::clone(&self.module_export_signatures),
             module_cache: Arc::clone(&self.module_value_cache),
-            sources: Arc::clone(&self.sources),
         })
     }
 
