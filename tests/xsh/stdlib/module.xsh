@@ -2544,3 +2544,34 @@ test test_module_load_symlinked_import_diagnostic_paths { |ctx|
 module `{root}/b/second.xsh` failed to check: {root}/b/shared.xsh:2:13: check.unresolved-name: unresolved name `missing_shared` (unresolved name)
 """, result.stdout
 }
+
+test test_module_contract_accepts_scalar_annotations_on_generic_exports { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-scalar-contract")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(r"""##! Generic callbacks with scalar annotations.
+pure input(payload, name: Str) { let _ = payload; name }
+pure output(payload, name) -> Str { let _ = payload; name }
+type Phantom[T] = {value: Int}
+pure retained(payload, items: List[Phantom[Int]]) { let _ = items; payload }
+## Exposes the schema-bearing callback.
+export let guarded = {run: retained}
+## Exposes the callbacks.
+export let callbacks = {input: input, output: output}
+""")
+  let output = test.expect(ctx, r"""type Select = pure(payload: Int, name: Str) -> Str
+type Callbacks = {input: Select, output: Select}
+type Plugin = module { export let callbacks: Callbacks }
+type Phantom[T] = {value: Int}
+type Guarded = {run: pure(payload: Int, items: List[Phantom[Str]]) -> Int}
+type Incompatible = module { export let guarded: Guarded }
+let loaded = module.load(Path(args[0]))?
+match loaded.require(Incompatible) {
+  Err(failure) => assert failure is MismatchedExport
+  Ok(_) => assert false, "accepted different phantom schema arguments"
+}
+let plugin = loaded.require(Plugin)?
+print $plugin.callbacks.input(1, "input")
+print $plugin.callbacks.output(2, "output")
+""", status: 0, args: [plugin])?
+  assert output.stdout == "input\noutput\n", output.stdout
+}

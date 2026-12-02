@@ -178,7 +178,8 @@ impl Evaluator {
         }
         let Some(scheme) = scheme else { return Ok(callable); };
         if scheme.kind() != CallableKind::Pure || scheme.params().len() != expected.sig.params.len()
-            || scheme.return_schema().is_some() || scheme.params().iter().any(|parameter| parameter.schema_expectation.is_some())
+            || scheme.return_schema().is_some_and(|schema| !schema.is_vacuous())
+            || scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(|schema| !schema.is_vacuous()))
             || has_guard_calls(scheme.callable().requirements())
         { return Ok(callable); }
         let mut constraints = TypeConstraints::default();
