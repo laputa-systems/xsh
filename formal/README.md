@@ -664,8 +664,10 @@ Expressions:
   `parse_float`, `lower` and `upper` (P)
 - `within` scopes (E), `tempdir` (E),
   `spawn`, `wait`, run forms, pipelines and stream stages and their callbacks
-  (E),
-  `$?` (E)
+  (E).
+
+The frozen parser rejects `$?` with `parse.last-status`. Scripts bind the
+`Status` returned by `run.status` to inspect a command result.
 
 
 Writes and values: stream declarations, which need the stream model (E);
