@@ -4,9 +4,9 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-**Paused 2026-12-02.** On resume, performance is XSH’s primary campaign. Start with the [performance scoreboard and execution order](#performance-scoreboard). Repair evidence, establish the fixed baseline, then implement and qualify the first measured improvement. Unrelated features, whole-core proof expansion and general cleanup wait.
+**Resume decision, 2026-12-02.** Finish the six open December workstreams and reconcile the interrupted Asterinas selection before measuring performance. Qualify benchmark acceptance together with profile comparison and initializer observation. Qualify the retained-schema procedure change and the two focused formal branches on the integrated source. Keep rejected prototypes and the separate archive and STUF-148 work out of the baseline.
 
-First reopen the benchmark acceptance checkout with `git worktree add .work/wt/benchmark-acceptance roadmap/benchmark-acceptance` and run `python3 -B -m unittest dev.performance.test_m1` there. The following records identify preserved work and its verification limits.
+Once those branches have a verified disposition, freeze the integrated products for the [performance scoreboard](#performance-scoreboard). Performance then takes priority over unrelated features, broader proof work and general cleanup. Results from the frozen guest selection qualify only its named XSH and kernel revisions.
 
 - Last accepted XSH master is `68bfcfca7`. The callback and effect changes have focused Linux, guest and Lean evidence. Full Linux passed at `dc4372f6b`; the integrated head has no whole-roadmap green result. The previous detailed qualification history is available with `git show 68bfcfca7:docs/roadmap.md`.
 - `roadmap/benchmark-acceptance` at `cd218e1ab` retains every M1 pair and checks core timing against the workload oracle. The 46 focused tests passed. Review found that string counts and line numbers can still pass by formatting successfully. Add a red control for each, validate attribution field types and ranges, then repeat the focused tests and review.
