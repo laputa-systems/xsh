@@ -379,8 +379,15 @@ comes from a successful scoped build of the admitted unit; builtin entries may
 also be present. [`SourceTableConstruction.lean`](Xsh/Semantics/Connected/SourceTableConstruction.lean)
 constructs such a table from successful scoped builds and checks each entry's
 decoded declaration ID against the facts target and source name and body site.
-The plans may select a subset or repeat entries; the proof does not establish
-whole-program table completeness or Rust loading. These theorems assume runtime
+The general constructor permits partial or repeated plans. The
+[`CompleteSourceTable.lean`](Xsh/Semantics/Connected/CompleteSourceTable.lean)
+constructor instead requires exactly one plan for each exported body row, checks
+unique declaration IDs and rejects builtin collisions. It proves every such row
+has an entry with matching source and facts identity, and composes that table
+with execution membership. The checked producer exports generic body rows rather
+than every source function: its Rust-backed projection document has two
+functions and one generic body. Monomorphic body construction, whole-program
+table completeness and Rust loading remain open. These theorems assume runtime
 argument values and do not derive them by evaluating source argument expressions. Scoped builds still use
 an empty global scope. Source acceptance is unchanged. Full Rust execution
 correspondence remains open.
