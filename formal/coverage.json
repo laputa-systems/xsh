@@ -4172,6 +4172,24 @@
       "boundary": "No Rust effect extraction, diagnostics, source-site classification, or runtime effect claim."
     },
     {
+      "id": "fragment.Xsh.Semantics.Effects.Solver.InPlace.complete_sweeps_solve",
+      "module": "Xsh.Effects.InPlace",
+      "declaration": "Xsh.Semantics.Effects.Solver.InPlace.complete_sweeps_solve",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every complete sequence of in-place edge passes on a finite graph reaches the least synchronous solution at the rank bound; any earlier unchanged pass already has that solution.",
+      "boundary": "Finite effect membership and the unknown bit only. Rust graph construction, external summaries, symbolic calls and diagnostic-chain improvement remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Solver.InPlace.node_traversal_terminates",
+      "module": "Xsh.Effects.InPlace",
+      "declaration": "Xsh.Semantics.Effects.Solver.InPlace.node_traversal_terminates",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Walking every declaration and its outgoing call edges in any order gives an unchanged pass by one pass after the finite rank bound.",
+      "boundary": "Finite effect membership and the unknown bit only. Rust graph construction, external summaries, symbolic calls and diagnostic-chain improvement remain open."
+    },
+    {
       "id": "fragment.Xsh.Semantics.Effects.Solver.solve_least_closed",
       "module": "Xsh.Effects.Solver",
       "declaration": "Xsh.Semantics.Effects.Solver.solve_least_closed",
@@ -16095,6 +16113,15 @@
       "status": "fragment",
       "scope": "For the admitted projection source and decoded generic facts, a checked monomorphic caller in the populated global scope executes the nested generic call and returns 7 while preserving stored instantiated-function contracts.",
       "boundary": "This concrete table is constructed directly; scoped entry construction does not accept this nested call or populated globals. General monomorphic construction, whole-program execution and Rust correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.checked_source_builds_executable_caller",
+      "module": "Xsh.Semantics.Connected.SourceCallerExecution",
+      "declaration": "Xsh.Semantics.Connected.checked_source_builds_executable_caller",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For the admitted mixed projection source and decoded producer evidence, a checked caller constructor produces the caller installed in a table whose connected execution returns 7.",
+      "boundary": "This constructor accepts a no-argument caller with one literal-argument call and an explicit result annotation. The generic callee is installed directly; general table construction, arbitrary source expressions and Rust execution correspondence remain open."
     }
   ],
   "artifact_certificates": [
