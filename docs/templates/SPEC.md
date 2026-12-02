@@ -1138,6 +1138,10 @@ them. Dynamic specialization of generalized procedures and callables with guard
 calls or retained parameter or return schemas is not supported. The owner can
 provide a checked instance before export, for example through a type annotation.
 
+A scalar annotation such as `Str` can appear on the parameters or return
+of a nested generalized callable. Its concrete callable signature carries
+the complete scalar type.
+
 A failed `.require(Contract)` on a module reports every violation in one
 error, not only the first. Its message names each missing required export
 with the signature the contract expects, and each mismatched export with the
