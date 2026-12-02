@@ -2654,8 +2654,10 @@
       "id": "EFF-BOUNDS",
       "gate": "G3",
       "evidence_class": "SPEC_PROVED",
-      "status": "planned",
-      "proof_root_id": "full.EFF-BOUNDS"
+      "status": "closed",
+      "proof_root_id": "full.EFF-BOUNDS",
+      "module": "Xsh.Effects.Bounds",
+      "declaration": "Xsh.Effects.Bounds.checked_declaration_and_region_bounds"
     },
     {
       "id": "EFF-CAPTURE",
