@@ -18,6 +18,10 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def matches_expected(*, status, stdout, stderr, timed_out, effects, expected):
+    return status == 0 and not timed_out and stdout == expected and not stderr and not effects
+
+
 def snapshot(root):
     result = {}
     for directory, dirs, files in os.walk(root, followlinks=False):
