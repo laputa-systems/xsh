@@ -832,13 +832,18 @@ test test_module_contract_checks_inferred_procedure_effects_before_invocation { 
   let plugin = fp"{root}/plugin.xsh"
   plugin.write(r"""##! Procedure callbacks.
 proc preserve(value) { let _ = time.now(); print "called"; return Ok(value) }
+proc declared(value) [net] { return Ok(value) }
 ## Exposes the generalized procedure.
 export let callbacks = {run: preserve}
+## Retains the declared upper bound.
+export let network = {run: declared}
 """)
   let output = test.expect(ctx, r"""type Allowed = {run: proc(value: Int) [time, fs] -> Result[Int, Error]}
 type Restricted = {run: proc(value: Int) [fs] -> Result[Int, Error]}
 type PureCallbacks = {run: pure(value: Int) -> Result[Int, Error]}
-type Plugin = module { export let callbacks: Allowed }
+type Network = {run: proc(value: Int) [net] -> Result[Int, Error]}
+type Plugin = module { export let callbacks: Allowed; export let network: Network }
+type NarrowNetwork = module { export let network: Restricted }
 type Quiet = module { export let callbacks: Restricted }
 type PurePlugin = module { export let callbacks: PureCallbacks }
 let raw = module.load(Path(args[0]))?
@@ -846,15 +851,20 @@ match raw.require(Quiet) {
   Ok(_) => print "unexpected effect"
   Err(error) => { assert error is MismatchedExport; print "effect rejected" }
 }
+match raw.require(NarrowNetwork) {
+  Ok(_) => print "unexpected narrowing"
+  Err(error) => { assert error is MismatchedExport; print "declared bound retained" }
+}
 match raw.require(PurePlugin) {
   Ok(_) => print "unexpected kind"
   Err(error) => { assert error is MismatchedExport; print "kind rejected" }
 }
 let typed = raw.require(Plugin)?
 let value = typed.callbacks.run(7)?
-print f"returned {value}"
+let declared = typed.network.run(9)?
+print f"returned {value} {declared}"
 """, status: 0, args: [plugin])?
-  assert output.stdout == "effect rejected\nkind rejected\ncalled\nreturned 7\n", output.stdout
+  assert output.stdout == "effect rejected\ndeclared bound retained\nkind rejected\ncalled\nreturned 7 9\n", output.stdout
 }
 
 test test_module_contract_specializes_guarded_optional_callable { |ctx|
