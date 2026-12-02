@@ -55,6 +55,8 @@ pub(super) enum FullSchemeSchemaComponentTag {
     Optional,
     Success,
     Error,
+    CallableParameter,
+    CallableReturn,
 }
 
 macro_rules! ignore_field {

@@ -136,6 +136,7 @@ pub(super) fn project(store: &RawFullRows, source_count: usize, symbol_base: u32
             store.semantic.tables.type_tags.len(), store.semantic.tables.signature_data.len(), store.schemes.len(),
             store.prepared_regexes.len(), store.prepared_constants.len(), store.wire_enums.len(), store.prepared_schemas.len(),
             store.prepared_module_call_plans.len(), store.value_materializations.len(), store.scheme_schema_expectations.len(),
+            store.requirement_schema_roots.len(), store.schema_identities.len(),
         ].into_iter().map(|len| u32::try_from(len).map_err(|_| "a pool is longer than u32".to_string())).collect::<Result<_, _>>()?)),
     ])
 }

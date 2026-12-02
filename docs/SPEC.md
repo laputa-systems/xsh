@@ -1375,8 +1375,11 @@ that supplied them.
 
 A scalar annotation such as `Str` can appear on the parameters or return
 of a nested generalized callable. Its concrete callable signature carries
-the complete scalar type. A callable with additional schema requirements
-on its parameters or return still needs a checked instance before export.
+the complete scalar type. A generalized pure callback may also use retained
+schemas in its parameters or return when its checked instance matches the
+contract's schema declarations and type arguments. Ordinary structural schemas
+remain assignable by their fields. Generalized procedures with retained schema
+requirements are not dynamically specialized.
 
 A failed `.require(Contract)` on a module reports every violation in one
 error, not only the first. Its message names each missing required export
