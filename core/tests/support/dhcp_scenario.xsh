@@ -164,6 +164,11 @@ export pure recreate() -> types.Step {
   step("recreate")
 }
 
+## Configures the address and brings the server end up after recreation.
+export pure server_link_up() -> types.Step {
+  step("server_link_up")
+}
+
 ## Signals the job `name`.
 export pure kill(name: Str, signal: Str) -> types.Step {
   {...step("kill"), name: name, signal: signal}

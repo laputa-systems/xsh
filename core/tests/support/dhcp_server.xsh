@@ -77,13 +77,13 @@ proc main(...argv: List[Str]) [fs, process, net, time, error] {
   let interface = argv[0]
   let script = json.read(fp"{argv[1]}")?.require(types.Script)?
   let log = fp"{argv[2]}"
-  log.write("")
-  let sink = unix.open_fd(log, write: true, flags: ["append"])?
   let socket = linux.socket(c.AF_INET, c.SOCK_DGRAM)?
   linux.setsockopt_int(socket, c.SOL_SOCKET, c.SO_REUSEADDR, 1)
   linux.setsockopt_int(socket, c.SOL_SOCKET, c.SO_BROADCAST, 1)
   linux.setsockopt_bytes(socket, c.SOL_SOCKET, c.SO_BINDTODEVICE, bytes.from_text(interface))
   linux.bind(socket, {family: "inet", address: "0.0.0.0", port: wire.SERVER_PORT})
   linux.set_socket_timeout(socket, c.SO_RCVTIMEO, 200)
+  log.write("")
+  let sink = unix.open_fd(log, write: true, flags: ["append"])?
   serve(socket, script, sink, time.boottime()?)
 }

@@ -218,8 +218,13 @@ proc perform(setup: world.World, step: types.Step, jobs: Jobs) [fs, io, process,
       let handle = unix.open_fd(setup.server_ns)?
       defer unix.close_fd(handle)
       fixture.link_add_veth_into(world.CLIENT_INTERFACE, world.SERVER_INTERFACE, world.CLIENT_MAC, world.SERVER_MAC, handle)
-      let relink = world.run_support(setup, true, "dhcp_server_link", [world.SERVER_INTERFACE, world.SERVER_ADDRESS, f"{world.SERVER_PREFIX}"], fp"{dir}/recreate.log")?
-      fp"{dir}/recreate.status".write(f"{relink.shell_code()?}\n")
+    }
+    "server_link_up" => {
+      let log = fp"{dir}/server-link-up.log"
+      let status = world.run_support(setup, true, "dhcp_server_link", [world.SERVER_INTERFACE, world.SERVER_ADDRESS, f"{world.SERVER_PREFIX}"], log)?
+      if ! status.exited_with(0) {
+        return Err(error.failure(f"configuring the server end failed: {log.read_text()?}"))
+      }
     }
     "mark" => announce(step.text ?? "")
     "sample" => sample_clocks(fp"{dir}/{required(step.file, "file", step.do)?}", step.ms ?? 10000, 100)
