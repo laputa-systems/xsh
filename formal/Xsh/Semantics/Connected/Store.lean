@@ -1,4 +1,4 @@
-import Xsh.Semantics.Connected.CoreEmbedding
+import Xsh.Semantics.Connected.Callable
 
 namespace Xsh.Semantics.Connected
 

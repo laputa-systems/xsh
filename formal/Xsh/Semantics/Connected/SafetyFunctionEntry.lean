@@ -24,7 +24,8 @@ theorem typed_function_call_enters_scope (state : Machine) (globalTypes : CellTy
       (compose captured (compose (schemeSubstitution function.scheme (witnessSubstitution typeArguments)) function.elaboration))
       state.globals state.store)
     (globalDistinct : DistinctActiveCells state.globals)
-    (globalSchemes : SchemeCellsImmutable state.globals state.store) :
+    (globalSchemes : SchemeCellsImmutable state.globals state.store)
+    (authentic : ∀ value ∈ arguments, instantiatedContractsMatch state.functions value = true) :
     ∃ locals store,
       let entered : Machine := { state with control := .statements function.body, cells := withGlobals locals state.globals, store := store, activation := state.nextActivation, nextActivation := state.nextActivation + 1, solution := compose captured (compose (schemeSubstitution function.scheme (witnessSubstitution typeArguments)) function.elaboration), stack := .caller state.cells state.activation state.solution result :: state.stack }
       Step { state with control := .invoke (.instantiatedFunction declaration parameterTypes result captured typeArguments) arguments }
@@ -45,7 +46,7 @@ theorem typed_function_call_enters_scope (state : Machine) (globalTypes : CellTy
     uniqueParameters fresh
   have actualBound : bindParameters state.nextActivation function.parameters arguments parameterTypes state.store = .ok (locals, store) := by
     simpa [binders] using bound
-  have step := Step.callFunction state declaration arguments parameterTypes result captured typeArguments normalized function locals store found signature actualBound
+  have step := Step.callFunction state declaration arguments parameterTypes result captured typeArguments normalized function locals store found signature actualBound authentic
   refine ⟨locals, store, step, ?_, ?_, ?_⟩
   · apply step_preserves_machine_memory_invariant step
     exact ⟨⟨invariant.activation.active, invariant.activation.saved, invariant.activation.store⟩,

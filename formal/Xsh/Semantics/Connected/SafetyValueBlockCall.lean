@@ -224,7 +224,13 @@ theorem typed_machine_function_call (globals : Scope) (storage : BindingStorageM
     TypedMachine globals storage types
       { base with control := .statements function.body, cells := withGlobals cells base.globals, store := store, activation := base.nextActivation, nextActivation := base.nextActivation + 1, solution := compose captured (compose (schemeSubstitution function.scheme (witnessSubstitution typeArguments)) function.elaboration), stack := .caller base.cells base.activation base.solution resultType :: base.stack } := by
   let runtimeSolution := compose captured (compose (schemeSubstitution function.scheme (witnessSubstitution typeArguments)) function.elaboration)
-  have step := Step.callFunction base declaration arguments parameterTypes resultType captured typeArguments normalized function cells store found signature bound
+  have authentic : ∀ value ∈ arguments, instantiatedContractsMatch base.functions value = true := by
+    obtain ⟨input, output, runtimeSolution, activation, storageEqual, proofSorted, runtimeSorted, active,
+      inputClosed, outputClosed, control, stack, pending⟩ := typed.focus
+    have safe := typed_control_values_safe _ input control
+    intro value member
+    exact value_callables_match_instantiated_contracts (safe.2 value member)
+  have step := Step.callFunction base declaration arguments parameterTypes resultType captured typeArguments normalized function cells store found signature bound authentic
   obtain ⟨memory, functions, globalDistinct, globalSchemes, globalStorage, storedValues⟩ :=
     typed_machine_world_preserved globals storage types typed step
   refine ⟨memory, functions, globalDistinct, globalSchemes, globalStorage, storedValues, ?_⟩

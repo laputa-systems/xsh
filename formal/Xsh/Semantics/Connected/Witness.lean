@@ -42,7 +42,7 @@ theorem assignment_then_return_reads_new_value (state : Machine) (binder : Binde
   let stored := { state with store := next }
   refine .next (Step.assignmentStart state binder (.integer text) rest) ?_
   refine .next (Step.integer { state with stack := .assign binder rest :: state.stack } text value parsed) ?_
-  refine .next (Step.assignmentCommit state binder (.scalar (.integer value)) rest cell next active written) ?_
+  refine .next (Step.assignmentCommit state binder (.scalar (.integer value)) rest cell next active written rfl) ?_
   refine .next (Step.returnStart stored (.read binder []) []) ?_
   have visible := read_after_assignment state.store next state.cells binder cell (.scalar (.integer value)) active written
   refine .next (Step.read { stored with stack := .returnValue :: state.stack } binder [] _ visible rfl) ?_
@@ -68,7 +68,7 @@ theorem scoped_assignment_continues_with_outer_write (state : Machine) (binder :
   refine .next (Step.valueBlockStart outer (.primitive .unit) [.assignment binder (.integer text)]) ?_
   refine .next (Step.assignmentStart inner binder (.integer text) []) ?_
   refine .next (Step.integer { inner with stack := .assign binder [] :: inner.stack } text value parsed) ?_
-  refine .next (Step.assignmentCommit inner binder (.scalar (.integer value)) [] cell next active written) ?_
+  refine .next (Step.assignmentCommit inner binder (.scalar (.integer value)) [] cell next active written rfl) ?_
   refine .next (Step.blockComplete storedInner) ?_
   refine .next (Step.valueBlockComplete storedOuter .unit state.cells) ?_
   refine .next (Step.discarded stored .unit [returnNode]) ?_
@@ -133,7 +133,7 @@ theorem certified_integer_local_executes (state : Machine)
     refine .next (Step.integer { state with stack := .bind integerLocalBinder .mutable .integer rest :: state.stack }
       "1" intOne (by decide +kernel)) ?_
     refine .next (Step.bindingCommit state integerLocalBinder .mutable .integer (.scalar (.integer intOne))
-      rest allocated allocatedProof) ?_
+      rest allocated allocatedProof rfl) ?_
     exact run
 
 

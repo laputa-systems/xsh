@@ -15071,6 +15071,42 @@
       "boundary": "Covers the connected machine's own value and type world through an explicit embedding. Connected nominal types over non-record bases and row or argument sorts have no Core image. Connected rejections are not Core rejections, because Core record membership is wider. It establishes no Rust correspondence and closes no full-core obligation. The callable contract decision is noncomputable and uses classical proposition decidability."
     },
     {
+      "id": "fragment.Xsh.Semantics.Connected.value_callables_match_instantiated_contracts",
+      "module": "Xsh.Semantics.Connected.Callable",
+      "declaration": "Xsh.Semantics.Connected.value_callables_match_instantiated_contracts",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every connected value satisfying the existing callable invariant passes the executable recursive instantiated-contract check against its function table.",
+      "boundary": "The check covers instantiated callable contracts, including nested values; it does not authenticate scheme values or uninstantiated callables and does not prove Rust correspondence."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.execution_preserves_store_contracts",
+      "module": "Xsh.Semantics.Connected.AuthenticatedMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.execution_preserves_store_contracts",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every connected execution preserves the recursive instantiated-callable contract check for all store cells when the initial store satisfies it; binding, assignment and parameter entry require the check before committing.",
+      "boundary": "The executable check covers instantiated callables, including those inside connected records, results and nominal values. Scheme values and uninstantiated callables are not checked, and initial store validity is a premise. This proves no Rust correspondence and closes no full-core obligation."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.binding_rejects_wrong_instantiated_signature",
+      "module": "Xsh.Semantics.Connected.AuthenticatedMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.binding_rejects_wrong_instantiated_signature",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A connected binding rejects every instantiated user function whose carried parameter or result type differs from the function-table scheme's computed instantiation.",
+      "boundary": "The function-table target and successful scheme instantiation are premises. This covers the connected Lean machine, not Rust execution or the entire type-membership obligation."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.execution_checked_function_member",
+      "module": "Xsh.Semantics.Connected.AuthenticatedMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.execution_checked_function_member",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "After every connected execution whose initial store passes the recursive check, a stored top-level instantiated user function is a member of its embedded signature in the authenticated function-table world, if its captured substitution is well sorted.",
+      "boundary": "The initial store check, the function-table target, well-sorted captured substitution and signature embedding are premises. It does not establish enclosing structural membership or Rust correspondence, and TYPE-MEMBER remains planned."
+    },
+    {
       "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.execution_preserves_stored_instantiated_member",
       "module": "Xsh.Semantics.Connected.AuthenticatedMembership",
       "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.execution_preserves_stored_instantiated_member",

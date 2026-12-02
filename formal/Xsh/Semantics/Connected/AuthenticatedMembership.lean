@@ -24,6 +24,109 @@ def world (functions : FunctionTable) : MembershipWorld Declaration CallableIden
   scheme := fun _ _ => False
   generic := fun _ _ => False
 
+def StoreContracts (functions : FunctionTable) (store : Store) : Prop :=
+  ∀ cell entry, store cell = some entry → instantiatedContractsMatch functions entry.contents.value = true
+
+theorem allocate_preserves_store_contracts (functions : FunctionTable) (store next : Store)
+    (cell : CellId) (mutability : Mutability) (ty : RuntimeType) (value : Value)
+    (prior : StoreContracts functions store) (safe : instantiatedContractsMatch functions value = true)
+    (allocated : allocate store cell mutability ty value = some next) : StoreContracts functions next := by
+  obtain ⟨current, atCell, _, _, valueEq⟩ :=
+    allocate_accepted_at_cell (fun _ _ => inferInstance) store next cell mutability ty value allocated
+  intro other entry present
+  by_cases same : other = cell
+  · subst other
+    rw [atCell] at present
+    cases present
+    simpa [valueEq] using safe
+  · rw [allocate_other_cell store next cell other mutability ty value same allocated] at present
+    exact prior other entry present
+
+
+theorem write_preserves_store_contracts (functions : FunctionTable) (store next : Store)
+    (cell : CellId) (value : Value) (prior : StoreContracts functions store)
+    (safe : instantiatedContractsMatch functions value = true) (written : write store cell value = .accepted next) :
+    StoreContracts functions next := by
+  obtain ⟨current, present, ⟨replacement, atCell, _, newValue, _⟩, unchanged⟩ :=
+    write_accepted_replaces_only_its_cell (fun _ _ => inferInstance) store cell value next written
+  intro other entry found
+  by_cases same : other = cell
+  · subst other
+    rw [atCell] at found
+    cases found
+    rw [newValue]
+    exact safe
+  · rw [unchanged other same] at found
+    exact prior other entry found
+
+theorem parameter_binding_preserves_contracts (functions : FunctionTable) (activation : Nat)
+    (binders : List Xsh.Foundation.BinderId) (values : List Value) (types : RuntimeType)
+    (store next : Store) (cells : ActiveCells) (prior : StoreContracts functions store)
+    (safe : ∀ value ∈ values, instantiatedContractsMatch functions value = true)
+    (bound : bindParameters activation binders values types store = .ok (cells, next)) :
+    StoreContracts functions next := by
+  induction binders generalizing values types store next cells with
+  | nil =>
+    cases values with
+    | nil =>
+      cases types with
+      | argumentsEmpty => cases bound; exact prior
+      | _ => cases bound
+    | cons _ _ => cases types <;> cases bound
+  | cons binder rest ih =>
+    cases values with
+    | nil => cases types <;> cases bound
+    | cons value values =>
+      cases types with
+      | argument ty types =>
+        have headSafe : instantiatedContractsMatch functions value = true := safe value (by simp)
+        have tailSafe : ∀ candidate ∈ values, instantiatedContractsMatch functions candidate = true := by
+          intro candidate member
+          exact safe candidate (List.mem_cons_of_mem _ member)
+        by_cases typed : HasType ty value
+        · cases allocated : allocate store ⟨activation, binder⟩ .immutable ty value with
+          | none => simp [bindParameters, typed, allocated] at bound
+          | some intermediate =>
+            simp [bindParameters, typed, allocated, except_bind_ok] at bound
+            obtain ⟨priorCells, finalStore, recursive, finished⟩ := bound
+            split at finished
+            · cases finished
+            · cases finished
+              exact ih values types intermediate next priorCells
+                (allocate_preserves_store_contracts functions store intermediate _ _ ty value prior headSafe allocated) tailSafe recursive
+        · simp only [bindParameters, typed, ↓reduceIte] at bound
+          cases bound
+      | _ => cases bound
+
+
+theorem step_preserves_store_contracts {before after : Machine} {event : Label}
+    (step : Step before event after) (prior : StoreContracts before.functions before.store) :
+    StoreContracts after.functions after.store := by
+  cases step <;> try exact prior
+  case bindingCommit state binder kind ty value rest next allocated authentic =>
+    exact allocate_preserves_store_contracts state.functions state.store next _ _ ty value prior authentic allocated
+  case assignmentCommit state binder value rest cell next active written authentic =>
+    exact write_preserves_store_contracts state.functions state.store next cell value prior authentic written
+  case assignmentRejected state binder value rest cell next active rejected =>
+    have same := rejected_assignment_does_not_change_store state.store next cell value rejected
+    subst next
+    exact prior
+  case callFunction state declaration arguments parameterTypes resultType captured typeArguments normalized function cells store found signature bound authentic =>
+    exact parameter_binding_preserves_contracts state.functions state.nextActivation function.parameters arguments
+      parameterTypes state.store store cells prior authentic bound
+
+theorem typed_machine_store_contracts (globals : Scope) (storage : BindingStorageMap) (types : CellTypes)
+    (state : Machine) (typed : TypedMachine globals storage types state) : StoreContracts state.functions state.store := by
+  intro cell entry present
+  exact value_callables_match_instantiated_contracts (typed.storedValues cell entry present)
+
+theorem execution_preserves_store_contracts {initial final : Machine} {events : List Label}
+    (execution : Execution initial events final) (initialContracts : StoreContracts initial.functions initial.store) :
+    StoreContracts final.functions final.store := by
+  induction execution with
+  | done => exact initialContracts
+  | next step rest ih => exact ih (step_preserves_store_contracts step initialContracts)
+
 theorem instantiated_member (functions : FunctionTable) (declaration : DeclarationId)
     (parameters result : RuntimeType) (captured : Substitution) (arguments : List (Variable × MonoType))
     (signature : SignatureType Declaration)
@@ -46,6 +149,54 @@ theorem instantiated_member (functions : FunctionTable) (declaration : Declarati
         simp only [embedValue, Membership.value, Membership.callable, Xsh.Core.Value.eraseNominal,
           Membership.signatureKind, Xsh.Core.InvocationPolicy.kind, true_and]
         exact ⟨_, ⟨parameters, result, captured, arguments, rfl, safe, by simp [embedSignature, a, b]⟩, .refl _⟩
+
+theorem checked_function_instantiation_member (functions : FunctionTable) (declaration : DeclarationId)
+    (parameters result : RuntimeType) (captured : Substitution) (arguments : List (Variable × MonoType))
+    (signature : SignatureType Declaration) (function : Function)
+    (found : functions declaration = some (.function function)) (sorted : WellSorted captured)
+    (checked : instantiatedContractMatches functions declaration parameters result captured arguments = true)
+    (embedded : embedSignature parameters result = some signature) :
+    Membership.value (world functions) (.callable signature)
+      (embedValue (.instantiatedFunction declaration parameters result captured arguments)) := by
+  unfold instantiatedContractMatches at checked
+  rw [found] at checked
+  cases instanceAt : instantiateFunction captured function.scheme arguments with
+  | none => simp [instanceAt] at checked
+  | some inst =>
+    obtain ⟨actualParameters, actualResult, normalized⟩ := inst
+    simp [instanceAt] at checked
+    obtain ⟨rfl, rfl⟩ := checked
+    exact instantiated_member functions declaration parameters result captured arguments signature
+      (.instantiatedFunction found sorted instanceAt) embedded
+
+theorem binding_rejects_wrong_instantiated_signature
+    (state : Machine) (binder : BinderId) (kind : Xsh.Typing.Connected.BindingKind) (storage : RuntimeType)
+    (declaration : DeclarationId) (parameters result : RuntimeType) (captured : Substitution)
+    (arguments : List (Variable × MonoType)) (rest : List StatementNode) (function : Function)
+    (actualParameters actualResult : RuntimeType) (normalized : List (Variable × MonoType))
+    (found : state.functions declaration = some (.function function))
+    (instantiated : instantiateFunction captured function.scheme arguments = some (actualParameters, actualResult, normalized))
+    (wrong : parameters ≠ actualParameters ∨ result ≠ actualResult) :
+    Step { state with control := .value (.instantiatedFunction declaration parameters result captured arguments), stack := .bind binder kind storage rest :: state.stack } .internal
+      { state with control := .fault .invalidValue } := by
+  apply Step.bindingContractRejected
+  exact instantiated_contract_rejects_wrong_signature state.functions declaration parameters result captured arguments
+    function actualParameters actualResult normalized found instantiated wrong
+
+theorem execution_checked_function_member {initial final : Machine} {events : List Label}
+    (execution : Execution initial events final) (initialContracts : StoreContracts initial.functions initial.store)
+    (cell : CellId) (entry : StoreCell RuntimeType Value StoreTyped)
+    (declaration : DeclarationId) (parameters result : RuntimeType) (captured : Substitution)
+    (arguments : List (Variable × MonoType)) (signature : SignatureType Declaration) (function : Function)
+    (present : final.store cell = some entry)
+    (value : entry.contents.value = .instantiatedFunction declaration parameters result captured arguments)
+    (found : final.functions declaration = some (.function function)) (sorted : WellSorted captured)
+    (embedded : embedSignature parameters result = some signature) :
+    Membership.value (world final.functions) (.callable signature) (embedValue entry.contents.value) := by
+  have checked := execution_preserves_store_contracts execution initialContracts cell entry present
+  rw [value] at checked ⊢
+  exact checked_function_instantiation_member final.functions declaration parameters result captured arguments
+    signature function found sorted checked embedded
 
 theorem stored_instantiated_member (functions : FunctionTable) (store : Store)
     (cell : CellId) (entry : StoreCell RuntimeType Value StoreTyped)

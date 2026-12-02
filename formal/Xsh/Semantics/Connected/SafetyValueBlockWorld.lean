@@ -152,15 +152,15 @@ theorem step_preserves_store_callables {before after : Machine} {event : Label}
     (step : Step before event after) (prior : StoreCallables before.functions before.store)
     (safe : ControlValuesSafe before.functions before.control) : StoreCallables after.functions after.store := by
   cases step <;> try exact prior
-  case bindingCommit state binder kind ty value rest next allocated =>
+  case bindingCommit state binder kind ty value rest next allocated authentic =>
     exact allocate_preserves_store_callables state.functions state.store next _ _ ty value prior safe allocated
-  case assignmentCommit state binder value rest cell next active written =>
+  case assignmentCommit state binder value rest cell next active written authentic =>
     exact write_preserves_store_callables state.functions state.store next cell value prior safe written
   case assignmentRejected state binder value rest cell next active rejected =>
     have same := rejected_assignment_does_not_change_store state.store next cell value rejected
     subst next
     exact prior
-  case callFunction state declaration arguments parameterTypes resultType captured typeArguments normalized function cells store found signature bound =>
+  case callFunction state declaration arguments parameterTypes resultType captured typeArguments normalized function cells store found signature bound authentic =>
     exact parameter_binding_preserves_callables state.functions state.nextActivation function.parameters arguments
       parameterTypes state.store store cells prior safe.2 bound
 

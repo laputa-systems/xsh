@@ -16,57 +16,6 @@ inductive ParameterTypesTyped (solution : Substitution) : Scope → RuntimeType 
       monoRuntime (substitute solution raw) = some ty → ParameterTypesTyped solution rest types →
       ParameterTypesTyped solution (⟨name, binder, .immutable, ⟨[], raw, []⟩⟩ :: rest) (.argument ty types)
 
-def SchemeCallable (functions : FunctionTable) (declaration : DeclarationId) (scheme : Scheme) : Prop :=
-  (∃ function, functions declaration = some (.function function) ∧ function.scheme = scheme) ∨
-  (functions declaration = some .resultOk ∧
-    ∀ captured arguments parameters result normalized,
-      instantiateFunction captured scheme arguments = some (parameters, result, normalized) →
-      ∃ success failure, parameters = .argument success .argumentsEmpty ∧ result = .result success failure) ∨
-  (functions declaration = some .resultError ∧
-    ∀ captured arguments parameters result normalized,
-      instantiateFunction captured scheme arguments = some (parameters, result, normalized) →
-      ∃ success failure, parameters = .argument failure .argumentsEmpty ∧ result = .result success failure) ∨
-  (functions declaration = some .timeNow ∧
-    ∀ captured arguments parameters result normalized,
-      instantiateFunction captured scheme arguments = some (parameters, result, normalized) →
-      parameters = .argumentsEmpty ∧ result = .integer)
-
-mutual
-  inductive ValueCallables (functions : FunctionTable) : Value → Prop where
-    | scalar {value} : ValueCallables functions (.scalar value)
-    | unit : ValueCallables functions .unit
-    | validationError : ValueCallables functions .validationError
-    | record {fields} : FieldCallables functions fields → ValueCallables functions (.record fields)
-    | ok {value failureType} : ValueCallables functions value → ValueCallables functions (.ok value failureType)
-    | error {value success} : ValueCallables functions value → ValueCallables functions (.error value success)
-    | nominal {identity base value} : ValueCallables functions value → ValueCallables functions (.nominal identity base value)
-    | scheme {declaration scheme} : SchemeCallable functions declaration scheme →
-        ValueCallables functions (.schemeFunction declaration scheme)
-    | functionOk {declaration success failure} : functions declaration = some .resultOk →
-        ValueCallables functions (.function declaration (.argument success .argumentsEmpty) (.result success failure))
-    | functionError {declaration success failure} : functions declaration = some .resultError →
-        ValueCallables functions (.function declaration (.argument failure .argumentsEmpty) (.result success failure))
-    | functionTime {declaration} : functions declaration = some .timeNow →
-        ValueCallables functions (.function declaration .argumentsEmpty .integer)
-    | instantiatedFunction {declaration parameters result captured arguments normalized function} :
-        functions declaration = some (.function function) → WellSorted captured →
-        instantiateFunction captured function.scheme arguments = some (parameters, result, normalized) →
-        ValueCallables functions (.instantiatedFunction declaration parameters result captured arguments)
-    | instantiatedOk {declaration success failure captured arguments} : functions declaration = some .resultOk →
-        ValueCallables functions (.instantiatedFunction declaration (.argument success .argumentsEmpty)
-          (.result success failure) captured arguments)
-    | instantiatedError {declaration success failure captured arguments} : functions declaration = some .resultError →
-        ValueCallables functions (.instantiatedFunction declaration (.argument failure .argumentsEmpty)
-          (.result success failure) captured arguments)
-    | instantiatedTime {declaration captured arguments} : functions declaration = some .timeNow →
-        ValueCallables functions (.instantiatedFunction declaration .argumentsEmpty .integer captured arguments)
-
-  inductive FieldCallables (functions : FunctionTable) : List (NameId × Value) → Prop where
-    | nil : FieldCallables functions []
-    | cons {name value rest} : ValueCallables functions value → FieldCallables functions rest →
-        FieldCallables functions ((name, value) :: rest)
-end
-
 def StoreCallables (functions : FunctionTable) (store : Store) : Prop :=
   ∀ cell entry, store cell = some entry → ValueCallables functions entry.contents.value
 

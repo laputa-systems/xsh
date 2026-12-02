@@ -108,7 +108,8 @@ theorem compatible_error_value (value : Value) (success failure : RuntimeType) (
   simp [typeFits, fits, same]
 
 theorem ready_invocation_steps (state : Machine) (target : Value) (arguments : List Value)
-    (result : RuntimeType) (response : IntValue) (ready : InvocationReady state target arguments result) :
+    (result : RuntimeType) (response : IntValue) (ready : InvocationReady state target arguments result)
+    (authentic : ∀ value ∈ arguments, instantiatedContractsMatch state.functions value = true) :
     ∃ event next, Step { state with control := .invoke target arguments } event next ∧ InvocationEntered result next := by
   cases ready with
   | function found signature typed unique below =>
@@ -122,7 +123,7 @@ theorem ready_invocation_steps (state : Machine) (target : Value) (arguments : L
         exact False.elim (Nat.lt_irrefl _ impossible)
     obtain ⟨cells, store, bound⟩ := fresh_typed_parameters_bind state.nextActivation function.parameters arguments
       parameters state.store typed unique fresh
-    refine ⟨.internal, _, .callFunction state declaration arguments parameters result captured typeArguments normalized function cells store found signature bound, ?_⟩
+    refine ⟨.internal, _, .callFunction state declaration arguments parameters result captured typeArguments normalized function cells store found signature bound authentic, ?_⟩
     apply InvocationEntered.function rfl
     · exact bound_parameters_agree state.nextActivation function.parameters arguments parameters state.store store cells typed unique bound
     · apply parameters_preserve_activation_bound state.nextActivation function.parameters arguments parameters state.store store cells

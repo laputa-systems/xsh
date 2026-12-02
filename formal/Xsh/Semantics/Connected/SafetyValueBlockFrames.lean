@@ -55,6 +55,7 @@ def PermittedControl : Control → Prop
 theorem typed_value_frame_progress (state : Machine) (context : TypingContext) (input : MonoType)
     (value : Value) (runtimeType : RuntimeType) (frame : Frame) (rest : List Frame) (output : TypedDemand)
     (typed : HasType runtimeType value) (closed : monoRuntime input = some runtimeType)
+    (authentic : instantiatedContractsMatch state.functions value = true)
     (scope : ScopeStateAgrees context.scope { state with solution := context.solution })
     (activation : context.activation = state.activation)
     (frameTyped : FrameTyped state (.expression context input) output frame) (outputClosed : DemandClosed output) :
@@ -191,7 +192,7 @@ theorem typed_value_frame_progress (state : Machine) (context : TypingContext) (
       obtain ⟨next, entry, allocated, present, mutability, tag, contents⟩ :=
         allocate_fresh_typed_cell state.store ⟨state.activation, binder⟩
           (if kind = .mutable then .mutable else .immutable) value storageType freshCell storageTyped
-      exact ⟨_, by simpa [base] using Step.bindingCommit base binder kind storageType value following next allocated, by trivial⟩
+      exact ⟨_, by simpa [base] using Step.bindingCommit base binder kind storageType value following next allocated authentic, by trivial⟩
   | assign binder following =>
     cases frameTyped with
     | assign compatible found mutable restTyped freshRest =>
@@ -205,7 +206,7 @@ theorem typed_value_frame_progress (state : Machine) (context : TypingContext) (
           ⟨actualRuntime, actualTyped, store_compatible_composes compatible storageType runtimeType actualRuntime storageClosed closed actualFits⟩
       obtain ⟨next, written⟩ := (write_accepted_iff (fun _ _ => inferInstance) state.store cell value).mpr
         ⟨current, present, writable, StoreTyped.of_hasType member⟩
-      exact ⟨_, by simpa [base] using Step.assignmentCommit base binding.binder value following cell next active written, by trivial⟩
+      exact ⟨_, by simpa [base] using Step.assignmentCommit base binding.binder value following cell next active written authentic, by trivial⟩
   | discard following =>
     cases frameTyped with
     | discard typedRest freshRest => exact ⟨_, by simpa [base] using Step.discarded base value following, by trivial⟩
@@ -238,6 +239,7 @@ theorem typed_value_frame_progress (state : Machine) (context : TypingContext) (
 theorem typed_value_stack_progress (state : Machine) (context : TypingContext) (ty : MonoType)
     (value : Value) (runtimeType : RuntimeType) (stack : List Frame) (output : TypedDemand)
     (typed : HasType runtimeType value) (closed : monoRuntime ty = some runtimeType)
+    (authentic : instantiatedContractsMatch state.functions value = true)
     (scope : ScopeStateAgrees context.scope { state with solution := context.solution })
     (activation : context.activation = state.activation)
     (typedStack : StackTyped state (.expression context ty) output stack) :
@@ -246,7 +248,7 @@ theorem typed_value_stack_progress (state : Machine) (context : TypingContext) (
   | nil => exact Or.inl rfl
   | @cons input middle output frame rest typedFrame middleClosed remaining =>
     exact Or.inr (typed_value_frame_progress state context ty value runtimeType frame rest middle
-      typed closed scope activation typedFrame middleClosed)
+      typed closed authentic scope activation typedFrame middleClosed)
 
 theorem typed_machine_value_progress (state : Machine) (globals : Scope) (storage : BindingStorageMap)
     (types : CellTypes) (value : Value) (invariant : TypedMachine globals storage types state)
@@ -264,7 +266,7 @@ theorem typed_machine_value_progress (state : Machine) (globals : Scope) (storag
         SchemeCellsImmutable state.cells state.store ∧ StorageAgreement state.cells state.store context.storage := by
       simpa [ActiveScopeTyped, current, TypedDemand.context] using active
     have sameActivation : context.activation = state.activation := by simpa [TypedDemand.context] using activation
-    rcases typed_value_stack_progress state context ty value runtimeType state.stack output typed closed activeScope.1
+    rcases typed_value_stack_progress state context ty value runtimeType state.stack output typed closed (value_callables_match_instantiated_contracts callables) activeScope.1
       sameActivation stack with empty | ⟨next, step, safe⟩
     · exact Or.inl empty
     · have sameState : { state with control := .value value, stack := state.stack } = state := by
