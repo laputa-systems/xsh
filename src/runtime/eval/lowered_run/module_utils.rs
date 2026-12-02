@@ -139,7 +139,7 @@ impl Evaluator {
     ) -> Result<crate::runtime::value::CallableValue, RuntimeError> {
         use crate::sema::constraints::TypeConstraints;
         use crate::sema::types::CallableKind;
-        if callable.kind() != CallableKind::Pure || expected.kind != CallableKind::Pure { return Ok(callable); }
+        if callable.kind() != expected.kind || expected.kind == CallableKind::Stream { return Ok(callable); }
         let Some(generation) = callable.module_generation() else { return Ok(callable); };
         let (program, function, kind, relationship) = if let Some(prepared) = callable.instance() {
             let crate::runtime::eval::PreparedCallableState::SchemeValue(relationship) = prepared.state else { return Ok(callable); };
@@ -177,7 +177,7 @@ impl Evaluator {
             return Ok(callable.reprepare_with_identity(identity, prepared));
         }
         let Some(scheme) = scheme else { return Ok(callable); };
-        if scheme.kind() != CallableKind::Pure || scheme.params().len() != expected.sig.params.len()
+        if scheme.kind() != expected.kind || scheme.params().len() != expected.sig.params.len()
             || scheme.return_schema().is_some() || scheme.params().iter().any(|parameter| parameter.schema_expectation.is_some())
             || has_guard_calls(scheme.callable().requirements())
         { return Ok(callable); }

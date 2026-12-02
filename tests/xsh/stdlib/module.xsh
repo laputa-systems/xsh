@@ -827,6 +827,36 @@ export pure preserve(value) { value + value }
   assert output.stdout == "first 7 14\nboth 8 16 18 18\nwrong rejected\n", output.stdout
 }
 
+test test_module_contract_checks_inferred_procedure_effects_before_invocation { |ctx|
+  let root = test.temp_dir(ctx, name: "module-procedure-effects")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(r"""##! Procedure callbacks.
+proc preserve(value) { let _ = time.now(); print "called"; return Ok(value) }
+## Exposes the generalized procedure.
+export let callbacks = {run: preserve}
+""")
+  let output = test.expect(ctx, r"""type Allowed = {run: proc(value: Int) [time, fs] -> Result[Int, Error]}
+type Restricted = {run: proc(value: Int) [fs] -> Result[Int, Error]}
+type PureCallbacks = {run: pure(value: Int) -> Result[Int, Error]}
+type Plugin = module { export let callbacks: Allowed }
+type Quiet = module { export let callbacks: Restricted }
+type PurePlugin = module { export let callbacks: PureCallbacks }
+let raw = module.load(Path(args[0]))?
+match raw.require(Quiet) {
+  Ok(_) => print "unexpected effect"
+  Err(error) => { assert error is MismatchedExport; print "effect rejected" }
+}
+match raw.require(PurePlugin) {
+  Ok(_) => print "unexpected kind"
+  Err(error) => { assert error is MismatchedExport; print "kind rejected" }
+}
+let typed = raw.require(Plugin)?
+let value = typed.callbacks.run(7)?
+print f"returned {value}"
+""", status: 0, args: [plugin])?
+  assert output.stdout == "effect rejected\nkind rejected\ncalled\nreturned 7\n", output.stdout
+}
+
 test test_module_contract_specializes_guarded_optional_callable { |ctx|
   let root = test.temp_dir(ctx, name: "guarded-generic-contract")?
   let plugin = fp"{root}/plugin.xsh"
