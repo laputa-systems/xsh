@@ -153,11 +153,9 @@ theorem leading_dot_variants [DecidableEq Declaration] {world : World Declaratio
             supplied =
           (bindSlots
               (fun current default => returnValue current (evaluate
-                { Frame.ofScope defining current.store [] (some current.store)
-                    ⟨current.activation + machine.activationStep,
-                      (cell, .mk cell callable defining captured writable parameters body) :: captured ++ current.closures,
-                      none⟩ with
-                  writable } default))
+                (current.forCall ⟨current.activation + machine.activationStep,
+                  (cell, .mk cell callable defining captured writable parameters body) :: captured ++ current.closures,
+                  none⟩ defining [] writable) default))
               after slots).bind fun bound last =>
             callBlock last ⟨last.activation + machine.activationStep,
               (cell, .mk cell callable defining captured writable parameters body) :: captured ++ last.closures, none⟩

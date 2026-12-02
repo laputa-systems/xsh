@@ -251,6 +251,19 @@ def plainText : Option (Value Unit Unit Unit) → Option String
   | some (.scalar (.string text)) => some text
   | _ => none
 
+def defaultEnvironmentRun (default : Xsh.Syntax.Expr) : Exec witnessWorld :=
+  runScript envMachine 90 fullStart
+    [.functionDef .proc setHome [.mk pName none (some default) false] none none
+       [.expression (ident pName)] none false,
+     .assign (.env homeKey) .set (.literal (.string "set-by-caller")),
+     letOf (slot 0) (.call (ident setHome) []),
+     letOf (slot 1) (.envString homeKey)]
+
+theorem default_argument_environment_witness :
+    textOf (readOutput 1 (defaultEnvironmentRun (int "7"))) = some "set-by-caller" ∧
+    plainText (readOutput 0 (defaultEnvironmentRun (.tryExpr (.envString homeKey)))) = some "set-by-caller" := by
+  decide +kernel
+
 theorem environment_scope_witness :
     plainText (readOutput 0 scopeRun) = some "inner" ∧
     isErrValue (readOutput 1 scopeRun) = true ∧

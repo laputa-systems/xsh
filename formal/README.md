@@ -1031,7 +1031,13 @@ where it was unsupported before. The witnesses follow the verification
 binary on a script that reads an unset variable, assigns it in a called
 `proc` and reads it back, assigns it at the top, and reads a preset and a
 non-UTF-8 variable (`true`, `set-in-proc`, `top preset`, `true`); a call with
-its own empty environment is rejected. `env.PATH` reads the `PATH` value the same way, empty when unset, and
+its own empty environment is rejected. An omitted argument evaluates in the
+declaration's lexical scope with the caller's environment, working directory,
+stream table and consumers. The default-argument witness checks a call with
+a constant default and another whose default reads a caller-set variable. In
+both cases, the modeled reads agree with the verification binary.
+
+`env.PATH` reads the `PATH` value the same way, empty when unset, and
 splits it at every `:` as Rust's `split_paths` does on Unix
 (`environmentPaths`): the binary finds `p"b"` and `p""` in it with
 `PATH=a::b`, and `p""` with `PATH` unset, and so do the witnesses.
