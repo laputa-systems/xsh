@@ -3456,6 +3456,37 @@ pure other(payload) { payload }
     }
 
     #[test]
+    fn external_guard_calls_require_the_owners_ground_binding() {
+        use super::super::super::guard_schemes::FullGuardBinding;
+        let program = prepare(r#"
+pure render(name, suffix) { if suffix != null { f"{name}:{suffix}" } else { f"{name}" } }
+pure live(name, suffix) { render(name, suffix) }
+proc observe(suffix: Str?) -> Result[Unit] {
+    assert live("pkg", suffix) != ""
+    Ok()
+}
+observe(null)?
+"#);
+        let owner = |name: &str| program.store.functions.iter()
+            .position(|function| program.store.string(function.name).unwrap() == name).unwrap();
+        let range = program.store.function_instruction_range(owner("observe")).unwrap();
+        let instance = program.store.call_instantiations.iter().find(|instance|
+            range.contains(&(instance.instruction as usize)) && instance.arguments.guard_call_bindings.len == 1
+        ).expect("concrete call to live").arguments;
+        let scopes = super::super::prepare_tables(&program.store).unwrap();
+        let target = owner("live");
+        super::super::verify_external_invocation(&scopes, &program.store, target, &instance)
+            .expect("checked optional guard packet");
+        let slot = instance.guard_call_bindings.start as usize;
+        assert!(matches!(program.store.call_guard_bindings[slot], FullGuardBinding::Optional(_)));
+        for invalid in [FullGuardBinding::Null, FullGuardBinding::Call(0), FullGuardBinding::Recursive] {
+            let mut store = program.store.clone();
+            store.call_guard_bindings[slot] = invalid;
+            assert!(super::super::verify_external_invocation(&scopes, &store, target, &instance).is_err());
+        }
+    }
+
+    #[test]
     fn materialized_named_callable_values_require_owned_instances_and_targets() {
         let program = prepare("pure identity(payload) { payload }\npure other(payload) { [payload] }\nproc keep(action, value) { let _ = action(value); value }\nproc relay(value) { let wrapped = Ok(value); keep(identity, wrapped) }\n");
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "relay").unwrap();
