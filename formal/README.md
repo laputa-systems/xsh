@@ -249,8 +249,18 @@ while the callee's direct effects and its other known arguments still
 contribute effects. Folding the arguments in any complete order gives the same
 known coefficients and diagnostic, including repeated visits. Error capture
 removes only the error effect. An internal call prepends the callee's name to
-the diagnostic, and an external call preserves its chain. Recursive symbolic
-convergence and Rust scope validation remain open.
+the diagnostic, and an external call preserves its chain.
+
+[`Effects/RecursiveSymbolic.lean`](Xsh/Effects/RecursiveSymbolic.lean)
+propagates the known effects of recursive calls across declaration-specific
+parameter scopes. Its graph also accepts fixed external summaries and explicit
+declared contracts. A complete pass visits each call at least once. Any
+sequence of complete passes reaches the least closed set of direct effects
+and parameter masks by a finite bound, regardless of visit order. An earlier
+unchanged pass gives the same solution. The proof covers these known
+contributions even when a call has unknown arguments. Joint convergence of
+diagnostics introduced during substitution and Rust graph construction remain
+open.
 
 [`Core/EffectPredicates.lean`](Xsh/Core/EffectPredicates.lean) models the
 three-result decision for equality, inclusion, permission coverage and exclusion

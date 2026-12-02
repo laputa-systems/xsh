@@ -164,6 +164,7 @@ import Xsh.Effects.SolverEdgeOrder
 import Xsh.Effects.InPlace
 import Xsh.Effects.DiagnosticChain
 import Xsh.Effects.Specialization
+import Xsh.Effects.RecursiveSymbolic
 import Xsh.IR.Raw.Witnesses
 import Xsh.Conformance.Transport.Codecs
 import Xsh.Conformance.Transport.Laws
