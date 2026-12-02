@@ -4,6 +4,25 @@ namespace Xsh.Semantics.Connected
 
 open Xsh.Foundation Xsh.Syntax Xsh.Typing.Connected Xsh.Conformance.Connected
 
+def BindersDisjoint (scope : Scope) (binders : List BinderId) : Prop :=
+  ∀ binding ∈ scope, binding.binder ∉ binders
+
+theorem typed_block_binders_disjoint (solution : Substitution) (scope : Scope) (result : MonoType)
+    (completion : Option MonoType) (nodes : List StatementNode)
+    (typed : NodeBlockHasCompletion solution scope result completion nodes) :
+    BindersDisjoint scope (declaredBinders nodes) := by
+  apply NodeBlockHasCompletion.rec
+    (motive_1 := fun _ scope node _ _ => BindersDisjoint scope (nodeDeclaredBinders node))
+    (motive_2 := fun _ scope nodes _ _ => BindersDisjoint scope (argumentBinders nodes))
+    (motive_3 := fun _ scope fields _ _ => BindersDisjoint scope (fieldBinders fields))
+    (motive_4 := fun _ scope branches _ _ => BindersDisjoint scope (expressionBranchBinders branches))
+    (motive_5 := fun scope _ _ nodes _ => BindersDisjoint scope (declaredBinders nodes))
+    (motive_6 := fun scope _ _ branches _ => BindersDisjoint scope (branchBinders branches))
+  all_goals try exact typed
+  all_goals intros
+  all_goals simp_all [BindersDisjoint, declaredBinders, nodeDeclaredBinders, argumentBinders, fieldBinders,
+    expressionBranchBinders, branchBinders, List.mem_append]
+
 theorem instantiated_scheme_solution_sorted (captured : Substitution) (scheme : Scheme)
     (arguments : List (Variable × MonoType)) (parameters result : RuntimeType)
     (normalized : List (Variable × MonoType))
@@ -120,6 +139,48 @@ theorem valid_parameters_have_runtime_types (parameters : List Binding) (solutio
             subst runtime
             exact .cons rawRuntime (ih remaining restRuntime restValid)
 
+theorem typed_parameter_binding_closed (solution : Substitution) (parameters : Scope) (runtime : RuntimeType)
+    (typed : ParameterTypesTyped solution parameters runtime) (binding : Binding) (member : binding ∈ parameters) :
+    ∃ raw tag, binding.kind = .immutable ∧ binding.scheme = ⟨[], raw, []⟩ ∧
+      monoRuntime (substitute solution raw) = some tag := by
+  induction typed with
+  | nil => simp at member
+  | @cons name binder raw rest ty types closed tail ih =>
+    simp only [List.mem_cons] at member
+    rcases member with same | later
+    · subst binding
+      exact ⟨raw, ty, rfl, rfl, closed⟩
+    · exact ih later
+
+theorem typed_parameter_read_grounded (solution : Substitution) (parameters scope : Scope) (runtime : RuntimeType)
+    (functionResult : MonoType) (binder : BinderId) (arguments : List (Variable × MonoType)) (ty : MonoType)
+    (parametersTyped : ParameterTypesTyped solution parameters runtime)
+    (unique : (scope.map Binding.binder).Nodup)
+    (included : ∀ binding ∈ parameters, binding ∈ scope)
+    (member : binder ∈ parameters.map Binding.binder)
+    (typed : NodeHasTypeIn solution (some functionResult) scope (.read binder arguments) ty) :
+    GroundNode solution solution (fun _ => .ordinary) scope functionResult (.read binder arguments) ty := by
+  obtain ⟨binding, bindingMember, sameBinder⟩ := List.mem_map.mp member
+  obtain ⟨raw, tag, kind, scheme, closed⟩ :=
+    typed_parameter_binding_closed solution parameters runtime parametersTyped binding bindingMember
+  have emptyArguments : arguments = [] := by
+    cases typed with
+    | read found notSchema keys sorts instantiated solved wellFormed sort =>
+      rename_i foundName foundBinding actual requirements
+      have same := scope_binding_unique scope foundBinding binding unique
+        (List.mem_of_find?_eq_some found) (included binding bindingMember) sameBinder.symm
+      rw [same, scheme] at keys
+      exact (by simpa [instantiationKeysValid] using keys : (arguments.map Prod.fst).Nodup ∧ arguments = []).2
+  subst arguments
+  cases binding with
+  | mk name foundBinder foundKind foundScheme =>
+    simp only at kind scheme sameBinder
+    subst foundKind
+    subst foundScheme
+    subst foundBinder
+    exact ground_monomorphic_read scope solution solution (fun _ => .ordinary) functionResult name binder
+      .immutable raw ty tag typed unique (included _ bindingMember) closed rfl
+
 theorem propagation_matches_after_substitution (result : MonoType) (principal later : Substitution)
     (errors : List MonoType) (matched : PropagationMatches (propagationContext result) principal errors) :
     PropagationMatches (propagationContext (substitute later result)) (compose later principal) errors := by
@@ -203,6 +264,27 @@ theorem built_scoped_entry_types_runtime_instances (fuel : Nat) (unit : SourceUn
     normalized sorted instantiated) (instantiated_scheme_solution_solves captured entry.scheme arguments
       runtimeParameters runtimeResult normalized instantiated)
 
+theorem built_scoped_entry_binders_disjoint (fuel : Nat) (unit : SourceUnit) (facts : ScopedFactsDocument)
+    (scopes : List (SourceSite × List Nat)) (declaration bodyIndex : Nat)
+    (ordered : List Constraint) (steps : List DerivationStep) (solvedCount : Nat)
+    (binderTypes : BinderTypes) (fields : FieldResults) (inhabitant : List (Variable × MonoType)) (entry : Function)
+    (built : buildScopedEntry fuel unit facts scopes declaration bodyIndex ordered steps solvedCount binderTypes fields
+      inhabitant = .ok entry) :
+    ∀ binder ∈ declaredBinders entry.body, binder ∉ entry.parameters := by
+  obtain ⟨source, document, names, parameters, _, _, _, _, binders, _, _, checked⟩ :=
+    built_scoped_entry_has_checked_function fuel unit facts scopes declaration bodyIndex ordered steps solvedCount
+      binderTypes fields inhabitant entry built
+  obtain ⟨sorted, solves⟩ := qualified_function_inhabitant_solves fuel names parameters [] document.body.result
+    source.body ordered steps solvedCount entry.scheme entry.body binderTypes fields entry.elaboration inhabitant checked
+  have typed := qualified_function_candidate_types_every_solution fuel names parameters [] document.body.result
+    source.body ordered steps solvedCount entry.scheme entry.body binderTypes fields entry.elaboration
+    (witnessSubstitution inhabitant) inhabitant checked sorted solves
+  have disjoint := typed_block_binders_disjoint _ _ _ _ _ typed
+  intro binder localMember parameterMember
+  rw [binders] at parameterMember
+  obtain ⟨binding, member, rfl⟩ := List.mem_map.mp parameterMember
+  exact disjoint binding (by simpa using member) localMember
+
 theorem built_scoped_entry_runtime_signature (fuel : Nat) (unit : SourceUnit) (facts : ScopedFactsDocument)
     (scopes : List (SourceSite × List Nat)) (declaration bodyIndex : Nat)
     (ordered : List Constraint) (steps : List DerivationStep) (solvedCount : Nat)
@@ -222,7 +304,12 @@ theorem built_scoped_entry_runtime_signature (fuel : Nat) (unit : SourceUnit) (f
         monoRuntime (substitute runtime document.body.result) = some runtimeResult ∧
         NodeBlockHasType runtime parameters (substitute runtime document.body.result) entry.body ∧
         PropagationMatches (propagationContext (substitute runtime document.body.result)) runtime
-          (blockPropagationErrors entry.body) := by
+          (blockPropagationErrors entry.body) ∧
+        ∀ scope binder arguments ty, (scope.map Binding.binder).Nodup →
+          (∀ binding ∈ parameters, binding ∈ scope) → binder ∈ entry.parameters →
+          NodeHasTypeIn runtime (some (substitute runtime document.body.result)) scope (.read binder arguments) ty →
+          GroundNode runtime runtime (fun _ => .ordinary) scope (substitute runtime document.body.result)
+            (.read binder arguments) ty := by
   obtain ⟨source, document, names, parameters, sourceAt, docAt, namesAt, paramsAt, binders, generated, schemeAt, checked⟩ :=
     built_scoped_entry_has_checked_function fuel unit facts scopes declaration bodyIndex ordered steps solvedCount
       binderTypes fields inhabitant entry built
@@ -267,12 +354,16 @@ theorem built_scoped_entry_runtime_signature (fuel : Nat) (unit : SourceUnit) (f
     simp only [substitute_compose]
     rw [resultEq]
     exact resultClosed
-  refine ⟨runtimeSorted, valid_parameters_have_runtime_types parameters _ _ valid paramsClosed, resultClosed', ?_, ?_⟩
+  have parameterTypes := valid_parameters_have_runtime_types parameters _ _ valid paramsClosed
+  refine ⟨runtimeSorted, parameterTypes, resultClosed', ?_, ?_, ?_⟩
   · simpa [compose_associative] using typed captured arguments runtimeParameters runtimeResult normalized sorted instantiated
   · simpa [substitute_compose, compose_associative] using propagation_matches_after_substitution
       (substitute entry.elaboration document.body.result) entry.elaboration
       (compose captured (schemeSubstitution entry.scheme (witnessSubstitution arguments)))
       (blockPropagationErrors entry.body) propagation
+  · intro scope binder arguments ty unique included member typedRead
+    apply typed_parameter_read_grounded _ _ _ _ _ binder arguments ty parameterTypes unique included ?_ typedRead
+    simpa [binders] using member
 
 theorem built_scoped_entry_certified_of_grounded (fuel : Nat) (unit : SourceUnit) (facts : ScopedFactsDocument)
     (scopes : List (SourceSite × List Nat)) (declaration bodyIndex : Nat)
@@ -281,7 +372,6 @@ theorem built_scoped_entry_certified_of_grounded (fuel : Nat) (unit : SourceUnit
     (entry : Function) (state : Machine)
     (built : buildScopedEntry fuel unit facts scopes declaration bodyIndex ordered steps solvedCount binderTypes fields
       inhabitant = .ok entry)
-    (disjoint : ∀ binder ∈ declaredBinders entry.body, binder ∉ entry.parameters)
     (grounded : ∀ document parameters, facts.bodies[bodyIndex]? = some document →
       sourceParameterBindings unit document.body.parameters = some parameters →
       ∀ captured arguments runtimeParameters runtimeResult normalized,
@@ -294,9 +384,11 @@ theorem built_scoped_entry_certified_of_grounded (fuel : Nat) (unit : SourceUnit
   obtain ⟨document, names, parameters, docAt, namesAt, paramsAt, binders, parameterUnique, bodyUnique, instances⟩ :=
     built_scoped_entry_runtime_signature fuel unit facts scopes declaration bodyIndex ordered steps solvedCount
       binderTypes fields inhabitant entry built
+  have disjoint := built_scoped_entry_binders_disjoint fuel unit facts scopes declaration bodyIndex ordered steps
+    solvedCount binderTypes fields inhabitant entry built
   intro captured arguments runtimeParameters runtimeResult normalized sorted instantiated
   let runtime := compose captured (compose (schemeSubstitution entry.scheme (witnessSubstitution arguments)) entry.elaboration)
-  obtain ⟨runtimeSorted, parametersTyped, resultClosed, bodyTyped, propagation⟩ :=
+  obtain ⟨runtimeSorted, parametersTyped, resultClosed, bodyTyped, propagation, readsGrounded⟩ :=
     instances captured arguments runtimeParameters runtimeResult normalized sorted instantiated
   have identityRuntime : compose identity runtime = runtime := by
     funext id
