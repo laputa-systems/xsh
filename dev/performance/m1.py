@@ -56,7 +56,15 @@ def profile_failures(report):
     failures = []
     if not isinstance(report, dict) or report.get('format') != 'xsht-profile/1':
         return ['missing or unsupported profile report']
-    completeness = report.get('completeness', {})
+    completeness = report.get('completeness')
+    if not isinstance(completeness, dict):
+        return ['invalid profile completeness metadata']
+    regions = completeness.get('opaque_regions')
+    if not isinstance(regions, list) or any(not isinstance(region, dict) or
+            type(region.get('count')) is not int or type(region.get('overlapping')) is not bool
+            for region in regions):
+        return ['invalid opaque regions']
+
     dropped = completeness.get('dropped')
     if type(dropped) is not int or dropped < 0:
         failures.append('missing or invalid dropped record count')
@@ -64,12 +72,16 @@ def profile_failures(report):
         failures.append(f'profile claims completeness after dropping {dropped} records')
     if report.get('complete') is not True:
         failures.append(f'profile is incomplete: dropped {dropped}')
-    workers = [region for region in completeness.get('opaque_regions', [])
+    workers = [region for region in regions
                if region.get('kind') == 'parallel-workers' and region.get('overlapping')]
     if not workers or max(region.get('count', 0) for region in workers) < 2:
         failures.append('no parallel-worker region: the fetch stage did not run in parallel')
     if not report.get('stages'):
         failures.append('no parallel stages in profile')
+    try:
+        report_details(report, len(report['sites']))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        failures.append('invalid profile attribution rows')
     return failures
 
 
@@ -78,6 +90,18 @@ def top_sites(report, limit):
     return [f"{site['exclusive_ns'] / 1e9:8.3f}s {site['alloc_bytes'] / 1e6:9.1f}MB {site['calls']:6} "
             f"{site['kind']} {site['name']} {Path(site['file']).name}:{site['line']}"
             for site in sites[:limit]]
+
+
+def report_details(report, limit):
+    rows = top_sites(report, limit)
+    for site in report.get('critical_path', []):
+        rows.append(f"dominant stack {site['kind']} {site['name']}: {site['inclusive_ns'] / 1e9:.3f}s")
+    for stage in report.get('stages', []):
+        rows.append(f"stage {stage['file']}:{stage['line']}: {stage['items']} items, imbalance {stage['imbalance']:.2f}, buffered {stage['buffered_results']}")
+    for region in report.get('completeness', {}).get('opaque_regions', []):
+        rows.append(f"opaque {region['kind']}: {region['wall_ns'] / 1e9:.3f}s over {region['count']}, "
+              f"overlapping={region['overlapping']}")
+    return rows
 
 
 def execute(argv, cwd, env):
@@ -97,7 +121,11 @@ def run(laputa_root, xsh_root, xsh, xsht, target, repeats):
             report_path = Path(scratch) / f'profile-{index}.json'
             plain.append(execute([xsh, *args], laputa_root, env))
             profiled.append(execute([xsht, 'profile', '--json', str(report_path), *args], laputa_root, env))
-            reports.append(json.loads(report_path.read_text()) if report_path.exists() else None)
+            try:
+                report = json.loads(report_path.read_text())
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                report = None
+            reports.append(report)
     return plain, profiled, reports
 
 
@@ -123,14 +151,8 @@ def main(argv=None):
     profiled_median = statistics.median(run.seconds for run in profiled)
     print(f'plain median {plain_median:.3f}s, profiled median {profiled_median:.3f}s, '
           f'overhead {profiled_median / plain_median - 1:+.1%} over {options.repeats} interleaved pairs')
-    print(*top_sites(report, 10), sep='\n')
-    for site in report.get('critical_path', []):
-        print(f"critical {site['kind']} {site['name']}: {site['inclusive_ns'] / 1e9:.3f}s")
-    for stage in report.get('stages', []):
-        print(f"stage {stage['file']}:{stage['line']}: {stage['items']} items, imbalance {stage['imbalance']:.2f}, buffered {stage['buffered_results']}")
-    for region in report.get('completeness', {}).get('opaque_regions', []):
-        print(f"opaque {region['kind']}: {region['wall_ns'] / 1e9:.3f}s over {region['count']}, "
-              f"overlapping={region['overlapping']}")
+    if not failures:
+        print(*report_details(report, 10), sep='\n')
     if options.json:
         options.json.write_text(json.dumps({'failures': failures, 'plain_s': plain_median,
                                             'profiled_s': profiled_median, 'reports': reports, 'report': report}) + '\n')

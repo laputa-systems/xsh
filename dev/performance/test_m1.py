@@ -20,7 +20,7 @@ def report(complete=True, dropped=0, workers=4, overlapping=True):
     if workers:
         regions.append({'kind': 'parallel-workers', 'wall_ns': 9, 'count': workers, 'overlapping': overlapping})
     return {'format': 'xsht-profile/1', 'complete': complete,
-            'completeness': {'dropped': dropped, 'opaque_regions': regions}, 'sites': [], 'stages': [{}]}
+            'completeness': {'dropped': dropped, 'opaque_regions': regions}, 'sites': [], 'stages': [{'file': 'fetch.xsh', 'line': 1, 'items': 8, 'imbalance': 1.1, 'buffered_results': 8}]}
 
 
 class EvaluateTest(unittest.TestCase):
@@ -54,6 +54,11 @@ class EvaluateTest(unittest.TestCase):
         failures = evaluate(plain, profiled, reports)
         self.assertIn('profile is incomplete: dropped 17', failures)
         self.assertIn('missing or unsupported profile report', failures)
+
+    def test_malformed_reports_fail_in_their_own_repetition(self):
+        for bad in (report() | {'completeness': None}, report() | {'stages': [{}]},
+                    report() | {'sites': ['unknown']}, report() | {'critical_path': [None]}):
+            self.assertTrue(evaluate([run(), run()], [run(), run()], [bad, report()]))
 
     def test_empty_or_mismatched_samples_fail(self):
         for samples in (([], [], []), ([run()], [], [report()]), ([run()], [run()], [])):
