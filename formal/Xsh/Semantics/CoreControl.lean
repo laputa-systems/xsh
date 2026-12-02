@@ -232,6 +232,12 @@ def Frame.ofScope {world : World Declaration Identity Source} (environment : Env
     reported := [], waited := [], breakValue := none, closures := scope.closures, item := scope.item,
     collected := none, writable := [], consumers := [], streams := [] }
 
+def Frame.forCall {world : World Declaration Identity Source} (caller : Frame world) (scope : Scope Declaration Identity Source)
+    (defining : Environment) (parameters : Locals Declaration Identity Source) (writable : List CellId) : Frame world :=
+  { Frame.ofScope defining caller.store parameters (some caller.store) scope with
+      writable, overlay := caller.overlay, directory := caller.directory, consumers := caller.consumers,
+      streams := caller.streams }
+
 /-- How a `for` loop's body left while it consumed a stream producer: the
 producer's scopes unwind and the loop then leaves this way (SPEC 9.5). -/
 inductive ConsumerExit (Declaration Identity Source : Type) where
@@ -3693,11 +3699,9 @@ def invokeSupplied {world : World Declaration Identity Source} (machine : Machin
       | .ok slots =>
         (bindSlots
             (fun current default => returnValue current (evaluate
-              { Frame.ofScope defining current.store [] (some current.store)
-                  ⟨current.activation + machine.activationStep,
-                    (cell, .mk cell callable defining captured writable parameters body) :: captured ++ current.closures,
-                    none⟩ with
-                writable } default))
+              (current.forCall ⟨current.activation + machine.activationStep,
+                (cell, .mk cell callable defining captured writable parameters body) :: captured ++ current.closures,
+                none⟩ defining [] writable) default))
             after slots).bind fun bound last =>
           callBlock last ⟨last.activation + machine.activationStep,
             (cell, .mk cell callable defining captured writable parameters body) :: captured ++ last.closures, none⟩
@@ -4074,9 +4078,7 @@ mutual
     | fuel + 1, caller, scope, defining, parameters, writable, body, kind =>
       returnTo caller kind
         (runBody machine fuel
-          { Frame.ofScope defining caller.store parameters (some caller.store) scope with
-              writable, overlay := caller.overlay, directory := caller.directory, consumers := caller.consumers,
-              streams := caller.streams }
+          (caller.forCall scope defining parameters writable)
           body)
 
   /-- An expression in a statement: `try`, `retry`, value blocks, `?` and
