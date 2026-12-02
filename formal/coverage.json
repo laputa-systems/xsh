@@ -15996,6 +15996,33 @@
       "status": "fragment",
       "scope": "A source-derived invocation of a checked scoped entry retains authenticated Core membership for each representable final stored value when the generated-binding scan passes for every successful sorted instantiation.",
       "boundary": "The scan premise remains universal over successful instantiations. Scheme-function membership is class-erased; full source grounding, streams and Rust execution correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.return_free_node_runtime_closed",
+      "module": "Xsh.Semantics.Connected.SourceInitializerGrounding",
+      "declaration": "Xsh.Semantics.Connected.return_free_node_runtime_closed",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A typed return-free connected expression in a scope of runtime-closed monomorphic bindings has a runtime-closed result type. The structural proof includes nested blocks, calls, records, fields, results and compatible local storage.",
+      "boundary": "The scope-closure and return-free premises remain explicit; this does not claim all admitted expressions meet them."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_certified_if_initializers_safe",
+      "module": "Xsh.Semantics.Connected.SourceInitializerGrounding",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_certified_if_initializers_safe",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An accepted scoped source entry has its full machine function-body certificate when its generated body passes one finite check for ordinary binding kinds and return-free binding initializers, uniformly for all successful runtime instantiations.",
+      "boundary": "It remains open whether every admitted and accepted source entry passes the syntax check; source acceptance is unchanged."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.source_built_invocation_store_membership_of_safe_initializers",
+      "module": "Xsh.Semantics.Connected.SourceInitializerGrounding",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.source_built_invocation_store_membership_of_safe_initializers",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For a supported source-derived invocation and accepted scoped source-built entry, one finite syntax check on its generated body suffices for authenticated membership of every representable final stored value.",
+      "boundary": "The check is sufficient, not shown necessary or automatic for every accepted source entry. Scheme-function membership is class-erased; full Rust and stream correspondence remain open."
     }
   ],
   "artifact_certificates": [
