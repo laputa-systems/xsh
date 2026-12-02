@@ -170,6 +170,7 @@ import Xsh.Effects.JointReindex
 import Xsh.Effects.ModuleOrder
 import Xsh.Effects.SourceOrder
 import Xsh.Effects.Bounds
+import Xsh.Effects.CaptureRoutes
 import Xsh.IR.Raw.Witnesses
 import Xsh.Conformance.Transport.Codecs
 import Xsh.Conformance.Transport.Laws
