@@ -430,6 +430,7 @@ enum LibcBoundary {
     Ordinary,
     InheritedTransport,
     ChildStdioClose,
+    RawAncillaryReceive,
 }
 
 struct LibcVisitor<'a> {
@@ -474,6 +475,7 @@ impl<'a, 'ast> Visit<'ast> for LibcVisitor<'a> {
             match (self.file_path, item.sig.ident.to_string().as_str()) {
                 ("src/runtime/eval/route_witness.rs", "inherited_transport_descriptor") => LibcBoundary::InheritedTransport,
                 ("src/runtime/process.rs", "child_close") => LibcBoundary::ChildStdioClose,
+                ("src/modules/linux/net_prims/sockets.rs", "recvfrom") => LibcBoundary::RawAncillaryReceive,
                 _ => LibcBoundary::Ordinary,
             }
         } else {
@@ -541,6 +543,8 @@ impl<'a, 'ast> Visit<'ast> for LibcVisitor<'a> {
                 LibcBoundary::Ordinary => false,
                 LibcBoundary::InheritedTransport => matches!(symbol.as_str(), "fstat" | "pread"),
                 LibcBoundary::ChildStdioClose => symbol == "close",
+                // rustix exposes decoded rights and credentials, while linux.recvfrom returns arbitrary control bytes.
+                LibcBoundary::RawAncillaryReceive => symbol == "recvmsg",
             };
             if !raw_fd_operation && let Some(sug) = self.suggestion_for(&symbol) {
                 let sug = sug.to_string();
@@ -648,6 +652,15 @@ fn no_migratable_libc_calls() {
         );
         panic!("libc hygiene check failed (see stderr above)");
     }
+}
+
+#[test]
+fn ancillary_receive_exception_requires_the_socket_primitive() {
+    let migratable = [("recvmsg".to_string(), "rustix::net::recvmsg()".to_string())];
+    let ast = syn::parse_file("fn recvfrom() { libc::recvmsg(); } fn other() { libc::recvmsg(); }").unwrap();
+    let matching = collect_libc_violations(&ast, "src/modules/linux/net_prims/sockets.rs", &migratable);
+    assert_eq!(matching.len(), 1);
+    assert_eq!(collect_libc_violations(&ast, "src/other.rs", &migratable).len(), 2);
 }
 
 #[test]
