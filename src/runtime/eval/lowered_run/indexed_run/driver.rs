@@ -1,6 +1,6 @@
 use super::{
     Arc, AssignOp, Binding, ControlFlow, Evaluator, Flow, FullDriverTag,
-    LoweredTopLevelSlot, LoweredType, LoweredTypeCheck, LoweredValue, RecordMap,
+    LoweredFunctionKey, LoweredTopLevelSlot, LoweredType, LoweredTypeCheck, LoweredValue, RecordMap,
     RuntimeError, Span, StmtFlow, Type, Value,
     bind_lowered_comp_target, compound_assignment_value, indexed_error,
     lowered_stmt_flow_to_flow, lowered_type_name,
@@ -225,10 +225,16 @@ impl Evaluator {
                                 ).with_span(span));
                             }
                             crate::runtime::eval::LoweredModuleExport::Callable { kind, name, function_namespace }
-                            | crate::runtime::eval::LoweredModuleExport::GenericCallable { kind, name, function_namespace } => (
-                                name,
-                                Value::Callable(crate::runtime::value::CallableValue::named(kind, QualifiedName::new(function_namespace, name).into())),
-                            ),
+                            | crate::runtime::eval::LoweredModuleExport::GenericCallable { kind, name, function_namespace } => {
+                                let qualified = QualifiedName::new(function_namespace, name);
+                                let function = crate::runtime::value::FunctionName::qualified(qualified);
+                                let callable = match program.dynamic_callable_identity(LoweredFunctionKey::Qualified(qualified), kind)
+                                    .map_err(|error| indexed_error(error, span))? {
+                                    Some(owner) => crate::runtime::value::CallableValue::named_with_owner(kind, function, Arc::clone(owner)),
+                                    None => crate::runtime::value::CallableValue::named(kind, function),
+                                };
+                                (name, Value::Callable(callable))
+                            }
                         };
                         record_fields.push((name, value));
                     }

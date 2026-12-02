@@ -1468,6 +1468,7 @@ pub(in crate::runtime::eval) struct FullProgram {
     sources: Arc<SourceMap>,
     symbols: crate::symbol::SymbolOwner,
     binding_namespace: u64,
+    dynamic_identities: Option<Arc<[std::sync::OnceLock<Arc<crate::runtime::value::CallableNameOwner>>]>>,
     external_scopes: ExternalScopes,
     function_definition_spans: Vec<Span>,
     /// The decoded headers, one slot per function, filled on first call.
@@ -1875,6 +1876,7 @@ impl FullProgram {
             sources: Arc::clone(&self.sources),
             symbols: self.symbols.clone(),
             binding_namespace: self.binding_namespace,
+            dynamic_identities: self.dynamic_identities.clone(),
             external_scopes: self.external_scopes.clone(),
             function_definition_spans: self.function_definition_spans.clone(),
             headers: (0..self.headers.len()).map(|_| std::sync::OnceLock::new()).collect(),
@@ -2492,10 +2494,28 @@ impl FullProgram {
 
     pub(in crate::runtime::eval) fn set_binding_namespace(&mut self, namespace: u64) {
         self.binding_namespace = namespace;
+        self.dynamic_identities = None;
     }
 
     pub(in crate::runtime::eval) fn binding_namespace(&self) -> u64 {
         self.binding_namespace
+    }
+
+    pub(in crate::runtime::eval) fn mark_dynamic_module(&mut self) {
+        self.dynamic_identities = Some((0..self.store.functions.len()).map(|_| std::sync::OnceLock::new()).collect());
+    }
+
+    pub(in crate::runtime::eval) fn dynamic_callable_identity(&self, function: LoweredFunctionKey, kind: CallableKind) -> Result<Option<&Arc<crate::runtime::value::CallableNameOwner>>, IrVerifyError> {
+        let Some(identities) = &self.dynamic_identities else { return Ok(None); };
+        let Some(view) = self.function_view(function, kind)? else { return Ok(None); };
+        let identity = identities.get(view.index()).ok_or_else(|| IrVerifyError::new("dynamic callable identity is absent"))?;
+        Ok(Some(identity.get_or_init(|| self.symbols.with_current(|| {
+            let function = match function {
+                LoweredFunctionKey::Name(name) => crate::runtime::value::FunctionName::name(name),
+                LoweredFunctionKey::Qualified(name) => crate::runtime::value::FunctionName::qualified(name),
+            };
+            Arc::new(crate::runtime::value::CallableNameOwner::dynamic(function, self.binding_namespace))
+        }))))
     }
 
     pub(in crate::runtime::eval) fn symbol_owner(&self) -> &crate::symbol::SymbolOwner {
@@ -4592,6 +4612,7 @@ impl FullBuilder {
             sources,
             symbols,
             binding_namespace: FullProgram::fresh_binding_namespace(),
+            dynamic_identities: None,
             external_scopes: ExternalScopes::default(),
             function_definition_spans: self.function_definition_spans,
             headers,
@@ -47512,11 +47533,11 @@ assert by_index(true) == true
                     evaluator.force_frames = force_frames;
                     evaluator.indexed_program = Some(Arc::clone(&executable));
                     for step in 0..=use_step { evaluator.eval_indexed_driver_step(step, Span::at(executable.store.source_id, 0)).unwrap().unwrap(); }
-                    let mut binding = evaluator.lookup(library_name).unwrap().clone();
+                    let mut binding = evaluator.lookup(library_name).unwrap().into_owned();
                     let Value::Module(exports) = &mut binding.value else { panic!("actual imported module exists before host replacement") };
                     assert!(matches!(exports.get("identity"), Some(Value::Callable(callable)) if callable.instance().is_none()));
                     let callable = crate::runtime::value::CallableValue::prepared(function.into(), Arc::new(crate::runtime::eval::PreparedCallable {
-                        program: owner, function: crate::runtime::eval::LoweredFunctionKey::Qualified(prepared_function), kind: CallableKind::Pure, state,
+                        program: owner, function: crate::runtime::eval::LoweredFunctionKey::Qualified(prepared_function), kind: CallableKind::Pure, state, binding_lease: None, declaration: None,
                     }));
                     exports.insert(Arc::from("identity"), Value::Callable(callable));
                     evaluator.define(library_name, binding);
@@ -49364,6 +49385,7 @@ assert held.copy(7) == 7
             let callable = crate::runtime::value::CallableValue::prepared(name, Arc::new(crate::runtime::eval::PreparedCallable {
                 program: Arc::clone(&program), function: crate::runtime::eval::LoweredFunctionKey::Name(Name::intern("first")), kind: CallableKind::Pure,
                 state: crate::runtime::eval::PreparedCallableState::SchemeValue(relationship),
+                binding_lease: None, declaration: None,
             }));
             let items = Arc::new(vec![LoweredValue::Int(1)]);
             let mapping = Arc::new(BTreeMap::new());
@@ -57853,6 +57875,7 @@ let rejected = captured(stopped)
             sources: Arc::new(sources),
             symbols: crate::symbol::SymbolOwner::new(),
             binding_namespace: FullProgram::fresh_binding_namespace(),
+            dynamic_identities: None,
             external_scopes: ExternalScopes::default(),
             function_definition_spans: Vec::new(),
             headers: Vec::new(),
