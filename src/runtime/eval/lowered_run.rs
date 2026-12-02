@@ -1453,7 +1453,6 @@ struct ModuleTopLevelValues {
     dynamic_functions: Arc<FxHashMap<QualifiedName, super::DynamicFunction>>,
     export_signatures: Arc<FxHashMap<FunctionName, super::ModuleExportSignature>>,
     module_cache: Arc<FxHashMap<String, CachedModule>>,
-    sources: Arc<crate::source::SourceMap>,
 }
 
 type PreparedDynamicModules = std::sync::Mutex<FxHashMap<String, Arc<PreparedDynamicModule>>>;
@@ -7775,8 +7774,6 @@ impl Evaluator {
         child.route_witness_sink = self.route_witness_sink.clone();
         child.route_witness_invocation = self.route_witness_invocation.clone();
         if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::ModuleInit, definition: None, call_site: Some(span), module, function_name: None }); }
-        // Initialization runs synchronously, so preserve the active observation
-        // stacks and their parent edges across the evaluator boundary.
         child.profile = self.profile.take();
         child.trace_enabled = self.trace_enabled;
         child.trace_limit = self.trace_limit;
@@ -7793,7 +7790,6 @@ impl Evaluator {
         self.profile_exit();
         self.active_modules.retain(|active| active != &key);
         let values = child_output.map_err(|error| error.with_span(span))?;
-        self.include_sources(&values.sources);
         self.indexed_dynamic_functions = values.dynamic_functions;
         self.dynamic_functions_revision = self.dynamic_functions_revision.wrapping_add(1);
         self.module_export_signatures = values.export_signatures;
@@ -8108,7 +8104,6 @@ impl Evaluator {
             dynamic_functions: Arc::clone(&self.indexed_dynamic_functions),
             export_signatures: Arc::clone(&self.module_export_signatures),
             module_cache: Arc::clone(&self.module_value_cache),
-            sources: Arc::clone(&self.sources),
         })
     }
 
