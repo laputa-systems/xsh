@@ -242,7 +242,7 @@ Laputa's source fetch (`pm.xsh -- sources fetch --all`) over a warm source
 cache with the verification `xsh` and `xsht`. Plain and profiled runs are
 interleaved (`--repeats`, default 3). The command prints both medians, the top
 sites by exclusive time and the opaque regions, and exits 1 when the profiled
-workload stdout or progress lines in any repetition differ from its plain run (the profiler summary appended to stdout must match its JSON report), when a report is missing or malformed, when the profile
+workload stdout or progress lines in any repetition differ from its plain run, when the profile execution status differs from the process exit status, when no attribution sites are recorded, when a report is missing or malformed, when the profile
 is incomplete or claims completeness after dropping data, or when no
 parallel-worker region shows that the `par-map(jobs: 4)` stage ran in
 parallel. JSON results retain the report for every repetition in order; the site summary printed on success describes the final repetition. A cold cache downloads missing sources first, so run it twice.
