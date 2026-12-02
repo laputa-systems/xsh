@@ -6871,10 +6871,6 @@ pub(super) fn verify_external_invocation(
     let FullCallableContract::Scheme(id) = function.contract else { return Err(IrVerifyError::new("external callable target has no scheme")); };
     let scope = scopes.scopes.get(id.index()).and_then(Option::as_ref).ok_or_else(|| IrVerifyError::new("external callable has no verified scope"))?;
     let scheme = store.scheme(id)?;
-    let guards = bounded(scheme.guards, &store.scheme_guards, "external callable guards are invalid")?;
-    if scheme.guard_calls.len != 0 || guards.iter().any(|guard| guard.guard_calls.len != 0) || instance.guard_call_bindings.len != 0 {
-        return Err(IrVerifyError::new("external callable guard calls have no retained origin"));
-    }
     let mut type_coverage = vec![false; store.call_type_arguments.len()];
     let mut row_coverage = vec![false; store.call_row_arguments.len()];
     let types = mark_range(instance.type_arguments, &store.call_type_arguments, &mut type_coverage, "external type arguments are invalid")?;

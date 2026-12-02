@@ -1128,15 +1128,13 @@ not contract members. Loading the same file again returns the same exports
 while the module and its imports are unchanged on disk, and reloads it once
 they change. Previously returned exports keep the code and captured values of
 the version that produced them.
-Callable values nested in exported records, lists, or maps are checked against
-the full callable signature in the owning module. A generalized pure function
-can be instantiated for a concrete callable contract at `.require` when the
-owning module can verify the complete instance;
-its code and captured values remain owned by the generation that exported it.
-This includes imported qualified functions when the owning program can verify
-them. Dynamic specialization of generalized procedures and callables with guard
-calls or retained parameter or return schemas is not supported. The owner can
-provide a checked instance before export, for example through a type annotation.
+At `.require`, the owning module checks callable values nested in exported
+records, lists, or maps against the full callable signature. A generalized pure
+function can satisfy a concrete contract when its owner verifies its
+instantiation, including the optional-value branches of helpers it calls.
+Imports keep the code and captures of the generation that supplied the
+function. Dynamic specialization of generalized procedures and callables with
+retained parameter or return schemas remains unsupported.
 
 A failed `.require(Contract)` on a module reports every violation in one
 error, not only the first. Its message names each missing required export
