@@ -149,27 +149,34 @@ impl Evaluator {
             let Some(dynamic) = self.indexed_dynamic_functions.get(&qualified) else { return Ok(callable); };
             (Arc::clone(&dynamic.program), dynamic.function, dynamic.kind, None)
         };
-        let LoweredFunctionKey::Name(name) = function else { return Ok(callable); };
         let target = program.function_view(function, kind).map_err(|error| super::indexed_run::indexed_error(error, span))?
             .ok_or_else(|| RuntimeError::new("indexed-ir", "external callable target is absent").with_span(span))?.index();
         if let Some(relationship) = relationship {
             program.validate_scheme_callable_target(relationship, target, kind).map_err(|error| super::indexed_run::indexed_error(error, span))?;
         }
-        let qualified = crate::symbol::QualifiedName::new(generation.namespace, name);
+        let Some(qualified) = callable.identity().as_qualified() else { return Ok(callable); };
+        if let LoweredFunctionKey::Name(name) = function
+            && qualified != crate::symbol::QualifiedName::new(generation.namespace, name)
+        { return Ok(callable); }
         let Some(dynamic) = self.indexed_dynamic_functions.get(&qualified) else { return Ok(callable); };
         let Some(actual_generation) = dynamic.generation.as_ref().and_then(std::sync::Weak::upgrade) else { return Ok(callable); };
         if !Arc::ptr_eq(&actual_generation, generation) || !Arc::ptr_eq(&dynamic.program, &program)
             || dynamic.function != function || dynamic.kind != kind
         { return Ok(callable); }
+        let scheme = dynamic.scheme.as_ref();
+        let identity = match function {
+            LoweredFunctionKey::Name(name) => crate::runtime::value::FunctionName::name(name),
+            LoweredFunctionKey::Qualified(name) => crate::runtime::value::FunctionName::qualified(name),
+        };
         if let Some(instance) = instances.iter().find(|instance|
             Arc::ptr_eq(&instance.program, &program) && instance.function == function && instance.expected == *expected)
         {
             let prepared = Arc::new(crate::runtime::eval::PreparedCallable {
                 program, function, kind, state: crate::runtime::eval::PreparedCallableState::Instance(instance.bindings.clone()),
             });
-            return Ok(callable.reprepare_with_identity(crate::runtime::value::FunctionName::name(name), prepared));
+            return Ok(callable.reprepare_with_identity(identity, prepared));
         }
-        let Some(scheme) = dynamic.scheme.as_ref() else { return Ok(callable); };
+        let Some(scheme) = scheme else { return Ok(callable); };
         if scheme.kind() != CallableKind::Pure || scheme.params().len() != expected.sig.params.len()
             || scheme.return_schema().is_some() || scheme.params().iter().any(|parameter| parameter.schema_expectation.is_some())
             || has_guard_calls(scheme.callable().requirements())
@@ -191,7 +198,7 @@ impl Evaluator {
             program, function, kind,
             state: crate::runtime::eval::PreparedCallableState::Instance(bindings),
         });
-        Ok(callable.reprepare_with_identity(crate::runtime::value::FunctionName::name(name), prepared))
+        Ok(callable.reprepare_with_identity(identity, prepared))
     }
 
     fn specialize_module_value(&self, value: LoweredValue, ty: &Type, instances: &mut Vec<ModuleCallableInstance>, span: Span) -> Result<LoweredValue, RuntimeError> {

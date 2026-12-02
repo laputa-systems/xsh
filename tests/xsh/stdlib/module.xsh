@@ -787,6 +787,46 @@ match {inner: {plugin: module.load(plugin_path)?}}.require(WrongOuter) {
   assert output.stdout == "nested 3\nfirst 7 6 14 1 old\nboth 8 5 16 1 9 4 18 2 new\nwrong rejected\nnested wrong rejected\n", output.stdout
 }
 
+test test_module_contract_specializes_qualified_callables_across_generations { |ctx|
+  let root = test.temp_dir(ctx, name: "qualified-generic-generations")?
+  let plugin = fp"{root}/plugin.xsh"
+  let shared = fp"{root}/shared.xsh"
+  shared.write(r"""##! First helper.
+## Returns its input.
+export pure preserve(value) { value }
+""")
+  fp"{root}/other.xsh".write(r"""##! Other helper.
+## Doubles its input.
+export pure preserve(value) { value + value }
+""")
+  plugin.write(r"""##! Qualified exports.
+use shared
+use other
+## Exposes both imported helpers.
+export let callbacks = {run: shared.preserve, double: other.preserve}
+""")
+  let output = test.expect(ctx, r"""type Callbacks = {run: pure(value: Int) -> Int, double: pure(value: Int) -> Int}
+type Plugin = module { export let callbacks: Callbacks }
+type WrongCallbacks = {run: pure(value: Int) -> Str, double: pure(value: Int) -> Int}
+type Wrong = module { export let callbacks: WrongCallbacks }
+let first = module.load(Path(args[0]))?.require(Plugin)?
+assert first.callbacks.run != first.callbacks.double
+print f"first {first.callbacks.run(7)} {first.callbacks.double(7)}"
+Path(args[1]).write(args[2])?
+let second = module.load(Path(args[0]))?.require(Plugin)?
+assert first.callbacks.run != second.callbacks.run
+print f"both {first.callbacks.run(8)} {first.callbacks.double(8)} {second.callbacks.run(9)} {second.callbacks.double(9)}"
+match module.load(Path(args[0]))?.require(Wrong) {
+  Ok(_) => print "unexpected acceptance"
+  Err(error) => { assert error is MismatchedExport; print "wrong rejected" }
+}
+""", status: 0, args: [plugin, shared, r"""##! Second helper.
+## Doubles its input.
+export pure preserve(value) { value + value }
+"""], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "first 7 14\nboth 8 16 18 18\nwrong rejected\n", output.stdout
+}
+
 test test_module_contract_specializes_guarded_optional_callable { |ctx|
   let root = test.temp_dir(ctx, name: "guarded-generic-contract")?
   let plugin = fp"{root}/plugin.xsh"
