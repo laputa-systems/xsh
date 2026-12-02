@@ -4,7 +4,7 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-**Resume decision, 2026-12-02.** Finish the six open December workstreams and reconcile the interrupted Asterinas selection before measuring performance. Qualify benchmark acceptance together with profile comparison and initializer observation. Qualify the retained-schema procedure change and the two focused formal branches on the integrated source. Keep rejected prototypes and the separate archive and STUF-148 work out of the baseline.
+**Winding down.** Finish the six open December workstreams and reconcile the interrupted Asterinas selection before measuring performance. Qualify benchmark acceptance together with profile comparison and initializer observation. Qualify the retained-schema procedure change and the two focused formal branches on the integrated source. Keep rejected prototypes and the separate archive and STUF-148 work out of the baseline.
 
 Once those branches have a verified disposition, freeze the integrated products for the [performance scoreboard](#performance-scoreboard). Performance then takes priority over unrelated features, broader proof work and general cleanup. Results from the frozen guest selection qualify only its named XSH and kernel revisions.
 
