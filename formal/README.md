@@ -349,8 +349,14 @@ unique parameter and local binders, compatible propagation, and grounding for
 typed reads of parameters in any unique scope containing them. A structural
 proof over node typing also shows that local binders are disjoint from the
 incoming parameter scope, including inside branches and value blocks. The
-resulting membership theorem still requires grounding of the whole generated
-body. Scheme-function values embed as the procedure class, so
+resulting membership theorem requires grounding of the whole generated body
+under a well-sorted proof-only extension of the runtime substitution. An
+accepted function with a value block that always returns leaves the block's
+completion type unconstrained, so identity-only grounding fails even for a
+successful runtime instantiation. The extension can assign proof types to such
+variables while retaining the runtime substitution used for actual storage.
+Deriving a suitable extension and whole-body grounding in general remains open.
+Scheme-function values embed as the procedure class, so
 Core membership at that class does not authenticate their scheme; the separate
 machine invariant carries that information. The underlying generic store guard
 still uses the original bridge world; the connected machine transitions apply
