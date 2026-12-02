@@ -398,7 +398,11 @@ the admitted caller body and declared result, and constructs the caller.
 generates the generic callee from its source and checks its field and qualified
 body facts. It constructs both table entries and the initial stored scheme,
 checks coverage of the two admitted functions, and executes the resulting
-machine while preserving stored instantiated-function contracts. The caller
+machine while preserving stored instantiated-function contracts.
+[`SourceFieldMembership.lean`](Xsh/Semantics/Connected/SourceFieldMembership.lean)
+proves authenticated Core membership for every representable value in its
+initial and final stores. The stored generic scheme is authenticated against
+the constructed table; its Core embedding is the procedure class. The caller
 constructor supports a no-argument function with one literal-argument call;
 the field constructor takes a checked field body and derivation. Scoped entry
 construction does not yet accept the nested call or populated globals. General monomorphic body
