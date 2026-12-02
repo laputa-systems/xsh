@@ -280,6 +280,14 @@ that the resulting graphs preserve the same declarations, calls, and parameter
 bindings. Graph extraction, Rust refinement and runtime effect semantics have
 separate proof boundaries.
 
+[`Effects/ModuleOrder.lean`](Xsh/Effects/ModuleOrder.lean) models the
+dependency-first publication of module summaries. Each module reads its named
+imports from previously published results. Permuting those imports or choosing
+another complete dependency-first traversal preserves every module's result.
+A file can construct its scoped effect graph from the imported summaries and
+publish exports from its least solution. This assumes resolved import keys
+and leaves source name resolution and graph construction open.
+
 [`Core/EffectPredicates.lean`](Xsh/Core/EffectPredicates.lean) models the
 three-result decision for equality, inclusion, permission coverage and exclusion
 over arbitrary parameter scopes. Known inclusion and coverage are accepted
