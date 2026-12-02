@@ -1887,6 +1887,8 @@ impl FullProgram {
         let scheme = temporary.store.scheme(owner)?;
         let guards = scheme.guards.bounds(temporary.store.scheme_guards.len()).ok_or_else(|| IrVerifyError::new("external guards are invalid"))?;
         let substitution = Arc::new(substitution);
+        layouts.guard_calls = temporary.prepare_guard_calls(scheme.guard_calls, encoded.guard_call_bindings,
+            Arc::clone(&substitution), &caller, PreparedCallSource::External, &mut budget)?;
         layouts.guards = temporary.prepare_physical_guards(owner, &temporary.store.scheme_guards[guards], IR_NONE,
             encoded.guard_bindings, Arc::clone(&substitution), &caller, PreparedCallSource::External, &mut budget)?;
         Ok(Some(PreparedInvocationBindings { substitution, layouts: Arc::new(layouts) }))

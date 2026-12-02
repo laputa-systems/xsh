@@ -2544,3 +2544,24 @@ test test_module_load_symlinked_import_diagnostic_paths { |ctx|
 module `{root}/b/second.xsh` failed to check: {root}/b/shared.xsh:2:13: check.unresolved-name: unresolved name `missing_shared` (unresolved name)
 """, result.stdout
 }
+
+test test_module_contract_prepares_forwarded_guard_calls { |ctx|
+  let root = test.temp_dir(ctx, name: "forwarded-guard-contract")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(r"""##! Recursive suffix formatter.
+pure render(name, suffix) { if suffix != null { f"{name}:{suffix}" } else { f"{name}" } }
+pure live(name, suffix, depth) {
+  if depth > 0 { return live(name, suffix, depth - 1) }
+  render(name, suffix)
+}
+## Exposes the formatter.
+export let callbacks = {run: live}
+""")
+  let output = test.expect(ctx, r"""type Callbacks = {run: pure(name: Str, suffix: Str?, depth: Int) -> Str}
+type Plugin = module { export let callbacks: Callbacks }
+let plugin = module.load(Path(args[0]))?.require(Plugin)?
+print $plugin.callbacks.run("a", "gz", 2)
+print $plugin.callbacks.run("b", null, 1)
+""", status: 0, args: [plugin])?
+  assert output.stdout == "a:gz\nb\n", output.stdout
+}
