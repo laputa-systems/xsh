@@ -1,4 +1,5 @@
 import Xsh.Semantics.Connected.SafetyDerivedInvocation
+import Xsh.Semantics.Connected.StoreRuntime
 
 namespace Xsh.Semantics.Connected
 
@@ -372,6 +373,157 @@ theorem built_scoped_entry_runtime_signature (fuel : Nat) (unit : SourceUnit) (f
   · intro scope binder arguments ty unique included member typedRead
     apply typed_parameter_read_grounded _ _ _ _ _ binder arguments ty parameterTypes unique included ?_ typedRead
     simpa [binders] using member
+
+def RuntimeClosed (ty : MonoType) : Prop := ∃ tag, monoRuntime ty = some tag
+
+theorem runtime_row_closed (fields : List (NameId × MonoType))
+    (closed : ∀ item ∈ fields, RuntimeClosed item.2) :
+    RuntimeClosed (fields.foldr (fun item tail => .rowField item.1 item.2 tail) .rowEmpty) := by
+  induction fields with
+  | nil => exact ⟨.rowEmpty, rfl⟩
+  | cons field rest ih =>
+    obtain ⟨value, valueClosed⟩ := closed field (by simp)
+    obtain ⟨tail, tailClosed⟩ := ih (by intro item member; exact closed item (by simp [member]))
+    exact ⟨.rowField field.1 value tail, by simp [monoRuntime, valueClosed, tailClosed]⟩
+
+theorem node_type_closed (solution : Substitution) (context : Option MonoType) (scope : Scope)
+    (node : Node) (ty : MonoType) (typed : NodeHasTypeIn solution context scope node ty)
+    (closedSolution : ∀ raw, RuntimeClosed (substitute solution raw)) : RuntimeClosed ty := by
+  apply NodeHasTypeIn.rec
+    (motive_1 := fun _ _ _ ty _ => RuntimeClosed ty)
+    (motive_2 := fun _ _ _ ty _ => RuntimeClosed ty)
+    (motive_3 := fun _ _ _ types _ => ∀ item ∈ types, RuntimeClosed item.2)
+    (motive_4 := fun _ _ _ _ _ => True)
+    (motive_5 := fun _ _ _ _ _ => True)
+    (motive_6 := fun _ _ _ _ _ => True)
+  all_goals try exact typed
+  all_goals intros
+  all_goals try trivial
+  all_goals try simp_all [RuntimeClosed, monoRuntime]
+  all_goals try simp_all [Option.bind_eq_some_iff]
+  case call =>
+    rename_i targetClosed argsClosed
+    obtain ⟨_, _, _, tag, closed, _⟩ := targetClosed
+    exact ⟨tag, closed⟩
+  case binary =>
+    rename_i operation leftClosed rightClosed
+    cases operation <;> simp [monoRuntime]
+  case record =>
+    rename_i types fieldsTyped unique fieldsClosed
+    have allFields : ∀ item ∈ Xsh.Typing.Connected.canonicalFields types, RuntimeClosed item.2 := by
+      intro item member
+      exact fieldsClosed item.1 item.2 ((canonical_fields_preserve_membership types).mem_iff.mp member)
+    obtain ⟨tag, closed⟩ := runtime_row_closed (Xsh.Typing.Connected.canonicalFields types) allFields
+    exact ⟨.record tag, tag, closed, rfl⟩
+  case field =>
+    rename_i found baseClosed
+    obtain ⟨_, tag, closed, _⟩ := baseClosed
+    obtain ⟨resultTag, resultClosed, _⟩ := runtime_field_occurs found tag closed
+    exact ⟨resultTag, resultClosed⟩
+  case requireValue =>
+    rename_i row input found kind quantified requirements shape wellFormed valueTyped valueClosed
+    obtain ⟨tag, closed⟩ := closedSolution row
+    simp [closed]
+  case propagate =>
+    rename_i valueTyped same innerClosed
+    obtain ⟨_, tag, closed, _, _, _⟩ := innerClosed
+    exact ⟨tag, closed⟩
+  case cons =>
+    rename_i first second
+    obtain ⟨a, ha⟩ := first
+    obtain ⟨b, hb⟩ := second
+    exact ⟨_, a, ha, b, hb, rfl⟩
+  case cons =>
+    rename_i first rest member
+    rcases member with same | later
+    · cases same
+      exact first
+    · exact rest _ _ later
+
+
+def closeVariables : Substitution := fun id => match id.kind with
+  | .value => .primitive .unit
+  | .row => .rowEmpty
+
+theorem close_variables_sorted : WellSorted closeVariables := by
+  intro id
+  cases id with
+  | mk number kind => cases kind <;> simp [closeVariables, WellFormed, typeSort, VariableKind.sort]
+
+theorem close_variables_runtime (ty : MonoType) : ∃ tag, monoRuntime (substitute closeVariables ty) = some tag := by
+  induction ty with
+  | «variable» id => cases id with | mk number kind => cases kind <;> simp [substitute, closeVariables, monoRuntime]
+  | primitive value => cases value <;> simp [substitute, monoRuntime]
+  | argumentsEmpty | rowEmpty => simp [substitute, monoRuntime]
+  | function left right ihLeft ihRight | argument left right ihLeft ihRight
+  | result left right ihLeft ihRight | rowField _ left right ihLeft ihRight =>
+    obtain ⟨l, hl⟩ := ihLeft
+    obtain ⟨r, hr⟩ := ihRight
+    simp [substitute, monoRuntime, hl, hr]
+  | record row ih | nominal _ row ih =>
+    obtain ⟨r, hr⟩ := ih
+    simp [substitute, monoRuntime, hr]
+
+theorem built_scoped_entry_closed_proof_solution (fuel : Nat) (unit : SourceUnit) (facts : ScopedFactsDocument)
+    (scopes : List (SourceSite × List Nat)) (declaration bodyIndex : Nat)
+    (ordered : List Constraint) (steps : List DerivationStep) (solvedCount : Nat)
+    (binderTypes : BinderTypes) (fields : FieldResults) (inhabitant : List (Variable × MonoType)) (entry : Function)
+    (built : buildScopedEntry fuel unit facts scopes declaration bodyIndex ordered steps solvedCount binderTypes fields
+      inhabitant = .ok entry) :
+    ∃ document parameters, facts.bodies[bodyIndex]? = some document ∧
+      sourceParameterBindings unit document.body.parameters = some parameters ∧
+      ∀ captured arguments runtimeParameters runtimeResult normalized,
+        WellSorted captured →
+        instantiateFunction captured entry.scheme arguments = some (runtimeParameters, runtimeResult, normalized) →
+        let runtime := compose captured (compose (schemeSubstitution entry.scheme (witnessSubstitution arguments)) entry.elaboration)
+        let solution := compose closeVariables runtime
+        WellSorted solution ∧ ParameterTypesTyped solution parameters runtimeParameters ∧
+        NodeBlockHasType solution parameters (substitute runtime document.body.result) entry.body ∧
+        PropagationMatches (propagationContext (substitute runtime document.body.result)) solution
+          (blockPropagationErrors entry.body) ∧
+        (∀ raw, ∃ tag, monoRuntime (substitute solution raw) = some tag) ∧
+        ∀ context scope node ty, NodeHasTypeIn solution context scope node ty → RuntimeClosed ty := by
+  obtain ⟨document, names, parameters, docAt, namesAt, paramsAt, binders, unique, locals, instances⟩ :=
+    built_scoped_entry_runtime_signature fuel unit facts scopes declaration bodyIndex ordered steps solvedCount
+      binderTypes fields inhabitant entry built
+  obtain ⟨otherDocument, otherNames, otherParameters, otherDocAt, otherNamesAt, otherParamsAt, otherBinders,
+    generated, scheme, typed⟩ := built_scoped_entry_types_every_instance fuel unit facts scopes declaration bodyIndex
+      ordered steps solvedCount binderTypes fields inhabitant entry built
+  rw [docAt] at otherDocAt
+  cases otherDocAt
+  rw [paramsAt] at otherParamsAt
+  cases otherParamsAt
+  refine ⟨document, parameters, docAt, paramsAt, ?_⟩
+  intro captured arguments runtimeParameters runtimeResult normalized capturedSorted instantiated
+  let later := compose captured (schemeSubstitution entry.scheme (witnessSubstitution arguments))
+  let runtime := compose captured (compose (schemeSubstitution entry.scheme (witnessSubstitution arguments)) entry.elaboration)
+  obtain ⟨runtimeSorted, parameterTypes, resultClosed, _, propagation, _⟩ :=
+    instances captured arguments runtimeParameters runtimeResult normalized capturedSorted instantiated
+  have laterSorted := instantiated_scheme_solution_sorted captured entry.scheme arguments runtimeParameters runtimeResult
+    normalized capturedSorted instantiated
+  have laterSolves := instantiated_scheme_solution_solves captured entry.scheme arguments runtimeParameters runtimeResult
+    normalized instantiated
+  have solvedTyped := typed (compose closeVariables later) (compose_well_sorted close_variables_sorted laterSorted)
+    (solutions_are_preserved_by_instantiation laterSolves closeVariables)
+  have resultFixed := closed_runtime_type_substitution_invariant _ _ resultClosed closeVariables
+  have proofTypes := parameter_types_survive_extension runtime closeVariables parameters runtimeParameters parameterTypes
+  have proofPropagation := propagation_matches_after_substitution (substitute runtime document.body.result) runtime
+    closeVariables (blockPropagationErrors entry.body) propagation
+  rw [resultFixed] at proofPropagation
+  refine ⟨compose_well_sorted close_variables_sorted runtimeSorted, proofTypes, ?_, proofPropagation, ?_, ?_⟩
+  · have sameSolution : compose (compose closeVariables later) entry.elaboration = compose closeVariables runtime := by
+      simp [runtime, later, compose_associative]
+    rw [sameSolution, substitute_compose, resultFixed] at solvedTyped
+    exact solvedTyped
+  · intro raw
+    rw [substitute_compose]
+    exact close_variables_runtime (substitute runtime raw)
+  · intro context scope node ty nodeTyped
+    apply node_type_closed _ context scope node ty nodeTyped
+    intro raw
+    rw [substitute_compose]
+    exact close_variables_runtime (substitute runtime raw)
+
 
 theorem built_scoped_entry_certified_of_grounded (fuel : Nat) (unit : SourceUnit) (facts : ScopedFactsDocument)
     (scopes : List (SourceSite × List Nat)) (declaration bodyIndex : Nat)
