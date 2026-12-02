@@ -59,3 +59,40 @@ proc denied() [error] -> Result[Int] {
     stderr: ["[check.effect-violation]", "time"],
   )?
 }
+
+test test_declared_effect_violation_traces_the_inferred_call_chain { |ctx|
+  test.expect(
+    ctx,
+    r"""proc leaf() { let _ = time.now() }
+proc middle() { leaf() }
+proc outer() [] { middle() }
+""",
+    status: 2,
+    stderr: ["[check.effect-violation]", "time", "outer -> middle -> leaf"],
+  )?
+}
+
+test test_declared_effect_chain_stops_at_the_promised_bound { |ctx|
+  test.expect(
+    ctx,
+    r"""proc outer() [] { promise() }
+proc promise() [time] { hidden() }
+proc hidden() { let _ = time.now() }
+""",
+    status: 2,
+    stderr: ["note: call chain: outer -> promise\n"],
+  )?
+}
+
+test test_recursive_effect_chain_reaches_the_source { |ctx|
+  test.expect(
+    ctx,
+    r"""proc outer() [] { left(2) }
+proc left(n: Int) { if n == 0 { leaf() } else { right(n - 1) } }
+proc right(n: Int) { left(n) }
+proc leaf() { let _ = time.now() }
+""",
+    status: 2,
+    stderr: ["note: call chain: outer -> left -> leaf\n"],
+  )?
+}
