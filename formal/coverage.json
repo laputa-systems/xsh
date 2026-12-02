@@ -15904,7 +15904,7 @@
       "declaration": "Xsh.Semantics.Connected.built_scoped_entry_certified_of_grounded",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
-      "scope": "A source-built function has the machine body certificate for every successful instantiation when its generated body is grounded; checked typing derives local and parameter binder disjointness.",
+      "scope": "A source-built function has the machine body certificate when each successful instantiation admits a well-sorted proof-only extension grounding the generated body; checked typing derives local and parameter binder disjointness.",
       "boundary": "General derivation of the whole-body grounding premise from generation is open."
     },
     {
@@ -15914,7 +15914,7 @@
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "For a supported invocation selected from admitted source and a scoped source-built function, each representable typed final store cell is a member of its Core type in the final authenticated world.",
-      "boundary": "Requires grounding of every instantiated generated body. Scheme-function membership is class-erased; general source grounding, stream behavior and Rust execution correspondence remain open."
+      "boundary": "Requires a well-sorted proof-only extension grounding each instantiated generated body. Scheme-function membership is class-erased; general source grounding, stream behavior and Rust execution correspondence remain open."
     },
     {
       "id": "fragment.Xsh.Semantics.Connected.typed_block_binders_disjoint",
@@ -15951,6 +15951,15 @@
       "status": "fragment",
       "scope": "Every typed read of a parameter from a unique scope containing the runtime-typed parameters is grounded under ordinary storage.",
       "boundary": "This does not ground reads of local bindings or the entire body."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.source_built_identity_grounding_counterexample",
+      "module": "Xsh.Semantics.Connected.SourceGroundingObstacle",
+      "declaration": "Xsh.Semantics.Connected.source_built_identity_grounding_counterexample",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An admitted source function with an always-returning value block builds from checked scoped facts and has a successful runtime instantiation, but identity-only body grounding fails because its completion variable remains open; a well-sorted proof-only extension closes that variable.",
+      "boundary": "This demonstrates why the proof-only extension is needed; it neither proves general grounding nor establishes Rust execution correspondence."
     }
   ],
   "artifact_certificates": [

@@ -152,6 +152,14 @@ theorem typed_parameter_binding_closed (solution : Substitution) (parameters : S
       exact ⟨raw, ty, rfl, rfl, closed⟩
     · exact ih later
 
+theorem parameter_types_survive_extension (runtime extension : Substitution) (parameters : Scope)
+    (tag : RuntimeType) (typed : ParameterTypesTyped runtime parameters tag) :
+    ParameterTypesTyped (compose extension runtime) parameters tag := by
+  induction typed with
+  | nil => exact .nil
+  | cons closed _ ih =>
+    exact .cons (runtime_closed_storage_survives_extension extension runtime _ _ closed) ih
+
 theorem typed_parameter_read_grounded (solution : Substitution) (parameters scope : Scope) (runtime : RuntimeType)
     (functionResult : MonoType) (binder : BinderId) (arguments : List (Variable × MonoType)) (ty : MonoType)
     (parametersTyped : ParameterTypesTyped solution parameters runtime)
@@ -378,8 +386,9 @@ theorem built_scoped_entry_certified_of_grounded (fuel : Nat) (unit : SourceUnit
         WellSorted captured →
         instantiateFunction captured entry.scheme arguments = some (runtimeParameters, runtimeResult, normalized) →
         let runtime := compose captured (compose (schemeSubstitution entry.scheme (witnessSubstitution arguments)) entry.elaboration)
-        GroundBlock runtime runtime (fun _ => .ordinary) parameters
-          (substitute runtime document.body.result) (some (substitute runtime document.body.result)) entry.body) :
+        ∃ extension, WellSorted extension ∧
+          GroundBlock (compose extension runtime) runtime (fun _ => .ordinary) parameters
+            (substitute runtime document.body.result) (some (substitute runtime document.body.result)) entry.body) :
     FunctionBodyCertified [] (fun _ => .ordinary) state entry := by
   obtain ⟨document, names, parameters, docAt, namesAt, paramsAt, binders, parameterUnique, bodyUnique, instances⟩ :=
     built_scoped_entry_runtime_signature fuel unit facts scopes declaration bodyIndex ordered steps solvedCount
@@ -390,17 +399,17 @@ theorem built_scoped_entry_certified_of_grounded (fuel : Nat) (unit : SourceUnit
   let runtime := compose captured (compose (schemeSubstitution entry.scheme (witnessSubstitution arguments)) entry.elaboration)
   obtain ⟨runtimeSorted, parametersTyped, resultClosed, bodyTyped, propagation, readsGrounded⟩ :=
     instances captured arguments runtimeParameters runtimeResult normalized sorted instantiated
-  have identityRuntime : compose identity runtime = runtime := by
-    funext id
-    simp [compose, substitute_identity]
-  change compose identity (compose captured (compose
-    (schemeSubstitution entry.scheme (witnessSubstitution arguments)) entry.elaboration)) = _ at identityRuntime
-  refine ⟨identity, parameters, substitute runtime document.body.result, ?_⟩
-  simp only [identityRuntime, List.append_nil]
-  refine ⟨identity_well_sorted, runtimeSorted, runtimeSorted, ?_, ?_, ?_, ?_, ?_, ?_, binders, ?_,
-    parametersTyped, ?_, resultClosed, bodyUnique, disjoint, propagation⟩
+  obtain ⟨extension, extensionSorted, ground⟩ :=
+    grounded document parameters docAt paramsAt captured arguments runtimeParameters runtimeResult normalized sorted instantiated
+  have extendedPropagation := propagation_matches_after_substitution
+    (substitute runtime document.body.result) runtime extension (blockPropagationErrors entry.body) propagation
+  rw [closed_runtime_type_substitution_invariant _ _ resultClosed extension] at extendedPropagation
+  refine ⟨extension, parameters, substitute runtime document.body.result, ?_⟩
+  simp only [List.append_nil]
+  refine ⟨extensionSorted, runtimeSorted, compose_well_sorted extensionSorted runtimeSorted, ?_, ?_, ?_, ?_, ?_, ?_, binders, ?_,
+    parameter_types_survive_extension runtime extension parameters runtimeParameters parametersTyped,
+    ground, resultClosed, bodyUnique, disjoint, extendedPropagation⟩
   all_goals try simp [ScopeValuesAgree, ScopeWritableContract, MutableCellsAgree, SchemaMatches]
   · simpa [binders] using parameterUnique
-  · exact grounded document parameters docAt paramsAt captured arguments runtimeParameters runtimeResult normalized sorted instantiated
 
 end Xsh.Semantics.Connected

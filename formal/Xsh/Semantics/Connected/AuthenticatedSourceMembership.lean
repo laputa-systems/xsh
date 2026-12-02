@@ -61,8 +61,9 @@ theorem grounded_source_built_invocation_store_membership
         WellSorted captured →
         instantiateFunction captured function.scheme arguments = some (runtimeParameters, runtimeResult, normalized) →
         let runtime := compose captured (compose (schemeSubstitution function.scheme (witnessSubstitution arguments)) function.elaboration)
-        GroundBlock runtime runtime (fun _ => .ordinary) parameters
-          (substitute runtime document.body.result) (some (substitute runtime document.body.result)) function.body) :
+        ∃ extension, WellSorted extension ∧
+          GroundBlock (compose extension runtime) runtime (fun _ => .ordinary) parameters
+            (substitute runtime document.body.result) (some (substitute runtime document.body.result)) function.body) :
     admitSource sourceId source = .ok unit ∧
     ∀ final events, Execution (invocationMachine base selected function) events final →
       ∀ cell (entry : StoreCell RuntimeType Value StoreTyped) core, final.store cell = some entry →
