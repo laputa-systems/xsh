@@ -2287,6 +2287,29 @@ struct ResolvedCall<'p> {
     index: usize,
 }
 
+struct StreamConsumerGuard<'a> {
+    evaluator: &'a mut Evaluator,
+    previous: Option<usize>,
+}
+
+impl<'a> StreamConsumerGuard<'a> {
+    fn new(evaluator: &'a mut Evaluator, program: usize) -> Self {
+        let previous = evaluator.stream_consumer_program.replace(program);
+        Self { evaluator, previous }
+    }
+}
+
+impl std::ops::Deref for StreamConsumerGuard<'_> {
+    type Target = Evaluator;
+    fn deref(&self) -> &Self::Target { self.evaluator }
+}
+impl std::ops::DerefMut for StreamConsumerGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target { self.evaluator }
+}
+impl Drop for StreamConsumerGuard<'_> {
+    fn drop(&mut self) { self.evaluator.stream_consumer_program = self.previous; }
+}
+
 /// How many `ctx` boundaries a frame's work holds.
 fn context_boundaries(work: &[FrameWork]) -> usize {
     work.iter()
@@ -2333,13 +2356,18 @@ impl Evaluator {
         let _symbols = program.symbol_owner().enter();
         let mut frames = ExplicitFrames::new(self, program);
         frames.push_call(function, kind, values, call_span, None)?;
-        frames.calls.last_mut().expect("a prepared call creates its frame").applications = invocation;
+        let view = program.function_view(function, kind).map_err(|error| indexed_error(error, call_span))?
+            .ok_or_else(|| RuntimeError::new("indexed-ir", "call target is absent").with_span(call_span))?;
+        let frame = frames.calls.last_mut().expect("a prepared call creates its frame");
+        frame.execution = FullExecution::for_function(ProgramOwner::Shared(Arc::clone(program)), view.index())
+            .map_err(|error| indexed_error(error, call_span))?;
+        frame.applications = invocation;
         frames.run()
     }
 
     pub(super) fn eval_indexed_with_frame_slots(
         &mut self,
-        program: &FullProgram,
+        program: &Arc<FullProgram>,
         function: LoweredFunctionKey,
         kind: CallableKind,
         slots: Vec<LoweredValue>,
@@ -2349,6 +2377,11 @@ impl Evaluator {
         let _machine = self.enter_frame_machine(call_span)?;
         let mut frames = ExplicitFrames::new(self, program);
         frames.push_call_with_slots(function, kind, slots, call_span, None)?;
+        let view = program.function_view(function, kind).map_err(|error| indexed_error(error, call_span))?
+            .ok_or_else(|| RuntimeError::new("indexed-ir", "call target is absent").with_span(call_span))?;
+        frames.calls.last_mut().expect("a prepared call creates its frame").execution =
+            FullExecution::for_function(ProgramOwner::Shared(Arc::clone(program)), view.index())
+                .map_err(|error| indexed_error(error, call_span))?;
         frames.cli_entry = cli_entry;
         frames.run()
     }
@@ -9770,7 +9803,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         let (producer, span) = streams[*stream]
                             .as_mut()
                             .expect("active comprehension stream");
-                        let item = self.evaluator.stream_next(producer, *span);
+                        let program = std::ptr::from_ref(self.calls[index].execution.program()) as usize;
+                        let item = StreamConsumerGuard::new(self.evaluator, program).stream_next(producer, *span);
                         let ended = matches!(&item, Ok(None));
                         let item = item.and_then(|item| {
                             item.map(|item| {
@@ -10007,12 +10041,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if consumes_stream {
             self.publish_caller_bindings(index, span)?;
         }
-        let result = self.evaluator.eval_indexed_method_dispatch(
-            receiver,
-            name.as_ref(),
-            values,
-            span,
-        );
+        let result = if consumes_stream {
+            let program = std::ptr::from_ref(self.calls[index].execution.program()) as usize;
+            StreamConsumerGuard::new(self.evaluator, program).eval_indexed_method_dispatch(receiver, name.as_ref(), values, span)
+        } else {
+            self.evaluator.eval_indexed_method_dispatch(receiver, name.as_ref(), values, span)
+        };
         if consumes_stream {
             self.refresh_caller_bindings(index, span)?;
         }
@@ -10752,8 +10786,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             StmtFlow::Continue => Err(RuntimeError::new("control-flow", "continue outside loop")
                 .with_span(call.call_span)),
         };
-        let value = value.and_then(|value| {
+        let value = value.and_then(|mut value| {
             self.evaluator.validate_scheme_callable_return(program, view.index(), &call.applications, &value, call.call_span)?;
+            if super::super::module_utils::has_unowned_callable(&value) {
+                let target = self.calls.last().map(|parent| parent.execution.program())
+                    .or(self.evaluator.indexed_program.as_deref());
+                if target.is_none_or(|target| !std::ptr::eq(target, program)) {
+                    let owner = call.execution.program_owner().dispatch_arc(self.evaluator.indexed_program.as_ref())
+                        .ok_or_else(|| RuntimeError::new("indexed-ir", "returned callback lost its executable program owner").with_span(call.call_span))?;
+                    self.evaluator.retain_forwarded_callable_owners(&owner, &mut value, call.call_span)?;
+                }
+            }
             Ok(value)
         });
         let write_back =
@@ -11403,8 +11446,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.pop_for_stream(index);
             return Err(error);
         }
+        let program = std::ptr::from_ref(self.calls[index].execution.program()) as usize;
         let next = match self.calls[index].work.last_mut() {
-            Some(FrameWork::ForStream(state)) => self.evaluator.stream_next(&mut state.stream, span),
+            Some(FrameWork::ForStream(state)) => StreamConsumerGuard::new(self.evaluator, program).stream_next(&mut state.stream, span),
             _ => unreachable!("stream loop work is on top"),
         };
         if publish && let Err(error) = self.refresh_caller_bindings(index, span) {
@@ -11477,7 +11521,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.publish_caller_bindings(index, span)?;
         let pulled = {
             let call = &mut self.calls[index];
-            pipeline.next_frame(self.evaluator, &call.execution, &mut call.slots)
+            let program = std::ptr::from_ref(call.execution.program()) as usize;
+            pipeline.next_frame(&mut StreamConsumerGuard::new(self.evaluator, program), &call.execution, &mut call.slots)
         };
         self.refresh_caller_bindings(index, span)?;
         match pulled {

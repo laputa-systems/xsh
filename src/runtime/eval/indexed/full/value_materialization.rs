@@ -246,6 +246,7 @@ impl super::FullProgram {
         *value = super::LoweredValue::Callable(callable.reprepare(std::sync::Arc::new(PreparedCallable {
             program: std::sync::Arc::clone(&prepared.program), function: prepared.function, kind: prepared.kind,
             state: PreparedCallableState::Instance(bindings),
+            binding_lease: None, declaration: None,
         })));
         Ok(())
     }
