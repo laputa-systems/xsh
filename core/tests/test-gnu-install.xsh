@@ -127,8 +127,7 @@ test test_gnu_install_strip_program_log { |ctx|
 # origin: gnu install/trap.log
 test test_gnu_install_trap_log { |ctx|
   let s = uu.scene(ctx)?
-  # A built executable supplies the ELF input; its symbols and size do not
-  # affect the child-wait invariant under an inherited ignored SIGCHLD.
-  let r = shell_install(s, ["-s", s.ctx.xsh_bin.display(), "."], r"""trap '' CHLD; exec "$@"; """)?
+  let helper = fp"{s.ctx.xsh_bin.parent()}/xsh-test-helper"
+  let r = shell_install(s, ["-s", helper.display(), "."], r"""trap '' CHLD; exec "$@"; """)?
   uu.succeeds(r)
 }
