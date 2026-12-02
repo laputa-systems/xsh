@@ -16068,6 +16068,24 @@
       "status": "fragment",
       "scope": "A table constructed from successful scoped builds is keyed by checked facts target IDs and source identities; invocation with typed authenticated arguments preserves authenticated Core membership of representable final stored values.",
       "boundary": "Plans may select a subset or repeat entries; source table completeness, argument expression evaluation, globals, streams and Rust loading remain open. Scheme-function membership is class-erased."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.complete_table_exact_coverage",
+      "module": "Xsh.Semantics.Connected.CompleteSourceTable",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.complete_table_exact_coverage",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Successful complete-table construction covers every exported body row exactly once with a unique declaration ID, a matching facts target and source body identity, and no builtin collision.",
+      "boundary": "The exported rows cover generic scheme bodies; source functions lacking such rows, including monomorphic functions, are not shown represented. Rust loading remains open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.complete_table_invocation_store_membership",
+      "module": "Xsh.Semantics.Connected.CompleteSourceTable",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.complete_table_invocation_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A complete checked body-row table built from admitted source preserves authenticated Core membership of every representable final stored value for typed authenticated invocation arguments.",
+      "boundary": "Completeness is for exported body rows, not every source function; monomorphic body construction, source argument evaluation, globals, streams and Rust execution remain open. Scheme-function membership is class-erased."
     }
   ],
   "artifact_certificates": [
