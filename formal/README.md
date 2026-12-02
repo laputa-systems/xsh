@@ -391,11 +391,14 @@ connects that admitted projection source and its decoded generic call facts to a
 checked monomorphic caller expression in a populated global scope. Its concrete
 connected-machine execution evaluates the record argument, calls the generic
 callee, returns `7`, and preserves stored instantiated-function contracts. This
-example constructs its table directly: scoped entry construction does not yet
-accept the nested call or populated globals. General monomorphic body
-construction, whole-program table completeness and Rust loading remain open. These theorems assume runtime
-argument values and do not derive them by evaluating source argument expressions. Scoped builds still use
-an empty global scope. Source acceptance is unchanged. Full Rust execution
+callee is still installed directly. [`SourceCallerExecution.lean`](Xsh/Semantics/Connected/SourceCallerExecution.lean)
+decodes the checker-produced caller signature and call-site evidence, validates
+the admitted caller body and declared result, constructs the caller, and runs
+that constructed caller in the populated table. Scoped entry construction does
+not yet accept the nested call or populated globals. General monomorphic body
+construction, whole-program table completeness and Rust loading remain open. The general membership theorems
+assume runtime argument values and do not derive them by evaluating source argument expressions. Scoped builds
+still use an empty global scope. Source acceptance is unchanged. Full Rust execution
 correspondence remains open.
 Scheme-function values embed as the procedure class, so
 Core membership at that class does not authenticate their scheme; the separate
