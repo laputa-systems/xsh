@@ -1,5 +1,6 @@
 import Xsh.Validation.Core.Preserve
 import Xsh.Validation.Core.Nominal
+import Xsh.Semantics.CoreControl
 
 namespace Xsh.Validation.Core.Intro
 
@@ -279,6 +280,71 @@ theorem bounded_literal_iff (world : MembershipWorld Declaration Identity Source
       bounds.accepts integer.val := by
   simp [Membership.value, Value.eraseNominal]
 
+section StripPrefix
+
+open Xsh.Values Xsh.Semantics.CoreEval Xsh.Semantics.CoreControl Xsh.Paths.StdComponents
+
+private theorem remainder_no_nul (path root : NativePath) (rest : List UInt8)
+    (matched : stripPrefix? path.bytes root.bytes = some rest) :
+    ∀ byte ∈ rest, byte ≠ 0 := by
+  unfold stripPrefix? at matched
+  cases partsAt : afterPrefix? path.bytes root.bytes with
+  | none => simp [partsAt] at matched
+  | some spans =>
+    simp only [partsAt, Option.map_some, Option.some.injEq] at matched
+    cases remainder : spanBytes path.bytes spans with
+    | nil =>
+      simp [remainder] at matched
+      subst rest
+      decide
+    | cons head tail =>
+      simp [remainder] at matched
+      subst rest
+      intro byte present
+      rw [← remainder] at present
+      cases spans with
+      | nil => simp [spanBytes] at present
+      | cons first spans =>
+        exact path.noNul byte ((List.take_sublist _ _).subset ((List.drop_sublist _ _).subset present))
+
+inductive StripPrefixResult (world : MembershipWorld Declaration Identity Source)
+    (errors : Errors Declaration Identity Source) (path root : NativePath) :
+    Result Declaration Identity Source (Value Declaration Identity Source) → Prop where
+  | empty (h : root.bytes = []) :
+      StripPrefixResult world errors path root (.value (.err (errors.described "path-prefix" "prefix is empty")))
+  | mismatch (nonempty : root.bytes ≠ []) (missing : stripPrefix? path.bytes root.bytes = none) :
+      StripPrefixResult world errors path root (.value (.err (errors.described "path-prefix" "path does not start with prefix")))
+  | invalid (nonempty : root.bytes ≠ []) (rest : List UInt8) (matched : stripPrefix? path.bytes root.bytes = some rest)
+      (invalid : ¬ isRelPath rest) :
+      StripPrefixResult world errors path root (.value (.err (errors.described "path-prefix" "remainder climbs above the prefix")))
+  | accepted (nonempty : root.bytes ≠ []) (made : NativePath) (matched : stripPrefix? path.bytes root.bytes = some made.bytes)
+      (valid : Membership.value world .relativePath (.scalar (.path made))) :
+      StripPrefixResult world errors path root (.value (.ok (.scalar (.path made))))
+
+theorem strip_prefix_introduction (world : MembershipWorld Declaration Identity Source)
+    (errors : Errors Declaration Identity Source) (path root : NativePath) :
+    StripPrefixResult world errors path root (pathMethod errors .stripPrefix path [.scalar (.path root)]) := by
+  by_cases empty : root.bytes = []
+  · simpa [pathMethod, empty] using StripPrefixResult.empty (world := world) (errors := errors) (path := path) empty
+  · cases matched : stripPrefix? path.bytes root.bytes with
+    | none => simpa [pathMethod, empty, matched] using StripPrefixResult.mismatch (world := world) (errors := errors) empty matched
+    | some rest =>
+      have noNul := remainder_no_nul path root rest matched
+      let made : NativePath := ⟨rest, noNul⟩
+      have decoded : NativePath.fromBytes? rest = some made := native_path_bytes_round_trip made
+      cases scanned : scanPath rest with
+      | none =>
+        have invalid : ¬ isRelPath rest := by simp [isRelPath, scanned]
+        simpa [pathMethod, empty, matched, scanned] using StripPrefixResult.invalid (world := world) (errors := errors) empty rest matched invalid
+      | some depth =>
+        have valid : Membership.value world .relativePath (.scalar (.path made)) := by
+          simp only [Membership.value, Value.eraseNominal]
+          change isPathBytes rest ∧ scanPath rest ≠ none
+          exact ⟨fun member => noNul _ member rfl, by simp [scanned]⟩
+        simpa [pathMethod, empty, matched, scanned, decoded] using StripPrefixResult.accepted (world := world) (errors := errors) empty made matched valid
+
+end StripPrefix
+
 /-- The introduction routes of every Core validated type. A judged list
 literal (one that writes an element or splices a `NonEmpty` list) of typed
 items is a `NonEmpty`, and a literal the judgment rejects is only plain
@@ -287,8 +353,9 @@ bytes pass the rule, and a bounded-integer literal is a member exactly when its
 interval accepts it. An `fp` literal whose text, with each `RelPath`
 interpolation read as `.`, passes the rule renders to a `RelPath`. A
 constructor introduces its nominal type and an accepted `.require` is a member
-of its target. No other route exists: a view into a validated type is the
-identity and no base views as its validated type. -/
+of its target. Stripping a path prefix either returns a relative path with
+the remaining bytes or gives the corresponding prefix error. A view into a
+validated type is the identity and no base views as its validated type. -/
 theorem introduction_routes [DecidableEq Declaration] (world : MembershipWorld Declaration Identity Source)
     (contracts : ContractDecisions world) :
     (∀ (element : ValueType Declaration) (items : List (ListItem Declaration Identity Source)),
@@ -300,6 +367,8 @@ theorem introduction_routes [DecidableEq Declaration] (world : MembershipWorld D
     (∀ path : Xsh.Values.NativePath,
       Membership.value world .relativePath (.scalar (.path path) : Value Declaration Identity Source) ↔
         isRelPath path.bytes) ∧
+    (∀ errors path root, StripPrefixResult world errors path root
+      (Xsh.Semantics.CoreControl.pathMethod errors .stripPrefix path [.scalar (.path root)])) ∧
     (∀ segments, judgeFormat segments → SlotsRelative segments → isRelPath (render segments)) ∧
     (∀ (bounds : Xsh.Validation.BoundedSpec) (integer : Xsh.Values.IntValue),
       Membership.value world (.boundedInteger bounds) (.scalar (.integer integer) : Value Declaration Identity Source) ↔
@@ -315,7 +384,7 @@ theorem introduction_routes [DecidableEq Declaration] (world : MembershipWorld D
       validationTag source = some tag) ∧
     (∀ validated baseType : ValueType Declaration, base validated = some baseType → ¬ BaseView baseType validated) := by
   refine ⟨?_, fun items judged => ⟨rejected_literal_is_only_plain_splices judged, plain_splices_may_be_empty items⟩,
-    path_literal_iff world, fun _ judged relative => format_literal_relative judged relative,
+    path_literal_iff world, strip_prefix_introduction world, fun _ judged relative => format_literal_relative judged relative,
     bounded_literal_iff world, Xsh.Validation.Core.Nominal.construct_introduces world contracts,
     fun enums policy type candidate converted wires wellFormed required =>
       Xsh.Validation.Core.Require.converts_member ⟨world, contracts, enums⟩ policy type wellFormed candidate converted

@@ -15652,8 +15652,8 @@
       "declaration": "Xsh.Validation.Core.Intro.introduction_routes",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
-      "scope": "Judged list, path, bounded and component-level fp literals introduce members, and constructors and accepted .require, .require_exact and .require_stripped results on well-formed targets are members.",
-      "boundary": "fp literals are modelled as components, not source text with format specs; adjacent-interpolation rejection, strip_prefix, constants and defaults, as T and type tests are missing; relies on the toy nominal evaluator. Closes no full-core obligation."
+      "scope": "Judged list, path, bounded and component-level fp literals introduce members. For arbitrary native path operands the Core strip_prefix method returns the exact validated remainder or its specified prefix error. Constructor results and successful .require, .require_exact and .require_stripped conversions on well-formed targets are members.",
+      "boundary": "fp literals are modelled as components, not source text with format specs; adjacent-interpolation rejection, constants and defaults, as T and type tests are missing; relies on the toy nominal evaluator. Closes no full-core obligation."
     },
     {
       "id": "fragment.Xsh.Core.chain_primitive_iff",
