@@ -4192,6 +4192,15 @@
       "boundary": "Each module reads only the results of named imports in its dependency list. Resolving source aliases, collecting declaration bodies and proving that Rust checks exactly those dependencies remain open."
     },
     {
+      "id": "fragment.Xsh.Semantics.Effects.SourceOrder.source_publication_agrees",
+      "module": "Xsh.Effects.SourceOrder",
+      "declaration": "Xsh.Semantics.Effects.SourceOrder.source_publication_agrees",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Permuting top-level source statements preserves unambiguous local and imported static procedure, pure and stream targets, their declarations, and complete module publications computed from these targets and named imports.",
+      "boundary": "Static identifier and qualified module calls use the same per-importer path resolution and source name identities. Lexical shadowing, dynamic callees, body elaboration and correspondence with Rust's arenas are separate."
+    },
+    {
       "id": "fragment.Xsh.Semantics.Effects.RecursiveSymbolic.recursive_known_least",
       "module": "Xsh.Effects.RecursiveSymbolic",
       "declaration": "Xsh.Semantics.Effects.RecursiveSymbolic.recursive_known_least",
