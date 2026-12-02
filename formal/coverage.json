@@ -15969,6 +15969,33 @@
       "status": "fragment",
       "scope": "For every accepted source-built entry and successful sorted runtime instantiation, a canonical well-sorted proof extension closes every substituted monotype and the type of every typed node while preserving generated node typing, runtime parameter typing and propagation compatibility.",
       "boundary": "Whole-body machine grounding and closure of storage types under the actual runtime substitution remain open; the proof extension does not change runtime storage."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.typed_block_grounding_iff_storage_ready",
+      "module": "Xsh.Semantics.Connected.SourceStorageGrounding",
+      "declaration": "Xsh.Semantics.Connected.typed_block_grounding_iff_storage_ready",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For any typed connected body with a closed proof solution extending its runtime solution and compatible propagation, whole-body grounding is equivalent to valid binding kinds and closed runtime storage tags throughout the nested body.",
+      "boundary": "The typing, sorted proof-extension construction and propagation facts must be supplied by a source builder or another caller."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_certified_iff_checked_storage",
+      "module": "Xsh.Semantics.Connected.SourceStorageGrounding",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_certified_iff_checked_storage",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For every accepted scoped source entry, the machine function-body certificate holds exactly when the finite generated-binding scan passes under each successful sorted runtime instantiation.",
+      "boundary": "It remains open whether the scan passes for every accepted source entry and instantiation."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.source_built_invocation_store_membership_of_checked_storage",
+      "module": "Xsh.Semantics.Connected.SourceStorageGrounding",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.source_built_invocation_store_membership_of_checked_storage",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A source-derived invocation of a checked scoped entry retains authenticated Core membership for each representable final stored value when the generated-binding scan passes for every successful sorted instantiation.",
+      "boundary": "The scan premise remains universal over successful instantiations. Scheme-function membership is class-erased; full source grounding, streams and Rust execution correspondence remain open."
     }
   ],
   "artifact_certificates": [
