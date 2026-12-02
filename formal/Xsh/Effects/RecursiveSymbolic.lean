@@ -52,18 +52,18 @@ def LeExpr (left right : EffectExpression p) : Prop :=
 
 def Below {scope : Fin n → Nat} (left right : State scope) : Prop := ∀ node, LeExpr (left node) (right node)
 
-private theorem below_refl {scope : Fin n → Nat} (s : State scope) : Below s s :=
+theorem below_refl {scope : Fin n → Nat} (s : State scope) : Below s s :=
   fun _ _ _ h => h
 
-private theorem below_trans {scope : Fin n → Nat} {a b c : State scope} (ab : Below a b) (bc : Below b c) :
+theorem below_trans {scope : Fin n → Nat} {a b c : State scope} (ab : Below a b) (bc : Below b c) :
     Below a c := fun i j e h => bc i j e (ab i j e h)
 
-private theorem union_slot (left right : EffectExpression p) (position : Option (Fin p)) (effect : Effect) :
+theorem union_slot (left right : EffectExpression p) (position : Option (Fin p)) (effect : Effect) :
     (slot (left.union right) position).contains effect = true ↔
       (slot left position).contains effect = true ∨ (slot right position).contains effect = true := by
   cases position <;> simp [Specialization.slot,EffectExpression.union,Vector.get,Fin.cast]
 
-private theorem target_mono (g : Graph n) {a b : State g.scope} (ab : Below a b) (callee : Callee n) :
+theorem target_mono (g : Graph n) {a b : State g.scope} (ab : Below a b) (callee : Callee n) :
     LeExpr (callee.expression _ a) (callee.expression _ b) := by
   cases callee with
   | «local» node => exact ab node
@@ -81,7 +81,7 @@ private theorem transfer_slots (g : Graph n) (s : State g.scope) (e : Call g.sco
   exact (Specialization.checked_call_transfer source (fun i => some (e.argument i)) e.argument (g.names owner)
     (List.finRange _) List.mem_finRange (fun _ _ => rfl) none e.capturesError).2 position effect
 
-private theorem contribution_mono (g : Graph n) {a b : State g.scope} (ab : Below a b) (e : Call g.scope owner) :
+theorem contribution_mono (g : Graph n) {a b : State g.scope} (ab : Below a b) (e : Call g.scope owner) :
     LeExpr (contribution g a e) (contribution g b e) := by
   intro position effect member
   obtain ⟨capture,origin⟩ := (transfer_slots g a e position effect).mp member
@@ -95,7 +95,7 @@ private theorem update_owner (g : Graph n) (s : State g.scope) (v : Visit g) :
     update g s v v.1 = (s v.1).union (contribution g s v.2) := by
   simp [update]
 
-private theorem update_extends (g : Graph n) (s : State g.scope) (v : Visit g) : Below s (update g s v) := by
+theorem update_extends (g : Graph n) (s : State g.scope) (v : Visit g) : Below s (update g s v) := by
   intro node position effect member
   by_cases eq : v.1 = node
   · subst node
@@ -133,14 +133,14 @@ def asFacts (scope : Fin n → Nat) (s : State scope) : Solver.SolverState (slot
       let index := (slots scope).get pos
       (slot (s index.1) index.2).contains e
 
-private theorem facts_mono (scope : Fin n → Nat) {a b : State scope} (below : Below a b) :
+theorem facts_mono (scope : Fin n → Nat) {a b : State scope} (below : Below a b) :
     Solver.stateLe (asFacts scope a) (asFacts scope b) := by
   intro pos fact yes
   cases fact with
   | none => exact yes
   | some e => exact below _ _ _ yes
 
-private theorem faithful (scope : Fin n → Nat) {a b : State scope} (same : asFacts scope a = asFacts scope b) :
+theorem faithful (scope : Fin n → Nat) {a b : State scope} (same : asFacts scope a = asFacts scope b) :
     a = b := by
   funext i
   have eq (p : Option (Fin (scope i))) (e : Effect) :
@@ -155,7 +155,7 @@ private theorem faithful (scope : Fin n → Nat) {a b : State scope} (same : asF
   exact EffectExpression.ext (Xsh.Core.EffectSet.ext_contains (eq none))
     (fun j => Xsh.Core.EffectSet.ext_contains (eq (some j)))
 
-private theorem below_antisymm {scope : Fin n → Nat} {a b : State scope} (ab : Below a b) (ba : Below b a) : a = b := by
+theorem below_antisymm {scope : Fin n → Nat} {a b : State scope} (ab : Below a b) (ba : Below b a) : a = b := by
   apply faithful scope
   funext i fact
   exact Bool.eq_iff_iff.mpr ⟨facts_mono scope ab i fact,facts_mono scope ba i fact⟩

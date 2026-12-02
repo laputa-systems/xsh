@@ -2698,8 +2698,10 @@
       "id": "EFF-SOLVE",
       "gate": "G3",
       "evidence_class": "SPEC_PROVED",
-      "status": "planned",
-      "proof_root_id": "full.EFF-SOLVE"
+      "status": "closed",
+      "proof_root_id": "full.EFF-SOLVE",
+      "module": "Xsh.Effects.JointSolver",
+      "declaration": "Xsh.Effects.JointSolver.recursive_summary_least_solution"
     },
     {
       "id": "EFF-WITNESS",
@@ -4170,6 +4172,15 @@
       "status": "fragment",
       "scope": "Finite effect-set order, closure, and lattice laws.",
       "boundary": "No Rust effect extraction, diagnostics, source-site classification, or runtime effect claim."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.JointSolver.renamed_orders_agree",
+      "module": "Xsh.Effects.JointReindex",
+      "declaration": "Xsh.Semantics.Effects.JointSolver.renamed_orders_agree",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Reindexing every declaration in the scoped symbolic call graph transports the full least solution, including external and local diagnostics, for arbitrary complete visit schedules.",
+      "boundary": "The identity bijection preserves names, scopes, substitutions, direct facts and call incidences. Establishing that source declaration and import reordering produces such graphs remains open."
     },
     {
       "id": "fragment.Xsh.Semantics.Effects.RecursiveSymbolic.recursive_known_least",

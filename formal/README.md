@@ -221,7 +221,7 @@ extraction, agreement with the Rust predicate decision, source effect
 instantiation, inference integration and execution correspondence remain open.
 `EFF-LATTICE` proves the finite effect-set lattice and exact `io` implication
 closure for the Lean model only; it does not prove Rust extraction, diagnostics
-or runtime effects. The other universal effect obligations remain planned.
+or runtime effects. The recursive summary solver is described below.
 
 [`Effects/InPlace.lean`](Xsh/Effects/InPlace.lean) initializes each declaration
 with its direct effects and propagates one call edge at a time into the current
@@ -258,9 +258,27 @@ declared contracts. A complete pass visits each call at least once. Any
 sequence of complete passes reaches the least closed set of direct effects
 and parameter masks by a finite bound, regardless of visit order. An earlier
 unchanged pass gives the same solution. The proof covers these known
-contributions even when a call has unknown arguments. Joint convergence of
-diagnostics introduced during substitution and Rust graph construction remain
-open.
+contributions even when a call has unknown arguments.
+
+[`Effects/JointSolver.lean`](Xsh/Effects/JointSolver.lean) closes `EFF-SOLVE`
+for the mathematical inference problem. Its inputs are a finite call graph,
+direct effects and unknown reasons, declaration-specific parameter scopes, and
+a checked substitution for each edge. The least solution satisfies independent
+rules for direct and inherited effects, parameter masks, captured errors, and
+inherited or newly introduced unknown reasons. Complete passes reach that
+solution by a finite bound. An earlier unchanged pass yields the same answer.
+The bound counts possible diagnostic chains and serves as a termination proof.
+The implementation stops on an unchanged pass.
+
+A checked example introduces an unknown reason on the second pass while
+retaining a time effect. Removing the forwarding edge changes both results.
+[`Effects/JointReindex.lean`](Xsh/Effects/JointReindex.lean) proves that a
+bijection on declaration identities transports the full solution, including
+diagnostic names, across any complete visit schedules. `EFF-ORDER` remains
+open for source declaration and import reordering: the frontend must establish
+that the resulting graphs preserve the same declarations, calls, and parameter
+bindings. Graph extraction, Rust refinement and runtime effect semantics have
+separate proof boundaries.
 
 [`Core/EffectPredicates.lean`](Xsh/Core/EffectPredicates.lean) models the
 three-result decision for equality, inclusion, permission coverage and exclusion
