@@ -158,7 +158,7 @@ impl Evaluator {
         if kind != CallableKind::Stream && frame_support {
             return Some(
                 self.eval_indexed_with_frame_slots(
-                    program.as_ref(),
+                    &program,
                     function,
                     kind,
                     slots,

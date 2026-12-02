@@ -78,7 +78,7 @@ mod module_sqlite;
 #[cfg(feature = "native-tests")]
 mod module_test;
 mod module_unix;
-mod module_utils;
+pub(super) mod module_utils;
 pub(super) use module_utils::UtilsCacheKey;
 use module_linux::with_linux_call_rows;
 use module_unix::with_unix_call_rows;
@@ -1448,6 +1448,7 @@ struct ModuleTopLevelValues {
     exports: RecordMap,
     visible_bindings: Vec<(Name, super::Binding)>,
     lexical_bindings: Arc<FxHashMap<super::RuntimeBindingIdentity, super::Binding>>,
+    binding_graph_edges: Arc<FxHashMap<super::RuntimeBindingIdentity, Vec<u64>>>,
     dynamic_functions: Arc<FxHashMap<QualifiedName, super::DynamicFunction>>,
     export_signatures: Arc<FxHashMap<FunctionName, super::ModuleExportSignature>>,
     module_cache: Arc<FxHashMap<String, CachedModule>>,
@@ -1618,6 +1619,7 @@ fn prepare_dynamic_module(
                 .with_span(span)
             })?;
         module_program.set_binding_namespace(binding_namespace);
+        module_program.mark_dynamic_module();
         let module_program = Arc::new(module_program);
 
         let mut child = Evaluator::new_with_sources(Vec::new(), module_sources.clone());
@@ -7750,6 +7752,7 @@ impl Evaluator {
         child.par_map_depth = self.par_map_depth.clone();
         child.env = self.env.clone();
         child.binding_values = Arc::clone(&self.binding_values);
+        child.binding_graph_edges = Arc::clone(&self.binding_graph_edges);
         child.binding_namespace_leases = self.binding_namespace_leases.clone();
         child.indexed_dynamic_functions = Arc::clone(&self.indexed_dynamic_functions);
         child.module_export_signatures = Arc::clone(&self.module_export_signatures);
@@ -7770,6 +7773,7 @@ impl Evaluator {
         self.module_value_cache = values.module_cache;
         Arc::make_mut(&mut self.binding_values).extend(values.lexical_bindings.iter()
             .map(|(identity, binding)| (identity.clone(), binding.clone())));
+        self.binding_graph_edges = Arc::clone(&values.binding_graph_edges);
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         for (name, binding) in values.visible_bindings {
             if self
@@ -7826,7 +7830,7 @@ impl Evaluator {
                             sig: alias.signature.clone(),
                         },
                     );
-                    Value::Callable(crate::runtime::value::CallableValue::module_export(alias.kind, function, Arc::clone(&generation)))
+                    Value::Callable(crate::runtime::value::CallableValue::module_export(alias.kind, function, original, Arc::clone(&generation)))
                 } else {
                     let mut value = value.clone();
                     self.bind_module_collection_callables(&mut value, dynamic_namespace, module_program, &generation, &prepared.local_schemes, &prepared.declarations.function_schemes);
@@ -7840,7 +7844,7 @@ impl Evaluator {
                 dynamic_namespace,
                 name,
             ));
-            let value = Value::Callable(crate::runtime::value::CallableValue::module_export(kind, function, Arc::clone(&generation)));
+            let value = Value::Callable(crate::runtime::value::CallableValue::module_export(kind, function, crate::runtime::value::FunctionName::name(name), Arc::clone(&generation)));
             record_fields.push((name, value));
         }
         let record = RecordMap::from_name_values(record_fields);
@@ -7866,7 +7870,7 @@ impl Evaluator {
                 if let Some(instance) = callable.instance() {
                     Arc::ptr_eq(&instance.program, program) && program.contains_function(instance.function, instance.kind)
                 } else {
-                    callable.identity().as_name().is_some_and(|name| program.contains_function(LoweredFunctionKey::Name(name), callable.kind()))
+                    callable.dispatch_identity().as_name().is_some_and(|name| program.contains_function(LoweredFunctionKey::Name(name), callable.kind()))
                 }
             }
             _ => false,
@@ -7929,7 +7933,7 @@ impl Evaluator {
                     }
                     return;
                 }
-                let Some(name) = callable.identity().as_name() else { return; };
+                let Some(name) = callable.dispatch_identity().as_name() else { return; };
                 let kind = callable.kind();
                 let target = LoweredFunctionKey::Name(name);
                 if !program.contains_function(target, kind) { return; }
@@ -7942,7 +7946,7 @@ impl Evaluator {
                     kind,
                 });
                 *callable = crate::runtime::value::CallableValue::module_export(
-                    kind, crate::runtime::value::FunctionName::qualified(qualified), Arc::clone(generation),
+                    kind, crate::runtime::value::FunctionName::qualified(qualified), crate::runtime::value::FunctionName::name(name), Arc::clone(generation),
                 );
             }
             _ => {}
@@ -8070,6 +8074,7 @@ impl Evaluator {
             exports: RecordMap::from_name_values(record_fields),
             visible_bindings,
             lexical_bindings: Arc::clone(&self.binding_values),
+            binding_graph_edges: Arc::clone(&self.binding_graph_edges),
             dynamic_functions: Arc::clone(&self.indexed_dynamic_functions),
             export_signatures: Arc::clone(&self.module_export_signatures),
             module_cache: Arc::clone(&self.module_value_cache),
