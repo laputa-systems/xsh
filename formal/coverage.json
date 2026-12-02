@@ -4185,6 +4185,24 @@
       "boundary": "The identity bijection preserves names, scopes, substitutions, direct facts and call incidences. Establishing that source declaration and import reordering produces such graphs remains open."
     },
     {
+      "id": "fragment.Xsh.Semantics.Effects.CaptureRoutes.host_bit_preserved",
+      "module": "Xsh.Effects.CaptureRoutes",
+      "declaration": "Xsh.Semantics.Effects.CaptureRoutes.host_bit_preserved",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Retagging calls for error capture preserves solved non-error bits when the direct seeds agree on that bit.",
+      "boundary": "The finite scoped graph and corresponding direct seeds are supplied. Source graph extraction, Rust refinement, diagnostic ordering and module reordering remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.CaptureRoutes.locally_captured_error",
+      "module": "Xsh.Effects.CaptureRoutes",
+      "declaration": "Xsh.Semantics.Effects.CaptureRoutes.locally_captured_error",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "When every outgoing call captures errors, solved error bits at the declaration equal its direct error bits.",
+      "boundary": "The finite scoped graph and direct seeds are supplied; source and Rust correspondence are not proved."
+    },
+    {
       "id": "fragment.Xsh.Semantics.Effects.ModuleOrder.reordered_imports_and_publication_agree",
       "module": "Xsh.Effects.ModuleOrder",
       "declaration": "Xsh.Semantics.Effects.ModuleOrder.reordered_imports_and_publication_agree",

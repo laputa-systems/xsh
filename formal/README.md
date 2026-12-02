@@ -285,6 +285,17 @@ that the resulting graphs preserve the same declarations, calls, and parameter
 bindings. Graph extraction, Rust refinement and runtime effect semantics have
 separate proof boundaries.
 
+[`Effects/CaptureRoutes.lean`](Xsh/Effects/CaptureRoutes.lean) characterizes
+each known effect bit in the solved graph by a finite route through direct,
+declared, imported, propagated and substituted contributions. Retagging call
+edges for error capture preserves every non-error bit when the direct seeds
+agree on that bit. If every outgoing call at a declaration captures errors,
+its solved error bits equal its direct error bits. A captured call keeps the
+same unknown reason while removing its known error contribution. These claims
+assume the graph and direct seeds already represent the source; they do not
+establish Rust graph extraction, diagnostic order, or source-level module
+reordering. They do not close EFF-ORDER.
+
 [`Effects/ModuleOrder.lean`](Xsh/Effects/ModuleOrder.lean) models the
 dependency-first publication of module summaries. Each module reads its named
 imports from previously published results. Permuting those imports or choosing
@@ -1360,6 +1371,24 @@ accounting state, as are each frame's recorded child durations. Worker merge
 inputs carry the worker's dropped count, open frame count, and nonempty paths.
 The model does not prove their provenance.
 
+[`ProfileCases.lean`](scripts/ProfileCases.lean) emits deterministic event
+traces and model results for a focused production comparison. The Rust test
+runs the profiler's enter, exit, opaque and worker-merge transitions using
+supplied timestamps, then compares site calls and inclusive, exclusive and
+blocked time, path calls and inclusive and exclusive time, dropped counts and
+open frames. The cases cover nested waits, overlapping regions, repeated worker
+merges, unfinished workers and parent frames, and time-counter saturation.
+The site totals are an observer computed from the model's frames and worker
+states; they are not a new invariant of `Profile.lean`. The boundary cases seed
+time totals near `u64::MAX` and project natural-number sums through `min`;
+other counters and clocks stay in range, and sites and paths fit their runtime
+identifiers. Allocation and stage data are outside this comparison. These finite
+checks are evidence about the selected traces, not a universal Rust refinement.
+
+```sh
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ProfileCases.lean > "$TMPDIR/profile-cases.txt"
+XSH_PROFILE_CASES="$TMPDIR/profile-cases.txt" cargo test --locked --profile verification -p xsh --lib -- --ignored --exact runtime::eval::profile::tests::production_matches_lean_profile_transitions
+```
 After building from the repository root, replay the module in a fresh kernel
 environment with:
 
