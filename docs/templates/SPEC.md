@@ -1133,8 +1133,9 @@ the full callable signature in the owning module. A generalized pure function
 can be instantiated for a concrete callable contract at `.require` when the
 owning module can verify the complete instance;
 its code and captured values remain owned by the generation that exported it.
-Dynamic specialization of qualified targets, generalized procedures, and
-callables with guard calls or retained parameter or return schemas is not supported. The owner can
+This includes imported qualified functions when the owning program can verify
+them. Dynamic specialization of generalized procedures and callables with guard
+calls or retained parameter or return schemas is not supported. The owner can
 provide a checked instance before export, for example through a type annotation.
 
 A failed `.require(Contract)` on a module reports every violation in one
