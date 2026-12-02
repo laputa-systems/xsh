@@ -121,11 +121,15 @@ theorem built_scoped_entry_types_every_instance (fuel : Nat) (unit : SourceUnit)
           cases sameScheme
           exact ⟨document, names, parameters, rfl, rfl, paramsAt, rfl, generated, schemeAt, by simpa using typed⟩
 
-def invocationMachine (base : Machine) (selected : SelectedInvocation) (function : Function) : Machine :=
+def invocationMachineWithArguments (base : Machine) (selected : SelectedInvocation) (function : Function)
+    (arguments : List Value) : Machine :=
   { booleanInitialMachine base with
     functions := fun declaration => if declaration = selected.declaration then some (.function function) else none
     control := .invoke (.instantiatedFunction selected.declaration selected.parameters selected.result identity
-      selected.typeArguments) (selected.arguments.map LiteralScalar.value) }
+      selected.typeArguments) arguments }
+
+def invocationMachine (base : Machine) (selected : SelectedInvocation) (function : Function) : Machine :=
+  invocationMachineWithArguments base selected function (selected.arguments.map LiteralScalar.value)
 
 theorem scalars_fit_runtime_arguments (functions : FunctionTable) (parameters : RuntimeType)
     (scalars : List LiteralScalar) (fit : scalarsFit parameters scalars = true) :
@@ -164,13 +168,15 @@ theorem select_invocation_sound (scheme : Scheme) (declaration : DeclarationId)
         exact ⟨rfl, rfl, rfl, ⟨normalized, rfl⟩, fit⟩
       · simp [fit] at derived
 
-theorem invocation_machine_typed (base : Machine) (selected : SelectedInvocation) (function : Function)
+theorem invocation_machine_with_arguments_typed (base : Machine) (selected : SelectedInvocation) (function : Function)
+    (arguments : List Value)
     (normalized : List (Variable × MonoType))
     (instantiated : instantiateFunction identity function.scheme selected.typeArguments =
       some (selected.parameters, selected.result, normalized))
-    (fit : scalarsFit selected.parameters selected.arguments = true)
-    (certified : FunctionBodyCertified [] (fun _ => .ordinary) (invocationMachine base selected function) function) :
-    TypedMachine [] (fun _ => .ordinary) (fun _ => none) (invocationMachine base selected function) := by
+    (argumentsTyped : RuntimeArguments (invocationMachineWithArguments base selected function arguments).functions
+      arguments selected.parameters)
+    (certified : FunctionBodyCertified [] (fun _ => .ordinary) (invocationMachineWithArguments base selected function arguments) function) :
+    TypedMachine [] (fun _ => .ordinary) (fun _ => none) (invocationMachineWithArguments base selected function arguments) := by
   obtain ⟨sourceParameters, sourceResult, shape, parametersClosed, resultClosed⟩ :=
     instantiate_function_components identity function.scheme selected.typeArguments selected.parameters selected.result
       normalized instantiated
@@ -179,30 +185,30 @@ theorem invocation_machine_typed (base : Machine) (selected : SelectedInvocation
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · refine ⟨⟨Nat.zero_lt_succ 0, ?_, ?_⟩, ?_, ?_⟩
     · intro frame member
-      simp [invocationMachine, booleanInitialMachine] at member
+      simp [invocationMachineWithArguments, booleanInitialMachine] at member
     · intro cell entry present
-      simp [invocationMachine, booleanInitialMachine] at present
+      simp [invocationMachineWithArguments, booleanInitialMachine] at present
     · intro binder ty found
       cases found
     · intro binder cell found
-      simp [invocationMachine, booleanInitialMachine, emptyCells] at found
+      simp [invocationMachineWithArguments, booleanInitialMachine, emptyCells] at found
   · intro declaration candidate found
-    simp only [invocationMachine, booleanInitialMachine] at found
+    simp only [invocationMachineWithArguments, booleanInitialMachine] at found
     split at found
     · cases found
       exact certified
     · contradiction
   · intro first second cell found
-    simp [invocationMachine, booleanInitialMachine, emptyCells] at found
+    simp [invocationMachineWithArguments, booleanInitialMachine, emptyCells] at found
   · intro binder declaration scheme found
-    simp [Connected.read, invocationMachine, booleanInitialMachine, emptyCells] at found
+    simp [Connected.read, invocationMachineWithArguments, booleanInitialMachine, emptyCells] at found
   · refine ⟨?_, ?_⟩
     · intro binder declaration scheme found
-      simp [Connected.read, invocationMachine, booleanInitialMachine, emptyCells] at found
+      simp [Connected.read, invocationMachineWithArguments, booleanInitialMachine, emptyCells] at found
     · intro binder found
       cases found
   · intro cell entry present
-    simp [invocationMachine, booleanInitialMachine] at present
+    simp [invocationMachineWithArguments, booleanInitialMachine] at present
   · refine ⟨.expression context sourceResult, .expression context sourceResult, rfl, rfl, rfl,
       identity_well_sorted, identity_well_sorted, ?_, ⟨selected.result, resultClosed⟩,
       ⟨selected.result, resultClosed⟩, ?_, .nil, ?_⟩
@@ -213,31 +219,42 @@ theorem invocation_machine_typed (base : Machine) (selected : SelectedInvocation
         · intro name binding found
           simp [context, TypedDemand.context] at found
         · intro first second cell found
-          simp [invocationMachine, booleanInitialMachine, emptyCells] at found
+          simp [invocationMachineWithArguments, booleanInitialMachine, emptyCells] at found
         · intro binder cell found
-          simp [invocationMachine, booleanInitialMachine, emptyCells] at found
+          simp [invocationMachineWithArguments, booleanInitialMachine, emptyCells] at found
       · intro name binding cell entry found
         simp [context, TypedDemand.context] at found
       · intro name binding identity row found
         simp [context, TypedDemand.context] at found
       · intro binder declaration scheme found
-        simp [Connected.read, invocationMachine, booleanInitialMachine, emptyCells] at found
+        simp [Connected.read, invocationMachineWithArguments, booleanInitialMachine, emptyCells] at found
       · refine ⟨?_, ?_⟩
         · intro binder declaration scheme found
-          simp [Connected.read, invocationMachine, booleanInitialMachine, emptyCells] at found
+          simp [Connected.read, invocationMachineWithArguments, booleanInitialMachine, emptyCells] at found
         · intro binder found
           cases found
     · apply ControlTyped.invoke rfl
       · apply ValueCallables.instantiatedFunction (function := function) (normalized := normalized)
-        · simp [invocationMachine]
+        · simp [invocationMachineWithArguments]
         · exact identity_well_sorted
         · exact instantiated
-      · exact scalars_fit_runtime_arguments _ _ _ fit
+      · exact argumentsTyped
       · exact resultClosed
     · refine ⟨?_, ?_⟩
-      · simp [pendingMachineBinders, pendingControlBinders, pendingStackBinders, invocationMachine, booleanInitialMachine]
+      · simp [pendingMachineBinders, pendingControlBinders, pendingStackBinders, invocationMachineWithArguments, booleanInitialMachine]
       · intro binding member
-        simp [pendingMachineBinders, pendingControlBinders, pendingStackBinders, invocationMachine, booleanInitialMachine] at member
+        simp [pendingMachineBinders, pendingControlBinders, pendingStackBinders, invocationMachineWithArguments, booleanInitialMachine] at member
+
+theorem invocation_machine_typed (base : Machine) (selected : SelectedInvocation) (function : Function)
+    (normalized : List (Variable × MonoType))
+    (instantiated : instantiateFunction identity function.scheme selected.typeArguments =
+      some (selected.parameters, selected.result, normalized))
+    (fit : scalarsFit selected.parameters selected.arguments = true)
+    (certified : FunctionBodyCertified [] (fun _ => .ordinary) (invocationMachine base selected function) function) :
+    TypedMachine [] (fun _ => .ordinary) (fun _ => none) (invocationMachine base selected function) := by
+  apply invocation_machine_with_arguments_typed base selected function (selected.arguments.map LiteralScalar.value)
+    normalized instantiated (scalars_fit_runtime_arguments _ _ _ fit)
+  exact certified
 
 theorem derive_selected_invocation_sound (unit : SourceUnit) (facts : ScopedFactsDocument)
     (scopes : List (SourceSite × List Nat)) (bodyIndex callIndex : Nat) (selected : SelectedInvocation)
