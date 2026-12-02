@@ -16049,7 +16049,16 @@
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "Every admitted source-built scoped entry preserves authenticated final-store membership through an invocation with arbitrary runtime arguments typed and authenticated against the entry's function table.",
-      "boundary": "The runtime argument values and a successful instantiation are premises; source evaluation of arbitrary argument expressions, multi-function startup, streams and Rust execution correspondence remain open. Scheme-function membership is class-erased."
+      "boundary": "The runtime argument values and a successful instantiation are premises; a separate theorem covers a source-built multi-function table. Source evaluation of arbitrary argument expressions, streams and Rust execution correspondence remain open. Scheme-function membership is class-erased."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.admitted_source_table_invocation_store_membership",
+      "module": "Xsh.Semantics.Connected.SourceGeneratedMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.admitted_source_table_invocation_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For an admitted unit, a function table whose user entries are each successful scoped source builds, and typed authenticated invocation arguments, every representable final stored value has authenticated Core membership.",
+      "boundary": "The source builds use empty global scope, and the table premise does not link declaration IDs to source names. Source argument evaluation, arbitrary tables, streams and Rust correspondence remain open. Scheme-function membership is class-erased."
     }
   ],
   "artifact_certificates": [
