@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from dev.performance import m1
-from dev.performance.m1 import Run, evaluate
+from dev.performance.m1 import Run
 
 
 SUMMARY = 'sources summary 932 cached 0 fetched 0 bytes 0 failed cache /cache\n'
@@ -21,6 +21,12 @@ def report(complete=True, dropped=0, workers=4, overlapping=True):
         regions.append({'kind': 'parallel-workers', 'wall_ns': 9, 'count': workers, 'overlapping': overlapping})
     return {'format': 'xsht-profile/1', 'complete': complete,
             'completeness': {'dropped': dropped, 'opaque_regions': regions}, 'sites': [], 'critical_path': [], 'stages': [{'file': 'fetch.xsh', 'line': 1, 'items': 8, 'imbalance': 1.1, 'buffered_results': 8}]}
+
+
+def evaluate(plain, profiled, reports):
+    suffix = m1.profile_suffix(report())
+    profiled = [Run(sample.status, sample.stdout + suffix, sample.stderr, sample.seconds) for sample in profiled]
+    return m1.evaluate(plain, profiled, reports)
 
 
 class EvaluateTest(unittest.TestCase):
