@@ -11,6 +11,7 @@ import argparse
 from collections import Counter
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 import statistics
@@ -39,16 +40,21 @@ def evaluate(plain, profiled, reports):
     if not plain or len(plain) != len(profiled) or len(plain) != len(reports):
         return ['expected one plain run, profiled run and report per repetition']
     failures = []
-    for baseline, observed, report in zip(plain, profiled, reports, strict=True):
+    for index, (baseline, observed, report) in enumerate(zip(plain, profiled, reports, strict=True), 1):
+        start = len(failures)
         for kind, sample in (('plain', baseline), ('profiled', observed)):
             if sample.status != 0:
                 failures.append(f'{kind} run exited {sample.status}')
         summaries = summary_lines(baseline.stdout)
         if len(summaries) != 1 or summaries != summary_lines(observed.stdout):
             failures.append('profiled summary differs from the plain run')
-        if Counter(baseline.stderr.splitlines()) != Counter(observed.stderr.splitlines()):
+        if baseline.stdout != observed.stdout:
+            failures.append('profiled stdout differs from the plain run')
+        if Counter(baseline.stderr.splitlines(keepends=True)) != Counter(observed.stderr.splitlines(keepends=True)):
             failures.append('profiled progress lines differ from the plain run')
         failures.extend(profile_failures(report))
+        if len(plain) > 1:
+            failures[start:] = [f'repetition {index}: {failure}' for failure in failures[start:]]
     return failures
 
 
@@ -61,12 +67,13 @@ def profile_failures(report):
         return ['invalid profile completeness metadata']
     regions = completeness.get('opaque_regions')
     if not isinstance(regions, list) or any(not isinstance(region, dict) or
-            type(region.get('count')) is not int or type(region.get('overlapping')) is not bool
+            not nonnegative_integer(region.get('count')) or not nonnegative_integer(region.get('wall_ns')) or
+            not isinstance(region.get('kind'), str) or type(region.get('overlapping')) is not bool
             for region in regions):
         return ['invalid opaque regions']
 
     dropped = completeness.get('dropped')
-    if type(dropped) is not int or dropped < 0:
+    if not nonnegative_integer(dropped):
         failures.append('missing or invalid dropped record count')
     if report.get('complete') is True and dropped:
         failures.append(f'profile claims completeness after dropping {dropped} records')
@@ -78,11 +85,33 @@ def profile_failures(report):
         failures.append('no parallel-worker region: the fetch stage did not run in parallel')
     if not report.get('stages'):
         failures.append('no parallel stages in profile')
-    try:
-        report_details(report, len(report['sites']))
-    except (KeyError, TypeError, ValueError, OverflowError):
+    if not valid_attribution(report):
         failures.append('invalid profile attribution rows')
     return failures
+
+
+def nonnegative_integer(value: object) -> bool:
+    return type(value) is int and 0 <= value <= 2**64 - 1
+
+
+def valid_attribution(report):
+    def rows_valid(key, strings, integers):
+        rows = report.get(key)
+        return isinstance(rows, list) and all(
+            isinstance(row, dict) and
+            all(isinstance(row.get(field), str) for field in strings) and
+            all(nonnegative_integer(row.get(field)) for field in integers)
+            for row in rows)
+
+    if not rows_valid('sites', ('kind', 'name', 'file'), ('line', 'exclusive_ns', 'alloc_bytes', 'calls')):
+        return False
+    if not rows_valid('critical_path', ('kind', 'name', 'file'), ('line', 'inclusive_ns')):
+        return False
+    if not rows_valid('stages', ('file',), ('line', 'items', 'buffered_results')):
+        return False
+    return all((nonnegative_integer(row.get('imbalance')) or
+                (type(row.get('imbalance')) is float and math.isfinite(row['imbalance']) and row['imbalance'] >= 0))
+               for row in report['stages'])
 
 
 def top_sites(report, limit):
