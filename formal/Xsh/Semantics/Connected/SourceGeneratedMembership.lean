@@ -374,4 +374,72 @@ theorem admitted_source_built_invocation_store_membership
   exact admitted_built_scoped_entry_initializers_safe fuel unit facts scopes declaration bodyIndex ordered steps solvedCount
     binderTypes fields inhabitant function sourceId source admitted built
 
+theorem admitted_source_entry_invocation_store_membership
+    (base : Machine) (unit : SourceUnit) (facts : ScopedFactsDocument)
+    (scopes : List (SourceSite × List Nat)) (fuel declaration bodyIndex : Nat)
+    (ordered : List Constraint) (steps : List DerivationStep) (solvedCount : Nat)
+    (binderTypes : BinderTypes) (fields : FieldResults) (inhabitant : List (Variable × MonoType))
+    (function : Function) (selected : SelectedInvocation) (arguments : List Value)
+    (normalized : List (Variable × MonoType)) (response : Xsh.Values.IntValue)
+    (sourceId : Nat) (source : String) (admitted : admitSource sourceId source = .ok unit)
+    (built : buildScopedEntry fuel unit facts scopes declaration bodyIndex ordered steps solvedCount binderTypes fields
+      inhabitant = .ok function)
+    (instantiated : instantiateFunction identity function.scheme selected.typeArguments =
+      some (selected.parameters, selected.result, normalized))
+    (argumentsTyped : RuntimeArguments (invocationMachineWithArguments base selected function arguments).functions
+      arguments selected.parameters) :
+    ∀ final events, Execution (invocationMachineWithArguments base selected function arguments) events final →
+      ∀ cell (entry : StoreCell RuntimeType Value StoreTyped) core, final.store cell = some entry →
+        embedType entry.contents.typeTag = some core →
+        Membership.value (world final.functions) core (embedValue entry.contents.value) := by
+  have safe := admitted_built_scoped_entry_initializers_safe fuel unit facts scopes declaration bodyIndex ordered steps
+    solvedCount binderTypes fields inhabitant function sourceId source admitted built
+  have certified := built_scoped_entry_certified_if_initializers_safe fuel unit facts scopes declaration bodyIndex
+    ordered steps solvedCount binderTypes fields inhabitant function
+      (invocationMachineWithArguments base selected function arguments) built safe
+  have typed := invocation_machine_with_arguments_typed base selected function arguments normalized instantiated
+    argumentsTyped certified
+  intro final events execution cell entry core present embedded
+  exact typed_execution_store_membership [] (fun _ => .ordinary) (fun _ => none) response execution typed
+    cell entry core present embedded
+
+/-- Each user-function entry is produced by the scoped builder for this admitted
+unit. Builtin table entries do not require a source body. -/
+def SourceBuiltFunctionTable (unit : SourceUnit) (facts : ScopedFactsDocument)
+    (scopes : List (SourceSite × List Nat)) (functions : FunctionTable) : Prop :=
+  ∀ declaration function, functions declaration = some (.function function) →
+    ∃ fuel sourceDeclaration bodyIndex ordered steps solvedCount binderTypes fields inhabitant,
+      buildScopedEntry fuel unit facts scopes sourceDeclaration bodyIndex ordered steps solvedCount binderTypes fields
+        inhabitant = .ok function
+
+theorem admitted_source_table_invocation_store_membership
+    (base : Machine) (unit : SourceUnit) (facts : ScopedFactsDocument)
+    (scopes : List (SourceSite × List Nat)) (functions : FunctionTable)
+    (function : Function) (selected : SelectedInvocation) (arguments : List Value)
+    (normalized : List (Variable × MonoType)) (response : Xsh.Values.IntValue)
+    (sourceId : Nat) (source : String) (admitted : admitSource sourceId source = .ok unit)
+    (tableBuilt : SourceBuiltFunctionTable unit facts scopes functions)
+    (found : functions selected.declaration = some (.function function))
+    (instantiated : instantiateFunction identity function.scheme selected.typeArguments =
+      some (selected.parameters, selected.result, normalized))
+    (argumentsTyped : RuntimeArguments functions arguments selected.parameters) :
+    ∀ final events, Execution (invocationMachineWithTable base selected functions arguments) events final →
+      ∀ cell (entry : StoreCell RuntimeType Value StoreTyped) core, final.store cell = some entry →
+        embedType entry.contents.typeTag = some core →
+        Membership.value (world final.functions) core (embedValue entry.contents.value) := by
+  have certified : ∀ declaration candidate, functions declaration = some (.function candidate) →
+      FunctionBodyCertified [] (fun _ => .ordinary) (invocationMachineWithTable base selected functions arguments) candidate := by
+    intro declaration candidate present
+    obtain ⟨fuel, sourceDeclaration, bodyIndex, ordered, steps, solvedCount, binderTypes, fields, inhabitant, built⟩ :=
+      tableBuilt declaration candidate present
+    have safe := admitted_built_scoped_entry_initializers_safe fuel unit facts scopes sourceDeclaration bodyIndex ordered steps
+      solvedCount binderTypes fields inhabitant candidate sourceId source admitted built
+    exact built_scoped_entry_certified_if_initializers_safe fuel unit facts scopes sourceDeclaration bodyIndex ordered steps
+      solvedCount binderTypes fields inhabitant candidate (invocationMachineWithTable base selected functions arguments) built safe
+  have typed := invocation_machine_with_table_typed base selected functions function arguments normalized instantiated
+    argumentsTyped found certified
+  intro final events execution cell entry core present embedded
+  exact typed_execution_store_membership [] (fun _ => .ordinary) (fun _ => none) response execution typed
+    cell entry core present embedded
+
 end Xsh.Semantics.Connected.AuthenticatedMembership
