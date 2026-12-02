@@ -355,9 +355,14 @@ accepted function with a value block that always returns leaves the block's
 completion type unconstrained, so identity-only grounding fails even for a
 successful runtime instantiation. A canonical sorted proof-only extension closes
 every substituted monotype and every type of a typed node while preserving the
-built body's typing, parameter types and propagation checks. The machine still uses the runtime substitution for actual
-storage. Deriving the remaining whole-body grounding and runtime storage
-closure in general remains open.
+built body's typing, parameter types and propagation checks. A structural proof
+through nested expressions, branches and statements constructs the whole-body
+machine certificate exactly when a finite scan finds ordinary binding kinds and
+closed storage types under the actual runtime substitution. The source
+membership theorem uses that scan for every successful instantiation; the
+scoped source fixture satisfies it for all of its instantiations. Proving the
+scan always passes for accepted source remains open, as does full Rust execution
+correspondence.
 Scheme-function values embed as the procedure class, so
 Core membership at that class does not authenticate their scheme; the separate
 machine invariant carries that information. The underlying generic store guard
