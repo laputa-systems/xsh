@@ -457,12 +457,12 @@ theorem fits_transitive : ∀ first : RuntimeType,
 
 
 open Xsh.Core in
-theorem row_member (fields : List (NameId × Value)) : ∀ (expected : RuntimeType) (core : RecordType Declaration),
+theorem row_member (world : Xsh.Core.MembershipWorld Declaration CallableIdentity Unit) (fields : List (NameId × Value)) : ∀ (expected : RuntimeType) (core : RecordType Declaration),
     embedRow expected = some core →
     (∀ entry ∈ rowEntries expected, ∀ coreEntry, embedType entry.2 = some coreEntry →
       ∃ found, fields.lookup entry.1 = some found ∧
-        Membership.value membershipWorld coreEntry (embedValue found)) →
-    Membership.row membershipWorld core (embedFields fields)
+        Membership.value world coreEntry (embedValue found)) →
+    Membership.row world core (embedFields fields)
   | .rowEmpty, core, embedded, _ => by
     simp [embedRow] at embedded
     subst embedded
@@ -479,7 +479,7 @@ theorem row_member (fields : List (NameId × Value)) : ∀ (expected : RuntimeTy
         subst embedded
         obtain ⟨found, lookup, member⟩ := covered (name, value) (by simp [rowEntries]) coreValue valueEmbedded
         simp only [Membership.row, embedFields_lookup, lookup, Option.map_some]
-        refine ⟨member, row_member fields tail coreTail tailEmbedded ?_⟩
+        refine ⟨member, row_member world fields tail coreTail tailEmbedded ?_⟩
         intro entry present coreEntry entryEmbedded
         exact covered entry (by simp [rowEntries, present]) coreEntry entryEmbedded
   | .unit, _, embedded, _ | .integer, _, embedded, _ | .boolean, _, embedded, _ | .string, _, embedded, _
@@ -503,11 +503,26 @@ theorem record_typed {fields : List (NameId × Value)} {actual : RuntimeType}
       exact ⟨found, unique, rfl, typed.symm⟩
   · cases typed
 
+structure EmbeddingSupport (world : Xsh.Core.MembershipWorld Declaration CallableIdentity Unit)
+    (safe : Value → Prop) : Prop where
+  function : ∀ declaration arguments result core, safe (.function declaration arguments result) →
+    embedType (.function arguments result) = some core →
+      Xsh.Core.Membership.value world core (embedValue (.function declaration arguments result))
+  instantiated : ∀ declaration arguments result solution typeArguments core,
+    safe (.instantiatedFunction declaration arguments result solution typeArguments) →
+    embedType (.function arguments result) = some core →
+      Xsh.Core.Membership.value world core (embedValue (.instantiatedFunction declaration arguments result solution typeArguments))
+  ok : ∀ {value failure}, safe (.ok value failure) → safe value
+  error : ∀ {value success}, safe (.error value success) → safe value
+  nominal : ∀ {identity base value}, safe (.nominal identity base value) → safe value
+  field : ∀ {fields name value}, safe (.record fields) → fields.lookup name = some value → safe value
+
 open Xsh.Core in
-theorem member_of_fits : ∀ (candidate : Value) (actual expected : RuntimeType) (core : CoreType),
-    valueType candidate = some actual → typeFits expected actual = true → embedType expected = some core →
-    Membership.value membershipWorld core (embedValue candidate)
-  | .unit, actual, expected, core, typed, fits, embedded => by
+theorem member_of_fits_with_support (world : Xsh.Core.MembershipWorld Declaration CallableIdentity Unit)
+    (safe : Value → Prop) (support : EmbeddingSupport world safe) : ∀ (candidate : Value) (actual expected : RuntimeType) (core : CoreType),
+    safe candidate → valueType candidate = some actual → typeFits expected actual = true → embedType expected = some core →
+    Membership.value world core (embedValue candidate)
+  | .unit, actual, expected, core, admitted, typed, fits, embedded => by
     simp only [valueType, Option.some.injEq] at typed
     subst typed
     rcases typeFits_cases fits with same | ⟨_, _, _, h, _⟩ | ⟨_, _, _, _, _, h, _⟩ | ⟨_, _, _, _, h, _⟩
@@ -516,7 +531,7 @@ theorem member_of_fits : ∀ (candidate : Value) (actual expected : RuntimeType)
       subst embedded
       simp [embedValue, Membership.value, Membership.primitive, Value.eraseNominal]
     all_goals cases h
-  | .validationError, actual, expected, core, typed, fits, embedded => by
+  | .validationError, actual, expected, core, admitted, typed, fits, embedded => by
     simp only [valueType, Option.some.injEq] at typed
     subst typed
     rcases typeFits_cases fits with same | ⟨_, _, _, h, _⟩ | ⟨_, _, _, _, _, h, _⟩ | ⟨_, _, _, _, h, _⟩
@@ -525,51 +540,27 @@ theorem member_of_fits : ∀ (candidate : Value) (actual expected : RuntimeType)
       subst embedded
       simp [embedValue, Membership.value, Membership.primitive, Value.eraseNominal]
     all_goals cases h
-  | .scalar scalar, actual, expected, core, typed, fits, embedded => by
+  | .scalar scalar, actual, expected, core, admitted, typed, fits, embedded => by
     cases scalar <;> simp only [valueType, Option.some.injEq, reduceCtorEq] at typed <;> subst typed <;>
     rcases typeFits_cases fits with same | ⟨_, _, _, h, _⟩ | ⟨_, _, _, _, _, h, _⟩ | ⟨_, _, _, _, h, _⟩ <;>
     (try cases h) <;> subst same <;> simp only [embedType, Option.some.injEq] at embedded <;> subst embedded <;>
     simp [embedValue, embedComposite, Membership.value, Membership.primitive, Value.eraseNominal]
-  | .function declaration arguments result, actual, expected, core, typed, fits, embedded => by
+  | .function declaration arguments result, actual, expected, core, admitted, typed, fits, embedded => by
     simp only [valueType, Option.some.injEq] at typed
     subst typed
     rcases typeFits_cases fits with same | ⟨_, _, _, h, _⟩ | ⟨_, _, _, _, _, h, _⟩ | ⟨_, _, _, _, h, _⟩
     · subst same
-      simp only [embedType, Option.bind_eq_bind] at embedded
-      cases argumentsEmbedded : embedArguments 0 arguments with
-      | none => simp [argumentsEmbedded] at embedded
-      | some coreArguments =>
-        cases resultEmbedded : embedType result with
-        | none => simp [argumentsEmbedded, resultEmbedded] at embedded
-        | some coreResult =>
-          simp [argumentsEmbedded, resultEmbedded] at embedded
-          subst embedded
-          simp [embedValue, Membership.value, Membership.callable, Membership.signatureKind,
-            Xsh.Core.InvocationPolicy.kind, Value.eraseNominal, membershipWorld, callableContract,
-            embedSignature, argumentsEmbedded, resultEmbedded]
-          try first | exact ⟨_, rfl, .refl _⟩ | exact .refl _
+      exact support.function declaration arguments result core admitted embedded
     all_goals cases h
   | .instantiatedFunction declaration arguments result solution typeArguments, actual, expected, core,
-      typed, fits, embedded => by
+      admitted, typed, fits, embedded => by
     simp only [valueType, Option.some.injEq] at typed
     subst typed
     rcases typeFits_cases fits with same | ⟨_, _, _, h, _⟩ | ⟨_, _, _, _, _, h, _⟩ | ⟨_, _, _, _, h, _⟩
     · subst same
-      simp only [embedType, Option.bind_eq_bind] at embedded
-      cases argumentsEmbedded : embedArguments 0 arguments with
-      | none => simp [argumentsEmbedded] at embedded
-      | some coreArguments =>
-        cases resultEmbedded : embedType result with
-        | none => simp [argumentsEmbedded, resultEmbedded] at embedded
-        | some coreResult =>
-          simp [argumentsEmbedded, resultEmbedded] at embedded
-          subst embedded
-          simp [embedValue, Membership.value, Membership.callable, Membership.signatureKind,
-            Xsh.Core.InvocationPolicy.kind, Value.eraseNominal, membershipWorld, callableContract,
-            embedSignature, argumentsEmbedded, resultEmbedded]
-          try first | exact ⟨_, rfl, .refl _⟩ | exact .refl _
+      exact support.instantiated declaration arguments result solution typeArguments core admitted embedded
     all_goals cases h
-  | .schemeFunction declaration scheme, actual, expected, core, typed, fits, embedded => by
+  | .schemeFunction declaration scheme, actual, expected, core, admitted, typed, fits, embedded => by
     simp only [valueType, Option.some.injEq] at typed
     subst typed
     rcases typeFits_cases fits with same | ⟨_, _, _, h, _⟩ | ⟨_, _, _, _, _, h, _⟩ | ⟨_, _, _, _, h, _⟩
@@ -578,7 +569,7 @@ theorem member_of_fits : ∀ (candidate : Value) (actual expected : RuntimeType)
       subst embedded
       simp [embedValue, Membership.value, Value.eraseNominal]
     all_goals cases h
-  | .ok inner errorType, actual, expected, core, typed, fits, embedded => by
+  | .ok inner errorType, actual, expected, core, admitted, typed, fits, embedded => by
     simp only [valueType] at typed
     cases innerTyped : valueType inner with
     | none => simp [innerTyped] at typed
@@ -597,7 +588,7 @@ theorem member_of_fits : ∀ (candidate : Value) (actual expected : RuntimeType)
             simp [valueEmbedded, errorEmbedded] at embedded
             subst embedded
             simp only [embedValue, Membership.value, Value.eraseNominal]
-            exact member_of_fits inner innerActual innerActual coreValue innerTyped (typeFits_refl _) valueEmbedded
+            exact member_of_fits_with_support world safe support inner innerActual innerActual coreValue (support.ok admitted) innerTyped (typeFits_refl _) valueEmbedded
       · cases h
       · subst h1
         cases h2
@@ -611,9 +602,9 @@ theorem member_of_fits : ∀ (candidate : Value) (actual expected : RuntimeType)
             simp [valueEmbedded, errorEmbedded] at embedded
             subst embedded
             simp only [embedValue, Membership.value, Value.eraseNominal]
-            exact member_of_fits inner innerActual ev coreValue innerTyped valueFits valueEmbedded
+            exact member_of_fits_with_support world safe support inner innerActual ev coreValue (support.ok admitted) innerTyped valueFits valueEmbedded
       · cases h
-  | .error inner valueType', actual, expected, core, typed, fits, embedded => by
+  | .error inner valueType', actual, expected, core, admitted, typed, fits, embedded => by
     simp only [valueType] at typed
     cases innerTyped : valueType inner with
     | none => simp [innerTyped] at typed
@@ -632,7 +623,7 @@ theorem member_of_fits : ∀ (candidate : Value) (actual expected : RuntimeType)
             simp [valueEmbedded, errorEmbedded] at embedded
             subst embedded
             simp only [embedValue, Membership.value, Value.eraseNominal]
-            exact member_of_fits inner innerActual innerActual coreError innerTyped (typeFits_refl _) errorEmbedded
+            exact member_of_fits_with_support world safe support inner innerActual innerActual coreError (support.error admitted) innerTyped (typeFits_refl _) errorEmbedded
       · cases h
       · subst h1
         cases h2
@@ -646,9 +637,9 @@ theorem member_of_fits : ∀ (candidate : Value) (actual expected : RuntimeType)
             simp [valueEmbedded, errorEmbedded] at embedded
             subst embedded
             simp only [embedValue, Membership.value, Value.eraseNominal]
-            exact member_of_fits inner innerActual ee coreError innerTyped errorFits errorEmbedded
+            exact member_of_fits_with_support world safe support inner innerActual ee coreError (support.error admitted) innerTyped errorFits errorEmbedded
       · cases h
-  | .nominal identity base inner, actual, expected, core, typed, fits, embedded => by
+  | .nominal identity base inner, actual, expected, core, admitted, typed, fits, embedded => by
     simp only [valueType, Option.bind_eq_bind] at typed
     cases innerTyped : valueType inner with
     | none => simp [innerTyped] at typed
@@ -660,7 +651,7 @@ theorem member_of_fits : ∀ (candidate : Value) (actual expected : RuntimeType)
         subst typed
         have reduce : ∀ expectedBase, typeFits expectedBase base = true →
             embedType (.nominal identity expectedBase) = some core →
-            Membership.value membershipWorld core (embedValue (.nominal identity base inner)) := by
+            Membership.value world core (embedValue (.nominal identity base inner)) := by
           intro expectedBase expectedFits expectedEmbedded
           cases expectedBase with
           | record expectedRow =>
@@ -670,8 +661,8 @@ theorem member_of_fits : ∀ (candidate : Value) (actual expected : RuntimeType)
             | some coreRow =>
               simp only [rowEmbedded, Option.map_some, Option.some.injEq] at expectedEmbedded
               subst expectedEmbedded
-              have innerMember := member_of_fits inner innerActual (.record expectedRow) (.record coreRow)
-                innerTyped ((fits_transitive _).1 _ _ expectedFits baseFits)
+              have innerMember := member_of_fits_with_support world safe support inner innerActual (.record expectedRow) (.record coreRow)
+                (support.nominal admitted) innerTyped ((fits_transitive _).1 _ _ expectedFits baseFits)
                 (by simp [embedType, rowEmbedded])
               simp only [Membership.value] at innerMember
               simp only [embedValue, Membership.value]
@@ -685,7 +676,7 @@ theorem member_of_fits : ∀ (candidate : Value) (actual expected : RuntimeType)
         · subst h1
           cases h2
           exact reduce eb nominalFits embedded
-  | .record fields, actual, expected, core, typed, fits, embedded => by
+  | .record fields, actual, expected, core, admitted, typed, fits, embedded => by
     obtain ⟨types, unique, typesOk, actualEq⟩ := record_typed typed
     subst actualEq
     have entryValue : ∀ name found, (name, found) ∈ types →
@@ -699,7 +690,7 @@ theorem member_of_fits : ∀ (candidate : Value) (actual expected : RuntimeType)
     have coreRecord : ∀ expectedRow,
         (∀ entry ∈ rowEntries expectedRow, ∃ found, (entry.1, found) ∈ types ∧ typeFits entry.2 found = true) →
         embedType (.record expectedRow) = some core →
-        Membership.value membershipWorld core (embedValue (.record fields)) := by
+        Membership.value world core (embedValue (.record fields)) := by
       intro expectedRow covered expectedEmbedded
       simp only [embedType] at expectedEmbedded
       cases rowEmbedded : embedRow expectedRow with
@@ -708,11 +699,11 @@ theorem member_of_fits : ∀ (candidate : Value) (actual expected : RuntimeType)
         simp only [rowEmbedded, Option.map_some, Option.some.injEq] at expectedEmbedded
         subst expectedEmbedded
         simp only [embedValue, Membership.value, Membership.recordFields, Value.eraseNominal]
-        apply row_member fields expectedRow coreRow rowEmbedded
+        apply row_member world fields expectedRow coreRow rowEmbedded
         intro entry present coreEntry entryEmbedded
         obtain ⟨found, foundPresent, entryFits⟩ := covered entry present
         obtain ⟨value, lookup, valueTyped, _⟩ := entryValue entry.1 found foundPresent
-        exact ⟨value, lookup, member_of_fits value found entry.2 coreEntry valueTyped entryFits entryEmbedded⟩
+        exact ⟨value, lookup, member_of_fits_with_support world safe support value found entry.2 coreEntry (support.field admitted lookup) valueTyped entryFits entryEmbedded⟩
     rcases typeFits_cases fits with same | ⟨expectedRow, actualRow, h1, h2, rows⟩ | ⟨_, _, _, _, _, h, _⟩ | ⟨_, _, _, _, h, _⟩
     · subst same
       apply coreRecord _ _ embedded
@@ -734,6 +725,40 @@ decreasing_by
     | assumption
     | (simp_wf; simp_all; omega)
     | skip
+
+private theorem self_attested_function (declaration : DeclarationId) (arguments result : RuntimeType) (core : CoreType)
+    (embedded : embedType (.function arguments result) = some core) :
+    Xsh.Core.Membership.value membershipWorld core (embedValue (.function declaration arguments result)) := by
+  simp only [embedType, Option.bind_eq_bind] at embedded
+  cases argumentsEmbedded : embedArguments 0 arguments with
+  | none => simp [argumentsEmbedded] at embedded
+  | some coreArguments =>
+    cases resultEmbedded : embedType result with
+    | none => simp [argumentsEmbedded, resultEmbedded] at embedded
+    | some coreResult =>
+      simp [argumentsEmbedded, resultEmbedded] at embedded
+      subst embedded
+      simp [embedValue, Xsh.Core.Membership.value, Xsh.Core.Membership.callable, Xsh.Core.Membership.signatureKind,
+        Xsh.Core.InvocationPolicy.kind, Xsh.Core.Value.eraseNominal, membershipWorld, callableContract,
+        embedSignature, argumentsEmbedded, resultEmbedded]
+      try first | exact ⟨_, rfl, .refl _⟩ | exact .refl _
+
+private theorem selfAttestedSupport : EmbeddingSupport membershipWorld (fun _ => True) where
+  function := fun declaration arguments result core _ embedded =>
+    self_attested_function declaration arguments result core embedded
+  instantiated := fun declaration arguments result solution typeArguments core _ embedded => by
+    simpa [embedValue] using self_attested_function declaration arguments result core embedded
+  ok := fun _ => trivial
+  error := fun _ => trivial
+  nominal := fun _ => trivial
+  field := fun _ _ => trivial
+
+theorem member_of_fits (candidate : Value) (actual expected : RuntimeType) (core : CoreType)
+    (typed : valueType candidate = some actual) (fits : typeFits expected actual = true)
+    (embedded : embedType expected = some core) :
+    Xsh.Core.Membership.value membershipWorld core (embedValue candidate) :=
+  member_of_fits_with_support membershipWorld (fun _ => True) selfAttestedSupport candidate actual expected core
+    trivial typed fits embedded
 
 theorem has_type_embeds {type : RuntimeType} {candidate : Value} {core : CoreType}
     (typed : HasType type candidate) (embedded : embedType type = some core) :

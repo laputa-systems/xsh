@@ -15089,6 +15089,33 @@
       "boundary": "The check covers instantiated callable contracts, including nested values; it does not authenticate scheme values or uninstantiated callables and does not prove Rust correspondence."
     },
     {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.authenticated_has_type",
+      "module": "Xsh.Semantics.Connected.AuthenticatedCore",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.authenticated_has_type",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every connected value satisfying its runtime type and the callable invariant is a Core member of its representable type image in the function-table-authenticated world, including nested records, results, nominal records and builtin callables.",
+      "boundary": "Scheme-function values embed as procedure-class values and their scheme is not authenticated by class membership. The world and values are the connected Lean model, not Rust, and unsupported connected type images and streams remain outside scope."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.typed_execution_store_membership",
+      "module": "Xsh.Semantics.Connected.AuthenticatedMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.typed_execution_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For every typed connected execution, every final store cell whose runtime type has a Core image contains a member of that image in the final function-table-authenticated world.",
+      "boundary": "The initial connected machine must satisfy TypedMachine. Scheme-function membership is class-erased, the store guard retains its original bridge world, and the connected model omits streams and general Rust execution. TYPE-MEMBER stays planned."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.source_built_invocation_store_membership",
+      "module": "Xsh.Semantics.Connected.AuthenticatedSourceMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.source_built_invocation_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For any selected invocation derived from admitted source and a function built from its scoped validated facts, every representable typed store cell after every connected execution is a member in the final authenticated world.",
+      "boundary": "Requires the existing FunctionBodyCertified machine premise, a supported source invocation and function build, and type embedding. Scheme membership is class-erased; no complete source grounding or Rust correspondence is established."
+    },
+    {
       "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.execution_preserves_store_contracts",
       "module": "Xsh.Semantics.Connected.AuthenticatedMembership",
       "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.execution_preserves_store_contracts",
@@ -15113,7 +15140,7 @@
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "After every connected execution whose initial store passes the recursive check, a stored top-level instantiated user function is a member of its embedded signature in the authenticated function-table world, if its captured substitution is well sorted.",
-      "boundary": "The initial store check, the function-table target, well-sorted captured substitution and signature embedding are premises. It does not establish enclosing structural membership or Rust correspondence, and TYPE-MEMBER remains planned."
+      "boundary": "The initial store check, the function-table target, well-sorted captured substitution and signature embedding are premises. This theorem addresses a top-level user function; the separate typed-execution theorem covers representable nested structures. Rust correspondence remains open, and TYPE-MEMBER remains planned."
     },
     {
       "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.execution_preserves_stored_instantiated_member",
@@ -15122,7 +15149,7 @@
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "After every typed connected execution, each final store cell containing an instantiated callable belongs to its embedded signature in a world whose callable contracts require the function table and the existing callable authenticity invariant.",
-      "boundary": "Top-level instantiated callables only. The existing store guard still uses the original bridge world; nested structural membership, stream contracts and Rust correspondence remain open. TYPE-MEMBER stays planned."
+      "boundary": "This theorem addresses top-level instantiated callables; the separate typed-execution theorem covers representable nested structures. The existing store guard still uses the original bridge world; stream contracts and Rust correspondence remain open. TYPE-MEMBER stays planned."
     },
     {
       "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.source_certified_instantiation_member",

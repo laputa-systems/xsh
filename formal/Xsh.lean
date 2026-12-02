@@ -220,6 +220,7 @@ import Xsh.Conformance.Connected.ScopedTransferEvidence
 import Xsh.Conformance.Connected.RawStoreValue
 import Xsh.Conformance.Connected.RawStoreDerivedFixture
 import Xsh.Semantics.Connected.SafetyDerivedInvocation
+import Xsh.Semantics.Connected.AuthenticatedSourceMembership
 import Xsh.Semantics.Connected.SafetyDerivedInvocationFixture
 import Xsh.Typing.Connected.ExpectedConstructors
 import Xsh.Conformance.Connected.RawResult
