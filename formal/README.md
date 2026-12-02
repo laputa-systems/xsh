@@ -242,6 +242,16 @@ solver’s unknown bit when the direct seeds agree and contract-reading edges
 point to declarations with explicit contracts. Rust graph construction, external
 summaries, symbolic specialization and diagnostic rendering remain open.
 
+[`Effects/Specialization.lean`](Xsh/Effects/Specialization.lean) checks one
+call edge with symbolic effect arguments. Each nonempty parameter mask requires
+a successful lookup. An explicitly unknown argument contributes a diagnostic
+while the callee's direct effects and its other known arguments still
+contribute effects. Folding the arguments in any complete order gives the same
+known coefficients and diagnostic, including repeated visits. Error capture
+removes only the error effect. An internal call prepends the callee's name to
+the diagnostic, and an external call preserves its chain. Recursive symbolic
+convergence and Rust scope validation remain open.
+
 [`Core/EffectPredicates.lean`](Xsh/Core/EffectPredicates.lean) models the
 three-result decision for equality, inclusion, permission coverage and exclusion
 over arbitrary parameter scopes. Known inclusion and coverage are accepted

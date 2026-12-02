@@ -4172,6 +4172,33 @@
       "boundary": "No Rust effect extraction, diagnostics, source-site classification, or runtime effect claim."
     },
     {
+      "id": "fragment.Xsh.Semantics.Effects.Specialization.checked_call_transfer",
+      "module": "Xsh.Effects.Specialization",
+      "declaration": "Xsh.Semantics.Effects.Specialization.checked_call_transfer",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A scoped per-parameter fold over all active masks agrees with simultaneous substitution on known contributions and selected diagnostics, including internal and external naming and error capture.",
+      "boundary": "One call edge with supplied parameter lookup. Graph construction, recursive symbolic convergence, Rust scope validation and execution correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Specialization.checked_fold_succeeds",
+      "module": "Xsh.Effects.Specialization",
+      "declaration": "Xsh.Semantics.Effects.Specialization.checked_fold_succeeds",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Lookup succeeds exactly when each visited nonempty parameter mask has an argument, including an explicitly unknown argument.",
+      "boundary": "One call edge with supplied parameter lookup. Graph construction, recursive symbolic convergence, Rust scope validation and execution correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Specialization.specializes_unknown_iff",
+      "module": "Xsh.Effects.Specialization",
+      "declaration": "Xsh.Semantics.Effects.Specialization.specializes_unknown_iff",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A specialization proposes the caller as an unknown reason exactly when an active mask refers to an unknown argument.",
+      "boundary": "One call edge with supplied parameter lookup. Graph construction, recursive symbolic convergence, Rust scope validation and execution correspondence remain open."
+    },
+    {
       "id": "fragment.Xsh.Semantics.Effects.Solver.DiagnosticChain.best_chain_present_iff_unresolved",
       "module": "Xsh.Effects.DiagnosticChain",
       "declaration": "Xsh.Semantics.Effects.Solver.DiagnosticChain.best_chain_present_iff_unresolved",
