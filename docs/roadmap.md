@@ -4,7 +4,9 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-**Paused 2026-12-02.** Resume the roadmap at benchmark acceptance. First run `git worktree add .work/wt/benchmark-acceptance roadmap/benchmark-acceptance`, then run `python3 -B -m unittest dev.performance.test_m1` there.
+**Paused 2026-12-02.** On resume, performance is XSH’s primary campaign. Start with the [performance scoreboard and execution order](#performance-scoreboard). Repair evidence, establish the fixed baseline, then implement and qualify the first measured improvement. Unrelated features, whole-core proof expansion and general cleanup wait.
+
+First reopen the benchmark acceptance checkout with `git worktree add .work/wt/benchmark-acceptance roadmap/benchmark-acceptance` and run `python3 -B -m unittest dev.performance.test_m1` there. The following records identify preserved work and its verification limits.
 
 - Last accepted XSH master is `68bfcfca7`. The callback and effect changes have focused Linux, guest and Lean evidence. Full Linux passed at `dc4372f6b`; the integrated head has no whole-roadmap green result. The previous detailed qualification history is available with `git show 68bfcfca7:docs/roadmap.md`.
 - `roadmap/benchmark-acceptance` at `cd218e1ab` retains every M1 pair and checks core timing against the workload oracle. The 46 focused tests passed. Review found that string counts and line numbers can still pass by formatting successfully. Add a red control for each, validate attribution field types and ranges, then repeat the focused tests and review.
@@ -27,21 +29,15 @@ This is the single plan for this repository: all current and future work, and th
 - Extend what exists: `dev/performance/`, `xsht runtime-stats`,
   `xsht frontend-stats`, `xsht trace` and the native-test coverage collector.
   No second benchmark or trace framework.
-- The supported profiling path needs no `perf`, `strace`, Massif or external
-  flamegraph tool. External tools may cross-check a calibration fixture once;
-  no acceptance command depends on them.
+- Use XSH tooling for all attribution. Remove automatic external-profiler selection from adapters, including `core_bench.py` on hosts with `/usr/bin/perf`. Independent runners may time ordinary processes and verify their results.
 - Calibrate every instrument (coverage, profiler, oracle) on fixtures with
   known answers before trusting what it reports on the corpus.
 - Parity before optimization. Each optimization lands with five things: what
   costs too much, why the change removes that cost, which behavior must be
   preserved, what verifies it, and interleaved before/after measurements.
   Keep it only if the win survives integration.
-- No blanket speed target before attribution. End-to-end timings are reported
-  next to internal attribution, so a faster evaluator cannot hide slower
-  startup, more retained memory or costlier cleanup.
-- Parallel lanes only for the disjoint sets named in **Sequence**; serial
-  otherwise. Worktrees at `.work/wt/<lane>`, following `orchestrate`'s
-  worktree lifecycle.
+- Report end-to-end timings alongside internal attribution, retained memory and cleanup costs. Use the scoreboard targets below.
+- Isolate independent experiments in disjoint worktrees under `.work/wt/`. Serialize measurement windows across lanes.
 - Conventional Commits, scope `perf`, `profile`, `coverage` or `formal`, with
   the slice ID in the body. Code comments never cite this doc.
 - Push each accepted slice to `origin/master` once its gate passes on the
@@ -51,6 +47,8 @@ This is the single plan for this repository: all current and future work, and th
   File anything else in `TODO.md`.
 
 ## Sequence
+
+The performance execution order below takes priority over the older slice dependencies in this table. Bring IFC and Lean items forward only for a performance change, an affected proof boundary or a concrete correctness problem.
 
 | ID | Campaign and item | Owned files | Prerequisites | Acceptance command and condition |
 |---|---|---|---|---|
@@ -65,11 +63,42 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Campaign: performance and profiling
 
-### Goal and state
+### Performance scoreboard
 
-Make `xsht` profile real XSH and Laputa workloads faithfully without external profilers, then use that evidence to optimize natural, well-factored XSH. The campaign is active again (owner, 2026-11-27): M1 and M2 are met, and the `pm --help` 200M target was closed on 2026-11-30 at 1.091G instructions (about 0.14 s); work now follows user-visible latency, see **Status**. No R1 language change has landed. Targeted proofs served the performance campaign. The owner resumed the whole-core proof campaign on 2026-11-29. See the [ticket backlog](../TODO.md) and [workload matrix](../dev/performance/MATRIX.md).
+Measure current integrated products on one declared reference host. All eight rows are **unmeasured** for this campaign. Record host CPU, available cores, memory, OS, architecture, shipped optimization settings, XSH and Laputa revisions and the actual binaries used. Preserve the baseline products, including the seed XSH used for Laputa scenarios. Rebuild and identify the candidate seed before attributing scenario changes to XSH.
 
-### Slice record
+| Workload and measure | Main target | Stretch target |
+|---|---|---|
+| Minimal script in a fresh process | Median ≤1 ms and p95 ≤2 ms | Median ≤0.5 ms |
+| Fresh-source `pm --help`, including all preparation, reusable compilation and module caches disabled | Median ≤25 ms and p95 ≤50 ms | Median ≤10 ms |
+| Laputa offline `world-plan` and `pm-catalog`, end-to-end wall time for each | ≥3× faster | ≥5× faster |
+| Statically resolvable helper, imported and generic forms, runtime divided by equivalent direct form | ≤1.10× | ≤1.05× |
+| Registered bulk text workloads, equivalent Python and native utility | Faster than Python and ≤2× native time | Native parity or better |
+| Coarse independent CPU work, one versus eight workers on eight available cores | ≥6× speedup | Approach linear scaling with bounded memory |
+| Two independently attributed major memory hotspots | ≥2× reduction in peak retained bytes or allocation traffic in each | Eliminate the responsible copy or materialization |
+| Routine self-profiling on the fixed portfolio | Median overhead ≤5%, with each workload reported | Lower overhead with useful attribution |
+
+### Execution order on resume
+
+1. **Repair the measurements.** Reproduce each remaining defect on integrated products and qualify the parked repairs in **Status**. Use focused negative controls for lost profile, trace or coverage observations during dynamic initialization, including errors, reuse and reload. Check output, progress, status and profile for every M1 repetition and retain every report. Mutate a nonfinal repetition. Reject malformed attribution. Make incomplete or incomparable observations inconclusive, and distinguish missing child observations from unexecuted code. Run timed adapters against mutations of every condition their matrix oracle claims.
+2. **Freeze the portfolio before tuning.** Register inputs, sizes, held-out corpus cases, comparators and oracles in the existing [workload matrix](../dev/performance/MATRIX.md). Keep the original cases when adding new ones. Include imported CLI preparation, text pipelines and utilities, JSON, filesystem processing, ordinary abstractions, graph reuse and invalidation, uniform, skewed, nested and small parallel tasks, and long-running resource use. Exercise small, realistic and demanding sizes. Compare output, diagnostics, effects, ordering and cleanup.
+3. **Measure the baseline.** Use the [baseline commands](TESTING.md#performance-baseline) and Laputa registry. The second real operation, `pm-catalog`, loads the production x86_64-musl package catalog without a package build. Freeze its expected package inventory as well as the offline world plan. Verify substantial XSH cost in both operations through `xsht` before tuning. Record absolute wall time, tail latency, throughput, allocation traffic, peak retained bytes and RSS separately where applicable. Control filesystem warmth. Report first run, cache hit, cache miss, source edit, dependency edit, invalidation failures and explicitly precompiled runs separately. Authenticate prepared artifacts to all relevant inputs and semantics.
+4. **Pursue XSH-191 early.** Reproduce the helper/direct gap on runtime-varying inputs at multiple sizes. Investigate typed scalar value forms together with the verifier and certificate. Exercise scalar and record helpers, imports, generics, argument and return positions, nested calls, recursion, callbacks and pipeline stages. Check early returns, errors, overflow and cleanup. Report eliminated, surviving and higher-order calls separately and track absolute direct-form time. Look for repeated publication, materialization, validation, decoding and ownership work. Keep meaningful XSH implementations in the portfolio. Benchmark-specific recognition, external utilities or Rust rewrites of fixtures cannot qualify a language gain.
+5. **Integrate and keep measuring.** For each experiment record the measured cost, proposed cause, mechanism, semantic impact, before/after wall time and memory, correctness evidence and integration result. Use uninstrumented, interleaved runs for speed claims, with readiness immediately before and after. Apply focused edit/change gates and affected scenarios at checkpoints. Full qualification stays at its manual milestone. Push verified improvements and retire superseded machinery after migration. Continue against the dominant measured cost.
+
+### Redesign and evidence requirements
+
+The campaign may change IR, instruction encoding, value and frame representation, specialization, inlining, escape analysis, checker facts, elaboration, module interfaces and preparation timing. It may redesign pipelines, closure ownership, worker reuse, scheduling, backpressure and standard-library interfaces. Verified caches, AOT, JIT, SIMD and small audited unsafe hot paths are eligible. Compare major backend, cache and scheduler alternatives on startup, memory, product size, maintenance and portability.
+
+Preserve observable behavior by default. A measured redesign may change the language contract under this directive. Assess corpus use, specify the change, migrate XSH and Laputa, update tests and provide diagnostics or automated migration where useful. Keep a separate comparison of equivalent useful work. Preserve capability enforcement, rejection of invalid programs, failure reporting and resource cleanup. Lazy module preparation needs a self-contained interface that accounts for body-derived requirements. A streaming parallel primitive needs explicit ordering, effects, failure selection, cancellation and cleanup. Bound in-flight work and measure first result, throughput, cancellation latency and memory scaling separately from retained output.
+
+Use focused proofs and production comparisons for affected typed IR, specialization, module contracts, ownership, cleanup, scheduling and profiler accounting. Prototypes may precede proof integration. Integration requires the affected trust boundary to hold, including its negative cases, without new admissions or weakened rejection properties.
+
+Extend `xsht` where attribution is missing. Include entry preparation, dynamic initialization and optimized or fused routes on their ordinary execution paths. Report worker work, blocking, overlap, opaque regions, allocation, retention and buffering. Bound profiler memory and report truncation. Document precision, overhead and completeness by mode. Label aggregate hot paths as such. A critical-path claim requires dependency and timing evidence.
+
+Publish every fixed row at each checkpoint with absolute baseline and candidate results, comparisons, met, missed or unmeasured status, real-workload regressions, startup and memory tradeoffs, migrations, the limiting cost and the next experiment it motivates. Keep missed targets open. If a target appears unattainable, demonstrate the limiting mechanism and compare alternatives. Historical measurements below remain context.
+
+### Historical slice record
 
 Moved from Status at the 2026-11-28 pause; newest summaries first in each list.
 
@@ -113,7 +142,7 @@ Moved from Status at the 2026-11-28 pause; newest summaries first in each list.
 - Release `dev.performance.core_bench` on master (busy host, cycles:u) against a release product built after `dd7d2e924`: `wc` -24%, `sort` -23%, `awk` -22%, JSON -29%, traversal -24% on the large cases.
 - Defects are fixed when found, not ticketed: membership in an empty list literal failed the IR verifier and now compiles (`8e3095d93`). Gate containers mount `kache-engine` beside `kache` (`d309d90be`), the docker-gate test supplies a fake engine (`29f848e15`), and cargo-step fixtures copy `unlock_cargo_lock.py` (`a463dc255`). The last two cargo-step tests had failed on master since `091b8272b` (2026-11-25), hidden while the image lock was stale; both now pass, and all three gate failures found on 2026-11-26 were distinguished from the W1-W3 slices by reproducing them on the pre-slice tree.
 - Top-level script loops paid to publish every changed binding to its scopes before each statement and expression; that publication, not dispatch, was the largest per-statement cost in the abstraction fixtures. A 2026-11-24 rerun of the abstraction suite on master ranks inline/helper first (2.47x by cycles), then loop/pipeline 1.46x and direct/typed callable 1.24x; same-build cycle counts show no regression against base `db2bbf063`.
-- Decision (owner, 2026-11-25): no persistent prepared-program cache. Preparation must be fast by design; caching would hide the checker's cost from `pm` while every first run, edit, `xsht check` and test still pays it, and would add invalidation and a trust boundary for cached verified IR. Target (owner, 2026-11-25): `pm --help` preparation, parse through verification, at 200M instructions, about 16k per line; it was 3.8G at `bd02f2c38`. The workload is `../laputa` `pm.xsh -- --help` with `XSH_MODULE_PATH=$PWD:XSH/core`; Laputa's `pm/` is unchanged from `7c220954` (its dependency-edge index, world plan -6.8%) through `ca7106c4`, so slice deltas stay comparable; the world plan reference digest at `ca7106c4` is `cf8f4566c8b4f62293da25dfd1db0fc0d06291bbdd6063759ed6ba10c0366822` (`0605d4bd…` at `7c220954`), and a Laputa `pm/` change requires re-baselining master before the next comparison. Measured budget at `3c711a1fc` (3.77G): parse 6%, name resolution and module records 8%, module checks 48% (of which 5 repeated whole-module stream-origin rounds 11%), entry check and merge 4%, lowering 17%, verification 15%. Cross-cutting: arena decoding 10%, `Type` clone/drop 7%, `Name` ordering 6% (`str::from_utf8` on every preloaded-spelling compare), Span-keyed BTrees 6%, allocator 8%.
+- Superseded decision (2026-11-25): no persistent prepared-program cache. Preparation must be fast by design; caching would hide the checker's cost from `pm` while every first run, edit, `xsht check` and test still pays it, and would add invalidation and a trust boundary for cached verified IR. Target (owner, 2026-11-25): `pm --help` preparation, parse through verification, at 200M instructions, about 16k per line; it was 3.8G at `bd02f2c38`. The workload is `../laputa` `pm.xsh -- --help` with `XSH_MODULE_PATH=$PWD:XSH/core`; Laputa's `pm/` is unchanged from `7c220954` (its dependency-edge index, world plan -6.8%) through `ca7106c4`, so slice deltas stay comparable; the world plan reference digest at `ca7106c4` is `cf8f4566c8b4f62293da25dfd1db0fc0d06291bbdd6063759ed6ba10c0366822` (`0605d4bd…` at `7c220954`), and a Laputa `pm/` change requires re-baselining master before the next comparison. Measured budget at `3c711a1fc` (3.77G): parse 6%, name resolution and module records 8%, module checks 48% (of which 5 repeated whole-module stream-origin rounds 11%), entry check and merge 4%, lowering 17%, verification 15%. Cross-cutting: arena decoding 10%, `Type` clone/drop 7%, `Name` ordering 6% (`str::from_utf8` on every preloaded-spelling compare), Span-keyed BTrees 6%, allocator 8%.
 - Preparation slices, each gated by the native corpus, byte-identical `xsht check` diagnostics over tests, core, examples and Laputa, and an identical world plan (predicted cumulative instructions): S1 `Name` spelling fast paths (3.58G); S2 decode-once arena views and span accessors (3.35G); S3 one stream-origin fixpoint pass per module, with origin-dependent diagnostics deferred in order (3.04G); S4 imports built once per record, defaults in the signature pass, a scope undo journal (2.88G); S5 `ExprId`-dense facts with no module output merge (2.68G); S6 interned `TypeId`s (2.24G, at most 1.8G with recursive children); S7 lowering indexes (2.16G); S8 verifier decode-once and obligation memo (1.92G, the 2G milestone); S9 stream origins only for resource-capable values (1.84G); S10 one-lex parser (1.72G). Beyond S10 the profile is flat: G1 a fixed-cost per-expression path with lowering reading checker facts (about 1.0G), G2 a linear verifier over per-instruction type annotations, which regenerates the raw-IR export documents and retargets their certificates (about 0.5G, decided 2026-11-25), G3 per-phase budgets of parse 30M, names 15M, check 80M, lower 35M, verify 30M (0.2G). S1, S2, S7 and S10 own disjoint files and can run in parallel.
 - Largest remaining real-workload lever (XSH-188): before `64f8d4040` the world plan's 104 recipe `module.load` preparations took 1.55 s of 3.04 s, mostly re-verifying and re-lowering imports. Reached-function lowering removed most of that, and `56a1a2acf` cut repeated checking. `pm --help` still costs 3.8G instructions to check and lower 12.3k lines on every invocation; the remaining checking cost is return inference re-checking root bodies and merging imported module outputs per load.
 - Next helper lead (XSH-191): helper bodies such as `value * 2 + 1` lower to the generic `ExprBinary`, because no expression form carries a typed integer value; the typed in-place path the inline form uses needs a new IR value form and its proof update. A worker attempt (parked on `lane/typed-tail`, 2026-11-24) only regenerated the raw IR export: that export fails two `Certificate.lean` rejection proofs and 42 lowering tests, so the value form must be designed together with the certificate, not generated after it.
@@ -122,7 +151,7 @@ Moved from Status at the 2026-11-28 pause; newest summaries first in each list.
 - The owner resumed the broad semantic-soundness campaign on 2026-11-29. That campaign owns IFC-1 and IFC-2. The performance campaign uses focused proofs when an optimization requires them.
 - `xsh-lean.md` stays unchanged because the formal inventory checker and its tests read it.
 
-### Checker architecture design (for owner approval, 2026-11-29)
+### Historical checker design comparison (2026-11-29)
 
 Requested by the owner on 2026-11-29: a checker design that can reach the `pm --help` 200M target, compared across structurally different designs, approved before any code.
 
@@ -161,7 +190,7 @@ B2 finding (2026-11-29, parked on `lane/b2`): a worker built the eligibility pre
 
 S landed (`b0f0eba39` to `4776a1c5f`, 2026-11-30). `xsh` parses argv against the signature CLI before lowering and lowers and verifies only the root statements and what the selected entry reaches; a help request or parse error selects none, and the evaluator asserts the same selection at run time. A follow-up stops the reachable-import walk from visiting module `use`, `const`, type, enum and error declarations, which cannot run code. Before it, a record field named like a function kept that function and its call graph, and `--help` still kept 310 of 525 imported functions. Measurements on the verification profile, 3 interleaved runs against `master` at `c9eea5730` with Laputa `5d2d8f59`: `pm --help` 1.48242G to 1.09146G (-26.4%), output identical; `pm repo plan --all --output F` 10.7765G to 10.4840G (-2.7%, the narrower walk also serves `module.load`), digest `47a2337a` unchanged; `xsht check` identical over tests (467 files), core (957), examples (12) and Laputa (610); path gate 3850 cases; core native suite 10,023 passed, 0 failed, 29 namespace skips.
 
-Recommendation: no design meets all five criteria. The target needs a contract change, either B (lazy body preparation plus declared export signatures, a SPEC change) or C (revisiting the cache ruling). A is the only option that keeps today's contract, and it is worth about 25% at most. Owner decision needed: keep the contract and take A, approve B's SPEC change, or revisit C. No checker code changes until then.
+The December directive supersedes these November approval and cache restrictions. A new design may revisit any alternative under the scoreboard and soundness requirements above.
 
 ### Decisions
 
@@ -177,7 +206,7 @@ Recommendation: no design meets all five criteria. The target needs a contract c
   optimization.
 - **D3 (owner, 2026-11-23).** The owner initially paused the broad Lean sweep
   and retained L1 to L3 for performance work. The broad sweep resumed on
-  2026-11-29. Its most
+  2026-11-29 and paused again on 2026-12-02. Its most
   productive output has been differential probes of the binary against the
   model, which found XSH-184 and XSH-185. Proofs come forward when an
   optimization needs them.
@@ -199,7 +228,7 @@ Recommendation: no design meets all five criteria. The target needs a contract c
   field-name cliffs. Replace one only with a general mechanism that keeps the
   win within 5%.
 
-### Current baseline and remaining work
+### Historical baseline and remaining work
 
 M1 profiled a warm Laputa source fetch with `python3 -B -m dev.performance.m1 --laputa-root ../laputa`, with identical summaries and progress, a complete profile and eight overlapping workers. The recorded five-pair medians were 2.80 s plain and 3.15 s profiled. B1a accounted for all 18 matrix rows, but only tooling-check had a timed baseline; the other rows were correctness-only or inconclusive. See [performance baseline](TESTING.md#performance-baseline) for qualification and reproduction.
 
@@ -239,15 +268,14 @@ The following is the historical pre-campaign baseline at `43e41840f`, not a clai
 - **M1, first milestone.** `xsht profile` profiles a real parallel Laputa
   workload (package-source fetching or Kbuild fingerprinting). The workload
   runs on its normal parallel route with unchanged output and effects. The
-  profile identifies preparation cost and the critical path, explains
+  profile identifies preparation cost and aggregate hot paths, explains
   allocation and buffering, and lists what it could not observe. It fails if
   the run serializes (the F1 rendezvous), if the results differ between
   traced and untraced runs, or if the profile claims completeness after
   dropping data.
 - **M2.** B1's baselines exist for every C4 family, and O1's ranked
   abstraction penalties are published in `docs/TESTING.md#performance-baseline`.
-- **Close.** Every slice above passes its acceptance, or is parked with its
-  cause and named in **Status**. After M2, R1 proposals such as bounded streaming parallelism or deprecations require an RFC with corpus frequency, replacement, migration evidence and machinery removed; none lands without owner approval.
+- Use the performance scoreboard for campaign acceptance. Record corpus frequency, replacement, migration evidence and machinery removed for language or concurrency redesigns.
 
 ### Needs environment
 
@@ -261,9 +289,7 @@ The following is the historical pre-campaign baseline at `43e41840f`, not a clai
 
 ### Execution boundary and non-goals
 
-- Authorized: edits and local commits in this repository, Laputa's
-  benchmark registry and, for SEC1 and SEC2, Laputa's musl and zlib recipes, plus local containers through `dev/performance`'s owned
-  containers.
+- Authorized work includes XSH implementation and specification changes, Laputa workload qualification and migrations across both repositories. Use the existing owned containers.
 - Authorized: pushing accepted slices to `origin/master`.
 - Authorized (owner, 2026-11-24): passwordless `doas` for host maintenance the
   campaign needs, such as resetting swap for measurement readiness. Other
@@ -274,19 +300,17 @@ The following is the historical pre-campaign baseline at `43e41840f`, not a clai
   (their invocations are attributed as opaque regions), a repository-wide
   line-coverage target, and syntax cleanup without measured or structural
   payoff.
-- Contract changes for the owner: D1 (a new check diagnostic, or a SPEC 13.5
-  rule); a versioned `xsht profile` interface and report format; corpus-wide
-  rewrites from MG1; and any R1 language change.
+- Report changes to language semantics, capabilities, diagnostics, profile formats and migration requirements with the accepting slice.
 
 ## Campaign: semantic soundness
 
 ### Goal and state
 
-The full-core universal-obligation sweep was paused from 2026-11-23 until the owner lifted the pause on 2026-11-29, starting with IFC-1. Focused Lean probes and proofs continue when performance work requires them. Nine of 77 obligations were closed at L2; model proofs and finite conformance evidence do not close other universal obligations. The [formal inventory](../formal/coverage.json), [formal README](../formal/README.md) and [implementation evidence](../formal/IMPL.md) own the current proof limits.
+Whole-core expansion is paused again as of 2026-12-02. The accepted inventory at pause is 11 of 77 universal obligations. Focused proofs may proceed for a performance change, an affected boundary or a concrete correctness defect. The [formal inventory](../formal/coverage.json), [formal README](../formal/README.md) and [implementation evidence](../formal/IMPL.md) own the current proof limits.
 
 ### Decisions, baseline and acceptance
 
-The kept [semantic-soundness plan](../xsh-lean.md) contains the decisions, baseline, sequence G0–G10, connected milestone, acceptance commands and proof limits. It remains at its original path because the inventory checker and its tests parse it. Its status and links to the former campaign and roadmap are historical; this roadmap is the resume point. Continue the broad sweep from **Status**. The L2 item in **Sequence** covers obligations needed by performance work.
+The kept [semantic-soundness plan](../xsh-lean.md) contains the decisions, baseline, sequence G0–G10, connected milestone, acceptance commands and proof limits. It remains at its original path because the inventory checker and its tests parse it. Its status and links to the former campaign and roadmap are historical; this roadmap is the resume point. Resume broad work only when campaign priority changes. The L2 item in **Sequence** covers obligations needed by performance work.
 
 ### Needs environment, execution boundary and non-goals
 
@@ -300,7 +324,7 @@ Use the proof and host-boundary requirements in the kept plan and formal README.
 
 ### Goal and state
 
-**Status: active.** Make small semantic functions and explicit state
+**Deferred during the primary performance campaign**, except for affected boundaries or concrete correctness problems. Make small semantic functions and explicit state
 transitions an organizing principle inside the implementation. Semantic
 functions receive their operands, relevant state, and observations explicitly.
 Adapters acquire observations, perform host operations, and attach diagnostics
