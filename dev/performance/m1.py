@@ -35,29 +35,53 @@ def summary_lines(stdout):
     return [line for line in stdout.splitlines() if line.startswith('sources summary ')]
 
 
-def evaluate(plain, profiled, report):
+def evaluate(plain, profiled, reports):
+    if not plain or len(plain) != len(profiled) or len(plain) != len(reports):
+        return ['expected one plain run, profiled run and report per repetition']
     failures = []
-    for kind, runs in (('plain', plain), ('profiled', profiled)):
-        for run in runs:
-            if run.status != 0:
-                failures.append(f'{kind} run exited {run.status}')
-    if plain and profiled:
-        if summary_lines(plain[0].stdout) != summary_lines(profiled[0].stdout):
+    for baseline, observed, report in zip(plain, profiled, reports, strict=True):
+        for kind, sample in (('plain', baseline), ('profiled', observed)):
+            if sample.status != 0:
+                failures.append(f'{kind} run exited {sample.status}')
+        summaries = summary_lines(baseline.stdout)
+        if len(summaries) != 1 or summaries != summary_lines(observed.stdout):
             failures.append('profiled summary differs from the plain run')
-        if Counter(plain[0].stderr.splitlines()) != Counter(profiled[0].stderr.splitlines()):
+        if Counter(baseline.stderr.splitlines()) != Counter(observed.stderr.splitlines()):
             failures.append('profiled progress lines differ from the plain run')
-    completeness = report.get('completeness', {})
-    dropped = completeness.get('dropped', 0)
+        failures.extend(profile_failures(report))
+    return failures
+
+
+def profile_failures(report):
+    failures = []
+    if not isinstance(report, dict) or report.get('format') != 'xsht-profile/1':
+        return ['missing or unsupported profile report']
+    completeness = report.get('completeness')
+    if not isinstance(completeness, dict):
+        return ['invalid profile completeness metadata']
+    regions = completeness.get('opaque_regions')
+    if not isinstance(regions, list) or any(not isinstance(region, dict) or
+            type(region.get('count')) is not int or type(region.get('overlapping')) is not bool
+            for region in regions):
+        return ['invalid opaque regions']
+
+    dropped = completeness.get('dropped')
+    if type(dropped) is not int or dropped < 0:
+        failures.append('missing or invalid dropped record count')
     if report.get('complete') is True and dropped:
         failures.append(f'profile claims completeness after dropping {dropped} records')
     if report.get('complete') is not True:
         failures.append(f'profile is incomplete: dropped {dropped}')
-    workers = [region for region in completeness.get('opaque_regions', [])
+    workers = [region for region in regions
                if region.get('kind') == 'parallel-workers' and region.get('overlapping')]
     if not workers or max(region.get('count', 0) for region in workers) < 2:
         failures.append('no parallel-worker region: the fetch stage did not run in parallel')
     if not report.get('stages'):
         failures.append('no parallel stages in profile')
+    try:
+        report_details(report, len(report['sites']))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        failures.append('invalid profile attribution rows')
     return failures
 
 
@@ -66,6 +90,18 @@ def top_sites(report, limit):
     return [f"{site['exclusive_ns'] / 1e9:8.3f}s {site['alloc_bytes'] / 1e6:9.1f}MB {site['calls']:6} "
             f"{site['kind']} {site['name']} {Path(site['file']).name}:{site['line']}"
             for site in sites[:limit]]
+
+
+def report_details(report, limit):
+    rows = top_sites(report, limit)
+    for site in report.get('critical_path', []):
+        rows.append(f"dominant stack {site['kind']} {site['name']}: {site['inclusive_ns'] / 1e9:.3f}s")
+    for stage in report.get('stages', []):
+        rows.append(f"stage {stage['file']}:{stage['line']}: {stage['items']} items, imbalance {stage['imbalance']:.2f}, buffered {stage['buffered_results']}")
+    for region in report.get('completeness', {}).get('opaque_regions', []):
+        rows.append(f"opaque {region['kind']}: {region['wall_ns'] / 1e9:.3f}s over {region['count']}, "
+              f"overlapping={region['overlapping']}")
+    return rows
 
 
 def execute(argv, cwd, env):
@@ -79,14 +115,18 @@ def run(laputa_root, xsh_root, xsh, xsht, target, repeats):
     env['XSH_MODULE_PATH'] = f'{laputa_root}:{xsh_root / "core"}'
     env['LAPUTA_SOURCE_CACHE'] = str(laputa_root / '.cache' / 'sources')
     args = [*FETCH_ARGS, '--target', target]
-    plain, profiled = [], []
+    plain, profiled, reports = [], [], []
     with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as scratch:
-        report_path = Path(scratch) / 'profile.json'
-        for _ in range(repeats):
+        for index in range(repeats):
+            report_path = Path(scratch) / f'profile-{index}.json'
             plain.append(execute([xsh, *args], laputa_root, env))
             profiled.append(execute([xsht, 'profile', '--json', str(report_path), *args], laputa_root, env))
-        report = json.loads(report_path.read_text()) if report_path.exists() else {}
-    return plain, profiled, report
+            try:
+                report = json.loads(report_path.read_text())
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                report = None
+            reports.append(report)
+    return plain, profiled, reports
 
 
 def main(argv=None):
@@ -99,26 +139,23 @@ def main(argv=None):
     parser.add_argument('--repeats', type=int, default=3)
     parser.add_argument('--json', type=Path)
     options = parser.parse_args(argv)
+    if options.repeats < 1:
+        parser.error('--repeats must be positive')
     xsh_root = options.xsh_root.resolve()
     xsh = options.xsh or str(xsh_root / 'target' / 'verification' / 'xsh')
     xsht = options.xsht or str(xsh_root / 'target' / 'verification' / 'xsht')
-    plain, profiled, report = run(options.laputa_root.resolve(), xsh_root, xsh, xsht, options.target, options.repeats)
-    failures = evaluate(plain, profiled, report)
+    plain, profiled, reports = run(options.laputa_root.resolve(), xsh_root, xsh, xsht, options.target, options.repeats)
+    failures = evaluate(plain, profiled, reports)
+    report = reports[-1] if isinstance(reports[-1], dict) else {}
     plain_median = statistics.median(run.seconds for run in plain)
     profiled_median = statistics.median(run.seconds for run in profiled)
     print(f'plain median {plain_median:.3f}s, profiled median {profiled_median:.3f}s, '
           f'overhead {profiled_median / plain_median - 1:+.1%} over {options.repeats} interleaved pairs')
-    print(*top_sites(report, 10), sep='\n')
-    for site in report.get('critical_path', []):
-        print(f"critical {site['kind']} {site['name']}: {site['inclusive_ns'] / 1e9:.3f}s")
-    for stage in report.get('stages', []):
-        print(f"stage {stage['file']}:{stage['line']}: {stage['items']} items, imbalance {stage['imbalance']:.2f}, buffered {stage['buffered_results']}")
-    for region in report.get('completeness', {}).get('opaque_regions', []):
-        print(f"opaque {region['kind']}: {region['wall_ns'] / 1e9:.3f}s over {region['count']}, "
-              f"overlapping={region['overlapping']}")
+    if not failures:
+        print(*report_details(report, 10), sep='\n')
     if options.json:
         options.json.write_text(json.dumps({'failures': failures, 'plain_s': plain_median,
-                                            'profiled_s': profiled_median, 'report': report}) + '\n')
+                                            'profiled_s': profiled_median, 'reports': reports, 'report': report}) + '\n')
     for failure in failures:
         print(f'M1 FAIL: {failure}', file=sys.stderr)
     print('M1 profile: ' + ('faithful' if not failures else 'not faithful'))
