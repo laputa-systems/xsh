@@ -78,7 +78,12 @@ theorem stream_producers [DecidableEq Declaration] {world : World Declaration Id
     (∀ (loop last : Frame world) consumer rest slot, last.consumers = consumer :: rest → consumer.gathers = some slot →
       (loop.closedLoop last).collected = gatheringAt last.streams slot) ∧
     (∀ (producer : Frame world) loop outer, (consumerFrame producer loop outer).directory = loop.directory) ∧
-    (∀ (producer after : Frame world), (producer.resumedBy after).directory = producer.directory) := by
+    (∀ (producer after : Frame world), (producer.resumedBy after).directory = producer.directory) ∧
+    (∀ (producer after : Frame world) (loop : Consumer world) outer (hidden visible : List Overlay),
+      producer.variables.scopes = hidden ++ visible → loop.environmentDepth = visible.length →
+      after.variables.scopes.length = visible.length →
+        (consumerFrame producer loop outer).variables = { producer.variables with scopes := visible } ∧
+        (producer.resumedBy after).variables = { after.variables with scopes := hidden ++ after.variables.scopes }) := by
   refine ⟨fun _ _ => ⟨rfl, rfl, rfl⟩, fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl,
     fun _ _ _ => rfl, fun _ _ _ => rfl, fun fuel frame receiver method plain notPath spelled => ?_,
     fun frame index items item held => by simp only [Frame.gather, held],
@@ -87,7 +92,10 @@ theorem stream_producers [DecidableEq Declaration] {world : World Declaration Id
     fun producer after loop outer slot items pushed gathers collected => by
       simp only [Frame.resumedBy, gatheredBack, pushed, gathers, collected],
     fun loop last consumer rest slot pushed gathers => by simp only [Frame.closedLoop, pushed, gathers],
-    fun _ _ _ => rfl, fun _ _ => rfl⟩
+    fun _ _ _ => rfl, fun _ _ => rfl,
+    fun producer after loop outer hidden visible scopes boundary balanced => by
+      simp [consumerFrame, Frame.resumedBy, ScopedEnvironment.consumer, ScopedEnvironment.resume,
+        scopes, boundary, balanced]⟩
   have notEnv : envFunction machine frame receiver method = none := by
     unfold envFunction
     split <;> simp_all

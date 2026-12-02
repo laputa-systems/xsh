@@ -42,7 +42,7 @@ theorem environment_reads [DecidableEq Declaration] {world : World Declaration I
       callBlock machine (fuel + 1) caller scope defining parameters writable body kind =
         returnTo caller kind (runBody machine fuel
           { Frame.ofScope defining caller.store parameters (some caller.store) scope with
-            writable, overlay := caller.overlay, directory := caller.directory, consumers := caller.consumers, streams := caller.streams } body)) ∧
+            writable, variables := caller.variables, directory := caller.directory, consumers := caller.consumers, streams := caller.streams } body)) ∧
     (∀ (caller callee : Frame world) kind value,
       frameOverlay (returnTo caller kind (.returned value callee)) = some callee.overlay) ∧
     (∀ paths, environmentPaths machine frame.overlay = some paths →
@@ -63,8 +63,8 @@ theorem environment_reads [DecidableEq Declaration] {world : World Declaration I
 /-- The `environment_scopes` fragment root (SPEC 10.4): `env (overlay) { body }`
 evaluates its overlay, sets each converted field in order, and runs the body
 as a value block, giving `Ok` of its tail; a NUL value is the scope's own
-`Err`; and however the body ends, its frame returns with the environment the
-scope entered with, the scope's overrides and the body's assignments undone.
+`Err`; and however the body ends, its frame drops the scope's assignments
+and overrides and returns to the enclosing environment.
 `cd (target) { body }` (SPEC 10.4) likewise runs the body as a value block in
 the directory `cdTarget` joins onto the current one, giving `Ok` of its tail,
 the target's `Err` when the host has no directory there, and the directory it
@@ -81,14 +81,14 @@ theorem environment_scopes [DecidableEq Declaration] {world : World Declaration 
           | .error (.runtime error) => .value (.err error) next
           | .error failure => .exec (.failed failure next)
           | .ok applied =>
-            (withOverlay next.overlay (valueScope machine fuel { next with overlay := applied } body)).bind
+            (leaveEnvironment (valueScope machine fuel { next with variables.scopes := applied :: next.variables.scopes } body)).bind
               fun tail last => .value (.ok tail) last) ∧
-    (∀ (overlay : Overlay) (value : Value Declaration Identity Source) (last : Frame world),
-      withOverlay overlay (.value value last) = .value value { last with overlay }) ∧
-    (∀ (overlay : Overlay) failure (last : Frame world),
-      withOverlay overlay (.exec (.failed failure last)) = .exec (.failed failure { last with overlay })) ∧
-    (∀ (overlay : Overlay) value (last : Frame world),
-      withOverlay overlay (.exec (.returned value last)) = .exec (.returned value { last with overlay })) ∧
+    (∀ (value : Value Declaration Identity Source) (last : Frame world),
+      leaveEnvironment (.value value last) = .value value last.leaveEnvironment) ∧
+    (∀ failure (last : Frame world),
+      leaveEnvironment (.exec (.failed failure last)) = .exec (.failed failure last.leaveEnvironment)) ∧
+    (∀ value (last : Frame world),
+      leaveEnvironment (.exec (.returned value last)) = .exec (.returned value last.leaveEnvironment)) ∧
     (∀ input body, runValue machine (fuel + 1) frame (.contextScope .cwd input body) =
       (evalExpr machine fuel frame input).bind fun target next =>
         match cdTarget machine (currentDirectory machine next) target with
@@ -104,7 +104,7 @@ theorem environment_scopes [DecidableEq Declaration] {world : World Declaration 
     (∀ directory value (last : Frame world),
       withDirectory directory (.exec (.returned value last)) = .exec (.returned value { last with directory })) ∧
     (∀ overlay directory, envCall machine overlay directory .cwd [] = .value (.ok (.scalar (.path directory)))) :=
-  ⟨fun _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ _ _ => rfl,
+  ⟨fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ _ => rfl,
     fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl⟩
 
 end Root
@@ -262,6 +262,23 @@ def defaultEnvironmentRun (default : Xsh.Syntax.Expr) : Exec witnessWorld :=
 theorem default_argument_environment_witness :
     textOf (readOutput 1 (defaultEnvironmentRun (int "7"))) = some "set-by-caller" ∧
     plainText (readOutput 0 (defaultEnvironmentRun (.tryExpr (.envString homeKey)))) = some "set-by-caller" := by
+  decide +kernel
+
+def producerEnvironmentTrace : Option (List String) := do
+  let current := Xsh.Syntax.Expr.tryExpr (.envString scopedKey)
+  let run := runScript envMachine 120 fullStart
+    [.binding .var (.name (slot 0)) none (.list []),
+     .functionDef .stream setHome [] none none
+       [.expression (inScope "inside" [.yield current, .yield current]), .yield current] none false,
+     .assign (.env scopedKey) .set (.literal (.string "outer")),
+     .forStmt (.name pName) (.call (ident setHome) [])
+       [.assign (.name (slot 0)) .add (.list [ident pName, current]),
+        .assign (.env scopedKey) .set (.literal (.string "updated"))]]
+  let .list entries ← readOutput 0 run | none
+  entries.mapM fun entry => plainText (some entry)
+
+theorem producer_environment_witness :
+    producerEnvironmentTrace = some ["inside", "outer", "inside", "updated", "updated", "updated"] := by
   decide +kernel
 
 theorem environment_scope_witness :

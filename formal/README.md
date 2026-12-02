@@ -629,8 +629,6 @@ Expressions:
   error
 - equality of filesystem entries, commands and the owner-less streams
   `fs.ls` builds, which compare by their buffered items (P)
-- the private environment retained when a producer yields inside an `env`
-  scope (P)
 - methods other than the numeric, list, map, set, record and `Bytes`
   methods, the `Path` and `Digest` methods, and the text
   methods `byte_len`, `count_chars`, `is_empty`, `starts_with`, `ends_with`,
@@ -1070,8 +1068,9 @@ The `environment_scopes` root, in the same module, adds `env (overlay) { ... }`
 (SPEC 10.4): the overlay's fields convert as argv items and are set in order,
 the body runs as a value block, and the scope gives `Ok` of its tail; a NUL
 value is the scope's own `Err`; and however the body ends, its frame returns
-with the environment the scope entered with, so the overrides and the
-body's own assignments are undone. The witnesses follow the verification
+to the enclosing environment. Assignments made in the scope end with it.
+Consumer writes made outside a suspended producer's scope survive. The
+witnesses follow the verification
 binary's `inner`, `true true` and `true`, and reject a scope that keeps its
 overrides. The root also adds `cd (target) { ... }`: a `Path`, or a `Str`'s
 UTF-8 bytes, joins onto the current directory as Rust's `PathBuf::join` does,
@@ -1121,9 +1120,13 @@ body runs in the loop's working directory and the producer resumes in its
 own, as the binary prints the loop's directory in the body of a loop over a
 producer that yields from inside `cd (p"sub")`, and `PROBE/sub` for each item
 it yields. A producer that yields from inside an `env` scope keeps that
-scope's overrides to itself in the binary, which the model, sharing the
-environment variables, does not. A
-body that completes or continues resumes it; one that breaks, returns or
+scope's overrides between pulls. The consuming loop sees its own environment
+and can update it while the producer is suspended. The next pull restores
+the producer's private scopes above the updated consumer environment. For
+arbitrary private scopes the theorem assumes the loop returns at its original
+scope depth. A two-yield witness checks the consumer's write during the
+first pause, the private value on the second yield and the updated value
+after the producer leaves its scope. A body that completes or continues resumes it; one that breaks, returns or
 fails stops it as the `consumed` outcome, which unwinds the producer's scopes
 running its `defer`s but not its `errdefer`s, passes its `try`s, and then
 leaves the loop as the body did. The verification binary prints `yield 0`,
@@ -1248,7 +1251,7 @@ The current runtime rejects an attempted captured write on both routes.
 worker bounds and order.
 
 `l1-producer-env` records the XSH-184 disagreement on the historical L1 binary.
-The model shares the environment and omits private `env` scopes. The producer
+The model's producer-environment witness exercises the current scope rule. The producer
 cases in `tests/xsh/context-scopes.xsh` exercise the current scope rule.
 
 Reproduce from the repository root, setting `XSH_L1_BINARY` to the supplied
