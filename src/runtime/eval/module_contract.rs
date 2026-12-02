@@ -64,6 +64,7 @@ fn contract_violations(
     evaluator: &Evaluator,
     module: &BTreeMap<Arc<str>, LoweredValue>,
     contract: &ModuleType,
+    contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>,
     span: Span,
 ) -> Result<Vec<(Name, ContractViolation)>, RuntimeError> {
     let mut violations = Vec::new();
@@ -79,7 +80,7 @@ fn contract_violations(
             }
             continue;
         };
-        if let Some(reason) = export_mismatch(evaluator, value, expected, span)? {
+        if let Some(reason) = export_mismatch(evaluator, value, expected, *name, contracts, span)? {
             violations.push((
                 *name,
                 ContractViolation::Mismatched {
@@ -110,15 +111,20 @@ fn export_mismatch(
     evaluator: &Evaluator,
     value: &LoweredValue,
     expected: &ModuleExportType,
+    name: Name,
+    contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>,
     span: Span,
 ) -> Result<Option<String>, RuntimeError> {
     Ok(match (expected, value) {
         (ModuleExportType::Value { ty, .. }, value) => {
+            let component = crate::sema::constants::SchemaComponent::Field(name);
+            let has_schema_contract = contracts.keys().any(|path| path.first() == Some(&component));
             match (ty, value) {
-                (Type::Callable(expected), LoweredValue::Callable(_)) => {
+                _ if has_schema_contract && evaluator.module_value_matches_with_contracts(ValueView::Lowered(value), ty, contracts, &mut vec![component], span)? => None,
+                (Type::Callable(expected), LoweredValue::Callable(_)) if !has_schema_contract => {
                     callable_export_mismatch(evaluator, value, expected.kind, &expected.sig, span)?
                 }
-                _ if evaluator.module_value_matches(ValueView::Lowered(value), ty, span)? => None,
+                _ if !has_schema_contract && evaluator.module_value_matches(ValueView::Lowered(value), ty, span)? => None,
                 _ if matches!(value, LoweredValue::Callable(_)) => {
                     Some("the contract declares a value, the module exports a callable".to_string())
                 }
@@ -330,7 +336,18 @@ pub(super) fn require_module_contract(
     path: &str,
     span: Span,
 ) -> Result<(), RuntimeError> {
-    let violations = contract_violations(evaluator, module, contract, span)?;
+    require_module_contract_with_schemas(evaluator, module, contract, &BTreeMap::new(), path, span)
+}
+
+pub(super) fn require_module_contract_with_schemas(
+    evaluator: &Evaluator,
+    module: &BTreeMap<Arc<str>, LoweredValue>,
+    contract: &ModuleType,
+    contracts: &BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>,
+    path: &str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let violations = contract_violations(evaluator, module, contract, contracts, span)?;
     if violations.is_empty() {
         return Ok(());
     }

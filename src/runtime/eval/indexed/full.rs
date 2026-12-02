@@ -801,6 +801,7 @@ struct FullStore {
     function_instruction_starts: Vec<u32>,
     function_metadata: Vec<FullFunctionMetadata>,
     function_return_schemas: Vec<Option<schemes::FullSchemeSchemaExpectationId>>,
+    function_parameter_schemas: Vec<Vec<Option<schemes::FullSchemeSchemaExpectationId>>>,
     schemes: Vec<schemes::FullScheme>,
     scheme_types: Vec<FullSchemeTypeNode>,
     scheme_callable_monotypes: Vec<schemes::FullSchemeCallableMonotype>,
@@ -853,6 +854,8 @@ struct FullStore {
     scheme_application_returns: Vec<schemes::FullSchemeApplicationReturn>,
     call_effect_arguments: Vec<schemes::FullEffectArgument>,
     scheme_schema_expectations: Vec<schemes::FullSchemeSchemaExpectation>,
+    requirement_schema_roots: Vec<(u32, schemes::FullSchemeSchemaExpectationId)>,
+    schema_identities: BTreeMap<crate::syntax::arena::TypeDefId, crate::sema::check::SchemaIdentity>,
     scheme_schema_instances: Vec<schemes::FullSchemeSchemaInstance>,
     scheme_schema_definitions: Vec<schemes::FullSchemeSchemaDefinition>,
     scheme_schema_arguments: Vec<SchemeTypeId>,
@@ -921,6 +924,7 @@ impl Default for FullStore {
             function_instruction_starts: Vec::new(),
             function_metadata: Vec::new(),
             function_return_schemas: Vec::new(),
+            function_parameter_schemas: Vec::new(),
             schemes: Vec::new(),
             scheme_types: Vec::new(),
             scheme_callable_monotypes: Vec::new(),
@@ -973,6 +977,8 @@ impl Default for FullStore {
             scheme_application_returns: Vec::new(),
             call_effect_arguments: Vec::new(),
             scheme_schema_expectations: Vec::new(),
+            requirement_schema_roots: Vec::new(),
+            schema_identities: BTreeMap::new(),
             scheme_schema_instances: Vec::new(),
             scheme_schema_definitions: Vec::new(),
             scheme_schema_arguments: Vec::new(),
@@ -1221,6 +1227,8 @@ impl FullStore {
             + self.function_instruction_starts.capacity() * size_of::<u32>()
             + self.function_metadata.capacity() * size_of::<FullFunctionMetadata>()
             + self.function_return_schemas.capacity() * size_of::<Option<schemes::FullSchemeSchemaExpectationId>>()
+            + self.function_parameter_schemas.capacity() * size_of::<Vec<Option<schemes::FullSchemeSchemaExpectationId>>>()
+            + self.function_parameter_schemas.iter().map(|schemas| schemas.capacity() * size_of::<Option<schemes::FullSchemeSchemaExpectationId>>()).sum::<usize>()
             + self.schemes.capacity() * size_of::<schemes::FullScheme>()
             + self.scheme_types.capacity() * size_of::<FullSchemeTypeNode>()
             + self.scheme_callable_monotypes.capacity() * size_of::<schemes::FullSchemeCallableMonotype>()
@@ -1274,6 +1282,9 @@ impl FullStore {
             + self.scheme_application_calls.capacity() * size_of::<schemes::FullSchemeApplicationCall>()
             + self.scheme_application_returns.capacity() * size_of::<schemes::FullSchemeApplicationReturn>()
             + self.call_effect_arguments.capacity() * size_of::<schemes::FullEffectArgument>()
+            + self.requirement_schema_roots.capacity() * size_of::<(u32, schemes::FullSchemeSchemaExpectationId)>()
+            + self.schema_identities.len() * size_of::<(crate::syntax::arena::TypeDefId, crate::sema::check::SchemaIdentity)>()
+            + self.schema_identities.values().map(crate::sema::check::SchemaIdentity::retained_heap_bytes).sum::<usize>()
             + self.scheme_schema_expectations.capacity()
                 * size_of::<schemes::FullSchemeSchemaExpectation>()
             + self.scheme_schema_instances.capacity()
@@ -1363,6 +1374,8 @@ impl FullStore {
         self.function_instruction_starts.shrink_to_fit();
         self.function_metadata.shrink_to_fit();
         self.function_return_schemas.shrink_to_fit();
+        for schemas in &mut self.function_parameter_schemas { schemas.shrink_to_fit(); }
+        self.function_parameter_schemas.shrink_to_fit();
         self.schemes.shrink_to_fit();
         self.scheme_types.shrink_to_fit();
         self.scheme_callable_monotypes.shrink_to_fit();
@@ -1857,19 +1870,39 @@ impl FullProgram {
         &self, target: usize, instance: &crate::sema::schemes::CallInstantiation,
         expected: &crate::sema::types::TypedCallable,
     ) -> Result<Option<PreparedInvocationBindings>, IrVerifyError> {
-        self.symbols.with_current(|| self.external_invocation_with_owner(target, instance, expected))
+        self.symbols.with_current(|| self.external_invocation_with_owner(target, instance, expected, None))
+    }
+
+    pub(in crate::runtime::eval) fn external_schema_invocation(
+        &self, target: usize, instance: &crate::sema::schemes::CallInstantiation,
+        expected: &crate::sema::types::TypedCallable,
+        requirement: &crate::sema::check::CheckedCallableContract,
+        declaration: &crate::sema::check::CheckedCallableContract,
+    ) -> Result<Option<PreparedInvocationBindings>, IrVerifyError> {
+        self.symbols.with_current(|| self.external_invocation_with_owner(target, instance, expected, Some((requirement, declaration))))
     }
 
     fn external_invocation_with_owner(
         &self, target: usize, instance: &crate::sema::schemes::CallInstantiation,
         expected: &crate::sema::types::TypedCallable,
+        contracts: Option<(&crate::sema::check::CheckedCallableContract, &crate::sema::check::CheckedCallableContract)>,
     ) -> Result<Option<PreparedInvocationBindings>, IrVerifyError> {
         let scopes = self.external_scopes.0.get_or_init(|| verify_schemes::prepare_tables(&self.store).map(Arc::new))
             .as_ref().map_err(Clone::clone)?;
         let mut builder = FullBuilder { store: self.store.clone(), ..FullBuilder::default() };
         let encoded = builder.encode_instantiation(instance).map_err(|_| IrVerifyError::new("external callable evidence cannot be encoded"))?;
-        let (substitution, actual) = verify_schemes::verify_external_invocation(scopes, &builder.store, target, &encoded)?;
-        if expected.mismatch(actual.kind, &actual.sig, true).is_some() { return Ok(None); }
+        let substitution = if let Some((requirement, declaration)) = contracts {
+            if !declaration.schema_identities_match(&self.store.schema_identities) { return Ok(None); }
+            let (substitution, actual) = verify_schemes::verify_external_invocation_signature(scopes, &builder.store, target, &encoded)?;
+            if expected.mismatch(actual.ty.kind, &actual.ty.sig, true).is_some()
+                || !requirement.verified_instance_schemas_match(declaration, &actual.parameters, &actual.result)
+            { return Ok(None); }
+            substitution
+        } else {
+            let (substitution, actual) = verify_schemes::verify_external_invocation(scopes, &builder.store, target, &encoded)?;
+            if expected.mismatch(actual.kind, &actual.sig, true).is_some() { return Ok(None); }
+            substitution
+        };
         let temporary = FullProgram {
             store: builder.store,
             statement_spans: Arc::clone(&self.statement_spans),
@@ -1894,6 +1927,56 @@ impl FullProgram {
         layouts.guards = temporary.prepare_physical_guards(owner, &temporary.store.scheme_guards[guards], IR_NONE,
             encoded.guard_bindings, Arc::clone(&substitution), &caller, PreparedCallSource::External, &mut budget)?;
         Ok(Some(PreparedInvocationBindings { substitution, layouts: Arc::new(layouts) }))
+    }
+
+    pub(in crate::runtime::eval) fn owns_requirement_schema(&self, schema: &Arc<super::super::require::PreparedModuleSchema>) -> bool {
+        self.store.prepared_schemas.iter().any(|candidate| match candidate.as_ref() {
+            super::super::require::PreparedSchema::Module(owned) => Arc::ptr_eq(owned, schema),
+            _ => false,
+        })
+    }
+
+    pub(in crate::runtime::eval) fn schema_invocation_matches(
+        &self, target: usize, invocation: &PreparedInvocationBindings,
+        expected: &crate::sema::types::TypedCallable,
+        requirement: &crate::sema::check::CheckedCallableContract,
+        declaration: &crate::sema::check::CheckedCallableContract,
+    ) -> Result<bool, IrVerifyError> {
+        self.symbols.with_current(|| {
+            let signature = verify_schemes::invocation_callable_signature(&self.store, target, &invocation.substitution)?;
+            let parameters = verify_schemes::invocation_parameter_schemas(&self.store, target, &invocation.substitution)?
+                .into_iter().map(|schema| schema.map(|schema| schema.map(&mut |ty| crate::sema::schemes::SchemeType::Ground(ty.clone())))).collect::<Vec<_>>();
+            let result = verify_schemes::invocation_return_schema(&self.store, target, &invocation.substitution)?
+                .map(|schema| schema.map(&mut |ty| crate::sema::schemes::SchemeType::Ground(ty.clone())));
+            Ok(declaration.schema_identities_match(&self.store.schema_identities)
+                && expected.mismatch(signature.ty.kind, &signature.ty.sig, true).is_none()
+                && requirement.verified_instance_schemas_match(declaration, &parameters, &result))
+        })
+    }
+
+    pub(in crate::runtime::eval) fn schema_owned_invocation_matches(
+        &self, target: usize, invocation: &PreparedInvocationBindings,
+        expected: &crate::sema::types::TypedCallable,
+        requirement: &crate::sema::check::CheckedCallableContract,
+    ) -> Result<bool, IrVerifyError> {
+        self.symbols.with_current(|| {
+            use crate::sema::constants::{SchemaComponent, SchemaExpectation};
+            let signature = verify_schemes::invocation_callable_signature(&self.store, target, &invocation.substitution)?;
+            if expected.mismatch(signature.ty.kind, &signature.ty.sig, true).is_some() { return Ok(false); }
+            let parameters = verify_schemes::invocation_parameter_schemas(&self.store, target, &invocation.substitution)?;
+            if parameters.len() != signature.ty.sig.params.len() { return Err(IrVerifyError::new("owned callable parameter schema count differs")); }
+            let mut context = SchemaExpectation::default();
+            for (parameter, schema) in signature.ty.sig.params.iter().zip(parameters) {
+                if let Some(schema) = schema { context.insert_child(SchemaComponent::CallableParameter(parameter.name), schema); }
+            }
+            if let Some(schema) = verify_schemes::invocation_return_schema(&self.store, target, &invocation.substitution)? {
+                context.insert_child(SchemaComponent::CallableReturn, schema);
+            }
+            let Some(actual) = crate::sema::check::CheckedCallableContract::module_requirement(
+                &signature.ty, &context, Arc::new(self.store.schema_identities.clone()), self.symbols.clone(),
+            ) else { return Ok(false); };
+            Ok(requirement.module_generalized_by(&actual).unwrap_or(false))
+        })
     }
 
     pub(in crate::runtime::eval) fn invocation_applications(
@@ -2377,6 +2460,21 @@ impl FullProgram {
         &self, function: usize, invocation: &PreparedInvocationBindings,
     ) -> Result<Option<Vec<Type>>, IrVerifyError> {
         verify_schemes::invocation_parameter_types(&self.store, function, &invocation.substitution).map(Some)
+    }
+
+    pub(in crate::runtime::eval) fn invocation_parameter_schema_contracts(
+        &self, function: usize, invocation: &PreparedInvocationBindings, types: &[Type],
+    ) -> Result<Vec<BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>>, IrVerifyError> {
+        self.symbols.with_current(|| {
+            let schemas = verify_schemes::invocation_parameter_schemas(&self.store, function, &invocation.substitution)?;
+            if schemas.len() != types.len() { return Err(IrVerifyError::new("parameter schema count differs from its instantiated signature")); }
+            if schemas.iter().all(|schema| schema.as_ref().is_none_or(|schema| schema.is_vacuous())) {
+                return Ok(types.iter().map(|_| BTreeMap::new()).collect());
+            }
+            let identities = Arc::new(self.store.schema_identities.clone());
+            Ok(types.iter().zip(schemas).map(|(ty, schema)| schema.map_or_else(BTreeMap::new, |schema|
+                crate::sema::check::module_requirement_contracts(ty, &schema, &identities, &self.symbols))).collect())
+        })
     }
 
     fn invocation_type_constructor(&self, ty: schemes::SchemeTypeId, invocation: &PreparedInvocationBindings) -> Result<PreparedTypeConstructor, IrVerifyError> {
@@ -4324,6 +4422,7 @@ struct FullCheckpoint {
     scheme_application_returns: usize,
     call_effect_arguments: usize,
     scheme_schema_expectations: usize,
+    requirement_schema_roots: usize,
     scheme_schema_instances: usize,
     scheme_schema_arguments: usize,
     scheme_schema_children: usize,
@@ -4904,6 +5003,22 @@ impl FullBuilder {
             return Err(error);
         }
         builder.register_json_wire_mappings(declarations);
+        let mut definitions = builder.store.scheme_schema_instances.iter()
+            .map(|instance| crate::syntax::arena::TypeDefId::from_index(instance.definition as usize))
+            .collect::<std::collections::BTreeSet<_>>();
+        for schema in &builder.store.prepared_schemas {
+            if let super::super::require::PreparedSchema::Module(schema) = schema.as_ref() {
+                definitions.extend(schema.identities.keys().copied());
+            }
+        }
+        builder.store.schema_identities = (*crate::sema::check::schema_identities(
+            program, &declarations.record_constructors, &declarations.wire_enums, definitions,
+        )).clone();
+        for (definition, identity) in &declarations.callable_schema_identities {
+            if builder.store.schema_identities.insert(*definition, identity.clone()).is_some_and(|previous| previous != *identity) {
+                return Err(IrBuildError::format("schema_identity_conflict", None, 0, 0));
+            }
+        }
         builder.finish(sources, symbols)
     }
 
@@ -5215,6 +5330,22 @@ impl FullBuilder {
                 self.store.scheme_schema_expectations[root.index()].ground_return_function = Some(function_id);
                 Ok(root)
             }).transpose()?;
+            let parameter_schemas = if matches!(contract, FullCallableContract::Ground(_)) {
+                if !body.checked_parameter_schemas.is_empty() && body.checked_parameter_schemas.len() != body.params.len() {
+                    return Err(IrBuildError::format("ground_parameter_schema_count", None, 0, 0));
+                }
+                let schemas = (0..body.params.len()).map(|slot| {
+                    body.checked_parameter_schemas.get(slot).and_then(Option::as_ref).map(|schema| {
+                        let schema = schema.map(&mut |ty| crate::sema::schemes::SchemeType::Ground(ty.clone()));
+                        let root = self.intern_scheme_schema(&schema, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new())?;
+                        let row = &mut self.store.scheme_schema_expectations[root.index()];
+                        row.ground_parameter_function = Some(function_id);
+                        row.ground_parameter_slot = u32::try_from(slot).map_err(|_| IrBuildError::format("ground_parameter_schema_slot", None, 0, 0))?;
+                        Ok(root)
+                    }).transpose()
+                }).collect::<Result<Vec<_>, IrBuildError>>()?;
+                if schemas.iter().all(Option::is_none) { Vec::new() } else { schemas }
+            } else { Vec::new() };
             self.store.functions.push(FullFunction {
                 name,
                 contract,
@@ -5227,6 +5358,7 @@ impl FullBuilder {
                 checked_return_type,
             });
             self.store.function_return_schemas.push(return_schema);
+            self.store.function_parameter_schemas.push(parameter_schemas);
             self.store.function_instruction_starts.push(IR_NONE);
             self.store.function_metadata.push(FullFunctionMetadata {
                 owner,
@@ -6212,6 +6344,7 @@ impl FullBuilder {
             scheme_application_returns: self.store.scheme_application_returns.len(),
             call_effect_arguments: self.store.call_effect_arguments.len(),
             scheme_schema_expectations: self.store.scheme_schema_expectations.len(),
+            requirement_schema_roots: self.store.requirement_schema_roots.len(),
             scheme_schema_instances: self.store.scheme_schema_instances.len(),
             scheme_schema_arguments: self.store.scheme_schema_arguments.len(),
             scheme_schema_children: self.store.scheme_schema_children.len(),
@@ -20050,6 +20183,7 @@ impl FullVerifier {
             || store.functions.len() != store.function_instruction_starts.len()
             || store.functions.len() != store.function_metadata.len()
             || store.functions.len() != store.function_return_schemas.len()
+            || store.functions.len() != store.function_parameter_schemas.len()
             || store.functions.len() != program.function_definition_spans.len()
         {
             return Err(IrVerifyError::new("full IR tag/data columns differ"));
@@ -21975,6 +22109,13 @@ impl FullCodec for Arc<super::super::require::PreparedSchema> {
                 true
             });
             builder.store.prepared_schemas.push(self.clone());
+            if let super::super::require::PreparedSchema::Module(schema) = self.as_ref() {
+                let context = schema.context.map(&mut |ty| crate::sema::schemes::SchemeType::Ground(ty.clone()));
+                let root = builder.intern_scheme_schema(&context, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new())?;
+                builder.store.scheme_schema_expectations[root.index()].requirement_owner = u32::try_from(index)
+                    .map_err(|_| IrBuildError::format("requirement_schema_owner", None, 0, 0))?;
+                builder.store.requirement_schema_roots.push((index as u32, root));
+            }
             index
         };
         output.push(
@@ -38304,6 +38445,7 @@ assert results == [4]
                 return_check: None,
                 checked_return_type: None,
                 checked_return_schema: None,
+                checked_parameter_schemas: Vec::new(),
                 defaulted_proc_return: false,
                 checked_function_signature: None,
                 slot_count: 1,
@@ -50496,7 +50638,7 @@ assert relay(nullable, 3) == null
                     PreparedSchema::Union(_, members) => members
                         .iter_mut()
                         .any(|schema| change_mapping(Arc::make_mut(schema))),
-                    PreparedSchema::Validate(_) | PreparedSchema::Set(_) => false,
+                    PreparedSchema::Validate(_) | PreparedSchema::Module(_) | PreparedSchema::Set(_) => false,
                 }
             }
             let mut contradictory = (*program).clone();
@@ -58486,6 +58628,7 @@ proc local() [env, error] -> Int {
                     return_check: None,
                     checked_return_type: None,
                 checked_return_schema: None,
+                checked_parameter_schemas: Vec::new(),
                     defaulted_proc_return: false,
                     checked_function_signature: None,
                     slot_count: 1,

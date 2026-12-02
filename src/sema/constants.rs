@@ -475,6 +475,8 @@ pub enum SchemaComponent {
     Optional,
     Success,
     Error,
+    CallableParameter(Name),
+    CallableReturn,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1573,6 +1575,16 @@ impl RecordConstructors {
             ArenaTypeDefBody::Alias(ty) => {
                 self.expectation_annotation(arena, ty, namespace, &bindings, &contexts, active)?
             }
+            ArenaTypeDefBody::ModuleContract { entries, .. } => {
+                let mut result = SchemaExpectation::default();
+                for entry in arena.module_contract_entries(entries) {
+                    if let crate::syntax::arena::ArenaModuleContractEntryKind::Value(ty) = entry.kind {
+                        let context = self.expectation_annotation(arena, ty, namespace, &bindings, &contexts, active)?;
+                        result.insert_child(SchemaComponent::Field(entry.name), context);
+                    }
+                }
+                result
+            }
             _ => SchemaExpectation::default(),
         };
         active.pop();
@@ -1697,7 +1709,23 @@ impl RecordConstructors {
             // its own and then has to fit a member.
             // A callable is assigned by name, never built from a literal that
             // an expectation could shape.
-            ArenaTypeExprTag::Module | ArenaTypeExprTag::Union | ArenaTypeExprTag::Callable => {}
+            ArenaTypeExprTag::Module => {
+                result = self.expectation_annotation(arena, inner, namespace, bindings, contexts, active)?;
+            }
+            ArenaTypeExprTag::Callable => {
+                let callable = arena.callable_type_expr(ty);
+                if callable.pure {
+                    for parameter in arena.params(callable.params) {
+                        if let Some(annotation) = parameter.annotation {
+                            let context = self.expectation_annotation(arena, annotation, namespace, bindings, contexts, active)?;
+                            result.insert_child(SchemaComponent::CallableParameter(parameter.name), context);
+                        }
+                    }
+                    let context = self.expectation_annotation(arena, callable.return_ty, namespace, bindings, contexts, active)?;
+                    result.insert_child(SchemaComponent::CallableReturn, context);
+                }
+            }
+            ArenaTypeExprTag::Union => {}
         }
         Ok(result)
     }

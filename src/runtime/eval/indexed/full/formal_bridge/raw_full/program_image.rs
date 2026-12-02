@@ -579,7 +579,7 @@ image_unit_enums! {
         Ground, SchemeCallable, Parameter, Callable, List, Map, Stream, Set, Result, Optional, Record, Union, Validated,
     }
     crate::runtime::eval::indexed::full::schema::FullSchemeValidationTag { NonEmpty, RelPath, Nominal, Range }
-    crate::runtime::eval::indexed::full::schema::FullSchemeSchemaComponentTag { Field, Item, Value, Key, Optional, Success, Error }
+    crate::runtime::eval::indexed::full::schema::FullSchemeSchemaComponentTag { Field, Item, Value, Key, Optional, Success, Error, CallableParameter, CallableReturn }
     value_materialization::FullMaterializationKind { Keep, Callable, Record, List, MapValues, Optional, Result }
     CallableKind { Pure, Proc, Stream }
     crate::sema::callable_application::CallableKindRequirement { Pure, Effectful }
@@ -790,7 +790,7 @@ image_structs! {
     schemes::FullSchemeCallableParameter { name, ty, schema, flags, reserved }
     schemes::FullSchemeField { name, ty }
     schemes::FullSchemeValidation { name, low, high, tag, reserved }
-    schemes::FullSchemeSchemaExpectation { instances, children, constructor_instruction, ground_return_function, constructor_template, constructor_defaults }
+    schemes::FullSchemeSchemaExpectation { instances, children, constructor_instruction, ground_return_function, ground_parameter_function, ground_parameter_slot, scheme_owner, scheme_parameter, requirement_owner, constructor_template, constructor_defaults }
     schemes::FullSchemeSchemaDefinition { definition, parameters, result, context, defaults }
     schemes::FullSchemeSchemaInstance { definition, arguments }
     schemes::FullSchemeSchemaChild { component, reserved, name, expectation }
@@ -1516,6 +1516,109 @@ fn semantic_pool_image_preserves_scheme_callable_owner() {
     assert_eq!(reencoded.bytes, output.bytes);
 }
 
+impl ImageCodec for crate::syntax::arena::TypeDefId {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        u32::try_from(self.index()).map_err(|_| ImageError::Malformed("schema definition index overflows".into()))?.put(output)
+    }
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        let index = u32::take(input)?;
+        if index == u32::MAX { return malformed("schema definition index overflows"); }
+        Ok(Self::from_index(index as usize))
+    }
+}
+
+impl ImageCodec for crate::sema::constants::SchemaComponent {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        use crate::sema::constants::SchemaComponent as C;
+        match self {
+            C::Field(name) => { 0u8.put(output)?; name.put(output) }
+            C::Item => 1u8.put(output),
+            C::Value => 2u8.put(output),
+            C::Key => 3u8.put(output),
+            C::Optional => 4u8.put(output),
+            C::Success => 5u8.put(output),
+            C::Error => 6u8.put(output),
+            C::CallableParameter(name) => { 7u8.put(output)?; name.put(output) }
+            C::CallableReturn => 8u8.put(output),
+        }
+    }
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        use crate::sema::constants::SchemaComponent as C;
+        Ok(match input.u8()? {
+            0 => C::Field(Name::take(input)?),
+            1 => C::Item,
+            2 => C::Value,
+            3 => C::Key,
+            4 => C::Optional,
+            5 => C::Success,
+            6 => C::Error,
+            7 => C::CallableParameter(Name::take(input)?),
+            8 => C::CallableReturn,
+            _ => return malformed("schema component is invalid"),
+        })
+    }
+}
+
+impl ImageCodec for crate::sema::constants::SchemaInstance<Type> {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        self.definition.put(output)?;
+        self.arguments.put(output)
+    }
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        Ok(Self { definition: ImageCodec::take(input)?, arguments: ImageCodec::take(input)? })
+    }
+}
+
+impl ImageCodec for crate::sema::constants::SchemaExpectation<Type> {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        self.instances.put(output)?;
+        self.children.put(output)
+    }
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        input.nested(|input| Ok(Self { instances: ImageCodec::take(input)?, children: ImageCodec::take(input)? }))
+    }
+}
+
+impl ImageCodec for crate::sema::check::SchemaSemantics {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        use crate::sema::check::SchemaSemantics as S;
+        match self {
+            S::Structural(ty) => { 0u8.put(output)?; ty.put(output) }
+            S::Retained => 1u8.put(output),
+        }
+    }
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        use crate::sema::check::SchemaSemantics as S;
+        Ok(match input.u8()? {
+            0 => S::Structural(ImageCodec::take(input)?),
+            1 => S::Retained,
+            _ => return malformed("schema semantics are invalid"),
+        })
+    }
+}
+
+impl ImageCodec for crate::sema::check::SchemaIdentity {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        self.module.put(output)?;
+        self.name.put(output)?;
+        self.semantics.put(output)
+    }
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        Ok(Self { module: ImageCodec::take(input)?, name: ImageCodec::take(input)?, semantics: ImageCodec::take(input)? })
+    }
+}
+
+impl ImageCodec for crate::runtime::eval::require::PreparedModuleSchema {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        self.ty.put(output)?;
+        self.context.put(output)?;
+        self.identities.put(output)
+    }
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        Ok(Self { ty: ImageCodec::take(input)?, context: ImageCodec::take(input)?, identities: ImageCodec::take(input)? })
+    }
+}
+
 impl ImageCodec for crate::runtime::eval::require::PreparedSchema {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
         use crate::runtime::eval::require::PreparedSchema as S;
@@ -1530,6 +1633,7 @@ impl ImageCodec for crate::runtime::eval::require::PreparedSchema {
             S::Union(ty, members) => { 7u8.put(output)?; ty.put(output)?; members.put(output) }
             S::Validated(ty, schema) => { 8u8.put(output)?; ty.put(output)?; schema.put(output) }
             S::Set(ty) => { 9u8.put(output)?; ty.put(output) }
+            S::Module(schema) => { 10u8.put(output)?; schema.put(output) }
         }
     }
 
@@ -1546,9 +1650,33 @@ impl ImageCodec for crate::runtime::eval::require::PreparedSchema {
             7 => S::Union(ImageCodec::take(input)?, ImageCodec::take(input)?),
             8 => S::Validated(ImageCodec::take(input)?, ImageCodec::take(input)?),
             9 => S::Set(ImageCodec::take(input)?),
+            10 => S::Module(ImageCodec::take(input)?),
             _ => return malformed("prepared schema tag is invalid"),
         }))
     }
+}
+
+#[test]
+fn scheme_schema_owner_image_round_trip() {
+    let schema = schemes::FullSchemeSchemaExpectation {
+        instances: IrRange::default(),
+        children: IrRange::default(),
+        constructor_instruction: IR_NONE,
+        ground_return_function: None,
+        ground_parameter_function: None,
+        ground_parameter_slot: IR_NONE,
+        scheme_owner: 7,
+        scheme_parameter: 2,
+        requirement_owner: IR_NONE,
+        constructor_template: IR_NONE,
+        constructor_defaults: Arc::from([]),
+    };
+    let mut output = ImageWriter::default();
+    schema.put(&mut output).unwrap();
+    let mut input = ImageReader::new(&output.bytes);
+    let decoded = schemes::FullSchemeSchemaExpectation::take(&mut input).unwrap();
+    input.finish().unwrap();
+    assert_eq!(decoded, schema);
 }
 
 #[test]
@@ -1574,6 +1702,11 @@ fn prepared_schema_image_round_trip_and_malformed_inputs() {
             S::Union(Type::Union(vec![Type::Int, Type::Str]), vec![Arc::clone(&leaf)]),
             S::Validated(Type::non_empty(Type::Int), Arc::clone(&leaf)),
             S::Set(Type::Str),
+            S::Module(Arc::new(crate::runtime::eval::require::PreparedModuleSchema {
+                ty: Type::Module(Composite::new(crate::sema::types::ModuleType::open(BTreeMap::new()))),
+                context: crate::sema::constants::SchemaExpectation::default(),
+                identities: Arc::new(BTreeMap::new()),
+            })),
         ];
         for schema in schemas {
             let mut output = ImageWriter::default();
@@ -1632,7 +1765,7 @@ pub(super) fn take_semantic(input: &mut ImageReader<'_>, symbols: SymbolOwner) -
     })
 }
 
-const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG01";
+const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG02";
 const INVALID_SYMBOL_TEXT: &str = "<invalid-symbol>";
 
 fn packed_symbol_positions(rows: &RawFullRows) -> ImageResult<(BTreeSet<usize>, Vec<shapes::SemanticSymbol>)> {
@@ -1988,9 +2121,31 @@ fn awk_program_image_round_trip_matches_the_checked_run() {
         assert_eq!(actual.stdout, expected.stdout);
         assert_eq!(actual.stderr, expected.stderr);
         assert_eq!(actual.stdout, b"1\n");
+        let mut legacy = image.bytes.clone();
+        legacy[..8].copy_from_slice(b"XSHIMG01");
+        assert!(matches!(installed_from_image(&legacy), Err(ImageError::Malformed(_))));
         let mut truncated = image.bytes.clone();
         truncated.pop();
         assert!(matches!(installed_from_image(&truncated), Err(ImageError::Malformed(_))));
+    });
+}
+
+#[test]
+fn module_requirement_schema_program_image_round_trip() {
+    const SCRIPT: &str = "tests/fixtures/runtime/formal-raw-ir-requirement-schema.xsh";
+    super::super::super::tests::run_with_large_stack(|| {
+        let entry = prepare_checked(SCRIPT, &[]);
+        let original = entry.evaluator.indexed_program.as_ref().unwrap();
+        assert!(!original.store.requirement_schema_roots.is_empty());
+        assert!(!original.store.schema_identities.is_empty());
+        assert!(original.store.function_parameter_schemas.iter().any(|schemas| schemas.iter().any(Option::is_some)));
+        let image = encode_checked(&entry);
+        let (evaluator, plan) = prepare_from_image(SCRIPT, &[], &image.bytes, ImageStage::Install).unwrap().unwrap();
+        let decoded = evaluator.indexed_program.as_ref().unwrap();
+        assert_eq!(decoded.store.requirement_schema_roots, original.store.requirement_schema_roots);
+        assert_eq!(decoded.store.schema_identities, original.store.schema_identities);
+        assert_eq!(decoded.store.function_parameter_schemas, original.store.function_parameter_schemas);
+        assert_eq!(reencode_installed(&evaluator, &plan), image.bytes);
     });
 }
 
