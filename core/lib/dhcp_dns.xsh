@@ -250,7 +250,8 @@ proc acquire(directory: Path, wait_ms: Int) [fs, time, error] -> Result[FsLock, 
     match fs.lock(fp"{directory}/dns.lock", nonblocking: true) {
       Ok(held) => return Ok(held)
       Err(failure) => {
-        if (failure.errno ?? 0) not in [11, 35] or waited >= wait_ms {
+        return Err(failure) when (failure.errno ?? 0) not in [11, 35]
+        if waited >= wait_ms {
           return Err(DnsReject.Busy("the resolver lock is held"))
         }
         time.sleep(LOCK_POLL_MS * 1ms)
