@@ -192,6 +192,16 @@ test test_updates_are_serialized_by_one_lock { |ctx|
   assert dns_owner.update(fx.layout, "eth0", contribution("eth0", ["192.168.0.1"], []))? == .Published
 }
 
+test test_unusable_lock_path_preserves_the_filesystem_error { |ctx|
+  let fx = setup(ctx, name: "dns-lock-path")?
+  fp"{fx.state}/dns/dns.lock".mkdir(true)
+  match dns_owner.update(fx.layout, "eth0", contribution("eth0", ["192.168.0.1"], [])) {
+    Ok(_) => assert false, "a directory cannot serve as the lock file"
+    Err(failure) => assert failure.errno == 21, failure.message
+  }
+  assert ! fx.resolv.exists()?
+}
+
 test test_concurrent_processes_converge_on_one_consistent_file { |ctx|
   let fx = setup(ctx, name: "dns-concurrent")?
   let source = f"""use lib.dhcp_dns as dns_owner
