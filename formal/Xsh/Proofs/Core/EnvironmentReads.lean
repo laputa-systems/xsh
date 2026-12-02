@@ -51,12 +51,32 @@ theorem environment_reads [DecidableEq Declaration] {world : World Declaration I
       isEnvPathList receiver = false → envFunction machine frame receiver method = some function →
         evalExpr machine (fuel + 1) frame (.call (.field receiver method) arguments) =
           (threadArguments machine.context.spelling (evalExpr machine fuel) frame arguments).bind fun supplied after =>
-            fromEval after (envCall machine after.overlay (currentDirectory machine after) function supplied)) := by
+            fromEval after (envCall machine after.overlay (currentDirectory machine after) function supplied)) ∧
+    (let snapshot := environmentMap (frame.overlay ++ machine.hostVariables)
+     envCall machine frame.overlay (currentDirectory machine frame) .entries [] =
+       .value (.ok (.list (snapshot.toList.map fun (name, value) =>
+         .record [("name", .scalar (.bytes name)), ("value", .scalar (.bytes value))]))) ∧
+     (∀ name value, (name, value) ∈ snapshot.toList ↔
+       (readEnvironment frame.overlay name).or (machine.hostEnvironment name) = some value) ∧
+     snapshot.toList.Pairwise (fun a b => compare a.1 b.1 = .lt)) := by
+  have lookup (rows : Overlay) (name : List UInt8) :
+      (environmentMap rows)[name]? = rows.lookup name := by
+    induction rows with
+    | nil => simp [environmentMap]
+    | cons head tail ih =>
+      obtain ⟨key, value⟩ := head
+      simp only [environmentMap, List.foldr_cons, Std.TreeMap.getElem?_insert] at *
+      by_cases eq : key = name
+      · subst key; simp
+      · simp [eq, List.lookup, ih, beq_eq_false_iff_ne.mpr (Ne.symm eq)]
   refine ⟨fun _ => rfl, fun name bytes found text decoded => ?_, fun name missing => ?_,
     fun name value => by simp [readEnvironment, List.lookup], fun _ _ _ _ _ _ _ => rfl,
     fun _ _ kind _ => by cases kind <;> rfl, fun _ split => by simp only [evalExpr, split],
     fun _ _ arguments _ notError notPath found => by
-      simp only [evalExpr, notError, notPath, Bool.false_eq_true, if_false, found]⟩
+      simp only [evalExpr, notError, notPath, Bool.false_eq_true, if_false, found], ⟨rfl, fun name value => by
+      rw [Std.TreeMap.mem_toList_iff_getElem?_eq_some, lookup]
+      simp [Machine.hostEnvironment, readEnvironment, List.lookup_append],
+      Std.TreeMap.ordered_keys_toList⟩⟩
   · simp only [environmentString, found, decoded]
   · simp only [environmentString, missing]
 
@@ -165,9 +185,8 @@ def keySpelling (named : Xsh.Syntax.RawName) : String :=
 
 /-- The process started with `XSH_PROBE_PRESET=preset` and `XSH_PROBE_BAD`
 holding the byte `0xFF`, and without `XSH_PROBE_HOME`. -/
-def startEnvironment (name : List UInt8) : Option (List UInt8) :=
-  if name = "XSH_PROBE_PRESET".toUTF8.toList then some "preset".toUTF8.toList
-  else if name = "XSH_PROBE_BAD".toUTF8.toList then some [0xFF] else none
+def startEnvironment : Overlay :=
+  [("XSH_PROBE_PRESET".toUTF8.toList, "preset".toUTF8.toList), ("XSH_PROBE_BAD".toUTF8.toList, [0xFF])]
 
 /-- A `Str` converts to its UTF-8 bytes as one argv item (SPEC 11.4). -/
 def strArgv : Value Unit Unit Unit → Option (List UInt8)
@@ -178,7 +197,7 @@ def envMachine : Machine witnessWorld :=
   { scriptMachine with
     context := { scriptMachine.context with spelling := keySpelling }
     resolution := { scriptMachine.resolution with argv := strArgv }
-    hostEnvironment := startEnvironment }
+    hostVariables := startEnvironment }
 
 def textOf : Option (Value Unit Unit Unit) → Option String
   | some (.ok (.scalar (.string text))) => some text
@@ -195,6 +214,22 @@ def readOutput (index : Nat) (outcome : Exec witnessWorld) : Option (Value Unit 
     | .ok cell => (frame.store cell).map fun found => found.contents.value
     | .error _ => none
   | _ => none
+
+private def snapshotMachine (host : Overlay) : Machine witnessWorld :=
+  { envMachine with hostVariables := host }
+
+def enumerationWitness : Prop :=
+  let raw : Overlay := [([255], [98]), ([90], [255]), ([65], [97])]
+  let changes : Overlay := [([66], [99]), ([65], [100])]
+  let row := fun (name value : List UInt8) =>
+    (Value.record [("name", .scalar (.bytes name)), ("value", .scalar (.bytes value))] : Value Unit Unit Unit)
+  let text := fun (name value : String) =>
+    (Value.record [("name", .scalar (.string name)), ("value", .scalar (.string value))] : Value Unit Unit Unit)
+  let call := fun host method => envCall (snapshotMachine host) changes envMachine.startDirectory method []
+  call raw .entries = .value (.ok (.list [row [65] [100], row [66] [99], row [90] [255], row [255] [98]])) ∧
+    call [([65], [97])] .list = .value (.ok (.list [text "A" "d", text "B" "c"])) ∧
+    call raw .list = .value (.err (envMachine.invalidUtf8 "environment value is not valid UTF-8")) ∧
+    call [([255], [98])] .list = .value (.err (envMachine.invalidUtf8 "environment name is not valid UTF-8"))
 
 /-- `proc set_home() { e"XSH_PROBE_HOME" = "set-in-proc" }`, then a read
 before and after calling it, an assignment at the top, and reads of the
@@ -217,8 +252,9 @@ theorem environment_witness :
     textOf (readOutput 1 envRun) = some "set-in-proc" ∧
     textOf (readOutput 2 envRun) = some "top" ∧
     textOf (readOutput 3 envRun) = some "preset" ∧
-    errOf (readOutput 4 envRun) = some "invalid-utf8 XSH_PROBE_BAD" := by
-  decide +kernel
+    errOf (readOutput 4 envRun) = some "invalid-utf8 XSH_PROBE_BAD" ∧ enumerationWitness := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  all_goals first | exact ⟨rfl, rfl, rfl, rfl⟩ | decide +kernel
 
 /-- A call that starts with an empty overlay and drops its own on return, as
 the machine did before, loses the proc's assignment: the read after the call
@@ -339,7 +375,7 @@ theorem normalized_directory_rejected :
 /-- The process started with `PATH=a::b`. -/
 def pathMachine (path : Option (List UInt8)) : Machine witnessWorld :=
   { envMachine with
-    hostEnvironment := fun name => if name = "PATH".toUTF8.toList then path else startEnvironment name }
+    hostVariables := (path.map fun bytes => ("PATH".toUTF8.toList, bytes)).toList ++ startEnvironment }
 
 def pathTexts (machine : Machine witnessWorld) : Option (List String) :=
   (environmentPaths machine []).bind fun paths => paths.mapM fun path => String.fromUTF8? ⟨path.bytes.toArray⟩
@@ -395,12 +431,11 @@ theorem lenient_get_or_rejected :
 `XSH_PROBE_WORD=abc` and `XSH_PROBE_NUM=" -7 "`. -/
 def typedMachine : Machine witnessWorld :=
   { envMachine with
-    hostEnvironment := fun name =>
-      if name = "XSH_PROBE_FLAG".toUTF8.toList then some " Yes ".toUTF8.toList
-      else if name = "XSH_PROBE_WORD".toUTF8.toList then some "abc".toUTF8.toList
-      else if name = "XSH_PROBE_NUM".toUTF8.toList then some " -7 ".toUTF8.toList
-      else if name = "XSH_PROBE_LIST".toUTF8.toList then some "a::b".toUTF8.toList
-      else startEnvironment name }
+    hostVariables := [
+      ("XSH_PROBE_FLAG".toUTF8.toList, " Yes ".toUTF8.toList),
+      ("XSH_PROBE_WORD".toUTF8.toList, "abc".toUTF8.toList),
+      ("XSH_PROBE_NUM".toUTF8.toList, " -7 ".toUTF8.toList),
+      ("XSH_PROBE_LIST".toUTF8.toList, "a::b".toUTF8.toList)] ++ startEnvironment }
 
 def readTyped (call : Xsh.Syntax.Expr) : Option (Value Unit Unit Unit) :=
   readOutput 0 (runScript typedMachine 90 fullStart [letOf (slot 0) call])
@@ -481,11 +516,10 @@ def pathCall (method : Xsh.Syntax.RawName) (arguments : List Xsh.Syntax.Expr) : 
 `XSH_PROBE_XY=x:y` for the paths the edits add. -/
 def editMachine (path : Option (List UInt8)) : Machine witnessWorld :=
   { pathMachine path with
-    hostEnvironment := fun name =>
-      if name = "XSH_PROBE_Z".toUTF8.toList then some "z".toUTF8.toList
-      else if name = "XSH_PROBE_Y".toUTF8.toList then some "y".toUTF8.toList
-      else if name = "XSH_PROBE_XY".toUTF8.toList then some "x:y".toUTF8.toList
-      else (pathMachine path).hostEnvironment name }
+    hostVariables := [
+      ("XSH_PROBE_Z".toUTF8.toList, "z".toUTF8.toList),
+      ("XSH_PROBE_Y".toUTF8.toList, "y".toUTF8.toList),
+      ("XSH_PROBE_XY".toUTF8.toList, "x:y".toUTF8.toList)] ++ (pathMachine path).hostVariables }
 
 def editedRun (path : Option (List UInt8)) (script : List Xsh.Syntax.Statement) : Exec witnessWorld :=
   runScript (editMachine path) 90 fullStart script

@@ -1,3 +1,4 @@
+import Std.Data.TreeMap.Lemmas
 import Xsh.Semantics.CoreEval
 import Xsh.Semantics.CoreExtrema
 import Xsh.Validation.Core.Require
@@ -83,9 +84,7 @@ structure Machine (world : World Declaration Identity Source) where
   /-- The checker's declaration of the error family a failed `.require` raises
   its schema error in (SPEC 5.3). -/
   schemaFamily : Declaration
-  /-- The environment the process started with, by variable name: a host
-  input the machine reads through and never writes (SPEC 10.5). -/
-  hostEnvironment : List UInt8 → Option (List UInt8)
+  hostVariables : Overlay
   /-- The `env-missing` error a read of an unset variable gives. -/
   envMissing : String → Value Declaration Identity Source
   /-- The `invalid-utf8` error a `Str` read of a value that is not UTF-8 gives. -/
@@ -95,6 +94,13 @@ structure Machine (world : World Declaration Identity Source) where
   /-- The error `cd` gives for a target the host has no directory at: the
   host's `cwd` error, or `cwd-not-directory`; `none` when it has one. -/
   directoryError : NativePath → Option (Value Declaration Identity Source)
+
+def Machine.hostEnvironment {world : World Declaration Identity Source} (machine : Machine world)
+    (name : List UInt8) : Option (List UInt8) :=
+  readEnvironment machine.hostVariables name
+
+def environmentMap (rows : Overlay) : Std.TreeMap (List UInt8) (List UInt8) :=
+  rows.foldr (fun pair rest => rest.insert pair.1 pair.2) ∅
 
 /-- The resolution oracles with the context's spellings; a declared name's
 cell is its binder in the given activation. -/
@@ -2540,6 +2546,8 @@ inductive EnvFunction where
   | path
   | pathList
   | pathEntries
+  | list
+  | entries
   /-- `regex.compile(text)`. -/
   | regexCompile
   /-- `fs.cwd()`. -/
@@ -2564,6 +2572,8 @@ def envFunction {world : World Declaration Identity Source} (machine : Machine w
       | "path" => some .path
       | "path_list" => some .pathList
       | "path_entries" => some .pathEntries
+      | "list" => some .list
+      | "entries" => some .entries
       | _ => none
     else none
   | _ => none
@@ -2608,6 +2618,19 @@ def envCall {world : World Declaration Identity Source} (machine : Machine world
     (directory : NativePath) (function : EnvFunction) (supplied : List (Supplied Declaration Identity Source)) :
     Result Declaration Identity Source (Value Declaration Identity Source) :=
   match function, envArguments supplied with
+  | .entries, _ =>
+    if !supplied.isEmpty then .unsupported else
+      .value (.ok (.list ((environmentMap (overlay ++ machine.hostVariables)).toList.map fun (name, value) =>
+        .record [("name", .scalar (.bytes name)), ("value", .scalar (.bytes value))])))
+  | .list, _ =>
+    if !supplied.isEmpty then .unsupported else
+      let rows : Except String (List (Value Declaration Identity Source)) := (environmentMap (overlay ++ machine.hostVariables)).toList.mapM fun (name, value) => do
+        let some name := String.fromUTF8? ⟨name.toArray⟩ | throw "environment name is not valid UTF-8"
+        let some value := String.fromUTF8? ⟨value.toArray⟩ | throw "environment value is not valid UTF-8"
+        pure (Value.record [("name", .scalar (.string name)), ("value", .scalar (.string value))])
+      match rows with
+      | .ok items => .value (.ok (.list items))
+      | .error message => .value (.err (machine.invalidUtf8 message))
   | .cwd, _ => if supplied.isEmpty then .value (.ok (.scalar (.path directory))) else .unsupported
   | .regexCompile, some (source, none) =>
     match Xsh.Values.Regex.parse source with
