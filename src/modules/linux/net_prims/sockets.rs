@@ -8,10 +8,9 @@ use rustix::fd::{BorrowedFd, IntoRawFd};
 use rustix::io::Errno;
 use rustix::net::sockopt::{self, Timeout};
 use rustix::net::{
-    self, AddressFamily, Protocol, RecvAncillaryBuffer, RecvFlags, SendFlags, Shutdown,
-    SocketFlags, SocketType,
+    self, AddressFamily, Protocol, RecvFlags, SendFlags, Shutdown, SocketFlags, SocketType,
 };
-use std::io::{self, IoSliceMut};
+use std::io;
 use std::mem::{MaybeUninit, size_of};
 use std::num::NonZeroU32;
 use std::time::Duration;
@@ -147,7 +146,7 @@ enum Rights {
 }
 
 fn recvfrom(args: &Args<'_>) -> Result<Value, RuntimeError> {
-    let fd = borrow(args.fd(0)?);
+    let fd = args.fd(0)?;
     let max = args.int(1)?;
     if !(1..=MAX_RECEIVE).contains(&max) {
         return Err(args.invalid(format!("max_bytes must be between 1 and {MAX_RECEIVE}")));
@@ -160,44 +159,47 @@ fn recvfrom(args: &Args<'_>) -> Result<Value, RuntimeError> {
         Some(_) => return Err(args.invalid("rights must be \"keep\" or \"close\"")),
     };
     let mut flags = RecvFlags::from_bits_retain(flags) | RecvFlags::CMSG_CLOEXEC;
-    let measures_datagram = sockopt::socket_type(fd).is_ok_and(|kind| kind != SocketType::STREAM);
+    let measures_datagram = sockopt::socket_type(borrow(fd)).is_ok_and(|kind| kind != SocketType::STREAM);
     if measures_datagram {
         flags |= RecvFlags::TRUNC;
     }
     let mut data = vec![0_u8; max as usize];
-    // Zeroed u64 words give the buffer cmsghdr alignment, and the zeros mark
-    // where the kernel's messages end, since rustix does not expose arbitrary
-    // control messages and only the kernel's own framing is read back here.
     let mut control = [0_u64; CONTROL_BYTES / size_of::<u64>()];
-    let message = loop {
-        // SAFETY: the zeroed words are valid initialised bytes of the same length.
-        let space = unsafe {
-            std::slice::from_raw_parts_mut(
-                control.as_mut_ptr().cast::<MaybeUninit<u8>>(),
-                CONTROL_BYTES,
-            )
+    let mut address = MaybeUninit::<libc::sockaddr_storage>::zeroed();
+    let (bytes, address_len, control_len, returned_flags) = loop {
+        let mut data_buffer = libc::iovec {
+            iov_base: data.as_mut_ptr().cast(),
+            iov_len: data.len(),
         };
-        let mut ancillary = RecvAncillaryBuffer::new(space);
-        let mut vectors = [IoSliceMut::new(&mut data)];
-        let received = net::recvmsg(fd, &mut vectors, &mut ancillary, flags);
-        // The ancillary buffer never closes descriptors; this call reads the
-        // kernel's control bytes back itself and closes or reports them.
-        std::mem::forget(ancillary);
-        match received {
-            Ok(message) => break message,
-            Err(Errno::INTR) => {}
-            Err(error) => return Err(args.os(error)),
+        // SAFETY: a C message header contains only pointers, lengths, flags and padding.
+        let mut header = unsafe { std::mem::zeroed::<libc::msghdr>() };
+        header.msg_name = address.as_mut_ptr().cast();
+        header.msg_namelen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        header.msg_iov = &mut data_buffer;
+        header.msg_iovlen = 1;
+        header.msg_control = control.as_mut_ptr().cast();
+        header.msg_controllen = CONTROL_BYTES as _;
+        // SAFETY: the header points to live writable buffers with the supplied capacities.
+        let received = unsafe { libc::recvmsg(fd, &mut header, flags.bits() as libc::c_int) };
+        if received >= 0 {
+            break (received as usize, header.msg_namelen as usize,
+                header.msg_controllen as usize, header.msg_flags as u32);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(args.errno(error));
         }
     };
-    let size = if measures_datagram { message.bytes } else { message.bytes.min(data.len()) };
-    data.truncate(message.bytes.min(data.len()));
-    let source = message
-        .address
-        .as_ref()
-        .map_or_else(SockAddr::unspecified, SockAddr::from_kernel);
-    // SAFETY: reading back the words just viewed as bytes.
+    let size = if measures_datagram { bytes } else { bytes.min(data.len()) };
+    data.truncate(bytes.min(data.len()));
+    let address_len = address_len.min(size_of::<libc::sockaddr_storage>());
+    // SAFETY: the storage is initialised and the length is bounded by its capacity.
+    let address_bytes = unsafe { std::slice::from_raw_parts(address.as_ptr().cast::<u8>(), address_len) };
+    let source = SockAddr::from_kernel_bytes(address_bytes);
+    let control_len = control_len.min(CONTROL_BYTES);
+    // SAFETY: the words are initialised and the length is bounded by their capacity.
     let control_bytes = unsafe {
-        std::slice::from_raw_parts(control.as_ptr().cast::<u8>(), CONTROL_BYTES)
+        std::slice::from_raw_parts(control.as_ptr().cast::<u8>(), control_len)
     };
     let (messages, rights_closed) = match rights {
         Rights::Keep => (control_messages(control_bytes), 0),
@@ -223,7 +225,7 @@ fn recvfrom(args: &Args<'_>) -> Result<Value, RuntimeError> {
         ("data", Value::Bytes(data)),
         ("size", Value::Int(i64::try_from(size).unwrap_or(i64::MAX))),
         ("address", source.to_value()),
-        ("flags", Value::Int(i64::from(message.flags.bits()))),
+        ("flags", Value::Int(i64::from(returned_flags))),
         ("control", Value::List(messages)),
         ("rights_closed", Value::Int(i64::try_from(rights_closed).unwrap_or(i64::MAX))),
     ]))
