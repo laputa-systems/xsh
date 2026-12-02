@@ -161,6 +161,7 @@ import Xsh.Effects.CheckerBridge
 import Xsh.Effects.Capture
 import Xsh.Effects.BoundFailureWitnesses
 import Xsh.Effects.SolverEdgeOrder
+import Xsh.Effects.InPlace
 import Xsh.IR.Raw.Witnesses
 import Xsh.Conformance.Transport.Codecs
 import Xsh.Conformance.Transport.Laws

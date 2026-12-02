@@ -4172,6 +4172,24 @@
       "boundary": "No Rust effect extraction, diagnostics, source-site classification, or runtime effect claim."
     },
     {
+      "id": "fragment.Xsh.Semantics.Effects.Solver.InPlace.complete_sweeps_solve",
+      "module": "Xsh.Effects.InPlace",
+      "declaration": "Xsh.Semantics.Effects.Solver.InPlace.complete_sweeps_solve",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every complete sequence of in-place edge passes on a finite graph reaches the least synchronous solution at the rank bound; any earlier unchanged pass already has that solution.",
+      "boundary": "Finite effect membership and the unknown bit only. Rust graph construction, external summaries, symbolic calls and diagnostic-chain improvement remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Solver.InPlace.node_traversal_terminates",
+      "module": "Xsh.Effects.InPlace",
+      "declaration": "Xsh.Semantics.Effects.Solver.InPlace.node_traversal_terminates",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Walking every declaration and its outgoing call edges in any order gives an unchanged pass by one pass after the finite rank bound.",
+      "boundary": "Finite effect membership and the unknown bit only. Rust graph construction, external summaries, symbolic calls and diagnostic-chain improvement remain open."
+    },
+    {
       "id": "fragment.Xsh.Semantics.Effects.Solver.solve_least_closed",
       "module": "Xsh.Effects.Solver",
       "declaration": "Xsh.Semantics.Effects.Solver.solve_least_closed",
