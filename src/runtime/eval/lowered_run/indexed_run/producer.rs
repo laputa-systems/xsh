@@ -422,6 +422,10 @@ impl Evaluator {
                 }
                 ProducerStep::Finished(result) => {
                     // `finish_call` closed the scope on the way out.
+                    let result = result.or_else(|mut error| {
+                        if crosses_program { self.retain_runtime_error_callable_owners(&program, &mut error, span)?; }
+                        Err(error)
+                    });
                     producer.finished = true;
                     producer.binding_namespace_lease.take();
                     self.prune_binding_values();
@@ -498,6 +502,10 @@ impl Evaluator {
                 frames.run_cancelled_producer(call, span)
             })()
         };
+        let result = result.or_else(|mut error| {
+            self.retain_runtime_error_callable_owners(&producer.program, &mut error, span)?;
+            Err(error)
+        });
         producer.binding_namespace_lease.take();
         self.prune_binding_values();
         result

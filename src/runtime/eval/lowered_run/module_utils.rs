@@ -81,6 +81,11 @@ fn runtime_has_unowned_callable(value: &Value) -> bool {
     value.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if callable.module_generation().is_none()))
 }
 
+pub(super) fn error_has_unowned_callable(error: &RuntimeError) -> bool {
+    if error.payload.is_empty() && error.cause.is_none() { return false; }
+    error.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if callable.module_generation().is_none()))
+}
+
 pub(in crate::runtime::eval) fn internalize_binding_value(value: &mut Value, edges: &mut Vec<u64>) {
     if !matches!(value, Value::Callable(_) | Value::List(_) | Value::Map(_) | Value::Stream(_)
         | Value::Record(_) | Value::Module(_) | Value::Tag { .. } | Value::Result(_) | Value::Error(_) | Value::RunError(_)) { return; }
@@ -126,6 +131,14 @@ struct ActualCallableTarget<'a> {
 }
 
 impl Evaluator {
+    pub(super) fn retain_runtime_error_callable_owners(&self, owner: &Arc<FullProgram>, error: &mut RuntimeError, span: Span) -> Result<(), RuntimeError> {
+        if !error_has_unowned_callable(error) { return Ok(()); }
+        self.retain_runtime_record_owners(owner, &mut error.payload, span)?;
+        if let Some(cause) = &mut error.cause && runtime_has_unowned_callable(cause.as_value()) {
+            self.retain_runtime_callable_owners(owner, cause.as_value_mut(), span)?;
+        }
+        Ok(())
+    }
     pub(in crate::runtime::eval) fn promote_binding_value(&self, value: &mut Value) {
         if !value.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if callable.internal_binding_namespace().is_some())) { return; }
         match value {
@@ -708,6 +721,43 @@ mod tests {
     use crate::symbol::Name;
     use crate::syntax::parser::Parser;
     use std::sync::Arc;
+
+    #[test]
+    fn error_cause_callback_keeps_namespace_only_while_error_lives() {
+        let source = "pure report(value: Str) -> Str { value }\n";
+        let mut sources = SourceMap::default();
+        let source_id = sources.add_file("callback-error-cause.xsh", source);
+        let parsed = Parser::parse_source_arena_only(source_id, source);
+        let declarations = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+        let mut program = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), source_id).unwrap();
+        let namespace = crate::runtime::eval::indexed::full::FullProgram::fresh_binding_namespace();
+        program.set_binding_namespace(namespace);
+        let program = Arc::new(program);
+        let (name, field) = program.symbol_owner().with_current(|| (Name::intern("report"), Name::intern("callback")));
+        let callback = Value::Callable(crate::runtime::value::CallableValue::named(
+            CallableKind::Pure, crate::runtime::value::FunctionName::name(name),
+        ));
+        let mut inner = crate::runtime::value::RuntimeError::new("inner", "callback");
+        inner.payload = program.symbol_owner().with_current(|| crate::runtime::value::RecordMap::from_name_values(vec![(field, callback)]));
+        let error = Value::Error(Box::new(crate::runtime::value::RuntimeError::new("outer", "failure")))
+            .with_error_cause(Value::Error(Box::new(inner))).unwrap();
+        let Value::Error(mut error) = error else { panic!("expected error"); };
+        let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+        let identity = crate::runtime::eval::RuntimeBindingIdentity {
+            namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
+        };
+        evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
+            value: Value::Int(1), mutable: false, identity: Some(identity),
+        });
+        evaluator.retain_runtime_error_callable_owners(&program, &mut error, Span::at(source_id, 0)).unwrap();
+        assert!(error.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if callable.has_binding_lease_state())));
+        evaluator.prune_binding_values();
+        assert!(evaluator.binding_values.keys().any(|identity| identity.namespace == namespace));
+        drop(error);
+        evaluator.prune_binding_values();
+        assert!(!evaluator.binding_values.keys().any(|identity| identity.namespace == namespace));
+    }
 
     #[test]
     fn callback_runtime_layouts() {
