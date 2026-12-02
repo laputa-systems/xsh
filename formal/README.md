@@ -297,6 +297,20 @@ these targets and their imported summaries consequently agree. The theorem
 starts with calls already classified as static. Body elaboration, lexical
 shadowing and Rust name-table correspondence remain open.
 
+[`Effects/Bounds.lean`](Xsh/Effects/Bounds.lean) proves `EFF-BOUNDS` for
+symbolic calls at classified lexical sites. A call is unconditionally
+permitted exactly when its declaration clause and every enclosing valid
+`without` region permit it under every parameter assignment. A generic call
+can satisfy a residual constraint after specialization. A restricted site
+rejects unknown and unrestricted calls. Nested regions accumulate exclusions
+for their body and reject `without error`.
+
+The proof checks a declared upper bound against the least recursive body
+summary and each specialized call contribution. Callers read the declared
+promise even when the body needs fewer effects. The theorem takes the lexical
+path and scoped graph as input. Building them from source, classifying native
+operations, and proving the provenance of delayed work have separate obligations.
+
 [`Core/EffectPredicates.lean`](Xsh/Core/EffectPredicates.lean) models the
 three-result decision for equality, inclusion, permission coverage and exclusion
 over arbitrary parameter scopes. Known inclusion and coverage are accepted
