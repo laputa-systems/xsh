@@ -371,8 +371,16 @@ including nested statement-level effect regions.
 proves that the generator preserves this invariant and that every scoped entry
 built from an admitted source passes the generated-body check. The public
 membership theorem therefore needs no additional grounding, scan, or initializer
-check premise for such entries. Source acceptance is unchanged. Full Rust
-execution correspondence remains open.
+check premise for such entries. The same source-built entry also supports an
+invocation with arbitrary runtime arguments that are typed and authenticated
+against its function table, including nested structured and callable values.
+A further theorem permits a whole function table when every user-function entry
+comes from a successful scoped build of the admitted unit; builtin entries may
+also be present. The table premise does not establish that its declaration IDs
+match source names. These theorems assume the runtime argument values and do not
+derive them by evaluating source argument expressions. Scoped builds still use
+an empty global scope. Source acceptance is unchanged. Full Rust execution
+correspondence remains open.
 Scheme-function values embed as the procedure class, so
 Core membership at that class does not authenticate their scheme; the separate
 machine invariant carries that information. The underlying generic store guard
