@@ -752,6 +752,7 @@ struct RegisteredIndexedSignalBody {
 }
 
 pub(in crate::runtime) struct ModuleGeneration {
+    namespace: Name,
     _lease: BindingNamespaceLease,
     revision: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -764,6 +765,7 @@ impl Drop for ModuleGeneration {
 
 #[derive(Clone)]
 struct DynamicFunction {
+    scheme: Option<Arc<crate::sema::schemes::TypeScheme>>,
     generation: Option<std::sync::Weak<ModuleGeneration>>,
     program: Arc<FullProgram>,
     function: LoweredFunctionKey,

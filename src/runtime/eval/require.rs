@@ -210,8 +210,8 @@ impl PreparedSchema {
         match self {
             Self::UnknownFields(policy, schema) => schema.decode_policy(evaluator, value, path, span, *policy, lexical),
             Self::Validate(ty) => {
-                if let Some(checked) = require_module_contract(evaluator, &value, ty, path, span) {
-                    checked.map(|()| value)
+                if matches!((&value, ty), (LoweredValue::Module(_), Type::Module(_))) {
+                    require_module_value(evaluator, value, ty, path, span)
                 } else if super::type_view::value_matches_runtime_type(ValueView::Lowered(&value), ty) {
                     Ok(value)
                 } else {
@@ -344,10 +344,20 @@ impl PreparedSchema {
                     let selected =
                         super::lowered_run::lowered_record_field_value(&value, &field.as_str())
                             .ok_or_else(|| failure(format!("missing required field {field}")))?;
+                    let storage = match &selected {
+                        LoweredValue::Module(_) | LoweredValue::Record(_) | LoweredValue::RecordVec(_) => Some(selected.clone()),
+                        _ => None,
+                    };
                     let converted = schema.decode_policy(evaluator, selected, &field_path, span, policy, lexical)?;
+                    let changed_storage = match (&storage, &converted) {
+                        (Some(LoweredValue::Module(before)), LoweredValue::Module(after)) => !Arc::ptr_eq(before, after),
+                        (Some(LoweredValue::Record(before)), LoweredValue::Record(after)) => !Arc::ptr_eq(before, after),
+                        (Some(LoweredValue::RecordVec(before)), LoweredValue::RecordVec(after)) => !Arc::ptr_eq(before, after),
+                        _ => false,
+                    };
                     if policy == UnknownFields::Strip {
                         projected.push((*field, converted));
-                    } else if lexical || policy != UnknownFields::Preserve || schema.rebuilds_value() {
+                    } else if lexical || policy != UnknownFields::Preserve || schema.rebuilds_value() || changed_storage {
                         *super::lowered_ops::lowered_record_field_mut(&mut value, *field, span)? =
                             converted;
                     }
@@ -491,6 +501,23 @@ pub(super) fn require_module_contract(
     }
 }
 
+fn require_module_value(
+    evaluator: &Evaluator, value: LoweredValue, ty: &Type, path: &str, span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    let checked = require_module_contract(evaluator, &value, ty, path, span)
+        .ok_or_else(|| RuntimeError::new("indexed-ir", "module contract target is absent").with_span(span))?;
+    match checked {
+        Ok(()) => Ok(value),
+        Err(error) if error.kind == "schema" => {
+            let value = evaluator.specialize_module_contract(value, ty, span)?;
+            require_module_contract(evaluator, &value, ty, path, span)
+                .ok_or_else(|| RuntimeError::new("indexed-ir", "module contract target is absent").with_span(span))??;
+            Ok(value)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn filesystem_entry_fields(entry: &crate::runtime::value::FsEntryValue) -> Option<LoweredValue> {
     let mut fields = Vec::new();
     for name in [
@@ -514,10 +541,10 @@ pub(super) fn require_value(
     check: &LoweredTypeCheck,
     span: Span,
 ) -> LoweredValue {
-    let result = if let Some(schema) = &check.schema {
+    let result = if matches!((&value, &check.ty), (LoweredValue::Module(_), Type::Module(_))) {
+        require_module_value(evaluator, value, &check.ty, "$", span)
+    } else if let Some(schema) = &check.schema {
         schema.decode(evaluator, value, "$", span)
-    } else if let Some(checked) = require_module_contract(evaluator, &value, &check.ty, "$", span) {
-        checked.map(|()| value)
     } else if super::type_view::value_matches_runtime_type(ValueView::Lowered(&value), &check.ty) {
         Ok(value.materialize_validated_list(&check.ty))
     } else {
@@ -541,6 +568,42 @@ pub(super) fn require_value(
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn module_contract_preserves_shared_aggregate_storage() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let evaluator = Evaluator::new(Vec::new());
+            let span = Span::new(crate::source::SourceId::new(0), 0, 0);
+            let list = Arc::new(vec![LoweredValue::Int(7); 4096]);
+            let module = Arc::new(BTreeMap::from([(Arc::from("values"), LoweredValue::SharedList(Arc::clone(&list)))]));
+            let contract = crate::sema::types::ModuleType::open(BTreeMap::from([(
+                Name::intern("values"),
+                crate::sema::types::ModuleExportType::Value { ty: Type::List(Box::new(Type::Int)), optional: false },
+            )]));
+            let ty = Type::Module(crate::sema::types::Composite::new(contract));
+            let check = LoweredTypeCheck { schema: Some(PreparedSchema::compile(&ty, &PreparedWireEnums::default())), ty, name: Arc::from("Plugin") };
+            let LoweredValue::ResultOk(result) = require_value(&evaluator, LoweredValue::Module(Arc::clone(&module)), &check, span) else { panic!("module satisfies its contract") };
+            let LoweredValue::Module(actual) = *result else { panic!("contract retains the module") };
+            assert!(Arc::ptr_eq(&module, &actual));
+            let Some(LoweredValue::SharedList(actual_list)) = actual.get("values") else { panic!("contract retains the list") };
+            assert!(Arc::ptr_eq(&list, actual_list));
+            let field = Name::intern("plugin");
+            let wrapper = Name::intern("wrapper");
+            let inner = Type::Record(BTreeMap::from([(field, check.ty.clone())]).into());
+            let outer = Type::Record(BTreeMap::from([(wrapper, inner)]).into());
+            let schema = PreparedSchema::compile(&outer, &PreparedWireEnums::default());
+            let inner = Arc::new(vec![(field, LoweredValue::Module(Arc::clone(&module)))]);
+            let wrapped = Arc::new(vec![(wrapper, LoweredValue::RecordVec(Arc::clone(&inner)))]);
+            let LoweredValue::RecordVec(fields) = schema.decode(&evaluator, LoweredValue::RecordVec(Arc::clone(&wrapped)), "$", span).expect("nested module satisfies its contract") else { panic!("contract retains the record") };
+            assert!(Arc::ptr_eq(&wrapped, &fields));
+            let LoweredValue::RecordVec(nested_record) = &fields[0].1 else { panic!("contract retains the inner record") };
+            assert!(Arc::ptr_eq(&inner, nested_record));
+            let LoweredValue::Module(nested) = &nested_record[0].1 else { panic!("contract retains the nested module") };
+            assert!(Arc::ptr_eq(&module, nested));
+            let Some(LoweredValue::SharedList(nested_list)) = nested.get("values") else { panic!("nested module retains the list") };
+            assert!(Arc::ptr_eq(&list, nested_list));
+        });
+    }
 
     #[test]
     fn record_policies_cover_specialized_stats_representations() {

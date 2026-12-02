@@ -65,7 +65,7 @@ pub(in crate::runtime::eval) fn indexed_callable_identity(
             .with_span(span));
         }
     };
-    let function = function.identity();
+    let function = function.dispatch_identity();
     let key = function
         .as_name()
         .map(LoweredFunctionKey::Name)
