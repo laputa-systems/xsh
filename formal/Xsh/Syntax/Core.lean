@@ -294,7 +294,6 @@ mutual
     | ident (name : RawName)
     | valuePipelineHole
     | item
-    | lastStatus
     | list (elements : List Expr)
     | record (fields : List RecordField)
     | ifExpr (branches : List (Expr × Expr)) (otherwise : Expr)
@@ -488,7 +487,6 @@ mutual
       | .ident name => withoutBoundNames bound [name]
       | .valuePipelineHole => []
       | .item => []
-      | .lastStatus => []
       | .list elements => freeExprsFuel fuel bound elements
       | .record fields => freeRecordFieldsFuel fuel bound fields
       | .ifExpr branches otherwise =>
