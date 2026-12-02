@@ -4,6 +4,8 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
+**Winding down 2026-12-02.** Freeze the active lanes for the profiling checkpoint.
+
 The current performance checkpoint starts with observing dynamic initializers,
 checking every M1 repetition and establishing when two profiles are comparable.
 Run the compact workload portfolio on identified current products with ordinary
