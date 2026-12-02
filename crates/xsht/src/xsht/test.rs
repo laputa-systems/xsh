@@ -2469,21 +2469,25 @@ fn read_nested_coverage_traces(dir: &Path) -> Result<CoverageTrace, String> {
 
     let mut output = CoverageTrace { text: String::new(), error: None };
     for file in files {
-        let text = match fs::read_to_string(&file) {
-            Ok(text) => text,
+        let bytes = match fs::read(&file) {
+            Ok(bytes) => bytes,
             Err(err) => {
                 output.error.get_or_insert_with(|| format!("failed to read nested coverage trace '{}': {err}", file.display()));
                 continue;
             }
         };
-        if text.is_empty() || !text.ends_with('\n') {
+        if bytes.is_empty() {
             output.error.get_or_insert_with(|| format!("truncated nested coverage trace '{}'", file.display()));
-            if let Some((complete, _)) = text.rsplit_once('\n') {
-                output.text.push_str(complete);
-                output.text.push('\n');
+        }
+        for (index, row) in bytes.split_inclusive(|byte| *byte == b'\n').enumerate() {
+            if !row.ends_with(b"\n") {
+                output.error.get_or_insert_with(|| format!("truncated nested coverage trace '{}'", file.display()));
+                continue;
             }
-        } else {
-            output.text.push_str(&text);
+            match std::str::from_utf8(row) {
+                Ok(row) => output.text.push_str(row),
+                Err(err) => { output.error.get_or_insert_with(|| format!("invalid UTF-8 in nested coverage trace '{}' line {}: {err}", file.display(), index + 1)); }
+            }
         }
     }
     Ok(output)
@@ -2526,6 +2530,13 @@ mod tests {
         std::fs::write(dir.path().join("b"), format!("{}{{\"kind\":", event(2))).unwrap();
         std::fs::write(dir.path().join("c"), format!("invalid\n{}", event(3))).unwrap();
         std::fs::write(dir.path().join("d"), event(4)).unwrap();
+        let mut bad_utf8 = event(5).into_bytes();
+        bad_utf8.extend_from_slice(b"\xff\n");
+        bad_utf8.extend_from_slice(event(6).as_bytes());
+        std::fs::write(dir.path().join("e"), bad_utf8).unwrap();
+        let mut truncated_utf8 = event(7).into_bytes();
+        truncated_utf8.extend_from_slice(b"\xc3");
+        std::fs::write(dir.path().join("f"), truncated_utf8).unwrap();
         let nested = super::read_nested_coverage_traces(dir.path()).unwrap();
         let mut collector = super::CoverageCollector::with_api_and_excludes(false, &[]);
         assert!(super::ingest_coverage_trace(&mut collector, "case", Some(&nested)).is_err());
@@ -2534,9 +2545,17 @@ mod tests {
         let report = xsh::host::json::parse(&std::fs::read_to_string(report).unwrap()).unwrap();
         assert_eq!(report.get("test_collection").unwrap().get("case").unwrap().as_str(), Some("incomplete"));
         let source = report.get("unavailable_sources").unwrap().as_seq().unwrap().iter().find(|source| source.get("file").and_then(|v| v.as_str()) == Some("/missing.xsh")).unwrap();
-        for line in ["1", "2", "3", "4"] {
+        for line in ["1", "2", "3", "4", "5", "6", "7"] {
             assert!(source.get("line_tests").unwrap().get(line).unwrap().as_seq().unwrap().iter().any(|id| id.as_str() == Some("case")));
         }
+        let utf8_dir = tempfile::tempdir().unwrap();
+        let mut bytes = event(5).into_bytes();
+        bytes.extend_from_slice(b"\xff\n");
+        bytes.extend_from_slice(event(6).as_bytes());
+        std::fs::write(utf8_dir.path().join("child"), bytes).unwrap();
+        let utf8 = super::read_nested_coverage_traces(utf8_dir.path()).unwrap();
+        assert!(utf8.error.unwrap().contains("invalid UTF-8"));
+        assert_eq!(utf8.text, format!("{}{}", event(5), event(6)));
         let malformed = super::CoverageTrace { text: format!("{}invalid\n{}", event(1), event(4)), error: None };
         let mut collector = super::CoverageCollector::with_api_and_excludes(false, &[]);
         let error = super::ingest_coverage_trace(&mut collector, "malformed", Some(&malformed)).unwrap_err();
