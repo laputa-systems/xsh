@@ -16086,6 +16086,15 @@
       "status": "fragment",
       "scope": "A complete checked body-row table built from admitted source preserves authenticated Core membership of every representable final stored value for typed authenticated invocation arguments.",
       "boundary": "Completeness is for exported body rows, not every source function; monomorphic body construction, source argument evaluation, globals, streams and Rust execution remain open. Scheme-function membership is class-erased."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.checked_mixed_projection_runs",
+      "module": "Xsh.Semantics.Connected.MixedProjectionExecution",
+      "declaration": "Xsh.Semantics.Connected.checked_mixed_projection_runs",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For the admitted projection source and decoded generic facts, a checked monomorphic caller in the populated global scope executes the nested generic call and returns 7 while preserving stored instantiated-function contracts.",
+      "boundary": "This concrete table is constructed directly; scoped entry construction does not accept this nested call or populated globals. General monomorphic construction, whole-program execution and Rust correspondence remain open."
     }
   ],
   "artifact_certificates": [
