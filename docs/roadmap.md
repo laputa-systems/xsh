@@ -126,7 +126,7 @@ Moved from Status at the 2026-11-28 pause; newest summaries first in each list.
 - Next helper lead (XSH-191): helper bodies such as `value * 2 + 1` lower to the generic `ExprBinary`, because no expression form carries a typed integer value; the typed in-place path the inline form uses needs a new IR value form and its proof update. A worker attempt (parked on `lane/typed-tail`, 2026-11-24) only regenerated the raw IR export: that export fails two `Certificate.lean` rejection proofs and 42 lowering tests, so the value form must be designed together with the certificate, not generated after it.
 - The 152-byte `FrameWork` copy per evaluator step is not a lead: ten candidate layouts and in-place pops moved instructions under 0.2% and cycles within noise (2026-11-24).
 - Host: niceforge containers and the stats and venus VMs were stopped, swap was cycled, and stale temporary files and Docker data were removed with the owner's approval (2026-11-24). Workers run on Codex only: Command Code has no credits and OpenCode Go is at its monthly limit.
-- The broad semantic-soundness campaign is paused since 2026-11-23; focused proofs continue when an optimization requires them. IFC-1 and IFC-2 belong to the semantic-soundness campaign, whose pause the owner lifted on 2026-11-29; they are not on the performance campaign's close path.
+- The owner resumed the broad semantic-soundness campaign on 2026-11-29. That campaign owns IFC-1 and IFC-2. The performance campaign uses focused proofs when an optimization requires them.
 - `xsh-lean.md` stays unchanged because the formal inventory checker and its tests read it.
 
 ### Checker architecture design (for owner approval, 2026-11-29)
@@ -182,8 +182,9 @@ Recommendation: no design meets all five criteria. The target needs a contract c
   failure selection, cleanup and early termination, so it needs a SPEC
   change, a migration and the relevant Lean obligations, not a transparent
   optimization.
-- **D3 (owner, 2026-11-23).** The broad Lean universal-obligation sweep stays
-  paused; Lean runs as this campaign's focused lane (L1 to L3). Its most
+- **D3 (owner, 2026-11-23).** The owner initially paused the broad Lean sweep
+  and retained L1 to L3 for performance work. The broad sweep resumed on
+  2026-11-29. Its most
   productive output has been differential probes of the binary against the
   model, which found XSH-184 and XSH-185. Proofs come forward when an
   optimization needs them.
@@ -292,7 +293,7 @@ The full-core universal-obligation sweep was paused from 2026-11-23 until the ow
 
 ### Decisions, baseline and acceptance
 
-The kept [semantic-soundness plan](../xsh-lean.md) contains the decisions, baseline, sequence G0–G10, connected milestone, acceptance commands and proof limits. It remains at its original path because the inventory checker and its tests parse it. Its status and links to the former campaign and roadmap are historical; this roadmap is the resume point. Resume the broad sweep only after its pause is lifted. Use the focused L2 item in **Sequence** for currently authorized proof work.
+The kept [semantic-soundness plan](../xsh-lean.md) contains the decisions, baseline, sequence G0–G10, connected milestone, acceptance commands and proof limits. It remains at its original path because the inventory checker and its tests parse it. Its status and links to the former campaign and roadmap are historical; this roadmap is the resume point. Continue the broad sweep from **Status**. The L2 item in **Sequence** covers obligations needed by performance work.
 
 ### Needs environment, execution boundary and non-goals
 
