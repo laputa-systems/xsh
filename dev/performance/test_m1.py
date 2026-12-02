@@ -20,7 +20,7 @@ def report(complete=True, dropped=0, workers=4, overlapping=True):
     if workers:
         regions.append({'kind': 'parallel-workers', 'wall_ns': 9, 'count': workers, 'overlapping': overlapping})
     return {'format': 'xsht-profile/1', 'complete': complete,
-            'completeness': {'dropped': dropped, 'opaque_regions': regions}, 'sites': [], 'stages': [{'file': 'fetch.xsh', 'line': 1, 'items': 8, 'imbalance': 1.1, 'buffered_results': 8}]}
+            'completeness': {'dropped': dropped, 'opaque_regions': regions}, 'sites': [], 'critical_path': [], 'stages': [{'file': 'fetch.xsh', 'line': 1, 'items': 8, 'imbalance': 1.1, 'buffered_results': 8}]}
 
 
 class EvaluateTest(unittest.TestCase):
@@ -52,13 +52,33 @@ class EvaluateTest(unittest.TestCase):
             plain, profiled, reports = m1.run(Path('.'), Path('.'), 'xsh', 'xsht', 'test', 2)
         self.assertEqual(len(set(paths)), 2)
         failures = evaluate(plain, profiled, reports)
-        self.assertIn('profile is incomplete: dropped 17', failures)
-        self.assertIn('missing or unsupported profile report', failures)
+        self.assertIn('repetition 1: profile is incomplete: dropped 17', failures)
+        self.assertIn('repetition 2: missing or unsupported profile report', failures)
 
     def test_malformed_reports_fail_in_their_own_repetition(self):
         for bad in (report() | {'completeness': None}, report() | {'stages': [{}]},
                     report() | {'sites': ['unknown']}, report() | {'critical_path': [None]}):
             self.assertTrue(evaluate([run(), run()], [run(), run()], [bad, report()]))
+
+    def test_attribution_rejects_string_counts_lines_and_invalid_ranges(self):
+        site = {'kind': 'function', 'name': 'fetch', 'file': 'fetch.xsh', 'line': 1,
+                'exclusive_ns': 4, 'alloc_bytes': 2, 'calls': 1}
+        for field, value in (('calls', '1'), ('line', '1'), ('calls', -1), ('line', -1),
+                             ('exclusive_ns', True), ('alloc_bytes', -1)):
+            with self.subTest(field=field, value=value):
+                data = report() | {'sites': [site | {field: value}]}
+                self.assertTrue(evaluate([run()], [run()], [data]))
+        for field, value in (('line', '1'), ('items', '8'), ('line', -1),
+                             ('items', -1), ('buffered_results', -1), ('imbalance', float('nan'))):
+            with self.subTest(field=field, value=value):
+                data = report()
+                data['stages'][0][field] = value
+                self.assertTrue(evaluate([run()], [run()], [data]))
+
+    def test_every_pair_checks_complete_stdout(self):
+        failures = evaluate([run(), run()], [run(), run(stdout=SUMMARY + 'unexpected\n')],
+                            [report(), report()])
+        self.assertTrue(any('stdout' in failure and '2' in failure for failure in failures))
 
     def test_empty_or_mismatched_samples_fail(self):
         for samples in (([], [], []), ([run()], [], [report()]), ([run()], [run()], [])):
@@ -70,8 +90,9 @@ class EvaluateTest(unittest.TestCase):
                       evaluate([run()], [run(stdout=changed)], [report()]))
 
     def test_changed_progress_fails(self):
-        self.assertIn('profiled progress lines differ from the plain run',
-                      evaluate([run()], [run(stderr='sources cached musl a\n')], [report()]))
+        for changed in ('sources cached musl a\n', PROGRESS.rstrip('\n')):
+            self.assertIn('profiled progress lines differ from the plain run',
+                          evaluate([run()], [run(stderr=changed)], [report()]))
 
     def test_failed_run_fails(self):
         self.assertIn('profiled run exited 2', evaluate([run()], [run(status=2)], [report()]))

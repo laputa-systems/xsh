@@ -395,6 +395,20 @@ class CoreBenchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'differs from the oracle'):
             core_bench.measure(self.fake_xsh('no\\n'), workload, self.root)
 
+    def test_each_matrix_family_checks_the_timed_workload_output(self):
+        binary = self.root / 'xsh'
+        expected = self.root / 'expected'
+        binary.write_text('#!/bin/sh\ncat "$(dirname "$0")/expected"\n')
+        binary.chmod(0o755)
+        for family in core_bench.FAMILIES:
+            with self.subTest(family=family):
+                workload = core_cases.prepare_case(f'core-{family}-small', fixtures=self.root)
+                expected.write_bytes(workload.expected_stdout)
+                core_bench.measure(str(binary), workload, self.root / workload.name)
+                expected.write_bytes(workload.expected_stdout + b'wrong\n')
+                with self.assertRaisesRegex(ValueError, 'stdout differs'):
+                    core_bench.measure(str(binary), workload, self.root / workload.name)
+
     def test_expected_stdout_with_stderr_effect_or_timeout_is_rejected(self):
         workload = core_cases.Workload('core-wc-small', 'byte-stream', 'small', self.root / 'script.xsh', (), b'ok', 0)
         for extra in ('printf warning >&2', 'touch unexpected', 'exec sleep 3'):

@@ -63,9 +63,19 @@ def measure(xsh, workload, directory, *, timeout=60):
         raise ValueError(f'{workload.name}: timeout violates the oracle') from exc
     wall = time.monotonic() - started
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    effects = initial != snapshot(directory)
     if not matches_expected(status=done.returncode, stdout=done.stdout, stderr=done.stderr, timed_out=False,
-                            effects=initial != snapshot(directory), expected=workload.expected_stdout):
-        raise ValueError(f'{workload.name}: observation differs from the oracle')
+                            effects=effects, expected=workload.expected_stdout):
+        differences = []
+        if done.returncode != 0:
+            differences.append(f'exit {done.returncode}')
+        if done.stdout != workload.expected_stdout:
+            differences.append('stdout differs')
+        if done.stderr:
+            differences.append(f'stderr {done.stderr[:200]!r}')
+        if effects:
+            differences.append('working directory changed')
+        raise ValueError(f'{workload.name}: observation differs from the oracle: {", ".join(differences)}')
     cpu = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
     return Sample(wall, cpu, None)
 
