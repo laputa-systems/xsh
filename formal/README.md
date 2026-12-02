@@ -323,11 +323,15 @@ Core record membership is wider than the connected check, so a connected
 rejection is not a Core rejection. The bridge is a fragment root, not a
 full-core obligation.
 
+[`Semantics/Connected/AuthenticatedCore.lean`](Xsh/Semantics/Connected/AuthenticatedCore.lean)
+uses the same structural embedding proof with a function-table-authenticated
+membership world. Every connected value with a connected type, a Core type
+image and the machine's callable invariant is a member of that image in the
+authenticated world. This includes nested records, results and nominal
+records, instantiated functions and ordinary builtin functions.
 [`Semantics/Connected/AuthenticatedMembership.lean`](Xsh/Semantics/Connected/AuthenticatedMembership.lean)
-also checks instantiated callable membership against the connected machine's
-function table. For every typed execution, an instantiated callable held in a
-final store cell is a member of its embedded signature in that authenticated
-world. Bindings, assignments and function entry now check each instantiated
+extends this to every representable typed store cell after every typed connected
+execution. Bindings, assignments and function entry check each instantiated
 callable carried in records, results and nominal values against the function
 table before committing to the store. User-defined function signatures are
 recomputed from their scheme and captured instantiation; builtin signatures
@@ -336,13 +340,15 @@ check for every stored value when the initial store satisfies it. A checked
 top-level user function is a member in the authenticated world when its
 captured substitution is well sorted and its signature has a Core image.
 The check does not authenticate scheme values or uninstantiated callables.
-A separate theorem combines
-an accepted scoped source certificate with membership when the loaded function's
-scheme and body are supplied equal to the certified ones. That association is a
-premise, not established by the theorem. The underlying generic store guard
+[`Semantics/Connected/AuthenticatedSourceMembership.lean`](Xsh/Semantics/Connected/AuthenticatedSourceMembership.lean)
+applies that result to an invocation derived from admitted source and a
+function built from its scoped checked facts. It still requires the function-body
+machine certificate. Scheme-function values embed as the procedure class, so
+Core membership at that class does not authenticate their scheme; the separate
+machine invariant carries that information. The underlying generic store guard
 still uses the original bridge world; the connected machine transitions apply
-the additional check. Membership for enclosing structures, streams and Rust
-correspondence remain open. TYPE-MEMBER remains planned.
+the additional check. Streams, full source grounding and Rust correspondence
+remain open. TYPE-MEMBER remains planned.
 
 The `environments_and_typed_stores` fragment root is in
 [`Proofs/Core/Env.lean`](Xsh/Proofs/Core/Env.lean). It quantifies over every

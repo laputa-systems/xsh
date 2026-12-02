@@ -1,3 +1,4 @@
+import Xsh.Semantics.Connected.AuthenticatedCore
 import Xsh.Semantics.Connected.SafetyValueBlockWorld
 import Xsh.Semantics.Connected.SafetySourceGrounding
 import Xsh.Semantics.Connected.SafetyInitialization
@@ -13,16 +14,6 @@ open Xsh.Semantics.Environments
 open Xsh.Core
 open CoreBridge
 
-def world (functions : FunctionTable) : MembershipWorld Declaration CallableIdentity Unit where
-  entryFields := fun _ => []
-  stream := fun _ _ => False
-  callable := fun reference signature =>
-    ∃ parameters result captured arguments,
-      reference.identity.type = .function parameters result ∧
-      ValueCallables functions (.instantiatedFunction reference.identity.declaration parameters result captured arguments) ∧
-      embedSignature parameters result = some signature
-  scheme := fun _ _ => False
-  generic := fun _ _ => False
 
 def StoreContracts (functions : FunctionTable) (store : Store) : Prop :=
   ∀ cell entry, store cell = some entry → instantiatedContractsMatch functions entry.contents.value = true
@@ -127,28 +118,17 @@ theorem execution_preserves_store_contracts {initial final : Machine} {events : 
   | done => exact initialContracts
   | next step rest ih => exact ih (step_preserves_store_contracts step initialContracts)
 
-theorem instantiated_member (functions : FunctionTable) (declaration : DeclarationId)
-    (parameters result : RuntimeType) (captured : Substitution) (arguments : List (Variable × MonoType))
-    (signature : SignatureType Declaration)
-    (safe : ValueCallables functions (.instantiatedFunction declaration parameters result captured arguments))
-    (embedded : embedSignature parameters result = some signature) :
-    Membership.value (world functions) (.callable signature)
-      (embedValue (.instantiatedFunction declaration parameters result captured arguments)) := by
-  cases signature with
-  | «variable» id => nomatch id
-  | signature policy args ret =>
-    simp only [embedSignature, Option.bind_eq_bind] at embedded
-    cases a : embedArguments 0 parameters with
-    | none => simp [a] at embedded
-    | some args' =>
-      cases b : embedType result with
-      | none => simp [a, b] at embedded
-      | some ret' =>
-        simp [a, b] at embedded
-        rcases embedded with ⟨rfl, rfl, rfl⟩
-        simp only [embedValue, Membership.value, Membership.callable, Xsh.Core.Value.eraseNominal,
-          Membership.signatureKind, Xsh.Core.InvocationPolicy.kind, true_and]
-        exact ⟨_, ⟨parameters, result, captured, arguments, rfl, safe, by simp [embedSignature, a, b]⟩, .refl _⟩
+
+theorem typed_execution_store_membership
+    (globals : Scope) (storage : BindingStorageMap) (types : CellTypes) (response : Xsh.Values.IntValue)
+    {initial final : Machine} {events : List Label}
+    (execution : Execution initial events final) (typed : TypedMachine globals storage types initial)
+    (cell : CellId) (entry : StoreCell RuntimeType Value StoreTyped) (core : CoreType)
+    (present : final.store cell = some entry) (embedded : embedType entry.contents.typeTag = some core) :
+    Membership.value (world final.functions) core (embedValue entry.contents.value) := by
+  have finalTyped := typed_machine_execution_preservation globals storage types response execution typed
+  exact authenticated_has_type final.functions entry.contents.typeTag entry.contents.value core
+    (finalTyped.storedValues cell entry present) entry.contents.wellTyped.connected embedded
 
 theorem checked_function_instantiation_member (functions : FunctionTable) (declaration : DeclarationId)
     (parameters result : RuntimeType) (captured : Substitution) (arguments : List (Variable × MonoType))
