@@ -1,6 +1,8 @@
 {
   "format": "xsht-profile/1",
-  "completeness": {"overhead_ns_per_hook": 1},
+  "complete": true,
+  "execution_status": 0,
+  "completeness": {"mode": "attribution", "dropped": 0, "overhead_ns_per_hook": 1},
   "sites": [
     {
       "kind": "pure", "name": "changed", "file": "compare.xsh",
