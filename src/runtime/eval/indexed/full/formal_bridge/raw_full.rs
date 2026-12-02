@@ -255,6 +255,7 @@ impl RawFullProgram {
             sources: self.sources,
             symbols,
             binding_namespace: self.binding_namespace,
+            external_scopes: ExternalScopes::default(),
             function_definition_spans: self.function_definition_spans,
             headers,
             identities: std::sync::OnceLock::new(),

@@ -56,12 +56,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-207 · P3 · Dynamic module contracts cannot specialize raw nested generalized callables
+### XSH-207 · P3 · Complete dynamic specialization of nested generalized callables
 
 - **Area:** Dynamic module call dispatch and verified generic invocation
 - **Where:** src/runtime/eval/lowered_run/module_utils.rs, src/runtime/eval/indexed/full/verify_schemes.rs
-- **Problem:** A module exports {run: preserve} with a generalized preserve(value) helper and no type annotation. The consuming contract requires {run: pure(value: Int) -> Int}. The owner FullProgram has no checked invocation instance, so .require correctly rejects the export. Annotating the exported record in the owning module supplies the checked instance and works on initial load and reload.
-- **Recommendation:** Determine how to authenticate cross-program specialization. Any admitted instance must have the owning program's checked substitution, argument and result signature, operations, guards and layout evidence. Require tests for incompatible signatures and distinct module generations.
+- **Problem:** Dynamic contracts can specialize nested generalized pure callables when the owner can verify their invocation evidence. Qualified targets, procedures, retained parameter or return schemas, and packets with guard calls remain unsupported; guard packets need broader qualification.
+- **Recommendation:** Extend owner-authenticated specialization to qualified targets, the remaining callable kinds and guard calls. Verify substitutions, signatures, operations, guards and layouts against the owning program, and retain the correct module generation.
 - **Fix with:** error-model, lifecycle-concurrency
 - **Effort:** M
 

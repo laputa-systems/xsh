@@ -6864,6 +6864,45 @@ impl<'a> ValidatedCallSubstitution<'a> {
     }
 }
 
+pub(super) fn verify_external_invocation(
+    scopes: &VerifiedSchemeScopes, store: &FullStore, target: usize, instance: &super::schemes::FullInstantiation,
+) -> Result<(CallSubstitution, crate::sema::types::TypedCallable), IrVerifyError> {
+    let function = store.functions.get(target).ok_or_else(|| IrVerifyError::new("external callable target is out of bounds"))?;
+    let FullCallableContract::Scheme(id) = function.contract else { return Err(IrVerifyError::new("external callable target has no scheme")); };
+    let scope = scopes.scopes.get(id.index()).and_then(Option::as_ref).ok_or_else(|| IrVerifyError::new("external callable has no verified scope"))?;
+    let scheme = store.scheme(id)?;
+    let guards = bounded(scheme.guards, &store.scheme_guards, "external callable guards are invalid")?;
+    if scheme.guard_calls.len != 0 || guards.iter().any(|guard| guard.guard_calls.len != 0) || instance.guard_call_bindings.len != 0 {
+        return Err(IrVerifyError::new("external callable guard calls have no retained origin"));
+    }
+    let mut type_coverage = vec![false; store.call_type_arguments.len()];
+    let mut row_coverage = vec![false; store.call_row_arguments.len()];
+    let types = mark_range(instance.type_arguments, &store.call_type_arguments, &mut type_coverage, "external type arguments are invalid")?;
+    let rows = mark_range(instance.row_arguments, &store.call_row_arguments, &mut row_coverage, "external row arguments are invalid")?;
+    let effects = bounded(instance.effect_arguments, &store.call_effect_arguments, "external effect arguments are invalid")?;
+    let mut fields = vec![false; store.call_row_fields.len()];
+    let mut substitution = build_substitution(store, scope, types, rows, effects, &mut fields)?;
+    substitution.owner = Some(id);
+    let mut budget = SchemeInstantiationBudget::new(store);
+    guards::verify_ground_bindings(store, scheme, scope, &scopes.scopes, *instance, &substitution,
+        &mut type_coverage, &mut row_coverage, &mut fields, &mut budget)?;
+    effects::verify_predicates(store, scheme, scope, &substitution.effects, None, &mut budget)?;
+    let validated = ValidatedCallSubstitution::new(store, scope, &substitution, &mut budget)?;
+    let binding = applications::ApplicationSubstitution::Ground(&validated);
+    applications::verify_bindings(store, scheme, scope, binding, None,
+        bounded(instance.application_bindings, &store.call_application_bindings, "external application bindings are invalid")?, &mut budget)?;
+    let operations = bounded(instance.operation_bindings, &store.call_operation_bindings, "external operation bindings are invalid")?;
+    operations::verify_bindings(store, scheme, scope, binding, None, operations, &mut budget)?;
+    methods::verify_bindings(store, scheme, scope, binding, None,
+        bounded(instance.method_bindings, &store.call_method_bindings, "external method bindings are invalid")?, &mut budget)?;
+    wrappers::verify_bindings(store, scheme, scope, binding, None, operations,
+        bounded(instance.wrapper_bindings, &store.call_wrapper_bindings, "external wrapper bindings are invalid")?, &mut budget)?;
+    let actual = invocation_callable_type(store, target, &substitution)?;
+    let claimed = SchemeType::Ground(Type::Callable(crate::sema::types::Composite::new(actual.clone())));
+    references::verify(store, function, scheme, scope, binding, &claimed, &mut budget)?;
+    Ok((substitution, actual))
+}
+
 pub(super) fn invocation_parameter_types(
     store: &FullStore, function: usize, substitution: &CallSubstitution,
 ) -> Result<Vec<Type>, IrVerifyError> {

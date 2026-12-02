@@ -713,24 +713,122 @@ print f"after {first.callbacks.run()} {first.handlers[0]()} {first.generic.run(7
   assert output.stdout == "before 11 11 7\nafter 11 11 7 22 22 8\n", output.stdout
 }
 
-test test_module_contract_rejects_unchecked_nested_callables { |ctx|
+test test_module_contract_specializes_raw_nested_callables_across_generations { |ctx|
+  let root = test.temp_dir(ctx, name: "raw-generic-generations")?
+  let plugin = fp"{root}/plugin.xsh"
+  let first_source = r"""##! First generation.
+let generation = 1
+pure preserve(value) { if generation == 1 { value } else { value } }
+pure stamp() -> Int { generation }
+pure twice(value) { value + value }
+## Exposes the generalized callable.
+export let callbacks = {run: preserve, double: twice, stamp: stamp}
+## Exposes a generalized callable in a list.
+export let handlers = [preserve, preserve, preserve]
+## Exposes the same generalized callable for text.
+export let text_handlers = [preserve, preserve]
+"""
+  let second_source = r"""##! Second generation.
+let generation = 2
+pure preserve(value) { if generation == 2 { value } else { value } }
+pure stamp() -> Int { generation }
+pure twice(value) { value + value }
+## Exposes the generalized callable.
+export let callbacks = {run: preserve, double: twice, stamp: stamp}
+## Exposes a generalized callable in a list.
+export let handlers = [preserve, preserve, preserve]
+## Exposes the same generalized callable for text.
+export let text_handlers = [preserve, preserve]
+"""
+  plugin.write(first_source)
+  let output = test.expect(ctx, r"""type Callbacks = {run: pure(value: Int) -> Int, double: pure(value: Int) -> Int, stamp: pure() -> Int}
+type Plugin = module {
+  export let callbacks: Callbacks
+  export let handlers: List[pure(value: Int) -> Int]
+  export let text_handlers: List[pure(value: Str) -> Str]
+}
+type Wrapper = {plugin: Plugin}
+type Outer = {inner: Wrapper}
+type WrongCallbacks = {run: pure(value: Int) -> Str, double: pure(value: Int) -> Int, stamp: pure() -> Int}
+type Wrong = module { export let callbacks: WrongCallbacks }
+type WrongWrapper = {plugin: Wrong}
+type WrongOuter = {inner: WrongWrapper}
+let plugin_path = Path(args[0])
+let first = module.load(plugin_path)?.require(Plugin)?
+let wrapped = {inner: {plugin: module.load(plugin_path)?}}.require(Outer)?
+print f"nested {wrapped.inner.plugin.handlers[0](3)}"
+assert first.callbacks.run == first.handlers[0]
+assert first.handlers[0] == first.handlers[1]
+assert first.handlers[1] == first.handlers[2]
+print f"first {first.callbacks.run(7)} {first.handlers[0](6)} {first.callbacks.double(7)} {first.callbacks.stamp()} {first.text_handlers[1]("old")}"
+plugin_path.write(args[1])?
+let second = module.load(plugin_path)?.require(Plugin)?
+assert first.callbacks.run != second.callbacks.run
+assert second.callbacks.run == second.handlers[0]
+assert second.handlers[0] == second.handlers[1]
+assert second.handlers[1] == second.handlers[2]
+print f"both {first.callbacks.run(8)} {first.handlers[0](5)} {first.callbacks.double(8)} {first.callbacks.stamp()} {second.callbacks.run(9)} {second.handlers[0](4)} {second.callbacks.double(9)} {second.callbacks.stamp()} {second.text_handlers[1]("new")}"
+match module.load(plugin_path)?.require(Wrong) {
+  Ok(_) => print "unexpected acceptance"
+  Err(error) => {
+    assert error is MismatchedExport
+    print "wrong rejected"
+  }
+}
+match {inner: {plugin: module.load(plugin_path)?}}.require(WrongOuter) {
+  Ok(_) => print "unexpected nested acceptance"
+  Err(error) => {
+    assert error is MismatchedExport
+    assert "inner.plugin" in error.message
+    print "nested wrong rejected"
+  }
+}
+""", status: 0, args: [plugin, second_source], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "nested 3\nfirst 7 6 14 1 old\nboth 8 5 16 1 9 4 18 2 new\nwrong rejected\nnested wrong rejected\n", output.stdout
+}
+
+test test_module_contract_specializes_guarded_optional_callable { |ctx|
+  let root = test.temp_dir(ctx, name: "guarded-generic-contract")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(r"""##! A guarded generalized export.
+pure optional_name(value) { value?.name }
+pure relay(value) { optional_name(value) }
+## Exposes the callables.
+export let callbacks = {run: optional_name, relay: relay}
+""")
+  let output = test.expect(ctx, r"""type Person = {name: Str}
+type Callbacks = {run: pure(value: Person?) -> Str?, relay: pure(value: Person?) -> Str?}
+type Plugin = module { export let callbacks: Callbacks }
+let plugin = module.load(Path(args[0]))?.require(Plugin)?
+let present: Person? = {name: "present"}
+let missing: Person? = null
+print f"{plugin.callbacks.run(present) ?? "missing"} {plugin.callbacks.run(missing) ?? "missing"} {plugin.callbacks.relay(present) ?? "missing"} {plugin.callbacks.relay(missing) ?? "missing"}"
+""", status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "present missing present missing\n", output.stdout
+}
+
+test test_module_contract_rejects_incompatible_nested_callables { |ctx|
   let root = test.temp_dir(ctx, name: "nested-callable-contract")?
   let plugin = fp"{root}/plugin.xsh"
   plugin.write(r"""##! Incompatible nested callables.
 pure wrong(value: Int) -> Str { "wrong" }
+pure wrong_input(value: Str) -> Int { let _ = value; 1 }
 pure generic(value) { value }
 ## Exposes a wrong return type.
 export let wrong_callbacks = {run: wrong}
-## Exposes a generalized function without an instance.
+## Exposes a wrong parameter type.
+export let wrong_input = {run: wrong_input}
+## Exposes a generalized function.
 export let generic_callbacks = {run: generic}
 ## Exposes an incompatible callable in a list.
 export let wrong_list = [wrong]
-## Exposes an unspecialized callable in a list.
+## Exposes a generalized callable in a list.
 export let generic_list = [generic]
 """)
   let output = test.expect(ctx, r"""type Callbacks = {run: pure(value: Int) -> Int}
 type Plugin = module {
   export let wrong_callbacks: Callbacks
+  export let wrong_input: Callbacks
   export let generic_callbacks: Callbacks
   export let wrong_list: List[pure(value: Int) -> Int]
   export let generic_list: List[pure(value: Int) -> Int]
@@ -744,9 +842,8 @@ match module.load(Path(args[0]))?.require(Plugin) {
 }
 """, status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
   assert "mismatched export `wrong_callbacks`" in output.stdout, output.stdout
-  assert "mismatched export `generic_callbacks`" in output.stdout, output.stdout
+  assert "mismatched export `wrong_input`" in output.stdout, output.stdout
   assert "mismatched export `wrong_list`" in output.stdout, output.stdout
-  assert "mismatched export `generic_list`" in output.stdout, output.stdout
 }
 
 test test_module_reload_keeps_inflight_old_capture_values { |ctx|
