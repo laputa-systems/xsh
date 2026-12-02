@@ -15647,6 +15647,15 @@
       "boundary": "Consequence of the stated judgment only; the judgment mirrors the Rust declaration checks and is not derived from source checking. Closes no full-core obligation."
     },
     {
+      "id": "fragment.Xsh.Validation.Core.Format.source_format_introduction",
+      "module": "Xsh.Validation.Core.Format",
+      "declaration": "Xsh.Validation.Core.Format.source_format_introduction",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For every sequence of resolved literal bytes and expression parts, accepted formatted paths render by byte concatenation to a RelPath. Adjacent holes and explicitly formatted holes are rejected in arbitrary surroundings. Two known relative paths separated by a slash are accepted with their exact bytes.",
+      "boundary": "The expression lookup supplies statically justified relative-path values and the text parts supply decoded bytes. Source parsing, expression evaluation, error recovery and equivalence with the Rust checker and verifier remain open."
+    },
+    {
       "id": "fragment.Xsh.Validation.Core.Intro.introduction_routes",
       "module": "Xsh.Validation.Core.Intro",
       "declaration": "Xsh.Validation.Core.Intro.introduction_routes",

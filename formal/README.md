@@ -1896,6 +1896,15 @@ or interval accepts them; an `fp` literal whose text passes the rule with each
 accepted `.require` results are members; and no view reaches a validated type
 from anything else. Constants and field defaults use the same judgments.
 
+The formatted-path proof starts from literal byte chunks and interpolated
+expressions with their optional format specifiers. A lookup supplies the
+evaluated paths for expressions known to have type `RelPath`. For every
+accepted sequence, concatenating the original chunks and path bytes yields
+a `RelPath`. Two adjacent interpolations or a formatted interpolation cause
+rejection anywhere in the literal. Two known paths separated by a slash
+are accepted, including paths with non-UTF-8 bytes. Source parsing, expression
+evaluation and correspondence to the Rust checker remain open.
+
 For every pair of native paths, `Intro.strip_prefix_introduction` classifies
 the Core method result. Success retains the exact remainder bytes and proves
 `RelPath` membership. The three error cases distinguish an empty prefix,
