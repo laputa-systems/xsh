@@ -2127,8 +2127,7 @@ fn profile_dynamic_module_preparation_and_cache() {
             assert_eq!(initialized.calls, 1);
             assert!(prepared.inclusive_ns > 0 && prepared.alloc_bytes > 0);
             for child in [prepare, init] { assert!(report.edges.iter().any(|edge| edge.caller == load && edge.callee == child && edge.calls == 1)); }
-            let (calculate, _) = profile_site(&report, "calculate");
-            assert!(report.edges.iter().any(|edge| edge.caller == init && edge.callee == calculate && edge.calls == 1));
+            assert!(report.edges.iter().any(|edge| edge.caller == init && report.sites[edge.callee].name == "calculate" && edge.calls == 1));
             for phase in ["parse", "check", "lower"] {
                 let (index, site) = report.sites.iter().enumerate().find(|(i, site)| site.kind == "prepare-phase" && site.name == phase && report.edges.iter().any(|edge| edge.caller == prepare && edge.callee == *i)).unwrap();
                 assert_eq!(site.calls, 1, "{index} {phase}");
@@ -2281,6 +2280,25 @@ fn profile_preserves_nonzero_workload_status() {
     let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report_path).unwrap()).unwrap();
     assert_eq!(report.execution_status, 4);
     assert_eq!(report.complete, report.completeness.dropped == 0);
+}
+
+#[test]
+fn profile_quiet_preserves_workload_output_and_reports() {
+    let temp = cli_tempdir();
+    let script = temp.path().join("script.xsh");
+    let json = temp.path().join("profile.json");
+    let folded = temp.path().join("profile.folded");
+    fs::write(&script, "print \"hello\"\nexit 4\n").unwrap();
+    let output = Command::new(test_bin!("xsht")).args(["profile", "--quiet", "--json"]).arg(&json).arg("--folded").arg(&folded).arg(&script).output().unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(output.stdout, b"hello\n");
+    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
+    assert_eq!(report.execution_status, 4);
+    assert!(!fs::read_to_string(&folded).unwrap().is_empty());
+    let output = Command::new(test_bin!("xsht")).args(["profile", "--quiet", "--compare"]).arg(&json).arg(&json).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--quiet"));
 }
 
 #[test]

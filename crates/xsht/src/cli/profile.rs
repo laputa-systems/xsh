@@ -12,6 +12,7 @@ pub struct ProfileOptions {
     pub args: Vec<String>,
     pub json: Option<String>,
     pub folded: Option<String>,
+    pub quiet: bool,
     pub compare: Option<(String, String, f64)>,
 }
 
@@ -53,7 +54,10 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
     fn failure(message: String) -> CliOutput {
         CliOutput { status: 2, stdout: Vec::new(), stderr: text_bytes(message), trace_text: String::new(), syscall_summary: None }
     }
-    if let Some((base, new, threshold)) = &options.compare { return compare_profiles(base, new, *threshold, options.json.as_deref()); }
+    if let Some((base, new, threshold)) = &options.compare {
+        if options.quiet { return failure("xsht profile: --quiet cannot be combined with --compare\n".into()); }
+        return compare_profiles(base, new, *threshold, options.json.as_deref());
+    }
     let bytes = match fs::read(&options.script) { Ok(bytes) => bytes, Err(error) => return failure(format!("xsht profile: failed to read '{}': {error}\n", options.script)) };
     let entry = entry_source_from_bytes(&options.script, bytes);
     let source_id = entry.source_id;
@@ -127,6 +131,7 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
         }
         if let Err(error) = fs::write(&path, folded) { push_text(&mut stderr, &format!("xsht profile: failed to write '{path}': {error}\n")); return CliOutput { status: 4, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
     }
+    if options.quiet { return CliOutput { status, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
     let mut stdout = output.stdout;
     let mut ranked: Vec<_> = report.sites.iter().collect();
     ranked.sort_by_key(|site| std::cmp::Reverse(site.exclusive_ns));
@@ -216,7 +221,7 @@ fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -
                 && before.keys().all(|location| location.0 < 2) && after.keys().all(|location| location.0 < 2);
             let exact = identifiable && !before.is_empty() && before.keys().eq(after.keys());
             let unique = identifiable && before.len() == 1 && after.len() == 1
-                && before.keys().next().unwrap().0 == after.keys().next().unwrap().0;
+                && before.keys().next().map(|location| location.0) == after.keys().next().map(|location| location.0);
             if exact || unique {
                 for ((before_location, before), (after_location, after)) in before.into_iter().zip(after) {
                     let delta = i128::from(after.exclusive_ns) - i128::from(before.exclusive_ns);
