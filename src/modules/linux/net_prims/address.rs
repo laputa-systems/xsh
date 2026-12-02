@@ -61,6 +61,10 @@ impl SockAddr {
         let bytes = unsafe {
             std::slice::from_raw_parts(address.as_ptr().cast::<u8>(), address.addr_len() as usize)
         };
+        Self::from_kernel_bytes(bytes)
+    }
+
+    pub(super) fn from_kernel_bytes(bytes: &[u8]) -> Self {
         Self { bytes: bytes.to_vec() }
     }
 
