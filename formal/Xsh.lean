@@ -228,6 +228,7 @@ import Xsh.Semantics.Connected.SourceInitializerGrounding
 import Xsh.Conformance.Connected.SourceInitializerSyntax
 import Xsh.Semantics.Connected.SourceGeneratedMembership
 import Xsh.Semantics.Connected.SourceTableConstruction
+import Xsh.Semantics.Connected.CompleteSourceTable
 import Xsh.Semantics.Connected.SafetyDerivedInvocationFixture
 import Xsh.Typing.Connected.ExpectedConstructors
 import Xsh.Conformance.Connected.RawResult
