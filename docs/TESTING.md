@@ -790,6 +790,13 @@ use its `linux-test` subdirectory, separate from host build products. The
 Linux verification from a linked worktree mounts the shared Git directory
 read-only so repository checks can resolve the worktree's Git metadata.
 
+Each worktree gets its own Cargo target directory by default. Keep that
+separation when overriding `CARGO_TARGET_DIR` for Linux qualification.
+Every checkout mounts at `/work` inside the container. When two checkouts
+also share a target directory, Cargo can consider the first checkout's
+binary fresh for the second if the second source has an older timestamp.
+A successful build can then run the wrong binary.
+
 `date --set` and the ignored BTRFS reflink test change host-like kernel state.
 Run them only in a disposable QEMU TCG guest with no network or host devices.
 Use an emulated 2020 CMOS clock and pass a fresh 256-bit nonce in both the boot
