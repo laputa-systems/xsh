@@ -16059,6 +16059,15 @@
       "status": "fragment",
       "scope": "For an admitted unit, a function table whose user entries are each successful scoped source builds, and typed authenticated invocation arguments, every representable final stored value has authenticated Core membership.",
       "boundary": "The source builds use empty global scope, and the table premise does not link declaration IDs to source names. Source argument evaluation, arbitrary tables, streams and Rust correspondence remain open. Scheme-function membership is class-erased."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.admitted_constructed_table_invocation_store_membership",
+      "module": "Xsh.Semantics.Connected.SourceTableConstruction",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.admitted_constructed_table_invocation_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A table constructed from successful scoped builds is keyed by checked facts target IDs and source identities; invocation with typed authenticated arguments preserves authenticated Core membership of representable final stored values.",
+      "boundary": "Plans may select a subset or repeat entries; source table completeness, argument expression evaluation, globals, streams and Rust loading remain open. Scheme-function membership is class-erased."
     }
   ],
   "artifact_certificates": [
