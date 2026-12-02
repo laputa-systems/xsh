@@ -2547,6 +2547,14 @@ outside the model. The shared Rust selector has a finite comparison with the
 model; this is conformance evidence, not universal Rust refinement. CLEAN-ORDER,
 CLEAN-ONCE and CLEAN-ERROR remain planned.
 
+For source `defer` and `errdefer`, the Core evaluator keeps the newest
+registration at the head of its stack. The selector indexes the same stack
+in registration order. `runDeferred_at_selected_cursor` proves that starting
+Core evaluation at the selected entry yields the same outcome, accounting
+for one fuel step per skipped entry. This holds for every Core exit state
+and every stack length, including when no action is due. Managed releases
+and the Rust frame scheduler still require separate correspondence proofs.
+
 From the repository root, generate and compare all stacks of at most four
 actions over three kinds and three outcomes, with both initial flags:
 

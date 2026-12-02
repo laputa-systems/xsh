@@ -3830,6 +3830,15 @@
       "boundary": "The event model assumes a monotone clock, contained disjoint opaque intervals, nonempty merged worker paths and no u64 saturation. It does not model per-site accumulators, allocation counters, stage timing or Rust refinement."
     },
     {
+      "id": "fragment.Xsh.Proofs.Core.DeferredSelection.runDeferred_at_selected_cursor",
+      "module": "Xsh.Proofs.Core.DeferredSelection",
+      "declaration": "Xsh.Proofs.Core.DeferredSelection.runDeferred_at_selected_cursor",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "On any source defer and errdefer stack, skipping to the cleanup selector's cursor yields the same Core runDeferred execution with one fuel step accounted for per skipped entry. Outcome annotations may vary arbitrarily.",
+      "boundary": "Covers a dispatch on the current Core exit state. Managed release, cancellation, forced failure priority and correspondence to Rust frame execution remain open."
+    },
+    {
       "id": "fragment.Xsh.Core.CleanupUnwind.outcome_conserves",
       "module": "Xsh.Core.CleanupUnwind",
       "declaration": "Xsh.Core.CleanupUnwind.outcome_conserves",
