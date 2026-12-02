@@ -299,8 +299,8 @@ module reused from the evaluator cache is not initialized again. Totals are lowe
 bounds when a selected trace is incomplete or missing. The JSON field
 `unobserved_children_possible` is always true: observed test and child traces
 contribute evidence, but an untraced child or a child killed before writing its
-trace cannot be ruled out. `test_collection` describes each test's own trace;
-it does not certify that every child was observed.
+trace cannot be ruled out. A truncated observed child trace marks its test
+incomplete; the status does not certify that every child was observed.
 
 Fused scanner loops report their entire source span as executed once per fused node run.
 Branch points within that span are reported as `fused`, neither taken nor not
@@ -385,7 +385,7 @@ files. It does not format; run `xsht fmt` afterwards. See
 Run `xsht profile --json profile.json --folded profile.folded script.xsh -- arg`
 to collect call attribution. The command prints sites ordered by exclusive time
 and preserves the script's output. `--json` writes a report in the
-`xsht-profile/1` format. `--folded` writes stack paths and exclusive nanoseconds. The report labels its largest-inclusive-child walk as a dominant aggregate stack. It is not a causal critical path. At a parallel stage, the walk ends at the worker with the largest start-delay-plus-wall-time; worker frame paths are not separated by worker. JSON retains the `critical_path` array for existing consumers and adds `critical_path_kind: "dominant-aggregate-stack"`.
+`xsht-profile/1` format. `--quiet` suppresses the human profile summary while preserving script output and requested reports; it cannot be used with `--compare`. `--folded` writes stack paths and exclusive nanoseconds. The report labels its largest-inclusive-child walk as a dominant aggregate stack. It is not a causal critical path. At a parallel stage, the walk ends at the worker with the largest start-delay-plus-wall-time; worker frame paths are not separated by worker. JSON retains the `critical_path` array for existing consumers and adds `critical_path_kind: "dominant-aggregate-stack"`.
 
 `stages` reports each observed parallel stage's executions, items, workers, per-worker item counts and timings, critical time, busy-time imbalance, parent setup, spawn and wait, and buffered result count. Parent setup runs from after the input-size pass to scope entry; spawn runs through the last worker spawn; wait covers the rest of the scope. Times are nanoseconds. Repeated executions sum counts and worker timings; critical time is the maximum. Worker setup starts at thread entry; per-worker slot cloning is included in parent spawn. `buffered_bytes` and `input_bytes` sum per-item structural retained-size estimates, and `buffered_item_max_bytes` is the largest result estimate. Repeated executions sum the totals and take the maximum item size. Each item walk counts shared Arc payloads once, but sharing across items is counted separately. Strings and byte views count their entire backing payload; vectors count capacity, maps and sets count entry storage and nested values, and scalars count zero. The estimate excludes allocator metadata, B-tree node overhead, Arc headers, and opaque resource internals; it is not allocator-exact or RSS. `worker_alloc_peak_bytes` is the maximum thread-local allocation pressure for each worker slot across executions, not RSS or a concurrent live total. Cross-thread frees debit the freeing thread, not the allocating site. `unobserved` lists remaining gaps. Parallel worker timings overlap and must not be added to parent time.
 A dynamic module initializer retains its call stack beneath its `module-init` site,
