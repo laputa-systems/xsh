@@ -4183,6 +4183,15 @@
       "boundary": "The identity bijection preserves names, scopes, substitutions, direct facts and call incidences. Establishing that source declaration and import reordering produces such graphs remains open."
     },
     {
+      "id": "fragment.Xsh.Semantics.Effects.ModuleOrder.reordered_imports_and_publication_agree",
+      "module": "Xsh.Effects.ModuleOrder",
+      "declaration": "Xsh.Semantics.Effects.ModuleOrder.reordered_imports_and_publication_agree",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every complete publication of checked modules yields the same per-module results under independent permutations of resolved imports and any dependency-first module visitation.",
+      "boundary": "Each module reads only the results of named imports in its dependency list. Resolving source aliases, collecting declaration bodies and proving that Rust checks exactly those dependencies remain open."
+    },
+    {
       "id": "fragment.Xsh.Semantics.Effects.RecursiveSymbolic.recursive_known_least",
       "module": "Xsh.Effects.RecursiveSymbolic",
       "declaration": "Xsh.Semantics.Effects.RecursiveSymbolic.recursive_known_least",
