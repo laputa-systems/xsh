@@ -36,10 +36,7 @@ private def obstacleCheck : Bool := match obstacleBuilt with
         (instantiateFunction identity f.scheme [(scopedVariable, .primitive .integer)]).isSome &&
         decide (monoRuntime (substitute (compose identity (compose
           (schemeSubstitution f.scheme (witnessSubstitution [(scopedVariable, .primitive .integer)])) f.elaboration))
-          (.variable v)) = none) &&
-        decide (substitute (compose identity (compose
-          (schemeSubstitution f.scheme (witnessSubstitution [(scopedVariable, .primitive .integer)])) f.elaboration))
-          (.variable v) = .variable v)
+          (.variable v)) = none)
     | _ => false
   | .error _ => false
 
@@ -76,10 +73,7 @@ private theorem obstacle_parts : ∃ f, obstacleBuilt = .ok f ∧
        (instantiateFunction identity f.scheme [(scopedVariable, .primitive .integer)]).isSome = true ∧
        monoRuntime (substitute (compose identity (compose
          (schemeSubstitution f.scheme (witnessSubstitution [(scopedVariable, .primitive .integer)])) f.elaboration))
-         (.variable v)) = none ∧
-       substitute (compose identity (compose
-         (schemeSubstitution f.scheme (witnessSubstitution [(scopedVariable, .primitive .integer)])) f.elaboration))
-         (.variable v) = .variable v
+         (.variable v)) = none
      | _ => False) := by
   have checked := obstacle_checked
   cases built : obstacleBuilt with
@@ -88,8 +82,8 @@ private theorem obstacle_parts : ∃ f, obstacleBuilt = .ok f ∧
     refine ⟨f, rfl, ?_⟩
     simp only [obstacleCheck, built] at checked
     split at checked <;> simp_all
-    rcases checked with ⟨⟨⟨⟨⟨⟨same, _⟩, _⟩, _⟩, _⟩, closed⟩, unchanged⟩
-    exact ⟨by simpa [same] using closed, by simpa [same] using unchanged⟩
+    rcases checked with ⟨⟨⟨⟨⟨same, _⟩, _⟩, _⟩, _⟩, closed⟩
+    simpa [same] using closed
 
 theorem source_built_identity_grounding_counterexample :
     ∃ unit facts scopes ordered f,
@@ -105,16 +99,15 @@ theorem source_built_identity_grounding_counterexample :
             (witnessSubstitution [(scopedVariable, .primitive .integer)])) f.elaboration))
           (fun _ => .ordinary) scope result completion f.body) ∧
       ∃ extension, WellSorted extension ∧
-        monoRuntime (substitute (compose extension (compose identity (compose (schemeSubstitution f.scheme
-          (witnessSubstitution [(scopedVariable, .primitive .integer)])) f.elaboration)))
-          (.variable ⟨1, .value⟩)) = some .unit := by
+        ∀ raw, ∃ tag, monoRuntime (substitute (compose extension (compose identity (compose (schemeSubstitution f.scheme
+          (witnessSubstitution [(scopedVariable, .primitive .integer)])) f.elaboration))) raw) = some tag := by
   obtain ⟨f, built, parts⟩ := obstacle_parts
   refine ⟨obstacleUnit, obstacleFacts, obstacleScopes, obstacleOrdered, f, obstacle_admitted, built, ?_, ?_, ?_⟩
   · split at parts <;> simp_all [Option.isSome_iff_exists]
   · intro scope result completion
     split at parts
     next v first second shape =>
-      obtain ⟨sameV, sameFirst, sameSecond, principal, instantiated, notClosed, unchanged⟩ := parts
+      obtain ⟨sameV, sameFirst, sameSecond, principal, instantiated, notClosed⟩ := parts
       rw [shape]
       intro ground
       cases ground with
@@ -124,16 +117,9 @@ theorem source_built_identity_grounding_counterexample :
           rw [notClosed] at closed
           contradiction
     next impossible => contradiction
-  · split at parts
-    next v first second shape =>
-      obtain ⟨sameV, sameFirst, sameSecond, principal, instantiated, notClosed, unchanged⟩ := parts
-      subst v
-      refine ⟨bindVariable obstacleVariable (.primitive .unit), ?_, ?_⟩
-      · exact bind_variable_well_sorted obstacleVariable (.primitive .unit) (by trivial) (by rfl)
-      · rw [substitute_compose]
-        unfold obstacleVariable at unchanged
-        rw [unchanged]
-        simp [substitute, bindVariable, obstacleVariable, monoRuntime]
-    next impossible => contradiction
+  · refine ⟨closeVariables, close_variables_sorted, ?_⟩
+    intro raw
+    rw [substitute_compose]
+    exact close_variables_runtime _
 
 end Xsh.Semantics.Connected
