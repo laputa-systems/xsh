@@ -15071,6 +15071,24 @@
       "boundary": "Covers the connected machine's own value and type world through an explicit embedding. Connected nominal types over non-record bases and row or argument sorts have no Core image. Connected rejections are not Core rejections, because Core record membership is wider. It establishes no Rust correspondence and closes no full-core obligation. The callable contract decision is noncomputable and uses classical proposition decidability."
     },
     {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.execution_preserves_stored_instantiated_member",
+      "module": "Xsh.Semantics.Connected.AuthenticatedMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.execution_preserves_stored_instantiated_member",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "After every typed connected execution, each final store cell containing an instantiated callable belongs to its embedded signature in a world whose callable contracts require the function table and the existing callable authenticity invariant.",
+      "boundary": "Top-level instantiated callables only. The existing store guard still uses the original bridge world; nested structural membership, stream contracts and Rust correspondence remain open. TYPE-MEMBER stays planned."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.source_certified_instantiation_member",
+      "module": "Xsh.Semantics.Connected.AuthenticatedMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.source_certified_instantiation_member",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An accepted scoped source certificate and an instantiated function in a connected function table give authenticated callable membership and a body typed at every solution of the certified scheme.",
+      "boundary": "The source declaration and the equality of the loaded function's body and scheme to the certificate are supplied premises. This establishes no general source-to-machine loading or Rust correspondence and closes no full-core obligation."
+    },
+    {
       "id": "fragment.Xsh.Semantics.Connected.has_type_iff_compatible",
       "module": "Xsh.Semantics.Connected.Values",
       "declaration": "Xsh.Semantics.Connected.has_type_iff_compatible",

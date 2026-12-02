@@ -323,6 +323,18 @@ Core record membership is wider than the connected check, so a connected
 rejection is not a Core rejection. The bridge is a fragment root, not a
 full-core obligation.
 
+[`Semantics/Connected/AuthenticatedMembership.lean`](Xsh/Semantics/Connected/AuthenticatedMembership.lean)
+also checks instantiated callable membership against the connected machine's
+function table. For every typed execution, an instantiated callable held in a
+final store cell is a member of its embedded signature in that authenticated
+world. Its contract requires the existing `ValueCallables` invariant, including
+the function-table lookup and scheme instantiation. A separate theorem combines
+an accepted scoped source certificate with membership when the loaded function's
+scheme and body are supplied equal to the certified ones. That association is a
+premise, not established by the theorem. The store's own guard still uses the
+original bridge world; nested structural membership, streams and Rust
+correspondence remain open. TYPE-MEMBER remains planned.
+
 The `environments_and_typed_stores` fragment root is in
 [`Proofs/Core/Env.lean`](Xsh/Proofs/Core/Env.lean). It quantifies over every
 Core world, type and value: lexical and activation resolution, captures, the
