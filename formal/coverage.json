@@ -16113,6 +16113,15 @@
       "status": "fragment",
       "scope": "For the admitted mixed projection source and decoded checker facts, constructs and checks both source function entries and the initial stored callee, covers the two source function identities, and executes the constructed machine to return 7 while preserving stored instantiated-function contracts.",
       "boundary": "The caller is a no-argument function with a single literal-argument call; the callee constructor requires field and qualified-body facts plus a derivation. General whole-program table construction, arbitrary source expressions, authenticated Core store membership for this machine, and Rust execution correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.admitted_source_field_caller_store_membership",
+      "module": "Xsh.Semantics.Connected.SourceFieldMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.admitted_source_field_caller_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For the constructed mixed field-caller source machine, every representable value in its initial and final stores has authenticated Core membership; scheme and nested callable values are authenticated against the constructed function table.",
+      "boundary": "This is the connected mixed source execution with a single checked literal-argument caller and generic field callee, not every typed execution. Scheme-function Core membership is erased to the procedure class; scheme authenticity is carried separately by the store-callables invariant. Rust execution correspondence remains open."
     }
   ],
   "artifact_certificates": [

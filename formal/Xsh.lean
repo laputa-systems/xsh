@@ -232,6 +232,7 @@ import Xsh.Semantics.Connected.CompleteSourceTable
 import Xsh.Semantics.Connected.MixedProjectionExecution
 import Xsh.Semantics.Connected.SourceCallerExecution
 import Xsh.Semantics.Connected.SourceFieldTable
+import Xsh.Semantics.Connected.SourceFieldMembership
 import Xsh.Semantics.Connected.SafetyDerivedInvocationFixture
 import Xsh.Typing.Connected.ExpectedConstructors
 import Xsh.Conformance.Connected.RawResult
