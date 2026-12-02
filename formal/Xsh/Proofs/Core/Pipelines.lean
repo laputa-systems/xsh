@@ -938,6 +938,7 @@ end Xsh.Proofs.Core.Extrema
 namespace Xsh.Proofs.Core.ExtremaLive
 
 open Xsh.Values Xsh.Core Xsh.Semantics.CoreControl Xsh.Semantics.CoreEval
+open Xsh.Semantics.Environments Xsh.Semantics.CoreStatements Xsh.Semantics.CoreWorld
 open Xsh.Proofs.Core.Control.Witness Xsh.Proofs.Core.Scripts.Witness Xsh.Proofs.Core.Callables.Witness
 open Xsh.Proofs.Core.Producers.Witness Xsh.Proofs.Core.Pipelines.Witness Xsh.Proofs.Core.Env.Witness
 
@@ -1130,6 +1131,129 @@ theorem bounded_take_preserves_source_failure_precedence :
     liveTrace (runScript liveMachine 90 fullStart (boundedFailureScript false)) = some [8, 7] ∧
     liveError (runScript liveMachine 90 fullStart (boundedFailureScript true)) = some (true, "later") ∧
     liveTrace (runScript liveMachine 90 fullStart (boundedFailureScript true)) = some [8, 7] := by
+  decide +kernel
+
+
+private def nestedWorld : World Unit Nat Unit where
+  membership := {
+    entryFields := fun _ => []
+    stream := fun _ _ => False
+    callable := fun _ _ => False
+    scheme := fun _ _ => False
+    generic := fun _ _ => False
+  }
+  references := fun _ => True
+
+private def nestedMessage (text : String) : Value Unit Nat Unit := .scalar (.string text)
+
+private def nestedContext : Context Unit Nat Unit where
+  literals := liveMachine.context.literals
+  errors := {
+    integer := fun _ => nestedMessage "integer"
+    duration := fun _ => nestedMessage "duration"
+    indexOutOfRange := nestedMessage "index-out-of-range"
+    missingField := nestedMessage "missing-field"
+    mapMissing := nestedMessage "missing-key"
+    bitset := nestedMessage "bitset"
+    floatConversion := nestedMessage "float-conversion"
+    parseFloat := nestedMessage "parse-float"
+    matchNoArm := nestedMessage "match-no-arm"
+    streamEmpty := nestedMessage "stream was empty"
+    listGet := fun _ => nestedMessage "list-get"
+    mapGet := fun _ => nestedMessage "map-get"
+    textByteSlice := nestedMessage
+    described := fun _ => nestedMessage
+  }
+  policy := liveMachine.context.policy
+  spelling := liveMachine.context.spelling
+  functions := fun _ => none
+  sameDeclaration := fun _ _ => true
+  sameIdentity := fun a b => a == b
+  sameSource := fun _ _ => true
+
+private def nestedMachine : Machine nestedWorld where
+  context := nestedContext
+  decisions := {
+    contracts := {
+      stream := fun _ _ => isFalse (fun ⟨_, held, _⟩ => held)
+      callable := fun _ _ => isFalse (fun ⟨_, held, _⟩ => held)
+      scheme := fun _ _ => instDecidableFalse
+      generic := fun _ _ => instDecidableFalse
+    }
+    references := fun _ => instDecidableTrue
+  }
+  raises := {
+    indexOutOfRange := nestedMessage "index-out-of-range"
+    missingKey := nestedMessage "missing-key"
+    schema := nestedMessage "schema"
+    nulArgv := nestedMessage "nul-argv"
+  }
+  operate := operate nestedContext (fun _ _ _ => .error (nestedMessage "unexpected operator"))
+  resolution := Xsh.Proofs.Core.Control.canonicalResolution {
+    spelling := nestedContext.spelling
+    evaluate := fun _ store _ => .error (.runtime (.scalar .null), store)
+    selector := fun _ store _ _ => .error (.runtime (.scalar .null), store)
+    declaration := fun _ _ => none
+    argv := fun _ => none
+  } fun _ _ => some (.primitive .any)
+  assertion := fun value => value.getD (nestedMessage "assertion")
+  activationStep := 1
+  conversion := fun _ _ => none
+  typeOf := fun _ => none
+  resultSubject := fun _ _ => true
+  callableReference := fun _ => ⟨0⟩
+  callableCell := fun _ => none
+  declarations := []
+  identity := fun _ => ()
+  argumentError := fun _ _ _ => nestedMessage "argument"
+  uninitialized := fun _ => nestedMessage "uninitialized"
+  enums := ⟨fun _ => none⟩
+  schemaFamily := ()
+  exitStatus := nestedMessage "exit-status"
+  retryClock := fun _ => 0
+  streamReference := fun index => ⟨index⟩
+  streamIndex := fun reference => some reference.identity
+  hostEnvironment := fun _ => none
+  envMissing := nestedMessage
+  invalidUtf8 := nestedMessage
+  startDirectory := liveMachine.startDirectory
+  directoryError := fun _ => none
+
+private def nestedStart : Frame nestedWorld :=
+  Frame.ofScope ⟨emptyLexicalEnvironment, []⟩ (fun _ => none) [] none ⟨0, [], none⟩
+
+private def nestedExtrema (ending : List Xsh.Syntax.PipeStage) : List Xsh.Syntax.Statement :=
+  [.binding .var (.name traceVar) none (.list []),
+   .functionDef .stream producerName [] none none
+     [.defer .exit (.valueBlock [note "2"]), .yield nanExpr, note "8", .yield zeroFloat] none false,
+   .functionDef .stream outerFn [] none none
+     [.defer .exit (.valueBlock [note "7"]), .yieldDelegate (.call (ident producerName) []), note "1"] none false,
+   letOf closingVar (.structuredPipeline (.call (ident outerFn) []) ending)]
+
+private def nestedOutcome (keyedEnding : Bool) : Option (String × List Int × List Bool) :=
+  match runScript nestedMachine 90 nestedStart (nestedExtrema
+    (if keyedEnding then
+      [.stream .reduceBy [.named minName (.literal (.bool true))]
+        (some ([], [note "1", .expression (keyed (.literal (.string "all")) .item)]))]
+    else [.stream .min [] none])) with
+  | .failed (.runtime (.scalar (.string message))) frame => do
+    let cell ← (frame.environment.cellOf traceVar).toOption
+    let stored ← frame.store cell
+    match stored.contents.value with
+    | .list values =>
+      let trace ← values.mapM fun
+        | .scalar (.integer value) => some value.val
+        | _ => none
+      let pending := frame.streams.map fun
+        | .pending _ _ => true
+        | _ => false
+      some (message, trace, pending)
+    | _ => none
+  | _ => none
+
+theorem nested_delegation_closes_both_producers_before_resuming :
+    nestedOutcome false = some ("min/max cannot order NaN", [2, 7], [false, false]) ∧
+    nestedOutcome true = some ("min/max cannot order NaN", [1, 2, 7], [false, false]) := by
   decide +kernel
 
 

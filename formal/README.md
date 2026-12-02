@@ -1310,8 +1310,11 @@ at its bound before the terminal or keyed reduction runs. A model record has
 one retained field order. The runtime's map and vector representations can
 validate multiple invalid fields in different orders. The model does not determine the runtime's
 first error in that case. The model assumes record field names are unique.
-The live witnesses cover delegated lists. They do not establish nested stream
-delegation, which requires a witness machine with distinct stream identities.
+The live witnesses cover delegated lists and nested streams with distinct
+creation identities. In the nested terminal and keyed NaN cases the child
+defer runs before the parent defer. Neither producer resumes after its yield
+or remains pending. A native regression checks the same cleanup order and
+the keyed callback's position before cleanup.
 
 The `parameters_and_maps` fragment root adds default and rest parameters
 (SPEC 9.2: defaults "are evaluated in the callee's declaration scope, cannot
