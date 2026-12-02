@@ -389,17 +389,20 @@ class CoreBenchTests(unittest.TestCase):
 
     def test_a_run_counts_only_when_stdout_matches_the_oracle(self):
         workload = core_cases.Workload('core-wc-small', 'byte-stream', 'small', self.root / 'script.xsh', (), b'ok\n', 0)
-        sample = core_bench.measure(self.fake_xsh('ok\\n'), workload, False)
+        sample = core_bench.measure(self.fake_xsh('ok\\n'), workload, self.root)
         self.assertIsNone(sample.cycles)
         self.assertGreater(sample.wall, 0)
         with self.assertRaisesRegex(ValueError, 'differs from the oracle'):
-            core_bench.measure(self.fake_xsh('no\\n'), workload, False)
+            core_bench.measure(self.fake_xsh('no\\n'), workload, self.root)
 
-    def test_perf_output_must_name_exactly_one_cycle_count(self):
-        self.assertEqual(core_bench.parse_cycles('ok\n1234,,cycles:u,1000,100.00,,\n'), 1234)
-        for stderr in ('', '<not counted>,,cycles:u,0,0.00,,\n'):
-            with self.subTest(stderr=stderr), self.assertRaisesRegex(RuntimeError, 'cycles:u'):
-                core_bench.parse_cycles(stderr)
+    def test_expected_stdout_with_stderr_effect_or_timeout_is_rejected(self):
+        workload = core_cases.Workload('core-wc-small', 'byte-stream', 'small', self.root / 'script.xsh', (), b'ok', 0)
+        for extra in ('printf warning >&2', 'touch unexpected', 'exec sleep 3'):
+            binary = Path(self.fake_xsh('ok'))
+            with binary.open('a') as stream:
+                stream.write(extra + '\n')
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, 'oracle'):
+                core_bench.measure(str(binary), workload, self.root, timeout=0.1)
 
 
 if __name__ == '__main__':
