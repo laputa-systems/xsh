@@ -1896,6 +1896,12 @@ or interval accepts them; an `fp` literal whose text passes the rule with each
 accepted `.require` results are members; and no view reaches a validated type
 from anything else. Constants and field defaults use the same judgments.
 
+For every pair of native paths, `Intro.strip_prefix_introduction` classifies
+the Core method result. Success retains the exact remainder bytes and proves
+`RelPath` membership. The three error cases distinguish an empty prefix,
+a component mismatch and an invalid relative remainder. The native regression
+`test_strip_prefix_returns_a_rel_path_or_fails` exercises these outcomes.
+
 Allocation now uses one generic typed-cell operation in
 [`Semantics/Environments.lean`](Xsh/Semantics/Environments.lean). Both the
 connected execution machine and shared-value store consume it. General laws
