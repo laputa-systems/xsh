@@ -2334,14 +2334,23 @@ dependencies = [
 name = "xsh-archive"
 version = "0.0.1"
 dependencies = [
- "bzip2",
  "flate2",
- "liblzma",
  "lzma-rust2",
  "rawzip",
  "tar",
  "tempfile",
+ "xsh-codec",
  "xsh-root",
+]
+
+[[package]]
+name = "xsh-codec"
+version = "0.0.1"
+dependencies = [
+ "bzip2",
+ "flate2",
+ "liblzma",
+ "lzma-rust2",
  "zstd",
 ]
 
