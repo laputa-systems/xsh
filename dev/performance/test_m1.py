@@ -81,6 +81,15 @@ class EvaluateTest(unittest.TestCase):
                 data['stages'][0][field] = value
                 self.assertTrue(evaluate([run()], [run()], [data]))
 
+    def test_profiler_suffix_must_match_json_without_hiding_workload_output(self):
+        data = report()
+        suffix = m1.profile_suffix(data)
+        self.assertEqual(m1.evaluate([run()], [run(stdout=SUMMARY + suffix)], [data]), [])
+        for observed in (SUMMARY + 'extra\n' + suffix, SUMMARY + suffix + 'extra\n',
+                         SUMMARY + suffix.replace('profile: complete: true', 'profile: complete: false')):
+            with self.subTest(observed=observed):
+                self.assertTrue(m1.evaluate([run()], [run(stdout=observed)], [data]))
+
     def test_every_pair_checks_complete_stdout(self):
         failures = evaluate([run(), run()], [run(), run(stdout=SUMMARY + 'unexpected\n')],
                             [report(), report()])
