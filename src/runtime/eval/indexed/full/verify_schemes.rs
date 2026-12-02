@@ -6940,8 +6940,15 @@ pub(super) fn invocation_callable_type(
             let scheme = store.scheme(id)?;
             let parameters = bounded(scheme.params, &store.scheme_params, "prepared callable parameter range is invalid")?;
             let physical = bounded(function.params, &store.params, "prepared callable physical parameter range is invalid")?;
-            if parameters.len() != physical.len() || scheme.return_schema.is_some() || parameters.iter().any(|parameter| parameter.schema.is_some()) {
-                return Err(IrVerifyError::new("prepared callable has no complete runtime signature representation"));
+            if parameters.len() != physical.len() {
+                return Err(IrVerifyError::new("prepared callable parameter layout is inconsistent"));
+            }
+            for schema in scheme.return_schema.into_iter().chain(parameters.iter().filter_map(|parameter| parameter.schema)) {
+                let expectation = decode_schema_with(store, schema, &mut budget, 0, &mut |ty, budget|
+                    instantiate_bound_type(store, ty, substitution, budget, 0).map(SchemeType::Ground))?;
+                if !expectation.is_vacuous() {
+                    return Err(IrVerifyError::new("prepared callable has no complete runtime signature representation"));
+                }
             }
             budget.charge(parameters.len())?;
             let params = parameters.iter().zip(physical).map(|(parameter, physical)| {
