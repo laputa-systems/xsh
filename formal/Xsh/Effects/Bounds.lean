@@ -297,6 +297,7 @@ end Xsh.Semantics.Effects.Bounds
 
 namespace Xsh.Effects.Bounds
 
+open Xsh.Syntax (Effect)
 open Xsh.Core (EffectBound)
 open Xsh.Semantics.Effects
 open Xsh.Semantics.Effects.Bounds
