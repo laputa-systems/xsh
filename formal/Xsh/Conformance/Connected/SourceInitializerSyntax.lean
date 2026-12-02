@@ -27,8 +27,11 @@ mutual
     | [] => true
     | (condition, value) :: rest => expressionPureSyntax condition && expressionPureSyntax value && branchesPureSyntax rest
   def expressionBodyPureSyntax : List Statement → Bool
-    | [.tailName _] => true
-    | [.expression value] => expressionPureSyntax value
+    | [statement] => expressionArmPureSyntax statement
+    | _ => false
+  def expressionArmPureSyntax : Statement → Bool
+    | .tailName _ => true
+    | .expression value => expressionPureSyntax value
     | _ => false
 end
 
@@ -237,15 +240,22 @@ theorem expression_parser_invariant (fuel : Nat) : ExpressionParserInvariant fue
               · simp [closed, comma] at accepted
 mutual
   def sourceStatementInitializersSafe : Statement → Bool
-    | .binding _ _ _ value | .assign _ _ value | .returnValue (some value) => expressionPureSyntax value
+    | .binding _ _ _ value | .assign _ _ value => expressionPureSyntax value
+    | .returnValue value => sourceOptionalExpressionSafe value
     | .tailName _ => true
-    | .expression value => expressionPureSyntax value || match value with
-        | .valueBlock body => sourceBlockInitializersSafe body
-        | _ => false
-    | .ifStmt branches otherwise => sourceStatementBranchesSafe branches &&
-        match otherwise with | some body => sourceBlockInitializersSafe body | none => true
+    | .expression value => sourceEvaluatedInitializersSafe value
+    | .ifStmt branches otherwise => sourceStatementBranchesSafe branches && sourceOptionalBlockSafe otherwise
     | .assert condition _ => expressionPureSyntax condition
     | _ => false
+  def sourceOptionalExpressionSafe : Option Expr → Bool
+    | some value => expressionPureSyntax value
+    | none => false
+  def sourceEvaluatedInitializersSafe : Expr → Bool
+    | .valueBlock body => expressionPureSyntax (.valueBlock body) || sourceBlockInitializersSafe body
+    | value => expressionPureSyntax value
+  def sourceOptionalBlockSafe : Option (List Statement) → Bool
+    | some body => sourceBlockInitializersSafe body
+    | none => true
   def sourceBlockInitializersSafe : List Statement → Bool
     | [] => true
     | statement :: rest => sourceStatementInitializersSafe statement && sourceBlockInitializersSafe rest
@@ -257,7 +267,7 @@ end
 
 theorem pure_expression_statement_safe (expression : Expr) (safe : expressionPureSyntax expression = true) :
     sourceStatementInitializersSafe (.expression expression) = true := by
-  cases expression <;> simp [sourceStatementInitializersSafe, expressionPureSyntax] at * <;> first | exact safe | exact Or.inl safe
+  cases expression <;> simp [sourceStatementInitializersSafe, sourceEvaluatedInitializersSafe, expressionPureSyntax] at * <;> first | exact safe | exact Or.inl safe
 
 def StatementParserInvariant (fuel : Nat) : Prop :=
   (∀ names tokens parsed, parseStatement fuel names tokens = .ok parsed →
@@ -377,7 +387,7 @@ theorem parse_statement_part_safe_of_block (fuel : Nat)
                   | nil =>
                     simp at checked
                     subst parsed
-                    simp [sourceStatementInitializersSafe, sourceStatementBranchesSafe, conditionSafe, yesSafe]
+                    simp [sourceStatementInitializersSafe, sourceStatementBranchesSafe, sourceOptionalBlockSafe, conditionSafe, yesSafe]
                   | cons next suffix =>
                     simp at checked
                     by_cases hasElse : next.kind = .word "else"
@@ -386,10 +396,10 @@ theorem parse_statement_part_safe_of_block (fuel : Nat)
                         afterNo, noParsed, same⟩ := checked
                       subst parsed
                       have noSafe := blockSafe names afterElseOpen noBody noNodes noStatements noRegions noClose afterNo noParsed
-                      simp [sourceStatementInitializersSafe, sourceStatementBranchesSafe, conditionSafe, yesSafe, noSafe]
+                      simp [sourceStatementInitializersSafe, sourceStatementBranchesSafe, sourceOptionalBlockSafe, conditionSafe, yesSafe, noSafe]
                     · simp [hasElse] at checked
                       subst parsed
-                      simp [sourceStatementInitializersSafe, sourceStatementBranchesSafe, conditionSafe, yesSafe]
+                      simp [sourceStatementInitializersSafe, sourceStatementBranchesSafe, sourceOptionalBlockSafe, conditionSafe, yesSafe]
                 · simp [isLet, isVar, isReturn, isAssert, isIf] at accepted
                   split at accepted
                   next effects last openToken afterOpen region =>
@@ -397,7 +407,7 @@ theorem parse_statement_part_safe_of_block (fuel : Nat)
                     obtain ⟨body, bodyNodes, bodyStatements, regions, close, suffix, blockParsed, same⟩ := accepted
                     subst parsed
                     have safe := blockSafe names afterOpen body bodyNodes bodyStatements regions close suffix blockParsed
-                    simp [sourceStatementInitializersSafe, safe]
+                    simp [sourceStatementInitializersSafe, sourceEvaluatedInitializersSafe, safe]
                   next region =>
                     cases rest with
                     | nil => simp [throwThe, MonadExceptOf.throw] at accepted
