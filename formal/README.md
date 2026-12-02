@@ -1744,6 +1744,42 @@ and cell facts learned from passing tests stay sound because assignment forgets
 the assigned cell's fact. The witness shows that retaining a `NonEmpty` fact
 after assigning `[]` is unsound.
 
+[`Validation/Core/NarrowPaths.lean`](Xsh/Validation/Core/NarrowPaths.lean)
+extends that result to Core field paths. A committed Core path assignment
+preserves facts about disjoint projections, including when its path also
+contains an index or map key. The checker-shaped invalidation is more
+conservative: an index or more than 128 fields invalidates the whole binding.
+A theorem connects a completed modeled source assignment to this invalidation:
+it derives the resolved cell and selector shape from the existing source
+statement semantics. It assumes index-selector oracles return index or key
+selectors and facts remain sound after evaluating selectors and the right side.
+Any sequence of committed Core writes preserves facts invalidated in advance
+for every checker path that the sequence writes; a separate result handles
+arbitrary effects that leave all non-invalidated cells unchanged. The `!`,
+`and`, and `or` fact combinations are sound for their corresponding Boolean
+outcomes, with the 128-fact union limit. For a write on the right side of a
+short-circuit expression, the composition theorem first retains the left
+facts that survive that write.
+
+The revision-stamp model includes the 128-entry mutation-history reset and
+the exhausted `u64` case. For any initially sound fact, if the model accepts
+its saved stamp after a sequence of the corresponding same-binding writes,
+the fact still holds in the resulting Core store. The modeled branch join
+derives its invalidation paths from the mutation history, falling back to the
+whole binding when the history was compacted past the snapshot or exhausted;
+facts it retains stay sound after the corresponding writes. In the checker, reaching
+the maximum revision now invalidates saved facts and treats later mutation
+history as a whole-binding write; otherwise saturation could retain a stale
+fact. The proof assumes the modeled stamp updates cover the actual writes;
+it does not extract or verify the Rust implementation.
+
+These results do not prove that the checker finds every write, that its
+Boolean aliases and stamps are connected to these modeled facts, that the
+source evaluator meets the index and staged-fact premises, or that Core execution
+matches the constant evaluator, interpreter, or compiled store. Loop, retry,
+call and deferred-block analysis still need those links. VAL-NARROW remains
+planned.
+
 VAL-REQUIRE is closed by `recursive_require` in
 [`Validation/Core/Require.lean`](Xsh/Validation/Core/Require.lean), over every
 Core type, value and world, for `.require`, `.require_exact` and
