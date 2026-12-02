@@ -156,10 +156,13 @@ for route in dump.routes {
 
 test test_linux_run_in_namespaces_maps_the_caller_to_root { |ctx|
   guard require_user_namespaces() else { return }
-  let ran = probe(ctx, "id -u; cat /proc/self/uid_map | tr -s ' '", ["user"])?
+  let ran = probe(ctx, "id -u; cat /proc/self/uid_map", ["user"])?
   assert ran.status == 0
   let outer = unix.id()?.uid
-  assert ran.stdout == f"0\n 0 {outer} 1\n", ran.stdout
+  let lines = ran.stdout.lines().collect()
+  assert lines.len() == 2, ran.stdout
+  assert lines[0] == "0", ran.stdout
+  assert lines[1].fields() == ["0", f"{outer}", "1"], ran.stdout
 }
 
 test test_linux_run_in_namespaces_unshares_each_kind { |ctx|
