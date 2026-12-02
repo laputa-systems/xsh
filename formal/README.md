@@ -268,7 +268,12 @@ rules for direct and inherited effects, parameter masks, captured errors, and
 inherited or newly introduced unknown reasons. Complete passes reach that
 solution by a finite bound. An earlier unchanged pass yields the same answer.
 The bound counts possible diagnostic chains and serves as a termination proof.
-The implementation stops on an unchanged pass.
+The implementation stops on an unchanged pass. The selected unknown diagnostic
+has a finite derivation from a direct reason, an imported diagnostic or an
+active unknown argument. Local calls prepend the callee to that derivation.
+The solver returns the shortest such chain and breaks ties lexicographically.
+It returns no diagnostic exactly when there is no derivation. Source locations
+and known-effect clause violations remain outside this theorem.
 
 A checked example introduces an unknown reason on the second pass while
 retaining a time effect. Removing the forwarding edge changes both results.
