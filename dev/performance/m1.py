@@ -48,8 +48,10 @@ def evaluate(plain, profiled, reports):
         summaries = summary_lines(baseline.stdout)
         if len(summaries) != 1 or summaries != summary_lines(observed.stdout):
             failures.append('profiled summary differs from the plain run')
-        if baseline.stdout != observed.stdout:
+        if not observed.stdout.startswith(baseline.stdout):
             failures.append('profiled stdout differs from the plain run')
+        elif not profile_failures(report) and observed.stdout[len(baseline.stdout):] != profile_suffix(report):
+            failures.append('profiled stdout differs from the plain run or profile report')
         if Counter(baseline.stderr.splitlines(keepends=True)) != Counter(observed.stderr.splitlines(keepends=True)):
             failures.append('profiled progress lines differ from the plain run')
         failures.extend(profile_failures(report))
@@ -131,6 +133,20 @@ def report_details(report, limit):
         rows.append(f"opaque {region['kind']}: {region['wall_ns'] / 1e9:.3f}s over {region['count']}, "
               f"overlapping={region['overlapping']}")
     return rows
+
+
+def profile_suffix(report):
+    rows = [f"profile: complete: {str(report['complete']).lower()}\n",
+            'profile: exclusive ns  calls  site\n']
+    sites = sorted(report['sites'], key=lambda site: site['exclusive_ns'], reverse=True)
+    for site in sites[:20]:
+        rows.append(f"{site['exclusive_ns']:>20} {site['calls']:>6}  {site['name']} {site['file']}:{site['line']}\n")
+    rows.append('profile: critical path\n')
+    for site in report['critical_path']:
+        rows.append(f"  {site['inclusive_ns']} ns {site['kind']} {site['name']} {site['file']}:{site['line']}\n")
+    for stage in report['stages']:
+        rows.append(f"profile: stage {stage['file']}:{stage['line']} imbalance {stage['imbalance']:.2f}\n")
+    return ''.join(rows)
 
 
 def execute(argv, cwd, env):
