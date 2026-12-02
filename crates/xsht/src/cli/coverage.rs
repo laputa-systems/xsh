@@ -1432,12 +1432,12 @@ mod tests {
         let report = output.path().join("coverage.json");
         collector.write_json(report.to_str().unwrap()).unwrap();
         let report = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
-        assert_eq!(report.get("unobserved_children_possible").and_then(JsonValue::as_bool), Some(true));
+        assert_eq!(report.get("unobserved_children_possible").and_then(|value| value.as_bool()), Some(true));
         let statuses = report.get("test_collection").unwrap();
-        assert_eq!(statuses.get("partial").and_then(JsonValue::as_str), Some("incomplete"));
-        assert_eq!(statuses.get("missing").and_then(JsonValue::as_str), Some("missing"));
+        assert_eq!(statuses.get("partial").and_then(|value| value.as_str()), Some("incomplete"));
+        assert_eq!(statuses.get("missing").and_then(|value| value.as_str()), Some("missing"));
         let unavailable = report.get("unavailable_sources").unwrap().as_seq().unwrap();
-        let source = unavailable.iter().find(|source| source.get("file").and_then(JsonValue::as_str) == Some("/missing.xsh")).unwrap();
+        let source = unavailable.iter().find(|source| source.get("file").and_then(|value| value.as_str()) == Some("/missing.xsh")).unwrap();
         let tests = source.get("line_tests").unwrap().get("3").unwrap().as_seq().unwrap();
         assert!(tests.iter().any(|test| test.as_str() == Some("partial")));
     }

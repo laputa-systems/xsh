@@ -2458,10 +2458,10 @@ fn read_nested_coverage_traces(dir: &Path) -> Result<String, String> {
                 file.display()
             )
         })?;
-        output.push_str(&text);
-        if !output.ends_with('\n') {
-            output.push('\n');
+        if text.is_empty() || !text.ends_with('\n') {
+            return Err(format!("truncated nested coverage trace '{}'", file.display()));
         }
+        output.push_str(&text);
     }
     Ok(output)
 }
@@ -2494,6 +2494,17 @@ mod tests {
     use super::{
         Duration, ParallelTestQueue, TestCase, default_test_jobs_for, distinct_cores, format_test_duration,
     };
+
+    #[test]
+    fn nested_coverage_preserves_truncation_across_children() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), "{\"kind\":\"source.file\"}\n").unwrap();
+        std::fs::write(dir.path().join("b"), "{\"kind\":\"source.file\"}\n").unwrap();
+        assert_eq!(super::read_nested_coverage_traces(dir.path()).unwrap().lines().count(), 2);
+        std::fs::write(dir.path().join("a"), "{\"kind\":\"source.file\"}\n{\"kind\":\"source.file\"}").unwrap();
+        let error = super::read_nested_coverage_traces(dir.path()).unwrap_err();
+        assert!(error.contains("truncated"), "{error}");
+    }
 
     fn invalid_case(id: &str) -> TestCase {
         TestCase::Invalid {
