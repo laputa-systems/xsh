@@ -152,7 +152,8 @@ theorem binding_commit_preserves_scope_values (state : Machine) (scope : Scope)
     (cellFresh : state.store ⟨state.activation, binder⟩ = none)
     (ordinary : ordinaryValue value = true)
     (closed : monoRuntime (substitute state.solution raw) = some runtimeType)
-    (typed : HasType runtimeType value) :
+    (typed : HasType runtimeType value)
+    (authentic : instantiatedContractsMatch state.functions value = true) :
     ∃ next, allocate state.store ⟨state.activation, binder⟩
         (if kind = .mutable then .mutable else .immutable) runtimeType value = some next ∧
       Step { state with control := .value value, stack := .bind binder kind runtimeType rest :: state.stack } .internal
@@ -162,7 +163,7 @@ theorem binding_commit_preserves_scope_values (state : Machine) (scope : Scope)
   obtain ⟨next, current, allocated, present, mutable, cellType, cellValue⟩ :=
     allocate_fresh_typed_cell state.store ⟨state.activation, binder⟩
       (if kind = .mutable then .mutable else .immutable) value runtimeType cellFresh typed
-  refine ⟨next, allocated, Step.bindingCommit state binder kind runtimeType value rest next allocated, ?_⟩
+  refine ⟨next, allocated, Step.bindingCommit state binder kind runtimeType value rest next allocated authentic, ?_⟩
   intro sought found foundAt notSchema
   by_cases same : name = sought
   · subst sought
@@ -202,11 +203,12 @@ theorem assignment_commit_preserves_scope_values (state : Machine) (scope : Scop
     (written : write state.store cell value = .accepted next)
     (ordinary : ordinaryValue value = true)
     (closed : monoRuntime (substitute state.solution raw) = some runtimeType)
-    (typed : HasType runtimeType value) :
+    (typed : HasType runtimeType value)
+    (authentic : instantiatedContractsMatch state.functions value = true) :
     Step { state with control := .value value, stack := .assign focus.binder rest :: state.stack } .internal
         { state with control := .statements rest, store := next } ∧
       ScopeValuesAgree scope state.solution state.cells next := by
-  refine ⟨Step.assignmentCommit state focus.binder value rest cell next active written, ?_⟩
+  refine ⟨Step.assignmentCommit state focus.binder value rest cell next active written authentic, ?_⟩
   obtain ⟨current, present, ⟨replaced, replacedAt, sameType, newValue, sameMutability⟩, unchanged⟩ :=
     write_accepted_replaces_only_its_cell (fun _ _ => inferInstance) state.store cell value next written
   intro name binding lookup notSchema
@@ -258,7 +260,8 @@ theorem typed_assignment_commit (state : Machine) (scope : Scope) (name : NameId
     (mutable : binding.kind = .mutable)
     (cells : MutableCellsAgree scope state.solution state.cells state.store)
     (closed : monoRuntime (substitute state.solution binding.scheme.body) = some runtimeType)
-    (typed : HasType runtimeType value) :
+    (typed : HasType runtimeType value)
+    (authentic : instantiatedContractsMatch state.functions value = true) :
     ∃ next, Step { state with control := .value value, stack := .assign binding.binder rest :: state.stack } .internal
       { state with control := .statements rest, store := next } ∧ StoreEvolves state.store next := by
   obtain ⟨_, _, cell, current, actualType, active, present, writable, sameType, sameClosed⟩ :=
@@ -270,7 +273,7 @@ theorem typed_assignment_commit (state : Machine) (scope : Scope) (name : NameId
     exact typed
   obtain ⟨next, written⟩ := (write_accepted_iff (fun _ _ => inferInstance) state.store cell value).mpr
     ⟨current, present, writable, StoreTyped.of_hasType member⟩
-  exact ⟨next, Step.assignmentCommit state binding.binder value rest cell next active written,
+  exact ⟨next, Step.assignmentCommit state binding.binder value rest cell next active written authentic,
     write_preserves_layout state.store next cell value written⟩
 
 theorem typed_assignment_preserves_scope (state : Machine) (scope : Scope) (name : NameId) (binding : Binding)
@@ -281,7 +284,8 @@ theorem typed_assignment_preserves_scope (state : Machine) (scope : Scope) (name
     (cells : MutableCellsAgree scope state.solution state.cells state.store)
     (unique : (scope.map Binding.binder).Nodup) (distinct : DistinctActiveCells state.cells)
     (closed : monoRuntime (substitute state.solution binding.scheme.body) = some runtimeType)
-    (ordinary : ordinaryValue value = true) (typed : HasType runtimeType value) :
+    (ordinary : ordinaryValue value = true) (typed : HasType runtimeType value)
+    (authentic : instantiatedContractsMatch state.functions value = true) :
     ∃ next, Step { state with control := .value value, stack := .assign binding.binder rest :: state.stack } .internal
         { state with control := .statements rest, store := next } ∧
       ScopeValuesAgree scope state.solution state.cells next ∧
@@ -305,7 +309,7 @@ theorem typed_assignment_preserves_scope (state : Machine) (scope : Scope) (name
   obtain ⟨next, written⟩ := (write_accepted_iff (fun _ _ => inferInstance) state.store cell value).mpr
     ⟨current, present, writable, StoreTyped.of_hasType member⟩
   obtain ⟨step, retained⟩ := assignment_commit_preserves_scope_values state scope name binding binding.scheme.body
-    value runtimeType rest cell next values unique distinct found monomorphic active written ordinary closed typed
+    value runtimeType rest cell next values unique distinct found monomorphic active written ordinary closed typed authentic
   exact ⟨next, step, retained,
     mutable_cells_survive_store_evolution scope state.solution state.cells state.store next
       (write_preserves_layout state.store next cell value written) cells⟩
@@ -410,14 +414,15 @@ theorem typed_binding_preserves_scope_state (state : Machine) (scope : Scope)
     (cellFresh : state.store ⟨state.activation, binder⟩ = none)
     (ordinary : ordinaryValue value = true)
     (closed : monoRuntime (substitute state.solution raw) = some runtimeType)
-    (typed : HasType runtimeType value) :
+    (typed : HasType runtimeType value)
+    (authentic : instantiatedContractsMatch state.functions value = true) :
     ∃ next, Step { state with control := .value value, stack := .bind binder kind runtimeType rest :: state.stack } .internal
         { state with control := .statements rest, store := next, cells := bindActive state.cells binder ⟨state.activation, binder⟩ } ∧
       ScopeStateAgrees (⟨name, binder, kind, ⟨[], raw, []⟩⟩ :: scope)
         { state with control := .statements rest, store := next, cells := bindActive state.cells binder ⟨state.activation, binder⟩ } := by
   obtain ⟨unique, values, mutableCells, distinct, activePresent⟩ := agrees
   obtain ⟨next, allocated, step, valuesAfter⟩ := binding_commit_preserves_scope_values state scope name binder kind raw
-    value runtimeType rest values binderFresh cellFresh ordinary closed typed
+    value runtimeType rest values binderFresh cellFresh ordinary closed typed authentic
   have evolution := allocate_preserves_layout state.store next ⟨state.activation, binder⟩
     (if kind = .mutable then .mutable else .immutable) runtimeType value allocated
   obtain ⟨constructed, current, built, present, _, _, _⟩ :=
@@ -444,13 +449,14 @@ theorem typed_assignment_preserves_scope_state (state : Machine) (scope : Scope)
     (found : scope.find? (fun item => decide (item.name = name)) = some binding)
     (mutable : binding.kind = .mutable)
     (closed : monoRuntime (substitute state.solution binding.scheme.body) = some runtimeType)
-    (ordinary : ordinaryValue value = true) (typed : HasType runtimeType value) :
+    (ordinary : ordinaryValue value = true) (typed : HasType runtimeType value)
+    (authentic : instantiatedContractsMatch state.functions value = true) :
     ∃ next, Step { state with control := .value value, stack := .assign binding.binder rest :: state.stack } .internal
         { state with control := .statements rest, store := next } ∧
       ScopeStateAgrees scope { state with control := .statements rest, store := next } := by
   obtain ⟨unique, values, cells, distinct, present⟩ := agrees
   obtain ⟨next, step, retainedValues, retainedCells⟩ := typed_assignment_preserves_scope state scope name binding
-    value runtimeType rest found mutable values cells unique distinct closed ordinary typed
+    value runtimeType rest found mutable values cells unique distinct closed ordinary typed authentic
   have evolves := step_preserves_store_layout step
   exact ⟨next, step, unique, retainedValues, retainedCells, distinct,
     active_cells_survive_store_evolution state.cells state.store next present evolves⟩

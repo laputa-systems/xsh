@@ -327,12 +327,21 @@ full-core obligation.
 also checks instantiated callable membership against the connected machine's
 function table. For every typed execution, an instantiated callable held in a
 final store cell is a member of its embedded signature in that authenticated
-world. Its contract requires the existing `ValueCallables` invariant, including
-the function-table lookup and scheme instantiation. A separate theorem combines
+world. Bindings, assignments and function entry now check each instantiated
+callable carried in records, results and nominal values against the function
+table before committing to the store. User-defined function signatures are
+recomputed from their scheme and captured instantiation; builtin signatures
+must have their corresponding shape. Every machine execution preserves the
+check for every stored value when the initial store satisfies it. A checked
+top-level user function is a member in the authenticated world when its
+captured substitution is well sorted and its signature has a Core image.
+The check does not authenticate scheme values or uninstantiated callables.
+A separate theorem combines
 an accepted scoped source certificate with membership when the loaded function's
 scheme and body are supplied equal to the certified ones. That association is a
-premise, not established by the theorem. The store's own guard still uses the
-original bridge world; nested structural membership, streams and Rust
+premise, not established by the theorem. The underlying generic store guard
+still uses the original bridge world; the connected machine transitions apply
+the additional check. Membership for enclosing structures, streams and Rust
 correspondence remain open. TYPE-MEMBER remains planned.
 
 The `environments_and_typed_stores` fragment root is in

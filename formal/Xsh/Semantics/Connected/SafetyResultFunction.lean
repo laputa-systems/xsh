@@ -168,7 +168,7 @@ theorem invoking_lift_enters_its_body (base : Machine) :
   have found : (liftInvocation base).functions programLiftDeclaration = some (.function liftFunction) := by
     simp [liftInvocation, programMachine, programFunctions, program_identities_are_distinct, liftFunction]
   exact Step.callFunction (programMachine base) programLiftDeclaration [] .argumentsEmpty (.result .integer .string)
-    base.solution [] [] liftFunction emptyCells programStore found (lift_scheme_instantiates _) rfl
+    base.solution [] [] liftFunction emptyCells programStore found (lift_scheme_instantiates _) rfl (by simp)
 
 theorem program_store_is_below (limit : Nat) (positive : 0 < limit) : StoreBelowActivation programStore limit := by
   intro cell entry found

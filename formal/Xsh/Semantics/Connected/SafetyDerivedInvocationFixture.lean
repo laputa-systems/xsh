@@ -82,17 +82,17 @@ theorem checked_scoped_call_can_return_argument (base : Machine) (input : Xsh.Va
     solution := initial.solution}
   refine ⟨final, ?_, rfl, rfl⟩
   refine .next (Step.callFunction initial scopedFixtureDeclaration [value] (.argument .integer .argumentsEmpty) .integer
-      identity scopedFixtureInhabitant scopedFixtureInhabitant function passed.1 passed.2 rfl scoped_selected_instantiates rfl) ?_
+      identity scopedFixtureInhabitant scopedFixtureInhabitant function passed.1 passed.2 rfl scoped_selected_instantiates rfl (by simp [value, instantiatedContractsMatch])) ?_
   refine .next (Step.bindingStart entered scopedFixtureLocal .mutable (.variable scopedFixtureTypeVar) .integer
       (.read scopedFixtureInput []) rest closed) ?_
   refine .next (Step.read {entered with stack := .bind scopedFixtureLocal .mutable .integer rest :: entered.stack}
       scopedFixtureInput [] value rfl rfl) ?_
-  refine .next (Step.bindingCommit entered scopedFixtureLocal .mutable .integer value rest stored rfl) ?_
+  refine .next (Step.bindingCommit entered scopedFixtureLocal .mutable .integer value rest stored rfl rfl) ?_
   refine .next (Step.evaluateAndContinue bound region finish []) ?_
   refine .next (Step.valueBlockStart {bound with stack := discard :: bound.stack} _ _) ?_
   refine .next (Step.assignmentStart inner scopedFixtureLocal (.read scopedFixtureInput []) []) ?_
   refine .next (Step.read {inner with stack := .assign scopedFixtureLocal [] :: inner.stack} scopedFixtureInput [] value rfl rfl) ?_
-  refine .next (Step.assignmentCommit inner scopedFixtureLocal value [] localCell written rfl rfl) ?_
+  refine .next (Step.assignmentCommit inner scopedFixtureLocal value [] localCell written rfl rfl rfl) ?_
   refine .next (Step.blockComplete {inner with store := written}) ?_
   refine .next (Step.valueBlockComplete {after with stack := discard :: bound.stack} .unit bound.cells) ?_
   refine .next (Step.discarded after .unit [finish]) ?_

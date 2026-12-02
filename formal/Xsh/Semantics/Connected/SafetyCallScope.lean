@@ -58,7 +58,8 @@ theorem typed_function_entry_preserves_memory (state : Machine) (globalTypes : C
     (invariant : MachineMemoryInvariant globalTypes state)
     (found : state.functions declaration = some (.function function))
     (signature : instantiateFunction captured function.scheme typeArguments = some (parameters, result, normalized))
-    (typed : ParameterValuesTyped function.parameters arguments parameters) (unique : function.parameters.Nodup) :
+    (typed : ParameterValuesTyped function.parameters arguments parameters) (unique : function.parameters.Nodup)
+    (authentic : ∀ value ∈ arguments, instantiatedContractsMatch state.functions value = true) :
     ∃ cells store,
       let entered : Machine := { state with control := .statements function.body, cells := withGlobals cells state.globals, store := store, activation := state.nextActivation, nextActivation := state.nextActivation + 1, solution := compose captured (compose (schemeSubstitution function.scheme (witnessSubstitution typeArguments)) function.elaboration), stack := .caller state.cells state.activation state.solution result :: state.stack }
       Step { state with control := .invoke (.instantiatedFunction declaration parameters result captured typeArguments) arguments }
@@ -73,7 +74,7 @@ theorem typed_function_entry_preserves_memory (state : Machine) (globalTypes : C
       exact False.elim (Nat.lt_irrefl _ impossible)
   obtain ⟨cells, store, bound⟩ := fresh_typed_parameters_bind state.nextActivation function.parameters arguments
     parameters state.store typed unique fresh
-  have step := Step.callFunction state declaration arguments parameters result captured typeArguments normalized function cells store found signature bound
+  have step := Step.callFunction state declaration arguments parameters result captured typeArguments normalized function cells store found signature bound authentic
   refine ⟨cells, store, step, ?_, ?_⟩
   · apply step_preserves_machine_memory_invariant step
     exact ⟨⟨invariant.activation.active, invariant.activation.saved, invariant.activation.store⟩,

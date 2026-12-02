@@ -183,7 +183,7 @@ theorem lift_enters_the_wrap_call_frame (state : Machine) {body : List Statement
     rw [world.wrapParameters]
     exact wrap_parameters_bind state world
   have entry := Step.callFunction withPropagate world.wrapDeclaration [callOne] (.argument .integer .argumentsEmpty)
-    (.result .integer .string) state.solution [] [] world.wrapFunction _ _ world.wrapTable signature bound
+    (.result .integer .string) state.solution [] [] world.wrapFunction _ _ world.wrapTable signature bound (by simp [callOne, instantiatedContractsMatch])
   rw [world.wrapBody, world.wrapSchemeIs] at entry
   refine .next (Step.callStart state (.read resultOkBinder resultInstance) [propagated]) ?_
   refine .next (Step.readFunction withTarget resultOkBinder resultInstance world.ok.okDeclaration okScheme _ _

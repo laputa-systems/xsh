@@ -111,6 +111,18 @@ theorem callable_arguments_ready (state : Machine) (globals : Scope) (storage : 
     cases argumentTypes
     exact .timeInstantiated found
 
+theorem runtime_arguments_match_instantiated_contracts {functions : FunctionTable} {arguments : List Value}
+    {types : RuntimeType} (typed : RuntimeArguments functions arguments types) :
+    ∀ value ∈ arguments, instantiatedContractsMatch functions value = true := by
+  induction typed with
+  | nil => intro value member; cases member
+  | cons valueType callable rest ih =>
+    intro value member
+    rcases List.mem_cons.mp member with same | later
+    · subst value
+      exact value_callables_match_instantiated_contracts callable
+    · exact ih value later
+
 theorem typed_machine_invocation_progress (state : Machine) (globals : Scope)
     (storage : BindingStorageMap) (types : CellTypes) (target : Value) (arguments : List Value)
     (response : IntValue) (invariant : TypedMachine globals storage types state)
@@ -123,7 +135,8 @@ theorem typed_machine_invocation_progress (state : Machine) (globals : Scope)
     rename_i context argumentRuntime resultRuntime result
     have ready := callable_arguments_ready state globals storage target arguments argumentRuntime resultRuntime
       invariant.functions invariant.memory.activation.store callable targetTyped argumentTypes
-    obtain ⟨event, next, step, entered⟩ := ready_invocation_steps state target arguments resultRuntime response ready
+    have authentic := runtime_arguments_match_instantiated_contracts argumentTypes
+    obtain ⟨event, next, step, entered⟩ := ready_invocation_steps state target arguments resultRuntime response ready authentic
     have sameState : { state with control := .invoke target arguments } = state := by
       cases state
       simp_all

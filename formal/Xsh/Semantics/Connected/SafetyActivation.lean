@@ -21,15 +21,15 @@ theorem step_preserves_store_activation_bound {before after : Machine} {event : 
     (below : StoreBelowActivation before.store before.nextActivation) :
     StoreBelowActivation after.store after.nextActivation := by
   cases step <;> try exact below
-  case bindingCommit state binder kind storage value rest next allocated =>
+  case bindingCommit state binder kind storage value rest next allocated authentic =>
     exact allocate_preserves_activation_bound state.store next _ _ storage value state.nextActivation below activeBelow allocated
-  case assignmentCommit state binder value rest cell next active written =>
+  case assignmentCommit state binder value rest cell next active written authentic =>
     exact write_preserves_activation_bound state.store next cell value state.nextActivation below written
   case assignmentRejected state binder value rest cell next active rejected =>
     have same := rejected_assignment_does_not_change_store state.store next cell value rejected
     subst next
     exact below
-  case callFunction state declaration arguments parameterTypes resultType captured typeArguments normalized function cells store found signature bound =>
+  case callFunction state declaration arguments parameterTypes resultType captured typeArguments normalized function cells store found signature bound authentic =>
     apply parameters_preserve_activation_bound state.nextActivation function.parameters arguments parameterTypes state.store store cells
     · intro cell entry present
       exact Nat.lt_succ_of_lt (below cell entry present)

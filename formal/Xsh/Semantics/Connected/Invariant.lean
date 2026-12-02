@@ -156,15 +156,15 @@ theorem write_preserves_immutable (store next : Store) (cell : CellId) (value : 
 theorem step_preserves_store_layout {before after : Machine} {event : Label}
     (step : Step before event after) : StoreEvolves before.store after.store := by
   cases step <;> try exact store_evolves_refl _
-  case bindingCommit state binder kind storage value rest next allocated =>
+  case bindingCommit state binder kind storage value rest next allocated authentic =>
     exact allocate_preserves_layout state.store next _ _ storage value allocated
-  case assignmentCommit state binder value rest cell next active written =>
+  case assignmentCommit state binder value rest cell next active written authentic =>
     exact write_preserves_layout state.store next cell value written
   case assignmentRejected state binder value rest cell next active rejected =>
     have same := rejected_assignment_does_not_change_store state.store next cell value rejected
     subst next
     exact store_evolves_refl _
-  case callFunction state declaration arguments parameterTypes resultType captured typeArguments normalized function cells store found signature bound =>
+  case callFunction state declaration arguments parameterTypes resultType captured typeArguments normalized function cells store found signature bound authentic =>
     exact parameters_preserve_layout state.nextActivation function.parameters arguments parameterTypes state.store store cells bound
 
 
@@ -172,16 +172,16 @@ theorem step_preserves_store_layout {before after : Machine} {event : Label}
 theorem step_preserves_immutable_cells {before after : Machine} {event : Label}
     (step : Step before event after) : ImmutableStable before.store after.store := by
   cases step <;> try (intro _ _ present _; exact present)
-  case bindingCommit state binder kind storage value rest next allocated =>
+  case bindingCommit state binder kind storage value rest next allocated authentic =>
     exact store_extension_preserves_immutable (allocate_preserves_existing state.store next _ _ storage value allocated)
-  case assignmentCommit state binder value rest cell next active written =>
+  case assignmentCommit state binder value rest cell next active written authentic =>
     exact write_preserves_immutable state.store next cell value written
   case assignmentRejected state binder value rest cell next active rejected =>
     have same := rejected_assignment_does_not_change_store state.store next cell value rejected
     subst next
     intro _ _ present _
     exact present
-  case callFunction state declaration arguments parameterTypes resultType captured typeArguments normalized function cells store found signature bound =>
+  case callFunction state declaration arguments parameterTypes resultType captured typeArguments normalized function cells store found signature bound authentic =>
     exact store_extension_preserves_immutable
       (parameters_preserve_existing state.nextActivation function.parameters arguments parameterTypes state.store store cells bound)
 

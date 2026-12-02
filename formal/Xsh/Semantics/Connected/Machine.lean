@@ -12,82 +12,6 @@ open Xsh.Typing.Connected
 open Xsh.Values
 open Xsh.Values.IntegerOps
 
-structure Function where
-  parameters : List BinderId
-  body : List StatementNode
-  scheme : Scheme
-  elaboration : Substitution
-
-
-def runtimeMonotype : RuntimeType → Option MonoType
-  | .unit => some (.primitive .unit)
-  | .integer => some (.primitive .integer)
-  | .boolean => some (.primitive .boolean)
-  | .string => some (.primitive .string)
-  | .error => some (.primitive .error)
-  | .record row => (runtimeMonotype row).map MonoType.record
-  | .rowEmpty => some .rowEmpty
-  | .rowField name value tail => do
-      some (.rowField name (← runtimeMonotype value) (← runtimeMonotype tail))
-  | .argumentsEmpty => some .argumentsEmpty
-  | .argument value tail => do
-      some (.argument (← runtimeMonotype value) (← runtimeMonotype tail))
-  | .result value failure => do
-      some (.result (← runtimeMonotype value) (← runtimeMonotype failure))
-  | .function arguments result => do
-      some (.function (← runtimeMonotype arguments) (← runtimeMonotype result))
-  | .schemeFunction => none
-  | .nominal identity base => (runtimeMonotype base).map (.nominal identity)
-
-
-def monoRuntime : MonoType → Option RuntimeType
-  | .primitive .unit => some .unit
-  | .primitive .integer => some .integer
-  | .primitive .boolean => some .boolean
-  | .primitive .string => some .string
-  | .primitive .error => some .error
-  | .record row => (monoRuntime row).map RuntimeType.record
-  | .rowEmpty => some .rowEmpty
-  | .rowField name value tail => do
-      some (.rowField name (← monoRuntime value) (← monoRuntime tail))
-  | .argumentsEmpty => some .argumentsEmpty
-  | .argument value tail => do
-      some (.argument (← monoRuntime value) (← monoRuntime tail))
-  | .result value failure => do
-      some (.result (← monoRuntime value) (← monoRuntime failure))
-  | .function arguments result => do
-      some (.function (← monoRuntime arguments) (← monoRuntime result))
-  | .nominal identity base => (monoRuntime base).map (.nominal identity)
-  | _ => none
-
-def instantiateFunction (solution : Substitution) (scheme : Scheme)
-    (arguments : List (Variable × MonoType)) :
-    Option (RuntimeType × RuntimeType × List (Variable × MonoType)) := do
-  if instantiationKeysValid scheme arguments && instantiationSortsValid solution arguments then pure () else none
-  let substitution := schemeSubstitution scheme (witnessSubstitution arguments)
-  if checksConstraints solution (scheme.requirements.map (mapConstraint substitution)) then pure () else none
-  let .function parameters result := substitute solution (substitute substitution scheme.body) | none
-  let parameterTypes ← monoRuntime parameters
-  let resultType ← monoRuntime result
-  some (parameterTypes, resultType, arguments.map fun (id, ty) => (id, substitute solution ty))
-
-def ordinaryValue : Value → Bool
-  | .schemeFunction _ _ => false
-  | _ => true
-
-def SignatureInstance (scheme : Scheme) (arguments result : RuntimeType) : Prop :=
-  ∃ argumentType resultType substitution requirements,
-    runtimeMonotype arguments = some argumentType ∧ runtimeMonotype result = some resultType ∧
-    Instantiates scheme substitution (.function argumentType resultType) requirements ∧
-    Solves requirements identity
-
-inductive Callable where
-  | function (body : Function)
-  | resultOk
-  | resultError
-  | timeNow
-
-abbrev FunctionTable := DeclarationId → Option Callable
 abbrev ActiveCells := BinderId → Option CellId
 
 def emptyCells : ActiveCells := fun _ => none
@@ -387,7 +311,8 @@ inductive Step : Machine → Label → Machine → Prop where
   | bindingCommit (state : Machine) (binder : BinderId) (kind : Xsh.Typing.Connected.BindingKind)
       (storage : RuntimeType) (value : Value) (rest : List StatementNode) (next : Store)
       (allocated : allocate state.store ⟨state.activation, binder⟩
-        (if kind = .mutable then .mutable else .immutable) storage value = some next) :
+        (if kind = .mutable then .mutable else .immutable) storage value = some next)
+      (authentic : instantiatedContractsMatch state.functions value = true) :
       Step { state with control := .value value, stack := .bind binder kind storage rest :: state.stack } .internal
         { state with control := .statements rest, store := next, cells := bindActive state.cells binder ⟨state.activation, binder⟩ }
   | bindingRejected (state : Machine) (binder : BinderId) (kind : Xsh.Typing.Connected.BindingKind)
@@ -396,12 +321,18 @@ inductive Step : Machine → Label → Machine → Prop where
         (if kind = .mutable then .mutable else .immutable) storage value = none) :
       Step { state with control := .value value, stack := .bind binder kind storage rest :: state.stack } .internal
         { state with control := .fault .invalidValue }
+  | bindingContractRejected (state : Machine) (binder : BinderId) (kind : Xsh.Typing.Connected.BindingKind)
+      (storage : RuntimeType) (value : Value) (rest : List StatementNode)
+      (rejected : instantiatedContractsMatch state.functions value = false) :
+      Step { state with control := .value value, stack := .bind binder kind storage rest :: state.stack } .internal
+        { state with control := .fault .invalidValue }
   | assignmentStart (state : Machine) (binder : BinderId) (value : Node) (rest : List StatementNode) :
       Step { state with control := .statements (.assignment binder value :: rest) } .internal
         { state with control := .expression value, stack := .assign binder rest :: state.stack }
   | assignmentCommit (state : Machine) (binder : BinderId) (value : Value) (rest : List StatementNode)
       (cell : CellId) (next : Store) (active : state.cells binder = some cell)
-      (written : write state.store cell value = .accepted next) :
+      (written : write state.store cell value = .accepted next)
+      (authentic : instantiatedContractsMatch state.functions value = true) :
       Step { state with control := .value value, stack := .assign binder rest :: state.stack } .internal
         { state with control := .statements rest, store := next }
   | assignmentRejected (state : Machine) (binder : BinderId) (value : Value) (rest : List StatementNode)
@@ -409,6 +340,11 @@ inductive Step : Machine → Label → Machine → Prop where
       (rejected : write state.store cell value = .rejected next) :
       Step { state with control := .value value, stack := .assign binder rest :: state.stack } .internal
         { state with control := .fault .rejectedWrite, store := next }
+  | assignmentContractRejected (state : Machine) (binder : BinderId) (value : Value) (rest : List StatementNode)
+      (cell : CellId) (active : state.cells binder = some cell)
+      (rejected : instantiatedContractsMatch state.functions value = false) :
+      Step { state with control := .value value, stack := .assign binder rest :: state.stack } .internal
+        { state with control := .fault .rejectedWrite }
   | assignmentMissing (state : Machine) (binder : BinderId) (value : Value) (rest : List StatementNode)
       (missing : state.cells binder = none) :
       Step { state with control := .value value, stack := .assign binder rest :: state.stack } .internal
@@ -459,9 +395,17 @@ inductive Step : Machine → Label → Machine → Prop where
       (typeArguments normalized : List (Variable × MonoType)) (function : Function) (cells : ActiveCells) (store : Store)
       (found : state.functions declaration = some (.function function))
       (signature : instantiateFunction captured function.scheme typeArguments = some (parameterTypes, resultType, normalized))
-      (bound : bindParameters state.nextActivation function.parameters arguments parameterTypes state.store = .ok (cells, store)) :
+      (bound : bindParameters state.nextActivation function.parameters arguments parameterTypes state.store = .ok (cells, store))
+      (authentic : ∀ value ∈ arguments, instantiatedContractsMatch state.functions value = true) :
       Step { state with control := .invoke (.instantiatedFunction declaration parameterTypes resultType captured typeArguments) arguments } .internal
         { state with control := .statements function.body, cells := withGlobals cells state.globals, store := store, activation := state.nextActivation, nextActivation := state.nextActivation + 1, solution := compose captured (compose (schemeSubstitution function.scheme (witnessSubstitution typeArguments)) function.elaboration), stack := .caller state.cells state.activation state.solution resultType :: state.stack }
+  | callContractRejected (state : Machine) (declaration : DeclarationId) (arguments : List Value)
+      (parameterTypes resultType : RuntimeType) (captured : Substitution)
+      (typeArguments : List (Variable × MonoType))
+      (found : ∃ function, state.functions declaration = some (.function function))
+      (rejected : ∃ value ∈ arguments, instantiatedContractsMatch state.functions value = false) :
+      Step { state with control := .invoke (.instantiatedFunction declaration parameterTypes resultType captured typeArguments) arguments } .internal
+        { state with control := .fault .invalidValue }
   | callOk (state : Machine) (declaration : DeclarationId) (value : Value) (valueType' errorType : RuntimeType)
       (found : state.functions declaration = some .resultOk) (typed : HasType valueType' value) :
       Step { state with control := .invoke (.function declaration (.argument valueType' .argumentsEmpty)

@@ -208,7 +208,13 @@ theorem compatible_machine_assignment_commit (globals : Scope) (storage : Bindin
     (typed : TypedMachine globals storage types
       { base with control := .value value, stack := .assign binder rest :: base.stack }) :
     TypedMachine globals storage types { base with control := .statements rest, store := next } := by
-  have step := Step.assignmentCommit base binder value rest cell next activeCell written
+  have safe : ValueCallables base.functions value := by
+    obtain ⟨input, output, runtimeSolution, activation, storageEqual, proofSorted, runtimeSorted, active,
+      inputClosed, outputClosed, control, stack, pending⟩ := typed.focus
+    cases control with
+    | value _ _ callable => exact callable
+  have authentic := value_callables_match_instantiated_contracts safe
+  have step := Step.assignmentCommit base binder value rest cell next activeCell written authentic
   obtain ⟨memory, functions, globalDistinct, globalSchemes, globalStorage, storedValues⟩ :=
     typed_machine_world_preserved globals storage types typed step
   refine ⟨memory, functions, globalDistinct, globalSchemes, globalStorage, storedValues, ?_⟩
@@ -359,12 +365,13 @@ theorem compatible_binding_commit_preserves_scope_with_allocation (state : Machi
     (cellFresh : state.store ⟨state.activation, binder⟩ = none) (ordinary : ordinaryValue value = true)
     (closed : monoRuntime (substitute state.solution raw) = some runtimeType) (typed : HasType runtimeType value)
     (allocated : allocate state.store ⟨state.activation, binder⟩
-      (if kind = .mutable then .mutable else .immutable) runtimeType value = some next) :
+      (if kind = .mutable then .mutable else .immutable) runtimeType value = some next)
+    (authentic : instantiatedContractsMatch state.functions value = true) :
     ScopeStateAgrees (⟨name, binder, kind, ⟨[], raw, []⟩⟩ :: scope)
       { state with control := .statements rest, store := next, cells := bindActive state.cells binder ⟨state.activation, binder⟩ } := by
   obtain ⟨unique, values, mutableCells, distinct, activePresent⟩ := agrees
   obtain ⟨built, builtAllocation, _, valuesAfter⟩ := binding_commit_preserves_scope_values state scope name binder kind raw
-    value runtimeType rest values binderFresh cellFresh ordinary closed typed
+    value runtimeType rest values binderFresh cellFresh ordinary closed typed authentic
   rw [allocated] at builtAllocation
   cases builtAllocation
   obtain ⟨constructed, current, built, present, _, _, _⟩ := allocate_fresh_typed_cell state.store
@@ -392,7 +399,13 @@ theorem compatible_typed_machine_binding_commit (globals : Scope) (storage : Bin
       { base with control := .value value, stack := .bind binder kind storageType rest :: base.stack }) :
     TypedMachine globals storage types
       { base with control := .statements rest, store := next, cells := bindActive base.cells binder ⟨base.activation, binder⟩ } := by
-  have step := Step.bindingCommit base binder kind storageType value rest next allocated
+  have safe : ValueCallables base.functions value := by
+    obtain ⟨input, output, runtimeSolution, activation, storageEqual, proofSorted, runtimeSorted, active,
+      inputClosed, outputClosed, control, stack, pending⟩ := typed.focus
+    cases control with
+    | value _ _ callable => exact callable
+  have authentic := value_callables_match_instantiated_contracts safe
+  have step := Step.bindingCommit base binder kind storageType value rest next allocated authentic
   obtain ⟨memory, functions, globalDistinct, globalSchemes, globalStorage, storedValues⟩ :=
     typed_machine_world_preserved globals storage types typed step
   refine ⟨memory, functions, globalDistinct, globalSchemes, globalStorage, storedValues, ?_⟩
@@ -420,7 +433,7 @@ theorem compatible_typed_machine_binding_commit (globals : Scope) (storage : Bin
         have scopeAfter := compatible_binding_commit_preserves_scope_with_allocation
           { base with solution := context.solution } context.scope name binder kind raw value storageType rest next
           (by simpa [ScopeStateAgrees, TypedDemand.context] using scopeAgrees) scopeFresh (by simpa [activation] using binderFresh)
-          ordinaryValue closed storageTyped allocated
+          ordinaryValue closed storageTyped allocated authentic
         have writableAfter := writable_contract_after_binding
           { base with solution := context.solution } context.scope name binder kind raw value storageType next
           writable (by simpa [ScopeStateAgrees] using scopeAgrees.2.2.2.2) scopeFresh
