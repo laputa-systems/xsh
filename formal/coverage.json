@@ -4248,6 +4248,15 @@
       "boundary": "One call edge with supplied parameter lookup. Graph construction, recursive symbolic convergence, Rust scope validation and execution correspondence remain open."
     },
     {
+      "id": "fragment.Xsh.Semantics.Effects.JointSolver.diagnostic_iff_preferred_route",
+      "module": "Xsh.Effects.JointSolver",
+      "declaration": "Xsh.Semantics.Effects.JointSolver.diagnostic_iff_preferred_route",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The joint solver reports exactly the shortest derivable unknown chain, breaking ties lexicographically across local calls, imported reasons and active unknown arguments.",
+      "boundary": "The graph supplies resolved calls, names, imported summaries and direct reasons. Known-effect source blame and Rust extraction remain open."
+    },
+    {
       "id": "fragment.Xsh.Semantics.Effects.Solver.DiagnosticChain.best_chain_present_iff_unresolved",
       "module": "Xsh.Effects.DiagnosticChain",
       "declaration": "Xsh.Semantics.Effects.Solver.DiagnosticChain.best_chain_present_iff_unresolved",
