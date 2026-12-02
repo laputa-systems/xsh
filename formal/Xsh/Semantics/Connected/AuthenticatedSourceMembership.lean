@@ -55,7 +55,6 @@ theorem grounded_source_built_invocation_store_membership
     (built : buildScopedEntry fuel unit facts scopes declaration bodyIndex ordered steps solvedCount binderTypes fields
       inhabitant = .ok function)
     (derived : deriveSelectedInvocation unit facts scopes bodyIndex callIndex = some selected)
-    (disjoint : ∀ binder ∈ declaredBinders function.body, binder ∉ function.parameters)
     (grounded : ∀ document parameters, facts.bodies[bodyIndex]? = some document →
       sourceParameterBindings unit document.body.parameters = some parameters →
       ∀ captured arguments runtimeParameters runtimeResult normalized,
@@ -72,6 +71,6 @@ theorem grounded_source_built_invocation_store_membership
   apply source_built_invocation_store_membership base unit facts scopes fuel declaration bodyIndex callIndex ordered
     steps solvedCount binderTypes fields inhabitant function selected response sourceId source admitted built derived
   exact built_scoped_entry_certified_of_grounded fuel unit facts scopes declaration bodyIndex ordered steps solvedCount
-    binderTypes fields inhabitant function (invocationMachine base selected function) built disjoint grounded
+    binderTypes fields inhabitant function (invocationMachine base selected function) built grounded
 
 end Xsh.Semantics.Connected.AuthenticatedMembership

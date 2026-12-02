@@ -60,7 +60,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Dynamic module call dispatch and verified generic invocation
 - **Where:** src/runtime/eval/lowered_run/module_utils.rs, src/runtime/eval/indexed/full/verify_schemes.rs
-- **Problem:** Dynamic contracts can specialize nested generalized pure callables, including imported qualified targets, when the owner can verify their invocation evidence. Procedures, retained parameter or return schemas, and packets with guard calls remain unsupported; qualified targets and guard packets need broader qualification.
+- **Problem:** Dynamic contracts can specialize nested generalized pure callables, including imported qualified targets, when the owner can verify their invocation evidence. The owner verifies concrete guard-call bindings for nested pure callables. Procedures and retained parameter or return schemas remain unsupported.
 - **Recommendation:** Extend owner-authenticated specialization to the remaining callable kinds and guard calls. Verify substitutions, signatures, operations, guards and layouts against the owning program, and retain the correct module generation.
 - **Fix with:** error-model, lifecycle-concurrency
 - **Effort:** M
