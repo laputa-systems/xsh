@@ -8,6 +8,13 @@ test test_unix_cpu_features_are_named {
   }
 }
 
+test test_unix_exec_preserves_the_command_name_from_path { |ctx|
+  let result = test.expect(ctx, r"""let command = process.command_argv("sh", ["sh", "-c", "printf %s \"$0\""])
+unix.exec(command)?
+""", status: 0)?
+  assert result.stdout == "sh"
+}
+
 test test_unix_exec_preserves_command_redirections_and_cwd { |ctx|
   let root = test.temp_dir(ctx, name: "unix-exec-redirections")?
   let input = fp"{root}/input"
