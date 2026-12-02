@@ -52,10 +52,7 @@ type Piece = {from: Int, to: Int}
 # A printf-style suffix conversion, split around the one conversion.
 type Format = {pre: Str, post: Str, flags: Str, width: Int, precision: Int, conv: Str}
 
-# Where the walk through the input stands: the next unconsumed line, how many
-# of the lines from there were already examined (and so cannot match again),
-# and the finished pieces.
-type Walk = {cur: Int, held: Int, pieces: List[Piece], failure: Str}
+type Walk = {cur: Int, held: Int, failure: Str}
 
 pure line_value(text: Str) -> Int {
   if text.byte_len() > 18 { 9223372036854775807 } else { text.parse_int() ?? 0 }
@@ -471,7 +468,8 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
     }
   }
 
-  var walk: Walk = Walk(cur: 0, held: 0, pieces: [], failure: "")
+  var pieces: List[Piece] = []
+  var walk: Walk = Walk(cur: 0, held: 0, failure: "")
   var forever = false
   var ended = false
 
@@ -487,7 +485,6 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
 
       let again = if round > 1 { f" on repetition {round - 1}" } else { "" }
       let begin = walk.cur
-      var pieces = walk.pieces
 
       if item.kind == "line" {
         if begin >= total {
@@ -499,7 +496,6 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
           walk = {
             cur: total,
             held: 0,
-            pieces: pieces,
             failure: f"{gnu.quote(item.text)}: line number out of range{again}",
           }
 
@@ -515,7 +511,6 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
           walk = {
             cur: total,
             held: 0,
-            pieces: pieces,
             failure: f"{gnu.quote(item.text)}: line number out of range{again}",
           }
         } else if stop > total or (stop == total and ! opts.suppress) {
@@ -523,7 +518,6 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
           walk = {
             cur: total,
             held: 0,
-            pieces: pieces,
             failure: f"{gnu.quote(item.text)}: line number out of range{again}",
           }
         } else {
@@ -539,7 +533,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
             held = 0
           }
 
-          walk = {cur: next, held: held, pieces: pieces, failure: ""}
+          walk = {cur: next, held: held, failure: ""}
         }
 
         continue
@@ -573,9 +567,9 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
 
         if item.repeat < 0 {
           ended = true
-          walk = {cur: total, held: 0, pieces: pieces, failure: ""}
+          walk = {cur: total, held: 0, failure: ""}
         } else {
-          walk = {cur: total, held: 0, pieces: pieces, failure: f"{gnu.quote(item.text)}: match not found{again}"}
+          walk = {cur: total, held: 0, failure: f"{gnu.quote(item.text)}: match not found{again}"}
         }
 
         continue
@@ -588,7 +582,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
           pieces += [{from: first, to: first}]
         }
 
-        walk = {cur: begin, held: 0, pieces: pieces, failure: f"{gnu.quote(item.text)}: line number out of range"}
+        walk = {cur: begin, held: 0, failure: f"{gnu.quote(item.text)}: line number out of range"}
         continue
       }
 
@@ -597,7 +591,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
           pieces += [{from: first, to: last}]
         }
 
-        walk = {cur: total, held: 0, pieces: pieces, failure: f"{gnu.quote(item.text)}: line number out of range"}
+        walk = {cur: total, held: 0, failure: f"{gnu.quote(item.text)}: line number out of range"}
         continue
       }
 
@@ -614,11 +608,9 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
         pieces += [{from: first, to: upto}]
       }
 
-      walk = {cur: next, held: held, pieces: pieces, failure: ""}
+      walk = {cur: next, held: held, failure: ""}
     }
   }
-
-  var pieces = walk.pieces
 
   if walk.failure == "" {
     if walk.cur < total {
