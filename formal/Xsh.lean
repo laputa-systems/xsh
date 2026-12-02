@@ -161,6 +161,7 @@ import Xsh.Effects.CheckerBridge
 import Xsh.Effects.Capture
 import Xsh.Effects.BoundFailureWitnesses
 import Xsh.Effects.SolverEdgeOrder
+import Xsh.Effects.InPlace
 import Xsh.IR.Raw.Witnesses
 import Xsh.Conformance.Transport.Codecs
 import Xsh.Conformance.Transport.Laws
@@ -230,6 +231,7 @@ import Xsh.Semantics.Connected.SourceGeneratedMembership
 import Xsh.Semantics.Connected.SourceTableConstruction
 import Xsh.Semantics.Connected.CompleteSourceTable
 import Xsh.Semantics.Connected.MixedProjectionExecution
+import Xsh.Semantics.Connected.SourceCallerExecution
 import Xsh.Semantics.Connected.SafetyDerivedInvocationFixture
 import Xsh.Typing.Connected.ExpectedConstructors
 import Xsh.Conformance.Connected.RawResult
