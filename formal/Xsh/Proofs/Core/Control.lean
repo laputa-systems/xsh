@@ -4656,7 +4656,7 @@ def machine : Machine witnessWorld where
   retryClock := fun _ => 0
   streamReference := fun _ => ⟨()⟩
   streamIndex := fun _ => some 0
-  hostEnvironment := fun _ => none
+  hostVariables := []
   envMissing := fun name => .scalar (.string ("env-missing " ++ name))
   invalidUtf8 := fun name => .scalar (.string ("invalid-utf8 " ++ name))
   startDirectory := ⟨[47, 119], by decide⟩

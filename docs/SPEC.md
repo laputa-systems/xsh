@@ -5445,10 +5445,11 @@ env ({LC_ALL: "C"}) {
   `env.get_or(name, fallback)`, `env.int`, `env.bool`, `env.path`, and
   `env.path_list` read computed names; the typed readers use their fallback
   only for an unset variable and fail on a present value they cannot convert.
-  `env.list()` returns every variable as `Str` pairs and fails on the first
-  value that is not UTF-8; `env.entries()` returns the same variables in name
-  order as `{name: Bytes, value: Bytes}` and never fails on encoding, for
-  programs that must pass such values through.
+  Both `env.list()` and `env.entries()` return variables in bytewise name
+  order, including any overrides in the current scope. `env.list()` returns
+  `{name: Str, value: Str}` records and fails at the first invalid UTF-8 name
+  or value, checking the name first. `env.entries()` preserves the original
+  bytes in `{name: Bytes, value: Bytes}` records.
   On macOS, XSH startup may add `__CF_USER_TEXT_ENCODING` even when it was
   absent from the environment passed to the process.
 - A `Str` lookup fails when the variable is missing (`env-missing`) or not

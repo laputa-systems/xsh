@@ -640,7 +640,7 @@ Expressions:
   `parse_float`, `lower` and `upper` (P)
 - `within` scopes (E), `tempdir` (E),
   `spawn`, `wait`, run forms, pipelines and stream stages and their callbacks
-  (E), `env.list` and `env.entries` (E),
+  (E),
   `$?` (E)
 
 
@@ -1026,7 +1026,7 @@ The `environment_reads` fragment root, in
 [`Proofs/Core/EnvironmentReads.lean`](Xsh/Proofs/Core/EnvironmentReads.lean),
 adds `e"NAME"` (SPEC 10.5). A read takes the variable as the script's
 assignments leave it, else as the process started with it, which the machine
-takes as the input `hostEnvironment` and never writes; it is `Ok` of the text
+reads from its finite `hostVariables` input; it is `Ok` of the text
 when the bytes are UTF-8, `Err` of `invalid-utf8` when they are not, and `Err`
 of `env-missing` when the variable is unset. The environment is evaluator
 state, not a binding: a call now starts with its caller's assignments and its
@@ -1058,8 +1058,10 @@ ASCII-lowercased `1`, `true`, `yes` or `on` as `true` and other text as
 `env.path_list(name)` splits a variable as `env.PATH` does, and
 `env.path_entries(name)` gives `{empty, index, path, raw}` records, an empty
 entry's path being `.`; both are the unset `Err` for an unset variable.
-`env.list` and `env.entries` read the whole environment, which the host
-oracle, a lookup, does not enumerate. `env.PATH.prepend(path)`,
+The model derives named reads and enumeration from the same finite host
+environment and active overrides. The snapshot contains each visible byte
+name once, in ascending order. `env.entries()` preserves both byte fields.
+`env.list()` checks each name then its value for valid UTF-8. `env.PATH.prepend(path)`,
 `append(path)` and `pop()` rewrite `PATH` with the entries joined by `:` as
 Rust's `join_paths` does (`writePaths`), an entry holding `:` being the
 runtime `invalid-path` failure, as the binary prints `z:a:b`, `z:a:b:y`, `y`

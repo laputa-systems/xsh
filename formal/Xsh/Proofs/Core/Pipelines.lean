@@ -1213,7 +1213,7 @@ private def nestedMachine : Machine nestedWorld where
   retryClock := fun _ => 0
   streamReference := fun index => ⟨index⟩
   streamIndex := fun reference => some reference.identity
-  hostEnvironment := fun _ => none
+  hostVariables := []
   envMissing := nestedMessage
   invalidUtf8 := nestedMessage
   startDirectory := liveMachine.startDirectory
