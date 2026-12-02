@@ -366,11 +366,13 @@ check on the generated body: binding kinds are ordinary and binding initializers
 contain no function return. That check passes for the scoped source fixture.
 [`SourceInitializerSyntax.lean`](Xsh/Conformance/Connected/SourceInitializerSyntax.lean)
 proves a related syntax invariant for every function in an admitted source unit,
-including nested statement-level effect regions. The correspondence from this
-source invariant to the generated-body check remains open. Neither check changes
-source acceptance. Proving the generated-body check or the exact storage scan
-always passes for accepted source remains open, as does full Rust execution
-correspondence.
+including nested statement-level effect regions.
+[`SourceGeneratedMembership.lean`](Xsh/Semantics/Connected/SourceGeneratedMembership.lean)
+proves that the generator preserves this invariant and that every scoped entry
+built from an admitted source passes the generated-body check. The public
+membership theorem therefore needs no additional grounding, scan, or initializer
+check premise for such entries. Source acceptance is unchanged. Full Rust
+execution correspondence remains open.
 Scheme-function values embed as the procedure class, so
 Core membership at that class does not authenticate their scheme; the separate
 machine invariant carries that information. The underlying generic store guard
