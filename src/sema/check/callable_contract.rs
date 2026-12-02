@@ -337,7 +337,7 @@ pub(crate) fn module_requirement_contracts(
                 visit(item, child(component), path, identities, symbols, result);
                 path.pop();
             }
-            Type::Callable(callable) if callable.kind == crate::sema::types::CallableKind::Pure => {
+            Type::Callable(callable) if matches!(callable.kind, crate::sema::types::CallableKind::Pure | crate::sema::types::CallableKind::Proc) => {
                 if let Some(context) = context.filter(|context| context.children.iter().any(|(component, child)|
                     matches!(component, SchemaComponent::CallableParameter(_) | SchemaComponent::CallableReturn) && !child.is_vacuous()))
                     && let Some(contract) = CheckedCallableContract::module_requirement(callable, context, Arc::clone(identities), symbols.clone())
@@ -548,7 +548,8 @@ impl CheckedCallableContract {
         use crate::source::{SourceId, Span};
 
         let allow_structural_schema_elision = !matches!(comparison, InstanceComparison::Exact);
-        let normalize_pure = matches!(comparison, InstanceComparison::ModuleCallback)
+        let module_callback = matches!(comparison, InstanceComparison::ModuleCallback);
+        let normalize_pure = module_callback
             && self.kind() == crate::sema::types::CallableKind::Pure;
         if self.is_generic() { return Err(ContractComparisonError::NonConcreteOriginal); }
         if self.kind() != generalized.kind()
@@ -558,7 +559,7 @@ impl CheckedCallableContract {
         }
         if !self.scheme.params().iter().zip(generalized.scheme.params()).all(|(old, new)|
             old.name == new.name && old.rest == new.rest
-                && (old.defaulted == new.defaulted || (normalize_pure && !old.defaulted && new.defaulted)))
+                && (old.defaulted == new.defaulted || (module_callback && !old.defaulted && new.defaulted)))
         { return Ok(None); }
         let ground = self.scheme.params().iter().map(|parameter| &parameter.ty)
             .chain(std::iter::once(self.scheme.return_type()))
@@ -589,13 +590,21 @@ impl CheckedCallableContract {
         let (actual_effects, expected_effects) = if normalize_pure {
             (actual_effects.for_invocation(self.kind()), expected_effects.for_invocation(self.kind()))
         } else { (actual_effects, expected_effects) };
-        match constraints.constrain_effect(crate::sema::effects::EffectPredicate::Equal(actual_effects.clone(), expected_effects.clone())) {
+        let predicate = if module_callback {
+            crate::sema::effects::EffectPredicate::Covered(expected_effects.clone(), actual_effects.clone())
+        } else {
+            crate::sema::effects::EffectPredicate::Equal(actual_effects.clone(), expected_effects.clone())
+        };
+        match constraints.constrain_effect(predicate) {
             Ok(()) => {}
             Err(crate::sema::constraints::EffectConstraintError::Mismatch) => return Ok(None),
             Err(_) => return Err(ContractComparisonError::CannotEstablishConstraints),
         }
         constraints.finish_effect_constraints().map_err(|_| ContractComparisonError::UnresolvedInstance)?;
-        if constraints.resolve_effect(&expected_effects).map_err(|_| ContractComparisonError::UnresolvedInstance)? != actual_effects { return Ok(None); }
+        let resolved_effects = constraints.resolve_effect(&expected_effects).map_err(|_| ContractComparisonError::UnresolvedInstance)?;
+        if module_callback {
+            if crate::sema::effects::EffectPredicate::Covered(resolved_effects, actual_effects).satisfaction() != Some(true) { return Ok(None); }
+        } else if resolved_effects != actual_effects { return Ok(None); }
         for (expected, actual) in instance.params.iter().zip(&ground) {
             let resolved = constraints.resolve(expected).map_err(|_| ContractComparisonError::UnresolvedInstance)?;
             if &resolved != actual { return Ok(None); }
