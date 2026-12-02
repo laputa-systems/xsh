@@ -163,6 +163,7 @@ import Xsh.Effects.BoundFailureWitnesses
 import Xsh.Effects.SolverEdgeOrder
 import Xsh.Effects.InPlace
 import Xsh.Effects.DiagnosticChain
+import Xsh.Effects.Specialization
 import Xsh.IR.Raw.Witnesses
 import Xsh.Conformance.Transport.Codecs
 import Xsh.Conformance.Transport.Laws
