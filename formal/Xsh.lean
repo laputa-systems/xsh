@@ -144,6 +144,7 @@ import Xsh.Validation.Core.Erase
 import Xsh.Validation.Core.Store
 import Xsh.Validation.Core.Union
 import Xsh.Validation.Core.Narrow
+import Xsh.Validation.Core.NarrowPaths
 import Xsh.Validation.Core.Require
 import Xsh.Validation.Core.Nominal
 import Xsh.Validation.Core.Preserve
