@@ -342,8 +342,13 @@ captured substitution is well sorted and its signature has a Core image.
 The check does not authenticate scheme values or uninstantiated callables.
 [`Semantics/Connected/AuthenticatedSourceMembership.lean`](Xsh/Semantics/Connected/AuthenticatedSourceMembership.lean)
 applies that result to an invocation derived from admitted source and a
-function built from its scoped checked facts. It still requires the function-body
-machine certificate. Scheme-function values embed as the procedure class, so
+function built from its scoped checked facts. For every successful runtime
+instantiation, [`SourceEntryCertificate.lean`](Xsh/Semantics/Connected/SourceEntryCertificate.lean)
+derives sorted substitutions, parameter and result runtime types, typed nodes,
+unique parameter and local binders, and compatible propagation from the actual
+builder and validator. The resulting membership theorem requires grounding of
+the generated body and disjointness of its local and parameter binders; deriving
+those premises from generation remains open. Scheme-function values embed as the procedure class, so
 Core membership at that class does not authenticate their scheme; the separate
 machine invariant carries that information. The underlying generic store guard
 still uses the original bridge world; the connected machine transitions apply
