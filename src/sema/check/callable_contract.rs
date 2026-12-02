@@ -331,11 +331,12 @@ pub(crate) fn module_requirement_contracts(
                 visit(item, child(component), path, identities, symbols, result);
                 path.pop();
             }
-            Type::Result(item, _) => {
-                let component = SchemaComponent::Success;
-                path.push(component);
-                visit(item, child(component), path, identities, symbols, result);
-                path.pop();
+            Type::Result(success, error) => {
+                for (component, item) in [(SchemaComponent::Success, success), (SchemaComponent::Error, error)] {
+                    path.push(component);
+                    visit(item, child(component), path, identities, symbols, result);
+                    path.pop();
+                }
             }
             Type::Callable(callable) if callable.kind == crate::sema::types::CallableKind::Pure => {
                 if let Some(context) = context.filter(|context| context.children.iter().any(|(component, child)|

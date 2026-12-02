@@ -480,6 +480,13 @@ impl Evaluator {
             (LoweredValue::ResultOk(value), Type::Result(ty, _)) => {
                 path.push(SchemaComponent::Success); let result = self.specialize_module_value(*value, ty, instances, contracts, path, span)?; path.pop(); LoweredValue::ResultOk(Box::new(result))
             }
+            (LoweredValue::ResultErr(value), Type::Result(_, ty)) if ty.contains_typed_callable() => {
+                let payload = super::lowered_runtime_value(*value, span)?;
+                path.push(SchemaComponent::Error);
+                let result = self.specialize_module_value(payload, ty, instances, contracts, path, span)?;
+                path.pop();
+                LoweredValue::ResultErr(Box::new(result.into_value()))
+            }
             (value, _) => value,
         })
     }

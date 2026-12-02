@@ -1366,7 +1366,7 @@ while the module and its imports are unchanged on disk, and reloads it once
 they change. Previously returned exports keep the code and captured values of
 the version that produced them.
 At `.require`, the owning module checks callable values nested in exported
-records, lists, or maps against the full callable signature. A generalized
+records, lists, maps and either arm of a `Result` against the full callable signature. A generalized
 pure function or procedure can satisfy a concrete contract when its owner
 verifies the instantiation, including optional-value branches of helpers it
 calls. A procedure's declared or inferred effects must fit the contract.

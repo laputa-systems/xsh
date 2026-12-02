@@ -3049,3 +3049,28 @@ print $plugin.callbacks.run("ok", items)
 """, status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "ok\n", output.stdout
 }
+
+test test_module_contract_specializes_a_callback_in_the_error_arm { |ctx|
+  let root = test.temp_dir(ctx, name: "result-error-callback")?
+  fp"{root}/rows.xsh".write("""##! Shared callback schema.
+## A phantom generic row.
+export type Row[T] = {value: Int}
+""")
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Callback producer.
+use rows
+pure select(payload, items: List[rows.Row[Int]]) { let _ = items; payload }
+## The callback in the error arm.
+export let outcome = Err(select)
+""")
+  let output = test.expect(ctx, """use rows
+type Callback = pure(payload: Str, items: List[rows.Row[Int]]) -> Str
+type Plugin = module { export let outcome: Result[Int, Callback] }
+let plugin = module.load(Path(args[0]))?.require(Plugin)?
+match plugin.outcome {
+  Err(callback) => print callback("ready", [{value: 7}])
+  Ok(_) => print "unexpected success"
+}
+""", status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "ready\n", output.stdout
+}
