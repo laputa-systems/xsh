@@ -15548,6 +15548,78 @@
       "boundary": "Per-cell facts only: no statement syntax, field paths, logical combinators, else chains, guards, loops, retry, call invalidation of captured vars or deferred blocks. Closes no full-core obligation."
     },
     {
+      "id": "fragment.Xsh.Validation.Core.NarrowPaths.completed_source_assignment_preserves_facts",
+      "module": "Xsh.Validation.Core.NarrowPaths",
+      "declaration": "Xsh.Validation.Core.NarrowPaths.completed_source_assignment_preserves_facts",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For every completed modeled source assignment to a lexical target, the existing statement semantics derives its resolved cell and selector shape, and the committed Core path write preserves the facts retained by the checker's overlap rule.",
+      "boundary": "Index-selector oracles must return index or key selectors, and the retained facts must be sound after selector and right-side evaluation. The theorem does not establish the Rust checker, evaluator effects or compiled-store correspondence. VAL-NARROW stays planned."
+    },
+    {
+      "id": "fragment.Xsh.Validation.Core.NarrowPaths.preinvalidated_writes_stay_sound",
+      "module": "Xsh.Validation.Core.NarrowPaths",
+      "declaration": "Xsh.Validation.Core.NarrowPaths.preinvalidated_writes_stay_sound",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For every sequence of committed Core path writes, invalidating all planned checker paths in advance keeps remaining facts sound when each actual write has a covered cell and checker path.",
+      "boundary": "Write-set coverage is a premise, not a proof of source loop, retry, call or deferred-block analysis. Writes must commit and be represented by the Core path operation. VAL-NARROW stays planned."
+    },
+    {
+      "id": "fragment.Xsh.Validation.Core.NarrowPaths.forget_written_cells_sound",
+      "module": "Xsh.Validation.Core.NarrowPaths",
+      "declaration": "Xsh.Validation.Core.NarrowPaths.forget_written_cells_sound",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For arbitrary Core stores, facts outside a set of possibly written cells remain sound when those cells are unchanged.",
+      "boundary": "The set of possible writes and the unchanged-cell property are premises; no call, capture or host effect analysis is established."
+    },
+    {
+      "id": "fragment.Xsh.Validation.Core.NarrowPaths.branch_join_preserves_reached_facts",
+      "module": "Xsh.Validation.Core.NarrowPaths",
+      "declaration": "Xsh.Validation.Core.NarrowPaths.branch_join_preserves_reached_facts",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For every reached sequence of committed Core path writes, facts retained after invalidating all reaching branch reports remain sound when the reached branch's modeled mutation report is among them; compaction past the snapshot and 64-bit revision exhaustion report the whole binding.",
+      "boundary": "The mutation history is assumed to receive the same-cell Core writes and is not extracted from Rust. Initial facts must be sound and the reached report must be included; source branch reachability, arbitrary execution effects and Rust correspondence remain open. VAL-NARROW stays planned."
+    },
+    {
+      "id": "fragment.Xsh.Validation.Core.NarrowPaths.accepted_alias_survives_writes",
+      "module": "Xsh.Validation.Core.NarrowPaths",
+      "declaration": "Xsh.Validation.Core.NarrowPaths.accepted_alias_survives_writes",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For an initially sound field fact and every sequence of committed Core path writes, acceptance of its modeled revision stamp after the corresponding same-cell mutations implies the fact still holds; the model covers 128-entry compaction and exhausted 64-bit revisions.",
+      "boundary": "The model is not extracted from Rust. Initial fact soundness, same-binding mutation correspondence, and represented committed writes are premises; source checking, arbitrary execution effects, and Rust conformance remain open. VAL-NARROW stays planned."
+    },
+    {
+      "id": "fragment.Xsh.Validation.Core.NarrowPaths.negate_conditions_sound",
+      "module": "Xsh.Validation.Core.NarrowPaths",
+      "declaration": "Xsh.Validation.Core.NarrowPaths.negate_conditions_sound",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Swapping true and false fact lists preserves condition-fact soundness under Boolean negation for all facts and outcomes.",
+      "boundary": "The original condition's soundness is a premise; this is not a proof of source expression or Rust checker correspondence."
+    },
+    {
+      "id": "fragment.Xsh.Validation.Core.NarrowPaths.and_after_checker_write",
+      "module": "Xsh.Validation.Core.NarrowPaths",
+      "declaration": "Xsh.Validation.Core.NarrowPaths.and_after_checker_write",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For a true left operand, facts retained after a committed Core write and facts sound after the right operand compose soundly for both outcomes of short-circuit and, including the 128-fact union limit.",
+      "boundary": "Left and right fact soundness and the committed write are premises; filtering happens before composition and is not shown equivalent to production revision-stamped aliases. Source evaluation and Rust correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Validation.Core.NarrowPaths.or_after_checker_write",
+      "module": "Xsh.Validation.Core.NarrowPaths",
+      "declaration": "Xsh.Validation.Core.NarrowPaths.or_after_checker_write",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For a false left operand, facts retained after a committed Core write and facts sound after the right operand compose soundly for both outcomes of short-circuit or, including the 128-fact union limit.",
+      "boundary": "Left and right fact soundness and the committed write are premises; filtering happens before composition and is not shown equivalent to production revision-stamped aliases. Source evaluation and Rust correspondence remain open."
+    },
+    {
       "id": "fragment.Xsh.Core.WireEnums.variantOf_mem",
       "module": "Xsh.Core.WireEnums",
       "declaration": "Xsh.Core.WireEnums.variantOf_mem",
