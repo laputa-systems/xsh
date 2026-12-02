@@ -233,6 +233,7 @@ struct RawFullProgram {
     rows: RawFullRows,
     sources: Arc<SourceMap>,
     binding_namespace: u64,
+    dynamic_module: bool,
     function_definition_spans: Vec<Span>,
 }
 
@@ -242,6 +243,7 @@ impl RawFullProgram {
             rows: RawFullRows::capture(program),
             sources: Arc::clone(&program.sources),
             binding_namespace: program.binding_namespace,
+            dynamic_module: program.dynamic_identities.is_some(),
             function_definition_spans: program.function_definition_spans.clone(),
         }
     }
@@ -249,12 +251,14 @@ impl RawFullProgram {
     fn into_program(self) -> FullProgram {
         let (store, symbols) = self.rows.into_store();
         let headers = (0..store.functions.len()).map(|_| std::sync::OnceLock::new()).collect();
+        let dynamic_identities = self.dynamic_module.then(|| (0..store.functions.len()).map(|_| std::sync::OnceLock::new()).collect());
         FullProgram {
             store,
             statement_spans: Arc::from([]),
             sources: self.sources,
             symbols,
             binding_namespace: self.binding_namespace,
+            dynamic_identities,
             external_scopes: ExternalScopes::default(),
             function_definition_spans: self.function_definition_spans,
             headers,

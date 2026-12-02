@@ -1712,6 +1712,9 @@ fn encode_image(
     if byte_arguments {
         return unsupported("byte script arguments");
     }
+    if program.dynamic_identities.is_some() {
+        return unsupported("dynamic module callable identities");
+    }
     let _symbols = program.symbols.enter();
     let rows = RawFullRows::capture(program);
     let mut state = ImageRunState {
@@ -1781,6 +1784,7 @@ fn decode_image(bytes: &[u8], sources: Arc<SourceMap>) -> ImageResult<(FullProgr
         rows,
         sources,
         binding_namespace: FullProgram::fresh_binding_namespace(),
+        dynamic_module: false,
         function_definition_spans,
     }.into_program();
     Ok((program, state))

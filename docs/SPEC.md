@@ -1366,16 +1366,17 @@ while the module and its imports are unchanged on disk, and reloads it once
 they change. Previously returned exports keep the code and captured values of
 the version that produced them.
 At `.require`, the owning module checks callable values nested in exported
-records, lists, or maps against the full callable signature. A generalized pure
-function can satisfy a concrete contract when its owner verifies its
-instantiation, including the optional-value branches of helpers it calls.
-Imports keep the code and captures of the generation that supplied the
-function. Dynamic specialization of generalized procedures and callables with
-retained parameter or return schemas remains unsupported.
+records, lists, or maps against the full callable signature. A generalized
+pure function or procedure can satisfy a concrete contract when its owner
+verifies the instantiation, including optional-value branches of helpers it
+calls. A procedure's declared or inferred effects must fit the contract.
+Imported and forwarded callables keep the code and captures of the generation
+that supplied them.
 
 A scalar annotation such as `Str` can appear on the parameters or return
 of a nested generalized callable. Its concrete callable signature carries
-the complete scalar type.
+the complete scalar type. A callable with additional schema requirements
+on its parameters or return still needs a checked instance before export.
 
 A failed `.require(Contract)` on a module reports every violation in one
 error, not only the first. Its message names each missing required export

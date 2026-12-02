@@ -357,6 +357,8 @@ impl Evaluator {
                 self.reattach_owned_host_scopes(&scopes);
             }
             let program = Arc::clone(&producer.program);
+            let consumer = self.stream_consumer_program.or_else(|| self.indexed_program.as_ref().map(|program| Arc::as_ptr(program) as usize));
+            let crosses_program = consumer != Some(Arc::as_ptr(&program) as usize);
             producer
                 .frame
                 .as_mut()
@@ -393,7 +395,7 @@ impl Evaluator {
                 frames.run_producer(call)
             };
             match step {
-                ProducerStep::Yielded { value, mut state } => {
+                ProducerStep::Yielded { mut value, mut state } => {
                     self.call_stack.pop();
                     // The suspension point decides which scopes the body has open,
                     // which may be more than it had at the start of this pull.
@@ -401,13 +403,15 @@ impl Evaluator {
                     self.detach_owned_host_scopes(open);
                     state.suspend_context(self);
                     producer.frame = Some(state);
+                    if crosses_program { self.retain_forwarded_callable_owners(&program, &mut value, span)?; }
                     return Ok(ScriptStreamStep::Yielded(value.into_value()));
                 }
-                ProducerStep::Delegated { value, span, mut state } => {
+                ProducerStep::Delegated { mut value, span, mut state } => {
                     self.call_stack.pop();
                     self.detach_owned_host_scopes(state.open_scopes().len());
                     state.suspend_context(self);
                     producer.frame = Some(state);
+                    if crosses_program { self.retain_forwarded_callable_owners(&program, &mut value, span)?; }
                     match DelegatedSource::new(self, value, span) {
                         Ok(source) => producer.delegated = Some(source),
                         Err(error) => {
@@ -418,6 +422,10 @@ impl Evaluator {
                 }
                 ProducerStep::Finished(result) => {
                     // `finish_call` closed the scope on the way out.
+                    let result = result.or_else(|mut error| {
+                        if crosses_program { self.retain_runtime_error_callable_owners(&program, &mut error, span)?; }
+                        Err(error)
+                    });
                     producer.finished = true;
                     producer.binding_namespace_lease.take();
                     self.prune_binding_values();
@@ -494,6 +502,10 @@ impl Evaluator {
                 frames.run_cancelled_producer(call, span)
             })()
         };
+        let result = result.or_else(|mut error| {
+            self.retain_runtime_error_callable_owners(&producer.program, &mut error, span)?;
+            Err(error)
+        });
         producer.binding_namespace_lease.take();
         self.prune_binding_values();
         result

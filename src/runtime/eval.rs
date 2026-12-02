@@ -682,11 +682,17 @@ struct PrunedBindings {
 pub(super) struct BindingNamespaceLeases {
     generation_revision: Arc<std::sync::atomic::AtomicU64>,
     active: Arc<Mutex<FxHashMap<u64, usize>>>,
+    callback_count: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 pub(super) struct BindingNamespaceLease {
     active: Arc<Mutex<FxHashMap<u64, usize>>>,
     namespace: u64,
+    callback_count: Option<Arc<std::sync::atomic::AtomicUsize>>,
+}
+
+impl BindingNamespaceLease {
+    pub(in crate::runtime) fn namespace(&self) -> u64 { self.namespace }
 }
 
 impl BindingNamespaceLeases {
@@ -700,20 +706,22 @@ impl BindingNamespaceLeases {
         BindingNamespaceLease {
             active: Arc::clone(&self.active),
             namespace,
+            callback_count: None,
         }
     }
 
-    fn retain_unleased(&self, namespaces: &mut Vec<u64>) {
-        let active = self
-            .active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        namespaces.retain(|namespace| !active.contains_key(namespace));
+    fn acquire_callback(&self, namespace: u64) -> BindingNamespaceLease {
+        let mut lease = self.acquire(namespace);
+        self.callback_count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        lease.callback_count = Some(Arc::clone(&self.callback_count));
+        lease
     }
+
 }
 
 impl Drop for BindingNamespaceLease {
     fn drop(&mut self) {
+        if let Some(count) = &self.callback_count { count.fetch_sub(1, std::sync::atomic::Ordering::AcqRel); }
         let mut active = self
             .active
             .lock()
@@ -739,6 +747,7 @@ struct RegisteredSignalHook {
     lowered_slots: Vec<LoweredTopLevelSlot>,
     scope: FxHashMap<Name, Binding>,
     binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
+    binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     span: Span,
     ignore_pending_primary: bool,
 }
@@ -755,6 +764,10 @@ pub(in crate::runtime) struct ModuleGeneration {
     namespace: Name,
     _lease: BindingNamespaceLease,
     revision: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl ModuleGeneration {
+    pub(in crate::runtime) fn binding_namespace(&self) -> u64 { self._lease.namespace() }
 }
 
 impl Drop for ModuleGeneration {
@@ -2330,13 +2343,17 @@ impl PreparedStreamContract {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct PreparedCallable {
     program: Arc<FullProgram>,
     function: LoweredFunctionKey,
     kind: CallableKind,
     state: PreparedCallableState,
+    pub(in crate::runtime) binding_lease: Option<crate::runtime::value::CallableBindingLease>,
+    pub(in crate::runtime) declaration: Option<(u64, crate::runtime::value::FunctionName)>,
 }
 
+#[derive(Clone)]
 enum PreparedCallableState { Instance(indexed::full::PreparedInvocationBindings), SchemeValue(u32) }
 
 impl PreparedCallable {
@@ -3383,6 +3400,7 @@ pub struct Evaluator {
     exe_path: String,
     scopes: Vec<FxHashMap<Name, Binding>>,
     binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
+    binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     binding_keys_revision: u64,
     dynamic_functions_revision: u64,
     pruned_generation_revision: u64,
@@ -3396,6 +3414,7 @@ pub struct Evaluator {
     module_export_signatures:
         Arc<FxHashMap<crate::runtime::value::FunctionName, ModuleExportSignature>>,
     indexed_program: Option<Arc<FullProgram>>,
+    stream_consumer_program: Option<usize>,
     indexed_root_slots: Option<IndexedRootSlots>,
     scope_write_revision: u64,
     indexed_dynamic_functions: Arc<FxHashMap<QualifiedName, DynamicFunction>>,
@@ -3627,6 +3646,7 @@ struct LoweredSharedState {
     exe_path: String,
     scopes: Vec<FxHashMap<Name, Binding>>,
     binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
+    binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     binding_namespace_leases: BindingNamespaceLeases,
     module_export_signatures:
         Arc<FxHashMap<crate::runtime::value::FunctionName, ModuleExportSignature>>,
@@ -3879,6 +3899,7 @@ impl Evaluator {
                 .unwrap_or_default(),
             scopes: vec![FxHashMap::default()],
             binding_values: Arc::new(FxHashMap::default()),
+            binding_graph_edges: Arc::new(FxHashMap::default()),
             binding_keys_revision: 0,
             dynamic_functions_revision: 0,
             pruned_generation_revision: 0,
@@ -3887,6 +3908,7 @@ impl Evaluator {
             binding_namespace_leases: BindingNamespaceLeases::default(),
             module_export_signatures: Arc::new(FxHashMap::default()),
             indexed_program: None,
+            stream_consumer_program: None,
             indexed_root_slots: None,
             scope_write_revision: 0,
             indexed_dynamic_functions: Arc::new(FxHashMap::default()),
@@ -4190,6 +4212,7 @@ impl Evaluator {
                 lowered_slots: hook_slots,
                 scope: self.scopes.first().cloned().unwrap_or_default(),
                 binding_values: Arc::clone(&self.binding_values),
+                binding_graph_edges: Arc::clone(&self.binding_graph_edges),
                 span,
                 ignore_pending_primary,
             },
@@ -4208,6 +4231,7 @@ impl Evaluator {
             exe_path: self.exe_path.clone(),
             scopes: self.scopes.clone(),
             binding_values: self.binding_values.clone(),
+            binding_graph_edges: self.binding_graph_edges.clone(),
             binding_namespace_leases: self.binding_namespace_leases.clone(),
             module_export_signatures: self.module_export_signatures.clone(),
             indexed_program: self.indexed_program.clone(),
@@ -4240,6 +4264,7 @@ impl Evaluator {
             exe_path: shared.exe_path.clone(),
             scopes: shared.scopes.clone(),
             binding_values: shared.binding_values.clone(),
+            binding_graph_edges: shared.binding_graph_edges.clone(),
             binding_keys_revision: 0,
             dynamic_functions_revision: 0,
             pruned_generation_revision: 0,
@@ -4248,6 +4273,7 @@ impl Evaluator {
             binding_namespace_leases: shared.binding_namespace_leases.clone(),
             module_export_signatures: shared.module_export_signatures.clone(),
             indexed_program: shared.indexed_program.clone(),
+            stream_consumer_program: None,
             indexed_root_slots: None,
             scope_write_revision: 0,
             indexed_dynamic_functions: shared.indexed_dynamic_functions.clone(),
@@ -4693,9 +4719,12 @@ impl Evaluator {
         let saved_root_slots = self.indexed_root_slots.take();
         let saved_binding_values =
             std::mem::replace(&mut self.binding_values, Arc::clone(&hook.binding_values));
+        let saved_binding_graph_edges =
+            std::mem::replace(&mut self.binding_graph_edges, Arc::clone(&hook.binding_graph_edges));
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         let result = self.execute_signal_hook_body(hook);
         self.binding_values = saved_binding_values;
+        self.binding_graph_edges = saved_binding_graph_edges;
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         self.indexed_root_slots = saved_root_slots;
         self.scopes = saved_scopes;
@@ -5373,7 +5402,11 @@ impl Evaluator {
                 &declarations.parameter_types,
             )
         {
-            let Some(Binding { value: Value::List(words), .. }) = self.lookup(Name::intern("args")) else {
+            let Some(binding) = self.lookup(Name::intern("args")) else {
+                return Err(compact_lowerability_diagnostic(zero_span(),
+                    "script argument binding is not a list", DiagnosticCode::CompactMainArgs));
+            };
+            let Value::List(words) = &binding.value else {
                 return Err(compact_lowerability_diagnostic(zero_span(),
                     "script argument binding is not a list", DiagnosticCode::CompactMainArgs));
             };
@@ -6352,7 +6385,8 @@ impl Evaluator {
     }
 
     fn compact_auto_main_args(&self) -> Option<Vec<Value>> {
-        let Value::List(args) = &self.lookup(Name::intern("args"))?.value else {
+        let binding = self.lookup(Name::intern("args"))?;
+        let Value::List(args) = &binding.value else {
             return None;
         };
         let mut args = args.clone();
@@ -7053,7 +7087,7 @@ impl Evaluator {
         event.with_payload(payload)
     }
 
-    fn lookup<N: Into<Name>>(&self, name: N) -> Option<&Binding> {
+    fn lookup<N: Into<Name>>(&self, name: N) -> Option<std::borrow::Cow<'_, Binding>> {
         let name = name.into();
         self.scopes
             .iter()
@@ -7063,10 +7097,17 @@ impl Evaluator {
                 (name == Name::intern("args"))
                     .then(|| self.binding_values.get(&RuntimeBindingIdentity::script_args()))
                     .flatten()
+            }).map(|binding| {
+                if binding.identity.as_ref().is_none_or(|identity| !self.binding_graph_edges.contains_key(identity)) {
+                    return std::borrow::Cow::Borrowed(binding);
+                }
+                let mut binding = binding.clone();
+                self.promote_binding_value(&mut binding.value);
+                std::borrow::Cow::Owned(binding)
             })
     }
 
-    fn define<N: Into<Name>>(&mut self, name: N, binding: Binding) {
+    fn define<N: Into<Name>>(&mut self, name: N, mut binding: Binding) {
         if let Some(identity) = binding
             .identity
             .as_ref()
@@ -7080,6 +7121,9 @@ impl Evaluator {
             return;
         }
         self.publish_binding_identity(&binding);
+        if let Some(identity) = &binding.identity && self.binding_graph_edges.contains_key(identity)
+            && let Some(stored) = self.binding_values.get(identity)
+        { binding.value = stored.value.clone(); }
         self.scopes
             .last_mut()
             .expect("evaluator has a scope")
@@ -7088,11 +7132,12 @@ impl Evaluator {
 
     fn publish_binding_identity(&mut self, binding: &Binding) {
         if let Some(identity) = binding.identity.clone() {
+            let value = self.internalize_stored_binding(&identity, binding.value.clone());
             self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
             Arc::make_mut(&mut self.binding_values).insert(
                 identity,
                 Binding {
-                    value: binding.value.clone(),
+                    value,
                     mutable: binding.mutable,
                     identity: None,
                 },
@@ -7100,11 +7145,30 @@ impl Evaluator {
         }
     }
 
+    fn internalize_stored_binding(&mut self, identity: &RuntimeBindingIdentity, mut value: Value) -> Value {
+        if self.binding_graph_edges.is_empty()
+            && self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) == 0
+        { return value; }
+        let mut edges = Vec::new();
+        lowered_run::module_utils::internalize_binding_value(&mut value, &mut edges);
+        edges.sort_unstable();
+        edges.dedup();
+        if !edges.is_empty() || self.binding_graph_edges.contains_key(identity) {
+            let graph = Arc::make_mut(&mut self.binding_graph_edges);
+            if edges.is_empty() { graph.remove(identity); } else { graph.insert(identity.clone(), edges); }
+        }
+        value
+    }
+
     fn binding_by_identity(
         &self,
         identity: &RuntimeBindingIdentity,
-    ) -> Option<&Binding> {
-        self.binding_values.get(identity)
+    ) -> Option<std::borrow::Cow<'_, Binding>> {
+        let binding = self.binding_values.get(identity)?;
+        if !self.binding_graph_edges.contains_key(identity) { return Some(std::borrow::Cow::Borrowed(binding)); }
+        let mut binding = binding.clone();
+        self.promote_binding_value(&mut binding.value);
+        Some(std::borrow::Cow::Owned(binding))
     }
 
     fn prune_binding_values(&mut self) {
@@ -7157,11 +7221,45 @@ impl Evaluator {
             let namespace = hook.indexed_body.program.binding_namespace();
             dead.retain(|&candidate| candidate != namespace);
         }
-        self.binding_namespace_leases.retain_unleased(&mut dead);
+        let lease_table = Arc::clone(&self.binding_namespace_leases.active);
+        let active = lease_table.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        dead.retain(|namespace| !active.contains_key(namespace));
+        if !dead.is_empty() && !self.binding_graph_edges.is_empty() {
+            let candidates: FxHashSet<_> = dead.iter().copied().collect();
+            let mut graph: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+            for (identity, targets) in self.binding_graph_edges.iter() {
+                graph.entry(identity.namespace).or_default().extend(targets.iter().copied());
+            }
+            let mut reachable: FxHashSet<u64> = graph.keys().filter(|namespace| !candidates.contains(namespace)).copied().collect();
+            let mut pending: Vec<_> = reachable.iter().copied().collect();
+            while let Some(namespace) = pending.pop() {
+                if let Some(targets) = graph.get(&namespace) {
+                    for &target in targets {
+                        if reachable.insert(target) { pending.push(target); }
+                    }
+                }
+            }
+            dead.retain(|namespace| !reachable.contains(namespace));
+        }
         if dead.is_empty() {
             return;
         }
-        Arc::make_mut(&mut self.binding_values).retain(|identity, _| !dead.contains(&identity.namespace));
+        let bindings = Arc::make_mut(&mut self.binding_values);
+        let identities: Vec<_> = bindings.keys().filter(|identity| dead.contains(&identity.namespace)).cloned().collect();
+        let mut removed = Vec::new();
+        for identity in identities { if let Some(binding) = bindings.remove(&identity) { removed.push(binding); } }
+        let mut removed_scope_binding = false;
+        for scope in &mut self.scopes {
+            let names: Vec<_> = scope.iter().filter_map(|(&name, binding)|
+                binding.identity.as_ref().is_some_and(|identity| dead.contains(&identity.namespace)).then_some(name)).collect();
+            for name in names { if let Some(binding) = scope.remove(&name) { removed.push(binding); removed_scope_binding = true; } }
+        }
+        if removed_scope_binding { self.scope_write_revision = self.scope_write_revision.wrapping_add(1); }
+        if !self.binding_graph_edges.is_empty() {
+            Arc::make_mut(&mut self.binding_graph_edges).retain(|identity, _| !dead.contains(&identity.namespace));
+        }
+        drop(active);
+        drop(removed);
         let len = self.binding_values.len();
         if let Some(pruned) = &mut self.pruned_bindings {
             pruned.uncovered.retain(|namespace| !dead.contains(namespace));
@@ -7176,6 +7274,10 @@ impl Evaluator {
 
     pub(super) fn retain_binding_namespace(&self, namespace: u64) -> BindingNamespaceLease {
         self.binding_namespace_leases.acquire(namespace)
+    }
+
+    pub(super) fn retain_callback_namespace(&self, namespace: u64) -> BindingNamespaceLease {
+        self.binding_namespace_leases.acquire_callback(namespace)
     }
 
     /// A call frame's lease on its program's binding namespace, or `None` when
@@ -7212,14 +7314,15 @@ impl Evaluator {
         }
         let target_scope = self.scope_ids.first().copied().unwrap_or(0);
         self.transfer_owned_host_resources_in_value(&value, target_scope);
+        let stored = self.internalize_stored_binding(identity, value.clone());
         let binding = Arc::make_mut(&mut self.binding_values)
             .get_mut(identity)
             .expect("binding existence checked");
-        binding.value = value.clone();
+        binding.value = stored;
         for scope in &mut self.scopes {
             for scoped in scope.values_mut() {
                 if scoped.identity.as_ref() == Some(identity) {
-                    scoped.value = value.clone();
+                    scoped.value = binding.value.clone();
                 }
             }
         }
