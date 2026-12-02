@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-from fixtures import digest, snapshot
+from fixtures import digest, matches_expected, snapshot
 
 HERE = Path(__file__).resolve().parent
 WORKLOADS = ("startup", "spawn", "pipeline", "directory", "json")
@@ -250,7 +250,9 @@ def invoke(argv, cwd, environment, timeout, measured=False, useful_prefix=None, 
 
 
 def equivalent(observation, expected):
-    return observation["status"] == 0 and not observation["timed_out"] and base64.b64decode(observation["stdout_base64"]) == expected and observation["stderr_base64"] == "" and not observation["effects"]
+    return matches_expected(status=observation["status"], timed_out=observation["timed_out"],
+                            stdout=base64.b64decode(observation["stdout_base64"]), stderr=observation["stderr_base64"],
+                            effects=observation["effects"], expected=expected)
 
 
 def validate_fixtures(root):

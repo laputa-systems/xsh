@@ -1,13 +1,12 @@
 """Time the core command workloads against their correctness oracles.
 
 Each round runs every selected case once, alternating the order between
-rounds. A run counts only when it exits 0 with the exact expected stdout.
+rounds. Each run must meet the shared output, status, timeout and working-directory oracle.
 """
 
 import argparse
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
 import resource
 import statistics
@@ -15,6 +14,7 @@ import subprocess
 import tempfile
 import time
 
+from bench.consolidation.fixtures import matches_expected, snapshot
 from dev.performance.core_cases import prepare_case
 
 
@@ -22,7 +22,6 @@ ROOT = Path(__file__).resolve().parents[2]
 FAMILIES = ('wc', 'sort', 'awk', 'traversal', 'json')
 SHAPES = ('small', 'medium', 'large')
 CASES = tuple(f'core-{family}-{shape}' for family in FAMILIES for shape in SHAPES)
-PERF = Path('/usr/bin/perf')
 
 
 @dataclass(frozen=True)
@@ -54,40 +53,35 @@ def evaluate(samples):
     return {'samples': counts.pop(), 'cycles': cycles[0] is not None, 'cases': results}
 
 
-def parse_cycles(stderr):
-    rows = [line.split(',') for line in stderr.splitlines() if ',cycles:u,' in line]
-    if len(rows) != 1 or not rows[0][0].isdigit():
-        raise RuntimeError(f'perf did not report cycles:u: {stderr}')
-    return int(rows[0][0])
-
-
-def measure(xsh, workload, use_perf):
-    argv = workload.argv(xsh)
-    if use_perf:
-        argv = [str(PERF), 'stat', '-x,', '-e', 'cycles:u', '--', *argv]
+def measure(xsh, workload, directory, *, timeout=60):
+    initial = snapshot(directory)
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
-    done = subprocess.run(argv, cwd=ROOT, capture_output=True)
+    try:
+        done = subprocess.run(workload.argv(xsh), cwd=directory, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f'{workload.name}: timeout violates the oracle') from exc
     wall = time.monotonic() - started
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
-    if done.returncode != 0 or done.stdout != workload.expected_stdout:
-        raise ValueError(f'{workload.name}: exit {done.returncode} or stdout differs from the oracle')
+    if not matches_expected(status=done.returncode, stdout=done.stdout, stderr=done.stderr, timed_out=False,
+                            effects=initial != snapshot(directory), expected=workload.expected_stdout):
+        raise ValueError(f'{workload.name}: observation differs from the oracle')
     cpu = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
-    return Sample(wall, cpu, parse_cycles(done.stderr.decode()) if use_perf else None)
+    return Sample(wall, cpu, None)
 
 
-def run(xsh, cases, repeats, use_perf):
+def run(xsh, cases, repeats):
     scratch = ROOT / '.work/tmp'
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch, prefix='core-bench-') as temp:
         fixtures = Path(temp).resolve()
         workloads = {name: prepare_case(name, fixtures=fixtures) for name in cases}
         for workload in workloads.values():
-            measure(xsh, workload, False)
+            measure(xsh, workload, fixtures / workload.name)
         samples = {name: [] for name in cases}
         for index in range(repeats):
             for name in (cases if index % 2 == 0 else tuple(reversed(cases))):
-                samples[name].append(measure(xsh, workloads[name], use_perf))
+                samples[name].append(measure(xsh, workloads[name], fixtures / name))
     return evaluate(samples)
 
 
@@ -101,7 +95,7 @@ def main(argv=None):
     if args.repeats < 1:
         parser.error('--repeats must be positive')
     cases = tuple(args.case or CASES)
-    result = run(str(args.xsh.resolve()), cases, args.repeats, PERF.is_file())
+    result = run(str(args.xsh.resolve()), cases, args.repeats)
     print(f"{result['samples']} interleaved rounds; every run matched its oracle")
     for name, row in result['cases'].items():
         wall, cpu = row['wall'], row['cpu']
