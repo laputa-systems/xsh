@@ -229,10 +229,18 @@ state. For any finite graph, complete passes reach the synchronous solver's
 least solution by its existing iteration bound. Each pass may visit
 declarations in a different order or revisit an edge. A complete pass that
 changes no fact already has the least solution. The facts include finite
-effects and the presence of an unknown dependency. Rust also specializes
-symbolic calls, reads external summaries, and can improve its diagnostic chain
-after a dependency is already known to be unknown. Proving those behaviors
-and connecting the checked graph to this model remain open.
+effects and the presence of an unknown dependency.
+
+[`Effects/DiagnosticChain.lean`](Xsh/Effects/DiagnosticChain.lean) tracks the
+names reported for an unknown dependency. Each internal summary edge prepends
+its callee's name. Given direct diagnostic chains, complete edge passes select
+the shortest reachable chain and break equal-length ties lexicographically.
+Every selected chain comes from a route in the graph. After at most one pass
+per declaration the answer is independent of visit order, and an earlier
+unchanged pass already has that answer. Chain presence agrees with the finite
+solver’s unknown bit when the direct seeds agree and contract-reading edges
+point to declarations with explicit contracts. Rust graph construction, external
+summaries, symbolic specialization and diagnostic rendering remain open.
 
 [`Core/EffectPredicates.lean`](Xsh/Core/EffectPredicates.lean) models the
 three-result decision for equality, inclusion, permission coverage and exclusion
