@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn field_scheme_export_retains_body_sites_and_call_evidence() {
-        let (_, _, parsed, published) = check_fixture(SOURCE).unwrap();
+        let (sources, source_id, parsed, published) = check_fixture(SOURCE).unwrap();
         let facts = export_connected_facts(&parsed.arena, &published.declarations).unwrap();
         println!("CONNECTED_EFFECT_FACTS {:?}", published.declarations.function_effect_facts);
         let document = encode_connected_facts(&facts).unwrap();
@@ -635,6 +635,23 @@ mod tests {
         assert_eq!(body.expression_sites.get(&field.index()), Some(&operation.span));
         let [call] = facts.calls.as_slice() else { panic!("one generic call") };
         assert_eq!(call.role, InstantiationRole::Call);
+        let checked = crate::sema::check::Checker::check_arena_with_sources_and_options(
+            &parsed.arena, &sources, source_id, crate::sema::check::CheckOptions::for_execution());
+        let caller_id = crate::syntax::arena::FunctionDefId::from_index(facts.functions[1].definition);
+        let checked_caller = checked.checked_declarations.functions.get(&caller_id)
+            .expect("the checker publishes the monomorphic caller declaration");
+        assert_eq!(checked_caller.body, facts.functions[1].body);
+        assert!(checked_caller.scheme_body_facts.is_none());
+        let checked_signature = checked_caller.signature.as_ref()
+            .expect("the checker publishes the monomorphic caller signature");
+        let monomorphic = published.declarations.function_signatures.get(&facts.functions[1].body)
+            .expect("the compact output retains the monomorphic caller signature");
+        assert_eq!(checked_signature, monomorphic);
+        assert!(monomorphic.params.is_empty());
+        assert_eq!(monomorphic.return_ty, Type::Int);
+        let call_id = ExprId::from_index(call.expression);
+        assert_eq!(published.declarations.bodies.expr_types.get(&call_id), Some(&Type::Int));
+        assert!(published.declarations.bodies.selected_function_calls.contains_key(&call_id));
         assert_eq!(call.target.name, "project");
         assert_eq!(call.target, facts.functions[0]);
         assert_eq!(call.target.body, body.span);
