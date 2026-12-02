@@ -230,10 +230,11 @@ See `xsht --help` for the complete reference.
 xsht profile — Profile a script's calls and waits
 
 Usage:
-  xsht profile [--json PATH] [--folded PATH] [--compare] [--threshold PCT] SCRIPT [-- ARGS...] | --compare BASE.json NEW.json [--threshold PCT]
+  xsht profile [--json PATH] [--folded PATH] [--quiet] [--compare] [--threshold PCT] SCRIPT [-- ARGS...] | --compare BASE.json NEW.json [--threshold PCT]
 
   --json PATH      Write a versioned JSON report to PATH
   --folded PATH    Write folded stacks to PATH
+  --quiet          Suppress the profile summary in script mode
   --compare        Compare two JSON profiles
   --threshold PCT  Regression threshold in percent (default 10)
 
