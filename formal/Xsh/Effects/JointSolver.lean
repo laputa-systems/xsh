@@ -533,6 +533,125 @@ theorem inferred_summary_contract (g : Graph n) (seed : Diagnostics n)
   · intro k enough
     exact complete_orders_agree g seed order order complete complete _ _ (by omega) enough
 
+def callChain (g : Graph n) (target : Callee n) (tail : Chain) : Chain :=
+  match target with
+  | .local j => tail.prepend (g.names j)
+  | _ => tail
+
+inductive DiagnosticRoute (g : Graph n) (seed : Diagnostics n) (known : RecursiveSymbolic.State g.scope) :
+    Fin n → Chain → Prop where
+  | direct : seed i = some c → DiagnosticRoute g seed known i c
+  | follows (e : Call g.scope i) : e ∈ g.calls i → e.target = .local j →
+      DiagnosticRoute g seed known j c → DiagnosticRoute g seed known i (c.prepend (g.names j))
+  | imported (e : Call g.scope i) : e ∈ g.calls i → e.target = .external p summary →
+      summary.diagnostic = some c → DiagnosticRoute g seed known i c
+  | unknownArgument (e : Call g.scope i) : e ∈ g.calls i →
+      Specialization.specializesUnknown (e.target.expression _ known) e.argument = true →
+      DiagnosticRoute g seed known i (callChain g e.target ⟨g.names i,[]⟩)
+
+private theorem label_some (g : Graph n) (t : Callee n) (c : Chain) :
+    label (localName g t) (some c) = some (callChain g t c) := by cases t <;> rfl
+
+private theorem no_worse_than_route (g : Graph n) (seed : Diagnostics n) (s : State g)
+    (respects : Respects g seed s) {i c} (route : DiagnosticRoute g seed s.known i c) :
+    NoWorse (s.reasons i) (some c) := by
+  induction route with
+  | @direct i c h => simpa only [initial,h] using respects.1.2 i
+  | follows e member target _ ih =>
+    have edge := (respects.2 _ e member).2.1
+    rw [target] at edge
+    exact noWorse_trans edge (prefix_mono _ ih)
+  | imported e member target source =>
+    have edge := (respects.2 _ e member).2.1
+    simpa [target,readReason,localName,label,source] using edge
+  | unknownArgument e member active =>
+    obtain ⟨j,mask,arg⟩ := (Specialization.specializes_unknown_iff _ _).mp active
+    simpa only [label_some] using (respects.2 _ e member).2.2 j mask arg
+
+private def Attained (g : Graph n) (seed : Diagnostics n) (final : State g) (s : State g) :=
+  Below s final ∧ ∀ i c, s.reasons i = some c → DiagnosticRoute g seed final.known i c
+
+private theorem reason_attained (g : Graph n) (seed : Diagnostics n) {s final : State g}
+    (ok : Attained g seed final s) (e : Call g.scope i) (member : e ∈ g.calls i) (c : Chain)
+    (produced : reason g s e = some c) : DiagnosticRoute g seed final.known i c := by
+  let inherited := readReason s.reasons e.target
+  let proposal : Option Chain := if Specialization.specializesUnknown (e.target.expression _ s.known) e.argument then some ⟨g.names i,[]⟩ else none
+  change label (localName g e.target) (choose inherited proposal) = some c at produced
+  rcases choice_source inherited proposal with fromTarget | fromOpaque
+  · rw [fromTarget] at produced
+    cases target : e.target with
+    | «local» j =>
+      cases reason : s.reasons j with
+      | none => simp [inherited,target,localName,readReason,reason,label] at produced
+      | some d =>
+        simp [inherited,target,localName,readReason,reason,label] at produced
+        exact produced ▸ DiagnosticRoute.follows e member target (ok.2 _ _ reason)
+    | external p summary =>
+      exact .imported e member target (by simpa [inherited,target,localName,readReason,label] using produced)
+    | declared => simp [inherited,target,localName,readReason,label] at produced
+  · rw [fromOpaque] at produced
+    by_cases active : Specialization.specializesUnknown (e.target.expression _ s.known) e.argument = true
+    · have same : callChain g e.target ⟨g.names i,[]⟩ = c := by simpa [proposal,active,label_some] using produced
+      exact same ▸ DiagnosticRoute.unknownArgument e member (unknown_mono g ok.1 e active)
+    · cases h : localName g e.target <;> simp [proposal,active,h,label] at produced
+
+private theorem update_attained (g : Graph n) (seed : Diagnostics n) {s final : State g}
+    (closed : Closed g seed final) (ok : Attained g seed final s) (v : Visit g)
+    (member : v.2 ∈ g.calls v.1) : Attained g seed final (update g s v) := by
+  refine ⟨closed.2 v member ▸ update_mono g ok.1 v,?_⟩
+  intro i c produced
+  by_cases same : i = v.1
+  · subst i
+    change (if v.1 = v.1 then _ else _) = some c at produced
+    simp only [ite_true] at produced
+    rcases choice_source (s.reasons v.1) (reason g s v.2) with old | fresh
+    · exact ok.2 _ c (old.symm.trans produced)
+    · exact reason_attained g seed ok v.2 member c (fresh.symm.trans produced)
+  · exact ok.2 _ c (by simpa [update,same] using produced)
+
+theorem inferred_diagnostic_routes (g : Graph n) (seed : Diagnostics n) (order : Nat → List (Visit g))
+    (all : ∀ k, RecursiveSymbolic.Complete g (order k)) :
+    let answer := runs g seed order (limit g seed)
+    (∀ i c, answer.reasons i = some c → DiagnosticRoute g seed answer.known i c) ∧
+    (∀ i c, DiagnosticRoute g seed answer.known i c → NoWorse (answer.reasons i) (some c)) := by
+  let answer := runs g seed order (limit g seed)
+  have closed : Closed g seed answer := ((complete_passes_solve g seed order all).2 _ (Nat.le_refl _)).1
+  have iterate (k : Nat) : Attained g seed answer (runs g seed order k) := by
+    induction k with
+    | zero => exact ⟨closed.1,fun _ _ h => .direct h⟩
+    | succ k ih =>
+      have sweep_ok (visits : List (Visit g)) (valid : ∀ v ∈ visits, v.2 ∈ g.calls v.1)
+          (s : State g) (ok : Attained g seed answer s) : Attained g seed answer (sweep g s visits) := by
+        induction visits generalizing s with
+        | nil => exact ok
+        | cons v rest next =>
+          exact next (fun w hw => valid w (List.mem_cons_of_mem _ hw)) _ (update_attained g seed closed ok v (valid v List.mem_cons_self))
+      exact sweep_ok (order k) (fun v hv => (all k _ _).mp hv) _ ih
+  exact ⟨(iterate _).2,fun _ _ => no_worse_than_route g seed answer ((closed_iff_respects _ _ _).mp closed)⟩
+
+theorem diagnostic_iff_preferred_route (g : Graph n) (seed : Diagnostics n) (order : Nat → List (Visit g))
+    (all : ∀ k, RecursiveSymbolic.Complete g (order k)) (i : Fin n) :
+    let answer := runs g seed order (limit g seed)
+    (answer.reasons i = none ↔ ∀ c, ¬ DiagnosticRoute g seed answer.known i c) ∧
+    (∀ c, answer.reasons i = some c ↔ DiagnosticRoute g seed answer.known i c ∧
+      ∀ d, DiagnosticRoute g seed answer.known i d → Solver.DiagnosticChain.Preferred c d) := by
+  dsimp only
+  obtain ⟨attained,best⟩ := inferred_diagnostic_routes g seed order all
+  cases selected : (runs g seed order (limit g seed)).reasons i with
+  | none =>
+    have absent c (route : DiagnosticRoute g seed (runs g seed order (limit g seed)).known i c) : False := by
+      simpa [selected,NoWorse] using best i c route
+    exact ⟨⟨fun _ => absent,fun _ => rfl⟩,fun c => ⟨by simp,fun h => (absent c h.1).elim⟩⟩
+  | some found =>
+    have actual := attained i found selected
+    refine ⟨⟨by simp,fun h => (h found actual).elim⟩,fun c => ⟨?_,?_⟩⟩
+    · intro same
+      have equal : found = c := Option.some.inj same
+      subst c
+      exact ⟨actual,fun d route => by simpa [selected,NoWorse] using best i d route⟩
+    · intro h
+      exact noWorse_antisymm (by simpa [selected] using best i c h.1) (h.2 found actual)
+
 private def controlGraph (forward : Bool) : Graph 3 where
   scope := fun _ => 1
   names := fun i => if i = 0 then "consumer" else if i = 1 then "middle" else "leaf"
