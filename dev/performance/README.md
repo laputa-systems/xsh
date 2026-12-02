@@ -240,7 +240,10 @@ and summary counts. Unresolved static imports have a null resolved path.
 Run `python3 -B -m dev.performance.m1 --laputa-root ../laputa` to profile
 Laputa's source fetch (`pm.xsh -- sources fetch --all`) over a warm source
 cache with the verification `xsh` and `xsht`. Plain and profiled runs are
-interleaved (`--repeats`, default 3). The command prints both medians, the top
+interleaved (`--repeats`, default 3). Before sampling, the adapter derives the
+expected source and crate items from the catalog and cached lockfiles. Each
+run must report every expected item cached, with no downloads or failures, and
+its summary counts must match each phase. The command prints both medians, the top
 sites by exclusive time and the opaque regions, and exits 1 when the profiled
 workload stdout or progress lines in any repetition differ from its plain run, when the profile execution status differs from the process exit status, when no attribution sites are recorded, when a report is missing or malformed, when the profile
 is incomplete or claims completeness after dropping data, or when no

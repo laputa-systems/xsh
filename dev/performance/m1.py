@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import json
 import math
 import os
+import re
 from pathlib import Path
 import statistics
 import subprocess
@@ -36,7 +37,7 @@ def summary_lines(stdout):
     return [line for line in stdout.splitlines() if line.startswith('sources summary ')]
 
 
-def evaluate(plain, profiled, reports):
+def evaluate(plain, profiled, reports, expected):
     if not plain or len(plain) != len(profiled) or len(plain) != len(reports):
         return ['expected one plain run, profiled run and report per repetition']
     failures = []
@@ -46,18 +47,47 @@ def evaluate(plain, profiled, reports):
             if sample.status != 0:
                 failures.append(f'{kind} run exited {sample.status}')
         summaries = summary_lines(baseline.stdout)
-        if len(summaries) != 1 or summaries != summary_lines(observed.stdout):
+        if summaries != summary_lines(observed.stdout):
             failures.append('profiled summary differs from the plain run')
         if baseline.stdout != observed.stdout:
             failures.append('profiled stdout differs from the plain run')
         if Counter(baseline.stderr.splitlines(keepends=True)) != Counter(observed.stderr.splitlines(keepends=True)):
             failures.append('profiled progress lines differ from the plain run')
+        for kind, sample in (('plain', baseline), ('profiled', observed)):
+            failures.extend(f'{kind} {failure}' for failure in warm_failures(sample, expected))
         failures.extend(profile_failures(report))
         if isinstance(report, dict) and type(report.get('execution_status')) is int and report['execution_status'] != observed.status:
             failures.append(f"profile execution status {report['execution_status']} differs from profiled exit {observed.status}")
         if len(plain) > 1:
             failures[start:] = [f'repetition {index}: {failure}' for failure in failures[start:]]
     return failures
+
+
+def warm_failures(sample, expected):
+    phases = [phase for phase in expected if phase]
+    summaries = sample.stdout.splitlines()
+    if not phases or not expected[0] or len(summaries) != len(phases):
+        return ['warm fetch has missing or unexpected summary phases']
+    failures = []
+    for index, (summary, phase) in enumerate(zip(summaries, phases, strict=True), 1):
+        match = re.fullmatch(r'sources summary (\d+) cached (\d+) fetched (\d+) bytes (\d+) failed cache .+', summary)
+        if not match or tuple(map(int, match.groups())) != (len(phase), 0, 0, 0):
+            failures.append(f'warm fetch phase {index} has invalid summary or counts')
+    progress = Counter(sample.stderr.splitlines())
+    if progress != Counter(line for phase in phases for line in phase):
+        failures.append('warm fetch progress differs from expected source and crate items')
+    return failures
+
+
+def expected_items(output):
+    lines = output.splitlines()
+    if not lines or lines[0] != 'phase sources' or lines.count('phase crates') != 1:
+        raise ValueError('invalid expected source inventory')
+    split = lines.index('phase crates')
+    phases = (lines[1:split], lines[split + 1:])
+    if not phases[0] or any(not line.startswith('sources cached ') for phase in phases for line in phase):
+        raise ValueError('invalid expected source inventory')
+    return phases
 
 
 def profile_failures(report):
@@ -150,6 +180,12 @@ def run(laputa_root, xsh_root, xsh, xsht, target, repeats):
     env = dict(os.environ)
     env['XSH_MODULE_PATH'] = f'{laputa_root}:{xsh_root / "core"}'
     env['LAPUTA_SOURCE_CACHE'] = str(laputa_root / '.cache' / 'sources')
+    env['XSH_M1_TARGET'] = target
+    env['XSH_PM_REPOSITORY_ROOT'] = str(laputa_root)
+    oracle = execute([xsh, str(Path(__file__).with_name('m1_expected.xsh'))], laputa_root, env)
+    if oracle.status != 0 or oracle.stderr:
+        raise ValueError(f'expected source inventory failed: exit {oracle.status}: {oracle.stderr}')
+    expected = expected_items(oracle.stdout)
     args = [*FETCH_ARGS, '--target', target]
     plain, profiled, reports = [], [], []
     with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as scratch:
@@ -162,7 +198,7 @@ def run(laputa_root, xsh_root, xsh, xsht, target, repeats):
             except (OSError, UnicodeError, json.JSONDecodeError):
                 report = None
             reports.append(report)
-    return plain, profiled, reports
+    return plain, profiled, reports, expected
 
 
 def main(argv=None):
@@ -180,8 +216,8 @@ def main(argv=None):
     xsh_root = options.xsh_root.resolve()
     xsh = options.xsh or str(xsh_root / 'target' / 'verification' / 'xsh')
     xsht = options.xsht or str(xsh_root / 'target' / 'verification' / 'xsht')
-    plain, profiled, reports = run(options.laputa_root.resolve(), xsh_root, xsh, xsht, options.target, options.repeats)
-    failures = evaluate(plain, profiled, reports)
+    plain, profiled, reports, expected = run(options.laputa_root.resolve(), xsh_root, xsh, xsht, options.target, options.repeats)
+    failures = evaluate(plain, profiled, reports, expected)
     report = reports[-1] if isinstance(reports[-1], dict) else {}
     plain_median = statistics.median(run.seconds for run in plain)
     profiled_median = statistics.median(run.seconds for run in profiled)
