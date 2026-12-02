@@ -59,6 +59,7 @@ impl BindingProof {
     }
     pub(super) fn accepts(&self, fact: &Narrowing) -> bool {
         Arc::ptr_eq(&self.identity, &fact.identity)
+            && self.revision < u64::MAX
             && fact.revision >= self.floor
             && fact.revision <= self.revision
             && self.mutations.iter().all(|(revision, path)| {
@@ -66,7 +67,7 @@ impl BindingProof {
             })
     }
     pub(super) fn mutation_paths_since(&self, original: &Self) -> Vec<Arc<[Name]>> {
-        if self.floor > original.revision {
+        if self.revision == u64::MAX || self.floor > original.revision {
             return vec![Arc::from([])];
         }
         self.mutations
@@ -253,4 +254,22 @@ pub(super) fn intersection_type(original: &Type, continuations: &[Type]) -> Type
         return Type::Record(fields);
     }
     original.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BindingProof, Name, Type};
+
+    #[test]
+    fn exhausted_revision_invalidates_saved_facts_and_reports_mutation() {
+        let name = Name::intern("value");
+        let mut proof = BindingProof { revision: u64::MAX, ..BindingProof::default() };
+        let original = proof.clone();
+        let fact = proof.fact(name, vec![], Type::Int);
+
+        proof.mutate(&[]);
+
+        assert!(!proof.accepts(&fact));
+        assert_eq!(proof.mutation_paths_since(&original).as_slice(), &[std::sync::Arc::from([])]);
+    }
 }
