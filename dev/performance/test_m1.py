@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from dev.performance import m1
-from dev.performance.m1 import Run
+from dev.performance.m1 import Run, evaluate
 
 
 SUMMARY = 'sources summary 932 cached 0 fetched 0 bytes 0 failed cache /cache\n'
@@ -19,14 +19,8 @@ def report(complete=True, dropped=0, workers=4, overlapping=True):
     regions = [{'kind': 'parallel-wait', 'wall_ns': 5, 'count': 1, 'overlapping': False}]
     if workers:
         regions.append({'kind': 'parallel-workers', 'wall_ns': 9, 'count': workers, 'overlapping': overlapping})
-    return {'format': 'xsht-profile/1', 'complete': complete,
-            'completeness': {'dropped': dropped, 'opaque_regions': regions}, 'sites': [], 'critical_path': [], 'stages': [{'file': 'fetch.xsh', 'line': 1, 'items': 8, 'imbalance': 1.1, 'buffered_results': 8}]}
-
-
-def evaluate(plain, profiled, reports):
-    suffix = m1.profile_suffix(report())
-    profiled = [Run(sample.status, sample.stdout + suffix, sample.stderr, sample.seconds) for sample in profiled]
-    return m1.evaluate(plain, profiled, reports)
+    return {'format': 'xsht-profile/1', 'complete': complete, 'execution_status': 0,
+            'completeness': {'dropped': dropped, 'opaque_regions': regions}, 'sites': [{'kind': 'function', 'name': 'fetch', 'file': 'fetch.xsh', 'line': 1, 'exclusive_ns': 4, 'alloc_bytes': 2, 'calls': 1}], 'critical_path': [], 'stages': [{'file': 'fetch.xsh', 'line': 1, 'items': 8, 'imbalance': 1.1, 'buffered_results': 8}]}
 
 
 class EvaluateTest(unittest.TestCase):
@@ -48,6 +42,7 @@ class EvaluateTest(unittest.TestCase):
 
         def execute(argv, cwd, env):
             if argv[0] == 'xsht':
+                self.assertEqual(argv[1:4], ['profile', '--quiet', '--json'])
                 path = Path(argv[argv.index('--json') + 1])
                 paths.append(path)
                 if len(paths) == 1:
@@ -81,14 +76,16 @@ class EvaluateTest(unittest.TestCase):
                 data['stages'][0][field] = value
                 self.assertTrue(evaluate([run()], [run()], [data]))
 
-    def test_profiler_suffix_must_match_json_without_hiding_workload_output(self):
-        data = report()
-        suffix = m1.profile_suffix(data)
-        self.assertEqual(m1.evaluate([run()], [run(stdout=SUMMARY + suffix)], [data]), [])
-        for observed in (SUMMARY + 'extra\n' + suffix, SUMMARY + suffix + 'extra\n',
-                         SUMMARY + suffix.replace('profile: complete: true', 'profile: complete: false')):
-            with self.subTest(observed=observed):
-                self.assertTrue(m1.evaluate([run()], [run(stdout=observed)], [data]))
+    def test_missing_sites_or_inconsistent_execution_status_fail(self):
+        missing_status = report()
+        del missing_status['execution_status']
+        for data in (missing_status, report() | {'sites': []}, report() | {'execution_status': 1},
+                     report() | {'execution_status': '0'}, report() | {'execution_status': -1},
+                     report() | {'execution_status': True}, report() | {'execution_status': 256}):
+            with self.subTest(data=data):
+                self.assertTrue(evaluate([run()], [run()], [data]))
+        failures = evaluate([run()], [run()], [report() | {'execution_status': 1}])
+        self.assertTrue(any('execution status' in failure for failure in failures))
 
     def test_every_pair_checks_complete_stdout(self):
         failures = evaluate([run(), run()], [run(), run(stdout=SUMMARY + 'unexpected\n')],

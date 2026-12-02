@@ -48,13 +48,13 @@ def evaluate(plain, profiled, reports):
         summaries = summary_lines(baseline.stdout)
         if len(summaries) != 1 or summaries != summary_lines(observed.stdout):
             failures.append('profiled summary differs from the plain run')
-        if not observed.stdout.startswith(baseline.stdout):
+        if baseline.stdout != observed.stdout:
             failures.append('profiled stdout differs from the plain run')
-        elif not profile_failures(report) and observed.stdout[len(baseline.stdout):] != profile_suffix(report):
-            failures.append('profiled stdout differs from the plain run or profile report')
         if Counter(baseline.stderr.splitlines(keepends=True)) != Counter(observed.stderr.splitlines(keepends=True)):
             failures.append('profiled progress lines differ from the plain run')
         failures.extend(profile_failures(report))
+        if isinstance(report, dict) and type(report.get('execution_status')) is int and report['execution_status'] != observed.status:
+            failures.append(f"profile execution status {report['execution_status']} differs from profiled exit {observed.status}")
         if len(plain) > 1:
             failures[start:] = [f'repetition {index}: {failure}' for failure in failures[start:]]
     return failures
@@ -64,6 +64,9 @@ def profile_failures(report):
     failures = []
     if not isinstance(report, dict) or report.get('format') != 'xsht-profile/1':
         return ['missing or unsupported profile report']
+    status = report.get('execution_status')
+    if type(status) is not int or not 0 <= status <= 255:
+        failures.append('missing or invalid profile execution status')
     completeness = report.get('completeness')
     if not isinstance(completeness, dict):
         return ['invalid profile completeness metadata']
@@ -85,6 +88,8 @@ def profile_failures(report):
                if region.get('kind') == 'parallel-workers' and region.get('overlapping')]
     if not workers or max(region.get('count', 0) for region in workers) < 2:
         failures.append('no parallel-worker region: the fetch stage did not run in parallel')
+    if not report.get('sites'):
+        failures.append('no attribution sites in profile')
     if not report.get('stages'):
         failures.append('no parallel stages in profile')
     if not valid_attribution(report):
@@ -135,20 +140,6 @@ def report_details(report, limit):
     return rows
 
 
-def profile_suffix(report):
-    rows = [f"profile: complete: {str(report['complete']).lower()}\n",
-            'profile: exclusive ns  calls  site\n']
-    sites = sorted(report['sites'], key=lambda site: site['exclusive_ns'], reverse=True)
-    for site in sites[:20]:
-        rows.append(f"{site['exclusive_ns']:>20} {site['calls']:>6}  {site['name']} {site['file']}:{site['line']}\n")
-    rows.append('profile: critical path\n')
-    for site in report['critical_path']:
-        rows.append(f"  {site['inclusive_ns']} ns {site['kind']} {site['name']} {site['file']}:{site['line']}\n")
-    for stage in report['stages']:
-        rows.append(f"profile: stage {stage['file']}:{stage['line']} imbalance {stage['imbalance']:.2f}\n")
-    return ''.join(rows)
-
-
 def execute(argv, cwd, env):
     started = time.monotonic()
     done = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True)
@@ -165,7 +156,7 @@ def run(laputa_root, xsh_root, xsh, xsht, target, repeats):
         for index in range(repeats):
             report_path = Path(scratch) / f'profile-{index}.json'
             plain.append(execute([xsh, *args], laputa_root, env))
-            profiled.append(execute([xsht, 'profile', '--json', str(report_path), *args], laputa_root, env))
+            profiled.append(execute([xsht, 'profile', '--quiet', '--json', str(report_path), *args], laputa_root, env))
             try:
                 report = json.loads(report_path.read_text())
             except (OSError, UnicodeError, json.JSONDecodeError):
