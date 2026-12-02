@@ -4912,8 +4912,10 @@ proc read_config(file: Path) [fs, error] -> Result[Config] {
 
 A clause, including `[]`, is a checked upper bound: the body and every callee
 must stay within it, or the checker reports `check.effect-violation` with the
-call chain. `print` and `eprint` need no effect. Pure functions satisfy any
-bound.
+call chain. When a callee declares an effect, its promise is sufficient to
+explain the requirement. For inferred local calls the chain can continue to
+the declaration that requires it. `print` and `eprint` need no effect. Pure
+functions satisfy any bound.
 
 The file-backed operations `bytes.resize`, `bytes.read_at`, `bytes.write_at`,
 `bytes.zero_at`, `bytes.copy`, and `bytes.copy_file` require `fs`. Operations

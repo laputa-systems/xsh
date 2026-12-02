@@ -2868,6 +2868,7 @@ impl Checker {
                         continue;
                     }
                     if !Self::effects_covers(caller_effs, eff) {
+                        let before = self.diagnostics.len();
                         self.error(
                             span,
                             &format!(
@@ -2876,6 +2877,9 @@ impl Checker {
                             ),
                             DiagnosticCode::CheckEffectViolation,
                         );
+                        if self.diagnostics.len() > before && let Some(chain) = self.known_effect_chain(span, callee_name, eff) {
+                            self.diagnostics.last_mut().expect("effect violation").notes.push(format!("call chain: {chain}"));
+                        }
                     }
                 }
             }
