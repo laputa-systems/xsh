@@ -1431,6 +1431,7 @@ struct PreparedDynamicModule {
     imported_files: Vec<(PathBuf, Vec<u8>)>,
     export_callable_aliases: FxHashMap<Name, crate::sema::check::StaticCallableAlias>,
     local_schemes: FxHashMap<(Name, CallableKind), Arc<crate::sema::schemes::TypeScheme>>,
+    checked_contracts: FxHashMap<(Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract>,
     declarations: crate::sema::check::CompactDeclOutput,
     module_program: Arc<super::indexed::full::FullProgram>,
     exported_functions: Vec<(Name, CallableKind)>,
@@ -1579,9 +1580,18 @@ fn prepare_dynamic_module(
 
         let type_program = Arc::new(program.clone());
         let view = crate::sema::check::CheckBundleView::for_root(program, program.statements, Some(&module_sources), Some(module_source_id));
-        let declarations = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
+        let (declarations, checked_contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
             let checked = records.check_root(&type_program, &module_sources, program.statements, module_source_id);
-            crate::sema::check::Checker::compact_declarations(program, checked)
+            let contracts = checked.checked_declarations.functions.values().filter_map(|declaration| {
+                let kind = match declaration.kind {
+                    crate::sema::check::CheckedFunctionKind::Pure => CallableKind::Pure,
+                    crate::sema::check::CheckedFunctionKind::Proc => CallableKind::Proc,
+                    crate::sema::check::CheckedFunctionKind::Stream => CallableKind::Stream,
+                    crate::sema::check::CheckedFunctionKind::CliMain => return None,
+                };
+                Some(((declaration.namespace, declaration.name, kind), declaration.callable_contract()?))
+            }).collect();
+            (crate::sema::check::Checker::compact_declarations(program, checked), contracts)
         });
         if !declarations.diagnostics.is_empty() {
             return Err(module_load_failure(
@@ -1659,6 +1669,7 @@ fn prepare_dynamic_module(
         }).collect();
         Ok(PreparedDynamicModule {
             local_schemes,
+            checked_contracts,
             module_roots: Arc::clone(module_roots),
             entry_bytes,
             imported_files,
@@ -7623,6 +7634,7 @@ impl Evaluator {
                             qualified,
                             DynamicFunction {
                                 scheme: None,
+                                checked_contract: None,
                                 generation: None,
                                 program: Arc::clone(&program),
                                 function: key,
@@ -7724,6 +7736,7 @@ impl Evaluator {
                 qualified,
                 DynamicFunction {
                     scheme: prepared.local_schemes.get(&(*name, *kind)).cloned(),
+                    checked_contract: prepared.checked_contracts.get(&(None, *name, *kind)).cloned(),
                     generation: Some(Arc::downgrade(&generation)),
                     program: Arc::clone(module_program),
                     function: LoweredFunctionKey::Name(*name),
@@ -7816,6 +7829,7 @@ impl Evaluator {
                         qualified,
                         DynamicFunction {
                             scheme: None,
+                            checked_contract: None,
                             generation: Some(Arc::downgrade(&generation)),
                             program: Arc::clone(module_program),
                             function: target,
@@ -7833,7 +7847,7 @@ impl Evaluator {
                     Value::Callable(crate::runtime::value::CallableValue::module_export(alias.kind, function, original, Arc::clone(&generation)))
                 } else {
                     let mut value = value.clone();
-                    self.bind_module_collection_callables(&mut value, dynamic_namespace, module_program, &generation, &prepared.local_schemes, &prepared.declarations.function_schemes);
+                    self.bind_module_collection_callables(&mut value, dynamic_namespace, module_program, &generation, &prepared.local_schemes, &prepared.declarations.function_schemes, &prepared.checked_contracts);
                     value
                 };
                 record_fields.push((name, value));
@@ -7885,24 +7899,25 @@ impl Evaluator {
         generation: &Arc<super::ModuleGeneration>,
         schemes: &FxHashMap<(Name, CallableKind), Arc<crate::sema::schemes::TypeScheme>>,
         qualified_schemes: &std::collections::BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>>,
+        contracts: &FxHashMap<(Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract>,
     ) {
         if !Self::has_module_collection_callables(value, program) { return; }
         match value {
             Value::List(items) => {
-                for item in items { self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes); }
+                for item in items { self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts); }
             }
             Value::Record(fields) => {
-                fields.for_each_value_mut(|item| self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes));
+                fields.for_each_value_mut(|item| self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts));
             }
             Value::Map(items) => {
-                for item in items.values_mut() { self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes); }
+                for item in items.values_mut() { self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts); }
             }
             Value::Result(result) => {
                 let (ResultValue::Ok(item) | ResultValue::Err(item)) = result;
-                self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes);
+                self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts);
             }
             Value::Tag { fields, .. } => {
-                for item in fields { self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes); }
+                for item in fields { self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts); }
             }
             Value::Callable(callable) => {
                 if let Some(instance) = callable.instance() {
@@ -7910,7 +7925,7 @@ impl Evaluator {
                         if let LoweredFunctionKey::Name(name) = instance.function {
                             let qualified = QualifiedName::new(namespace, name);
                             self.dynamic_functions_mut().insert(qualified, DynamicFunction {
-                                scheme: schemes.get(&(name, instance.kind)).cloned(), generation: Some(Arc::downgrade(generation)),
+                                scheme: schemes.get(&(name, instance.kind)).cloned(), checked_contract: contracts.get(&(None, name, instance.kind)).cloned(), generation: Some(Arc::downgrade(generation)),
                                 program: Arc::clone(program), function: instance.function, kind: instance.kind,
                             });
                         }
@@ -7925,7 +7940,7 @@ impl Evaluator {
                             && let Some(key) = identity.as_qualified()
                         {
                             self.dynamic_functions_mut().insert(key, DynamicFunction {
-                                scheme: qualified_schemes.get(&name).cloned(), generation: Some(Arc::downgrade(generation)),
+                                scheme: qualified_schemes.get(&name).cloned(), checked_contract: contracts.get(&(Some(name.namespace), name.member, instance.kind)).cloned(), generation: Some(Arc::downgrade(generation)),
                                 program: Arc::clone(program), function: instance.function, kind: instance.kind,
                             });
                         }
@@ -7940,6 +7955,7 @@ impl Evaluator {
                 let qualified = QualifiedName::new(namespace, name);
                 self.dynamic_functions_mut().insert(qualified, DynamicFunction {
                     scheme: schemes.get(&(name, kind)).cloned(),
+                    checked_contract: contracts.get(&(None, name, kind)).cloned(),
                     generation: Some(Arc::downgrade(generation)),
                     program: Arc::clone(program),
                     function: target,

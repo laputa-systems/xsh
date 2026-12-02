@@ -235,7 +235,7 @@ inductive Utf8 : List Nat → Prop
   | fourF4 {second third fourth rest} : 128 ≤ second → second ≤ 143 → Continues third → Continues fourth →
       Utf8 rest → Utf8 (244 :: second :: third :: fourth :: rest)
 
-/-- Parallel columns have the same length, and there are ten semantic pool counts. -/
+/-- Parallel columns have the same length, and there are twelve semantic pool counts. -/
 def Columns (doc : Document) : Prop :=
   doc.data.length = doc.tags.length ∧ doc.resourceTransfers.length = doc.tags.length ∧
     doc.checkedCallTargetRequired.length = doc.tags.length ∧ doc.patternData.length = doc.patterns.length ∧
@@ -243,7 +243,7 @@ def Columns (doc : Document) : Prop :=
     doc.driverSteps.length = doc.driverStepTags.length ∧
     doc.functionInstructionStarts.length = doc.functions.length ∧
     doc.functionMetadata.length = doc.functions.length ∧ doc.locationSources.length = doc.locations.length ∧
-    doc.poolCounts.length = 10
+    doc.poolCounts.length = 12
 
 /-- Every tag word of every table names an entry of its schema table. -/
 def Tags (schema : Schema) (doc : Document) : Prop :=

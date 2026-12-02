@@ -3440,6 +3440,83 @@ pure other(payload) { payload }
     }
 
     #[test]
+    fn generic_schema_headers_reject_another_callable_owner() {
+        let program = prepare("type Row[T] = {value: Int}\npure first(payload, item: Row[Int]) -> Row[Int] { let _ = payload; item }\npure second(payload, item: Row[Str]) -> Row[Str] { let _ = payload; item }\nlet integer: Row[Int] = {value: 1}\nlet text: Row[Str] = {value: 2}\nlet a = first(1, integer)\nlet b = second(2, text)\n");
+        let first = program.store.functions.iter().find(|function| program.store.string(function.name).is_ok_and(|name| name == "first")).unwrap();
+        let second = program.store.functions.iter().find(|function| program.store.string(function.name).is_ok_and(|name| name == "second")).unwrap();
+        let (FullCallableContract::Scheme(first), FullCallableContract::Scheme(second)) = (first.contract, second.contract) else { panic!("generic owners") };
+        let first_params = program.store.scheme(first).unwrap().params.bounds(program.store.scheme_params.len()).unwrap();
+        let second_params = program.store.scheme(second).unwrap().params.bounds(program.store.scheme_params.len()).unwrap();
+        let first_index = first_params.start + 1;
+        let second_index = second_params.start + 1;
+        let mut forged = program.clone();
+        let first_schema = forged.store.scheme_params[first_index].schema;
+        forged.store.scheme_params[first_index].schema = forged.store.scheme_params[second_index].schema;
+        forged.store.scheme_params[second_index].schema = first_schema;
+        assert!(FullVerifier::verify(&forged).is_err());
+        let mut forged = program.clone();
+        let first_result = forged.store.schemes[first.index()].return_schema;
+        forged.store.schemes[first.index()].return_schema = forged.store.schemes[second.index()].return_schema;
+        forged.store.schemes[second.index()].return_schema = first_result;
+        assert!(FullVerifier::verify(&forged).is_err());
+    }
+
+    #[test]
+    fn ground_callback_parameter_schema_rejects_another_function_owner() {
+        let program = prepare("type Row[T] = {value: Int}\ntype IntCallback = pure(value: Row[Int]) -> Int\ntype StrCallback = pure(value: Row[Str]) -> Int\npure first(callback: IntCallback) -> Int { let row: Row[Int] = {value: 1}; callback(row) }\npure second(callback: StrCallback) -> Int { let row: Row[Str] = {value: 2}; callback(row) }\n");
+        let first = program.store.functions.iter().position(|function| program.store.string(function.name).is_ok_and(|name| name == "first")).unwrap();
+        let second = program.store.functions.iter().position(|function| program.store.string(function.name).is_ok_and(|name| name == "second")).unwrap();
+        let mut forged = program.clone();
+        forged.store.in_place.take();
+        let first_root = forged.store.function_parameter_schemas[first][0];
+        forged.store.function_parameter_schemas[first][0] = forged.store.function_parameter_schemas[second][0];
+        forged.store.function_parameter_schemas[second][0] = first_root;
+        assert!(FullVerifier::verify(&forged).is_err());
+    }
+
+    #[test]
+    fn module_requirement_schema_rejects_wrong_owned_arguments_and_identities() {
+        use crate::sema::constants::SchemaComponent;
+        use crate::runtime::eval::require::PreparedSchema;
+        let program = prepare("type Row[T] = {value: Int}\ntype Plugin = module { export let handler: pure(value: List[Row[Int]]) -> Int }\nlet raw: Any = null\nlet checked = raw.require(Plugin)\n");
+        let _symbols = program.symbol_owner().enter();
+        let index = program.store.prepared_schemas.iter().position(|schema| matches!(schema.as_ref(), PreparedSchema::Module(_))).unwrap();
+        assert!(FullVerifier::verify(&program).is_ok());
+        let mut wrong_argument = program.clone();
+        wrong_argument.store.in_place.take();
+        let PreparedSchema::Module(module) = Arc::make_mut(&mut wrong_argument.store.prepared_schemas[index]) else { unreachable!() };
+        let module = Arc::make_mut(module);
+        let field = Arc::make_mut(&mut module.context.children).get_mut(&SchemaComponent::Field(Name::intern("handler"))).unwrap();
+        let argument = Arc::make_mut(&mut field.children).get_mut(&SchemaComponent::CallableParameter(Name::intern("value"))).unwrap();
+        let item = Arc::make_mut(&mut argument.children).get_mut(&SchemaComponent::Item).unwrap();
+        item.instances[0].arguments[0] = Type::Str;
+        assert!(FullVerifier::verify(&wrong_argument).is_err());
+        let mut wrong_owner = program.clone();
+        wrong_owner.store.in_place.take();
+        let PreparedSchema::Module(module) = Arc::make_mut(&mut wrong_owner.store.prepared_schemas[index]) else { unreachable!() };
+        let identities = Arc::make_mut(&mut Arc::make_mut(module).identities);
+        identities.values_mut().next().unwrap().module = Some(Arc::from("other-module"));
+        assert!(FullVerifier::verify(&wrong_owner).is_err());
+    }
+
+    #[test]
+    fn invocation_signature_retains_verified_parameter_and_return_schemas() {
+        use crate::sema::constants::SchemaComponent;
+        let program = prepare("type Row[T] = {value: Int}\npure select(payload, items: List[Row[Int]]) -> Row[Str] { let _ = payload; let _ = items; Row(value: 4) }\nlet items: List[Row[Int]] = [{value: 7}]\nlet result = select(\"x\", items)\n");
+        let _symbols = program.symbol_owner().enter();
+        let target = program.store.functions.iter().position(|function| program.store.string(function.name).is_ok_and(|name| name == "select")).unwrap();
+        let instance = program.store.call_instantiations.iter().find(|instance| instance.arguments.type_arguments.len != 0).unwrap();
+        let scopes = super::super::prepare_tables(&program.store).unwrap();
+        let (substitution, signature) = super::super::verify_external_invocation_signature(&scopes, &program.store, target, &instance.arguments).unwrap();
+        let parameter = signature.parameters[1].as_ref().unwrap();
+        let item = parameter.children.get(&SchemaComponent::Item).unwrap();
+        assert_eq!(item.instances[0].arguments, [SchemeType::Ground(Type::Int)]);
+        let result = signature.result.as_ref().unwrap();
+        assert_eq!(result.instances[0].arguments, [SchemeType::Ground(Type::Str)]);
+        assert!(super::super::invocation_callable_type(&program.store, target, &substitution).is_err());
+    }
+
+    #[test]
     fn external_invocation_rejects_forged_owner_operation() {
         let program = prepare("pure twice(value) { value + value }\nlet result = twice(7)\n");
         let target = program.store.functions.iter().position(|function| program.store.string(function.name).is_ok_and(|name| name == "twice"))
