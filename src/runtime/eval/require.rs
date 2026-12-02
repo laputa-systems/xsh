@@ -9,9 +9,17 @@ use std::sync::Arc;
 use crate::syntax::arena::UnknownFields;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PreparedModuleSchema {
+    pub(super) ty: Type,
+    pub(super) context: crate::sema::constants::SchemaExpectation,
+    pub(super) identities: Arc<std::collections::BTreeMap<crate::syntax::arena::TypeDefId, crate::sema::check::SchemaIdentity>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum PreparedSchema {
     UnknownFields(UnknownFields, Arc<PreparedSchema>),
     Validate(Type),
+    Module(Arc<PreparedModuleSchema>),
     Record(Vec<(Name, Arc<PreparedSchema>)>),
     List(Arc<PreparedSchema>),
     Map(Type, Arc<PreparedSchema>),
@@ -20,6 +28,21 @@ pub(super) enum PreparedSchema {
     Union(Type, Vec<Arc<PreparedSchema>>),
     Validated(Type, Arc<PreparedSchema>),
     Set(Type),
+}
+
+impl PreparedModuleSchema {
+    fn valid(&self) -> bool {
+        let mut contexts = vec![&self.context];
+        while let Some(context) = contexts.pop() {
+            for instance in &context.instances {
+                if !self.identities.contains_key(&instance.definition)
+                    || instance.arguments.iter().any(|argument| argument.contains_inference() || argument.contains_recovery())
+                { return false; }
+            }
+            contexts.extend(context.children.values());
+        }
+        true
+    }
 }
 
 impl PreparedSchema {
@@ -83,7 +106,7 @@ impl PreparedSchema {
             Self::Optional(schema)
             | Self::Validated(_, schema) => schema.rebuilds_value(),
             Self::Union(_, members) => members.iter().any(|schema| schema.rebuilds_value()),
-            Self::Validate(_) => false,
+            Self::Validate(_) | Self::Module(_) => false,
         }
     }
 
@@ -107,6 +130,7 @@ impl PreparedSchema {
             }
             Self::Union(_, members) => members.iter().all(|schema| schema.valid()),
             Self::Validate(_) => true,
+            Self::Module(schema) => matches!(&schema.ty, Type::Module(_)) && schema.valid(),
         }
     }
 
@@ -124,6 +148,7 @@ impl PreparedSchema {
         match self {
             Self::UnknownFields(_, _) => false,
             Self::Validate(ty) => opaque(ty),
+            Self::Module(schema) => opaque(&schema.ty),
             Self::Record(fields) => fields.iter().all(|(_, schema)| schema.policy_complete()),
             Self::List(schema) | Self::Optional(schema) | Self::Map(_, schema) | Self::Validated(_, schema) => schema.policy_complete(),
             Self::Union(_, members) => members.iter().all(|schema| schema.policy_complete()),
@@ -148,7 +173,7 @@ impl PreparedSchema {
             Self::Union(_, members) => members
                 .iter()
                 .all(|schema| schema.visit_wire_mappings(visit)),
-            Self::Validate(_) | Self::Set(_) => true,
+            Self::Validate(_) | Self::Module(_) | Self::Set(_) => true,
         }
     }
 
@@ -156,6 +181,7 @@ impl PreparedSchema {
         match (self, ty) {
             (Self::UnknownFields(_, schema), actual) => schema.matches_type(actual),
             (Self::Validate(expected), actual) => expected == actual,
+            (Self::Module(schema), actual) => &schema.ty == actual && schema.valid(),
             (Self::Union(expected, schemas), actual) => {
                 expected == actual
                     && matches!(expected, Type::Union(members)
@@ -209,9 +235,10 @@ impl PreparedSchema {
         } else { value };
         match self {
             Self::UnknownFields(policy, schema) => schema.decode_policy(evaluator, value, path, span, *policy, lexical),
+            Self::Module(schema) => require_module_value(evaluator, value, &schema.ty, Some(schema), path, span),
             Self::Validate(ty) => {
                 if matches!((&value, ty), (LoweredValue::Module(_), Type::Module(_))) {
-                    require_module_value(evaluator, value, ty, path, span)
+                    require_module_value(evaluator, value, ty, None, path, span)
                 } else if super::type_view::value_matches_runtime_type(ValueView::Lowered(&value), ty) {
                     Ok(value)
                 } else {
@@ -502,16 +529,24 @@ pub(super) fn require_module_contract(
 }
 
 fn require_module_value(
-    evaluator: &Evaluator, value: LoweredValue, ty: &Type, path: &str, span: Span,
+    evaluator: &Evaluator, value: LoweredValue, ty: &Type, schema: Option<&Arc<PreparedModuleSchema>>, path: &str, span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    let checked = require_module_contract(evaluator, &value, ty, path, span)
-        .ok_or_else(|| RuntimeError::new("indexed-ir", "module contract target is absent").with_span(span))?;
-    match checked {
+    let contracts = if let Some(schema) = schema {
+        let Some(program) = evaluator.indexed_program.as_deref() else { return Err(RuntimeError::new("indexed-ir", "module schema has no owning program").with_span(span)); };
+        if !program.owns_requirement_schema(schema) { return Err(RuntimeError::new("indexed-ir", "module schema belongs to another program").with_span(span)); }
+        crate::sema::check::module_requirement_contracts(ty, &schema.context, &schema.identities, program.symbol_owner())
+    } else { Default::default() };
+    let check = |value: &LoweredValue| {
+        let (LoweredValue::Module(module), Type::Module(contract)) = (value, ty) else {
+            return Err(RuntimeError::new("indexed-ir", "module contract target is absent").with_span(span));
+        };
+        super::module_contract::require_module_contract_with_schemas(evaluator, module, contract, &contracts, path, span)
+    };
+    match check(&value) {
         Ok(()) => Ok(value),
         Err(error) if error.kind == "schema" => {
-            let value = evaluator.specialize_module_contract(value, ty, span)?;
-            require_module_contract(evaluator, &value, ty, path, span)
-                .ok_or_else(|| RuntimeError::new("indexed-ir", "module contract target is absent").with_span(span))??;
+            let value = evaluator.specialize_module_contract(value, ty, &contracts, span)?;
+            check(&value)?;
             Ok(value)
         }
         Err(error) => Err(error),
@@ -542,7 +577,8 @@ pub(super) fn require_value(
     span: Span,
 ) -> LoweredValue {
     let result = if matches!((&value, &check.ty), (LoweredValue::Module(_), Type::Module(_))) {
-        require_module_value(evaluator, value, &check.ty, "$", span)
+        let schema = match check.schema.as_deref() { Some(PreparedSchema::Module(schema)) => Some(schema), _ => None };
+        require_module_value(evaluator, value, &check.ty, schema, "$", span)
     } else if let Some(schema) = &check.schema {
         schema.decode(evaluator, value, "$", span)
     } else if super::type_view::value_matches_runtime_type(ValueView::Lowered(&value), &check.ty) {

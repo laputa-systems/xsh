@@ -292,7 +292,7 @@ def LengthsWF (doc : Document) : Prop :=
     doc.driverSteps.length = doc.driverStepTags.length ∧
     doc.functionInstructionStarts.length = doc.functions.length ∧
     doc.functionMetadata.length = doc.functions.length ∧ doc.locationSources.length = doc.locations.length ∧
-    doc.poolCounts.length = 10
+    doc.poolCounts.length = 12
 
 def ScalarsWF (doc : Document) : Prop :=
   (doc.symbols.map String.toList).Nodup ∧ doc.sourceId.val < doc.sourceCount.val ∧
@@ -429,7 +429,7 @@ def lengthsOk (doc : Document) : Bool :=
     decide (doc.valueData.length = doc.values.length) && decide (doc.driverSteps.length = doc.driverStepTags.length) &&
     decide (doc.functionInstructionStarts.length = doc.functions.length) &&
     decide (doc.functionMetadata.length = doc.functions.length) &&
-    decide (doc.locationSources.length = doc.locations.length) && decide (doc.poolCounts.length = 10)
+    decide (doc.locationSources.length = doc.locations.length) && decide (doc.poolCounts.length = 12)
 
 def scalarsOk (doc : Document) : Bool :=
   distinct (doc.symbols.map String.toList) && decide (doc.sourceId.val < doc.sourceCount.val) &&

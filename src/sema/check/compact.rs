@@ -19,6 +19,7 @@ pub struct CompactDeclOutput {
     pub static_callable_aliases: BTreeMap<crate::source::Span, super::StaticCallableAlias>,
     pub local_binding_types: BTreeMap<crate::source::Span, Type>,
     pub record_constructors: super::RecordConstructors,
+    pub(crate) callable_schema_identities: BTreeMap<crate::syntax::arena::TypeDefId, super::SchemaIdentity>,
     pub bodies: CompactBodyFacts,
     pub prepared_constants: crate::sema::constants::PreparedConstants,
     pub wire_enums: crate::sema::wire_enums::PreparedWireEnums,
