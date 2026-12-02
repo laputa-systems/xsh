@@ -11,7 +11,7 @@ use crate::runtime::value::{ErrorContext, LiveStream, RuntimeError, StreamValue,
 use crate::source::Span;
 use rustix::fd::BorrowedFd;
 use rustix::{fs as rfs, io as rio, pipe as rpipe, process as rprocess, stdio, termios};
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Seek, Write};
 use std::num::NonZeroI32;
@@ -496,6 +496,7 @@ pub(crate) fn exec(
     if let Err(error) = exec_redirections(&mut command, invocation, span) {
         return Ok(Value::err(Value::Error(Box::new(error))));
     }
+    command.arg0(OsStr::from_bytes(&invocation.target));
     keep_script_sigpipe_disposition(&mut command);
     let error = command.exec();
     Ok(io_error("unix-exec", error, span))
