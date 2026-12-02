@@ -4172,6 +4172,24 @@
       "boundary": "No Rust effect extraction, diagnostics, source-site classification, or runtime effect claim."
     },
     {
+      "id": "fragment.Xsh.Semantics.Effects.RecursiveSymbolic.recursive_known_least",
+      "module": "Xsh.Effects.RecursiveSymbolic",
+      "declaration": "Xsh.Semantics.Effects.RecursiveSymbolic.recursive_known_least",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Complete in-place passes on a finite recursive graph reach the least closed direct effects and parameter masks at a finite rank bound. An earlier unchanged pass has the same least solution.",
+      "boundary": "Known expressions in declaration-specific finite parameter scopes with supplied substitutions. Whole-summary diagnostic convergence with dynamically introduced unknowns, graph construction and Rust refinement remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.RecursiveSymbolic.recursive_known_order",
+      "module": "Xsh.Effects.RecursiveSymbolic",
+      "declaration": "Xsh.Semantics.Effects.RecursiveSymbolic.recursive_known_order",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For checked internal calls, fixed external summaries and explicit declared contracts, every complete call-edge ordering gives identical symbolic known effects at or after the bound.",
+      "boundary": "Known expressions in declaration-specific finite parameter scopes with supplied substitutions. Whole-summary diagnostic convergence with dynamically introduced unknowns, graph construction and Rust refinement remain open."
+    },
+    {
       "id": "fragment.Xsh.Semantics.Effects.Specialization.checked_call_transfer",
       "module": "Xsh.Effects.Specialization",
       "declaration": "Xsh.Semantics.Effects.Specialization.checked_call_transfer",
