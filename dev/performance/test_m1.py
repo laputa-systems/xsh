@@ -1,5 +1,9 @@
+import json
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 
+from dev.performance import m1
 from dev.performance.m1 import Run, evaluate
 
 
@@ -21,31 +25,59 @@ def report(complete=True, dropped=0, workers=4, overlapping=True):
 
 class EvaluateTest(unittest.TestCase):
     def test_faithful_profile_passes(self):
-        self.assertEqual(evaluate([run()], [run()], report()), [])
+        self.assertEqual(evaluate([run()], [run()], [report()]), [])
 
     def test_progress_order_may_differ_between_runs(self):
         reordered = 'sources cached zlib b\nsources cached musl a\n'
-        self.assertEqual(evaluate([run()], [run(stderr=reordered)], report()), [])
+        self.assertEqual(evaluate([run()], [run(stderr=reordered)], [report()]), [])
+
+    def test_every_pair_checks_summary_progress_and_report(self):
+        pairs = [run(), run()]
+        for second in (run(stdout=SUMMARY.replace('932', '12')), run(stderr='')):
+            self.assertTrue(evaluate(pairs, [run(), second], [report(), report()]))
+        self.assertTrue(evaluate(pairs, pairs, [report(complete=False, dropped=17), report()]))
+
+    def test_runner_keeps_each_report_even_when_the_next_is_missing(self):
+        paths = []
+
+        def execute(argv, cwd, env):
+            if argv[0] == 'xsht':
+                path = Path(argv[argv.index('--json') + 1])
+                paths.append(path)
+                if len(paths) == 1:
+                    path.write_text(json.dumps(report(complete=False, dropped=17)))
+            return run()
+
+        with patch.object(m1, 'execute', side_effect=execute):
+            plain, profiled, reports = m1.run(Path('.'), Path('.'), 'xsh', 'xsht', 'test', 2)
+        self.assertEqual(len(set(paths)), 2)
+        failures = evaluate(plain, profiled, reports)
+        self.assertIn('profile is incomplete: dropped 17', failures)
+        self.assertIn('missing or unsupported profile report', failures)
+
+    def test_empty_or_mismatched_samples_fail(self):
+        for samples in (([], [], []), ([run()], [], [report()]), ([run()], [run()], [])):
+            self.assertTrue(evaluate(*samples))
 
     def test_changed_summary_fails(self):
         changed = SUMMARY.replace('932 cached', '931 cached')
         self.assertIn('profiled summary differs from the plain run',
-                      evaluate([run()], [run(stdout=changed)], report()))
+                      evaluate([run()], [run(stdout=changed)], [report()]))
 
     def test_changed_progress_fails(self):
         self.assertIn('profiled progress lines differ from the plain run',
-                      evaluate([run()], [run(stderr='sources cached musl a\n')], report()))
+                      evaluate([run()], [run(stderr='sources cached musl a\n')], [report()]))
 
     def test_failed_run_fails(self):
-        self.assertIn('profiled run exited 2', evaluate([run()], [run(status=2)], report()))
+        self.assertIn('profiled run exited 2', evaluate([run()], [run(status=2)], [report()]))
 
     def test_completeness_claimed_after_dropping_fails(self):
-        failures = evaluate([run()], [run()], report(complete=True, dropped=3))
+        failures = evaluate([run()], [run()], [report(complete=True, dropped=3)])
         self.assertIn('profile claims completeness after dropping 3 records', failures)
 
     def test_incomplete_profile_fails(self):
         self.assertIn('profile is incomplete: dropped 1',
-                      evaluate([run()], [run()], report(complete=False, dropped=1)))
+                      evaluate([run()], [run()], [report(complete=False, dropped=1)]))
 
     def test_missing_stages_fails(self):
         data = report()
@@ -54,13 +86,13 @@ class EvaluateTest(unittest.TestCase):
                 data.pop('stages', None)
             else:
                 data['stages'] = stages
-            self.assertIn('no parallel stages in profile', evaluate([run()], [run()], data))
+            self.assertIn('no parallel stages in profile', evaluate([run()], [run()], [data]))
 
     def test_serialized_stage_fails(self):
         expected = 'no parallel-worker region: the fetch stage did not run in parallel'
-        self.assertIn(expected, evaluate([run()], [run()], report(workers=0)))
-        self.assertIn(expected, evaluate([run()], [run()], report(workers=1)))
-        self.assertIn(expected, evaluate([run()], [run()], report(overlapping=False)))
+        self.assertIn(expected, evaluate([run()], [run()], [report(workers=0)]))
+        self.assertIn(expected, evaluate([run()], [run()], [report(workers=1)]))
+        self.assertIn(expected, evaluate([run()], [run()], [report(overlapping=False)]))
 
 
 if __name__ == '__main__':

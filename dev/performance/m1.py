@@ -35,19 +35,31 @@ def summary_lines(stdout):
     return [line for line in stdout.splitlines() if line.startswith('sources summary ')]
 
 
-def evaluate(plain, profiled, report):
+def evaluate(plain, profiled, reports):
+    if not plain or len(plain) != len(profiled) or len(plain) != len(reports):
+        return ['expected one plain run, profiled run and report per repetition']
     failures = []
-    for kind, runs in (('plain', plain), ('profiled', profiled)):
-        for run in runs:
-            if run.status != 0:
-                failures.append(f'{kind} run exited {run.status}')
-    if plain and profiled:
-        if summary_lines(plain[0].stdout) != summary_lines(profiled[0].stdout):
+    for baseline, observed, report in zip(plain, profiled, reports, strict=True):
+        for kind, sample in (('plain', baseline), ('profiled', observed)):
+            if sample.status != 0:
+                failures.append(f'{kind} run exited {sample.status}')
+        summaries = summary_lines(baseline.stdout)
+        if len(summaries) != 1 or summaries != summary_lines(observed.stdout):
             failures.append('profiled summary differs from the plain run')
-        if Counter(plain[0].stderr.splitlines()) != Counter(profiled[0].stderr.splitlines()):
+        if Counter(baseline.stderr.splitlines()) != Counter(observed.stderr.splitlines()):
             failures.append('profiled progress lines differ from the plain run')
+        failures.extend(profile_failures(report))
+    return failures
+
+
+def profile_failures(report):
+    failures = []
+    if not isinstance(report, dict) or report.get('format') != 'xsht-profile/1':
+        return ['missing or unsupported profile report']
     completeness = report.get('completeness', {})
-    dropped = completeness.get('dropped', 0)
+    dropped = completeness.get('dropped')
+    if type(dropped) is not int or dropped < 0:
+        failures.append('missing or invalid dropped record count')
     if report.get('complete') is True and dropped:
         failures.append(f'profile claims completeness after dropping {dropped} records')
     if report.get('complete') is not True:
@@ -79,14 +91,14 @@ def run(laputa_root, xsh_root, xsh, xsht, target, repeats):
     env['XSH_MODULE_PATH'] = f'{laputa_root}:{xsh_root / "core"}'
     env['LAPUTA_SOURCE_CACHE'] = str(laputa_root / '.cache' / 'sources')
     args = [*FETCH_ARGS, '--target', target]
-    plain, profiled = [], []
+    plain, profiled, reports = [], [], []
     with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as scratch:
-        report_path = Path(scratch) / 'profile.json'
-        for _ in range(repeats):
+        for index in range(repeats):
+            report_path = Path(scratch) / f'profile-{index}.json'
             plain.append(execute([xsh, *args], laputa_root, env))
             profiled.append(execute([xsht, 'profile', '--json', str(report_path), *args], laputa_root, env))
-        report = json.loads(report_path.read_text()) if report_path.exists() else {}
-    return plain, profiled, report
+            reports.append(json.loads(report_path.read_text()) if report_path.exists() else None)
+    return plain, profiled, reports
 
 
 def main(argv=None):
@@ -99,11 +111,14 @@ def main(argv=None):
     parser.add_argument('--repeats', type=int, default=3)
     parser.add_argument('--json', type=Path)
     options = parser.parse_args(argv)
+    if options.repeats < 1:
+        parser.error('--repeats must be positive')
     xsh_root = options.xsh_root.resolve()
     xsh = options.xsh or str(xsh_root / 'target' / 'verification' / 'xsh')
     xsht = options.xsht or str(xsh_root / 'target' / 'verification' / 'xsht')
-    plain, profiled, report = run(options.laputa_root.resolve(), xsh_root, xsh, xsht, options.target, options.repeats)
-    failures = evaluate(plain, profiled, report)
+    plain, profiled, reports = run(options.laputa_root.resolve(), xsh_root, xsh, xsht, options.target, options.repeats)
+    failures = evaluate(plain, profiled, reports)
+    report = reports[-1] if isinstance(reports[-1], dict) else {}
     plain_median = statistics.median(run.seconds for run in plain)
     profiled_median = statistics.median(run.seconds for run in profiled)
     print(f'plain median {plain_median:.3f}s, profiled median {profiled_median:.3f}s, '
@@ -118,7 +133,7 @@ def main(argv=None):
               f"overlapping={region['overlapping']}")
     if options.json:
         options.json.write_text(json.dumps({'failures': failures, 'plain_s': plain_median,
-                                            'profiled_s': profiled_median, 'report': report}) + '\n')
+                                            'profiled_s': profiled_median, 'reports': reports, 'report': report}) + '\n')
     for failure in failures:
         print(f'M1 FAIL: {failure}', file=sys.stderr)
     print('M1 profile: ' + ('faithful' if not failures else 'not faithful'))
