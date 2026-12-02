@@ -254,7 +254,7 @@ proc write() { shared = 1 }
 proc writer() -> Proc { return write }
 let erased = writer()
 let _ = [1, 2] |> par-map(jobs: 2) { |item| let _ = erased.call()?; item }
-""")?
+""")
   let traced = run.capture --text "xsht" trace $script
   assert !traced.status.ok
   assert "par-map-captured-write" in traced.stderr, traced.stderr
