@@ -16023,6 +16023,15 @@
       "status": "fragment",
       "scope": "For a supported source-derived invocation and accepted scoped source-built entry, one finite syntax check on its generated body suffices for authenticated membership of every representable final stored value.",
       "boundary": "The check is sufficient, not shown necessary or automatic for every accepted source entry. Scheme-function membership is class-erased; full Rust and stream correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Conformance.Connected.admitted_function_initializers_safe",
+      "module": "Xsh.Conformance.Connected.SourceInitializerSyntax",
+      "declaration": "Xsh.Conformance.Connected.admitted_function_initializers_safe",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every function in an admitted source unit satisfies the recursive source initializer syntax invariant, including statement-level effect regions.",
+      "boundary": "The correspondence from this source syntax invariant to generated-body initializer safety and the storage scan remains open."
     }
   ],
   "artifact_certificates": [
