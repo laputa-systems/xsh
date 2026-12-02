@@ -10798,6 +10798,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             }
             Ok(value)
+        }).or_else(|mut error| {
+            if super::super::module_utils::error_has_unowned_callable(&error) {
+                let target = self.calls.last().map(|parent| parent.execution.program())
+                    .or(self.evaluator.indexed_program.as_deref());
+                if target.is_none_or(|target| !std::ptr::eq(target, program)) {
+                    let owner = call.execution.program_owner().dispatch_arc(self.evaluator.indexed_program.as_ref())
+                        .ok_or_else(|| RuntimeError::new("indexed-ir", "returned error callback lost its executable program owner").with_span(call.call_span))?;
+                    self.evaluator.retain_runtime_error_callable_owners(&owner, &mut error, call.call_span)?;
+                }
+            }
+            Err(error)
         });
         let write_back =
             self.evaluator
@@ -11618,7 +11629,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.publish_caller_bindings(index, span)?;
         let pulled = {
             let call = &mut self.calls[index];
-            pipeline.next_frame(self.evaluator, &call.execution, &mut call.slots)
+            let program = std::ptr::from_ref(call.execution.program()) as usize;
+            pipeline.next_frame(&mut StreamConsumerGuard::new(self.evaluator, program), &call.execution, &mut call.slots)
         };
         self.refresh_caller_bindings(index, span)?;
         match pulled {
