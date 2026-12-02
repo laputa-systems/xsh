@@ -288,6 +288,15 @@ A file can construct its scoped effect graph from the imported summaries and
 publish exports from its least solution. This assumes resolved import keys
 and leaves source name resolution and graph construction open.
 
+[`Effects/SourceOrder.lean`](Xsh/Effects/SourceOrder.lean) derives local
+declarations, exported declarations and import aliases from top-level XSH
+statements. For an unambiguous bundle and fixed module search results,
+permuting those statements preserves the declaration and owning module of
+each static local or qualified call. Complete module publications that read
+these targets and their imported summaries consequently agree. The theorem
+starts with calls already classified as static. Body elaboration, lexical
+shadowing and Rust name-table correspondence remain open.
+
 [`Core/EffectPredicates.lean`](Xsh/Core/EffectPredicates.lean) models the
 three-result decision for equality, inclusion, permission coverage and exclusion
 over arbitrary parameter scopes. Known inclusion and coverage are accepted
