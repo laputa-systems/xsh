@@ -16113,6 +16113,15 @@
       "status": "fragment",
       "scope": "For the admitted projection source and decoded generic facts, a checked monomorphic caller in the populated global scope executes the nested generic call and returns 7 while preserving stored instantiated-function contracts.",
       "boundary": "This concrete table is constructed directly; scoped entry construction does not accept this nested call or populated globals. General monomorphic construction, whole-program execution and Rust correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.checked_source_builds_executable_caller",
+      "module": "Xsh.Semantics.Connected.SourceCallerExecution",
+      "declaration": "Xsh.Semantics.Connected.checked_source_builds_executable_caller",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For the admitted mixed projection source and decoded producer evidence, a checked caller constructor produces the caller installed in a table whose connected execution returns 7.",
+      "boundary": "This constructor accepts a no-argument caller with one literal-argument call and an explicit result annotation. The generic callee is installed directly; general table construction, arbitrary source expressions and Rust execution correspondence remain open."
     }
   ],
   "artifact_certificates": [
