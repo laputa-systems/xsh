@@ -353,9 +353,11 @@ resulting membership theorem requires grounding of the whole generated body
 under a well-sorted proof-only extension of the runtime substitution. An
 accepted function with a value block that always returns leaves the block's
 completion type unconstrained, so identity-only grounding fails even for a
-successful runtime instantiation. The extension can assign proof types to such
-variables while retaining the runtime substitution used for actual storage.
-Deriving a suitable extension and whole-body grounding in general remains open.
+successful runtime instantiation. A canonical sorted proof-only extension closes
+every substituted monotype and every type of a typed node while preserving the
+built body's typing, parameter types and propagation checks. The machine still uses the runtime substitution for actual
+storage. Deriving the remaining whole-body grounding and runtime storage
+closure in general remains open.
 Scheme-function values embed as the procedure class, so
 Core membership at that class does not authenticate their scheme; the separate
 machine invariant carries that information. The underlying generic store guard

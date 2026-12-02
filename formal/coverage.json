@@ -15958,8 +15958,17 @@
       "declaration": "Xsh.Semantics.Connected.source_built_identity_grounding_counterexample",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
-      "scope": "An admitted source function with an always-returning value block builds from checked scoped facts and has a successful runtime instantiation, but identity-only body grounding fails because its completion variable remains open; a well-sorted proof-only extension closes that variable.",
+      "scope": "An admitted source function with an always-returning value block builds from checked scoped facts and has a successful runtime instantiation, but identity-only body grounding fails because its completion variable remains open; a well-sorted proof-only extension closes all substituted monotypes.",
       "boundary": "This demonstrates why the proof-only extension is needed; it neither proves general grounding nor establishes Rust execution correspondence."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_closed_proof_solution",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_closed_proof_solution",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For every accepted source-built entry and successful sorted runtime instantiation, a canonical well-sorted proof extension closes every substituted monotype and the type of every typed node while preserving generated node typing, runtime parameter typing and propagation compatibility.",
+      "boundary": "Whole-body machine grounding and closure of storage types under the actual runtime substitution remain open; the proof extension does not change runtime storage."
     }
   ],
   "artifact_certificates": [
