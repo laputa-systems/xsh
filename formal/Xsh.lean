@@ -206,6 +206,7 @@ import Xsh.Semantics.Connected.SafetyPreservation
 import Xsh.Semantics.Connected.SafetyNoFault
 import Xsh.Semantics.Connected.SafetyInitialization
 import Xsh.Semantics.Connected.SafetySourceGrounding
+import Xsh.Semantics.Connected.AuthenticatedMembership
 import Xsh.Semantics.Connected.SafetyScopedFixture
 import Xsh.Semantics.Connected.SafetyScopedInvocation
 import Xsh.Conformance.Connected.ScopedCertificate
