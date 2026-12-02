@@ -70,6 +70,25 @@ fn has_guard_calls(requirements: &crate::sema::schemes::CallableRequirements) ->
     false
 }
 
+pub(super) fn has_unowned_callable(value: &LoweredValue) -> bool {
+    match value {
+        LoweredValue::Callable(callable) => callable.instance().is_none(),
+        LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(has_unowned_callable),
+        LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| has_unowned_callable(value)),
+        LoweredValue::List(values) => values.iter().any(has_unowned_callable),
+        LoweredValue::SharedList(values) => values.iter().any(has_unowned_callable),
+        LoweredValue::Map(values) => values.values().any(has_unowned_callable),
+        LoweredValue::Tag(tag) => tag.fields.iter().any(has_unowned_callable),
+        LoweredValue::ResultOk(value) => has_unowned_callable(value),
+        LoweredValue::ResultErr(value) | LoweredValue::Error(value) => runtime_has_unowned_callable(value),
+        _ => false,
+    }
+}
+
+fn runtime_has_unowned_callable(value: &Value) -> bool {
+    value.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if callable.instance().is_none()))
+}
+
 struct ModuleCallableInstance {
     program: Arc<FullProgram>,
     function: LoweredFunctionKey,
@@ -84,6 +103,108 @@ struct ActualCallableTarget<'a> {
 }
 
 impl Evaluator {
+    pub(super) fn retain_cross_program_values(
+        &self, owner: &Arc<FullProgram>, target: &FullProgram, values: &mut [LoweredValue], span: Span,
+    ) -> Result<(), RuntimeError> {
+        if std::ptr::eq(owner.as_ref(), target) { return Ok(()); }
+        for value in values { self.retain_forwarded_callable_owners(owner, value, span)?; }
+        Ok(())
+    }
+
+    pub(super) fn retain_forwarded_callable_owners(
+        &self, owner: &Arc<FullProgram>, value: &mut LoweredValue, span: Span,
+    ) -> Result<(), RuntimeError> {
+        if !has_unowned_callable(value) { return Ok(()); }
+        match value {
+            LoweredValue::Callable(callable) => self.retain_forwarded_callable(owner, callable, span)?,
+            LoweredValue::Record(fields) | LoweredValue::Module(fields) => for value in Arc::make_mut(fields).values_mut() { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::RecordVec(fields) => for (_, value) in Arc::make_mut(fields) { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::List(values) => for value in values { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::SharedList(values) => for value in Arc::make_mut(values) { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::Map(values) => for value in Arc::make_mut(values).values_mut() { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::Tag(tag) => for value in &mut tag.fields { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::ResultOk(value) => self.retain_forwarded_callable_owners(owner, value, span)?,
+            LoweredValue::ResultErr(value) | LoweredValue::Error(value) => self.retain_runtime_callable_owners(owner, value, span)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn retain_forwarded_callable(
+        &self, owner: &Arc<FullProgram>, callable: &mut crate::runtime::value::CallableValue, span: Span,
+    ) -> Result<(), RuntimeError> {
+        if callable.instance().is_some() { return Ok(()); }
+        let identity = callable.dispatch_identity();
+        let mut function = identity.as_name().map(LoweredFunctionKey::Name)
+            .or_else(|| identity.as_qualified().map(LoweredFunctionKey::Qualified))
+            .ok_or_else(|| RuntimeError::new("indexed-ir", "callable identity is not interned").with_span(span))?;
+        let kind = callable.kind();
+        let mut program = Arc::clone(owner);
+        if program.function_view(function, kind).map_err(|error| super::indexed_run::indexed_error(error, span))?.is_none()
+            && let LoweredFunctionKey::Qualified(name) = function
+            && let Some(dynamic) = self.indexed_dynamic_functions.get(&name)
+            && dynamic.kind == kind
+        {
+            program = Arc::clone(&dynamic.program);
+            function = dynamic.function;
+        }
+        let target = program.function_view(function, kind).map_err(|error| super::indexed_run::indexed_error(error, span))?
+            .ok_or_else(|| RuntimeError::new("indexed-ir", "forwarded callable owner is missing").with_span(span))?;
+        if program.function_requires_invocation(target.index()).map_err(|error| super::indexed_run::indexed_error(error, span))? {
+            return Err(RuntimeError::new("indexed-ir", "generic callable has no checked invocation instance").with_span(span));
+        }
+        let identity = match function {
+            LoweredFunctionKey::Name(name) => crate::runtime::value::FunctionName::name(name),
+            LoweredFunctionKey::Qualified(name) => crate::runtime::value::FunctionName::qualified(name),
+        };
+        let prepared = Arc::new(crate::runtime::eval::PreparedCallable {
+            program, function, kind,
+            state: crate::runtime::eval::PreparedCallableState::Instance(PreparedInvocationBindings::default()),
+        });
+        *callable = callable.reprepare_with_identity(identity, prepared);
+        Ok(())
+    }
+
+    fn retain_runtime_callable_owners(&self, owner: &Arc<FullProgram>, value: &mut Value, span: Span) -> Result<(), RuntimeError> {
+        if !runtime_has_unowned_callable(value) { return Ok(()); }
+        match value {
+            Value::Callable(callable) => self.retain_forwarded_callable(owner, callable, span)?,
+            Value::List(values) => for value in values { self.retain_runtime_callable_owners(owner, value, span)?; },
+            Value::Map(values) => for value in values.values_mut() { self.retain_runtime_callable_owners(owner, value, span)?; },
+            Value::Record(fields) | Value::Module(fields) => self.retain_runtime_record_owners(owner, fields, span)?,
+            Value::Tag { fields, .. } => for value in fields { self.retain_runtime_callable_owners(owner, value, span)?; },
+            Value::Result(crate::runtime::value::ResultValue::Ok(value) | crate::runtime::value::ResultValue::Err(value)) => self.retain_runtime_callable_owners(owner, value, span)?,
+            Value::Error(_) | Value::RunError(_) => self.retain_error_chain_owners(owner, value, span)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn retain_error_chain_owners(&self, owner: &Arc<FullProgram>, value: &mut Value, span: Span) -> Result<(), RuntimeError> {
+        let mut current = value;
+        loop {
+            let cause = match current {
+                Value::Error(error) => {
+                    self.retain_runtime_record_owners(owner, &mut error.payload, span)?;
+                    &mut error.cause
+                }
+                Value::RunError(error) => &mut error.cause,
+                _ => return self.retain_runtime_callable_owners(owner, current, span),
+            };
+            let Some(cause) = cause else { return Ok(()); };
+            current = cause.as_value_mut();
+        }
+    }
+
+    fn retain_runtime_record_owners(&self, owner: &Arc<FullProgram>, fields: &mut crate::runtime::value::RecordMap, span: Span) -> Result<(), RuntimeError> {
+        if !fields.values().any(runtime_has_unowned_callable) { return Ok(()); }
+        let mut result = Ok(());
+        fields.for_each_value_mut(|value| {
+            if result.is_ok() { result = self.retain_runtime_callable_owners(owner, value, span); }
+        });
+        result
+    }
+
     fn actual_callable_target<'a>(
         &'a self, context: Option<&'a FullProgram>, value: super::ValueView<'a>, span: Span,
     ) -> Result<Option<ActualCallableTarget<'a>>, RuntimeError> {
@@ -423,9 +544,10 @@ impl Evaluator {
     }
 
     pub(super) fn eval_lowered_callable_values(
-        &mut self, callee: &LoweredValue, args: Vec<LoweredValue>, span: Span,
+        &mut self, callee: &LoweredValue, mut args: Vec<LoweredValue>, span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
         let (program, function, kind, target, invocation) = self.resolve_callable_invocation(callee, span)?;
+        if let Some(owner) = self.indexed_program.as_ref() { self.retain_cross_program_values(owner, &program, &mut args, span)?; }
         self.validate_prepared_arguments(&program, target, &invocation, &args, span)?;
         self.eval_indexed_with_invocation(&program, function, kind, args, invocation, span)
     }
@@ -433,8 +555,9 @@ impl Evaluator {
     pub(super) fn eval_lowered_utils_cache_values(
         &mut self, values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
-        let (callee, args, encoded) = utils_cache_arguments(values, span)?;
+        let (callee, mut args, encoded) = utils_cache_arguments(values, span)?;
         let (program, function, kind, target, invocation) = self.resolve_callable_invocation(&callee, span)?;
+        if let Some(owner) = self.indexed_program.as_ref() { self.retain_cross_program_values(owner, &program, &mut args, span)?; }
         self.validate_prepared_arguments(&program, target, &invocation, &args, span)?;
         let key = UtilsCacheKey::new(Arc::clone(&program), target, invocation.clone(), encoded);
         if let Some(value) = self.utils_cache.get(&key) { return Self::lowered_utils_cache_value(value, span).map(ControlFlow::Continue); }

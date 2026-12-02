@@ -4090,10 +4090,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &mut self,
         index: usize,
         resolved: ResolvedCall<'p>,
-        values: Vec<LoweredValue>,
+        mut values: Vec<LoweredValue>,
         span: Span,
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
+        self.retain_cross_program_arguments(index, &resolved, &mut values, span)?;
         self.publish_caller_bindings(index, span)?;
         let target = resolved.program.program();
         let stream_call = match target.function_view(resolved.function, resolved.kind)
@@ -4125,6 +4126,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return Ok(());
         }
         self.push_call_in_owner(index, resolved, values, span, Some(next))
+    }
+
+    fn retain_cross_program_arguments(
+        &self, index: usize, target: &ResolvedCall<'_>, values: &mut [LoweredValue], span: Span,
+    ) -> Result<(), RuntimeError> {
+        let caller = self.calls[index].execution.program_owner();
+        if std::ptr::eq(caller.program(), target.program.program())
+            || !values.iter().any(super::super::module_utils::has_unowned_callable)
+        { return Ok(()); }
+        let owner = caller.dispatch_arc(self.evaluator.indexed_program.as_ref())
+            .ok_or_else(|| RuntimeError::new("indexed-ir", "callback lost its executable program owner").with_span(span))?;
+        self.evaluator.retain_cross_program_values(&owner, target.program.program(), values, span)
     }
 
     fn push_method_arguments(
@@ -4416,9 +4429,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         let layout = self.calls[index].execution.program().application_layout(instruction, &self.calls[index].applications)
             .map_err(|error| indexed_error(error, span))?;
-        let values = if let Some(layout) = layout {
+        let mut values = if let Some(layout) = layout {
             self.arrange_application_arguments(&resolved, values, group_ends, &layout, span)?
         } else { values };
+        self.retain_cross_program_arguments(index, &resolved, &mut values, span)?;
         self.evaluator.validate_prepared_arguments(resolved.program.program(), resolved.index, &resolved.applications, &values, span)?;
         self.push_resolved_target(index, resolved, values, span, next)
     }
@@ -9951,11 +9965,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
         next: FrameContinuation,
     ) -> Result<Option<(LoweredValue, FrameContinuation)>, RuntimeError> {
-        let (callee, call_values, encoded) = super::super::module_utils::utils_cache_arguments(values, span)?;
+        let (callee, mut call_values, encoded) = super::super::module_utils::utils_cache_arguments(values, span)?;
         let resolved = self.resolve_callable_value(index, &callee, span)?;
         if matches!(&callee, LoweredValue::Callable(callable) if callable.instance().is_none())
             && resolved.program.program().function_requires_invocation(resolved.index).map_err(|error| indexed_error(error, span))?
         { return Err(RuntimeError::new("indexed-ir", "generic callable has no checked invocation instance").with_span(span)); }
+        self.retain_cross_program_arguments(index, &resolved, &mut call_values, span)?;
         self.evaluator.validate_prepared_arguments(resolved.program.program(), resolved.index, &resolved.applications, &call_values, span)?;
         let program = resolved.program.dispatch_arc(self.evaluator.indexed_program.as_ref())
             .ok_or_else(|| RuntimeError::new("indexed-ir", "cache target lost its executable program owner").with_span(span))?;
