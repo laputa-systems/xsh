@@ -652,6 +652,37 @@ mod tests {
         let call_id = ExprId::from_index(call.expression);
         assert_eq!(published.declarations.bodies.expr_types.get(&call_id), Some(&Type::Int));
         assert!(published.declarations.bodies.selected_function_calls.contains_key(&call_id));
+        // Private proof evidence binds the checker signature to this caller and
+        // the selected, typed arena call site. The Lean validator independently
+        // checks the source body and call; this document is not a body certificate.
+        let type_tag = |ty: &Type| match ty {
+            Type::Int => "int",
+            Type::Bool => "bool",
+            Type::Str => "str",
+            Type::Error => "error",
+            Type::Unit => "unit",
+            _ => panic!("unsupported caller type"),
+        };
+        let expression_span = parsed.arena.arena.expr(call_id).span;
+        let values = [
+            hex_u32(u32::try_from(caller_id.index()).expect("fixture index fits in u32")),
+            hex_u32(u32::try_from(checked_caller.body.source_id.raw()).expect("fixture index fits in u32")),
+            hex_u32(u32::try_from(checked_caller.body.start()).expect("fixture index fits in u32")),
+            hex_u32(u32::try_from(checked_caller.body.end() - checked_caller.body.start()).expect("fixture index fits in u32")),
+            hex_u32(u32::try_from(checked_signature.params.len()).expect("fixture index fits in u32")),
+            type_tag(&checked_signature.return_ty).to_string(),
+            hex_u32(u32::try_from(call_id.index()).expect("fixture index fits in u32")),
+            hex_u32(u32::try_from(expression_span.source_id.raw()).expect("fixture index fits in u32")),
+            hex_u32(u32::try_from(expression_span.start()).expect("fixture index fits in u32")),
+            hex_u32(u32::try_from(expression_span.end() - expression_span.start()).expect("fixture index fits in u32")),
+            type_tag(published.declarations.bodies.expr_types.get(&call_id).expect("fixture index fits in u32")).to_string(),
+            hex_u32(u32::try_from(call.target.definition).expect("fixture index fits in u32")),
+        ];
+        let caller_document = json_text(&WireValue::Array(values.iter().map(wire_string).collect()));
+        let caller_documents = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"),
+            "/formal/Xsh/Conformance/Connected/CallerDocuments.lean")).unwrap();
+        assert_eq!(lean_document_from(&caller_documents, "projectionCallerCodes").as_deref(),
+            Some(caller_document.as_str()));
         assert_eq!(call.target.name, "project");
         assert_eq!(call.target, facts.functions[0]);
         assert_eq!(call.target.body, body.span);
