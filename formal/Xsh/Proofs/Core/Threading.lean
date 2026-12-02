@@ -421,19 +421,19 @@ theorem keep_self {world : World Declaration Identity Source} (store : Store wor
 /-- A result in a frame with the caller's store, returned to the caller as a
 plain function's result, is that result in the caller. -/
 theorem returnValue_fromEval {world : World Declaration Identity Source} (caller inner : Frame world)
-    (sameStore : inner.store = caller.store) (sameOverlay : inner.overlay = caller.overlay)
+    (sameStore : inner.store = caller.store) (sameVariables : inner.variables = caller.variables)
     (sameStreams : inner.streams = caller.streams)
     (result : Result Declaration Identity Source (Value Declaration Identity Source)) :
     returnValue caller (fromEval inner result) = fromEval caller result := by
   cases result with
   | value value =>
     show Outcome.value value
-      { caller with store := keep caller.store inner.store, overlay := inner.overlay, streams := inner.streams } = _
-    rw [sameStore, sameOverlay, sameStreams, keep_self]
+      { caller with store := keep caller.store inner.store, variables := inner.variables, streams := inner.streams } = _
+    rw [sameStore, sameVariables, sameStreams, keep_self]
     rfl
   | failure failure =>
     show returnTo caller .plain (.failed failure inner) = _
-    cases failure <;> (simp only [returnTo]; rw [sameStore, sameOverlay, sameStreams, keep_self]; rfl)
+    cases failure <;> (simp only [returnTo]; rw [sameStore, sameVariables, sameStreams, keep_self]; rfl)
   | _ => rfl
 
 variable [DecidableEq Declaration]
@@ -609,11 +609,11 @@ theorem expression_store_threading {world : World Declaration Identity Source} (
     (∀ fuel (caller : Frame world) scope defining parameters writable body kind,
       callBlock machine (fuel + 1) caller scope defining parameters writable body kind =
         returnTo caller kind
-          (runBody machine fuel { Frame.ofScope defining caller.store parameters (some caller.store) scope with writable, overlay := caller.overlay, directory := caller.directory, consumers := caller.consumers, streams := caller.streams }
+          (runBody machine fuel { Frame.ofScope defining caller.store parameters (some caller.store) scope with writable, variables := caller.variables, directory := caller.directory, consumers := caller.consumers, streams := caller.streams }
             body)) ∧
     (∀ (caller callee : Frame world) kind value,
       ∃ result, returnTo caller kind (.returned value callee) =
-        .value result { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams }) ∧
+        .value result { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams }) ∧
     (∀ (before after : Store world) cell, before cell ≠ none → keep before after cell = after cell) ∧
     (∀ fuel (frame : Frame world) name arguments,
       runValue machine (fuel + 1) frame (.call (.ident name) arguments) =
