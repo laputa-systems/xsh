@@ -15895,8 +15895,8 @@
       "declaration": "Xsh.Semantics.Connected.built_scoped_entry_runtime_signature",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
-      "scope": "Every successful runtime instantiation of a built scoped entry has sorted runtime substitution, typed runtime parameters, a closed runtime result, node typing and compatible propagation; parameter and declared binders are each unique.",
-      "boundary": "Disjointness of parameters and declarations and grounding nested runtime nodes remain open."
+      "scope": "Every successful runtime instantiation of a built scoped entry has a sorted runtime substitution, typed runtime parameters, a closed runtime result, node typing, compatible propagation and grounded typed reads of its parameters; parameter and declared binders are each unique.",
+      "boundary": "Grounding of the whole generated body remains open."
     },
     {
       "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_certified_of_grounded",
@@ -15904,8 +15904,8 @@
       "declaration": "Xsh.Semantics.Connected.built_scoped_entry_certified_of_grounded",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
-      "scope": "A source-built function has the machine body certificate for every successful instantiation when its generated body is grounded and local binders are disjoint from parameters.",
-      "boundary": "General derivation of the grounding and disjointness premises from generation is open."
+      "scope": "A source-built function has the machine body certificate for every successful instantiation when its generated body is grounded; checked typing derives local and parameter binder disjointness.",
+      "boundary": "General derivation of the whole-body grounding premise from generation is open."
     },
     {
       "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.grounded_source_built_invocation_store_membership",
@@ -15914,7 +15914,43 @@
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "For a supported invocation selected from admitted source and a scoped source-built function, each representable typed final store cell is a member of its Core type in the final authenticated world.",
-      "boundary": "Requires grounding of every instantiated generated body and disjointness of local and parameter binders. Scheme-function membership is class-erased; general source grounding, stream behavior and Rust execution correspondence remain open."
+      "boundary": "Requires grounding of every instantiated generated body. Scheme-function membership is class-erased; general source grounding, stream behavior and Rust execution correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.typed_block_binders_disjoint",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.typed_block_binders_disjoint",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every typed connected node block declares only binders disjoint from its incoming scope, including binders nested in expressions, branches and value blocks.",
+      "boundary": "The theorem uses the connected node typing judgment."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_binders_disjoint",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_binders_disjoint",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every accepted source-built scoped entry has local binders disjoint from its parameter binders, derived from the generated candidate typing and checked inhabitant.",
+      "boundary": "No new check or restriction on source entry acceptance is introduced."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.typed_parameter_binding_closed",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.typed_parameter_binding_closed",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Each binding in a runtime-typed parameter scope is immutable and monomorphic and its substituted type has a runtime image.",
+      "boundary": "Requires the machine parameter typing relation."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.typed_parameter_read_grounded",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.typed_parameter_read_grounded",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every typed read of a parameter from a unique scope containing the runtime-typed parameters is grounded under ordinary storage.",
+      "boundary": "This does not ground reads of local bindings or the entire body."
     }
   ],
   "artifact_certificates": [

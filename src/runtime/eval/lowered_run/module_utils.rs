@@ -61,15 +61,6 @@ pub(super) fn utils_cache_arguments(
     Ok((callee, args, key))
 }
 
-fn has_guard_calls(requirements: &crate::sema::schemes::CallableRequirements) -> bool {
-    let mut pending = vec![requirements];
-    while let Some(requirements) = pending.pop() {
-        if !requirements.guard_calls.is_empty() { return true; }
-        pending.extend(requirements.guards.iter().map(|guard| guard.requirements.as_ref()));
-    }
-    false
-}
-
 struct ModuleCallableInstance {
     program: Arc<FullProgram>,
     function: LoweredFunctionKey,
@@ -180,7 +171,6 @@ impl Evaluator {
         if scheme.kind() != CallableKind::Pure || scheme.params().len() != expected.sig.params.len()
             || scheme.return_schema().is_some_and(|schema| !schema.is_vacuous())
             || scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(|schema| !schema.is_vacuous()))
-            || has_guard_calls(scheme.callable().requirements())
         { return Ok(callable); }
         let mut constraints = TypeConstraints::default();
         let Ok(instance) = constraints.instantiate_callable(scheme.callable(), 1, span, crate::sema::constraints::CallableApplicationScope::Invocation) else { return Ok(callable); };
