@@ -171,6 +171,10 @@ impl ProfileState {
     }
 
     pub fn enter(&mut self, key: SiteKey) {
+        self.enter_with_clock(key, Instant::now);
+    }
+
+    fn enter_with_clock(&mut self, key: SiteKey, clock: impl FnOnce() -> Instant) {
         let site = if let Some(&id) = self.site_index.get(&key) { id } else {
             let id = self.sites.len() as u32;
             self.sites.push(SiteStats { key: key.clone(), calls: 0, inclusive_ns: 0, exclusive_ns: 0, blocked_ns: 0, alloc_count: 0, alloc_bytes: 0, children: FxHashMap::default() });
@@ -190,12 +194,16 @@ impl ProfileState {
         self.sites[site as usize].calls += 1;
         self.paths[path as usize].calls += 1;
         let alloc = crate::mem_track::snapshot();
-        self.stack.push(Frame { site, path, start: Instant::now(), child_ns: 0, blocked_ns: 0, child_blocked_ns: 0, alloc_count: alloc.alloc_count, alloc_bytes: alloc.alloc_bytes });
+        self.stack.push(Frame { site, path, start: clock(), child_ns: 0, blocked_ns: 0, child_blocked_ns: 0, alloc_count: alloc.alloc_count, alloc_bytes: alloc.alloc_bytes });
     }
 
     pub fn exit(&mut self) {
+        self.exit_with_clock(Instant::now);
+    }
+
+    fn exit_with_clock(&mut self, clock: impl FnOnce() -> Instant) {
         let Some(frame) = self.stack.pop() else { return };
-        let elapsed = nanos(frame.start);
+        let elapsed = clock().saturating_duration_since(frame.start).as_nanos().try_into().unwrap_or(u64::MAX);
         let active = elapsed.saturating_sub(frame.child_ns).saturating_sub(frame.blocked_ns);
         let alloc = crate::mem_track::snapshot();
         let site = &mut self.sites[frame.site as usize];
@@ -261,4 +269,151 @@ mod tests {
         let root = &state.paths[parent as usize];
         assert_eq!(root.inclusive_ns, root.exclusive_ns + serial.inclusive_ns);
     }
+    fn profile_test_kind(id: usize) -> SiteKind {
+        match id {
+            0 => SiteKind::Proc,
+            1 => SiteKind::Pure,
+            2 => SiteKind::Method,
+            3 => SiteKind::Core,
+            _ => panic!("unknown profile site {id}"),
+        }
+    }
+
+    fn profile_path_name(state: &ProfileState, mut path: usize) -> String {
+        let mut elements = Vec::new();
+        loop {
+            let item = &state.paths[path];
+            let site = &state.sites[item.site as usize].key;
+            let id = match site.kind {
+                SiteKind::Proc => 0,
+                SiteKind::Pure => 1,
+                SiteKind::Method => 2,
+                SiteKind::Core => 3,
+                _ => panic!("unexpected profile site"),
+            };
+            elements.push(format!("{id}{}", if item.worker { 'w' } else { 's' }));
+            match item.parent {
+                Some(parent) => path = parent as usize,
+                None => break,
+            }
+        }
+        elements.reverse();
+        elements.join("/")
+    }
+
+    #[test]
+    #[ignore = "manual Lean-generated production/model differential check"]
+    fn production_matches_lean_profile_transitions() {
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::io::{BufRead, BufReader};
+        let path = std::env::var_os("XSH_PROFILE_CASES").expect("XSH_PROFILE_CASES is required");
+        let file = std::fs::File::open(path).expect("cannot open profile corpus");
+        let mut lines = BufReader::new(file).lines();
+        assert_eq!(lines.next().expect("missing header").expect("invalid header"), "profile-transitions-v1");
+        let mut names = BTreeSet::new();
+        let mut states = [ProfileState::default(), ProfileState::default()];
+        let mut clocks = [0_u64, 0_u64];
+        let origin = Instant::now();
+        let mut current = String::new();
+        let mut expected_paths = BTreeMap::new();
+        let mut expected_totals = None;
+        let mut expected_sites = BTreeMap::new();
+        let mut events = 0_usize;
+        for line in lines {
+            let line = line.expect("invalid corpus input");
+            let fields: Vec<_> = line.split(' ').collect();
+            let number = |index: usize| -> u64 {
+                fields.get(index).expect("missing argument").parse().expect("invalid argument")
+            };
+            match fields.as_slice() {
+                ["scenario", name] => {
+                    assert!(current.is_empty() && names.len() < 16 && names.insert((*name).to_owned()), "bad scenario {name}");
+                    current = (*name).to_owned();
+                    states = [ProfileState::default(), ProfileState::default()];
+                    clocks = [0, 0];
+                    events = 0;
+                }
+                ["enter", _, _] => {
+                    let actor = number(1) as usize;
+                    let now = origin.checked_add(std::time::Duration::from_nanos(clocks[actor])).expect("clock range");
+                    states[actor].enter_with_clock(key(profile_test_kind(number(2) as usize)), || now);
+                    events += 1;
+                }
+                ["tick", _, _] => {
+                    let actor = number(1) as usize;
+                    clocks[actor] = clocks[actor].checked_add(number(2)).expect("clock overflow");
+                    events += 1;
+                }
+                ["blocked", _, _] => {
+                    let actor = number(1) as usize;
+                    let wall = number(2);
+                    clocks[actor] = clocks[actor].checked_add(wall).expect("clock overflow");
+                    states[actor].opaque("wait", None, wall, false);
+                    events += 1;
+                }
+                ["overlap", _, _] => {
+                    let actor = number(1) as usize;
+                    states[actor].opaque("overlap", None, number(2), true);
+                    events += 1;
+                }
+                ["exit", _] => {
+                    let actor = number(1) as usize;
+                    let now = origin.checked_add(std::time::Duration::from_nanos(clocks[actor])).expect("clock range");
+                    states[actor].exit_with_clock(|| now);
+                    events += 1;
+                }
+                ["merge", _] => {
+                    let worker = std::mem::take(&mut states[1]);
+                    states[0].merge_worker(worker, Span::at(SourceId::new(0), 0), number(1));
+                    clocks[1] = 0;
+                    events += 1;
+                }
+                ["finish", _] => { states[number(1) as usize].finish(); events += 1; }
+                ["seed", _, _] => {
+                    let actor = number(1) as usize;
+                    let path = states[actor].stack.last().expect("seed requires an open frame").path as usize;
+                    states[actor].paths[path].inclusive_ns = number(2);
+                    states[actor].paths[path].exclusive_ns = number(2);
+                    events += 1;
+                }
+                ["expect", _, _, _, _] => {
+                    assert!(expected_totals.replace((number(1), number(2) as usize, number(3) as usize, number(4) as usize)).is_none());
+                }
+                ["path", path, _, _, _] => {
+                    assert!(expected_paths.insert((*path).to_owned(), (number(2), number(3), number(4))).is_none());
+                }
+                ["site", _, _, _, _, _] => {
+                    assert!(expected_sites.insert(number(1), (number(2), number(3), number(4), number(5))).is_none());
+                }
+                ["end"] => {
+                    assert!(!current.is_empty() && events > 0 && events <= 100, "bad scenario {current}");
+                    let (dropped, open, paths, sites) = expected_totals.take().expect("missing totals");
+                    assert_eq!((states[0].dropped, states[0].stack.len(), states[0].paths.len(), states[0].sites.len()),
+                        (dropped, open, paths, sites), "{current}");
+                    let actual: BTreeMap<_, _> = states[0].paths.iter().enumerate().map(|(index, path)|
+                        (profile_path_name(&states[0], index), (path.calls, path.inclusive_ns, path.exclusive_ns))).collect();
+                    assert_eq!(actual, expected_paths, "{current}");
+                    let actual_sites: BTreeMap<_, _> = states[0].sites.iter().map(|site| {
+                        let id = match site.key.kind {
+                            SiteKind::Proc => 0,
+                            SiteKind::Pure => 1,
+                            SiteKind::Method => 2,
+                            SiteKind::Core => 3,
+                            _ => panic!("unexpected profile site"),
+                        };
+                        (id, (site.calls, site.inclusive_ns, site.exclusive_ns, site.blocked_ns))
+                    }).collect();
+                    assert_eq!(actual_sites, expected_sites, "{current}");
+                    expected_paths.clear();
+                    expected_sites.clear();
+                    current.clear();
+                }
+                _ => panic!("malformed profile corpus row: {line}"),
+            }
+        }
+        assert!(current.is_empty() && expected_totals.is_none() && expected_paths.is_empty() && expected_sites.is_empty());
+        assert_eq!(names, ["nested-waits", "worker-reused", "unfinished-worker", "unfinished-parent",
+            "saturated-time", "saturated-worker"].into_iter().map(str::to_owned).collect());
+    }
+
 }
