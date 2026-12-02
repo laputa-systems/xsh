@@ -149,6 +149,24 @@ inductive StreamState (Declaration Identity Source : Type) where
   | gathering (items : List (Value Declaration Identity Source))
   | done
 
+structure ScopedEnvironment where
+  shared : Overlay := []
+  scopes : List Overlay := []
+
+def ScopedEnvironment.current (env : ScopedEnvironment) : Overlay :=
+  env.scopes.headD env.shared
+
+def ScopedEnvironment.write (env : ScopedEnvironment) (value : Overlay) : ScopedEnvironment :=
+  match env.scopes with
+  | [] => { shared := value }
+  | _ :: outer => { env with scopes := value :: outer }
+
+def ScopedEnvironment.consumer (env : ScopedEnvironment) (depth : Nat) : ScopedEnvironment :=
+  { env with scopes := env.scopes.drop (env.scopes.length - depth) }
+
+def ScopedEnvironment.resume (producer consumer : ScopedEnvironment) : ScopedEnvironment :=
+  { consumer with scopes := producer.scopes.take (producer.scopes.length - consumer.scopes.length) ++ consumer.scopes }
+
 /-- A `for` loop consuming a stream producer: its frame without the store
 and environment variables, which the producer threads, and its target and
 body; or, with a `sink`, a `.collect()` gathering the items into that
@@ -157,6 +175,7 @@ entry that holds the block's list while the producer runs, so each run of
 the body appends to the list the one before it left. -/
 structure Consumer (world : World Declaration Identity Source) where
   environment : Environment
+  environmentDepth : Nat := 0
   locals : Locals Declaration Identity Source
   callerStore : Option (Store world)
   activation : Nat
@@ -186,7 +205,7 @@ newest first, `reported` the cleanup failures that were not primary, and
 structure Frame (world : World Declaration Identity Source) where
   environment : Environment
   store : Store world
-  overlay : Overlay
+  variables : ScopedEnvironment := {}
   locals : Locals Declaration Identity Source
   callerStore : Option (Store world)
   activation : Nat
@@ -221,6 +240,12 @@ structure Frame (world : World Declaration Identity Source) where
   the one the program started in. -/
   directory : Option NativePath := none
 
+def Frame.overlay {world : World Declaration Identity Source} (frame : Frame world) : Overlay :=
+  frame.variables.current
+
+def Frame.leaveEnvironment {world : World Declaration Identity Source} (frame : Frame world) : Frame world :=
+  { frame with variables.scopes := frame.variables.scopes.drop 1 }
+
 def Frame.scope {world : World Declaration Identity Source} (frame : Frame world) : Scope Declaration Identity Source :=
   ⟨frame.activation, frame.closures, frame.item⟩
 
@@ -228,14 +253,14 @@ def Frame.scope {world : World Declaration Identity Source} (frame : Frame world
 def Frame.ofScope {world : World Declaration Identity Source} (environment : Environment) (store : Store world)
     (locals : Locals Declaration Identity Source) (callerStore : Option (Store world))
     (scope : Scope Declaration Identity Source) : Frame world :=
-  { environment, store, overlay := [], locals, callerStore, activation := scope.activation, deferred := [],
+  { environment, store, locals, callerStore, activation := scope.activation, deferred := [],
     reported := [], waited := [], breakValue := none, closures := scope.closures, item := scope.item,
     collected := none, writable := [], consumers := [], streams := [] }
 
 def Frame.forCall {world : World Declaration Identity Source} (caller : Frame world) (scope : Scope Declaration Identity Source)
     (defining : Environment) (parameters : Locals Declaration Identity Source) (writable : List CellId) : Frame world :=
   { Frame.ofScope defining caller.store parameters (some caller.store) scope with
-      writable, overlay := caller.overlay, directory := caller.directory, consumers := caller.consumers,
+      writable, variables := caller.variables, directory := caller.directory, consumers := caller.consumers,
       streams := caller.streams }
 
 /-- How a `for` loop's body left while it consumed a stream producer: the
@@ -887,18 +912,18 @@ def applyOverrides {world : World Declaration Identity Source} (machine : Machin
     | .ok next => applyOverrides machine next rest
     | .error failure => .error failure
 
-/-- A scope's outcome with the environment it entered with: the scope's
-assignments and overrides end with it however it is left (SPEC 10.4). -/
-def withOverlay {world : World Declaration Identity Source} (overlay : Overlay) : Valued world → Valued world
-  | .value value frame => .value value { frame with overlay }
-  | .exec (.normal frame) => .exec (.normal { frame with overlay })
-  | .exec (.broke frame) => .exec (.broke { frame with overlay })
-  | .exec (.continued frame) => .exec (.continued { frame with overlay })
-  | .exec (.returned value frame) => .exec (.returned value { frame with overlay })
-  | .exec (.failed failure frame) => .exec (.failed failure { frame with overlay })
-  | .exec (.internal fault frame) => .exec (.internal fault { frame with overlay })
-  | .exec (.exited status frame) => .exec (.exited status { frame with overlay })
-  | .exec (.consumed exit frame) => .exec (.consumed exit { frame with overlay })
+/-- Leaving an environment scope drops its assignments and restores the
+enclosing environment with any writes made there during suspension. -/
+def leaveEnvironment {world : World Declaration Identity Source} : Valued world → Valued world
+  | .value value frame => .value value frame.leaveEnvironment
+  | .exec (.normal frame) => .exec (.normal frame.leaveEnvironment)
+  | .exec (.broke frame) => .exec (.broke frame.leaveEnvironment)
+  | .exec (.continued frame) => .exec (.continued frame.leaveEnvironment)
+  | .exec (.returned value frame) => .exec (.returned value frame.leaveEnvironment)
+  | .exec (.failed failure frame) => .exec (.failed failure frame.leaveEnvironment)
+  | .exec (.internal fault frame) => .exec (.internal fault frame.leaveEnvironment)
+  | .exec (.exited status frame) => .exec (.exited status frame.leaveEnvironment)
+  | .exec (.consumed exit frame) => .exec (.consumed exit frame.leaveEnvironment)
   | other => other
 
 def withDirectory {world : World Declaration Identity Source} (directory : Option NativePath) :
@@ -977,7 +1002,7 @@ def backoffDelays {world : World Declaration Identity Source} (machine : Machine
 and body. -/
 def consumerOf {world : World Declaration Identity Source} (frame : Frame world) (target : Xsh.Syntax.BindingTarget)
     (body : List Xsh.Syntax.Statement) : Consumer world :=
-  { environment := frame.environment, locals := frame.locals, callerStore := frame.callerStore,
+  { environment := frame.environment, environmentDepth := frame.variables.scopes.length, locals := frame.locals, callerStore := frame.callerStore,
     activation := frame.activation, deferred := frame.deferred, closures := frame.closures, item := frame.item,
     collected := frame.collected, writable := frame.writable, target, body, sink := none, stages := [], limit := none, gathers := none,
     directory := frame.directory }
@@ -1006,10 +1031,10 @@ def Frame.consuming {world : World Declaration Identity Source} (frame : Frame w
     consumers := { consumerOf frame target body with gathers := frame.collected.map fun _ => slot } :: frame.consumers }
 
 /-- The frame a `yield` runs the consuming loop's body in: the loop's scope
-with the producer's store and environment variables. -/
+with the shared store and the environment visible to the loop. -/
 def consumerFrame {world : World Declaration Identity Source} (producer : Frame world) (loop : Consumer world)
     (outer : List (Consumer world)) : Frame world :=
-  { environment := loop.environment, store := producer.store, overlay := producer.overlay,
+  { environment := loop.environment, store := producer.store, variables := producer.variables.consumer loop.environmentDepth,
     directory := loop.directory, locals := loop.locals,
     callerStore := loop.callerStore, activation := loop.activation, deferred := loop.deferred,
     reported := producer.reported, waited := producer.waited, breakValue := none, closures := loop.closures,
@@ -1034,11 +1059,11 @@ def gatheredBack {world : World Declaration Identity Source} (consumers : List (
 /-- The producer's frame after its consumer's body ran: the store, the
 environment variables and the streams as the body left them. -/
 def Frame.resumedBy {world : World Declaration Identity Source} (producer after : Frame world) : Frame world :=
-  { producer with store := after.store, overlay := after.overlay,
+  { producer with store := after.store, variables := producer.variables.resume after.variables,
                   streams := gatheredBack producer.consumers after.collected after.streams }
 
 /-- After the loop body a `yield` ran: a body that completed or continued
-resumes the producer with the store and environment it left; one that broke,
+resumes the producer with its shared writes; one that broke,
 returned or failed stops the producer, which unwinds as `consumed`. -/
 def resumeProducer {world : World Declaration Identity Source} (producer : Frame world) : Exec world → Exec world
   | .normal after | .continued after => .normal (producer.resumedBy after)
@@ -2503,7 +2528,7 @@ def writePaths {world : World Declaration Identity Source} (machine : Machine wo
     .exec (.failed (.runtime (machine.context.errors.described "invalid-path" "PATH entry contains invalid bytes")) frame)
   else
     match setEnvironment machine.raises frame.overlay "PATH".toUTF8.toList ([58].intercalate (entries.map NativePath.bytes)) with
-    | .ok overlay => .value result { frame with overlay := overlay }
+    | .ok overlay => .value result { frame with variables := frame.variables.write overlay }
     | .error failure => .exec (.failed failure frame)
 
 /-- The `env` module functions the machine reads with (SPEC 10.5). -/
@@ -3434,16 +3459,16 @@ def returnTo {world : World Declaration Identity Source} (caller : Frame world) 
     Exec world → Valued world
   | .returned value callee =>
     .value (match kind with | .result => wrapOk value | .plain => value)
-      { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams }
+      { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams }
   | .failed (.raised error) callee =>
     match kind with
-    | .result => .value (.err error) { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams }
-    | .plain => .exec (.failed (.raised error) { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams })
-  | .failed failure callee => .exec (.failed failure { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams })
+    | .result => .value (.err error) { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams }
+    | .plain => .exec (.failed (.raised error) { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams })
+  | .failed failure callee => .exec (.failed failure { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams })
   | .exited status callee =>
-    .exec (.exited status { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams })
+    .exec (.exited status { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams })
   | .consumed exit callee =>
-    .exec (.consumed exit { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams })
+    .exec (.consumed exit { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams })
   | .unsupported => .exec .unsupported
   | .outOfFuel => .exec .outOfFuel
   | _ => .exec .stuck
@@ -4127,7 +4152,7 @@ mutual
             | .error (.runtime error) => .value (.err error) next
             | .error failure => .exec (.failed failure next)
             | .ok applied =>
-              (withOverlay next.overlay (valueScope machine fuel { next with overlay := applied } body)).bind
+              (leaveEnvironment (valueScope machine fuel { next with variables.scopes := applied :: next.variables.scopes } body)).bind
                 fun tail last => .value (.ok tail) last
       | .contextScope .cwd input body =>
         (evalExpr machine fuel frame input).bind fun target next =>
@@ -4404,7 +4429,7 @@ mutual
           | none => .internal .unconvertibleEnvironment next
           | some bytes =>
             match setEnvironment machine.raises next.overlay (machine.context.spelling key).toUTF8.toList bytes with
-            | .ok overlay => .normal { next with overlay := overlay }
+            | .ok overlay => .normal { next with variables := next.variables.write overlay }
             | .error failure => .failed failure next
       | .assign target op value =>
         match flatten machine.context.spelling target with
