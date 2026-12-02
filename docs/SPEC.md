@@ -1373,6 +1373,10 @@ Imports keep the code and captures of the generation that supplied the
 function. Dynamic specialization of generalized procedures and callables with
 retained parameter or return schemas remains unsupported.
 
+A scalar annotation such as `Str` can appear on the parameters or return
+of a nested generalized callable. Its concrete callable signature carries
+the complete scalar type.
+
 A failed `.require(Contract)` on a module reports every violation in one
 error, not only the first. Its message names each missing required export
 with the signature the contract expects, and each mismatched export with the
