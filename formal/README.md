@@ -364,9 +364,13 @@ scoped source fixture satisfies it for all of its instantiations. A further
 structural proof replaces that universal condition with one sufficient syntax
 check on the generated body: binding kinds are ordinary and binding initializers
 contain no function return. That check passes for the scoped source fixture.
-Neither check changes source acceptance. Proving the syntax check or the exact
-storage scan always passes for accepted source remains open, as does full Rust
-execution correspondence.
+[`SourceInitializerSyntax.lean`](Xsh/Conformance/Connected/SourceInitializerSyntax.lean)
+proves a related syntax invariant for every function in an admitted source unit,
+including nested statement-level effect regions. The correspondence from this
+source invariant to the generated-body check remains open. Neither check changes
+source acceptance. Proving the generated-body check or the exact storage scan
+always passes for accepted source remains open, as does full Rust execution
+correspondence.
 Scheme-function values embed as the procedure class, so
 Core membership at that class does not authenticate their scheme; the separate
 machine invariant carries that information. The underlying generic store guard
