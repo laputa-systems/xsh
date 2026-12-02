@@ -70,7 +70,7 @@ theorem target_mono (g : Graph n) {a b : State g.scope} (ab : Below a b) (callee
   | external => exact fun _ _ h => h
   | declared => exact fun _ _ h => h
 
-private theorem transfer_slots (g : Graph n) (s : State g.scope) (e : Call g.scope owner)
+theorem transfer_slots (g : Graph n) (s : State g.scope) (e : Call g.scope owner)
     (position : Option (Fin (g.scope owner))) (effect : Effect) :
     (slot (contribution g s e) position).contains effect = true ↔
       (e.capturesError = false ∨ effect ≠ .error) ∧
