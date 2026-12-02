@@ -386,8 +386,14 @@ unique declaration IDs and rejects builtin collisions. It proves every such row
 has an entry with matching source and facts identity, and composes that table
 with execution membership. The checked producer exports generic body rows rather
 than every source function: its Rust-backed projection document has two
-functions and one generic body. Monomorphic body construction, whole-program
-table completeness and Rust loading remain open. These theorems assume runtime
+functions and one generic body. [`MixedProjectionExecution.lean`](Xsh/Semantics/Connected/MixedProjectionExecution.lean)
+connects that admitted projection source and its decoded generic call facts to a
+checked monomorphic caller expression in a populated global scope. Its concrete
+connected-machine execution evaluates the record argument, calls the generic
+callee, returns `7`, and preserves stored instantiated-function contracts. This
+example constructs its table directly: scoped entry construction does not yet
+accept the nested call or populated globals. General monomorphic body
+construction, whole-program table completeness and Rust loading remain open. These theorems assume runtime
 argument values and do not derive them by evaluating source argument expressions. Scoped builds still use
 an empty global scope. Source acceptance is unchanged. Full Rust execution
 correspondence remains open.
