@@ -105,10 +105,28 @@ def mixedFunctionsWith (principal : Substitution) : FunctionTable := fun declara
 def mixedInitialMachineWith (base : Machine) (principal : Substitution) : Machine :=
   { mixedInitialMachine base with functions := mixedFunctionsWith principal }
 
+theorem mixed_initial_store_callables (base : Machine) (principal : Substitution) :
+    StoreCallables (mixedInitialMachineWith base principal).functions (mixedInitialMachineWith base principal).store := by
+  intro cell entry present
+  by_cases same : cell = mixedGlobalCell
+  · subst cell
+    simp [mixedInitialMachineWith, mixedInitialMachine, mixedStore] at present
+    subst entry
+    apply ValueCallables.scheme
+    apply Or.inl
+    refine ⟨mixedProjectFunctionWith principal, ?_, rfl⟩
+    simp [mixedInitialMachineWith, mixedFunctionsWith]
+  · simp [mixedInitialMachineWith, mixedInitialMachine, mixedStore, same] at present
+
+theorem mixed_record_callables (functions : FunctionTable) : ValueCallables functions mixedRecord := by
+  exact .record (.cons .scalar (.cons .scalar .nil))
+
+
 set_option maxRecDepth 100000 in
-theorem mixed_projection_executes_with (base : Machine) (principal : Substitution) :
+theorem mixed_projection_executes_with_callables (base : Machine) (principal : Substitution) :
     ∃ final, Execution (mixedInitialMachineWith base principal) (List.replicate 20 .internal) final ∧
-      final.control = .value mixedSeven ∧ final.stack = [] := by
+      final.control = .value mixedSeven ∧ final.stack = [] ∧
+      StoreCallables final.functions final.store := by
   let initial := mixedInitialMachineWith base principal
   let callerFrame := Frame.caller initial.cells initial.activation initial.solution .integer
   let outerSolution := compose identity (compose (schemeSubstitution mixedCallerScheme (witnessSubstitution [])) identity)
@@ -141,7 +159,19 @@ theorem mixed_projection_executes_with (base : Machine) (principal : Substitutio
     solution := initial.solution
     control := .value mixedSeven
     stack := []}
-  refine ⟨final, ?_, rfl, rfl⟩
+  have finalSafe : StoreCallables final.functions final.store := by
+    have initialSafe := mixed_initial_store_callables base principal
+    have binding : bindParameters callState.nextActivation (mixedProjectFunctionWith principal).parameters [mixedRecord]
+        (.argument mixedRuntimeRecord .argumentsEmpty) callState.store = .ok (passed.1, passed.2) := by rfl
+    have stored := parameter_binding_preserves_callables (mixedFunctionsWith principal) callState.nextActivation
+      (mixedProjectFunctionWith principal).parameters [mixedRecord] (.argument mixedRuntimeRecord .argumentsEmpty)
+      callState.store passed.2 passed.1 initialSafe (by
+        intro value member
+        simp only [List.mem_singleton] at member
+        subst value
+        exact mixed_record_callables _) binding
+    exact stored
+  refine ⟨final, ?_, rfl, rfl, finalSafe⟩
   refine .next (Step.callFunction initial mixedCallerDeclaration [] .argumentsEmpty .integer identity [] []
     mixedCallerFunction emptyCells initial.store rfl mixed_caller_instantiates rfl (by simp)) ?_
   refine .next (Step.evaluateTail outer mixedCallNode) ?_
@@ -175,6 +205,12 @@ theorem mixed_projection_executes_with (base : Machine) (principal : Substitutio
   refine .next (Step.completedToCaller {inner with stack := callState.stack} mixedSeven callState.cells callState.activation callState.solution .integer (by decide)) ?_
   refine .next (Step.tailValue {afterProject with stack := outer.stack} mixedSeven) ?_
   exact .next (Step.completedToCaller {afterProject with stack := []} mixedSeven initial.cells initial.activation initial.solution .integer (by decide)) (.done _)
+
+theorem mixed_projection_executes_with (base : Machine) (principal : Substitution) :
+    ∃ final, Execution (mixedInitialMachineWith base principal) (List.replicate 20 .internal) final ∧
+      final.control = .value mixedSeven ∧ final.stack = [] := by
+  obtain ⟨final, execution, value, stack, _⟩ := mixed_projection_executes_with_callables base principal
+  exact ⟨final, execution, value, stack⟩
 
 
 theorem mixed_projection_executes (base : Machine) :
