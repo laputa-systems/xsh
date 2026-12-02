@@ -164,3 +164,92 @@ test test_trace_flamegraph_includes_function_self_frames {
   let script_inclusive = script_self + root_inclusive
   assert total == script_inclusive, traced.stderr
 }
+
+type InitializerProfileSite = {kind: Str, name: Str, calls: Int}
+type InitializerProfileEdge = {caller: Int, callee: Int, calls: Int}
+type InitializerProfile = {complete: Bool, sites: List[InitializerProfileSite], edges: List[InitializerProfileEdge]}
+type InitializerTraceEvent = {kind: Str, name: Str?, event_id: Int, parent_event_id: Int?}
+
+test test_dynamic_module_initializer_observation_keeps_parent_and_reuses_cache { |ctx|
+  let root = test.temp_dir(ctx, name: "module-init-observation")?
+  let report = fp"{root}/profile.json"
+  let trace = fp"{root}/trace.jsonl"
+  let fixture = "tests/fixtures/runtime/observed-module-main.xsh"
+  let profiled = run.capture --text "xsht" profile --json $report $fixture
+  assert profiled.status.exited_with(0), profiled.stderr
+  let data = json.read(report)?.require(InitializerProfile)?
+  assert data.complete
+  var init = -1
+  var calculate = -1
+  for index in range(data.sites.len()) {
+    let site = data.sites[index]
+    if site.kind == "module-init" { init = index; assert site.calls == 1 }
+    if site.kind == "pure" and site.name == "calculate" { calculate = index; assert site.calls == 1 }
+  }
+  assert init >= 0 and calculate >= 0
+  assert (data.edges |> where { |edge| edge.caller == init and edge.callee == calculate and edge.calls == 1 } |> count()) == 1
+
+  let traced = run.capture --text "xsht" trace --raw --trace-format jsonl --trace-file $trace $fixture
+  assert traced.status.exited_with(0), traced.stderr
+  var module_call = 0
+  var calculate_count = 0
+  for line in trace.read_lines()? {
+    let event = json.decode(line)?.require(InitializerTraceEvent)?
+    if event.kind == "module.call" and event.name == "module.load" and module_call == 0 { module_call = event.event_id }
+    if event.kind == "pure.enter" and event.name == "calculate" {
+      calculate_count += 1
+      assert event.parent_event_id == module_call, line
+    }
+  }
+  assert module_call > 0 and calculate_count == 1
+}
+
+test test_dynamic_module_initializer_observation_survives_failure_and_reload { |ctx|
+  let root = test.temp_dir(ctx, name: "module-init-reload")?.resolve()?
+  let plugin = fp"{root}/plugin.xsh"
+  let script = fp"{root}/main.xsh"
+  let profile = fp"{root}/profile.json"
+  let trace = fp"{root}/trace.jsonl"
+  plugin.write("##! Failing initializer.\npure calculate() -> Int { 1 / 0 }\n## Computed export.\nexport let value = calculate()\n")
+  script.write(r"""let file = Path(args[0])
+let _ = module.load(file)
+let source = "##! Working initializer.\npure calculate() -> Int { 42 }\n## Computed export.\nexport let value = calculate()\n"
+file.write(source)
+let _ = module.load(file)?
+let _ = module.load(file)?
+file.write(source + "# reloaded\n")
+let _ = module.load(file)?
+""")
+  let initial = plugin.read_text()?
+  let profiled = run.capture --text "xsht" profile --json $profile $script -- $plugin
+  assert profiled.status.exited_with(0), profiled.stderr
+  let data = json.read(profile)?.require(InitializerProfile)?
+  assert data.complete
+  assert (data.sites |> where { |site| site.kind == "module-init" } |> map .calls |> sum()) == 3
+  assert (data.sites |> where { |site| site.kind == "pure" and site.name == "calculate" } |> map .calls |> sum()) == 3
+  plugin.write(initial)
+  let traced = run.capture --text "xsht" trace --raw --trace-format jsonl --trace-file $trace $script -- $plugin
+  assert traced.status.exited_with(0), traced.stderr
+  var calls = 0
+  var module_call = 0
+  for line in trace.read_lines()? {
+    let event = json.decode(line)?.require(InitializerTraceEvent)?
+    if event.kind == "module.call" and event.name == "module.load" { module_call = event.event_id }
+    if event.kind == "pure.enter" and event.name == "calculate" {
+      calls += 1
+      assert event.parent_event_id == module_call, line
+    }
+  }
+  assert calls == 3
+}
+
+test test_dynamic_module_initializer_obeys_trace_limit { |ctx|
+  let root = test.temp_dir(ctx, name: "module-init-trace-limit")?
+  let trace = fp"{root}/trace.jsonl"
+  let traced = run.capture --text "xsht" trace --trace-limit 3 --raw --trace-format jsonl --trace-file $trace tests/fixtures/runtime/observed-module-main.xsh
+  assert traced.status.exited_with(0), traced.stderr
+  let lines = trace.read_lines()?
+  assert lines.len() == 4, f"{lines.len()}"
+  assert "\"name\":\"calculate\"" in lines[2], lines[2]
+  assert "\"type\":\"trace.incomplete\",\"limit\":3,\"stored_event_count\":3" in lines[3], lines[3]
+}

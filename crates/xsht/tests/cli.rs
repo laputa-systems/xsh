@@ -1917,6 +1917,7 @@ fn coverage_reports_executed_lines_short_circuit_and_killed_child_gap() {
     assert_eq!(native_event_number(native_event_field(chosen, "else")), 1);
     let plain = Command::new(coverage_xsht_binary()).arg("test").current_dir(root.path()).output().unwrap();
     assert!(plain.status.success(), "{}", String::from_utf8_lossy(&plain.stderr));
+    assert_eq!(native_event_field(&parsed, "unobserved_children_possible").as_bool(), Some(true));
     let status = native_event_field(&parsed, "test_collection");
     assert_eq!(native_event_text(native_event_field(status, "tests/child_test.xsh::killed_child")), "complete");
     let killed = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "killed.xsh").unwrap();
@@ -2122,6 +2123,8 @@ fn profile_dynamic_module_preparation_and_cache() {
             assert_eq!(initialized.calls, 1);
             assert!(prepared.inclusive_ns > 0 && prepared.alloc_bytes > 0);
             for child in [prepare, init] { assert!(report.edges.iter().any(|edge| edge.caller == load && edge.callee == child && edge.calls == 1)); }
+            let (calculate, _) = profile_site(&report, "calculate");
+            assert!(report.edges.iter().any(|edge| edge.caller == init && edge.callee == calculate && edge.calls == 1));
             for phase in ["parse", "check", "lower"] {
                 let (index, site) = report.sites.iter().enumerate().find(|(i, site)| site.kind == "prepare-phase" && site.name == phase && report.edges.iter().any(|edge| edge.caller == prepare && edge.callee == *i)).unwrap();
                 assert_eq!(site.calls, 1, "{index} {phase}");
