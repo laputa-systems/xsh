@@ -1781,6 +1781,23 @@ mod tests {
             .expect("text use specializes its own instance");
         assert_eq!(constraints.resolve(&integer.return_type), Ok(Type::Int));
         assert_eq!(constraints.resolve(&text.return_type), Ok(Type::Str));
+        constraints.solve_callable_applications().expect("solve fresh callable applications");
+        constraints.solve_sealed_operations().expect("solve fresh sealed operations");
+        constraints.solve_wrapper_operations().expect("solve fresh wrappers");
+        constraints.finish_effect_constraints().expect("solve fresh effects");
+        let integer_evidence = constraints.resolve_call_instantiation(scheme.callable(), &integer)
+            .expect("fresh integer instance has complete checked evidence");
+        let text_evidence = constraints.resolve_call_instantiation(scheme.callable(), &text)
+            .expect("fresh text instance has complete checked evidence");
+        let checked_instances = output.call_instantiations.values()
+            .flat_map(|evidence| evidence.instances()).collect::<Vec<_>>();
+        assert!(checked_instances.contains(&&integer_evidence));
+        assert!(checked_instances.contains(&&text_evidence));
+
+        let mut incompatible = TypeConstraints::default();
+        let candidate = incompatible.instantiate_scheme(&scheme, 1, origin).expect("instantiate incompatible candidate");
+        incompatible.constrain_annotation(&candidate.params[0], &Type::Int, origin).expect("bind candidate input");
+        assert!(incompatible.constrain_annotation(&candidate.return_type, &Type::Str, origin).is_err());
 
         let arguments = output
             .call_instantiations
