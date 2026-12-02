@@ -4,11 +4,17 @@ import unittest
 from unittest.mock import patch
 
 from dev.performance import m1
-from dev.performance.m1 import Run, evaluate
+from dev.performance.m1 import Run
 
 
-SUMMARY = 'sources summary 932 cached 0 fetched 0 bytes 0 failed cache /cache\n'
+SUMMARY = ('sources summary 1 cached 0 fetched 0 bytes 0 failed cache /cache\n'
+           'sources summary 1 cached 0 fetched 0 bytes 0 failed cache /cache\n')
 PROGRESS = 'sources cached musl a\nsources cached zlib b\n'
+EXPECTED = (['sources cached musl a'], ['sources cached zlib b'])
+
+
+def evaluate(plain, profiled, reports):
+    return m1.evaluate(plain, profiled, reports, EXPECTED)
 
 
 def run(stdout=SUMMARY, stderr=PROGRESS, status=0):
@@ -33,7 +39,7 @@ class EvaluateTest(unittest.TestCase):
 
     def test_every_pair_checks_summary_progress_and_report(self):
         pairs = [run(), run()]
-        for second in (run(stdout=SUMMARY.replace('932', '12')), run(stderr='')):
+        for second in (run(stdout=SUMMARY.replace('1 cached', '12 cached', 1)), run(stderr='')):
             self.assertTrue(evaluate(pairs, [run(), second], [report(), report()]))
         self.assertTrue(evaluate(pairs, pairs, [report(complete=False, dropped=17), report()]))
 
@@ -41,6 +47,8 @@ class EvaluateTest(unittest.TestCase):
         paths = []
 
         def execute(argv, cwd, env):
+            if argv[0] == 'xsh' and 'm1_expected.xsh' in str(argv[1]):
+                return run(stdout='phase sources\nsources cached musl a\nphase crates\nsources cached zlib b\n', stderr='')
             if argv[0] == 'xsht':
                 self.assertEqual(argv[1:4], ['profile', '--quiet', '--json'])
                 path = Path(argv[argv.index('--json') + 1])
@@ -50,8 +58,9 @@ class EvaluateTest(unittest.TestCase):
             return run()
 
         with patch.object(m1, 'execute', side_effect=execute):
-            plain, profiled, reports = m1.run(Path('.'), Path('.'), 'xsh', 'xsht', 'test', 2)
+            plain, profiled, reports, expected = m1.run(Path('.'), Path('.'), 'xsh', 'xsht', 'test', 2)
         self.assertEqual(len(set(paths)), 2)
+        self.assertEqual(expected, EXPECTED)
         failures = evaluate(plain, profiled, reports)
         self.assertIn('repetition 1: profile is incomplete: dropped 17', failures)
         self.assertIn('repetition 2: missing or unsupported profile report', failures)
@@ -76,6 +85,23 @@ class EvaluateTest(unittest.TestCase):
                 data['stages'][0][field] = value
                 self.assertTrue(evaluate([run()], [run()], [data]))
 
+    def test_warm_work_rejects_missing_phase_missing_items_and_wrong_counts(self):
+        cases = (
+            run(stdout=SUMMARY.splitlines(keepends=True)[0], stderr='sources cached musl a\n'),
+            run(stderr='sources cached musl a\n'),
+            run(stdout=SUMMARY.replace('1 cached', '2 cached', 1)),
+            run(stdout=SUMMARY.replace('0 fetched', '1 fetched', 1)),
+            run(stdout=SUMMARY.replace('0 failed', '1 failed', 1)),
+            run(stdout=SUMMARY.replace('1 cached', '0 cached', 1)),
+        )
+        for sample in cases:
+            with self.subTest(sample=sample):
+                self.assertTrue(evaluate([sample], [sample], [report()]))
+
+    def test_identical_runs_cannot_omit_a_source_and_reduce_its_count(self):
+        expected = (['sources cached musl a', 'sources cached extra c'], EXPECTED[1])
+        self.assertTrue(m1.evaluate([run()], [run()], [report()], expected))
+
     def test_missing_sites_or_inconsistent_execution_status_fail(self):
         missing_status = report()
         del missing_status['execution_status']
@@ -97,7 +123,7 @@ class EvaluateTest(unittest.TestCase):
             self.assertTrue(evaluate(*samples))
 
     def test_changed_summary_fails(self):
-        changed = SUMMARY.replace('932 cached', '931 cached')
+        changed = SUMMARY.replace('1 cached', '2 cached', 1)
         self.assertIn('profiled summary differs from the plain run',
                       evaluate([run()], [run(stdout=changed)], [report()]))
 
