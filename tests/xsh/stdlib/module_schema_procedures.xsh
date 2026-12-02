@@ -49,7 +49,8 @@ match raw.require(BadEffects) { Err(error) => assert error is MismatchedExport; 
 match raw.require(BadResultEffects) { Err(error) => assert error is MismatchedExport; Ok(_) => assert false }
 let old = raw.require(Plugin)?
 let items: List[rows.Row[Int]] = [{value: 3}]
-let _ = raw.require(AnyEffects)?
+let unrestricted = raw.require(AnyEffects)?
+let any_result = unrestricted.callbacks.run("any", items, true)?
 let before = old.callbacks.run("old", items, true)?
 let before_row = old.callbacks.make("old")?
 plugin_path.write(args[1])?
@@ -57,7 +58,7 @@ let new = module.load(plugin_path)?.require(Plugin)?
 let after = new.callbacks.run("new", items, false)?
 let old_row = old.callbacks.make("old")?
 let new_row = new.callbacks.make("new")?
-print $before $before_row.value $after $old_row.value $new_row.value
+print $any_result $before $before_row.value $after $old_row.value $new_row.value
 """, status: 0, args: [plugin, source.replace("version = 4", with: "version = 9")], env: {XSH_MODULE_PATH: root})?
-  assert output.stdout == "old 4 new 4 9\n", output.stdout
+  assert output.stdout == "any old 4 new 4 9\n", output.stdout
 }

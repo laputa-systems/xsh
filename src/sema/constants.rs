@@ -1707,23 +1707,19 @@ impl RecordConstructors {
             }
             // A union gives its value no expectation: the value is typed on
             // its own and then has to fit a member.
-            // A callable is assigned by name, never built from a literal that
-            // an expectation could shape.
             ArenaTypeExprTag::Module => {
                 result = self.expectation_annotation(arena, inner, namespace, bindings, contexts, active)?;
             }
             ArenaTypeExprTag::Callable => {
                 let callable = arena.callable_type_expr(ty);
-                if callable.pure {
-                    for parameter in arena.params(callable.params) {
-                        if let Some(annotation) = parameter.annotation {
-                            let context = self.expectation_annotation(arena, annotation, namespace, bindings, contexts, active)?;
-                            result.insert_child(SchemaComponent::CallableParameter(parameter.name), context);
-                        }
+                for parameter in arena.params(callable.params) {
+                    if let Some(annotation) = parameter.annotation {
+                        let context = self.expectation_annotation(arena, annotation, namespace, bindings, contexts, active)?;
+                        result.insert_child(SchemaComponent::CallableParameter(parameter.name), context);
                     }
-                    let context = self.expectation_annotation(arena, callable.return_ty, namespace, bindings, contexts, active)?;
-                    result.insert_child(SchemaComponent::CallableReturn, context);
                 }
+                let context = self.expectation_annotation(arena, callable.return_ty, namespace, bindings, contexts, active)?;
+                result.insert_child(SchemaComponent::CallableReturn, context);
             }
             ArenaTypeExprTag::Union => {}
         }
