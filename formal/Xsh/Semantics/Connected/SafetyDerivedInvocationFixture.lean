@@ -26,17 +26,99 @@ theorem scoped_document_publishes_fixture_scheme :
   subst body
   exact scoped_fixture_scheme_decodes
 
+theorem scoped_function_entry_is_derived (principal : Substitution)
+    (accepted : validateSourceScopedDecoded 128 scopedUnit scopedDocument scopedScopes 0 0 scopedFixtureNames
+      scopedFixtureParameters [] (.variable scopedFixtureTypeVar) scopedFixtureOrdered [.bindLeft, .reflexive] 2
+      scopedFixtureCandidate scopedFixtureBinders (fun _ => none) scopedFixtureInhabitant = .ok principal) :
+    buildScopedEntry 128 scopedUnit scopedDocument scopedScopes 0 0 scopedFixtureOrdered [.bindLeft, .reflexive] 2
+      scopedFixtureBinders (fun _ => none) scopedFixtureInhabitant = .ok (scopedFixtureFunction principal) := by
+  change (validateSourceScopedDecoded 128 scopedUnit scopedDocument scopedScopes 0 0 scopedFixtureNames
+    scopedFixtureParameters [] (.variable scopedFixtureTypeVar) scopedFixtureOrdered [.bindLeft, .reflexive] 2
+    scopedFixtureCandidate scopedFixtureBinders (fun _ => none) scopedFixtureInhabitant >>= fun elaboration =>
+      .ok (scopedFixtureFunction elaboration)) = _
+  rw [accepted]
+  rfl
+
+theorem checked_scoped_call_can_return_argument (base : Machine) (input : Xsh.Values.IntValue) (principal : Substitution)
+    (accepted : validateSourceScopedDecoded 128 scopedUnit scopedDocument scopedScopes 0 0 scopedFixtureNames
+      scopedFixtureParameters [] (.variable scopedFixtureTypeVar) scopedFixtureOrdered [.bindLeft, .reflexive] 2
+      scopedFixtureCandidate scopedFixtureBinders (fun _ => none) scopedFixtureInhabitant = .ok principal) :
+    ∃ final, Execution (scopedInvocationMachine base principal input) (List.replicate 16 .internal) final ∧
+      final.control = .value (.scalar (.integer input)) ∧ final.stack = [] := by
+  obtain ⟨chosen, checked, fixed, _⟩ := scoped_fixture_all_instances_typed
+  rw [accepted] at checked
+  cases checked
+  have closed := scoped_instantiation_runtime_storage_closed identity scopedFixtureInhabitant _ _ _ principal fixed
+    scoped_selected_instantiates
+  let initial := scopedInvocationMachine base principal input
+  let function := scopedFixtureFunction principal
+  let value := Value.scalar (.integer input)
+  let passed := ((bindParameters initial.nextActivation function.parameters [value] (.argument .integer .argumentsEmpty)
+    initial.store).toOption).get (by rfl)
+  let caller := Frame.caller initial.cells initial.activation initial.solution .integer
+  let solution := compose identity (compose (schemeSubstitution scopedFixtureScheme (witnessSubstitution scopedFixtureInhabitant)) principal)
+  let entered := {initial with
+    cells := withGlobals passed.1 initial.globals
+    store := passed.2
+    activation := initial.nextActivation
+    nextActivation := initial.nextActivation + 1
+    solution := solution
+    stack := [caller]}
+  let region := Node.valueBlock (.variable scopedFixtureCompletion) [.assignment scopedFixtureLocal (.read scopedFixtureInput [])]
+  let finish := StatementNode.evaluated (.read scopedFixtureLocal [])
+  let rest : List StatementNode := [.evaluated region, finish]
+  let localCell : Xsh.Semantics.Environments.CellId := ⟨entered.activation, scopedFixtureLocal⟩
+  let stored := (allocate entered.store localCell .mutable .integer value).get (by rfl)
+  let bound := {entered with cells := bindActive entered.cells scopedFixtureLocal localCell, store := stored}
+  let discard := Frame.discard [finish]
+  let inner := {bound with stack := .valueBlock bound.cells :: discard :: bound.stack}
+  let written := (write inner.store localCell value).storeAfter
+  let after := {bound with store := written}
+  let final := {after with
+    control := .value value
+    stack := []
+    cells := initial.cells
+    activation := initial.activation
+    solution := initial.solution}
+  refine ⟨final, ?_, rfl, rfl⟩
+  refine .next (Step.callFunction initial scopedFixtureDeclaration [value] (.argument .integer .argumentsEmpty) .integer
+      identity scopedFixtureInhabitant scopedFixtureInhabitant function passed.1 passed.2 rfl scoped_selected_instantiates rfl) ?_
+  refine .next (Step.bindingStart entered scopedFixtureLocal .mutable (.variable scopedFixtureTypeVar) .integer
+      (.read scopedFixtureInput []) rest closed) ?_
+  refine .next (Step.read {entered with stack := .bind scopedFixtureLocal .mutable .integer rest :: entered.stack}
+      scopedFixtureInput [] value rfl rfl) ?_
+  refine .next (Step.bindingCommit entered scopedFixtureLocal .mutable .integer value rest stored rfl) ?_
+  refine .next (Step.evaluateAndContinue bound region finish []) ?_
+  refine .next (Step.valueBlockStart {bound with stack := discard :: bound.stack} _ _) ?_
+  refine .next (Step.assignmentStart inner scopedFixtureLocal (.read scopedFixtureInput []) []) ?_
+  refine .next (Step.read {inner with stack := .assign scopedFixtureLocal [] :: inner.stack} scopedFixtureInput [] value rfl rfl) ?_
+  refine .next (Step.assignmentCommit inner scopedFixtureLocal value [] localCell written rfl rfl) ?_
+  refine .next (Step.blockComplete {inner with store := written}) ?_
+  refine .next (Step.valueBlockComplete {after with stack := discard :: bound.stack} .unit bound.cells) ?_
+  refine .next (Step.discarded after .unit [finish]) ?_
+  refine .next (Step.evaluateTail after (.read scopedFixtureLocal [])) ?_
+  refine .next (Step.read {after with stack := .tailValue :: after.stack} scopedFixtureLocal [] value rfl rfl) ?_
+  refine .next (Step.tailValue after value) ?_
+  exact .next (Step.completedToCaller {after with stack := []} value initial.cells initial.activation initial.solution .integer rfl) (.done _)
+
 theorem actual_derived_scoped_invocation_execution_safe (base : Machine) (response : Xsh.Values.IntValue) :
     ∃ principal selected,
       admitSource 0 actualScopedSource = .ok scopedUnit ∧
       decodeScopedFactsDocument 128 (sourceNameResolver scopedUnit) scopedFactsCodes = some (scopedDocument, scopedScopes) ∧
       deriveSelectedInvocation scopedUnit scopedDocument scopedScopes 0 0 = some selected ∧
       selected.arguments = [LiteralScalar.integer scopedFixtureArgument] ∧
+      buildScopedEntry 128 scopedUnit scopedDocument scopedScopes 0 0 scopedFixtureOrdered [.bindLeft, .reflexive] 2
+        scopedFixtureBinders (fun _ => none) scopedFixtureInhabitant = .ok (scopedFixtureFunction principal) ∧
+      generateScopedFunctionBody 128 scopedUnit 0 scopedFixtureNames scopedFixtureParameters
+        (.variable scopedFixtureTypeVar) = .ok (scopedFixtureFunction principal).body ∧
       validateSourceScopedDecoded 128 scopedUnit scopedDocument scopedScopes 0 0 scopedFixtureNames
         scopedFixtureParameters [] (.variable scopedFixtureTypeVar) scopedFixtureOrdered [.bindLeft, .reflexive] 2
         scopedFixtureCandidate scopedFixtureBinders (fun _ => none) scopedFixtureInhabitant = .ok principal ∧
       TypedMachine [] (fun _ => .ordinary) (fun _ => none)
         (invocationMachine base selected (scopedFixtureFunction principal)) ∧
+      (∃ final, Execution (invocationMachine base selected (scopedFixtureFunction principal))
+        (List.replicate 16 .internal) final ∧ final.control = .value (.scalar (.integer scopedFixtureArgument)) ∧
+        final.stack = []) ∧
       (∀ final events fault, Execution (invocationMachine base selected (scopedFixtureFunction principal)) events final →
         final.control = .fault fault → ∃ issue, fault = .integer issue) ∧
       (∀ final events, Execution (invocationMachine base selected (scopedFixtureFunction principal)) events final →
@@ -51,7 +133,8 @@ theorem actual_derived_scoped_invocation_execution_safe (base : Machine) (respon
   obtain ⟨faults, progress⟩ := derived_invocation_execution_safe base scopedUnit scopedDocument scopedScopes 0 0
     derivedScopedInvocation (scopedFixtureFunction principal) response derived published certified
   exact ⟨principal, derivedScopedInvocation, actual_scoped_source_is_admitted, scoped_document_decodes, derived, rfl,
-    accepted, typed, faults, progress⟩
+    scoped_function_entry_is_derived principal accepted, rfl, accepted, typed,
+    checked_scoped_call_can_return_argument base scopedFixtureArgument principal accepted, faults, progress⟩
 
 def scopedUnitCalling (argument : CallArgument) : SourceUnit :=
   { scopedUnit with declarations := [.function scopedFunction, .statement (.assert scopedAssert none)

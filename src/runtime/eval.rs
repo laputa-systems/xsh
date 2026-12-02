@@ -3254,6 +3254,9 @@ pub(super) struct WithinDeadline {
     delivered: bool,
 }
 
+#[must_use]
+struct CleanupShield(Vec<WithinDeadline>);
+
 fn choose_due_within_deadline(deadlines: &[WithinDeadline], now: Instant) -> Option<usize> {
     deadlines
         .iter()
@@ -4463,15 +4466,15 @@ impl Evaluator {
         Err(error)
     }
 
-    /// Sets the open `within` scopes aside for the length of a deferred
-    /// action. `unshield_within_deadlines` takes what this returns.
-    pub(super) fn shield_within_deadlines(&mut self) -> Vec<WithinDeadline> {
-        std::mem::take(&mut self.within_deadlines)
+    fn enter_cleanup_action(&mut self) -> CleanupShield {
+        self.cleanup_depth += 1;
+        CleanupShield(std::mem::take(&mut self.within_deadlines))
     }
 
-    pub(super) fn unshield_within_deadlines(&mut self, shielded: Vec<WithinDeadline>) {
-        // Scopes the action opened have closed with it.
-        self.within_deadlines = shielded;
+    fn leave_cleanup_action(&mut self, shield: CleanupShield) {
+        self.cleanup_depth = self.cleanup_depth.checked_sub(1)
+            .expect("deferred action cleanup depth is balanced");
+        self.within_deadlines = shield.0;
     }
 
     /// Ends the scope `id` by its deadline and returns the error its `Result`

@@ -2267,20 +2267,16 @@ fn profile_parallel_rendezvous() {
 fn profile_compare_regression_and_self() {
     let temp = cli_tempdir();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile");
-    let script = temp.path().join("compare.xsh");
-    let base = temp.path().join("base.json");
-    let new = temp.path().join("new.json");
-    for (fixture, report) in [("compare-base.xsh", &base), ("compare-new.xsh", &new)] {
-        fs::copy(fixtures.join(fixture), &script).unwrap();
-        let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(report).arg(&script).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    }
+    let base = fixtures.join("compare-base.json");
+    let new = fixtures.join("compare-new.json");
     let output = Command::new(test_bin!("xsht")).args(["profile", "--compare"]).arg(&base).arg(&new).args(["--threshold", "10"]).output().unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{text} {}", String::from_utf8_lossy(&output.stderr));
     let regressions: Vec<_> = text.lines().filter(|line| line.contains("REGRESSED")).collect();
-    assert_eq!(regressions.len(), 1, "{text}");
-    assert!(regressions[0].contains("changed"), "{text}");
+    assert_eq!(regressions, ["+1000 +1000 +0 changed compare.xsh matched REGRESSED"], "{text}");
+    assert!(text.lines().any(|line| line == "+0 +0 +0 stable compare.xsh matched"), "{text}");
+    assert!(text.lines().any(|line| line == "+90 +90 +0 below_threshold compare.xsh matched"), "{text}");
+    assert!(text.lines().any(|line| line == "+20 +20 +0 at_calibration_floor compare.xsh matched"), "{text}");
     let comparison = temp.path().join("comparison.json");
     let output = Command::new(test_bin!("xsht")).args(["profile", "--compare"]).arg(&base).arg(&base).arg("--json").arg(&comparison).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));

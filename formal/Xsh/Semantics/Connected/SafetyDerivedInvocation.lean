@@ -67,6 +67,60 @@ def deriveSelectedInvocation (unit : SourceUnit) (facts : ScopedFactsDocument)
       else none
   | _ => none
 
+def buildScopedEntry (fuel : Nat) (unit : SourceUnit) (facts : ScopedFactsDocument)
+    (scopes : List (SourceSite × List Nat)) (declaration bodyIndex : Nat)
+    (ordered : List Constraint) (steps : List DerivationStep) (solvedCount : Nat)
+    (binderTypes : BinderTypes) (fields : FieldResults) (inhabitant : List (Variable × MonoType)) :
+    Except ValidationError Function := do
+  let some document := facts.bodies[bodyIndex]? | throw .mismatch
+  let some names := sourceTypeNames unit | throw .mismatch
+  let some parameters := sourceParameterBindings unit document.body.parameters | throw .mismatch
+  let some scheme := schemeFromScopedBody (scopedVariableResolver scopes) document | throw .mismatch
+  let nodes ← generateScopedFunctionBody fuel unit declaration names parameters document.body.result
+  let principal ← validateSourceScopedDecoded fuel unit facts scopes declaration bodyIndex names parameters []
+    document.body.result ordered steps solvedCount nodes binderTypes fields inhabitant
+  pure ⟨parameters.map Binding.binder, nodes, scheme, principal⟩
+
+theorem built_scoped_entry_types_every_instance (fuel : Nat) (unit : SourceUnit) (facts : ScopedFactsDocument)
+    (scopes : List (SourceSite × List Nat)) (declaration bodyIndex : Nat)
+    (ordered : List Constraint) (steps : List DerivationStep) (solvedCount : Nat)
+    (binderTypes : BinderTypes) (fields : FieldResults) (inhabitant : List (Variable × MonoType)) (entry : Function)
+    (built : buildScopedEntry fuel unit facts scopes declaration bodyIndex ordered steps solvedCount binderTypes fields
+      inhabitant = .ok entry) :
+    ∃ document names parameters, facts.bodies[bodyIndex]? = some document ∧
+      sourceTypeNames unit = some names ∧
+      sourceParameterBindings unit document.body.parameters = some parameters ∧
+      entry.parameters = parameters.map Binding.binder ∧
+      generateScopedFunctionBody fuel unit declaration names parameters document.body.result = .ok entry.body ∧
+      schemeFromScopedBody (scopedVariableResolver scopes) document = some entry.scheme ∧
+      ∀ later, WellSorted later → Solves entry.scheme.requirements later →
+        NodeBlockHasType (compose later entry.elaboration) parameters
+          (substitute (compose later entry.elaboration) document.body.result) entry.body := by
+  unfold buildScopedEntry at built
+  cases docAt : facts.bodies[bodyIndex]? with
+  | none => simp [docAt] at built
+  | some document =>
+    cases namesAt : sourceTypeNames unit with
+    | none => simp [docAt, namesAt] at built
+    | some names =>
+      cases paramsAt : sourceParameterBindings unit document.body.parameters with
+      | none => simp [docAt, namesAt, paramsAt] at built
+      | some parameters =>
+        cases schemeAt : schemeFromScopedBody (scopedVariableResolver scopes) document with
+        | none => simp [docAt, namesAt, paramsAt, schemeAt] at built
+        | some scheme =>
+          simp only [docAt, namesAt, paramsAt, schemeAt, except_bind_ok] at built
+          obtain ⟨nodes, generated, principal, accepted, final⟩ := built
+          cases final
+          obtain ⟨_, checkedDoc, checkedScheme, _, sameDoc, sameScheme, typed⟩ :=
+            validated_scoped_document_candidate_types fuel unit facts scopes declaration bodyIndex names parameters []
+              document.body.result ordered steps solvedCount nodes binderTypes fields inhabitant principal accepted
+          rw [docAt] at sameDoc
+          cases sameDoc
+          rw [schemeAt] at sameScheme
+          cases sameScheme
+          exact ⟨document, names, parameters, rfl, rfl, paramsAt, rfl, generated, schemeAt, by simpa using typed⟩
+
 def invocationMachine (base : Machine) (selected : SelectedInvocation) (function : Function) : Machine :=
   { booleanInitialMachine base with
     functions := fun declaration => if declaration = selected.declaration then some (.function function) else none

@@ -1,5 +1,3 @@
-import Std
-
 namespace Xsh.Proofs.Core.ParMap
 
 inductive ItemOutcome (Value Error Control : Type) where

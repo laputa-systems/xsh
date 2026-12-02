@@ -1,4 +1,5 @@
 import Xsh.Semantics.CoreEval
+import Xsh.Semantics.CoreExtrema
 import Xsh.Validation.Core.Require
 import Xsh.Values.BaseCodec
 import Xsh.Values.CaseText
@@ -169,6 +170,8 @@ structure Consumer (world : World Declaration Identity Source) where
   sink : Option Nat
   stages : List Xsh.Syntax.PipeStage
   limit : Option Nat
+  extrema : Option Bool := none
+  keyed : Option (String × Option Xsh.Syntax.RawName × List Xsh.Syntax.Statement) := none
   gathers : Option Nat
   /-- The working directory the loop's body runs in: a producer that yields
   from inside a `cd` scope keeps its directory to itself (SPEC 10.4). -/
@@ -1087,6 +1090,20 @@ def Frame.gatherAll {world : World Declaration Identity Source} (frame : Frame w
     | none => .normal { frame with streams := frame.streams.set index (.gathering (gathered ++ items)) }
   | _, _ => .stuck
 
+def Frame.gatherExtrema {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    (frame : Frame world) (index : Nat) (limit : Option Nat) (largest : Option Bool)
+    (out : Value Declaration Identity Source) : Exec world :=
+  match largest, listValues out, frame.streams[index]? with
+  | some largest, some items, some (.gathering gathered) =>
+    let selected := match limit with
+      | some count => (gathered ++ items).take count
+      | none => gathered ++ items
+    match CoreExtrema.validateSequence largest selected with
+    | .ok _ => frame.gatherAll index limit out
+    | .error message => .failed (.runtime (context.errors.described "unordered-extrema" message)) frame
+  | none, _, _ => frame.gatherAll index limit out
+  | _, _, _ => .stuck
+
 /-- The consumer `.collect()` pushes for the stream at `index`. -/
 def sinkConsumer {world : World Declaration Identity Source} (frame : Frame world) (index : Nat) : Consumer world :=
   { consumerOf frame .discard [] with sink := some index }
@@ -1220,19 +1237,13 @@ def pipelineSum (context : Context Declaration Identity Source) :
         | failed => some failed)
       ((validateInt? 0).map fun zero => .ok (.scalar (.integer zero)))
 
-/-- `min()` or `max()` over the items that reached it, ordered by `<`: `min`
-keeps the earlier of equal items and `max` the later, as the runtime's
-`min_by` and `max_by` do. Items `<` does not order are outside the model
-(SPEC 13.3 and the XSH-180 ordering draft). -/
-def extremum (context : Context Declaration Identity Source) (largest : Bool) :
+def extremum (largest : Bool) :
     Value Declaration Identity Source → List (Value Declaration Identity Source) →
-      Option (Value Declaration Identity Source)
-  | chosen, [] => some chosen
-  | chosen, item :: rest =>
-    match binary context .lt item chosen with
-    | .value (.scalar (.boolean before)) =>
-      extremum context largest (if before != largest then item else chosen) rest
-    | _ => none
+      Except String (Value Declaration Identity Source)
+  | chosen, [] => (CoreExtrema.key chosen).map fun _ => chosen
+  | chosen, item :: rest => do
+    let next ← CoreExtrema.choose largest chosen item
+    extremum largest next rest
 
 /-- A count as an `Int`, when it is in range. -/
 def countValue (count : Nat) : Option (Value Declaration Identity Source) :=
@@ -1836,9 +1847,9 @@ def finishPipeline {world : World Declaration Identity Source} (context : Contex
   | .minimum | .maximum =>
     match listValues out with
     | some (item :: rest) =>
-      match extremum context (ending matches .maximum) item rest with
-      | some chosen => .value (.ok chosen) last
-      | none => .exec .stuck
+      match extremum (ending matches .maximum) item rest with
+      | .ok chosen => .value (.ok chosen) last
+      | .error message => .exec (.failed (.runtime (context.errors.described "unordered-extrema" message)) last)
     | some [] => .value (.err context.errors.streamEmpty) last
     | none => .exec .stuck
   | .folded _ _ _ _ | .countedBy _ _ | .reducedBy _ _ _ _ => .exec .unsupported
@@ -1869,29 +1880,20 @@ def countByText (counts : List (MapKey × Value Declaration Identity Source)) :
       (validateInt? (held + 1)).bind fun next =>
         countByText (Xsh.Semantics.CoreWrites.upsert (.string text) (.scalar (.integer next)) counts) rest
 
-/-- How `reduce-by` combines a key's values: `sum` adds them as `+` does,
-`min` keeps the earlier of two unless the later is `<` it, and `max` the
-earlier unless it is `<` the later. -/
 def combineReduced (context : Context Declaration Identity Source) (mode : String)
-    (held next : Value Declaration Identity Source) : Option (Value Declaration Identity Source) :=
+    (held next : Value Declaration Identity Source) : Option (Except String (Value Declaration Identity Source)) :=
   if mode = "sum" then
     match binary context .add held next with
-    | .value combined => some combined
+    | .value combined => some (.ok combined)
     | _ => none
-  else if mode ≠ "min" ∧ mode ≠ "max" then none
-  else
-    let (first, second) := if mode = "min" then (next, held) else (held, next)
-    match binary context .lt first second with
-    | .value (.scalar (.boolean true)) => some next
-    | .value (.scalar (.boolean false)) => some held
-    | _ => none
+  else if mode = "min" then some (CoreExtrema.choose false held next)
+  else if mode = "max" then some (CoreExtrema.choose true held next)
+  else none
 
-/-- `reduce-by`'s map: each `{key, value}` record's value combined into the
-entry for its key's text, entries in key order. -/
 def reduceByText (context : Context Declaration Identity Source) (mode : String)
     (reduced : List (MapKey × Value Declaration Identity Source)) :
-    List (Value Declaration Identity Source) → Option (List (MapKey × Value Declaration Identity Source))
-  | [] => some reduced
+    List (Value Declaration Identity Source) → Option (Except String (List (MapKey × Value Declaration Identity Source)))
+  | [] => some (.ok reduced)
   | pair :: rest =>
     match pair.eraseNominal with
     | .record fields =>
@@ -1899,10 +1901,66 @@ def reduceByText (context : Context Declaration Identity Source) (mode : String)
         (fields.lookup "value").bind fun value =>
           let combined := match reduced.lookup (.string text) with
             | some held => combineReduced context mode held value
-            | none => some value
-          combined.bind fun next =>
-            reduceByText context mode (Xsh.Semantics.CoreWrites.upsert (.string text) next reduced) rest
+            | none => if mode = "min" ∨ mode = "max" then some ((CoreExtrema.key value).map fun _ => value)
+                else some (.ok value)
+          combined.bind fun
+            | .error message => some (.error message)
+            | .ok next => reduceByText context mode (Xsh.Semantics.CoreWrites.upsert (.string text) next reduced) rest
     | _ => none
+
+def gatherKeyedItems {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    (scope : Frame world → Option (Value Declaration Identity Source) →
+      List (Xsh.Syntax.RawName × Value Declaration Identity Source) → List Xsh.Syntax.Statement → Valued world)
+    (index : Nat) (limit : Option Nat) (mode : String)
+    (parameter : Option Xsh.Syntax.RawName) (body : List Xsh.Syntax.Statement) :
+    Frame world → List (Value Declaration Identity Source) → Exec world
+  | frame, [] => .normal frame
+  | frame, item :: rest =>
+    match frame.streams[index]? with
+    | some (.gathering gathered) =>
+      if limit.any (fun count => count ≤ gathered.length) then .broke frame
+      else
+        (scope frame (parameter.elim (some item) fun _ => none) (parameter.toList.map fun name => (name, item)) body).toExec fun projected after =>
+          match reduceByText context mode [] (gathered ++ [projected]) with
+          | some (.ok _) =>
+            (after.gatherAll index limit (.list [projected])).andThen fun next =>
+              gatherKeyedItems context scope index limit mode parameter body next rest
+          | some (.error message) => .failed (.runtime (context.errors.described "unordered-extrema" message)) after
+          | none => .stuck
+    | _ => .stuck
+
+def Frame.gatherKeyed {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    (scope : Frame world → Option (Value Declaration Identity Source) →
+      List (Xsh.Syntax.RawName × Value Declaration Identity Source) → List Xsh.Syntax.Statement → Valued world)
+    (frame : Frame world) (index : Nat) (limit : Option Nat) (mode : String)
+    (parameter : Option Xsh.Syntax.RawName) (body : List Xsh.Syntax.Statement)
+    (out : Value Declaration Identity Source) : Exec world :=
+  match listValues out with
+  | some items => gatherKeyedItems context scope index limit mode parameter body frame items
+  | none => .stuck
+
+def finishKeyed {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    (mode : String) (out : Value Declaration Identity Source) (frame : Frame world) : Valued world :=
+  match listValues out with
+  | some values =>
+    match reduceByText context mode [] values with
+    | some (.ok reduced) => .value (.map reduced) frame
+    | some (.error message) => .exec (.failed (.runtime (context.errors.described "unordered-extrema" message)) frame)
+    | none => .exec .stuck
+  | none => .exec .stuck
+
+def keyedValues {world : World Declaration Identity Source} (context : Context Declaration Identity Source)
+    (scope : Frame world → Option (Value Declaration Identity Source) →
+      List (Xsh.Syntax.RawName × Value Declaration Identity Source) → List Xsh.Syntax.Statement → Valued world)
+    (mode : String) (parameter : Option Xsh.Syntax.RawName) (body : List Xsh.Syntax.Statement) :
+    Frame world → List (MapKey × Value Declaration Identity Source) → List (Value Declaration Identity Source) → Valued world
+  | frame, reduced, [] => .value (.map reduced) frame
+  | frame, reduced, item :: rest =>
+    (scope frame (parameter.elim (some item) fun _ => none) (parameter.toList.map fun name => (name, item)) body).bind fun projected after =>
+      match reduceByText context mode reduced [projected] with
+      | some (.ok next) => keyedValues context scope mode parameter body after next rest
+      | some (.error message) => .exec (.failed (.runtime (context.errors.described "unordered-extrema" message)) after)
+      | none => .exec .stuck
 
 /-- A fold's accumulator over the items that reached it: each runs the
 callback with the accumulator and the item bound, in its own scope, and the
@@ -1938,10 +1996,7 @@ def closePipeline {world : World Declaration Identity Source} (context : Context
       (evaluate last flag).bind fun chosen after =>
         match chosen.eraseNominal with
         | .scalar (.boolean true) =>
-          (keyItems scope parameter body after items).bind fun keyed done =>
-            match reduceByText context (context.spelling mode) [] (keyed.map Prod.fst) with
-            | some reduced => .value (.map reduced) done
-            | none => .exec .stuck
+          keyedValues context scope (context.spelling mode) parameter body after [] items
         | _ => .exec .unsupported
     | none => .exec .stuck
   | .countedBy parameter body =>
@@ -3797,12 +3852,47 @@ mutual
             | some (index, some _), some 0 => closePipeline machine.context (evalExpr machine fuel) (handlerScope machine fuel)
                 (pipelineSplit stages).2.2 (.list []) (after.consume index)
             | some (index, some (closure, supplied)), _ =>
+              match (pipelineSplit stages).2.2 with
+              | .reducedBy mode flag parameter body =>
+                if (liveSplit prepared).2.isEmpty && explicit.isNone then
+                  (evalExpr machine fuel after flag).bind fun chosen ready =>
+                    match chosen.eraseNominal with
+                    | .scalar (.boolean true) =>
+                      (gathered ready index (invokeSupplied machine (evalExpr machine fuel) (callBlock machine fuel)
+                        { ready with
+                          streams := ready.streams.set index (.gathering [])
+                          consumers := { sinkConsumer ready index with
+                            stages := (liveSplit prepared).1
+                            limit := limit
+                            keyed := some (machine.context.spelling mode, parameter, body) } :: ready.consumers }
+                        closure supplied)).bind fun out last => finishKeyed machine.context (machine.context.spelling mode) out last
+                    | _ => .exec .unsupported
+                else
+                  (gathered after index (invokeSupplied machine (evalExpr machine fuel) (callBlock machine fuel)
+                    { after with
+                      streams := after.streams.set index (.gathering [])
+                      consumers := { sinkConsumer after index with
+                        stages := (liveSplit prepared).1
+                        limit := if (liveSplit prepared).2.isEmpty then limit else none } :: after.consumers }
+                    closure supplied)).bind fun out last =>
+                    (match listValues out with
+                      | some items => runSegments machine.context (evalExpr machine fuel) (handlerScope machine fuel) (stageItems machine fuel)
+                          ((liveSplit prepared).2.length + 1) last (liveSplit prepared).2 limit items
+                      | none => .exec .stuck).bind fun rest final =>
+                      closePipeline machine.context (evalExpr machine fuel) (handlerScope machine fuel) (pipelineSplit stages).2.2 rest final
+              | _ =>
               (gathered after index (invokeSupplied machine (evalExpr machine fuel) (callBlock machine fuel)
                   { after with
                     streams := after.streams.set index (.gathering [])
                     consumers := { sinkConsumer after index with
                       stages := (liveSplit prepared).1
-                      limit := if (liveSplit prepared).2.isEmpty then limit else none } ::
+                      limit := if (liveSplit prepared).2.isEmpty then limit else none
+                      extrema := if (liveSplit prepared).2.isEmpty && explicit.isNone then
+                        match (pipelineSplit stages).2.2 with
+                        | .minimum => some false
+                        | .maximum => some true
+                        | _ => none
+                        else none } ::
                       after.consumers }
                   closure supplied)).bind fun out last =>
                 (match listValues out with
@@ -4384,14 +4474,21 @@ mutual
           | none, loop :: outer =>
             match loop.sink, loop.stages with
             | some index, [] =>
-              if loop.limit.isNone then next.gather index result
-              else
+              match loop.keyed with
+              | some (mode, parameter, body) =>
                 resumeStaged next loop outer []
-                  ((consumerFrame next loop outer).gatherAll index loop.limit (.list [result]))
+                  ((consumerFrame next loop outer).gatherKeyed machine.context (handlerScope machine fuel) index loop.limit mode parameter body (.list [result]))
+              | none =>
+                if loop.limit.isNone && loop.extrema.isNone then next.gather index result
+                else
+                  resumeStaged next loop outer []
+                    ((consumerFrame next loop outer).gatherExtrema machine.context index loop.limit loop.extrema (.list [result]))
             | some index, stages =>
               resumeStaged next loop outer stages
                 ((stageItem machine fuel (consumerFrame next loop outer) stages result).toExec fun out after =>
-                  after.gatherAll index loop.limit out)
+                  match loop.keyed with
+                  | some (mode, parameter, body) => after.gatherKeyed machine.context (handlerScope machine fuel) index loop.limit mode parameter body out
+                  | none => after.gatherExtrema machine.context index loop.limit loop.extrema out)
             | none, _ =>
               let consuming := consumerFrame next loop outer
               resumeProducer next
@@ -4410,18 +4507,27 @@ mutual
                 closure supplied)
             | some (_, none) => .normal next
             | none => .unsupported
-          | none, some items, loop :: outer =>
+          | none, some items, _ :: _ =>
             delegateItems (fun current item =>
-              match loop.sink, loop.stages with
+              match current.consumers with
+              | [] => .unsupported
+              | loop :: outer => match loop.sink, loop.stages with
               | some index, [] =>
-                if loop.limit.isNone then current.gather index item
-                else
+                match loop.keyed with
+                | some (mode, parameter, body) =>
                   resumeStaged current loop outer []
-                    ((consumerFrame current loop outer).gatherAll index loop.limit (.list [item]))
+                    ((consumerFrame current loop outer).gatherKeyed machine.context (handlerScope machine fuel) index loop.limit mode parameter body (.list [item]))
+                | none =>
+                  if loop.limit.isNone && loop.extrema.isNone then current.gather index item
+                  else
+                    resumeStaged current loop outer []
+                      ((consumerFrame current loop outer).gatherExtrema machine.context index loop.limit loop.extrema (.list [item]))
               | some index, stages =>
                 resumeStaged current loop outer stages
                   ((stageItem machine fuel (consumerFrame current loop outer) stages item).toExec fun out after =>
-                    after.gatherAll index loop.limit out)
+                    match loop.keyed with
+                    | some (mode, parameter, body) => after.gatherKeyed machine.context (handlerScope machine fuel) index loop.limit mode parameter body out
+                    | none => after.gatherExtrema machine.context index loop.limit loop.extrema out)
               | none, _ =>
                 resumeProducer current
                   (leaveBlock machine fuel (consumerFrame current loop outer)

@@ -1,5 +1,4 @@
 import Xsh.Validation.IntegerBounds
-import Lean.Elab.Tactic.Omega
 
 /-!
 An independent model of the `NonEmpty`, `UInt`, and bounded-integer validation

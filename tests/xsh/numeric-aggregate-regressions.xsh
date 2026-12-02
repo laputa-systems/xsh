@@ -105,6 +105,33 @@ test nan_extrema_fail_and_close_live_sources { |ctx|
   }
 }
 
+test nan_extrema_close_nested_producers_in_delegation_order { |ctx|
+  let declarations = r"""
+var trace: List[Int] = []
+stream child() -> Stream[Float] {
+  defer { trace += [2] }
+  let zero = 0.0
+  yield zero / zero
+  trace += [8]
+  yield zero
+}
+stream parent() -> Stream[Float] {
+  defer { trace += [7] }
+  yield @child()
+  trace += [8]
+}
+defer { print (json.encode(trace)?) }
+"""
+  for row in [
+    {ending: "min()", trace: "[2,7]"},
+    {ending: "reduce-by(min: true) { |item| trace += [1]; {key: \"all\", value: item} }", trace: "[1,2,7]"},
+  ] {
+    let outcome = test.expect(ctx, declarations + f"\nlet _ = parent() |> {row.ending}\n", status: 3,
+      stderr: ["unordered-extrema: min/max cannot order NaN"])?
+    assert outcome.stdout.trim() == row.trace, outcome.stdout
+  }
+}
+
 test extrema_reject_unordered_items { |ctx|
   for expression in [
     "[[1], [2]] |> min()",
