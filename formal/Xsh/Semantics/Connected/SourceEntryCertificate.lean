@@ -1,0 +1,314 @@
+import Xsh.Semantics.Connected.SafetyDerivedInvocation
+
+namespace Xsh.Semantics.Connected
+
+open Xsh.Foundation Xsh.Syntax Xsh.Typing.Connected Xsh.Conformance.Connected
+
+theorem instantiated_scheme_solution_sorted (captured : Substitution) (scheme : Scheme)
+    (arguments : List (Variable × MonoType)) (parameters result : RuntimeType)
+    (normalized : List (Variable × MonoType))
+    (capturedSorted : WellSorted captured)
+    (instantiated : instantiateFunction captured scheme arguments = some (parameters, result, normalized)) :
+    WellSorted (compose captured (schemeSubstitution scheme (witnessSubstitution arguments))) := by
+  have valid : instantiationSortsValid captured arguments = true := by
+    unfold instantiateFunction at instantiated
+    split at instantiated <;> simp_all
+  clear instantiated
+  intro id
+  by_cases quantified : id ∈ scheme.quantified
+  · have argumentSorted : WellFormed (substitute captured (witnessSubstitution arguments id)) ∧
+        typeSort (substitute captured (witnessSubstitution arguments id)) = id.kind.sort := by
+      induction arguments with
+      | nil => simpa [witnessSubstitution, substitute] using capturedSorted id
+      | cons head rest ih =>
+        obtain ⟨key, ty⟩ := head
+        have parts : (checksWellFormed (substitute captured ty) &&
+            decide (typeSort (substitute captured ty) = key.kind.sort)) = true ∧
+            instantiationSortsValid captured rest = true := by
+          simpa [instantiationSortsValid] using valid
+        by_cases same : key = id
+        · subst key
+          simpa [witnessSubstitution, List.lookup, checks_well_formed_iff] using parts.1
+        · have different : (id == key) = false := beq_eq_false_iff_ne.mpr (Ne.symm same)
+          simpa [witnessSubstitution, List.lookup, different] using ih parts.2
+    simpa [compose, schemeSubstitution, quantified] using argumentSorted
+  · simpa [compose, schemeSubstitution, quantified, substitute] using capturedSorted id
+
+theorem instantiated_scheme_solution_solves (captured : Substitution) (scheme : Scheme)
+    (arguments : List (Variable × MonoType)) (parameters result : RuntimeType)
+    (normalized : List (Variable × MonoType))
+    (instantiated : instantiateFunction captured scheme arguments = some (parameters, result, normalized)) :
+    Solves scheme.requirements (compose captured (schemeSubstitution scheme (witnessSubstitution arguments))) := by
+  have checked : checksConstraints captured (scheme.requirements.map
+      (mapConstraint (schemeSubstitution scheme (witnessSubstitution arguments)))) = true := by
+    unfold instantiateFunction at instantiated
+    split at instantiated <;> simp_all
+  exact (solves_mapped _ _ _).mp ((checks_constraints_iff _ _).mp checked)
+
+theorem checked_function_structure (fuel : Nat) (names : TypeNames)
+    (parameters globals : List Binding) (result : MonoType) (body : List Statement)
+    (ordered : List Constraint) (steps : List DerivationStep) (solvedCount : Nat) (scheme : Scheme)
+    (candidate : List StatementNode) (binderTypes : BinderTypes) (fields : FieldResults)
+    (inhabitant : List (Variable × MonoType)) (principal : Substitution)
+    (accepted : validateQualifiedFunction fuel names parameters globals result body ordered steps solvedCount
+      scheme candidate binderTypes fields inhabitant = .ok principal) :
+    parameterDeclarationsValid parameters globals = true ∧
+      WellSorted principal ∧
+      scheme.body = substitute principal (.function (parameterTypes parameters) result) ∧
+      (declaredBinders candidate).Nodup ∧
+      PropagationMatches (propagationContext (substitute principal result)) principal (blockPropagationErrors candidate) := by
+  cases complete : guaranteesFunctionResult candidate with
+  | false =>
+    cases supported : supportedStatementTails true candidate <;>
+      simp [validateQualifiedFunction, except_bind_ok, except_map_ok, exists_require_ok, complete, supported] at accepted
+  | true =>
+    cases supported : supportedStatementTails true candidate with
+    | false =>
+      simp [validateQualifiedFunction, except_bind_ok, except_map_ok, exists_require_ok, supported, complete] at accepted
+    | true =>
+      simp [validateQualifiedFunction, except_bind_ok, except_map_ok, exists_require_ok, supported, complete,
+        Bool.and_eq_true, checks_constraints_iff] at accepted
+      obtain ⟨_, chosen, found, unique, propagation, _, same⟩ := accepted
+      subst chosen
+      have valid : parameterDeclarationsValid parameters globals = true := by
+        cases valid : parameterDeclarationsValid parameters globals with
+        | false => simp [validateGeneratedFunctionScheme, valid, except_bind_ok] at found
+        | true => rfl
+      obtain ⟨_, _, _, qualified⟩ := generated_function_scheme_is_principal fuel names parameters globals result body
+        ordered steps solvedCount scheme principal found
+      exact ⟨valid, qualified.1.1, qualified.2.1, unique, (checks_propagation_errors_iff _ _ _).mp propagation⟩
+
+theorem valid_parameters_have_runtime_types (parameters : List Binding) (solution : Substitution)
+    (runtime : RuntimeType) (valid : parameterDeclarationsValid parameters [] = true)
+    (closed : monoRuntime (substitute solution (parameterTypes parameters)) = some runtime) :
+    ParameterTypesTyped solution parameters runtime := by
+  have bindings : parameters.all (fun binding => decide (binding.kind = .immutable) &&
+      binding.scheme.quantified.isEmpty && binding.scheme.requirements.isEmpty) = true := by
+    simp [parameterDeclarationsValid, Bool.and_eq_true] at valid
+    simpa [List.all_eq_true, Bool.and_eq_true] using valid.2
+  clear valid
+  induction parameters generalizing runtime with
+  | nil =>
+    simp [parameterTypes, substitute, monoRuntime] at closed
+    subst runtime
+    exact .nil
+  | cons binding rest ih =>
+    have parts := List.all_eq_true.mp bindings
+    have first := parts binding (by simp)
+    have restValid : rest.all (fun binding => decide (binding.kind = .immutable) &&
+        binding.scheme.quantified.isEmpty && binding.scheme.requirements.isEmpty) = true := by
+      apply List.all_eq_true.mpr
+      intro candidate member
+      exact parts candidate (by simp [member])
+    cases binding with
+    | mk name binder kind scheme =>
+      cases scheme with
+      | mk quantified raw requirements =>
+        simp only [Bool.and_eq_true, decide_eq_true_eq, List.isEmpty_iff] at first
+        obtain ⟨⟨rfl, rfl⟩, rfl⟩ := first
+        simp only [parameterTypes, List.foldr_cons, substitute, monoRuntime] at closed
+        cases rawRuntime : monoRuntime (substitute solution raw) with
+        | none => simp [rawRuntime] at closed
+        | some actual =>
+          cases restRuntime : monoRuntime (substitute solution (parameterTypes rest)) with
+          | none =>
+            simp [parameterTypes] at restRuntime
+            simp [rawRuntime, restRuntime] at closed
+          | some remaining =>
+            simp [parameterTypes] at restRuntime
+            simp [rawRuntime, restRuntime] at closed
+            subst runtime
+            exact .cons rawRuntime (ih remaining restRuntime restValid)
+
+theorem propagation_matches_after_substitution (result : MonoType) (principal later : Substitution)
+    (errors : List MonoType) (matched : PropagationMatches (propagationContext result) principal errors) :
+    PropagationMatches (propagationContext (substitute later result)) (compose later principal) errors := by
+  intro error member
+  obtain ⟨expected, context, equal⟩ := matched error member
+  cases result <;> simp [propagationContext] at context
+  case result value failure =>
+    refine ⟨substitute later failure, rfl, ?_⟩
+    rw [substitute_compose, equal, context]
+
+theorem built_scoped_entry_has_checked_function (fuel : Nat) (unit : SourceUnit) (facts : ScopedFactsDocument)
+    (scopes : List (SourceSite × List Nat)) (declaration bodyIndex : Nat)
+    (ordered : List Constraint) (steps : List DerivationStep) (solvedCount : Nat)
+    (binderTypes : BinderTypes) (fields : FieldResults) (inhabitant : List (Variable × MonoType)) (entry : Function)
+    (built : buildScopedEntry fuel unit facts scopes declaration bodyIndex ordered steps solvedCount binderTypes fields
+      inhabitant = .ok entry) :
+    ∃ source document names parameters, unit.declarations[declaration]? = some (.function source) ∧
+      facts.bodies[bodyIndex]? = some document ∧
+      sourceTypeNames unit = some names ∧
+      sourceParameterBindings unit document.body.parameters = some parameters ∧
+      entry.parameters = parameters.map Binding.binder ∧
+      generateScopedFunctionBody fuel unit declaration names parameters document.body.result = .ok entry.body ∧
+      schemeFromScopedBody (scopedVariableResolver scopes) document = some entry.scheme ∧
+      validateQualifiedFunction fuel names parameters [] document.body.result source.body ordered steps solvedCount
+        entry.scheme entry.body binderTypes fields inhabitant = .ok entry.elaboration := by
+  unfold buildScopedEntry at built
+  cases docAt : facts.bodies[bodyIndex]? with
+  | none => simp [docAt] at built
+  | some document =>
+    cases namesAt : sourceTypeNames unit with
+    | none => simp [docAt, namesAt] at built
+    | some names =>
+      cases paramsAt : sourceParameterBindings unit document.body.parameters with
+      | none => simp [docAt, namesAt, paramsAt] at built
+      | some parameters =>
+        cases schemeAt : schemeFromScopedBody (scopedVariableResolver scopes) document with
+        | none => simp [docAt, namesAt, paramsAt, schemeAt] at built
+        | some scheme =>
+          simp only [docAt, namesAt, paramsAt, schemeAt, except_bind_ok] at built
+          obtain ⟨nodes, generated, principal, accepted, final⟩ := built
+          cases final
+          obtain ⟨source, checkedDoc, sourceAt, checkedDocAt, bodyAccepted⟩ :=
+            validated_scoped_document_has_body fuel unit facts scopes declaration bodyIndex names parameters []
+              document.body.result ordered steps solvedCount nodes binderTypes fields inhabitant principal accepted
+          rw [docAt] at checkedDocAt
+          cases checkedDocAt
+          obtain ⟨checkedScheme, checkedSchemeAt, checked⟩ :=
+            validated_scoped_body_has_function_certificate fuel unit source (scopedVariableResolver scopes)
+              names parameters [] document.body.result ordered steps solvedCount nodes binderTypes fields inhabitant
+              document principal bodyAccepted
+          rw [schemeAt] at checkedSchemeAt
+          cases checkedSchemeAt
+          exact ⟨source, document, names, parameters, sourceAt, rfl, rfl, paramsAt, rfl, generated, schemeAt, checked⟩
+
+theorem built_scoped_entry_types_runtime_instances (fuel : Nat) (unit : SourceUnit) (facts : ScopedFactsDocument)
+    (scopes : List (SourceSite × List Nat)) (declaration bodyIndex : Nat)
+    (ordered : List Constraint) (steps : List DerivationStep) (solvedCount : Nat)
+    (binderTypes : BinderTypes) (fields : FieldResults) (inhabitant : List (Variable × MonoType)) (entry : Function)
+    (built : buildScopedEntry fuel unit facts scopes declaration bodyIndex ordered steps solvedCount binderTypes fields
+      inhabitant = .ok entry) :
+    ∃ document names parameters, facts.bodies[bodyIndex]? = some document ∧
+      sourceTypeNames unit = some names ∧
+      sourceParameterBindings unit document.body.parameters = some parameters ∧
+      entry.parameters = parameters.map Binding.binder ∧
+      generateScopedFunctionBody fuel unit declaration names parameters document.body.result = .ok entry.body ∧
+      schemeFromScopedBody (scopedVariableResolver scopes) document = some entry.scheme ∧
+      ∀ captured arguments runtimeParameters runtimeResult normalized,
+        WellSorted captured →
+        instantiateFunction captured entry.scheme arguments = some (runtimeParameters, runtimeResult, normalized) →
+        NodeBlockHasType
+          (compose (compose captured (schemeSubstitution entry.scheme (witnessSubstitution arguments))) entry.elaboration)
+          parameters
+          (substitute (compose (compose captured (schemeSubstitution entry.scheme (witnessSubstitution arguments)))
+            entry.elaboration) document.body.result) entry.body := by
+  obtain ⟨document, names, parameters, docAt, namesAt, paramsAt, binders, generated, schemeAt, typed⟩ :=
+    built_scoped_entry_types_every_instance fuel unit facts scopes declaration bodyIndex ordered steps solvedCount
+      binderTypes fields inhabitant entry built
+  refine ⟨document, names, parameters, docAt, namesAt, paramsAt, binders, generated, schemeAt, ?_⟩
+  intro captured arguments runtimeParameters runtimeResult normalized sorted instantiated
+  exact typed _ (instantiated_scheme_solution_sorted captured entry.scheme arguments runtimeParameters runtimeResult
+    normalized sorted instantiated) (instantiated_scheme_solution_solves captured entry.scheme arguments
+      runtimeParameters runtimeResult normalized instantiated)
+
+theorem built_scoped_entry_runtime_signature (fuel : Nat) (unit : SourceUnit) (facts : ScopedFactsDocument)
+    (scopes : List (SourceSite × List Nat)) (declaration bodyIndex : Nat)
+    (ordered : List Constraint) (steps : List DerivationStep) (solvedCount : Nat)
+    (binderTypes : BinderTypes) (fields : FieldResults) (inhabitant : List (Variable × MonoType)) (entry : Function)
+    (built : buildScopedEntry fuel unit facts scopes declaration bodyIndex ordered steps solvedCount binderTypes fields
+      inhabitant = .ok entry) :
+    ∃ document names parameters, facts.bodies[bodyIndex]? = some document ∧
+      sourceTypeNames unit = some names ∧
+      sourceParameterBindings unit document.body.parameters = some parameters ∧
+      entry.parameters = parameters.map Binding.binder ∧
+      (entry.parameters).Nodup ∧ (declaredBinders entry.body).Nodup ∧
+      ∀ captured arguments runtimeParameters runtimeResult normalized,
+        WellSorted captured →
+        instantiateFunction captured entry.scheme arguments = some (runtimeParameters, runtimeResult, normalized) →
+        let runtime := compose captured (compose (schemeSubstitution entry.scheme (witnessSubstitution arguments)) entry.elaboration)
+        WellSorted runtime ∧ ParameterTypesTyped runtime parameters runtimeParameters ∧
+        monoRuntime (substitute runtime document.body.result) = some runtimeResult ∧
+        NodeBlockHasType runtime parameters (substitute runtime document.body.result) entry.body ∧
+        PropagationMatches (propagationContext (substitute runtime document.body.result)) runtime
+          (blockPropagationErrors entry.body) := by
+  obtain ⟨source, document, names, parameters, sourceAt, docAt, namesAt, paramsAt, binders, generated, schemeAt, checked⟩ :=
+    built_scoped_entry_has_checked_function fuel unit facts scopes declaration bodyIndex ordered steps solvedCount
+      binderTypes fields inhabitant entry built
+  obtain ⟨valid, principalSorted, shape, bodyUnique, propagation⟩ :=
+    checked_function_structure fuel names parameters [] document.body.result source.body ordered steps solvedCount
+      entry.scheme entry.body binderTypes fields inhabitant entry.elaboration checked
+  have parameterUnique : entry.parameters.Nodup := by
+    rw [binders]
+    have parts := valid
+    simp [parameterDeclarationsValid, Bool.and_eq_true] at parts
+    simpa using parts.1.1
+  obtain ⟨checkedDoc, checkedNames, checkedParameters, checkedDocAt, checkedNamesAt, checkedParamsAt,
+    checkedBinders, checkedGenerated, checkedSchemeAt, typed⟩ :=
+      built_scoped_entry_types_runtime_instances fuel unit facts scopes declaration bodyIndex ordered steps solvedCount
+        binderTypes fields inhabitant entry built
+  rw [docAt] at checkedDocAt
+  cases checkedDocAt
+  rw [paramsAt] at checkedParamsAt
+  cases checkedParamsAt
+  refine ⟨document, names, parameters, docAt, namesAt, paramsAt, binders, parameterUnique, bodyUnique, ?_⟩
+  intro captured arguments runtimeParameters runtimeResult normalized sorted instantiated
+  have instSorted := instantiated_scheme_solution_sorted captured entry.scheme arguments runtimeParameters runtimeResult
+    normalized sorted instantiated
+  have runtimeSorted : WellSorted (compose captured (compose
+      (schemeSubstitution entry.scheme (witnessSubstitution arguments)) entry.elaboration)) := by
+    rw [compose_associative]
+    exact compose_well_sorted instSorted principalSorted
+  obtain ⟨sourceParameters, sourceResult, instantiatedShape, parametersClosed, resultClosed⟩ :=
+    instantiate_function_components captured entry.scheme arguments runtimeParameters runtimeResult normalized instantiated
+  rw [shape] at instantiatedShape
+  simp [substitute] at instantiatedShape
+  obtain ⟨parametersEq, resultEq⟩ := instantiatedShape
+  have paramsClosed : monoRuntime (substitute (compose captured (compose
+      (schemeSubstitution entry.scheme (witnessSubstitution arguments)) entry.elaboration))
+      (parameterTypes parameters)) = some runtimeParameters := by
+    simp only [substitute_compose]
+    rw [parametersEq]
+    exact parametersClosed
+  have resultClosed' : monoRuntime (substitute (compose captured (compose
+      (schemeSubstitution entry.scheme (witnessSubstitution arguments)) entry.elaboration))
+      document.body.result) = some runtimeResult := by
+    simp only [substitute_compose]
+    rw [resultEq]
+    exact resultClosed
+  refine ⟨runtimeSorted, valid_parameters_have_runtime_types parameters _ _ valid paramsClosed, resultClosed', ?_, ?_⟩
+  · simpa [compose_associative] using typed captured arguments runtimeParameters runtimeResult normalized sorted instantiated
+  · simpa [substitute_compose, compose_associative] using propagation_matches_after_substitution
+      (substitute entry.elaboration document.body.result) entry.elaboration
+      (compose captured (schemeSubstitution entry.scheme (witnessSubstitution arguments)))
+      (blockPropagationErrors entry.body) propagation
+
+theorem built_scoped_entry_certified_of_grounded (fuel : Nat) (unit : SourceUnit) (facts : ScopedFactsDocument)
+    (scopes : List (SourceSite × List Nat)) (declaration bodyIndex : Nat)
+    (ordered : List Constraint) (steps : List DerivationStep) (solvedCount : Nat)
+    (binderTypes : BinderTypes) (fields : FieldResults) (inhabitant : List (Variable × MonoType))
+    (entry : Function) (state : Machine)
+    (built : buildScopedEntry fuel unit facts scopes declaration bodyIndex ordered steps solvedCount binderTypes fields
+      inhabitant = .ok entry)
+    (disjoint : ∀ binder ∈ declaredBinders entry.body, binder ∉ entry.parameters)
+    (grounded : ∀ document parameters, facts.bodies[bodyIndex]? = some document →
+      sourceParameterBindings unit document.body.parameters = some parameters →
+      ∀ captured arguments runtimeParameters runtimeResult normalized,
+        WellSorted captured →
+        instantiateFunction captured entry.scheme arguments = some (runtimeParameters, runtimeResult, normalized) →
+        let runtime := compose captured (compose (schemeSubstitution entry.scheme (witnessSubstitution arguments)) entry.elaboration)
+        GroundBlock runtime runtime (fun _ => .ordinary) parameters
+          (substitute runtime document.body.result) (some (substitute runtime document.body.result)) entry.body) :
+    FunctionBodyCertified [] (fun _ => .ordinary) state entry := by
+  obtain ⟨document, names, parameters, docAt, namesAt, paramsAt, binders, parameterUnique, bodyUnique, instances⟩ :=
+    built_scoped_entry_runtime_signature fuel unit facts scopes declaration bodyIndex ordered steps solvedCount
+      binderTypes fields inhabitant entry built
+  intro captured arguments runtimeParameters runtimeResult normalized sorted instantiated
+  let runtime := compose captured (compose (schemeSubstitution entry.scheme (witnessSubstitution arguments)) entry.elaboration)
+  obtain ⟨runtimeSorted, parametersTyped, resultClosed, bodyTyped, propagation⟩ :=
+    instances captured arguments runtimeParameters runtimeResult normalized sorted instantiated
+  have identityRuntime : compose identity runtime = runtime := by
+    funext id
+    simp [compose, substitute_identity]
+  change compose identity (compose captured (compose
+    (schemeSubstitution entry.scheme (witnessSubstitution arguments)) entry.elaboration)) = _ at identityRuntime
+  refine ⟨identity, parameters, substitute runtime document.body.result, ?_⟩
+  simp only [identityRuntime, List.append_nil]
+  refine ⟨identity_well_sorted, runtimeSorted, runtimeSorted, ?_, ?_, ?_, ?_, ?_, ?_, binders, ?_,
+    parametersTyped, ?_, resultClosed, bodyUnique, disjoint, propagation⟩
+  all_goals try simp [ScopeValuesAgree, ScopeWritableContract, MutableCellsAgree, SchemaMatches]
+  · simpa [binders] using parameterUnique
+  · exact grounded document parameters docAt paramsAt captured arguments runtimeParameters runtimeResult normalized sorted instantiated
+
+end Xsh.Semantics.Connected

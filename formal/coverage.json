@@ -15825,6 +15825,96 @@
       "status": "fragment",
       "scope": "With the generated rawSchema, the entry budget is enough for every payload that fits with any fuel.",
       "boundary": "A theorem about the Lean raw-IR document model and its checker; it does not show that Rust's encoder, decoder or FullVerifier behaves this way."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.instantiated_scheme_solution_sorted",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.instantiated_scheme_solution_sorted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every successful function instantiation over a well-sorted captured substitution yields a well-sorted scheme instantiation substitution.",
+      "boundary": "The result applies to the connected instantiation check and does not ground function bodies."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.instantiated_scheme_solution_solves",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.instantiated_scheme_solution_solves",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every successful connected function instantiation solves the published scheme requirements under its captured instantiation substitution.",
+      "boundary": "The result does not establish Rust call correspondence."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.checked_function_structure",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.checked_function_structure",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Qualified function validation establishes valid parameter declarations, a sorted principal substitution, its published signature, unique declared binders and propagation compatibility.",
+      "boundary": "The validator consumes source and checker evidence and does not establish runtime grounding."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.valid_parameters_have_runtime_types",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.valid_parameters_have_runtime_types",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Valid parameter declarations and a closed substituted parameter list produce the machine parameter typing relation.",
+      "boundary": "Closure of the substituted parameter list remains a premise."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.propagation_matches_after_substitution",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.propagation_matches_after_substitution",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A checked propagation context remains compatible after any additional substitution.",
+      "boundary": "This is a connected typing property, independent of runtime execution."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_has_checked_function",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_has_checked_function",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A successfully built scoped entry exposes the actual source declaration, generated body, parameter bindings, published scheme and accepted qualified function validation.",
+      "boundary": "Build acceptance depends on supplied checker facts and derivation evidence."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_types_runtime_instances",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_types_runtime_instances",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every successful runtime instantiation of a built scoped entry has a node-typed generated body under its actual captured and scheme substitutions.",
+      "boundary": "Node typing alone does not establish runtime grounding."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_runtime_signature",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_runtime_signature",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every successful runtime instantiation of a built scoped entry has sorted runtime substitution, typed runtime parameters, a closed runtime result, node typing and compatible propagation; parameter and declared binders are each unique.",
+      "boundary": "Disjointness of parameters and declarations and grounding nested runtime nodes remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_certified_of_grounded",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_certified_of_grounded",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A source-built function has the machine body certificate for every successful instantiation when its generated body is grounded and local binders are disjoint from parameters.",
+      "boundary": "General derivation of the grounding and disjointness premises from generation is open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.grounded_source_built_invocation_store_membership",
+      "module": "Xsh.Semantics.Connected.AuthenticatedSourceMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.grounded_source_built_invocation_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For a supported invocation selected from admitted source and a scoped source-built function, each representable typed final store cell is a member of its Core type in the final authenticated world.",
+      "boundary": "Requires grounding of every instantiated generated body and disjointness of local and parameter binders. Scheme-function membership is class-erased; general source grounding, stream behavior and Rust execution correspondence remain open."
     }
   ],
   "artifact_certificates": [
