@@ -61,6 +61,22 @@ pub(super) fn utils_cache_arguments(
     Ok((callee, args, key))
 }
 
+fn has_guard_calls(requirements: &crate::sema::schemes::CallableRequirements) -> bool {
+    let mut pending = vec![requirements];
+    while let Some(requirements) = pending.pop() {
+        if !requirements.guard_calls.is_empty() { return true; }
+        pending.extend(requirements.guards.iter().map(|guard| guard.requirements.as_ref()));
+    }
+    false
+}
+
+struct ModuleCallableInstance {
+    program: Arc<FullProgram>,
+    function: LoweredFunctionKey,
+    expected: crate::sema::types::TypedCallable,
+    bindings: PreparedInvocationBindings,
+}
+
 struct ActualCallableTarget<'a> {
     program: &'a FullProgram,
     function: usize,
@@ -76,7 +92,7 @@ impl Evaluator {
             _ => return Ok(None),
         };
         let kind = callable.kind();
-        let identity = callable.identity();
+        let identity = callable.dispatch_identity();
         let mut function = identity.as_name().map(LoweredFunctionKey::Name)
             .or_else(|| identity.as_qualified().map(LoweredFunctionKey::Qualified))
             .ok_or_else(|| RuntimeError::new("indexed-ir", "callable identity is not interned").with_span(span))?;
@@ -115,6 +131,108 @@ impl Evaluator {
         let empty = PreparedInvocationBindings::default();
         target.program.invocation_callable_type(target.function, target.invocation.unwrap_or(&empty))
             .map(Some).map_err(|error| super::indexed_run::indexed_error(error, span))
+    }
+
+    fn specialize_module_callable(
+        &self, callable: crate::runtime::value::CallableValue, expected: &crate::sema::types::TypedCallable,
+        instances: &mut Vec<ModuleCallableInstance>, span: Span,
+    ) -> Result<crate::runtime::value::CallableValue, RuntimeError> {
+        use crate::sema::constraints::TypeConstraints;
+        use crate::sema::types::CallableKind;
+        if callable.kind() != CallableKind::Pure || expected.kind != CallableKind::Pure { return Ok(callable); }
+        let Some(generation) = callable.module_generation() else { return Ok(callable); };
+        let (program, function, kind, relationship) = if let Some(prepared) = callable.instance() {
+            let crate::runtime::eval::PreparedCallableState::SchemeValue(relationship) = prepared.state else { return Ok(callable); };
+            (Arc::clone(&prepared.program), prepared.function, prepared.kind, Some(relationship))
+        } else {
+            let Some(qualified) = callable.identity().as_qualified() else { return Ok(callable); };
+            let Some(dynamic) = self.indexed_dynamic_functions.get(&qualified) else { return Ok(callable); };
+            (Arc::clone(&dynamic.program), dynamic.function, dynamic.kind, None)
+        };
+        let LoweredFunctionKey::Name(name) = function else { return Ok(callable); };
+        let target = program.function_view(function, kind).map_err(|error| super::indexed_run::indexed_error(error, span))?
+            .ok_or_else(|| RuntimeError::new("indexed-ir", "external callable target is absent").with_span(span))?.index();
+        if let Some(relationship) = relationship {
+            program.validate_scheme_callable_target(relationship, target, kind).map_err(|error| super::indexed_run::indexed_error(error, span))?;
+        }
+        let qualified = crate::symbol::QualifiedName::new(generation.namespace, name);
+        let Some(dynamic) = self.indexed_dynamic_functions.get(&qualified) else { return Ok(callable); };
+        let Some(actual_generation) = dynamic.generation.as_ref().and_then(std::sync::Weak::upgrade) else { return Ok(callable); };
+        if !Arc::ptr_eq(&actual_generation, generation) || !Arc::ptr_eq(&dynamic.program, &program)
+            || dynamic.function != function || dynamic.kind != kind
+        { return Ok(callable); }
+        if let Some(instance) = instances.iter().find(|instance|
+            Arc::ptr_eq(&instance.program, &program) && instance.function == function && instance.expected == *expected)
+        {
+            let prepared = Arc::new(crate::runtime::eval::PreparedCallable {
+                program, function, kind, state: crate::runtime::eval::PreparedCallableState::Instance(instance.bindings.clone()),
+            });
+            return Ok(callable.reprepare_with_identity(crate::runtime::value::FunctionName::name(name), prepared));
+        }
+        let Some(scheme) = dynamic.scheme.as_ref() else { return Ok(callable); };
+        if scheme.kind() != CallableKind::Pure || scheme.params().len() != expected.sig.params.len()
+            || scheme.return_schema().is_some() || scheme.params().iter().any(|parameter| parameter.schema_expectation.is_some())
+            || has_guard_calls(scheme.callable().requirements())
+        { return Ok(callable); }
+        let mut constraints = TypeConstraints::default();
+        let Ok(instance) = constraints.instantiate_callable(scheme.callable(), 1, span, crate::sema::constraints::CallableApplicationScope::Invocation) else { return Ok(callable); };
+        for (actual, expected) in instance.params.iter().zip(&expected.sig.params) {
+            if constraints.constrain_annotation(actual, &expected.ty, span).is_err() { return Ok(callable); }
+        }
+        if constraints.constrain_annotation(&instance.return_type, &expected.sig.return_ty, span).is_err()
+            || constraints.solve_callable_applications().is_err() || constraints.solve_sealed_operations().is_err()
+            || constraints.solve_wrapper_operations().is_err() || constraints.finish_effect_constraints().is_err()
+        { return Ok(callable); }
+        let Ok(evidence) = constraints.resolve_call_instantiation(scheme.callable(), &instance) else { return Ok(callable); };
+        let Some(bindings) = program.external_invocation(target, &evidence, expected)
+            .map_err(|error| super::indexed_run::indexed_error(error, span))? else { return Ok(callable); };
+        instances.push(ModuleCallableInstance { program: Arc::clone(&program), function, expected: expected.clone(), bindings: bindings.clone() });
+        let prepared = Arc::new(crate::runtime::eval::PreparedCallable {
+            program, function, kind,
+            state: crate::runtime::eval::PreparedCallableState::Instance(bindings),
+        });
+        Ok(callable.reprepare_with_identity(crate::runtime::value::FunctionName::name(name), prepared))
+    }
+
+    fn specialize_module_value(&self, value: LoweredValue, ty: &Type, instances: &mut Vec<ModuleCallableInstance>, span: Span) -> Result<LoweredValue, RuntimeError> {
+        if !ty.contains_typed_callable() { return Ok(value); }
+        Ok(match (value, ty) {
+            (LoweredValue::Callable(callable), Type::Callable(expected)) => LoweredValue::Callable(self.specialize_module_callable(callable, expected, instances, span)?),
+            (LoweredValue::Record(fields), Type::Record(types)) => {
+                let mut fields = (*fields).clone();
+                for (name, ty) in types.iter() {
+                    if let Some(value) = fields.get_mut::<str>(name.as_str().as_str()) {
+                        *value = self.specialize_module_value(value.clone(), ty, instances, span)?;
+                    }
+                }
+                LoweredValue::Record(Arc::new(fields))
+            }
+            (LoweredValue::RecordVec(fields), Type::Record(types)) => {
+                let mut fields = (*fields).clone();
+                for (name, value) in &mut fields {
+                    if let Some(ty) = types.get(name) { *value = self.specialize_module_value(value.clone(), ty, instances, span)?; }
+                }
+                LoweredValue::RecordVec(Arc::new(fields))
+            }
+            (LoweredValue::List(values), Type::List(ty)) => LoweredValue::List(values.into_iter().map(|value| self.specialize_module_value(value, ty, instances, span)).collect::<Result<_, _>>()?),
+            (LoweredValue::SharedList(values), Type::List(ty)) => LoweredValue::SharedList(Arc::new(values.iter().cloned().map(|value| self.specialize_module_value(value, ty, instances, span)).collect::<Result<_, _>>()?)),
+            (LoweredValue::Map(values), Type::Map(_, ty)) => LoweredValue::Map(Arc::new(values.iter().map(|(key, value)| Ok((key.clone(), self.specialize_module_value(value.clone(), ty, instances, span)?))).collect::<Result<_, RuntimeError>>()?)),
+            (value, Type::Optional(ty)) if !matches!(value, LoweredValue::Null) => self.specialize_module_value(value, ty, instances, span)?,
+            (LoweredValue::ResultOk(value), Type::Result(ty, _)) => LoweredValue::ResultOk(Box::new(self.specialize_module_value(*value, ty, instances, span)?)),
+            (value, _) => value,
+        })
+    }
+
+    pub(in crate::runtime::eval) fn specialize_module_contract(&self, value: LoweredValue, ty: &Type, span: Span) -> Result<LoweredValue, RuntimeError> {
+        let (LoweredValue::Module(module), Type::Module(contract)) = (&value, ty) else { return Ok(value); };
+        let mut module = (**module).clone();
+        let mut instances = Vec::new();
+        for (name, expected) in contract.iter() {
+            if let crate::sema::types::ModuleExportType::Value { ty, .. } = expected
+                && let Some(value) = module.get_mut::<str>(name.as_str().as_str())
+            { *value = self.specialize_module_value(value.clone(), ty, &mut instances, span)?; }
+        }
+        Ok(LoweredValue::Module(Arc::new(module)))
     }
 
     pub(in crate::runtime::eval) fn module_value_matches(

@@ -732,6 +732,7 @@ enum CallableRepresentation {
     Named { kind: crate::sema::types::CallableKind, identity: FunctionName, _generation: Option<Arc<crate::runtime::eval::ModuleGeneration>> },
     Prepared {
         identity: FunctionName,
+        logical_identity: FunctionName,
         instance: Arc<crate::runtime::eval::PreparedCallable>,
         _generation: Option<Arc<crate::runtime::eval::ModuleGeneration>>,
     },
@@ -753,7 +754,9 @@ impl CallableValue {
         }
     }
 
-    pub fn identity(&self) -> FunctionName {
+    pub fn identity(&self) -> FunctionName { self.logical_identity() }
+
+    pub(in crate::runtime) fn dispatch_identity(&self) -> FunctionName {
         match &self.representation {
             CallableRepresentation::Named { identity, .. }
             | CallableRepresentation::Prepared { identity, .. } => *identity,
@@ -762,19 +765,38 @@ impl CallableValue {
 
     #[cfg(test)]
     pub(in crate::runtime) fn prepared(identity: FunctionName, instance: Arc<crate::runtime::eval::PreparedCallable>) -> Self {
-        Self { representation: CallableRepresentation::Prepared { identity, instance, _generation: None } }
+        Self { representation: CallableRepresentation::Prepared { identity, logical_identity: identity, instance, _generation: None } }
     }
 
     pub(in crate::runtime) fn reprepare(&self, instance: Arc<crate::runtime::eval::PreparedCallable>) -> Self {
         let generation = match &self.representation {
             CallableRepresentation::Named { _generation, .. } | CallableRepresentation::Prepared { _generation, .. } => _generation.clone(),
         };
-        Self { representation: CallableRepresentation::Prepared { identity: self.identity(), instance, _generation: generation } }
+        Self { representation: CallableRepresentation::Prepared { identity: self.dispatch_identity(), logical_identity: self.logical_identity(), instance, _generation: generation } }
     }
 
-    pub(in crate::runtime) fn retain_module_generation(&mut self, generation: Arc<crate::runtime::eval::ModuleGeneration>) {
-        if let CallableRepresentation::Prepared { _generation, .. } = &mut self.representation {
+    fn logical_identity(&self) -> FunctionName {
+        match &self.representation {
+            CallableRepresentation::Named { identity, .. } => *identity,
+            CallableRepresentation::Prepared { logical_identity, .. } => *logical_identity,
+        }
+    }
+
+    pub(in crate::runtime) fn module_generation(&self) -> Option<&Arc<crate::runtime::eval::ModuleGeneration>> {
+        match &self.representation {
+            CallableRepresentation::Named { _generation, .. } | CallableRepresentation::Prepared { _generation, .. } => _generation.as_ref(),
+        }
+    }
+
+    pub(in crate::runtime) fn reprepare_with_identity(&self, identity: FunctionName, instance: Arc<crate::runtime::eval::PreparedCallable>) -> Self {
+        let generation = self.module_generation().cloned();
+        Self { representation: CallableRepresentation::Prepared { identity, logical_identity: self.logical_identity(), instance, _generation: generation } }
+    }
+
+    pub(in crate::runtime) fn retain_module_generation(&mut self, generation: Arc<crate::runtime::eval::ModuleGeneration>, identity: Option<FunctionName>) {
+        if let CallableRepresentation::Prepared { _generation, logical_identity, .. } = &mut self.representation {
             *_generation = Some(generation);
+            if let Some(identity) = identity { *logical_identity = identity; }
         }
     }
 
@@ -793,7 +815,7 @@ impl fmt::Debug for CallableValue {
 }
 
 impl PartialEq for CallableValue {
-    fn eq(&self, other: &Self) -> bool { self.kind() == other.kind() && self.identity() == other.identity() }
+    fn eq(&self, other: &Self) -> bool { self.kind() == other.kind() && self.logical_identity() == other.logical_identity() }
 }
 
 impl Eq for CallableValue {}

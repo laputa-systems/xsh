@@ -1448,6 +1448,19 @@ impl FullStore {
     }
 }
 
+#[derive(Default)]
+struct ExternalScopes(std::sync::OnceLock<Result<Arc<verify_schemes::VerifiedSchemeScopes>, IrVerifyError>>);
+
+impl Clone for ExternalScopes {
+    fn clone(&self) -> Self { Self::default() }
+}
+
+impl std::fmt::Debug for ExternalScopes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("ExternalScopes").field("initialized", &self.0.get().is_some()).finish()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(in crate::runtime::eval) struct FullProgram {
     store: FullStore,
@@ -1455,6 +1468,7 @@ pub(in crate::runtime::eval) struct FullProgram {
     sources: Arc<SourceMap>,
     symbols: crate::symbol::SymbolOwner,
     binding_namespace: u64,
+    external_scopes: ExternalScopes,
     function_definition_spans: Vec<Span>,
     /// The decoded headers, one slot per function, filled on first call.
     ///
@@ -1507,7 +1521,7 @@ struct PreparedGuardCall {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PreparedCallSource { EncodedInstantiation(u32), Materialization { instruction: u32, leaf: u32 } }
+enum PreparedCallSource { EncodedInstantiation(u32), Materialization { instruction: u32, leaf: u32 }, External }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PreparedGuardCallOrigin {
@@ -1836,6 +1850,46 @@ impl FullProgram {
             FullCallableContract::Ground(_) => Ok(false),
             FullCallableContract::Scheme(id) => self.store.scheme(id)?.is_quantified(&self.store),
         }
+    }
+
+    pub(in crate::runtime::eval) fn external_invocation(
+        &self, target: usize, instance: &crate::sema::schemes::CallInstantiation,
+        expected: &crate::sema::types::TypedCallable,
+    ) -> Result<Option<PreparedInvocationBindings>, IrVerifyError> {
+        self.symbols.with_current(|| self.external_invocation_with_owner(target, instance, expected))
+    }
+
+    fn external_invocation_with_owner(
+        &self, target: usize, instance: &crate::sema::schemes::CallInstantiation,
+        expected: &crate::sema::types::TypedCallable,
+    ) -> Result<Option<PreparedInvocationBindings>, IrVerifyError> {
+        let scopes = self.external_scopes.0.get_or_init(|| verify_schemes::prepare_tables(&self.store).map(Arc::new))
+            .as_ref().map_err(Clone::clone)?;
+        let mut builder = FullBuilder { store: self.store.clone(), ..FullBuilder::default() };
+        let encoded = builder.encode_instantiation(instance).map_err(|_| IrVerifyError::new("external callable evidence cannot be encoded"))?;
+        let (substitution, actual) = verify_schemes::verify_external_invocation(scopes, &builder.store, target, &encoded)?;
+        if expected.mismatch(actual.kind, &actual.sig, true).is_some() { return Ok(None); }
+        let temporary = FullProgram {
+            store: builder.store,
+            statement_spans: Arc::clone(&self.statement_spans),
+            sources: Arc::clone(&self.sources),
+            symbols: self.symbols.clone(),
+            binding_namespace: self.binding_namespace,
+            external_scopes: self.external_scopes.clone(),
+            function_definition_spans: self.function_definition_spans.clone(),
+            headers: (0..self.headers.len()).map(|_| std::sync::OnceLock::new()).collect(),
+            identities: std::sync::OnceLock::new(),
+        };
+        let mut budget = verify_schemes::SchemeInstantiationBudget::new(&temporary.store);
+        let caller = PreparedInvocationBindings::default();
+        let mut layouts = temporary.invocation_layouts(encoded.application_bindings, &caller, &mut budget)?;
+        let FullCallableContract::Scheme(owner) = temporary.store.functions[target].contract else { return Err(IrVerifyError::new("external callable target has no scheme")); };
+        let scheme = temporary.store.scheme(owner)?;
+        let guards = scheme.guards.bounds(temporary.store.scheme_guards.len()).ok_or_else(|| IrVerifyError::new("external guards are invalid"))?;
+        let substitution = Arc::new(substitution);
+        layouts.guards = temporary.prepare_physical_guards(owner, &temporary.store.scheme_guards[guards], IR_NONE,
+            encoded.guard_bindings, Arc::clone(&substitution), &caller, PreparedCallSource::External, &mut budget)?;
+        Ok(Some(PreparedInvocationBindings { substitution, layouts: Arc::new(layouts) }))
     }
 
     pub(in crate::runtime::eval) fn invocation_applications(
@@ -4536,6 +4590,7 @@ impl FullBuilder {
             sources,
             symbols,
             binding_namespace: FullProgram::fresh_binding_namespace(),
+            external_scopes: ExternalScopes::default(),
             function_definition_spans: self.function_definition_spans,
             headers,
             identities: std::sync::OnceLock::new(),
@@ -57796,6 +57851,7 @@ let rejected = captured(stopped)
             sources: Arc::new(sources),
             symbols: crate::symbol::SymbolOwner::new(),
             binding_namespace: FullProgram::fresh_binding_namespace(),
+            external_scopes: ExternalScopes::default(),
             function_definition_spans: Vec::new(),
             headers: Vec::new(),
             identities: std::sync::OnceLock::new(),

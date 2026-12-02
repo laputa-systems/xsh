@@ -3440,6 +3440,22 @@ pure other(payload) { payload }
     }
 
     #[test]
+    fn external_invocation_rejects_forged_owner_operation() {
+        let program = prepare("pure twice(value) { value + value }\nlet result = twice(7)\n");
+        let target = program.store.functions.iter().position(|function| program.store.string(function.name).is_ok_and(|name| name == "twice"))
+            .expect("checked owner function");
+        let instance = program.store.call_instantiations.iter().find(|instance| instance.arguments.operation_bindings.len != 0)
+            .expect("checked owner invocation").arguments;
+        let scopes = super::super::prepare_tables(&program.store).expect("verified owner scopes");
+        super::super::verify_external_invocation(&scopes, &program.store, target, &instance)
+            .expect("checked owner operation verifies");
+        let mut forged = program.store.clone();
+        let operation = instance.operation_bindings.start as usize;
+        forged.call_operation_bindings[operation] = super::super::super::schemes::FullOperationBinding::Forwarded(0);
+        assert!(super::super::verify_external_invocation(&scopes, &forged, target, &instance).is_err());
+    }
+
+    #[test]
     fn materialized_named_callable_values_require_owned_instances_and_targets() {
         let program = prepare("pure identity(payload) { payload }\npure other(payload) { [payload] }\nproc keep(action, value) { let _ = action(value); value }\nproc relay(value) { let wrapped = Ok(value); keep(identity, wrapped) }\n");
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "relay").unwrap();
