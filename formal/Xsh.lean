@@ -223,6 +223,7 @@ import Xsh.Semantics.Connected.SafetyDerivedInvocation
 import Xsh.Semantics.Connected.SourceEntryCertificate
 import Xsh.Semantics.Connected.AuthenticatedSourceMembership
 import Xsh.Semantics.Connected.SourceGroundingObstacle
+import Xsh.Semantics.Connected.SourceStorageGrounding
 import Xsh.Semantics.Connected.SafetyDerivedInvocationFixture
 import Xsh.Typing.Connected.ExpectedConstructors
 import Xsh.Conformance.Connected.RawResult
