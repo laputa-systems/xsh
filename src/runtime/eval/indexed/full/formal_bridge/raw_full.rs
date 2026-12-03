@@ -26,6 +26,7 @@ macro_rules! raw_full_rows {
                     $($field,)*
                     semantic,
                     in_place: std::sync::OnceLock::new(),
+                    scalar_calls: std::sync::OnceLock::new(),
                 };
                 (store, symbols)
             }
