@@ -210,7 +210,7 @@ fn structural_contract_type(ty: &Type, wire_enums: &PreparedWireEnums) -> bool {
     match ty {
         Type::Callable(_) => true,
         Type::List(item) | Type::Optional(item) => structural_contract_type(item, wire_enums),
-        Type::Map(key, value) | Type::Result(key, value) => structural_contract_type(key, wire_enums) && structural_contract_type(value, wire_enums),
+        Type::Map(key, value) => structural_contract_type(key, wire_enums) && structural_contract_type(value, wire_enums),
         Type::Record(fields) => fields.values().all(|field| structural_contract_type(field, wire_enums)),
         _ => structural_storage_type(ty, wire_enums),
     }
