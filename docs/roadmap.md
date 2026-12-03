@@ -118,6 +118,23 @@ Profiler JSON output now streams as it is encoded and borrows repeated labels fr
 
 At distribution revision `389b6ab57`, fresh-process median wall times against the campaign baseline were 4.01 versus 3.96 ms for the minimal script and 529 versus 535 ms for PM help. Catalog took 1.60 versus 1.81 s and the offline world plan 4.40 versus 4.56 s. Each of the seven measured plans and the first plan matched the original bytes. On the three large bulk cases, paired XSH/Python wall ratios were 1.67 for `wc`, 17.72 for numeric sort and 275.37 for AWK. XSH took 0.56 times the native utility's time on large `wc`. On eight physical cores, median SHA-256 speedup was 3.27× for uniform 16 MiB files, 0.98× for small files and 1.01× with a skewed input. The host was busy before and after the run.
 
+The December 3 serialized shipping window compared fixed baseline `b3f867c5d`, previous distribution `389b6ab57`, and `0c12ff681` with shared arguments, ordered record reads and static name lookup. Laputa `caabb670` used the frozen x86-64 seed. The offline world plan and stdout matched the original bytes. These are fresh-process median elapsed times on core 12. Minimal and help have 101 repetitions, the other rows seven. RSS is the median of three separate process measurements. Host readiness reported contention at both ends.
+
+| Workload | Fixed baseline (ms) | Previous shipping (ms) | Candidate (ms) | Candidate RSS (MiB) |
+|---|---:|---:|---:|---:|
+| Minimal script | 4.03 | 3.71 | 3.23 | 16.9 |
+| PM help | 474 | 477 | 474 | 100.2 |
+| Catalog | 729 | 582 | 585 | 91.4 |
+| World plan | 4,277 | 4,032 | 3,823 | 116.8 |
+| Arithmetic helper | 1,143 | 410 | 383 | 21.1 |
+| Inline arithmetic | 357 | 356 | 362 | 19.8 |
+| Typed JSON, 2,048 records | 35.17 | 34.43 | 35.09 | 22.3 |
+| Traversal, 256 files | 14.43 | 14.36 | 14.51 | 22.6 |
+| Process launches, medium | 30.91 | 29.90 | 26.94 | 20.7 |
+| Named line count, 16 MiB | 66.48 | 66.09 | 58.72 | 28.8 |
+
+The 16,384-record aggregation took 207 ms in direct XSH, 35 ms in direct Python, 10.97 s in XSH-hosted AWK, and 31 ms in the BusyBox 1.38.0 AWK applet. All four read the same bytes and passed the same oracle on every run. All three input sizes and the CPU and elapsed distributions are in the checkpoint commit. On cores 8–15, balanced 16 MiB file hashes scaled 4.03× across eight workers. Small and skewed controls both measured 1.00×. The 3× application latency and 6× balanced scaling targets remain open in this window.
+
 At `f8d73d5e4`, calls share script arguments and reuse the checked element type of each immutable argument list. In 4,096 calls with 128 words, a formatting helper used 53.6% of its prior CPU and its execution allocation traffic fell from 18.51 to 1.74 MB. A helper reading `args.len()` used 54.4% and allocated 0.58 MB, down from 17.51 MB. Managed execution peak rose about 4.5 KB for both. At zero words the five paired CPU trials showed no clear change. All 132 integrated module, script-path, trace, CLI, argument and signal checks passed, alongside 43 forced-frame checks. The five world-plan pairs produced identical plan bytes and the 92-package catalog matched throughout.
 
 Reproduce the helper and parallel cases with `python3 -B -m dev.performance.abstraction --repeats 5 --size 200000 --xsh XSH --xsht XSHT` and `taskset -c 0-7 python3 -B -m dev.performance.par_map --artifact-hashes uniform --repeats 7 --xsh XSH`. Repeat with the small and skewed shapes. For AWK attribution generate `core-awk-medium` with `dev.performance.core_cases.prepare_case`, set `XSH_MODULE_PATH` to the selected revision's core directory, and run `xsht profile --quiet --json REPORT` with the generated workload's script and arguments. Compare the `input` site with 6,144 calls. For catalog and plan memory run `xsht runtime-stats` with the same arguments as `bench/catalog.xsh` and `pm.xsh -- repo plan --repo . --all --target x86_64-linux-musl --output PLAN` from the Laputa root. The standalone process RSS check uses `/usr/bin/time -v` around the corresponding xsh command.
