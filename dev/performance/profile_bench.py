@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 
 from bench.consolidation import fixtures as fixture_data
-from dev.performance import core_bench, core_cases, m1, workloads
+from dev.performance import check, core_bench, core_cases, m1, workloads
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -23,7 +23,7 @@ def frozen_names() -> tuple[str, ...]:
 
 def profile_report(path: Path, allow_empty: bool) -> dict[str, str | int]:
     try:
-        report = json.loads(path.read_text())
+        report = check.read_json(path)
     except (OSError, ValueError) as error:
         raise ValueError(f'invalid profile report: {error}') from error
     completeness = report.get('completeness') if isinstance(report, dict) else None
@@ -105,6 +105,8 @@ def main(argv: list[str] | None = None) -> int:
     scratch.mkdir(parents=True, exist_ok=True)
     source_root = args.source_root.resolve()
     results = {}
+    if args.json:
+        core_bench.write_json(args.json, results)
     if args.laputa:
         laputa = args.laputa.resolve()
         os.environ['XSH_MODULE_PATH'] = f'{laputa}:{source_root}/core'
