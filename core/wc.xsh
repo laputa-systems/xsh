@@ -76,6 +76,7 @@ pure byte_text(count: ByteCount) -> Str {
 }
 
 type Counts = {lines: Int, words: Int, chars: Int, bytes: ByteCount, longest: Int}
+type ChunkCounts = {counts: Counts, failure: Error?}
 type InputResult = {counts: Counts, output: Str, diagnostic: Str?, name_failure: Error?, flush: Bool}
 type WcState = {total: Counts, output: Str, seen: Int, failed: Bool}
 
@@ -265,6 +266,60 @@ pure count_data(data: Bytes, shown: Shown, posix: Bool, utf8: Bool) -> Counts {
   counts
 }
 
+# Only additive counts use chunks. Words, UTF-8 characters, and display
+# widths need context across chunk boundaries.
+proc count_chunks(shown: Shown, fd: Int?, chunk_size: Int) [fs, io, error] -> ChunkCounts {
+  var size = byte_count(0)
+  var lines = 0
+  var chars = 0
+  var failure = null
+
+  loop {
+    let result = if fd == null { io.stdin_read(chunk_size) } else { unix.read_fd(fd, chunk_size) }
+    match result {
+      Ok(chunk) => {
+        break when chunk.is_empty()
+        size = add_bytes(size, byte_count(chunk.len()))
+        if shown.lines { lines += newline_count(chunk) }
+        if shown.chars { chars += chunk.len() }
+      }
+      Err(read_failure) => {
+        failure = read_failure
+        break
+      }
+    }
+  }
+
+  {counts: {lines: lines, words: 0, chars: chars, bytes: size, longest: 0}, failure: failure}
+}
+
+proc open_count_input(source: Path) [fs, io, error] -> Result[Int] {
+  loop {
+    let opened = unix.open_fd(source, nonblock: false)
+    if let Err(failure) = opened { continue when gnu.errno(failure) == 4 }
+    return opened
+  }
+}
+
+proc count_named(source: Path, shown: Shown, posix: Bool, utf8: Bool, additive: Bool) [fs, io, error] -> Result[Counts] {
+  if additive {
+    if let Ok(entry) = fs.stat(source, follow_symlinks: true) {
+      # The raw descriptor opener prevents acquiring a controlling terminal.
+      # Preserve the existing Path read semantics for character devices.
+      if entry.kind != "char" {
+        let chunk_size = if entry.kind == "file" and entry.size >= 4 * MEBIBYTE { MEBIBYTE } else { operand_io.CHUNK }
+        let fd = open_count_input(source)?
+        defer { unix.close_fd(fd) }
+        let result = count_chunks(shown, fd, chunk_size)
+        if let failure = result.failure { return Err(failure) }
+        return Ok(result.counts)
+      }
+    }
+  }
+
+  Ok(count_data(source.read_bytes()?, shown, posix, utf8))
+}
+
 pure add_counts(left: Counts, right: Counts) -> Counts {
   {
     lines: left.lines + right.lines,
@@ -386,30 +441,12 @@ proc count_input(
   var data = b""
   var read_error = null
   var counted: Counts? = null
+  let additive = ! shown.words and ! shown.longest and (! shown.chars or ! utf8)
 
-  if input.stdin and ! shown.words and ! shown.longest and (! shown.chars or ! utf8) {
-    var stdin_size = byte_count(0)
-    var lines = 0
-    var chars = 0
-
-    loop {
-      match io.stdin_read(operand_io.CHUNK) {
-        Ok(chunk) => {
-          break when chunk.is_empty()
-          stdin_size = add_bytes(stdin_size, byte_count(chunk.len()))
-          if shown.lines { lines += newline_count(chunk) }
-          if shown.chars { chars += chunk.len() }
-        }
-        Err(failure) => {
-          read_error = gnu.strerror(failure)
-          break
-        }
-      }
-    }
-
-    counted = if read_error != null and ! only_bytes { zero } else {
-      {lines: lines, words: 0, chars: chars, bytes: stdin_size, longest: 0}
-    }
+  if input.stdin and additive {
+    let result = count_chunks(shown, null, operand_io.CHUNK)
+    if let failure = result.failure { read_error = gnu.strerror(failure) }
+    counted = if read_error != null and ! only_bytes { zero } else { result.counts }
   } else if input.stdin {
     match io.stdin_bytes() {
       Ok(read) => data = read
@@ -425,8 +462,8 @@ proc count_input(
     }
 
     if counted == null {
-      match input.path.read_bytes() {
-        Ok(read) => data = read
+      match count_named(input.path, shown, posix, utf8, additive) {
+        Ok(counts) => counted = counts
         Err(failure) => {
           if gnu.errno(failure) == 21 {
             read_error = gnu.strerror(failure)
