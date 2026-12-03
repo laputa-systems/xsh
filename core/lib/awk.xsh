@@ -2180,19 +2180,34 @@ pure leaf_blocks(keys: List[Str]) -> List[Bool] {
   }
   stays
 }
-# The subscripts of a table in GNU awk's for-in order.
-pure array_order(table: Table) -> List[Str] {
-  return [] when table.cells.is_empty()
+type Subscripts = {keys: List[Str], seqs: List[Int]}
+
+# Growth events still refer to the original insertion numbers. Collect only
+# the live numbers when deletions have left most of that range empty.
+pure insertion_order(table: Table) -> Subscripts {
+  if table.next / table.cells.len() >= 8 {
+    let live = [{key: key, seq: table.cells[key].seq} for key in table.cells.keys()] |> sort-by .seq
+    return {keys: [item.key for item in live], seqs: [item.seq for item in live]}
+  }
   var slots: List[Str] = ["" for _ in range(table.next)]
   var present: List[Bool] = [false for _ in range(table.next)]
   for key in table.cells.keys() {
-    let seq = (table.cells.get(key) ?? Cell(Empty, 0)).seq
+    let seq = table.cells[key].seq
     slots[seq] = key
     present[seq] = true
   }
   var keys = []
   var seqs = []
   for at in range(table.next) { if present[at] { keys += [slots[at]]; seqs += [at] } }
+  {keys: keys, seqs: seqs}
+}
+
+# The subscripts of a table in GNU awk's for-in order.
+pure array_order(table: Table) -> List[Str] {
+  return [] when table.cells.is_empty()
+  let ordered = insertion_order(table)
+  let keys = ordered.keys
+  let seqs = ordered.seqs
   let events: List[Int]? = if table.size > 0 { table.growths } else { null }
   return string_order(keys, seqs, events) when table.kind == 3
   var strings = []

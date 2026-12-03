@@ -120,6 +120,42 @@ test test_awk_assignment_evaluates_array_index_once { |ctx|
   assert output == "3 1 4\n"
 }
 
+test test_awk_sparse_array_order_after_deletions { |ctx|
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""
+    function key(i, kind) {
+      if (kind == 1) return "item-" i
+      if (kind == 2) return -i
+      return i
+    }
+    function probe(a, kind, i, k, sum) {
+      for (i=1; i<=160; i++) a[key(i,kind)]=i
+      for (i=1; i<=160; i++) if (i%39!=0) delete a[key(i,kind)]
+      for (i=161; i<=210; i++) {
+        a[key(i,kind)]=i
+        if (i%13!=0) delete a[key(i,kind)]
+      }
+      a[""]=400; a["01"]=500; a[0]=600; a["0"]=601
+      delete a[key(78,kind)]
+      a[key(78,kind)]=700
+      for (k in a) { printf "<%s> ", k; sum+=a[k] }
+      printf "|%d:%d\n", length(a),sum
+      delete a
+      a["reset"]=1
+      for(k in a) print k,a[k]
+    }
+    BEGIN { probe(s,1); probe(n,2); probe(p,3) }
+  """
+  assert output.split("\n") == [
+    "<> <item-208> <item-117> <0> <item-156> <item-195> <item-39> <01> <item-78> <item-182> <item-169> |11:3267",
+    "reset 1",
+    "<> <01> <0> <-39> <-117> <-208> <-195> <-156> <-169> <-182> <-78> |11:3267",
+    "reset 1",
+    "<> <01> <0> <39> <78> <117> <156> <169> <182> <195> <208> |11:3267",
+    "reset 1",
+    "",
+  ]
+}
+
 test test_awk_numeric_conversion_formats { |ctx|
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""BEGIN { CONVFMT="%.2f"; OFMT="%.3f"; n=1/3; print n, n ""; printf "%s\n", n }"""
   assert output == "0.333 0.33\n0.33\n"
