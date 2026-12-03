@@ -3599,8 +3599,16 @@ pure record_fields(record: Str, globals: Map[Scalar], mode: Int, separator: Str,
   Ok([RawField(text) for text in pieces])
 }
 # Subscripts on the stack joined with SUBSEP.
-pure subscript_key(stack: List[Scalar], top: Int, count: Int, separator: Str, conversion: Str) -> Result[Str] {
-  return scalar_text(stack[top - 1], conversion) when count == 1
+pure subscript_key(stack: List[Scalar], top: Int, count: Int, globals: Map[Scalar]) -> Result[Str] {
+  if count == 1 {
+    let value = stack[top - 1]
+    return match value {
+      String(content) | Input(content, _) => Ok(content)
+      else => scalar_text(value, plain_text(globals.get("CONVFMT") ?? Empty)?)
+    }
+  }
+  let separator = plain_text(globals.get("SUBSEP") ?? Empty)?
+  let conversion = plain_text(globals.get("CONVFMT") ?? Empty)?
   let pieces = collect {
     for at in range(top - count, top) { yield scalar_text(stack[at], conversion)? }
   }
@@ -3630,8 +3638,6 @@ pure array_target(array: Str, variable_name: Str, parameter: Bool, key: Str, use
 }
 # top is the stack height with any value to store already removed.
 pure resolve_target(spot: Spot, stack: List[Scalar], top: Int, globals: Map[Scalar], arrays: Map[Table], slots: List[Scalar], aliases: List[Str], fields: List[RecordField], record: Str) -> Result[Target] {
-  let separator = plain_text(globals.get("SUBSEP") ?? Empty)?
-  let conversion = plain_text(globals.get("CONVFMT") ?? Empty)?
   match spot {
     SpotGlobal(variable_name) => {
       if variable_name in arrays { return Err(fatal_error(f"attempt to use array `{variable_name}' in a scalar context")) }
@@ -3654,11 +3660,11 @@ pure resolve_target(spot: Spot, stack: List[Scalar], top: Int, globals: Map[Scal
       Ok({kind: 4, name: "", slot: index, key: "", used: 1, current: current})
     }
     SpotRecord => Ok({kind: 6, name: "", slot: 0, key: "", used: 0, current: Input(record, null)})
-    SpotIndexGlobal(variable_name, count) => array_target(variable_name, variable_name, false, subscript_key(stack, top, count, separator, conversion)?, count, arrays, globals)
+    SpotIndexGlobal(variable_name, count) => array_target(variable_name, variable_name, false, subscript_key(stack, top, count, globals)?, count, arrays, globals)
     SpotIndexLocal(slot, variable_name, count) => {
       let array = aliases[slot]
       return Err(scalar_as_array(variable_name, true)) when array == "" or slots[slot] != Empty
-      array_target(array, variable_name, true, subscript_key(stack, top, count, separator, conversion)?, count, arrays, globals)
+      array_target(array, variable_name, true, subscript_key(stack, top, count, globals)?, count, arrays, globals)
     }
     SpotNone => Ok({kind: 7, name: "", slot: 0, key: "", used: 0, current: Empty})
   }
@@ -3826,7 +3832,7 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
           produced = true
         }
         OpLoadIndexGlobal(variable_name, count) => {
-          let key = subscript_key(stack, sp, count, plain_text(globals.get("SUBSEP") ?? Empty)?, plain_text(globals.get("CONVFMT") ?? Empty)?)?
+          let key = subscript_key(stack, sp, count, globals)?
           sp -= count
           if variable_name in globals { Err(scalar_as_array(variable_name, false))? }
           if variable_name not in arrays { arrays[variable_name] = empty_table() }
@@ -3841,7 +3847,7 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
           produced = true
         }
         OpLoadIndexLocal(slot, variable_name, count) => {
-          let key = subscript_key(stack, sp, count, plain_text(globals.get("SUBSEP") ?? Empty)?, plain_text(globals.get("CONVFMT") ?? Empty)?)?
+          let key = subscript_key(stack, sp, count, globals)?
           sp -= count
           let array = aliases[slot]
           if array == "" or slots[slot] != Empty { Err(scalar_as_array(variable_name, true))? }
