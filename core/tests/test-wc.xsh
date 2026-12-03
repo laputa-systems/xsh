@@ -176,6 +176,21 @@ test test_wc_files0_from { |ctx|
   assert missing.stderr == "wc: cannot open 'nope' for reading: No such file or directory\n", missing.stderr
 }
 
+test test_wc_accepts_eof_from_a_named_pipe { |ctx|
+  let root = test.temp_dir(ctx, name: "wc-empty-fifo")?
+  fs.mkfifo(fp"{root}/input", mode: 384)
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let reader = process.command_argv(
+    "sh",
+    ["sh", "-c", r""": > input & exec "$1" "$2" -l input""", "sh", ctx.xsh_bin, fp"{ctx.core_dir}/wc.xsh"],
+    cwd: root, stdout: out, stderr: err, timeout: 5s,
+  )
+  assert process.run(reader)?.exited_with(0), err.read_text()?
+  assert out.read_text()? == "0 input\n"
+  assert err.read_text()? == ""
+}
+
 test test_wc_files0_processes_each_name_before_list_eof { |ctx|
   let root = test.temp_dir(ctx, name: "wc-progressive-files0")?
   fp"{root}/a".write("one two\n")
