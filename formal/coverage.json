@@ -123,7 +123,7 @@
         "ExprFunctionRef=29|BuildExprRow:ExprView:Expr|FunctionRef(function:tokens:[\"FunctionName\"],kind:tokens:[\"CallableKind\"])|tokens:[\"0\"]|Scheduled|FrameApply",
         "ExprPathFrom=30|BuildExprRow:ExprView:Expr|PathFrom(value:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Scheduled|FrameApply",
         "ExprParam=31|BuildExprRow:ExprView:Expr|Param(slot:tokens:[\"usize\"])|tokens:[\"0\"]|Operands|FrameApply:EagerAtom",
-        "ExprBinary=33|BuildExprRow:ExprView:Expr|Binary(op:tokens:[\"BinaryOp\"],left:tokens:[\"BuildExprId\"],right:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Scheduled|FrameControl",
+        "ExprBinary=33|BuildExprRow:ExprView:Expr|Binary(op:tokens:[\"BinaryOp\"],left:tokens:[\"BuildExprId\"],right:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Operands|FrameControl",
         "ExprIf=34|BuildExprRow:ExprView:Expr|IfExpr(branches:tokens:[\"Vec\",\"<\",\"(\",\"BuildExprId\",\",\",\"BuildExprId\",\")\",\">\"],else_value:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Operands|FrameControl",
         "ExprPatternIf=35|BuildExprRow:ExprView:Expr|PatternIf(branches:tokens:[\"Vec\",\"<\",\"(\",\"BuildExprId\",\",\",\"BuildExprId\",\",\",\"Vec\",\"<\",\"usize\",\">\",\")\",\">\"],else_value:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Scheduled|FrameControl",
         "ExprMatch=36|BuildExprRow:ExprView:Expr|MatchExpr(value:tokens:[\"BuildExprId\"],arms:tokens:[\"Vec\",\"<\",\"(\",\"BuildPatternId\",\",\",\"Option\",\"<\",\"BuildExprId\",\">\",\",\",\"BuildExprId\",\")\",\">\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Operands|FrameControl",

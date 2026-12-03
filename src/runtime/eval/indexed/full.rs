@@ -8300,11 +8300,15 @@ impl<'a> FullDecoder<'a> {
                 let schema::ExprView::Index { index: operand, .. } = self.expression_view(index)? else { unreachable!() };
                 matches!(operand, crate::runtime::eval::IndexOperand::NegativeLiteral(_)) || self.store.sealed_operation_site(self.owner, index as u32)?.is_some()
             } else { false };
+            let scheduled_binary = tag == FullTag::ExprBinary && !matches!(
+                self.expression_view(index)?,
+                schema::ExprView::Binary { op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem, .. }
+            );
             let class = if tag == FullTag::ExprParam
                 && self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok()
                 || tag == FullTag::ExprField && (self.store.wrapper_site(self.owner, index as u32)?.is_some()
                     || self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok())
-                || binding_dependent_value || binding_dependent_index
+                || binding_dependent_value || binding_dependent_index || scheduled_binary
             { schema::InPlaceClass::Scheduled } else { tag.in_place_class() };
             proof.borrow_mut().enter(index, tag.kind(), class);
         }
@@ -38568,6 +38572,8 @@ pure selected() -> Path {
         let source = r#"
 pure leaf() -> Int { return 7 }
 pure sum(left: Int, right: Int) -> Int { return left + right }
+pure with_call(value: Int) -> Int { return leaf() - value * 2 }
+pure short_circuit(left: Bool, right: Bool) -> Bool { return left and right }
 pure selected(flag: Bool) -> Int { return if flag { 1 } else { 2 } }
 pure selected_call(flag: Bool) -> Int { return if flag { leaf() } else { 2 } }
 pure aggregate() -> List[Int] { return [leaf(), 3] }
@@ -38591,7 +38597,15 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, else => 12 } }
             .any(|instruction| marks[instruction]));
         let binary = function_instruction_indices(&program, "sum", FullTag::ExprBinary);
         assert_eq!(binary.len(), 1);
-        assert!(!marks[binary[0]]);
+        assert!(marks[binary[0]]);
+        let call_marks = function_instruction_indices(&program, "with_call", FullTag::ExprBinary)
+            .into_iter()
+            .map(|instruction| marks[instruction])
+            .collect::<Vec<_>>();
+        assert_eq!(call_marks, [true, false]);
+        let short_circuit = function_instruction_indices(&program, "short_circuit", FullTag::ExprBinary);
+        assert_eq!(short_circuit.len(), 1);
+        assert!(!marks[short_circuit[0]]);
         let matched = function_instruction_indices(&program, "matched", FullTag::ExprMatch);
         assert_eq!(matched.len(), 1);
         assert!(marks[matched[0]]);
@@ -38600,6 +38614,8 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, else => 12 } }
         evaluator.indexed_program = Some(Arc::clone(&program));
         for (name, arguments, expected) in [
             ("sum", vec![Value::Int(4), Value::Int(5)], Value::Int(9)),
+            ("with_call", vec![Value::Int(5)], Value::Int(-3)),
+            ("short_circuit", vec![Value::Bool(true), Value::Bool(false)], Value::Bool(false)),
             ("selected", vec![Value::Bool(true)], Value::Int(1)),
             ("selected", vec![Value::Bool(false)], Value::Int(2)),
             ("matched", vec![Value::Int(1)], Value::Int(11)),
