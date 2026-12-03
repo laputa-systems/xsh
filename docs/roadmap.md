@@ -93,6 +93,14 @@ Reproduce the helper and parallel cases with `python3 -B -m dev.performance.abst
 
 For the first combined pinned distribution (`e2307d9ac` versus `b3f867c5d`), five interleaved process pairs per case verified the original 15 core outputs, exit statuses and working-directory effects. Median paired candidate/baseline CPU ratios for small, medium and large inputs were wc 0.932/0.868/0.685, sort 1.001/0.934/0.760, AWK 0.877/0.712/0.671, traversal 0.976/1.023/0.923, and JSON 0.945/0.938/0.945. Contention was substantial. Large AWK ranged from 0.605 to 1.112. Use the per-case spreads in this checkpoint's commit for comparisons. The baseline and candidate must each use their matching core sources.
 
+At `04abeda74`, sorting records with fields already in name order stopped
+allocating temporary field vectors for each comparison. On the 16,384-row
+numeric sort, `sort_records` made 901,380 allocations, down from 1,404,354.
+Whole-process user instructions fell from 3.577 billion to 3.462 billion
+across five paired runs (3.22%). Wide and nested record workloads showed
+larger instruction reductions. Mixed and unordered internal records passed the
+ordering oracle. Timing on the reference host was inconclusive.
+
 Two supplemental workloads exposed gains that the registered cases do not exercise. At `e9841fb00`, ASCII `wc -w` used 12.88× less CPU for 49,152 bytes and 32.81× less for 196,608 bytes (five alternating pairs). The 49,152-byte case allocated 67,796 bytes in `count_data`, down from 13,834,844. At `6589271a0`, classifying AWK fields on first read cut median paired CPU by 13%, 26% and 36% across 256, 2,048 and 8,192 selective 64-column records. The 512-row all-field control had a 9% higher median within a wide spread. Commits `e9841fb00` and `3e2111674` give the fixtures and oracles.
 
 In the offline world plan, a four-worker prototype for per-package input fingerprints produced identical plan bytes but increased median CPU from 2.99 to 3.32 s. Paired wall ratios ranged from 0.805 to 1.028. Of 128,238,539 file bytes hashed in 1,372 calls, repeated paths accounted for only 68,310 bytes. Further catalog work targets repeated preparation of imported XSH code. A separate guard before escaping canonical fingerprint fields reduced allocations in that helper from 669,237 to 148,762 over 14,871 calls. Its five end-to-end world-plan CPU ratios ranged from 0.967 to 1.009, so the package manager retains the simpler encoder.

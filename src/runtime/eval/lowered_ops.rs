@@ -913,9 +913,70 @@ pub(super) fn compare_lowered_sort_keys(left: &LoweredValue, right: &LoweredValu
     }
 }
 
+enum OrderedRecordFields<'a> {
+    Map(std::collections::btree_map::Iter<'a, Arc<str>, LoweredValue>),
+    Vec(std::slice::Iter<'a, (Name, LoweredValue)>),
+}
+
+enum OrderedRecordName<'a> {
+    Text(&'a str),
+    Name(Name),
+}
+
+impl OrderedRecordName<'_> {
+    fn compare(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Text(left), Self::Text(right)) => left.cmp(right),
+            (Self::Name(left), Self::Name(right)) => left.cmp(right),
+            (Self::Text(left), Self::Name(right)) => right.with_str(|text| left.cmp(&text)),
+            (Self::Name(left), Self::Text(right)) => left.with_str(|text| text.cmp(right)),
+        }
+    }
+}
+
+impl<'a> Iterator for OrderedRecordFields<'a> {
+    type Item = (OrderedRecordName<'a>, &'a LoweredValue);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Map(fields) => fields.next().map(|(name, value)| (OrderedRecordName::Text(name), value)),
+            Self::Vec(fields) => fields.next().map(|(name, value)| (OrderedRecordName::Name(*name), value)),
+        }
+    }
+}
+
+fn ordered_record_fields(value: &LoweredValue) -> Option<OrderedRecordFields<'_>> {
+    match value {
+        LoweredValue::Record(fields) => Some(OrderedRecordFields::Map(fields.iter())),
+        LoweredValue::RecordVec(fields) if fields.windows(2).all(|pair| pair[0].0 <= pair[1].0) => {
+            Some(OrderedRecordFields::Vec(fields.iter()))
+        }
+        _ => None,
+    }
+}
+
 fn compare_lowered_record_keys(
     left: &LoweredValue, right: &LoweredValue, compare_fields: fn(&LoweredValue, &LoweredValue) -> Ordering,
 ) -> Ordering {
+    if let (Some(mut left), Some(mut right)) = (ordered_record_fields(left), ordered_record_fields(right)) {
+        loop {
+            match (left.next(), right.next()) {
+                (Some((left_name, left_value)), Some((right_name, right_value))) => {
+                    match left_name.compare(&right_name) {
+                        Ordering::Equal => {}
+                        ordering => return ordering,
+                    }
+                    match compare_fields(left_value, right_value) {
+                        Ordering::Equal => {}
+                        ordering => return ordering,
+                    }
+                }
+                (None, None) => return Ordering::Equal,
+                (None, Some(_)) => return Ordering::Less,
+                (Some(_), None) => return Ordering::Greater,
+            }
+        }
+    }
     let left_fields = lowered_record_sort_fields(left);
     let right_fields = lowered_record_sort_fields(right);
     for (left_field, right_field) in left_fields.iter().zip(right_fields.iter()) {
@@ -3267,6 +3328,52 @@ mod record_update_tests {
             right = LoweredValue::RecordVec(Arc::new(vec![(a, right), (c, LoweredValue::Int(3)), (b, LoweredValue::Int(2))]));
         }
         assert!(super::super::lowered_values_semantically_equal(&left, &right));
+    }
+
+    #[test]
+    fn record_order_handles_representations_duplicates_and_extrema() {
+        use std::cmp::Ordering;
+        use std::collections::BTreeMap;
+        use crate::runtime::value::FloatValue;
+
+        let symbols = crate::symbol::SymbolOwner::new();
+        let _symbols = symbols.enter();
+        let [a, b, z] = ["a", "b", "z"].map(Name::intern);
+        let map = LoweredValue::Record(Arc::new(BTreeMap::from([
+            (Arc::from("a"), LoweredValue::Int(1)),
+            (Arc::from("z"), LoweredValue::Int(2)),
+        ])));
+        let sorted = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(1)), (z, LoweredValue::Int(2))]));
+        let unsorted = LoweredValue::RecordVec(Arc::new(vec![(z, LoweredValue::Int(2)), (a, LoweredValue::Int(1))]));
+        let shorter = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(1))]));
+        let other_field = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(1)), (b, LoweredValue::Int(2))]));
+        let duplicate = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(1)), (a, LoweredValue::Int(3))]));
+        let duplicate_reverse = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(3)), (a, LoweredValue::Int(1))]));
+        for left in [&map, &sorted, &unsorted] {
+            for right in [&map, &sorted, &unsorted] {
+                assert_eq!(super::compare_lowered_sort_keys(left, right), Ordering::Equal);
+            }
+            assert_eq!(super::compare_lowered_sort_keys(&shorter, left), Ordering::Less);
+            assert_eq!(super::compare_lowered_sort_keys(&other_field, left), Ordering::Less);
+        }
+        assert_eq!(super::compare_lowered_sort_keys(&duplicate, &duplicate_reverse), Ordering::Less);
+        let dynamic_name = "temporary-ordered-record-λ";
+        let dynamic_map = LoweredValue::Record(Arc::new(BTreeMap::from([
+            (Arc::from(dynamic_name), LoweredValue::Int(1)),
+        ])));
+        let dynamic_vec = LoweredValue::RecordVec(Arc::new(vec![(Name::intern(dynamic_name), LoweredValue::Int(1))]));
+        assert_eq!(super::compare_lowered_sort_keys(&dynamic_map, &dynamic_vec), Ordering::Equal);
+        assert_eq!(super::compare_lowered_sort_keys(&dynamic_vec, &dynamic_map), Ordering::Equal);
+        let nested_a = LoweredValue::RecordVec(Arc::new(vec![(a, unsorted.clone())]));
+        let nested_b = LoweredValue::RecordVec(Arc::new(vec![(a, sorted.clone())]));
+        assert_eq!(super::compare_lowered_sort_keys(&nested_a, &nested_b), Ordering::Equal);
+        let span = Span::new(SourceId::new(0), 0, 1);
+        let nan = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Float(FloatValue::new(f64::NAN)))]));
+        assert!(super::validate_lowered_extrema_item(&nan, span).is_err());
+        let mismatch = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Bool(true))]));
+        assert!(super::validate_lowered_extrema_pair(&sorted, &mismatch, span).is_err());
+        assert!(super::validate_lowered_extrema_pair(&map, &unsorted, span).is_ok());
+        assert_eq!(super::compare_lowered_extrema(&nested_a, &nested_b), Ordering::Equal);
     }
 
     #[test]
