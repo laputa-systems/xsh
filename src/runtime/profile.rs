@@ -84,7 +84,7 @@ pub struct StageTiming { pub span: Span, pub path: Option<u32>, pub executions: 
 #[derive(Clone, Debug)]
 struct Frame {
     site: u32,
-    path: u32,
+    path: Option<u32>,
     start: Instant,
     child_ns: u64,
     blocked_ns: u64,
@@ -93,9 +93,20 @@ struct Frame {
     alloc_bytes: usize,
 }
 
+#[derive(Clone, Copy)]
+enum PathParent { Root, Recorded(u32), Omitted }
+
+impl PathParent {
+    fn from_frame(path: Option<u32>) -> Self {
+        path.map_or(Self::Omitted, Self::Recorded)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ProfileState {
     pub dropped: u64,
+    /// Calls whose complete stack path exceeded the per-evaluator path limit.
+    pub omitted_path_calls: u64,
     pub sites: Vec<SiteStats>,
     pub opaque: Vec<OpaqueRegion>,
     pub paths: Vec<StackPath>,
@@ -107,6 +118,37 @@ pub struct ProfileState {
 }
 
 impl ProfileState {
+    const PATH_LIMIT: usize = 32_768;
+
+    fn active_path(&self) -> PathParent {
+        self.stack.last().map_or(PathParent::Root, |frame| PathParent::from_frame(frame.path))
+    }
+
+    fn record_path(&mut self, parent: PathParent, site: u32, worker: bool, calls: u64) -> Option<u32> {
+        let parent = match parent {
+            PathParent::Root => None,
+            PathParent::Recorded(id) => Some(id),
+            PathParent::Omitted => return self.omit_path(calls),
+        };
+        let key = (parent, site, worker);
+        let id = if let Some(&id) = self.path_index.get(&key) { id } else {
+            if self.paths.len() >= Self::PATH_LIMIT { return self.omit_path(calls); }
+            let id = self.paths.len() as u32;
+            self.paths.push(StackPath { parent, site, calls: 0, exclusive_ns: 0, inclusive_ns: 0, worker });
+            self.path_index.insert(key, id);
+            id
+        };
+        let path = &mut self.paths[id as usize];
+        path.calls = path.calls.saturating_add(calls);
+        Some(id)
+    }
+
+    fn omit_path(&mut self, calls: u64) -> Option<u32> {
+        self.omitted_path_calls = self.omitted_path_calls.saturating_add(calls);
+        self.dropped = self.dropped.saturating_add(calls);
+        None
+    }
+
     pub fn finish(&mut self) {
         self.dropped = self.dropped.saturating_add(self.stack.len() as u64);
         for site in &mut self.sites { site.children.clear(); }
@@ -121,6 +163,7 @@ impl ProfileState {
 
     pub fn merge_worker(&mut self, worker: ProfileState, span: Span, wall_ns: u64) {
         self.dropped = self.dropped.saturating_add(worker.dropped).saturating_add(worker.stack.len() as u64);
+        self.omitted_path_calls = self.omitted_path_calls.saturating_add(worker.omitted_path_calls);
         let mut ids = Vec::with_capacity(worker.sites.len());
         for site in &worker.sites {
             let id = self.site_id(site.key.clone());
@@ -133,24 +176,20 @@ impl ProfileState {
             target.alloc_count = target.alloc_count.saturating_add(site.alloc_count);
             target.alloc_bytes = target.alloc_bytes.saturating_add(site.alloc_bytes);
         }
-        let root = self.stack.last().map(|frame| frame.path);
+        let root = self.active_path();
         let mut paths = Vec::with_capacity(worker.paths.len());
         for path in &worker.paths {
-            let site = ids[path.site as usize];
-            let parent = path.parent.map(|id| paths[id as usize]).or(root);
-            let id = if let Some(&id) = self.path_index.get(&(parent, site, true)) { id } else {
-                let id = self.paths.len() as u32;
-                self.paths.push(StackPath { parent, site, calls: 0, exclusive_ns: 0, inclusive_ns: 0, worker: true });
-                self.path_index.insert((parent, site, true), id);
-                id
-            };
-            self.paths[id as usize].calls = self.paths[id as usize].calls.saturating_add(path.calls);
-            self.paths[id as usize].exclusive_ns = self.paths[id as usize].exclusive_ns.saturating_add(path.exclusive_ns);
-            self.paths[id as usize].inclusive_ns = self.paths[id as usize].inclusive_ns.saturating_add(path.inclusive_ns);
+            let parent = path.parent.map_or(root, |id| PathParent::from_frame(paths[id as usize]));
+            let id = self.record_path(parent, ids[path.site as usize], true, path.calls);
+            if let Some(id) = id {
+                let target = &mut self.paths[id as usize];
+                target.exclusive_ns = target.exclusive_ns.saturating_add(path.exclusive_ns);
+                target.inclusive_ns = target.inclusive_ns.saturating_add(path.inclusive_ns);
+            }
             paths.push(id);
         }
         for mut stage in worker.stages {
-            stage.path = stage.path.map(|id| paths[id as usize]);
+            stage.path = stage.path.and_then(|id| paths[id as usize]);
             self.merge_stage(stage);
         }
         for region in worker.opaque {
@@ -163,7 +202,7 @@ impl ProfileState {
     }
 
     pub fn stage(&mut self, mut stage: StageTiming) {
-        stage.path = self.stack.last().map(|frame| frame.path);
+        stage.path = self.stack.last().and_then(|frame| frame.path);
         self.merge_stage(stage);
     }
 
@@ -204,15 +243,8 @@ impl ProfileState {
 
     fn enter_with_clock(&mut self, key: SiteKey, clock: impl FnOnce() -> Instant) {
         let site = self.site_id(key);
-        let parent = self.stack.last().map(|frame| frame.path);
-        let path = if let Some(&id) = self.path_index.get(&(parent, site, false)) { id } else {
-            let id = self.paths.len() as u32;
-            self.paths.push(StackPath { parent, site, calls: 0, exclusive_ns: 0, inclusive_ns: 0, worker: false });
-            self.path_index.insert((parent, site, false), id);
-            id
-        };
+        let path = self.record_path(self.active_path(), site, false, 1);
         self.sites[site as usize].calls += 1;
-        self.paths[path as usize].calls += 1;
         let alloc = crate::mem_track::snapshot();
         self.stack.push(Frame { site, path, start: clock(), child_ns: 0, blocked_ns: 0, child_blocked_ns: 0, alloc_count: alloc.alloc_count, alloc_bytes: alloc.alloc_bytes });
     }
@@ -232,8 +264,11 @@ impl ProfileState {
         site.blocked_ns = site.blocked_ns.saturating_add(frame.blocked_ns).saturating_add(frame.child_blocked_ns);
         site.alloc_count = site.alloc_count.saturating_add(alloc.alloc_count.saturating_sub(frame.alloc_count) as u64);
         site.alloc_bytes = site.alloc_bytes.saturating_add(alloc.alloc_bytes.saturating_sub(frame.alloc_bytes) as u64);
-        self.paths[frame.path as usize].inclusive_ns = self.paths[frame.path as usize].inclusive_ns.saturating_add(elapsed);
-        self.paths[frame.path as usize].exclusive_ns = self.paths[frame.path as usize].exclusive_ns.saturating_add(active);
+        if let Some(path) = frame.path {
+            let path = &mut self.paths[path as usize];
+            path.inclusive_ns = path.inclusive_ns.saturating_add(elapsed);
+            path.exclusive_ns = path.exclusive_ns.saturating_add(active);
+        }
         if let Some(parent) = self.stack.last_mut() {
             parent.child_ns = parent.child_ns.saturating_add(elapsed);
             parent.child_blocked_ns = parent.child_blocked_ns.saturating_add(frame.blocked_ns).saturating_add(frame.child_blocked_ns);
@@ -258,6 +293,36 @@ mod tests {
 
     fn key(kind: SiteKind) -> SiteKey {
         SiteKey { kind, definition: None, call_site: None, module: None, function_name: None }
+    }
+
+    #[test]
+    fn full_path_table_preserves_sites_and_never_reparents_omitted_calls() {
+        let span = Span::at(SourceId::new(0), 0);
+        let mut state = ProfileState::default();
+        let mut worker = ProfileState::default();
+        worker.enter(key(SiteKind::Pure));
+        worker.exit();
+        state.merge_worker(worker.clone(), span, 0);
+        for _ in 1..ProfileState::PATH_LIMIT {
+            state.enter(key(SiteKind::Proc));
+        }
+        state.enter(key(SiteKind::Pure));
+        state.merge_worker(worker.clone(), span, 0);
+        state.enter(key(SiteKind::Proc));
+        for _ in 0..=ProfileState::PATH_LIMIT { state.exit(); }
+        state.merge_worker(worker, span, 0);
+        state.enter(key(SiteKind::Proc));
+        state.exit();
+        state.finish();
+
+        assert_eq!(state.paths.len(), ProfileState::PATH_LIMIT);
+        assert_eq!(state.omitted_path_calls, 3);
+        assert_eq!(state.dropped, 3);
+        assert_eq!(state.sites[0].calls, 4);
+        assert_eq!(state.sites[1].calls, ProfileState::PATH_LIMIT as u64 + 1);
+        assert_eq!(state.paths.iter().filter(|p| p.parent.is_none()).count(), 2);
+        assert_eq!(state.paths[0].calls, 2);
+        assert_eq!(state.paths[1].calls, 2);
     }
 
     fn timed(state: &mut ProfileState, kind: SiteKind, sleep: std::time::Duration) {
@@ -393,7 +458,7 @@ mod tests {
                 ["finish", _] => { states[number(1) as usize].finish(); events += 1; }
                 ["seed", _, _] => {
                     let actor = number(1) as usize;
-                    let path = states[actor].stack.last().expect("seed requires an open frame").path as usize;
+                    let path = states[actor].stack.last().expect("seed requires an open frame").path.expect("seed requires a retained path") as usize;
                     states[actor].paths[path].inclusive_ns = number(2);
                     states[actor].paths[path].exclusive_ns = number(2);
                     events += 1;

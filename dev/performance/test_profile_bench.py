@@ -144,6 +144,12 @@ raise SystemExit(core_bench.cli(entry))
             with self.assertRaisesRegex(ValueError, 'incomplete'):
                 profile_bench.profile_report(path, True)
             report['completeness']['dropped'] = 0
+            for invalid in (1, None, False, -1):
+                report['completeness']['omitted_path_calls'] = invalid
+                path.write_text(json.dumps(report))
+                with self.assertRaisesRegex(ValueError, 'incomplete'):
+                    profile_bench.profile_report(path, True)
+            report['completeness']['omitted_path_calls'] = 0
             report['edges'] = [{'caller': 0, 'callee': 0, 'calls': 1}]
             path.write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError, 'call graph'):

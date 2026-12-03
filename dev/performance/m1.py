@@ -108,7 +108,7 @@ def profile_failures(report):
         return ['invalid opaque regions']
 
     dropped = completeness.get('dropped')
-    if not nonnegative_integer(dropped):
+    if not valid_drop_counts(completeness):
         failures.append('missing or invalid dropped record count')
     if report.get('complete') is True and dropped:
         failures.append(f'profile claims completeness after dropping {dropped} records')
@@ -129,6 +129,12 @@ def profile_failures(report):
 
 def nonnegative_integer(value: object) -> bool:
     return type(value) is int and 0 <= value <= 2**64 - 1
+
+
+def valid_drop_counts(completeness):
+    dropped = completeness.get('dropped')
+    omitted = completeness.get('omitted_path_calls', 0)
+    return nonnegative_integer(dropped) and nonnegative_integer(omitted) and omitted <= dropped
 
 
 def valid_attribution(report):
