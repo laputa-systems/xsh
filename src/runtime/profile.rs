@@ -54,6 +54,7 @@ pub struct SiteKey {
 pub struct SiteStats {
     pub key: SiteKey,
     pub calls: u64,
+    pub scalar_plan_calls: u64,
     pub inclusive_ns: u64,
     pub exclusive_ns: u64,
     pub blocked_ns: u64,
@@ -170,6 +171,7 @@ impl ProfileState {
             ids.push(id);
             let target = &mut self.sites[id as usize];
             target.calls = target.calls.saturating_add(site.calls);
+            target.scalar_plan_calls = target.scalar_plan_calls.saturating_add(site.scalar_plan_calls);
             target.inclusive_ns = target.inclusive_ns.saturating_add(site.inclusive_ns);
             target.exclusive_ns = target.exclusive_ns.saturating_add(site.exclusive_ns);
             target.blocked_ns = target.blocked_ns.saturating_add(site.blocked_ns);
@@ -232,7 +234,7 @@ impl ProfileState {
             self.names.intern(name.as_str().as_str());
         }
         let id = self.sites.len() as u32;
-        self.sites.push(SiteStats { key: key.clone(), calls: 0, inclusive_ns: 0, exclusive_ns: 0, blocked_ns: 0, alloc_count: 0, alloc_bytes: 0, children: FxHashMap::default() });
+        self.sites.push(SiteStats { key: key.clone(), calls: 0, scalar_plan_calls: 0, inclusive_ns: 0, exclusive_ns: 0, blocked_ns: 0, alloc_count: 0, alloc_bytes: 0, children: FxHashMap::default() });
         self.site_index.insert(key, id);
         id
     }
@@ -241,12 +243,18 @@ impl ProfileState {
         self.enter_with_clock(key, Instant::now);
     }
 
-    fn enter_with_clock(&mut self, key: SiteKey, clock: impl FnOnce() -> Instant) {
+    pub(crate) fn enter_scalar_plan(&mut self, key: SiteKey) {
+        let site = self.enter_with_clock(key, Instant::now);
+        self.sites[site as usize].scalar_plan_calls += 1;
+    }
+
+    fn enter_with_clock(&mut self, key: SiteKey, clock: impl FnOnce() -> Instant) -> u32 {
         let site = self.site_id(key);
         let path = self.record_path(self.active_path(), site, false, 1);
         self.sites[site as usize].calls += 1;
         let alloc = crate::mem_track::snapshot();
         self.stack.push(Frame { site, path, start: clock(), child_ns: 0, blocked_ns: 0, child_blocked_ns: 0, alloc_count: alloc.alloc_count, alloc_bytes: alloc.alloc_bytes });
+        site
     }
 
     pub fn exit(&mut self) {

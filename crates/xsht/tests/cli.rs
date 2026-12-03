@@ -2079,7 +2079,7 @@ struct ProfileTestCompleteness {
 struct ProfileTestOpaque { kind: String, overlapping: bool, wall_ns: u64, count: u64 }
 
 #[derive(deser::Deserialize)]
-struct ProfileTestSite { call_site_span: Option<ProfileTestLocation>, kind: String, name: String, calls: u64, inclusive_ns: u64, exclusive_ns: u64, blocked_ns: u64, alloc_count: u64, alloc_bytes: u64 }
+struct ProfileTestSite { call_site_span: Option<ProfileTestLocation>, kind: String, name: String, calls: u64, scalar_plan_calls: u64, inclusive_ns: u64, exclusive_ns: u64, blocked_ns: u64, alloc_count: u64, alloc_bytes: u64 }
 
 #[derive(deser::Deserialize)]
 struct ProfileTestEdge { caller: usize, callee: usize, calls: u64 }
@@ -2148,6 +2148,9 @@ fn profile_scalar_helper_allocations_do_not_scale_with_calls() {
     let (_, large_caller) = profile_site(&large, "caller");
     assert_eq!(profile_site(&small, "step").1.calls, 1000);
     assert_eq!(profile_site(&large, "step").1.calls, 10000);
+    assert_eq!(profile_site(&small, "step").1.scalar_plan_calls, 1000);
+    assert_eq!(profile_site(&large, "step").1.scalar_plan_calls, 10000);
+    assert_eq!(large_caller.scalar_plan_calls, 0);
     assert!(large_caller.alloc_count <= small_caller.alloc_count + 64,
         "{} allocations for 1000 calls, {} for 10000 calls", small_caller.alloc_count, large_caller.alloc_count);
 }
@@ -2203,6 +2206,8 @@ fn profile_synchronous_external_wait_is_blocked() {
 #[test]
 fn profile_parallel_parent_stage_timing() {
     let report = run_profile_fixture("parent-stages.xsh");
+    let (_, increment) = profile_site(&report, "increment");
+    assert_eq!((increment.calls, increment.scalar_plan_calls), (60, 60));
     assert_eq!(report.stages.len(), 2);
     assert!(!report.unobserved.iter().any(|item| item == "parent-side worker slot cloning"));
     for stage in &report.stages {
