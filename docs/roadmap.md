@@ -147,6 +147,19 @@ Moved from Status at the 2026-11-28 pause; newest summaries first in each list.
 - The owner resumed the broad semantic-soundness campaign on 2026-11-29. That campaign owns IFC-1 and IFC-2. The performance campaign uses focused proofs when an optimization requires them.
 - `xsh-lean.md` stays unchanged because the formal inventory checker and its tests read it.
 
+### Dynamic recipe preparation attribution (2026-12-03)
+
+XSH `9738ded5c` checked 105 fresh recipe entries in both Laputa's catalog and offline world plan at `3b6f0ea01`. The plan used the x86_64 seed from XSH `f9b395fe9`. Each entry needed one effect-inference pass. The checker visited 202 entry function bodies and allocated 50.1 MB in catalog local-return inference. Copying the workspace arena prefix allocated 24.1 MB. Across two catalog runs the diagnostic build measured 138–174 ms of thread CPU in local-return inference and 6–8 ms in prefix copying.
+
+| Workload | Entry roots | Lowered function instances | Distinct source functions | Repeated imported instances | Bytes allocated lowering, encoding and verifying repeated owners |
+|---|---:|---:|---:|---:|---:|
+| Catalog and world plan, each | 105 | 1,345 | 285 | 1,060 | 47,821,436 |
+| Eleven recipes sharing `pm.make` and `pm.util` | 11 | 506 | 93 | 413 | 21,536,522 |
+
+The catalog and world plan each spent 13,219,494 bytes lowering repeated functions, 11,621,656 encoding them and 22,980,286 verifying their individual owners. These counts exclude whole-image verification. Absolute source paths contribute to allocated bytes. Requiring the same ordered set of selected imports across two roots reduces that opportunity to 6,205,455 bytes. Matching the selected bodies independently per module accounts for 20,082,768 bytes. Two fresh-process runs reproduced the counts, the 92-package catalog, the canonical world-plan digest and the eleven package names.
+
+A bounded experiment could reuse a selected, closed monomorphic imported body from the same checked generation, then encode it into each destination image and run the full verifier. Root-first function numbering, checked callable relationships and binding namespaces belong to each image. The loader must preserve the selected import bodies and run top-level initializers in their original order. The allocation counts measure repeated work. End-to-end speed requires a paired product measurement. The diagnostic harness and counters are at `467d46083`.
+
 ### Historical checker design comparison (2026-11-29)
 
 Requested by the owner on 2026-11-29: a checker design that can reach the `pm --help` 200M target, compared across structurally different designs, approved before any code.
