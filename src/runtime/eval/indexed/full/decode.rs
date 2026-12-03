@@ -221,6 +221,22 @@ impl BorrowCodec for BuildPatternId {
     }
 }
 
+impl BorrowCodec for usize {
+    type View<'a> = Self;
+
+    fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+        input.slot(context.slots)
+    }
+}
+
+impl BorrowCodec for Span {
+    type View<'a> = Self;
+
+    fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+        context.store.span(input.raw()?)
+    }
+}
+
 macro_rules! scalar_field {
     ($($ty:ty),* $(,)?) => {$(
         impl BorrowCodec for $ty {
@@ -235,10 +251,9 @@ macro_rules! scalar_field {
     )*};
 }
 scalar_field!(
-    crate::sema::types::CallableKind, crate::runtime::eval::DeferKind, bool, usize, i64, u32, u64, FloatValue, DurationValue, Name, QualifiedName, Span,
-    BinaryOp, AssignOp, RuntimeOp, LoweredStrPredicate, RedirectionKind, RunKind,
-    HashAlgorithm, FormatSpec, ReduceByOp, crate::runtime::eval::EndDistance,
-    crate::syntax::arena::ContextScopeKind, crate::syntax::arena::RetrySchedule, crate::syntax::arena::UnknownFields,
+    i64, u64, FloatValue, DurationValue, QualifiedName, BinaryOp, AssignOp, RuntimeOp, LoweredStrPredicate,
+    RedirectionKind, RunKind, HashAlgorithm, FormatSpec, ReduceByOp, crate::runtime::eval::EndDistance,
+    crate::syntax::arena::UnknownFields,
 );
 
 macro_rules! text_field {
