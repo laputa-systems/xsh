@@ -58,13 +58,20 @@ class CoreCasesTests(unittest.TestCase):
         for shape in ('small', 'medium', 'large'):
             with self.subTest(shape=shape):
                 case = self.prepare(f'core-awk-{shape}')
+                legacy_root = self.fixtures / 'legacy-source'
+                (legacy_root / 'core').mkdir(parents=True, exist_ok=True)
+                case = replace(case, script=legacy_root / 'core/awk.xsh')
                 commands = core_bench.comparators(case, '/unused/xsh')
                 command = commands['xsh_direct']
+                self.assertEqual(set(commands), {'xsh', 'native', 'python', 'xsh_direct'})
                 self.assertEqual(command.expected_stdout, case.expected_stdout)
+                self.assertEqual(Path(commands['xsh'].arguments[1]), legacy_root / 'core/awk.xsh')
                 self.assertEqual(command.arguments[0], '/unused/xsh')
                 self.assertEqual(command.arguments[2], '--')
                 self.assertEqual(command.arguments[3], case.arguments[-1])
-                self.assertEqual(Path(command.arguments[1]).name, 'direct-aggregate.xsh')
+                direct_script = Path(command.arguments[1])
+                self.assertEqual(direct_script, core_bench.ROOT / 'dev/performance/fixtures/core-cases/direct-aggregate.xsh')
+                self.assertFalse((legacy_root / 'dev/performance/fixtures/core-cases/direct-aggregate.xsh').exists())
 
     def test_json_cases_count_and_validate_structured_records(self):
         for shape, count in (('small', 256), ('medium', 2048), ('large', 16384)):
