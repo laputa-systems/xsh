@@ -184,13 +184,19 @@ pub(crate) fn schema_identities(program: &ArenaProgram, constructors: &crate::se
         };
         let declaration = program.arena.type_def(definition);
         let semantics = match &declaration.body {
+            ArenaTypeDefBody::Alias(_) if declaration.type_parameters.is_empty() => {
+                match constructors.instantiate_checked(&program.arena, definition, &[]) {
+                    Ok(ty) if structural_contract_type(&ty, wire_enums) => SchemaSemantics::Structural(Arc::new(ty)),
+                    _ => SchemaSemantics::Retained,
+                }
+            }
             ArenaTypeDefBody::RecordSchema(fields)
                 if !declaration.nominal && declaration.bounds.is_none() && declaration.type_parameters.is_empty()
                     && program.arena.schema_fields(*fields).iter().all(|field| field.default.is_none())
                     && constructors.defaults(definition).is_some_and(BTreeMap::is_empty) =>
             {
                 match constructors.instantiate_checked(&program.arena, definition, &[]) {
-                    Ok(ty) if structural_storage_type(&ty, wire_enums) => SchemaSemantics::Structural(Arc::new(ty)),
+                    Ok(ty) if structural_contract_type(&ty, wire_enums) => SchemaSemantics::Structural(Arc::new(ty)),
                     _ => SchemaSemantics::Retained,
                 }
             }
@@ -198,6 +204,16 @@ pub(crate) fn schema_identities(program: &ArenaProgram, constructors: &crate::se
         };
         (definition, SchemaIdentity { module, name, semantics })
     }).collect())
+}
+
+fn structural_contract_type(ty: &Type, wire_enums: &PreparedWireEnums) -> bool {
+    match ty {
+        Type::Callable(_) => true,
+        Type::List(item) | Type::Optional(item) => structural_contract_type(item, wire_enums),
+        Type::Map(key, value) | Type::Result(key, value) => structural_contract_type(key, wire_enums) && structural_contract_type(value, wire_enums),
+        Type::Record(fields) => fields.values().all(|field| structural_contract_type(field, wire_enums)),
+        _ => structural_storage_type(ty, wire_enums),
+    }
 }
 
 pub(super) fn structural_storage_type(ty: &Type, wire_enums: &PreparedWireEnums) -> bool {
