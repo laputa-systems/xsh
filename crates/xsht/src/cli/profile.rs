@@ -20,7 +20,7 @@ pub struct ProfileOptions {
 #[derive(deser::Serialize)]
 struct Location { file: String, start: usize, end: usize }
 #[derive(deser::Serialize)]
-struct Site { kind: String, name: String, file: String, line: usize, definition_span: Option<Location>, call_site_span: Option<Location>, calls: u64, inclusive_ns: u64, exclusive_ns: u64, blocked_ns: u64, alloc_count: u64, alloc_bytes: u64 }
+struct Site { kind: String, name: String, file: String, line: usize, definition_span: Option<Location>, call_site_span: Option<Location>, calls: u64, scalar_plan_calls: u64, inclusive_ns: u64, exclusive_ns: u64, blocked_ns: u64, alloc_count: u64, alloc_bytes: u64 }
 #[derive(deser::Serialize)]
 struct Edge { caller: u32, callee: u32, calls: u64 }
 #[derive(deser::Serialize)]
@@ -95,7 +95,7 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
             let path = std::path::Path::new(module.as_ref());
             std::env::current_dir().ok().and_then(|cwd| path.strip_prefix(cwd).ok().map(|path| path.to_string_lossy().into_owned())).unwrap_or_else(|| module.to_string())
         })).unwrap_or_else(|| site_name(sources, site.key.definition, site.key.call_site, kind));
-        sites.push(Site { kind: kind.to_string(), name, file: loc.as_ref().map_or_else(String::new, |loc| loc.file.clone()), line: loc.map_or(0, |loc| loc.line), definition_span: location(sources, site.key.definition), call_site_span: location(sources, site.key.call_site), calls: site.calls, inclusive_ns: site.inclusive_ns, exclusive_ns: site.exclusive_ns, blocked_ns: site.blocked_ns, alloc_count: site.alloc_count, alloc_bytes: site.alloc_bytes });
+        sites.push(Site { kind: kind.to_string(), name, file: loc.as_ref().map_or_else(String::new, |loc| loc.file.clone()), line: loc.map_or(0, |loc| loc.line), definition_span: location(sources, site.key.definition), call_site_span: location(sources, site.key.call_site), calls: site.calls, scalar_plan_calls: site.scalar_plan_calls, inclusive_ns: site.inclusive_ns, exclusive_ns: site.exclusive_ns, blocked_ns: site.blocked_ns, alloc_count: site.alloc_count, alloc_bytes: site.alloc_bytes });
         for (&callee, &calls) in &site.children { edges.push(Edge { caller: index as u32, callee, calls }); }
     }
     edges.sort_by_key(|edge| (edge.caller, edge.callee));
