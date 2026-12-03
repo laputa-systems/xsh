@@ -254,6 +254,8 @@ Moved from Status at the 2026-11-28 pause; newest summaries first in each list.
 
 XSH `9738ded5c` checked 105 fresh recipe entries in both Laputa's catalog and offline world plan at `3b6f0ea01`. The plan used the x86_64 seed from XSH `f9b395fe9`. Each entry needed one effect-inference pass. The checker visited 202 entry function bodies and allocated 50.1 MB in catalog local-return inference. Copying the workspace arena prefix allocated 24.1 MB. Across two catalog runs the diagnostic build measured 138–174 ms of thread CPU in local-return inference and 6–8 ms in prefix copying.
 
+On a diagnostic build of `2795fc5ab`, 179 procedure checks accounted for 32.52 MB of catalog local-return inference allocation traffic. The 22 pure checks accounted for 0.84 MB. Across all 202 body checks, checking the statements allocated 28.07 MB, including 10.03 MB in 1,575 outermost call checks. On eleven recipes sharing imports, procedure and pure checks accounted for 4.62 MB and 0.14 MB. Two runs reproduced the allocation counts and validated the expected package outputs.
+
 | Workload | Entry roots | Lowered function instances | Distinct source functions | Repeated imported instances | Bytes allocated lowering, encoding and verifying repeated owners |
 |---|---:|---:|---:|---:|---:|
 | Catalog and world plan, each | 105 | 1,345 | 285 | 1,060 | 47,821,436 |
