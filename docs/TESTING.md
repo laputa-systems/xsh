@@ -20,7 +20,8 @@ when comparing these workloads; no single comparator represents every host.
 
 The profile portfolio compares ordinary and instrumented execution per case.
 Profile overhead varies with the workload, and contention can make individual
-pairs inconclusive. Use the same locale for runs being compared. A complete
+pairs inconclusive. Use the same locale and product configuration for runs being
+compared. A complete
 report can have no user-call attribution when
 execution stays at top level, as with PM help and the spawn workload. Treat
 absent attribution separately from an incomplete or invalid profile report.
