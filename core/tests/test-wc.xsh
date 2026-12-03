@@ -90,6 +90,17 @@ test test_wc_byte_only_stdin_counts_across_read_chunks { |ctx|
   assert result.stdout == "      2  131074  131074\n", result.stdout
 }
 
+test test_wc_additive_named_counts_across_read_chunks { |ctx|
+  let dir = test.temp_dir(ctx, name: "wc-named-chunks")?
+  let data = bytes.concat([bytes.zero(65535)?, b"\n\n", bytes.zero(65536)?, b"\xff"])
+  fp"{dir}/named".write(data)
+
+  let counted = wc_in(ctx, dir, ["-lmc", "named"], vars: {LC_ALL: "C"})?
+  assert counted.status == 0, counted.stderr
+  assert counted.stdout == "     2 131074 131074 named\n", counted.stdout
+  assert counted.stderr == ""
+}
+
 test test_wc_characters_and_invalid_bytes { |ctx|
   assert wc_text(ctx, ["-mc"], bytes.from_text("héllo\n"))? == "      6       7\n"
   assert wc_text(ctx, [], b"a \xff b\n")? == "      1       3       6\n", "an invalid byte is a word character and no character"
@@ -193,6 +204,21 @@ test test_wc_accepts_eof_from_a_named_pipe { |ctx|
   )
   assert process.run(reader)?.exited_with(0), err.read_text()?
   assert out.read_text()? == "0 input\n"
+  assert err.read_text()? == ""
+}
+
+test test_wc_counts_one_named_pipe_writer { |ctx|
+  let root = test.temp_dir(ctx, name: "wc-named-fifo")?
+  fs.mkfifo(fp"{root}/input", mode: 384)
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let reader = process.command_argv(
+    "sh",
+    ["sh", "-c", r"""{ printf 'one\n'; printf 'two\nlast'; } > input & exec "$1" "$2" -l input""", "sh", ctx.xsh_bin, fp"{ctx.core_dir}/wc.xsh"],
+    cwd: root, stdout: out, stderr: err, timeout: 5s,
+  )
+  assert process.run(reader)?.exited_with(0), err.read_text()?
+  assert out.read_text()? == "2 input\n"
   assert err.read_text()? == ""
 }
 
