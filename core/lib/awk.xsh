@@ -1073,8 +1073,7 @@ pure infinity() -> Float { let zero = 0.0; 1.0 / zero }
 pure not_a_number() -> Float { let zero = 0.0; zero / zero }
 pure input(content: Str) -> Result[Scalar] {
   let plain = trimmed(content)
-  let end = decimal_end(plain)
-  return Ok(Input(content, plain as Float)) when end != null and end == plain.byte_len()
+  return Ok(Input(content, plain as Float)) when rx"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?\z".matches(plain)
   let kind = ieee_kind(plain)
   return Ok(Input(content, infinity())) when kind == 1
   return Ok(Input(content, -infinity())) when kind == 2
