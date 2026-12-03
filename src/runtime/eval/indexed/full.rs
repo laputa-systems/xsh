@@ -26,7 +26,9 @@ use super::{
     IR_NONE, IrBlockId, IrBuildError, IrData, IrFunctionId, IrLocation, IrLocationId, IrRange,
     IrStringId, IrVerifyError, SignatureId, TypeId,
 };
+#[cfg(test)]
 use crate::loader::CompactModuleGraph;
+use crate::loader::QualifiedFunctionSchemes;
 use crate::modules::RuntimeOp;
 use crate::modules::hash::HashAlgorithm;
 use crate::runtime::eval::{
@@ -4756,28 +4758,16 @@ impl FullBuilder {
         source_id: SourceId,
     ) -> Result<FullProgram, IrBuildError> {
         let scope = super::super::lower::CompactRootScope::whole_program(program);
-        Self::build_compact_external_stdlib_with_scope(program, declarations, module_graph, source, sources, source_id, &scope)
-    }
-
-    pub(in crate::runtime::eval) fn build_compact_external_stdlib_with_scope(
-        program: &ArenaProgram,
-        declarations: &CompactDeclOutput,
-        module_graph: &CompactModuleGraph,
-        source: &str,
-        sources: Arc<SourceMap>,
-        source_id: SourceId,
-        scope: &super::super::lower::CompactRootScope<'_>,
-    ) -> Result<FullProgram, IrBuildError> {
         Self::build_compact_with_scope_and_schemes(
             program,
             declarations,
-            module_graph.qualified_schemes(),
+            module_graph,
             source,
             sources,
             source_id,
             false,
             super::super::lower::StdlibLowerLinkage::External,
-            scope,
+            &scope,
         )
     }
 
@@ -4814,7 +4804,7 @@ impl FullBuilder {
         Self::build_compact_with_scope_and_schemes(
             program,
             declarations,
-            &declarations.function_schemes,
+            declarations,
             source,
             sources,
             source_id,
@@ -4837,7 +4827,7 @@ impl FullBuilder {
         Self::build_compact_with_scope_and_schemes(
             program,
             declarations,
-            &declarations.function_schemes,
+            declarations,
             source,
             sources,
             source_id,
@@ -4850,10 +4840,7 @@ impl FullBuilder {
     fn build_compact_with_scope_and_schemes(
         program: &ArenaProgram,
         declarations: &CompactDeclOutput,
-        qualified_schemes: &BTreeMap<
-            QualifiedName,
-            Arc<crate::sema::schemes::TypeScheme>,
-        >,
+        schemes: &impl QualifiedFunctionSchemes,
         source: &str,
         sources: Arc<SourceMap>,
         source_id: SourceId,
@@ -4866,7 +4853,7 @@ impl FullBuilder {
             Self::build_compact_with_options_inner(
                 program,
                 declarations,
-                qualified_schemes,
+                schemes.qualified_schemes(),
                 source,
                 sources,
                 source_id,
@@ -7829,11 +7816,59 @@ impl<T> std::ops::Deref for ViewRef<'_, T> {
     }
 }
 
+// An instruction has one physical kind. Each owner shares its decoded views
+// across verifier passes and stores at most one view cell per instruction.
+enum ViewSlot {
+    Expression(usize),
+    Statement(usize),
+    Other,
+}
+
 struct OwnerViews<'a> {
     instruction_range: std::ops::Range<usize>,
     slot_count: u32,
+    slots: Box<[ViewSlot]>,
     expressions: Box<[OnceCell<schema::ExprView<'a>>]>,
     statements: Box<[OnceCell<schema::StmtView<'a>>]>,
+}
+
+impl<'a> OwnerViews<'a> {
+    fn new(instruction_range: std::ops::Range<usize>, slot_count: u32, tags: &[FullTag]) -> Self {
+        let mut expression_count = 0;
+        let mut statement_count = 0;
+        let slots = tags.iter().map(|tag| match tag.kind() {
+            schema::InstructionKind::Expr => {
+                let slot = ViewSlot::Expression(expression_count);
+                expression_count += 1;
+                slot
+            }
+            schema::InstructionKind::Stmt => {
+                let slot = ViewSlot::Statement(statement_count);
+                statement_count += 1;
+                slot
+            }
+            _ => ViewSlot::Other,
+        }).collect();
+        Self {
+            instruction_range,
+            slot_count,
+            slots,
+            expressions: std::iter::repeat_with(OnceCell::new).take(expression_count).collect(),
+            statements: std::iter::repeat_with(OnceCell::new).take(statement_count).collect(),
+        }
+    }
+
+    fn expression(&self, instruction: usize) -> Option<&OnceCell<schema::ExprView<'a>>> {
+        let offset = instruction.checked_sub(self.instruction_range.start)?;
+        let ViewSlot::Expression(index) = self.slots.get(offset)? else { return None; };
+        self.expressions.get(*index)
+    }
+
+    fn statement(&self, instruction: usize) -> Option<&OnceCell<schema::StmtView<'a>>> {
+        let offset = instruction.checked_sub(self.instruction_range.start)?;
+        let ViewSlot::Statement(index) = self.slots.get(offset)? else { return None; };
+        self.statements.get(*index)
+    }
 }
 
 pub(in crate::runtime::eval::indexed::full) struct VerificationTables<'a> {
@@ -7871,12 +7906,8 @@ impl<'a> VerificationTables<'a> {
             Some(step) => self.drivers.get(step)?,
             None => self.functions.get(IrFunctionId::from_raw(owner)?.index())?,
         };
-        let views = cell.get_or_init(|| OwnerViews {
-            instruction_range: instruction_range.clone(),
-            slot_count,
-            expressions: std::iter::repeat_with(OnceCell::new).take(instruction_range.len()).collect(),
-            statements: std::iter::repeat_with(OnceCell::new).take(instruction_range.len()).collect(),
-        });
+        let tags = self.store.tags.get(instruction_range.clone())?;
+        let views = cell.get_or_init(|| OwnerViews::new(instruction_range.clone(), slot_count, tags));
         (views.instruction_range == *instruction_range && views.slot_count == slot_count).then_some(views)
     }
 }
@@ -7955,7 +7986,7 @@ impl<'a> FullDecoder<'a> {
         instruction: usize,
     ) -> Result<ViewRef<'a, schema::ExprView<'a>>, IrVerifyError> {
         if let Some(views) = self.decoded_views.owner
-            && let Some(cell) = instruction.checked_sub(views.instruction_range.start).and_then(|offset| views.expressions.get(offset))
+            && let Some(cell) = views.expression(instruction)
         {
             if let Some(view) = cell.get() { return Ok(ViewRef::Shared(view)); }
             let view = self.decode_expression_view(instruction)?;
@@ -7969,7 +8000,7 @@ impl<'a> FullDecoder<'a> {
         instruction: usize,
     ) -> Result<ViewRef<'a, schema::StmtView<'a>>, IrVerifyError> {
         if let Some(views) = self.decoded_views.owner
-            && let Some(cell) = instruction.checked_sub(views.instruction_range.start).and_then(|offset| views.statements.get(offset))
+            && let Some(cell) = views.statement(instruction)
         {
             if let Some(view) = cell.get() { return Ok(ViewRef::Shared(view)); }
             let view = self.decode_statement_view(instruction)?;
@@ -7983,7 +8014,7 @@ impl<'a> FullDecoder<'a> {
         instruction: usize,
     ) -> Result<schema::ExprView<'a>, IrVerifyError> {
         if let Some(views) = self.decoded_views.owner
-            && let Some(cell) = instruction.checked_sub(views.instruction_range.start).and_then(|offset| views.expressions.get(offset))
+            && let Some(cell) = views.expression(instruction)
         {
             if let Some(view) = cell.get() { return Ok(view.clone()); }
             let view = self.decode_expression_view(instruction)?;
@@ -8045,7 +8076,7 @@ impl<'a> FullDecoder<'a> {
         instruction: usize,
     ) -> Result<schema::StmtView<'a>, IrVerifyError> {
         if let Some(views) = self.decoded_views.owner
-            && let Some(cell) = instruction.checked_sub(views.instruction_range.start).and_then(|offset| views.statements.get(offset))
+            && let Some(cell) = views.statement(instruction)
         {
             if let Some(view) = cell.get() { return Ok(view.clone()); }
             let view = self.decode_statement_view(instruction)?;
@@ -38984,6 +39015,21 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, else => 12 } }
             assert_eq!(children.next().unwrap().unwrap().raw(), 0);
             assert!(children.next().unwrap().is_err());
         }
+    }
+
+    #[test]
+    fn verification_view_slots_preserve_instruction_kind_and_owner_range() {
+        let tags = [FullTag::ExprNull, FullTag::StmtLetInt, FullTag::IntInt, FullTag::BoolBool, FullTag::ExprUnit];
+        let views = OwnerViews::new(10..15, 0, &tags);
+        assert_eq!(views.expressions.len(), 2);
+        assert_eq!(views.statements.len(), 1);
+        assert!(views.expression(10).is_some() && views.statement(10).is_none());
+        assert!(views.expression(11).is_none() && views.statement(11).is_some());
+        for index in [9, 12, 13, 15] {
+            assert!(views.expression(index).is_none());
+            assert!(views.statement(index).is_none());
+        }
+        assert!(!std::ptr::eq(views.expression(10).unwrap(), views.expression(14).unwrap()));
     }
 
     #[test]
