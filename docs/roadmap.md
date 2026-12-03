@@ -164,6 +164,8 @@ Named `wc --lines` now streams its input (`4752a54d5`). Across five matched proc
 
 The combined AWK changes at `52a52ad9b` preserved the registered 16,384-record output and reduced allocation traffic in `run_machine` from 2.387 GB to 2.035 GB. The same 32,768 assignment-target lookups allocated 180.85 MB, down from 476.68 MB. Five paired whole-process CPU ratios ranged from 0.840 to 0.937 with a median of 0.912 on a busy host. On a separate 512-record, 64-column input, default whitespace splitting alone reduced allocation traffic from 68.12 MB to 4.13 MB. Commits `c663c4336` and `4f8f6baac` give the fixtures, formatting and separator controls.
 
+A prototype that returned literal-separated records directly from the AWK reader passed 78 affected cases. On the registered large aggregation it reduced allocation traffic by 0.49%, and five paired CPU ratios ranged from 0.957 to 1.027. The existing reader stays in use.
+
 AWK reads a long record with a one-character literal separator in pieces and joins it once (`6c4cff9ba`). At 1, 4 and 16 MiB per record, allocation traffic in `read_record` fell from 32.56, 431.47 and 6,556.92 MB to 7.87, 30.60 and 121.54 MB. The largest file took the same 258 buffer fills on both versions. All 365 AWK and BusyBox cases passed.
 
 AWK record splitting now stops at the first nonempty regex separator. With 1,024 copies of `item::` and `RS=":+"`, the same 1,025 matcher calls allocated 19.09 MB, down from 1,882.69 MB. Allocation traffic in the whole interpreter fell from 2,053.48 to 174.40 MB. With direct field storage, 512 records of 64 columns allocated 7.99 MB in field construction, down from 22.67 MB. All 366 native and BusyBox cases passed on the combined change, alongside 16 independent separator controls.
