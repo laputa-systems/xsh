@@ -212,6 +212,9 @@ pure longest_line(text: Str) -> Int {
 # Single-byte locales count every byte as a character; GNU also treats the
 # nonbreaking-space byte as a word separator unless POSIX mode is requested.
 pure byte_words(data: Bytes, posix: Bool) -> Int {
+  if let Ok(text) = data.utf8() {
+    return text.count_words() unless rx"[^\x00-\x7f]".matches(text)
+  }
   var words = 0
   var in_word = false
   for at in range(data.len()) {
@@ -231,21 +234,24 @@ pure count_data(data: Bytes, shown: Shown, posix: Bool, utf8: Bool) -> Counts {
     counts = {...counts, lines: data.count_lines() - trailing}
   }
 
-  if shown.words or shown.chars or shown.longest {
+  if ! utf8 {
+    if shown.words { counts = {...counts, words: byte_words(data, posix)} }
+    if shown.chars { counts = {...counts, chars: data.len()} }
+  }
+
+  if shown.longest or (utf8 and (shown.words or shown.chars)) {
     let text = decode(data)
 
-    if shown.words {
-      let words = if ! utf8 { byte_words(data, posix) } else if posix {
-        rx"[^\t-\r \x{1680}\x{2000}-\x{2006}\x{2008}-\x{200a}\x{2028}\x{2029}\x{205f}\x{3000}]+".find(text.marked).len()
+    if utf8 and shown.words {
+      let words = if posix {
+        rx"[\x{85}\x{a0}\x{2007}\x{202f}]".replace(text.marked, with: "X").count_words()
       } else {
-        rx"[^\t-\r \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{2060}\x{3000}]+".find(text.marked).len()
+        text.marked.replace("\u{85}", with: "X").replace("\u{2060}", with: " ").count_words()
       }
       counts = {...counts, words: words}
     }
 
-    if shown.chars {
-      counts = {...counts, chars: if utf8 { text.clean.count_chars() } else { data.len() }}
-    }
+    if utf8 and shown.chars { counts = {...counts, chars: text.clean.count_chars()} }
 
     if shown.longest {
       counts = {...counts, longest: longest_line(if utf8 { text.clean } else { rx"[^\x00-\x7f]".replace(text.clean, with: "") })}
