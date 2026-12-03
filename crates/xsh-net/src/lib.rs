@@ -7,6 +7,9 @@ use h12tiny_client::{
     Client as H12Client, Connector as H12Connector, Error as H12Error, ErrorKind as H12ErrorKind,
     Protocol as H12Protocol, RequestOptions as H12RequestOptions, TcpConnected, TcpDialFuture, TcpDialer,
 };
+use hickory_proto::op::{Header, Message, MessageType, OpCode, Query, ResponseCode};
+use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
+use hickory_proto::serialize::binary::{BinDecodable, BinDecoder};
 use http::{Request, Response};
 use http::header::{HeaderValue, USER_AGENT};
 use http_body_util::{BodyExt, Full};
@@ -26,7 +29,7 @@ use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -182,10 +185,10 @@ impl DnsRecordKind {
         }
     }
 
-    fn qtype(self) -> u16 {
+    fn qtype(self) -> RecordType {
         match self {
-            Self::A => 1,
-            Self::Aaaa => 28,
+            Self::A => RecordType::A,
+            Self::Aaaa => RecordType::AAAA,
         }
     }
 }
@@ -197,20 +200,11 @@ fn lookup_dns_server(
     timeout: Duration,
 ) -> NetResult<Vec<DnsRecord>> {
     let server = parse_dns_server(server)?;
-    let mut query = Vec::with_capacity(512);
     let id = dns_query_id(name, record, server);
-    query.extend_from_slice(&id.to_be_bytes());
-    query.extend_from_slice(&0x0100_u16.to_be_bytes());
-    query.extend_from_slice(&1_u16.to_be_bytes());
-    query.extend_from_slice(&0_u16.to_be_bytes());
-    query.extend_from_slice(&0_u16.to_be_bytes());
-    query.extend_from_slice(&0_u16.to_be_bytes());
-    write_dns_name(name, &mut query)?;
-    query.extend_from_slice(&record.qtype().to_be_bytes());
-    query.extend_from_slice(&1_u16.to_be_bytes());
-    if query.len() > 512 {
-        return Err(NetError::new("dns-name", "DNS query name is too long"));
-    }
+    let mut message = Message::new(id, MessageType::Query, OpCode::Query);
+    message.metadata.recursion_desired = true;
+    message.queries.push(Query::query(dns_query_name(name)?, record.qtype()));
+    let packet = message.to_vec().map_err(|error| NetError::new("dns-name", error.to_string()))?;
 
     let bind_addr = if server.is_ipv4() {
         "0.0.0.0:0"
@@ -225,7 +219,7 @@ fn lookup_dns_server(
     socket
         .set_write_timeout(Some(timeout))
         .map_err(|error| NetError::from_io("dns-server", error))?;
-    socket.send_to(&query, server).map_err(dns_timeout_error)?;
+    socket.send_to(&packet, server).map_err(dns_timeout_error)?;
 
     let mut response = [0_u8; 1232];
     let (len, peer) = socket.recv_from(&mut response).map_err(dns_timeout_error)?;
@@ -235,7 +229,7 @@ fn lookup_dns_server(
             "DNS response came from a different server",
         ));
     }
-    parse_dns_response(&response[..len], id, name, record)
+    parse_dns_response(&response[..len], id, &message.queries[0], name, record)
 }
 
 fn parse_dns_server(server: &str) -> NetResult<SocketAddr> {
@@ -265,7 +259,7 @@ fn parse_dns_server(server: &str) -> NetResult<SocketAddr> {
 fn dns_query_id(name: &str, record: DnsRecordKind, server: SocketAddr) -> u16 {
     let mut hasher = DefaultHasher::new();
     name.hash(&mut hasher);
-    record.qtype().hash(&mut hasher);
+    u16::from(record.qtype()).hash(&mut hasher);
     server.hash(&mut hasher);
     std::process::id().hash(&mut hasher);
     if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
@@ -274,7 +268,7 @@ fn dns_query_id(name: &str, record: DnsRecordKind, server: SocketAddr) -> u16 {
     hasher.finish() as u16
 }
 
-fn write_dns_name(name: &str, out: &mut Vec<u8>) -> NetResult<()> {
+fn dns_query_name(name: &str) -> NetResult<Name> {
     let name = name.trim_end_matches('.');
     if name.is_empty() {
         return Err(NetError::new("dns-name", "name cannot be empty"));
@@ -289,185 +283,70 @@ fn write_dns_name(name: &str, out: &mut Vec<u8>) -> NetResult<()> {
         if label.len() > 63 {
             return Err(NetError::new("dns-name", "DNS label is too long"));
         }
-        out.push(label.len() as u8);
-        out.extend_from_slice(label.as_bytes());
     }
-    out.push(0);
-    Ok(())
+    Name::from_labels(name.split('.').map(str::as_bytes))
+        .map_err(|error| NetError::new("dns-name", error.to_string()))
 }
 
 fn parse_dns_response(
     response: &[u8],
     id: u16,
+    query: &Query,
     requested_name: &str,
     record: DnsRecordKind,
 ) -> NetResult<Vec<DnsRecord>> {
-    if response.len() < 12 {
-        return Err(NetError::new("dns-response", "short DNS response"));
-    }
-    if read_u16(response, 0)? != id {
+    let mut decoder = BinDecoder::new(response);
+    let invalid = |error: hickory_proto::serialize::binary::DecodeError| {
+        NetError::new("dns-response", error.to_string())
+    };
+    let header = Header::read(&mut decoder).map_err(invalid)?;
+    if header.id != id {
         return Err(NetError::new("dns-response", "DNS response ID mismatch"));
     }
-    let flags = read_u16(response, 2)?;
-    if flags & 0x8000 == 0 {
-        return Err(NetError::new(
-            "dns-response",
-            "DNS response is not a response",
-        ));
+    if header.message_type != MessageType::Response || header.op_code != OpCode::Query {
+        return Err(NetError::new("dns-response", "expected a DNS query response"));
     }
-    if flags & 0x0200 != 0 {
+    if header.truncation {
         return Err(NetError::new("dns-truncated", "truncated DNS response"));
     }
-    match flags & 0x000f {
-        0 => {}
-        3 => return Err(NetError::new("dns-not-found", "no records found")),
-        2 => return Err(NetError::new("dns-server", "DNS server failure")),
+    match header.response_code {
+        ResponseCode::NoError => {}
+        ResponseCode::NXDomain => return Err(NetError::new("dns-not-found", "no records found")),
+        ResponseCode::ServFail => return Err(NetError::new("dns-server", "DNS server failure")),
         code => {
             return Err(NetError::new(
                 "dns-response",
-                format!("DNS response code {code}"),
+                format!("DNS response code {}", u16::from(code)),
             ));
         }
     }
-
-    let qdcount = read_u16(response, 4)? as usize;
-    let ancount = read_u16(response, 6)? as usize;
-    let mut offset = 12;
-    for _ in 0..qdcount {
-        let (_, next) = read_dns_name(response, offset)?;
-        offset = next
-            .checked_add(4)
-            .ok_or_else(|| NetError::new("dns-response", "invalid DNS question"))?;
-        if offset > response.len() {
-            return Err(NetError::new("dns-response", "short DNS question"));
-        }
+    if header.counts.queries != 1 || Query::read(&mut decoder).map_err(invalid)? != *query {
+        return Err(NetError::new("dns-response", "DNS response question mismatch"));
     }
 
     let mut records = Vec::new();
-    for _ in 0..ancount {
-        let (name, next) = read_dns_name(response, offset)?;
-        offset = next;
-        if offset + 10 > response.len() {
-            return Err(NetError::new("dns-response", "short DNS answer"));
-        }
-        let qtype = read_u16(response, offset)?;
-        let class = read_u16(response, offset + 2)?;
-        let ttl = read_u32(response, offset + 4)? as i64;
-        let rdlen = read_u16(response, offset + 8)? as usize;
-        offset += 10;
-        if offset + rdlen > response.len() {
-            return Err(NetError::new("dns-response", "short DNS record data"));
-        }
-        let data = &response[offset..offset + rdlen];
-        offset += rdlen;
-        if class != 1 || qtype != record.qtype() {
+    for _ in 0..header.counts.answers {
+        let answer = Record::read(&mut decoder).map_err(invalid)?;
+        if answer.dns_class != DNSClass::IN {
             continue;
         }
-        let value = match record {
-            DnsRecordKind::A if data.len() == 4 => {
-                IpAddr::V4(Ipv4Addr::new(data[0], data[1], data[2], data[3])).to_string()
-            }
-            DnsRecordKind::Aaaa if data.len() == 16 => {
-                let mut octets = [0_u8; 16];
-                octets.copy_from_slice(data);
-                IpAddr::V6(Ipv6Addr::from(octets)).to_string()
-            }
+        let value = match (record, answer.data) {
+            (DnsRecordKind::A, RData::A(ip)) => ip.0.to_string(),
+            (DnsRecordKind::Aaaa, RData::AAAA(ip)) => ip.0.to_string(),
             _ => continue,
         };
-        let name = if name.is_empty() {
-            requested_name
+        let name = if answer.name.is_root() {
+            requested_name.to_owned()
         } else {
-            &name
+            answer.name.iter().map(String::from_utf8_lossy).collect::<Vec<_>>().join(".")
         };
-        records.push(dns_record(name, record.name(), &value, ttl));
+        records.push(dns_record(&name, record.name(), &value, i64::from(answer.ttl)));
     }
-
     if records.is_empty() {
         Err(NetError::new("dns-not-found", "no records found"))
     } else {
         Ok(records)
     }
-}
-
-fn read_dns_name(message: &[u8], offset: usize) -> NetResult<(String, usize)> {
-    let mut labels = Vec::new();
-    let mut pos = offset;
-    let mut next_offset = offset;
-    let mut jumped = false;
-    let mut jumps = 0;
-    loop {
-        if pos >= message.len() {
-            return Err(NetError::new("dns-response", "short DNS name"));
-        }
-        let len = message[pos];
-        if len & 0xc0 == 0xc0 {
-            if pos + 1 >= message.len() {
-                return Err(NetError::new(
-                    "dns-response",
-                    "short DNS compression pointer",
-                ));
-            }
-            let pointer = (((len & 0x3f) as usize) << 8) | message[pos + 1] as usize;
-            if pointer >= message.len() {
-                return Err(NetError::new(
-                    "dns-response",
-                    "DNS compression pointer is out of range",
-                ));
-            }
-            if !jumped {
-                next_offset = pos + 2;
-            }
-            jumped = true;
-            pos = pointer;
-            jumps += 1;
-            if jumps > message.len() {
-                return Err(NetError::new(
-                    "dns-response",
-                    "DNS compression pointer loop",
-                ));
-            }
-            continue;
-        }
-        if len & 0xc0 != 0 {
-            return Err(NetError::new(
-                "dns-response",
-                "unsupported DNS label encoding",
-            ));
-        }
-        pos += 1;
-        if len == 0 {
-            if !jumped {
-                next_offset = pos;
-            }
-            break;
-        }
-        let len = len as usize;
-        if pos + len > message.len() {
-            return Err(NetError::new("dns-response", "short DNS label"));
-        }
-        labels.push(String::from_utf8_lossy(&message[pos..pos + len]).into_owned());
-        pos += len;
-    }
-    Ok((labels.join("."), next_offset))
-}
-
-fn read_u16(message: &[u8], offset: usize) -> NetResult<u16> {
-    if offset + 2 > message.len() {
-        return Err(NetError::new("dns-response", "short DNS integer"));
-    }
-    Ok(u16::from_be_bytes([message[offset], message[offset + 1]]))
-}
-
-fn read_u32(message: &[u8], offset: usize) -> NetResult<u32> {
-    if offset + 4 > message.len() {
-        return Err(NetError::new("dns-response", "short DNS integer"));
-    }
-    Ok(u32::from_be_bytes([
-        message[offset],
-        message[offset + 1],
-        message[offset + 2],
-        message[offset + 3],
-    ]))
 }
 
 pub fn resolve_host(name: &str, family: AddressFamily) -> NetResult<Vec<HostAddress>> {
