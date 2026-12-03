@@ -2,6 +2,7 @@
 
 import argparse
 from dataclasses import dataclass
+from collections.abc import Sequence
 import json
 import os
 import resource
@@ -62,7 +63,8 @@ def expected_output(name: str, size: int) -> str:
     return f'{result}\n'
 
 
-def evaluate(name, a_label, b_label, expected, a, b, cause=None):
+def evaluate(name: str, a_label: str, b_label: str, expected: str,
+             a: Sequence[Sample], b: Sequence[Sample], cause: dict[str, str] | None = None):
     if not a or not b or len(a) != len(b):
         raise ValueError(f'{name}: expected equally sized nonempty samples')
     if any(sample.stdout != expected for sample in (*a, *b)):
@@ -77,6 +79,8 @@ def evaluate(name, a_label, b_label, expected, a, b, cause=None):
             'output': a[0].stdout, **sides,
             'cpu_ratio': describe([ratio(y.cpu, x.cpu) for x, y in zip(a, b)]),
             'wall_ratio': describe([ratio(y.wall, x.wall) for x, y in zip(a, b)]),
+            'execution_ratio': ratio(sides['b']['execution']['median'], sides['a']['execution']['median']),
+            'preparation_ratio': ratio(sides['b']['preparation']['median'], sides['a']['preparation']['median']),
             'explanation': cause if cause else None,
             'status': 'explained' if cause else 'unexplained'}
 
@@ -85,7 +89,7 @@ def rank(rows):
     return sorted(rows, key=lambda row: row['cpu_ratio']['median'], reverse=True)
 
 
-def execute(command, cwd):
+def execute(command: list[str], cwd: Path | str) -> tuple[str, float, float]:
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
     done = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=120)
@@ -116,7 +120,7 @@ def measure(xsh, xsht, script, report_path):
     return Sample(stdout, wall, cpu, preparation / 1e9, execution / 1e9, inclusive / 1e9)
 
 
-def run(xsh, xsht, repeats, size=200000):
+def run(xsh: str, xsht: str, repeats: int, size: int = 200000):
     scratch = ROOT / '.work/tmp'
     scratch.mkdir(parents=True, exist_ok=True)
     rows = []
@@ -144,7 +148,7 @@ def format_distribution(value):
     return f"{value['median']:.4f} [{value['min']:.4f}, {value['max']:.4f}]"
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repeats', type=int, default=7)
     parser.add_argument('--size', type=int, default=200000)

@@ -27,6 +27,11 @@ class AbstractionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'expected output'):
             evaluate('pair', 'a', 'b', 'correct', [sample('wrong', 1)], [sample('wrong', 1)])
 
+    def test_nonfinal_mismatch_fails(self):
+        with self.assertRaisesRegex(ValueError, 'expected output'):
+            evaluate('pair', 'a', 'b', 'ok', [sample('wrong', 1), sample('ok', 1)],
+                     [sample('ok', 1), sample('ok', 1)])
+
     def test_oracles_at_small_sizes(self):
         for n in range(10):
             self.assertEqual(expected_output('inline', n), f'{sum(2 * i + 1 for i in range(n))}\n')
@@ -50,6 +55,13 @@ class AbstractionTests(unittest.TestCase):
                 execute(['xsh'], '.')
 
     def test_explanation_requires_cited_cause(self):
+        unexplained = evaluate('pair', 'a', 'b', 'ok', [sample('ok', 1)], [sample('ok', 2)])
+        cause = {'description': 'helper frame', 'citation': 'profile.json'}
+        explained = evaluate('pair', 'a', 'b', 'ok', [sample('ok', 1)], [sample('ok', 2)], cause)
+        self.assertEqual(unexplained['status'], 'unexplained')
+        self.assertIsNone(unexplained['explanation'])
+        self.assertEqual(explained['status'], 'explained')
+        self.assertEqual(explained['explanation'], cause)
         with self.assertRaisesRegex(ValueError, 'requires a cause and citation'):
             evaluate('pair', 'a', 'b', 'ok', [sample('ok', 1)], [sample('ok', 2)],
                      cause={'description': 'helper frame'})
