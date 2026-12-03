@@ -64,6 +64,7 @@ const SIMPLE_ESCAPES: Map[Int] = {a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11}
 # that does not fit them.
 const TABLE_SIZES = [13, 127, 1021, 8191, 131071, 1048573, 8388593, 16777213, 33554393, 67108859, 134217689, 268435399, 536870909, 1073741789, 2147483647]
 const MODULUS = 4294967296
+const MAX_FIELD_INDEX = 10000000
 
 pure syntax_error(message: Str) -> Error { AwkError.Syntax(message) }
 pure runtime(message: Str) -> Error { AwkError.Fatal(message: f"fatal: {message}", pending: "") }
@@ -2285,7 +2286,7 @@ enum Arg { ArgValue, ArgGlobal(Str), ArgLocal(Int) }
 # be concatenated without patching.
 enum Op {
   OpPushNumber(Float), OpPushText(Str),
-  OpLoadGlobal(Str), OpLoadLocal(Int, Str), OpLoadField, OpLoadIndexGlobal(Str, Int), OpLoadIndexLocal(Int, Str, Int),
+  OpLoadGlobal(Str), OpLoadLocal(Int, Str), OpLoadField(Int?), OpLoadIndexGlobal(Str, Int), OpLoadIndexLocal(Int, Str, Int),
   OpMatchRecord(Str),
   OpStore(Spot), OpArith(Spot, Str), OpIncrement(Spot, Float, Bool),
   OpAdd, OpSubtract, OpMultiply, OpDivide, OpModulo, OpPower, OpConcat,
@@ -2367,7 +2368,14 @@ pure compile_expression(x: List[Expression], names: List[Str], id: Int) -> Resul
       let slot = slot_of(names, symbol)
       Ok([if slot >= 0 { OpLoadLocal(slot, symbol) } else { OpLoadGlobal(symbol) }])
     }
-    Field(child) => Ok(compile_expression(x, names, child)? + [OpLoadField])
+    Field(child) => {
+      if let Number(value) = x[child] {
+        if let Ok(index) = integer(value) {
+          return Ok([OpLoadField(index)]) when index >= 0 and index <= MAX_FIELD_INDEX
+        }
+      }
+      Ok(compile_expression(x, names, child)? + [OpLoadField(null)])
+    }
     Index(symbol, keys) => {
       let ops: List[Op] = collect {
         for key in keys { yield @compile_expression(x, names, key)? }
@@ -3606,7 +3614,7 @@ pure resolve_target(spot: Spot, stack: List[Scalar], top: Int, globals: Map[Scal
     }
     SpotField => {
         let index = number(stack[top - 1])? |> integer(_)?
-      if index < 0 or index > 10000000 { return Err(fatal_error(f"attempt to access field {index}")) }
+      if index < 0 or index > MAX_FIELD_INDEX { return Err(fatal_error(f"attempt to access field {index}")) }
       let current = if index == 0 { Input(record, null) } else { fields.get(index - 1) ?? Input("", null) }
       Ok({kind: 4, name: "", slot: index, key: "", used: 1, current: current})
     }
@@ -3743,10 +3751,13 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
           if aliases[slot] != "" and slots[slot] == Empty and ! (aliases[slot] in globals) { globals[aliases[slot]] = Empty }
           produced = true
         }
-        OpLoadField => {
-            let index = number(stack[sp - 1])? |> integer(_)?
-          sp -= 1
-          if index < 0 or index > 10000000 { Err(fatal_error(f"attempt to access field {index}"))? }
+        OpLoadField(literal) => {
+          let index = if literal == null {
+            let computed = number(stack[sp - 1])? |> integer(_)?
+            sp -= 1
+            if computed < 0 or computed > MAX_FIELD_INDEX { Err(fatal_error(f"attempt to access field {computed}"))? }
+            computed
+          } else { literal }
           result = if index == 0 { input(record)? } else { fields.get(index - 1) ?? Input("", null) }
           produced = true
         }
@@ -4818,12 +4829,12 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
         } else if pending == 2 {
           let count = number(pending_value)? |> integer(_)?
           if count < 0 { Err(fatal_error("NF set to negative value"))? }
-          if count > 10000000 { Err(fatal_error(f"NF set to too large a value {count}"))? }
+          if count > MAX_FIELD_INDEX { Err(fatal_error(f"NF set to too large a value {count}"))? }
           if count < fields.len() { fields = fields[..count] } else { while fields.len() < count { fields += [Input("", null)] } }
           record = joined_fields(fields, plain_text(globals.get("OFS") ?? Empty)?, plain_text(globals.get("CONVFMT") ?? Empty)?)?
           globals["NF"] = Numeric(count.float())
         } else if pending == 4 {
-          if pending_slot < 0 or pending_slot > 10000000 { Err(fatal_error(f"attempt to access field {pending_slot}"))? }
+          if pending_slot < 0 or pending_slot > MAX_FIELD_INDEX { Err(fatal_error(f"attempt to access field {pending_slot}"))? }
           if pending_slot == 0 {
             record = scalar_text(pending_value, plain_text(globals.get("CONVFMT") ?? Empty)?)?
             fields = record_fields(record, globals, field_mode)?

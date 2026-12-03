@@ -14,6 +14,24 @@ test test_awk_fields_begin_end_and_precedence { |ctx|
   assert output == "start\n1 one 14\n2 two 14\n5\n"
 }
 
+test test_awk_literal_and_computed_field_addresses { |ctx|
+  let input = test.temp_file(ctx, name: "fields", contents: b"42\nalpha beta\n")?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""{ i=2; printf "<%s>|<%s>|<%s>|<%s>|<%s>|<%s>|%d\n", $0, $1, $2.75, $(+2), $(-0.75), $(i++), i }""" $input
+  assert output == "<42>|<42>|<>|<>|<42>|<>|3\n<alpha beta>|<alpha>|<beta>|<beta>|<alpha beta>|<beta>|3\n"
+  let edge = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""BEGIN { if (0) print $10000001; print "[" $10000000.9 "]" }"""
+  assert edge == "[]\n"
+  let script = fp"{ctx.core_dir}/awk.xsh".read_text()?
+  for failure in [
+    {program: r"""BEGIN { print $10000001 }""", index: "10000001"},
+    {program: r"""BEGIN { print $(-1.25) }""", index: "-1"},
+    {program: r"""BEGIN { print $1e300 }""", index: "9223372036854775807"},
+  ] {
+    let result = test.expect(ctx, script, status: 2, args: [failure.program], env: {XSH_MODULE_PATH: ctx.core_dir})?
+    assert result.stdout == ""
+    assert result.stderr == f"awk: cmd. line:1: fatal: attempt to access field {failure.index}\n"
+  }
+}
+
 test test_awk_arrays_functions_and_loops { |ctx|
   let input = test.temp_file(ctx, name: "keys", contents: b"a\nb\na\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""function double(x) { return x*2 } { count[$1]++ } END { for (key in count) total += count[key]; for (i=0; i<3; i++) sum+=i; print double(total), sum, count["a"] }""" $input
