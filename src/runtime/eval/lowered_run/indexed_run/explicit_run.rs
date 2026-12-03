@@ -72,6 +72,12 @@ use crate::runtime::value::{DurationValue, Value};
 use crate::trace::Traceback;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[derive(Clone, Copy)]
+enum CallEntry {
+    Frame(CallableKind),
+    ScalarPlan,
+}
+
 /// Forced-frame evaluation reports a tag whose only remaining route is recursive.
 fn frame_strategy_error(tag: FullTag, span: Span) -> RuntimeError {
     RuntimeError::new(
@@ -4648,7 +4654,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let definition_span = view
             .definition_span()
             .map_err(|error| indexed_error(error, call_span))?;
-        self.observe_call_enter(function, kind, execution.sources(), definition_span, call_span);
+        self.observe_call_enter(function, CallEntry::Frame(kind), execution.sources(), definition_span, call_span);
         let scope_id = self.evaluator.enter_owned_host_scope();
         let slot_scopes = self
             .evaluator
@@ -4712,11 +4718,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn observe_call_enter(
         &mut self,
         function: LoweredFunctionKey,
-        kind: CallableKind,
+        entry: CallEntry,
         sources: &crate::source::SourceMap,
         definition_span: Span,
         call_span: Span,
     ) {
+        let kind = match entry {
+            CallEntry::Frame(kind) => kind,
+            CallEntry::ScalarPlan => CallableKind::Pure,
+        };
         let (frame_kind, enter_kind) = match kind {
             CallableKind::Pure => (TracebackFrameKind::Pure, TraceKind::PureEnter),
             CallableKind::Proc => (TracebackFrameKind::Proc, TraceKind::ProcEnter),
@@ -4730,7 +4740,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let text = sources.span_text(definition_span).unwrap_or("");
                 let declared = text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|word| !word.is_empty()).take_while(|word| matches!(*word, "export" | "pure" | "proc" | "stream" | "optional")).any(|word| matches!(word, "pure" | "proc" | "stream"));
                 let function_name = declared.then_some(match function { LoweredFunctionKey::Name(name) => name, LoweredFunctionKey::Qualified(name) => name.member });
-                profile.enter(crate::runtime::eval::SiteKey { kind, definition: Some(definition_span), call_site: Some(call_span), module: None, function_name });
+                let key = crate::runtime::eval::SiteKey { kind, definition: Some(definition_span), call_site: Some(call_span), module: None, function_name };
+                match entry {
+                    CallEntry::Frame(_) => profile.enter(key),
+                    CallEntry::ScalarPlan => profile.enter_scalar_plan(key),
+                }
             }
         }
         if self.evaluator.trace_enabled {
@@ -6164,7 +6178,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.publish_caller_bindings(index, span)?;
         self.check_call_depth(plan.function, span)?;
         self.evaluator.validate_unused_scalar_captures(&plan.header, span)?;
-        self.observe_call_enter(plan.function, CallableKind::Pure, caller.sources(), plan.definition_span, span);
+        self.observe_call_enter(plan.function, CallEntry::ScalarPlan, caller.sources(), plan.definition_span, span);
         let scope_id = self.evaluator.enter_owned_host_scope();
         let namespace = self.evaluator.retain_call_binding_namespace(caller.program().binding_namespace());
         let result = self.check_statement_interruptions(span).and_then(|()| {
