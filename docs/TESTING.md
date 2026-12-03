@@ -26,6 +26,7 @@ report can have no user-call attribution when
 execution stays at top level, as with PM help and the spawn workload. Treat
 absent attribution separately from an incomplete or invalid profile report.
 Count a profile case only after its report and observable effects pass validation.
+Profile calibration is included in the instrumented execution cost.
 
 ## Frozen baseline 2026-12-03 (integrated closeout)
 
