@@ -4065,10 +4065,15 @@ impl Evaluator {
         let key = SiteKey { kind: SiteKind::Proc, definition: None, call_site: None, module: None, function_name: None };
         state.enter(key.clone());
         state.exit();
-        let start = Instant::now();
-        for _ in 0..10_000 { state.enter(key.clone()); state.exit(); }
-        std::hint::black_box(&state);
-        profile::nanos(start) / 20_000
+        let mut samples = [0; 5];
+        for sample in &mut samples {
+            let start = Instant::now();
+            for _ in 0..128 { state.enter(key.clone()); state.exit(); }
+            std::hint::black_box(&state);
+            *sample = profile::nanos(start) / 256;
+        }
+        samples.sort_unstable();
+        samples[2]
     }
 
     pub fn with_profiling(mut self) -> Self {
