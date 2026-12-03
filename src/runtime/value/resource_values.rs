@@ -7,7 +7,8 @@ use rustc_hash::FxHashSet;
 impl Value {
     pub(crate) fn resource_reachable_values(&self) -> impl Iterator<Item = &Value> {
         ResourceReachableValues {
-            pending: vec![self],
+            root: Some(self),
+            pending: Vec::new(),
             visited: FxHashSet::default(),
         }
     }
@@ -22,6 +23,7 @@ impl RuntimeError {
             .chain(self.cause.iter().map(|cause| cause.as_value()))
             .collect();
         ResourceReachableValues {
+            root: None,
             pending,
             visited: FxHashSet::default(),
         }
@@ -29,37 +31,52 @@ impl RuntimeError {
 }
 
 struct ResourceReachableValues<'a> {
+    root: Option<&'a Value>,
     pending: Vec<&'a Value>,
     visited: FxHashSet<*const Value>,
+}
+
+impl<'a> ResourceReachableValues<'a> {
+    fn push_children(&mut self, value: &'a Value) {
+        match value {
+            Value::List(items) | Value::Tag { fields: items, .. } => self.pending.extend(items),
+            Value::Map(fields) => self.pending.extend(fields.values()),
+            Value::Stream(stream) => self.pending.extend(stream.items.iter().map(|item| &item.value)),
+            Value::Record(fields) | Value::Module(fields) => {
+                self.pending.extend(fields.iter().map(|(_, value)| value))
+            }
+            Value::Result(ResultValue::Ok(value) | ResultValue::Err(value)) => {
+                self.pending.push(value)
+            }
+            Value::Error(error) => self
+                .pending
+                .extend(error.payload.iter().map(|(_, value)| value)),
+            _ => {}
+        }
+        if let Some(cause) = value.error_cause() {
+            self.pending.push(cause.as_value());
+        }
+    }
 }
 
 impl<'a> Iterator for ResourceReachableValues<'a> {
     type Item = &'a Value;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if let Some(value) = self.root.take() {
+            self.push_children(value);
+            // Leaf values neither need a worklist nor appear again in this walk.
+            if !self.pending.is_empty() {
+                self.visited.insert(value as *const Value);
+            }
+            return Some(value);
+        }
         loop {
             let value = self.pending.pop()?;
             if !self.visited.insert(value as *const Value) {
                 continue;
             }
-            match value {
-                Value::List(items) | Value::Tag { fields: items, .. } => self.pending.extend(items),
-                Value::Map(fields) => self.pending.extend(fields.values()),
-                Value::Stream(stream) => self.pending.extend(stream.items.iter().map(|item| &item.value)),
-                Value::Record(fields) | Value::Module(fields) => {
-                    self.pending.extend(fields.iter().map(|(_, value)| value))
-                }
-                Value::Result(ResultValue::Ok(value) | ResultValue::Err(value)) => {
-                    self.pending.push(value)
-                }
-                Value::Error(error) => self
-                    .pending
-                    .extend(error.payload.iter().map(|(_, value)| value)),
-                _ => {}
-            }
-            if let Some(cause) = value.error_cause() {
-                self.pending.push(cause.as_value());
-            }
+            self.push_children(value);
             return Some(value);
         }
     }
