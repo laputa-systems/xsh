@@ -14,6 +14,12 @@ test test_awk_fields_begin_end_and_precedence { |ctx|
   assert output == "start\n1 one 14\n2 two 14\n5\n"
 }
 
+test test_awk_record_separators_skip_empty_and_keep_longest_match { |ctx|
+  let input = test.temp_file(ctx, name: "records", contents: b"abxxxcdxxe")?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""BEGIN { RS="(x|xx)*" } { print "[" $0 "]", "[" RT "]" }""" $input
+  assert output == "[ab] [xxx]\n[cd] [xx]\n[e] []\n", output
+}
+
 test test_awk_literal_and_computed_field_addresses { |ctx|
   let input = test.temp_file(ctx, name: "fields", contents: b"42\nalpha beta\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""{ i=2; printf "<%s>|<%s>|<%s>|<%s>|<%s>|<%s>|%d\n", $0, $1, $2.75, $(+2), $(-0.75), $(i++), i }""" $input
