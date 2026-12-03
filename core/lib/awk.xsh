@@ -1683,8 +1683,15 @@ pure boundaries_hold(subject: Bytes, start: Int, end: Int, lead: Str, trail: Str
 }
 # Matches of a translated pattern over a byte subject, keeping only those
 # whose boundary conditions hold.
-pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: List[Bool], ignore_case: Bool) -> Result[List[Match]] {
+pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: List[Bool], ignore_case: Bool, first_nonempty: Bool) -> Result[List[Match]] {
   if bounds.lead.is_empty() and bounds.trail.is_empty() {
+    if first_nonempty {
+      let captures = regex.captures_bytes(translated, subject, 0, extended: true, ignore_case:)?
+      if captures.is_empty() { return Ok([]) }
+      if let hit = captures[0] {
+        if hit.start < hit.end { return Ok([{start: hit.start, end: hit.end}]) }
+      }
+    }
     let hits = regex.find_bytes(translated, subject, extended: true, ignore_case:)?
     return Ok([{start: hit.start, end: hit.end} for hit in hits])
   }
@@ -1695,7 +1702,10 @@ pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: Lis
       break when caps.is_empty()
       let span = caps[0] ?? {start: 0, end: 0}
       if boundaries_hold(subject, span.start, span.end, bounds.lead, bounds.trail, marked) {
-        yield {start: span.start, end: span.end}
+        if ! first_nonempty or span.start < span.end {
+          yield {start: span.start, end: span.end}
+          break when first_nonempty
+        }
         offset = if span.end > span.start { span.end } else { span.end + 1 }
       } else { offset = span.start + 1 }
     }
@@ -1705,12 +1715,12 @@ pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: Lis
 
 # All non-overlapping leftmost-longest matches of an awk regular expression,
 # as byte offsets into content.
-pure rx_matches(pattern: Str, content: Str, ignore_case: Bool) -> Result[List[Match]] {
+pure rx_matches(pattern: Str, content: Str, ignore_case: Bool, first_nonempty: Bool = false) -> Result[List[Match]] {
   let bounds = split_boundaries(pattern)
   var no_marks = [false for _ in range(128)]
   if is_ascii_text(content) and is_ascii_text(pattern) {
     let translated = rx_translate(bounds.body, NO_ALPHABET)?
-    return engine_matches(translated, bytes.from_text(content), bounds, no_marks, ignore_case)
+    return engine_matches(translated, bytes.from_text(content), bounds, no_marks, ignore_case, first_nonempty)
   }
   let alphabet = make_alphabet(pattern, content)
   let translated = rx_translate(bounds.body, alphabet)?
@@ -1731,7 +1741,7 @@ pure rx_matches(pattern: Str, content: Str, ignore_case: Bool) -> Result[List[Ma
   for shown in alphabet.chars.values() {
     if shown.byte_len() == 1 { no_marks[shown.byte_at(0) ?? 0] = true }
   }
-  let hits = engine_matches(translated, bytes.from_ints(mapped)?, bounds, no_marks, ignore_case)?
+  let hits = engine_matches(translated, bytes.from_ints(mapped)?, bounds, no_marks, ignore_case, first_nonempty)?
   Ok([{start: offsets[hit.start], end: offsets[hit.end]} for hit in hits])
 }
 # Parse-time validation of a regular expression literal.
@@ -1974,7 +1984,7 @@ pure scan_record(text: Str, position: Int, separator: Str, done: Bool, ignore_ca
     return Ok({kind: 1, content: text.byte_slice(position, length: at - position), next: at + separator.byte_len(), terminator: separator})
   }
   let rest = text.byte_slice(position)
-  let hits = rx_matches(separator, rest, ignore_case)?
+  let hits = rx_matches(separator, rest, ignore_case, first_nonempty: true)?
   for hit in hits {
     continue when hit.end == hit.start
     # A match that reaches the end of the buffered text might extend with more input.
