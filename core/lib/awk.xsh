@@ -1032,8 +1032,8 @@ pure parse(pieces: List[Piece], sandbox: Bool, mode: Int) -> Result[Program] {
 # comparison and truth semantics even when their spelling is a decimal number.
 # Positive and negative NaN print differently in GNU awk, so NaN carries its sign.
 enum Scalar { Empty, Numeric(Float), String(Str), Input(Str, Float?), Nan(Bool) }
-enum RecordField { RawField(Str), StoredField(Scalar) }
-const EMPTY_FIELD = StoredField(Input("", null))
+type RecordField = Union[Str, Scalar]
+const EMPTY_FIELD = Input("", null)
 
 pure decimal_end(content: Str) -> Int? {
   var at = 0
@@ -1683,9 +1683,20 @@ pure boundaries_hold(subject: Bytes, start: Int, end: Int, lead: Str, trail: Str
 }
 # Matches of a translated pattern over a byte subject, keeping only those
 # whose boundary conditions hold.
-pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: List[Bool], ignore_case: Bool) -> Result[List[Match]] {
+pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: List[Bool], ignore_case: Bool, first_nonempty: Bool) -> Result[List[Match]] {
   if bounds.lead.is_empty() and bounds.trail.is_empty() {
+    if first_nonempty {
+      let captures = regex.captures_bytes(translated, subject, 0, extended: true, ignore_case:)?
+      if captures.is_empty() { return Ok([]) }
+      if let hit = captures[0] {
+        if hit.start < hit.end { return Ok([{start: hit.start, end: hit.end}]) }
+      }
+    }
     let hits = regex.find_bytes(translated, subject, extended: true, ignore_case:)?
+    if first_nonempty {
+      for hit in hits { return Ok([{start: hit.start, end: hit.end}]) when hit.start < hit.end }
+      return Ok([])
+    }
     return Ok([{start: hit.start, end: hit.end} for hit in hits])
   }
   var offset = 0
@@ -1695,7 +1706,10 @@ pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: Lis
       break when caps.is_empty()
       let span = caps[0] ?? {start: 0, end: 0}
       if boundaries_hold(subject, span.start, span.end, bounds.lead, bounds.trail, marked) {
-        yield {start: span.start, end: span.end}
+        if ! first_nonempty or span.start < span.end {
+          yield {start: span.start, end: span.end}
+          break when first_nonempty
+        }
         offset = if span.end > span.start { span.end } else { span.end + 1 }
       } else { offset = span.start + 1 }
     }
@@ -1703,14 +1717,14 @@ pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: Lis
   Ok(found)
 }
 
-# All non-overlapping leftmost-longest matches of an awk regular expression,
-# as byte offsets into content.
-pure rx_matches(pattern: Str, content: Str, ignore_case: Bool) -> Result[List[Match]] {
+# Non-overlapping leftmost-longest matches as byte offsets into the original
+# text. Record splitting requests only the first nonempty match.
+pure rx_matches(pattern: Str, content: Str, ignore_case: Bool, first_nonempty: Bool = false) -> Result[List[Match]] {
   let bounds = split_boundaries(pattern)
   var no_marks = [false for _ in range(128)]
   if is_ascii_text(content) and is_ascii_text(pattern) {
     let translated = rx_translate(bounds.body, NO_ALPHABET)?
-    return engine_matches(translated, bytes.from_text(content), bounds, no_marks, ignore_case)
+    return engine_matches(translated, bytes.from_text(content), bounds, no_marks, ignore_case, first_nonempty)
   }
   let alphabet = make_alphabet(pattern, content)
   let translated = rx_translate(bounds.body, alphabet)?
@@ -1731,7 +1745,7 @@ pure rx_matches(pattern: Str, content: Str, ignore_case: Bool) -> Result[List[Ma
   for shown in alphabet.chars.values() {
     if shown.byte_len() == 1 { no_marks[shown.byte_at(0) ?? 0] = true }
   }
-  let hits = engine_matches(translated, bytes.from_ints(mapped)?, bounds, no_marks, ignore_case)?
+  let hits = engine_matches(translated, bytes.from_ints(mapped)?, bounds, no_marks, ignore_case, first_nonempty)?
   Ok([{start: offsets[hit.start], end: offsets[hit.end]} for hit in hits])
 }
 # Parse-time validation of a regular expression literal.
@@ -1974,9 +1988,8 @@ pure scan_record(text: Str, position: Int, separator: Str, done: Bool, ignore_ca
     return Ok({kind: 1, content: text.byte_slice(position, length: at - position), next: at + separator.byte_len(), terminator: separator})
   }
   let rest = text.byte_slice(position)
-  let hits = rx_matches(separator, rest, ignore_case)?
-  for hit in hits {
-    continue when hit.end == hit.start
+  let hits = rx_matches(separator, rest, ignore_case, first_nonempty: true)?
+  if let Ok(hit) = hits.get(0) {
     # A match that reaches the end of the buffered text might extend with more input.
     if hit.end >= rest.byte_len() and ! done { return Ok({kind: 0, content: "", next: position, terminator: ""}) }
     return Ok({kind: 1, content: rest.byte_slice(0, length: hit.start), next: position + hit.end, terminator: rest.byte_slice(hit.start, length: hit.end - hit.start)})
@@ -3158,8 +3171,8 @@ pure joined_fields(fields: List[RecordField], separator: Str, conversion: Str) -
   let pieces = collect {
     for field in fields {
       match field {
-        RawField(text) => yield text
-        StoredField(value) => yield scalar_text(value, conversion)?
+        text is Str => yield text
+        value is Scalar => yield scalar_text(value, conversion)?
       }
     }
   }
@@ -3624,7 +3637,7 @@ pure record_fields(record: Str, globals: Map[Scalar], mode: Int, separator: Str,
   } else {
     split_fields(record, separator, false, ignore_case)?
   }
-  Ok([RawField(text) for text in pieces])
+  Ok([text for text in pieces])
 }
 # Subscripts on the stack joined with SUBSEP.
 pure subscript_key(stack: List[Scalar], top: Int, count: Int, globals: Map[Scalar]) -> Result[Str] {
@@ -3681,8 +3694,8 @@ pure resolve_target(spot: Spot, stack: List[Scalar], top: Int, globals: Map[Scal
       if index < 0 or index > MAX_FIELD_INDEX { return Err(fatal_error(f"attempt to access field {index}")) }
       let current = if index == 0 { Input(record, null) } else {
         match fields.get(index - 1) ?? EMPTY_FIELD {
-          RawField(text) => input(text)?
-          StoredField(value) => value
+          text is Str => input(text)?
+          value is Scalar => value
         }
       }
       Ok({kind: 4, name: "", slot: index, key: "", used: 1, current: current})
@@ -3850,11 +3863,11 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
             result = input(record)?
           } else {
             match fields.get(index - 1) ?? EMPTY_FIELD {
-              RawField(text) => {
+              text is Str => {
                 result = input(text)?
-                fields[index - 1] = StoredField(result)
+                fields[index - 1] = result
               }
-              StoredField(value) => { result = value }
+              value is Scalar => { result = value }
             }
           }
           produced = true
@@ -4953,7 +4966,7 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
         } else if pending == 4 {
           if pending_slot < 0 or pending_slot > MAX_FIELD_INDEX { Err(fatal_error(f"attempt to access field {pending_slot}"))? }
           while fields.len() < pending_slot { fields += [EMPTY_FIELD] }
-          fields[pending_slot - 1] = StoredField(pending_value)
+          fields[pending_slot - 1] = pending_value
           record = joined_fields(fields, plain_text(globals.get("OFS") ?? Empty)?, plain_text(globals.get("CONVFMT") ?? Empty)?)?
           globals["NF"] = Numeric(fields.len().float())
         }
