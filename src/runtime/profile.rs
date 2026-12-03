@@ -98,6 +98,7 @@ pub struct ProfileState {
     pub paths: Vec<StackPath>,
     pub stages: Vec<StageTiming>,
     site_index: FxHashMap<SiteKey, u32>,
+    names: crate::symbol::SymbolOwner,
     path_index: FxHashMap<(Option<u32>, u32, bool), u32>,
     stack: Vec<Frame>,
 }
@@ -119,12 +120,7 @@ impl ProfileState {
         self.dropped = self.dropped.saturating_add(worker.dropped).saturating_add(worker.stack.len() as u64);
         let mut ids = Vec::with_capacity(worker.sites.len());
         for site in &worker.sites {
-            let id = if let Some(&id) = self.site_index.get(&site.key) { id } else {
-                let id = self.sites.len() as u32;
-                self.sites.push(SiteStats { key: site.key.clone(), calls: 0, inclusive_ns: 0, exclusive_ns: 0, blocked_ns: 0, alloc_count: 0, alloc_bytes: 0, children: FxHashMap::default() });
-                self.site_index.insert(site.key.clone(), id);
-                id
-            };
+            let id = self.site_id(site.key.clone());
             ids.push(id);
             let target = &mut self.sites[id as usize];
             target.calls = target.calls.saturating_add(site.calls);
@@ -188,17 +184,23 @@ impl ProfileState {
         } else { self.stages.push(stage); }
     }
 
+    fn site_id(&mut self, key: SiteKey) -> u32 {
+        if let Some(&id) = self.site_index.get(&key) { return id; }
+        if let Some(name) = key.function_name && !name.is_preloaded() {
+            self.names.intern(name.as_str().as_str());
+        }
+        let id = self.sites.len() as u32;
+        self.sites.push(SiteStats { key: key.clone(), calls: 0, inclusive_ns: 0, exclusive_ns: 0, blocked_ns: 0, alloc_count: 0, alloc_bytes: 0, children: FxHashMap::default() });
+        self.site_index.insert(key, id);
+        id
+    }
+
     pub fn enter(&mut self, key: SiteKey) {
         self.enter_with_clock(key, Instant::now);
     }
 
     fn enter_with_clock(&mut self, key: SiteKey, clock: impl FnOnce() -> Instant) {
-        let site = if let Some(&id) = self.site_index.get(&key) { id } else {
-            let id = self.sites.len() as u32;
-            self.sites.push(SiteStats { key: key.clone(), calls: 0, inclusive_ns: 0, exclusive_ns: 0, blocked_ns: 0, alloc_count: 0, alloc_bytes: 0, children: FxHashMap::default() });
-            self.site_index.insert(key, id);
-            id
-        };
+        let site = self.site_id(key);
         let parent = self.stack.last().map(|frame| frame.path);
         let path = if let Some(&id) = self.path_index.get(&(parent, site, false)) { id } else {
             let id = self.paths.len() as u32;
