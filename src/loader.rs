@@ -176,11 +176,32 @@ impl CompactFileUnit {
 
 impl CompactModuleGraph {
     pub fn from_file_unit(file: &CompactFileUnit, declarations: &CompactDeclOutput) -> Self {
-        let import_edges = file
-            .imports()
-            .iter()
+        Self::from_program(
+            file.program(), file.source_id(), file.display_path(), file.imports(),
+            file.parse_diagnostics(), declarations,
+        )
+    }
+
+    pub(crate) fn from_checked_program(
+        program: &ArenaProgram,
+        source_id: SourceId,
+        display_path: &str,
+        declarations: &CompactDeclOutput,
+    ) -> Self {
+        Self::from_program(program, source_id, display_path, &collect_compact_file_imports(program), &[], declarations)
+    }
+
+    fn from_program(
+        program: &ArenaProgram,
+        source_id: SourceId,
+        display_path: &str,
+        imports: &[CompactFileImport],
+        parse_diagnostics: &[Diagnostic],
+        declarations: &CompactDeclOutput,
+    ) -> Self {
+        let import_edges = imports.iter()
             .map(|import| CompactModuleImportEdge {
-                importer: file.source_id(),
+                importer: source_id,
                 statement: import.statement,
                 path: import.path.clone(),
                 alias: import.alias,
@@ -207,7 +228,7 @@ impl CompactModuleGraph {
             })
             .collect::<BTreeMap<_, _>>();
         let mut diagnostics = declarations.diagnostics.clone();
-        diagnostics.extend(file.parse_diagnostics().iter().cloned());
+        diagnostics.extend_from_slice(parse_diagnostics);
         sort_diagnostics_by_source(&mut diagnostics);
 
         Self {
@@ -223,9 +244,9 @@ impl CompactModuleGraph {
                 .into_iter()
                 .collect(),
             type_defs: declarations.types.clone().into_iter().collect(),
-            exported_top_level_bindings: collect_exported_top_level_binding_names(file.program()),
+            exported_top_level_bindings: collect_exported_top_level_binding_names(program),
             diagnostics,
-            source_order: compact_module_source_order(file),
+            source_order: compact_module_source_order(program, source_id, display_path),
         }
     }
 
@@ -448,9 +469,9 @@ fn collect_exported_top_level_binding_names(program: &ArenaProgram) -> BTreeSet<
     names
 }
 
-fn compact_module_source_order(file: &CompactFileUnit) -> Vec<(SourceId, String)> {
-    let mut sources = vec![(file.source_id(), file.display_path().to_string())];
-    for module in &file.program().modules {
+fn compact_module_source_order(program: &ArenaProgram, source_id: SourceId, display_path: &str) -> Vec<(SourceId, String)> {
+    let mut sources = vec![(source_id, display_path.to_string())];
+    for module in &program.modules {
         sources.push((module.source_id, module.key.clone()));
     }
     sources.sort_by_key(|(source_id, display)| (*source_id, display.clone()));
@@ -758,9 +779,10 @@ pub(crate) struct WorkspaceStale;
 
 impl DynamicLoadWorkspace {
     pub(crate) fn load_entry(&mut self, file: &str, bytes: Vec<u8>, roots: &[PathBuf]) -> Result<WorkspaceLoad, WorkspaceStale> {
-        let (entry_id, mut diagnostics) = add_source_bytes(&mut self.sources, file, bytes);
+        let mut sources = self.sources.clone();
+        let (entry_id, mut diagnostics) = add_source_bytes(&mut sources, file, bytes);
         let mut builder = ArenaProgramBuilder::resume(self.program.clone());
-        let text = self.sources.get(entry_id).expect("entry source exists").text();
+        let text = sources.get(entry_id).expect("entry source exists").text();
         let root = Parser::parse_source_into_arena_builder(entry_id, text, &mut builder);
         diagnostics.extend(root.diagnostics);
         let mut loaded = FxHashSet::default();
@@ -769,7 +791,7 @@ impl DynamicLoadWorkspace {
         let mut parsed_new_module = false;
         if diagnostics.is_empty() {
             let known_modules = self.modules.len();
-            let mut loader = ModuleLoader::new(&mut self.sources, &mut builder);
+            let mut loader = ModuleLoader::new(&mut sources, &mut builder);
             loader.workspace_modules = Some(std::mem::take(&mut self.modules));
             let imports = loader.load_imports(&entry_import_path(Path::new(file)), root.statements, roots);
             stale = loader.workspace_stale;
@@ -787,9 +809,10 @@ impl DynamicLoadWorkspace {
         let mut arena = builder.finish_with_statements(root.statements);
         if parsed_new_module {
             self.program = arena.clone();
+            self.sources = sources.clone();
         }
         arena.modules.retain(|module| module.internal || selected.get(&module.key) == Some(&module.statements));
-        Ok(WorkspaceLoad { sources: self.sources.clone(), parsed: ArenaParseOutput { arena, cst: root.cst, diagnostics }, entry_id, records: self.records.clone() })
+        Ok(WorkspaceLoad { sources, parsed: ArenaParseOutput { arena, cst: root.cst, diagnostics }, entry_id, records: self.records.clone() })
     }
 }
 
@@ -1536,6 +1559,13 @@ mod tests {
         assert_eq!(range, b.parsed.arena.modules[0].statements);
         assert_eq!(original, b.parsed.arena.arena.stmt_ids(range).collect::<Vec<_>>());
         assert_eq!(a.parsed.arena.arena.stmt(original[0]), b.parsed.arena.arena.stmt(original[0]));
+        let c = workspace.load_entry("third.xsh", b"use shared\n".to_vec(), &[]).ok().unwrap();
+        assert!(c.sources.get(b.entry_id).is_none());
+        assert_eq!(b.sources.get(b.entry_id).unwrap().text(), "use shared\n");
+        assert!(std::ptr::eq(
+            a.sources.get(module.source_id).unwrap().text(),
+            c.sources.get(module.source_id).unwrap().text(),
+        ));
         fs::write(&shared, "export const value = 2\n").unwrap();
         assert!(workspace.load_entry(first.to_str().unwrap(), b"use shared\n".to_vec(), &[]).is_err());
     }

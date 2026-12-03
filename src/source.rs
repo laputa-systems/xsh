@@ -117,6 +117,11 @@ impl std::error::Error for SourceLoadError {}
 #[derive(Clone, Debug)]
 pub struct SourceFile {
     id: SourceId,
+    contents: Arc<SourceContents>,
+}
+
+#[derive(Debug)]
+struct SourceContents {
     name: String,
     text: String,
     line_starts: Vec<usize>,
@@ -148,9 +153,7 @@ impl SourceFile {
 
         Self {
             id,
-            name: name.into(),
-            text,
-            line_starts,
+            contents: Arc::new(SourceContents { name: name.into(), text, line_starts }),
         }
     }
 
@@ -159,56 +162,58 @@ impl SourceFile {
     }
 
     pub fn name(&self) -> &str {
-        &self.name
+        &self.contents.name
     }
 
     pub fn text(&self) -> &str {
-        &self.text
+        &self.contents.text
     }
 
     pub fn len(&self) -> usize {
-        self.text.len()
+        self.contents.text.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
+        self.contents.text.is_empty()
     }
 
     pub fn retained_bytes(&self) -> usize {
-        self.name.capacity()
-            + self.text.capacity()
-            + self.line_starts.capacity() * std::mem::size_of::<usize>()
+        std::mem::size_of::<SourceContents>()
+            + 2 * std::mem::size_of::<usize>()
+            + self.contents.name.capacity()
+            + self.contents.text.capacity()
+            + self.contents.line_starts.capacity() * std::mem::size_of::<usize>()
     }
 
     pub fn line_count(&self) -> usize {
-        self.line_starts.len()
+        self.contents.line_starts.len()
     }
 
     pub fn line_text(&self, one_based_line: usize) -> Option<&str> {
         let index = one_based_line.checked_sub(1)?;
-        let start = *self.line_starts.get(index)?;
-        let end = self
+        let start = *self.contents.line_starts.get(index)?;
+        let end = self.contents
             .line_starts
             .get(index + 1)
             .copied()
-            .unwrap_or(self.text.len());
-        Some(self.text[start..end].trim_end_matches(['\r', '\n']))
+            .unwrap_or(self.contents.text.len());
+        Some(self.contents.text[start..end].trim_end_matches(['\r', '\n']))
     }
 
     pub fn location(&self, offset: usize) -> Option<SourceLocation> {
-        if offset > self.text.len() || !self.text.is_char_boundary(offset) {
+        if offset > self.contents.text.len() || !self.contents.text.is_char_boundary(offset) {
             return None;
         }
 
-        let line_index = match self.line_starts.binary_search(&offset) {
+        let line_index = match self.contents.line_starts.binary_search(&offset) {
             Ok(index) => index,
             Err(index) => index.saturating_sub(1),
         };
-        let line_start = self.line_starts[line_index];
-        let column = self.text[line_start..offset].chars().count() + 1;
+        let line_start = self.contents.line_starts[line_index];
+        let column = self.contents.text[line_start..offset].chars().count() + 1;
 
         Some(SourceLocation {
-            file: self.name.clone(),
+            file: self.contents.name.clone(),
             line: line_index + 1,
             column,
             offset,
@@ -229,13 +234,13 @@ impl SourceFile {
         let end = self.inferred_span_end(span)?;
         let start = span.start();
         if start > end
-            || end > self.text.len()
-            || !self.text.is_char_boundary(start)
-            || !self.text.is_char_boundary(end)
+            || end > self.contents.text.len()
+            || !self.contents.text.is_char_boundary(start)
+            || !self.contents.text.is_char_boundary(end)
         {
             return None;
         }
-        Some(&self.text[start..end])
+        Some(&self.contents.text[start..end])
     }
 }
 
@@ -419,5 +424,7 @@ mod tests {
 
         assert_eq!(original.files().len(), 1);
         assert_eq!(clone.files().len(), 2);
+        assert!(std::ptr::eq(original.files()[0].text(), clone.files()[0].text()));
+        assert_eq!(clone.files()[1].name(), "clone.xsh");
     }
 }
