@@ -396,3 +396,40 @@ pub fn snapshot() -> AllocTraffic {
         tracking_active: tracking_installed(),
     }
 }
+
+thread_local! {static PREPARE_NUMBER: Cell<usize> = const { Cell::new(0) };}
+pub(crate) struct PrepareGuard(usize);
+impl Drop for PrepareGuard { fn drop(&mut self) { PREPARE_NUMBER.set(self.0); } }
+pub(crate) fn start_prepare_measure(path: &str) -> PrepareGuard {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let prev=PREPARE_NUMBER.replace(id);
+    eprintln!("MROOT\t{id}\t{path}");
+    PrepareGuard(prev)
+}
+pub(crate) struct PrepareMeasurement { id: usize, bytes: usize, calls: usize, time: u64 }
+fn cpu_now() -> u64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+impl PrepareMeasurement {
+    pub(crate) fn new() -> Self {
+        let a = snapshot();
+        Self { id: PREPARE_NUMBER.get(), bytes: a.alloc_bytes, calls: a.alloc_count, time: cpu_now() }
+    }
+    pub(crate) fn mark(&mut self, label: &str) {
+        if self.id != 0 {
+            let a = snapshot(); let t=cpu_now();
+            eprintln!("MS\t{}\t{}\t{}\t{}\t{}", self.id, label, a.alloc_bytes-self.bytes, a.alloc_count-self.calls, t-self.time);
+        }
+        *self = Self::new();
+    }
+    pub(crate) fn unit(&mut self, label: &str, name: &str, span: crate::source::Span) {
+        if self.id != 0 {
+            let a=snapshot(); let t=cpu_now();
+            eprintln!("MU\t{}\t{}\t{}\t{}\t{}\t{}\t{}", self.id,label,name,span.start(),a.alloc_bytes-self.bytes,a.alloc_count-self.calls,t-self.time);
+        }
+        *self = Self::new();
+    }
+}

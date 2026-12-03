@@ -1511,6 +1511,8 @@ fn prepare_dynamic_module(
     module: Option<Arc<str>>,
 ) -> Result<PreparedDynamicModule, RuntimeError> {
     use crate::loader::entry_source_from_bytes;
+    let _prepare_measure = crate::mem_track::start_prepare_measure(display_path);
+    let mut measure = crate::mem_track::PrepareMeasurement::new();
 
     let entry_bytes = bytes.clone();
     let entry_source = entry_source_from_bytes(display_path, bytes.clone());
@@ -1523,7 +1525,8 @@ fn prepare_dynamic_module(
             span,
         ));
     }
-    let loaded = profile_prepare_phase(profile, SiteKind::PrepareParse, span, &module, || {
+measure.mark("source-validate");
+            let loaded = profile_prepare_phase(profile, SiteKind::PrepareParse, span, &module, || {
         let mut workspaces = dynamic_workspaces().lock().unwrap_or_else(|poisoned| {
             let mut workspaces = poisoned.into_inner();
             workspaces.clear();
@@ -1538,7 +1541,8 @@ fn prepare_dynamic_module(
             }
         }
     });
-    let module_sources = loaded.sources;
+measure.mark("parse-phase");
+            let module_sources = loaded.sources;
     let parsed = loaded.parsed;
     let module_source_id = loaded.entry_id;
     let records = loaded.records;
@@ -1565,9 +1569,11 @@ fn prepare_dynamic_module(
         let type_program = Arc::new(parsed.arena);
         let program = type_program.as_ref();
 
-        let doc_diagnostics =
+measure.mark("pre-docs");
+                let doc_diagnostics =
             crate::sema::check::Checker::check_public_module_docs(program, module_text);
-        if let Some(diagnostic) = doc_diagnostics.first() {
+measure.mark("public-docs");
+                if let Some(diagnostic) = doc_diagnostics.first() {
             return Err(RuntimeError::new(
                 "module-load",
                 format!(
@@ -1579,7 +1585,8 @@ fn prepare_dynamic_module(
         }
 
         let view = crate::sema::check::CheckBundleView::for_root(program, program.statements, Some(&module_sources), Some(module_source_id));
-        let (mut declarations, checked_contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
+measure.mark("view");
+                let (mut declarations, checked_contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
             let checked = records.check_compact_root(&type_program, &module_sources, program.statements, module_source_id);
             let contracts = checked.declarations().functions.values().filter_map(|declaration| {
                 let kind = match declaration.kind {
@@ -1592,7 +1599,8 @@ fn prepare_dynamic_module(
             }).collect();
             (checked.into_compact(), contracts)
         });
-        if !declarations.diagnostics.is_empty() {
+measure.mark("check-phase");
+                if !declarations.diagnostics.is_empty() {
             return Err(module_load_failure(
                 "failed to check",
                 display_path,

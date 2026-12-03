@@ -186,6 +186,7 @@ impl Checker {
 
             let byte_script_arguments = args_domain == ArgsDomain::Bytes;
             let checked_entry = active_records.root().check_once(active_records.trace(), || {
+        let mut measure = crate::mem_track::PrepareMeasurement::new();
                 #[cfg(test)]
                 ENTRY_CHECKS.with(|checks| checks.set(checks.get() + 1));
                 let record_options = CheckOptions {
@@ -195,6 +196,7 @@ impl Checker {
                 };
                 let effect_probe = Self::solve_file_effect_probes(
                     |provisional, origin_probe| {
+                        let mut pass = crate::mem_track::PrepareMeasurement::new();
                         let mut probe = Self::session_effect_checker(
                             record_options,
                             byte_script_arguments,
@@ -205,32 +207,40 @@ impl Checker {
                         );
                         probe.effect_summaries.extend(provisional);
                         probe.stream_origin_inputs = super::stream_origins::StreamOriginInputs::for_probe(Arc::clone(&origin_summaries), origin_probe);
+                        pass.mark("entry-checker-new");
                         probe.check_program_arena_with_type_program_and_sources(
                             view,
                             source,
                             type_program.clone(),
                             &active_records,
                         );
+                        eprintln!("MBODIES\t{}\t{}", probe.function_body_check_entries, probe.diagnostics.len());
+                        pass.mark("entry-check-pass");
                         (probe, ())
                     },
                     &summaries,
                     &origin_summaries,
                 );
-                let (mut checker, ()) = match effect_probe {
+measure.mark("entry-solve-inclusive");
+                        let (mut checker, ()) = match effect_probe {
                     Ok(effects) => effects,
                     Err(failure) => return Self::rejected_file_inference(failure),
                 };
                 checker.validate_deferred_effects();
                 checker.validate_stream_expression_origins(program);
-                let resource_check = super::resource::check_root_owner(&checker, view);
+measure.mark("entry-validate-effects");
+                        let resource_check = super::resource::check_root_owner(&checker, view);
                 checker.diagnostics.extend(resource_check.diagnostics);
                 checker.resource_transfers = resource_check.transfers;
                 checker.same_scope_resource_assignments = resource_check.same_scope_assignments;
-                let facts = checker.effect_graph.facts(&checker.effect_summaries);
+measure.mark("entry-resource");
+                        let facts = checker.effect_graph.facts(&checker.effect_summaries);
                 checker.finalize_function_declarations(view.program, &facts);
                 checker.publish_command_binding_sites();
                 let module_diagnostic_position = checker.module_diagnostic_position;
-                let output = checker.into_output();
+measure.mark("entry-finalization");
+                        let output = checker.into_output();
+                measure.mark("entry-output");
                 CheckedModuleFacts {
                     signature: None,
                     output,

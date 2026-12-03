@@ -2386,6 +2386,7 @@ impl Checker {
     }
 
     pub(crate) fn new(options: CheckOptions) -> Self {
+        let mut measure = crate::mem_track::PrepareMeasurement::new();
         let mut checker = Self {
             checked_declarations: CheckedDeclarations::default(),
             resolved_type_expressions: ResolvedTypeExpressions::default(),
@@ -2536,9 +2537,11 @@ impl Checker {
             branch_constructs: FxHashSet::default(),
             statement_root: None,
         };
-        checker.register_builtin_tables();
+measure.mark("checker-empty");
+                checker.register_builtin_tables();
         checker.checked_declarations.builtin_error_families = checker.error_families.clone();
         checker.define_standard_values();
+        measure.mark("checker-builtins");
         checker
     }
 
@@ -2591,6 +2594,7 @@ impl Checker {
     ) {
         self.resolved_command_sites.clear();
         let program = bundle.program;
+        let mut measure = crate::mem_track::PrepareMeasurement::new();
         let slots = bundle.fact_slots();
         self.expr_types.attach(Arc::clone(&slots));
         self.propagating_error_spans.attach(slots);
@@ -2611,8 +2615,10 @@ impl Checker {
                 ArgsDomain::Str
             }
         );
-        records.install(self, program);
-        let statements = records.root().statements();
+measure.mark("entry-slots");
+                records.install(self, program);
+measure.mark("entry-install");
+                let statements = records.root().statements();
         self.diagnostics
             .extend(crate::syntax::grouping::grouping_diagnostics_in_range(
                 program,
@@ -2620,11 +2626,15 @@ impl Checker {
                 source,
             ));
         self.module_diagnostic_position = self.diagnostics.len();
-        self.collect_type_imports_arena(program, statements.iter().copied());
+measure.mark("entry-grouping");
+                self.collect_type_imports_arena(program, statements.iter().copied());
         self.collect_definitions_arena(program, type_program, source, statements.iter().copied());
-        self.infer_default_parameter_types(program, source, statements);
-        self.infer_local_pure_returns(bundle, source, statements);
-        self.infer_default_parameter_types(program, source, statements);
+measure.mark("entry-collect");
+                self.infer_default_parameter_types(program, source, statements);
+measure.mark("entry-defaults-before");
+                self.infer_local_pure_returns(bundle, source, statements);
+measure.mark("entry-infer-returns");
+                self.infer_default_parameter_types(program, source, statements);
         // A signature CLI `main`, or a `proc main` that the last statement does
         // not call, runs after the top level and supplies the exit status, so
         // no statement does.
@@ -2685,17 +2695,20 @@ impl Checker {
                     DiagnosticCode::CompactMainArgs);
             }
         }
-        self.exit_status_statement = statements
+measure.mark("entry-defaults-after");
+                self.exit_status_statement = statements
             .last()
             .filter(|_| !main_runs_after)
             .map(|&stmt| program.arena.stmt_span(stmt));
         for &stmt in statements {
             self.check_stmt_arena(program, source, stmt);
         }
-        self.check_public_result_types(program, statements);
+measure.mark("entry-statements");
+                self.check_public_result_types(program, statements);
         self.exit_status_statement = None;
         self.resolve_checked_types();
-        let instances: Vec<_> = self.record_constructor_instances.iter().map(|(&span, fact)| (span, fact.clone())).collect();
+measure.mark("entry-resolve");
+                let instances: Vec<_> = self.record_constructor_instances.iter().map(|(&span, fact)| (span, fact.clone())).collect();
         for (span, fact) in instances { self.publish_constructor_type_expressions(program, span, &fact); }
         let (entries, diagnostics) = crate::sema::cli_entry::validate_cli_entry(
             bundle,
@@ -2714,7 +2727,8 @@ impl Checker {
                     .analyze_expression(&program.arena, expr)
             },
         );
-        self.checked_declarations.cli_entries = entries;
+measure.mark("entry-cli");
+                self.checked_declarations.cli_entries = entries;
         self.diagnostics.extend(diagnostics);
     }
 

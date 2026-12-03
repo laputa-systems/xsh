@@ -568,22 +568,30 @@ impl PreparedModuleFacts {
         dependency_sources_disjoint: bool,
     ) -> (Self, ResolvedBindings) {
         let program = view.program;
+        let mut measure = crate::mem_track::PrepareMeasurement::new();
         let (owner_bindings, assignment_facts) =
             ResolvedBindings::collect_bundle_with_assignment_facts(view);
-        let mut visible_bindings = dependencies
+measure.mark("prep-bindings");
+                let mut visible_bindings = dependencies
             .resolved_bindings
             .merge_visible(&owner_bindings);
         let mut resolved_bindings = owner_bindings;
         visible_bindings.resolve_owner_module_fields(&mut resolved_bindings, program);
         let resolved_bindings = Arc::new(resolved_bindings);
-        let return_inference_index = Arc::new(ReturnInferenceIndex::collect_with(view, shorthand_records));
-        let local_inference = LocalInference::prepare(view);
-        let regex_diagnostics = Checker::prepare_regex_literals(view);
-        let mut record_constructors = RecordConstructors::collect_bundle(view);
-        let mut visible_constructors = dependencies.record_constructors.clone();
+measure.mark("prep-visible-bindings");
+                let return_inference_index = Arc::new(ReturnInferenceIndex::collect_with(view, shorthand_records));
+measure.mark("prep-return-index");
+                let local_inference = LocalInference::prepare(view);
+measure.mark("prep-local-index");
+                let regex_diagnostics = Checker::prepare_regex_literals(view);
+measure.mark("prep-regex");
+                let mut record_constructors = RecordConstructors::collect_bundle(view);
+measure.mark("prep-constructors");
+                let mut visible_constructors = dependencies.record_constructors.clone();
         let owner_instances = visible_constructors.merge_visible(&record_constructors);
         let prepared_instance_start = visible_constructors.instance_count();
-        let (mut prepared_for_owner, wire_diagnostics) =
+measure.mark("prep-visible-constructors");
+                let (mut prepared_for_owner, wire_diagnostics) =
             PreparedConstants::collect_bundle_with_visible_and_diagnostics(
                 view,
                 &visible_constructors,
@@ -591,7 +599,8 @@ impl PreparedModuleFacts {
                 if dependency_sources_disjoint { &resolved_bindings } else { &visible_bindings },
                 &dependencies.prepared_constants,
             );
-        record_constructors.merge_instance_facts(&owner_instances);
+measure.mark("prep-constants");
+                record_constructors.merge_instance_facts(&owner_instances);
         // Constant preparation may admit owner schemas through the shared visible index.
         // Transfer only its appended facts; dependency facts were already admitted separately.
         let prepared_instances = visible_constructors.instance_facts_since(prepared_instance_start);
@@ -602,7 +611,8 @@ impl PreparedModuleFacts {
             view.root_source_id().unwrap_or_else(|| SourceId::new(0)),
             &visible_bindings,
         );
-        let owner = Self {
+measure.mark("prep-finish");
+                let owner = Self {
             resolved_bindings,
             assignment_facts,
             return_inference_index,
