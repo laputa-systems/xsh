@@ -71,6 +71,14 @@ test test_awk_field_values_after_separator_and_record_changes { |ctx|
   assert output == "strnum|1|1|3\n001|7|tail\n[001|7|tail|]\nstrnum|5|2\n2|strnum|7|string\n"
 }
 
+test test_awk_space_fields_split_only_at_space_tab_and_newline { |ctx|
+  let input = test.temp_file(ctx, name: "spaces", contents: bytes.from_text(" x\ty\u{b}z\u{c}w\rA\u{a0}B \n  first  \t second   \n"))?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""
+    { count=split($0, parts, " "); printf "%d:%d|%s|%s|%s\n", NF, count, $1, $2, parts[2] }
+  """ $input
+  assert output == "2:2|x|y\u{b}z\u{c}w\rA\u{a0}B|y\u{b}z\u{c}w\rA\u{a0}B\n2:2|first|second|second\n"
+}
+
 test test_awk_range_next_and_file_counters { |ctx|
   let first = test.temp_file(ctx, name: "first", contents: b"skip\nstart\nend\n")?
   let second = test.temp_file(ctx, name: "second", contents: b"start\nend\n")?
