@@ -7231,6 +7231,28 @@ impl Evaluator {
         Ok(())
     }
 
+    fn validate_unused_scalar_captures(&self, header: &FunctionHeader, span: Span) -> Result<(), RuntimeError> {
+        if header.captures.is_empty() { return Ok(()); }
+        // The verified leaf reads only its integer parameters. An immutable
+        // argument list of the checked word type needs no lowered slot.
+        if let [capture] = header.captures.as_slice()
+            && capture.kind == LoweredType::List
+            && let Some(identity) = &capture.runtime_identity
+            && identity.is_script_args()
+            && let Some(Type::List(item)) = &capture.checked_type
+            && let Some(binding) = self.binding_by_identity(identity)
+            && let Value::List(words) = &binding.value
+        {
+            let matches = match item.as_ref() {
+                Type::Str => words.iter().all(|word| matches!(word, Value::Str(_))),
+                Type::Bytes => words.iter().all(|word| matches!(word, Value::Bytes(_))),
+                _ => false,
+            };
+            if matches { return Ok(()); }
+        }
+        self.lowered_capture_values(header, span).map(drop)
+    }
+
     fn lowered_capture_values(
         &self,
         lowered: &FunctionHeader,
