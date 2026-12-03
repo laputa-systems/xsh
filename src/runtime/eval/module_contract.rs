@@ -7,6 +7,7 @@
 
 use super::{Evaluator, LoweredValue, ModuleExportSignature, Name, RuntimeError, Span, ValueView};
 use crate::sema::types::{CallableEffects, CallableType, ModuleExportType, ModuleType, Type};
+use smallvec::smallvec;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -120,7 +121,7 @@ fn export_mismatch(
             let component = crate::sema::constants::SchemaComponent::Field(name);
             let has_schema_contract = contracts.keys().any(|path| path.first() == Some(&component));
             match (ty, value) {
-                _ if has_schema_contract && evaluator.module_value_matches_with_contracts(ValueView::Lowered(value), ty, contracts, &mut vec![component], span)? => None,
+                _ if has_schema_contract && evaluator.module_value_matches_with_contracts(ValueView::Lowered(value), ty, contracts, &mut smallvec![component], span)? => None,
                 (Type::Callable(expected), LoweredValue::Callable(_)) if !has_schema_contract => {
                     callable_export_mismatch(evaluator, value, expected.kind, &expected.sig, span)?
                 }

@@ -3,9 +3,10 @@ use super::{
     NativeArgumentValues, RuntimeError, RuntimeOp, Span, TraceKind, TracePayload,
     lowered_value_from_runtime_any, utils_cache_key,
 };
-use crate::runtime::eval::type_view::{CallableContractView, RetainedValueContract, ValueView, value_matches_type_with_contract_paths};
+use crate::runtime::eval::type_view::{CallableContractView, ContractPath, RetainedValueContract, ValueView, value_matches_type_with_contract_paths};
 use crate::runtime::value::Value;
 use crate::sema::types::Type;
+use smallvec::smallvec;
 
 use crate::runtime::eval::indexed::full::{FullProgram, PreparedInvocationBindings};
 use std::sync::Arc;
@@ -432,11 +433,11 @@ impl Evaluator {
 
     fn specialize_module_value(&self, value: LoweredValue, ty: &Type, instances: &mut Vec<ModuleCallableInstance>,
         contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>,
-        path: &mut Vec<crate::sema::constants::SchemaComponent>, span: Span) -> Result<LoweredValue, RuntimeError> {
+        path: &mut ContractPath, span: Span) -> Result<LoweredValue, RuntimeError> {
         use crate::sema::constants::SchemaComponent;
         if !ty.contains_typed_callable() { return Ok(value); }
         Ok(match (value, ty) {
-            (LoweredValue::Callable(callable), Type::Callable(expected)) => LoweredValue::Callable(self.specialize_module_callable(callable, expected, contracts.get(path), instances, span)?),
+            (LoweredValue::Callable(callable), Type::Callable(expected)) => LoweredValue::Callable(self.specialize_module_callable(callable, expected, contracts.get(path.as_slice()), instances, span)?),
             (LoweredValue::Record(fields), Type::Record(types)) => {
                 let mut fields = (*fields).clone();
                 for (name, ty) in types.iter() {
@@ -499,7 +500,7 @@ impl Evaluator {
         for (name, expected) in contract.iter() {
             if let crate::sema::types::ModuleExportType::Value { ty, .. } = expected
                 && let Some(value) = module.get_mut::<str>(name.as_str().as_str())
-            { *value = self.specialize_module_value(value.clone(), ty, &mut instances, contracts, &mut vec![crate::sema::constants::SchemaComponent::Field(*name)], span)?; }
+            { *value = self.specialize_module_value(value.clone(), ty, &mut instances, contracts, &mut smallvec![crate::sema::constants::SchemaComponent::Field(*name)], span)?; }
         }
         Ok(LoweredValue::Module(Arc::new(module)))
     }
@@ -507,13 +508,13 @@ impl Evaluator {
     pub(in crate::runtime::eval) fn module_value_matches(
         &self, value: super::ValueView<'_>, ty: &Type, span: Span,
     ) -> Result<bool, RuntimeError> {
-        self.module_value_matches_with_contracts(value, ty, &std::collections::BTreeMap::new(), &mut Vec::new(), span)
+        self.module_value_matches_with_contracts(value, ty, &std::collections::BTreeMap::new(), &mut ContractPath::new(), span)
     }
 
     pub(in crate::runtime::eval) fn module_value_matches_with_contracts(
         &self, value: super::ValueView<'_>, ty: &Type,
         contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>,
-        path: &mut Vec<crate::sema::constants::SchemaComponent>, span: Span,
+        path: &mut ContractPath, span: Span,
     ) -> Result<bool, RuntimeError> {
         let context = self.indexed_program.as_deref();
         let mut proof_error = None;
@@ -638,7 +639,7 @@ impl Evaluator {
         contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>, span: Span,
     ) -> Result<bool, RuntimeError> {
         let mut proof_error = None;
-        let accepted = value_matches_type_with_contract_paths(value, ty, &mut Vec::new(), &mut |value, contract, path| {
+        let accepted = value_matches_type_with_contract_paths(value, ty, &mut ContractPath::new(), &mut |value, contract, path| {
             let result = match contract {
                 RetainedValueContract::SchemeCallable(id) => self.prepared_scheme_callable_matches(program, value, id, span),
                 RetainedValueContract::Callable(callable) => if let Some(requirement) = contracts.get(path) {

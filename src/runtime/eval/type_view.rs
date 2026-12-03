@@ -3,9 +3,15 @@ use crate::map_key::MapKeyRef;
 use crate::runtime::value::FsEntryValue;
 use crate::sema::types::ModuleExportType;
 use crate::source::Span;
+use crate::sema::constants::SchemaComponent;
 use crate::sema::validated::{Validation, is_rel_path};
 use crate::symbol::Name;
+use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Contract path buffer stays inline for shallow nesting so borrowed
+/// checks never reach the heap; deeper paths spill transparently.
+pub(super) type ContractPath = SmallVec<[SchemaComponent; 8]>;
 
 /// Type checks borrow stored children and expose computed fields without
 /// materializing a record, cloning a value, or pulling a stream.
@@ -420,16 +426,15 @@ pub(super) fn value_matches_type_with_contracts(
     value: ValueView<'_>, ty: &Type,
     accepts_contract: &mut impl FnMut(ValueView<'_>, RetainedValueContract<'_>) -> bool,
 ) -> bool {
-    value_matches_type_with_contract_paths(value, ty, &mut Vec::new(), &mut |value, contract, _| accepts_contract(value, contract))
+    value_matches_type_with_contract_paths(value, ty, &mut ContractPath::new(), &mut |value, contract, _| accepts_contract(value, contract))
 }
 
 pub(super) fn value_matches_type_with_contract_paths(
-    value: ValueView<'_>, ty: &Type, path: &mut Vec<crate::sema::constants::SchemaComponent>,
+    value: ValueView<'_>, ty: &Type, path: &mut ContractPath,
     accepts_contract: &mut impl FnMut(ValueView<'_>, RetainedValueContract<'_>, &[crate::sema::constants::SchemaComponent]) -> bool,
 ) -> bool {
-    use crate::sema::constants::SchemaComponent;
     fn child(
-        value: ValueView<'_>, ty: &Type, path: &mut Vec<SchemaComponent>, component: SchemaComponent,
+        value: ValueView<'_>, ty: &Type, path: &mut ContractPath, component: SchemaComponent,
         accepts: &mut impl FnMut(ValueView<'_>, RetainedValueContract<'_>, &[SchemaComponent]) -> bool,
     ) -> bool {
         path.push(component);
