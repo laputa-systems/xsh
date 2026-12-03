@@ -2,6 +2,7 @@
 use lib.gnu
 use lib.text_a2 as text
 use lib.textio_a1 as tio
+use lib.operand_io
 
 const DIGITS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
 # Short waits let managed timeout signals interrupt a blocked filter pipeline.
@@ -654,7 +655,7 @@ proc filter_bytes_from_stdin(command: Str, naming: Naming, size: Int, verbose: B
 
     let parts = collect {
       while remaining > 0 {
-        let count = if remaining < tio.CHUNK { remaining } else { tio.CHUNK }
+        let count = if remaining < operand_io.CHUNK { remaining } else { operand_io.CHUNK }
         let data = io.stdin_read(count)?
 
         if data.is_empty() {
@@ -851,7 +852,7 @@ proc filter_round_robin_stdin(command: Str, naming: Naming, count: Int, sep: Int
   var stopped = false
 
   while ! eof and ! stopped {
-    let chunk = io.stdin_read(tio.CHUNK)?
+    let chunk = io.stdin_read(operand_io.CHUNK)?
     eof = chunk.is_empty()
     pending = bytes.concat([pending, chunk])
     var start = 0
@@ -1307,7 +1308,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   } else {
     # Standard input redirected from a regular file is an input too, so a piece
     # that would be written over that file is refused as for a named operand.
-    let stdin_file = tio.standard_file(0)
+    let stdin_file = operand_io.standard_file(0)
 
     if stdin_file != "" {
       if let Ok(found) = unix.fd_info(0) {
