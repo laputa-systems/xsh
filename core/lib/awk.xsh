@@ -3588,13 +3588,13 @@ pure relation(op: Int, left: Scalar, right: Scalar, conversion: Str, fold: Bool)
   Ok(if op == 0 { order < 0 } else if op == 1 { order <= 0 } else if op == 2 { order == 0 } else if op == 3 { order != 0 } else if op == 4 { order > 0 } else { order >= 0 })
 }
 # The fields of a record under the current field-splitting variable.
-pure record_fields(record: Str, globals: Map[Scalar], mode: Int) -> Result[List[RecordField]] {
+pure record_fields(record: Str, globals: Map[Scalar], mode: Int, separator: Str, ignore_case: Bool) -> Result[List[RecordField]] {
   let pieces = if mode == 1 {
     cut_fields(record, parse_field_widths(plain_text(globals.get("FIELDWIDTHS") ?? Empty)?)?)?
   } else if mode == 2 {
     pattern_fields(record, plain_text(globals.get("FPAT") ?? Empty)?)?
   } else {
-    split_fields(record, field_separator(globals)?, false, fold_case(globals))?
+    split_fields(record, separator, false, ignore_case)?
   }
   Ok([RawField(text) for text in pieces])
 }
@@ -3691,6 +3691,17 @@ proc emit_stdout(text: Str, lossy: Bool) -> Result[Unit] {
   }
 }
 
+const RECORD_VARIABLES = ["ARGC", "RS", "FS", "IGNORECASE", "FIELDWIDTHS", "FPAT"]
+
+pure invariant_record_setup(program: Program) -> Bool {
+  for seen in program.uses { return false when seen.name in RECORD_VARIABLES }
+  for statement in program.statements {
+    # A for-in key is assigned by the loop and is absent from program.uses.
+    if let Each(key, _, _) = statement { return false when key in RECORD_VARIABLES }
+  }
+  true
+}
+
 # Runs a linked program over ARGV-selected input and returns the exit status.
 proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignments: List[Str], interactive: Bool, mode: Int) -> Result[Int] {
   let {ops, labels, entries, ..} = linked
@@ -3750,6 +3761,14 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
   var pc = 0
   var phase = 0
   var main = MainState(reader: no_reader(), active: false, index: 1, opened: false, stdin_used: false, finished: false)
+  let invariant_setup = invariant_record_setup(program)
+  var prepared_input = false
+  var prepared_split = false
+  var input_count = 0
+  var input_separator = ""
+  var input_ignore_case = false
+  var split_separator = ""
+  var split_ignore_case = false
   var ranges = [false for _ in range(linked.rules)]
   var rng = seed_generator(1)
   var seed_value = 1.0
@@ -4173,7 +4192,13 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
         OpReadMain(offset) => {
           phase = 1
           let operands = arrays.get("ARGV") ?? empty_table()
-          let got = advance_main(main, stdin_reader, operands, integer(number(globals.get("ARGC") ?? Empty)?)?, record_separator(globals, mode)?, fold_case(globals))?
+          if ! prepared_input {
+            input_count = integer(number(globals.get("ARGC") ?? Empty)?)?
+            input_separator = record_separator(globals, mode)?
+            input_ignore_case = fold_case(globals)
+            prepared_input = invariant_setup
+          }
+          let got = advance_main(main, stdin_reader, operands, input_count, input_separator, input_ignore_case)?
           main = got.state
           stdin_reader = got.stdin
           if got.state.reader.lossy or got.stdin.lossy { lossy = true }
@@ -4183,6 +4208,8 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
             globals["FNR"] = Numeric(0.0)
           }
           for item in got.bindings {
+            prepared_input = false
+            prepared_split = false
             let equals = item.find("=") ?? 0
             let decoded = escaped(bytes.from_text(item.byte_slice(equals + 1)), 0, -1, mode != 2)?
             if holds_mapped_bytes(decoded.content) { lossy = true }
@@ -4319,6 +4346,8 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
             globals["FNR"] = Numeric(0.0)
           }
           for item in got.bindings {
+            prepared_input = false
+            prepared_split = false
             let equals = item.find("=") ?? 0
             let decoded = escaped(bytes.from_text(item.byte_slice(equals + 1)), 0, -1, mode != 2)?
             if holds_mapped_bytes(decoded.content) { lossy = true }
@@ -4878,21 +4907,20 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
           if count < fields.len() { fields = fields[..count] } else { while fields.len() < count { fields += [EMPTY_FIELD] } }
           record = joined_fields(fields, plain_text(globals.get("OFS") ?? Empty)?, plain_text(globals.get("CONVFMT") ?? Empty)?)?
           globals["NF"] = Numeric(count.float())
+        } else if pending == 6 or (pending == 4 and pending_slot == 0) {
+          record = scalar_text(pending_value, plain_text(globals.get("CONVFMT") ?? Empty)?)?
+          if field_mode == 0 and ! prepared_split {
+            split_separator = field_separator(globals)?
+            split_ignore_case = fold_case(globals)
+            prepared_split = invariant_setup
+          }
+          fields = record_fields(record, globals, field_mode, split_separator, ignore_case: split_ignore_case)?
+          globals["NF"] = Numeric(fields.len().float())
         } else if pending == 4 {
           if pending_slot < 0 or pending_slot > MAX_FIELD_INDEX { Err(fatal_error(f"attempt to access field {pending_slot}"))? }
-          if pending_slot == 0 {
-            record = scalar_text(pending_value, plain_text(globals.get("CONVFMT") ?? Empty)?)?
-            fields = record_fields(record, globals, field_mode)?
-            globals["NF"] = Numeric(fields.len().float())
-          } else {
-            while fields.len() < pending_slot { fields += [EMPTY_FIELD] }
-            fields[pending_slot - 1] = StoredField(pending_value)
-            record = joined_fields(fields, plain_text(globals.get("OFS") ?? Empty)?, plain_text(globals.get("CONVFMT") ?? Empty)?)?
-            globals["NF"] = Numeric(fields.len().float())
-          }
-        } else if pending == 6 {
-          record = scalar_text(pending_value, plain_text(globals.get("CONVFMT") ?? Empty)?)?
-          fields = record_fields(record, globals, field_mode)?
+          while fields.len() < pending_slot { fields += [EMPTY_FIELD] }
+          fields[pending_slot - 1] = StoredField(pending_value)
+          record = joined_fields(fields, plain_text(globals.get("OFS") ?? Empty)?, plain_text(globals.get("CONVFMT") ?? Empty)?)?
           globals["NF"] = Numeric(fields.len().float())
         }
       }
