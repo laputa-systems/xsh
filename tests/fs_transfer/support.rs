@@ -20,19 +20,23 @@ pub struct Fixture {
     root: PathBuf,
 }
 
+pub fn unique_fixture_directory(prefix: &str) -> PathBuf {
+    let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join(".work/tmp");
+    fs::create_dir_all(&parent).expect("create shared test scratch");
+    loop {
+        let index = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!("{prefix}-{}-{index}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("create fixture: {error}"),
+        }
+    }
+}
+
 impl Fixture {
     pub fn new() -> Self {
-        let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join(".work/tmp");
-        fs::create_dir_all(&parent).expect("create shared test scratch");
-        let root = loop {
-            let index = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!("fs-transfer-{}-{index}", std::process::id()));
-            match fs::create_dir(&path) {
-                Ok(()) => break path,
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("create fixture: {error}"),
-            }
-        };
+        let root = unique_fixture_directory("fs-transfer");
         let fixture = Self { root };
         fs::create_dir(fixture.path("work")).expect("create fixture work directory");
         fixture

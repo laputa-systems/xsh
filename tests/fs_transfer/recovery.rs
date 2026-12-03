@@ -7,31 +7,20 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::Mode;
 
-use super::support::wait_ready;
+use super::support::{unique_fixture_directory, wait_ready};
 
 use xsh_root::transfer::{
     Ancestor, Boundary, EntryIdentity, Removal, Retirement, Session, observe_entry, observe_fd,
 };
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
 struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join(".work/tmp");
-        fs::create_dir_all(&base).expect("create shared test scratch");
-        let path = base.join(format!(
-            "journal-recovery-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).expect("create recovery fixture");
-        Self(path)
+        Self(unique_fixture_directory("journal-recovery"))
     }
 
     fn root(&self) -> File {
