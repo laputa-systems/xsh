@@ -103,6 +103,13 @@ At `ac823448b`, defers retain only mutable bindings visible at the capture point
 
 The signed-integer call plan at `ac776b906` reduced the registered 200,000-call helper's CPU to 45.1% of its prior cost (seven paired ratios, 41.2–45.9%). Helper/direct fell from 2.888× to 1.345×. The ordinary generic call did not share in that reduction. A 1.1× ratio at the same direct-form median would require saving roughly another 170 ns per call. Forced-frame, error, signal and proof checks are recorded with the implementation. Final distribution qualification remains open.
 
+In `0e60e8eca`, a generic projection whose verified arguments and return are
+all `Int` can reuse that same call boundary. At 200,000 iterations the generic
+identity helper used 46.2% of its previous CPU (seven paired ratios,
+43.5–47.9%). It went from 2.458× to 1.107× its direct expression. Ground
+arithmetic on the same builds measured 1.002× its former cost. Calls whose
+type arguments or runtime obligations remain open keep the ordinary frame.
+
 A separate four-worker experiment loaded the 92 package recipes concurrently. Across seven interleaved process pairs the median wall-time ratio was 0.368 (range 0.202–1.941), and median peak RSS rose from 100,720 to 129,788 KiB. A legal metapackage initializer that wrote a file followed by one that read it succeeded in the ordinary catalog and failed under parallel loading. Keep initialization ordered. Only independently verified preparation is eligible for concurrency, with live resolution and content checked at use.
 
 The dynamic import cache can reuse stale exports when a new, higher-priority

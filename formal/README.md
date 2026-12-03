@@ -2411,6 +2411,18 @@ Focused force-frame comparisons exercise those observations. The certificate
 theorems describe the exported artifact. They provide no refinement theorem
 for the Rust call plan.
 
+A generic projection uses the same route when its call instruction belongs to
+a driver or ground caller, its verified invocation resolves to plain Int
+parameters and result, and the callee returns a single parameter or literal
+without any operator, guard, wrapper, schema validation or application
+requirement. The scheme's return keeps its conservative resource-transfer
+mark. A closed Int result has no resource to transfer. An invocation-dependent
+caller can reuse one instruction under
+different substitutions and therefore stays on the ordinary route. The
+prepared closed invocation is retained for the ordinary failure unwinder.
+The finite checks compare the registered generic helper and the polymorphic
+fallbacks, including their trace and statement coverage.
+
 ## Build and check
 
 The [Lake config](lakefile.toml) keeps build and package output under the
