@@ -20,7 +20,7 @@ pub enum MapKey {
 /// Borrowed key comparison never clones or decodes text or native bytes.
 /// Variant order gives malformed heterogeneous storage a deterministic order;
 /// checked language maps have one homogeneous key domain.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum MapKeyRef<'a> {
     Str(&'a str),
     Int(i64),
