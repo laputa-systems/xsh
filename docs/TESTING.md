@@ -25,6 +25,11 @@ LTO, static musl) built in the pinned test image; harness rows use the
 `release` musl products the bench harness builds in the same image. Every
 run matched its exact oracle.
 
+This is the closeout measurement record, not a measurement of the final
+repaired master: closeout repair commits followed `dc8e5710b`. Reuse its
+commands, inputs and oracles, but establish current-master numbers before
+comparing performance candidates.
+
 | Family | Workload ID | Runner command | Median [range] | Oracle |
 |---|---|---|---|---|
 | text and filesystem processing | core-wc-small | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-wc-SMALL` ×7 | 0.0200 [0.0173, 0.0207] s | pass, every run |
