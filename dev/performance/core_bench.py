@@ -157,12 +157,17 @@ def comparators(case: Workload, xsh: str) -> dict[str, Command]:
     if executable is None:
         raise ValueError(f'{family}: native comparator is unavailable')
     native_args = ('-l', *case.arguments[1:]) if family == 'wc' else case.arguments
-    return {
+    commands = {
         'xsh': Command(case.name, case.expected_stdout, tuple(case.argv(xsh))),
         'native': Command(case.name, case.expected_stdout, (executable, *native_args)),
         'python': Command(case.name, case.expected_stdout,
                           (sys.executable, '-B', str(ROOT / 'dev/performance/core_reference.py'), family, case.arguments[-1])),
     }
+    if family == 'awk':
+        direct_script = case.script.parents[1] / 'dev/performance/fixtures/core-cases/direct-aggregate.xsh'
+        commands['xsh_direct'] = Command(case.name, case.expected_stdout,
+                                         (xsh, str(direct_script), '--', case.arguments[-1]))
+    return commands
 
 
 def run_comparators(xsh: str, cases: tuple[str, ...], repeats: int, source_root: Path = ROOT,

@@ -54,6 +54,18 @@ class CoreCasesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'stdout differs'):
                 core_bench.measure('', bad, self.fixtures / case.name)
 
+    def test_direct_awk_comparator_uses_the_shared_input_and_oracle(self):
+        for shape in ('small', 'medium', 'large'):
+            with self.subTest(shape=shape):
+                case = self.prepare(f'core-awk-{shape}')
+                commands = core_bench.comparators(case, '/unused/xsh')
+                command = commands['xsh_direct']
+                self.assertEqual(command.expected_stdout, case.expected_stdout)
+                self.assertEqual(command.arguments[0], '/unused/xsh')
+                self.assertEqual(command.arguments[2], '--')
+                self.assertEqual(command.arguments[3], case.arguments[-1])
+                self.assertEqual(Path(command.arguments[1]).name, 'direct-aggregate.xsh')
+
     def test_json_cases_count_and_validate_structured_records(self):
         for shape, count in (('small', 256), ('medium', 2048), ('large', 16384)):
             with self.subTest(shape=shape):
