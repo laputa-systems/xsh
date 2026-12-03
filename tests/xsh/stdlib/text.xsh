@@ -26,6 +26,13 @@ two
   assert "a,b,c".split(",", maxsplit: 0) == ["a,b,c"]
   assert "a,b,c".split(",", maxsplit: -1) == ["a", "b", "c"]
   assert "abc".split("", maxsplit: 1) == ["a", "bc"]
+  assert "é🌍z".split("", maxsplit: 1) == ["é", "🌍z"]
+  assert "é🌍z".split("", maxsplit: 3) == ["é", "🌍", "z"]
+  assert "é🌍z".split("", maxsplit: 9223372036854775807) == ["é", "🌍", "z"]
+  assert "".split("", maxsplit: 0) == [""]
+  assert "".split("", maxsplit: 1) == []
+  assert "é::🌍::".split("::", maxsplit: 1) == ["é", "🌍::"]
+  assert "é::🌍::".split("::", maxsplit: -1) == ["é", "🌍", ""]
   assert wrapped[0] == "alpha beta"
   assert wrapped[1] == "gamma"
   assert slug == "alpha-beta-gamma"

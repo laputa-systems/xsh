@@ -41,53 +41,38 @@ pub(crate) fn format_number(value: f64, conversion: &str, precision: i64, span: 
     String::from_utf8(bytes).map_err(|_| fail("numeric conversion produced invalid UTF-8"))
 }
 
-pub(crate) fn split_text(text: &str, separator: &str, maxsplit: Option<i64>) -> Vec<Value> {
+pub(crate) fn split_text<T>(text: &str, separator: &str, maxsplit: Option<i64>, mut make: impl FnMut(&str) -> T) -> Vec<T> {
     if separator.is_empty() {
         let Some(maxsplit) = maxsplit.filter(|value| *value >= 0) else {
-            return text
-                .chars()
-                .map(|ch| Value::Str(ch.to_string().into()))
-                .collect();
+            return text.char_indices().map(|(start, ch)| make(&text[start..start + ch.len_utf8()])).collect();
         };
         if maxsplit == 0 {
-            return vec![Value::Str(text.into())];
+            return vec![make(text)];
         }
-        let chars = text.chars().collect::<Vec<_>>();
-        let split_count = (maxsplit as usize).min(chars.len());
-        let mut output = chars[..split_count]
-            .iter()
-            .map(|ch| Value::Str(ch.to_string().into()))
-            .collect::<Vec<_>>();
-        if split_count < chars.len() {
-            output.push(Value::Str(
-                chars[split_count..].iter().collect::<String>().into(),
-            ));
+        let mut output = Vec::new();
+        let mut chars = text.char_indices();
+        for _ in 0..(maxsplit as usize) {
+            let Some((start, ch)) = chars.next() else { return output };
+            output.push(make(&text[start..start + ch.len_utf8()]));
+        }
+        if let Some((start, _)) = chars.next() {
+            output.push(make(&text[start..]));
         }
         return output;
     }
 
     let Some(maxsplit) = maxsplit.filter(|value| *value >= 0) else {
-        return text
-            .split(separator)
-            .map(|part| Value::Str(part.into()))
-            .collect();
+        return text.split(separator).map(make).collect();
     };
     let limit = maxsplit.saturating_add(1) as usize;
-    text.splitn(limit, separator)
-        .map(|part| Value::Str(part.into()))
-        .collect()
+    text.splitn(limit, separator).map(make).collect()
 }
 
-pub(crate) fn fields_text(text: &str, delimiter: &str) -> Vec<Value> {
+pub(crate) fn fields_text<T>(text: &str, delimiter: &str, make: impl FnMut(&str) -> T) -> Vec<T> {
     if delimiter.is_empty() {
-        text.split_whitespace()
-            .map(|field| Value::Str(field.into()))
-            .collect()
+        text.split_whitespace().map(make).collect()
     } else {
-        text.split(delimiter)
-            .filter(|field| !field.is_empty())
-            .map(|field| Value::Str(field.into()))
-            .collect()
+        text.split(delimiter).filter(|field| !field.is_empty()).map(make).collect()
     }
 }
 
@@ -346,11 +331,11 @@ mod tests {
     #[test]
     fn text_helpers_cover_native_methods() {
         crate::symbol::SymbolOwner::new().with_current(|| {
-            assert_eq!(strings(split_text("ab", "", None)), ["a", "b"]);
-            assert_eq!(strings(split_text("a,b", ",", None)), ["a", "b"]);
-            assert_eq!(strings(split_text("a,b,c", ",", Some(1))), ["a", "b,c"]);
-            assert_eq!(strings(split_text("a,b,c", ",", Some(0))), ["a,b,c"]);
-            assert_eq!(strings(split_text("a,b,c", ",", Some(-1))), ["a", "b", "c"]);
+            assert_eq!(strings(split_text("ab", "", None, |part| Value::Str(part.into()))), ["a", "b"]);
+            assert_eq!(strings(split_text("a,b", ",", None, |part| Value::Str(part.into()))), ["a", "b"]);
+            assert_eq!(strings(split_text("a,b,c", ",", Some(1), |part| Value::Str(part.into()))), ["a", "b,c"]);
+            assert_eq!(strings(split_text("a,b,c", ",", Some(0), |part| Value::Str(part.into()))), ["a,b,c"]);
+            assert_eq!(strings(split_text("a,b,c", ",", Some(-1), |part| Value::Str(part.into()))), ["a", "b", "c"]);
             assert_eq!(lower_text("HeLLo"), "hello");
             assert_eq!(upper_text("HeLLo"), "HELLO");
             assert_eq!(parse_int_text("0x2a", test_span()).expect("parse int"), 42);

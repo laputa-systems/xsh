@@ -1906,10 +1906,9 @@ pub(super) fn lowered_str_method_value(
                 Some(value) => lowered_str_arg(value, "fields", span)?,
                 None => "",
             };
-            lowered_runtime_list(
-                crate::modules::text::fields_text(text_value, delimiter),
-                span,
-            )
+            Ok(LoweredValue::List(crate::modules::text::fields_text(
+                text_value, delimiter, |field| LoweredValue::Str(field.into()),
+            )))
         }
         "split" if args.len() == 1 || args.len() == 2 => {
             let separator = lowered_str_arg(&args[0], "split", span)?;
@@ -1923,10 +1922,9 @@ pub(super) fn lowered_str_method_value(
                 }
                 None => None,
             };
-            lowered_runtime_list(
-                crate::modules::text::split_text(text_value, separator, maxsplit),
-                span,
-            )
+            Ok(LoweredValue::List(crate::modules::text::split_text(
+                text_value, separator, maxsplit, |part| LoweredValue::Str(part.into()),
+            )))
         }
         "wrap" if args.len() == 1 => {
             let LoweredValue::Int(width) = args[0] else {
