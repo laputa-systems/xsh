@@ -6186,7 +6186,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     cancelled: false,
                     scope_id,
                     execution,
-                    applications: self.evaluator.frame_scratch.empty_applications.clone(),
+                    applications: plan.applications.as_deref().cloned()
+                        .unwrap_or_else(|| self.evaluator.frame_scratch.empty_applications.clone()),
                     _binding_namespace_lease: namespace,
                     _symbol_owner: None,
                     slots: FrameSlots::Owned(Vec::new()),
@@ -13052,37 +13053,43 @@ mod tests {
     }
 
     #[test]
-    fn scalar_call_rearms_interruption_before_arithmetic() {
+    fn scalar_calls_rearm_interruption_before_the_body() {
         crate::runtime::eval::run_eval(|| {
-            let source = "pure child(value: Int) -> Int { value * 2 }\npure parent(value: Int) -> Int { child(value) }\n";
-            let (program, source_id) = full_program(source);
-            program.symbol_owner().with_current(|| {
-                let parent_span = Span::at(source_id, 0);
-                for forced in [false, true] {
-                    let mut evaluator = Evaluator::new(Vec::new());
-                    evaluator.indexed_program = Some(Arc::clone(&program));
-                    evaluator.force_frames = forced;
-                    let mut frames = ExplicitFrames::new(&mut evaluator, &program);
-                    frames.push_call(
-                        LoweredFunctionKey::Name(Name::intern("parent")),
-                        CallableKind::Pure,
-                        vec![LoweredValue::Int(i64::MAX)],
-                        parent_span,
-                        None,
-                    ).unwrap();
-                    let execution = frames.calls[0].execution.thread_local();
-                    let call = function_instruction(&program, &execution, FullTag::ExprDirectPureCall);
-                    let plan = execution.scalar_call(call).expect("the direct call has a signed scalar plan");
-                    let deadline = frames.evaluator.open_within_deadline(std::time::Duration::ZERO, parent_span);
-                    assert_eq!(frames.evaluator.check_within_deadline(parent_span).unwrap_err().within, Some(deadline));
-                    frames.eval_expr(0, call, parent_span, FrameContinuation::Discard(parent_span)).unwrap();
-                    let error = frames.run().unwrap_err();
-                    assert_eq!(error.within, Some(deadline), "force_frames={forced}");
-                    assert_eq!(error.span, Some(plan.call_span), "force_frames={forced}");
-                    assert!(frames.calls.is_empty());
-                    assert!(frames.evaluator.call_stack.is_empty());
-                }
-            });
+            for (child, generic) in [
+                ("pure child(value: Int) -> Int { value * 2 }\n", false),
+                ("pure child(value) { value }\n", true),
+            ] {
+                let source = format!("{child}pure parent(value: Int) -> Int {{ child(value) }}\n");
+                let (program, source_id) = full_program(&source);
+                program.symbol_owner().with_current(|| {
+                    let parent_span = Span::at(source_id, 0);
+                    for forced in [false, true] {
+                        let mut evaluator = Evaluator::new(Vec::new());
+                        evaluator.indexed_program = Some(Arc::clone(&program));
+                        evaluator.force_frames = forced;
+                        let mut frames = ExplicitFrames::new(&mut evaluator, &program);
+                        frames.push_call(
+                            LoweredFunctionKey::Name(Name::intern("parent")),
+                            CallableKind::Pure,
+                            vec![LoweredValue::Int(i64::MAX)],
+                            parent_span,
+                            None,
+                        ).unwrap();
+                        let execution = frames.calls[0].execution.thread_local();
+                        let call = function_instruction(&program, &execution, FullTag::ExprDirectPureCall);
+                        let plan = execution.scalar_call(call).expect("the direct call has a signed scalar plan");
+                        assert_eq!(plan.applications.is_some(), generic);
+                        let deadline = frames.evaluator.open_within_deadline(std::time::Duration::ZERO, parent_span);
+                        assert_eq!(frames.evaluator.check_within_deadline(parent_span).unwrap_err().within, Some(deadline));
+                        frames.eval_expr(0, call, parent_span, FrameContinuation::Discard(parent_span)).unwrap();
+                        let error = frames.run().unwrap_err();
+                        assert_eq!(error.within, Some(deadline), "force_frames={forced}");
+                        assert_eq!(error.span, Some(plan.call_span), "force_frames={forced}");
+                        assert!(frames.calls.is_empty());
+                        assert!(frames.evaluator.call_stack.is_empty());
+                    }
+                });
+            }
         });
     }
 
