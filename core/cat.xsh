@@ -1,6 +1,7 @@
 #!/bin/xsh
 use lib.gnu
 use lib.textio_a1 as tio
+use lib.operand_io
 use unix
 
 const CARET = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_"
@@ -296,7 +297,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   let style = make_style(opts)
   let plain = ! (style.number or style.nonblank or style.squeeze or style.ends or style.convert)
   let operands = if opts.files.is_empty() { ["-"] } else { opts.files }
-  let out = tio.standard_file(1)
+  let out = operand_io.standard_file(1)
   var state = {pending: b"", line: 1, blank: false}
   let streaming = ! (style.number or style.nonblank or style.squeeze)
   var pending_cr = false
@@ -326,7 +327,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
       }
 
       loop {
-        guard let chunk = unix.read_fd(fd, tio.CHUNK) else { |failure|
+        guard let chunk = unix.read_fd(fd, operand_io.CHUNK) else { |failure|
           report_name_error(raw_name, failure)
           failed = true
           break
