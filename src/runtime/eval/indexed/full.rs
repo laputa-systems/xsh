@@ -42438,12 +42438,15 @@ assert open_bool.extra == 9
         let encoded = [decode::ValueCheckTag::RecordConstructor as u32, root.raw()];
         let mut encoded = FullCursor::new(&encoded);
         assert_eq!(LoweredValueCheck::decode(&decoder, &mut encoded).unwrap_err().message, "scoped constructor contracts cannot be decoded from executable IR");
-        for foreign_root in [constructors[1].1, schema] {
+        for (foreign_root, message) in [
+            (constructors[1].1, "record constructor schema belongs to another instruction"),
+            (schema, "scheme schema belongs to another callable boundary"),
+        ] {
             let mut stolen = program.clone();
             stolen.store.in_place.take();
             let words = stolen.store.data[instruction].range().bounds(stolen.store.extra.len()).unwrap();
             stolen.store.extra[words.start + 2] = foreign_root.raw();
-            assert_eq!(FullVerifier::verify(&stolen).unwrap_err().message, "record constructor schema belongs to another instruction");
+            assert_eq!(FullVerifier::verify(&stolen).unwrap_err().message, message);
         }
         let source = program.store.function_instruction_range(owner).unwrap().find(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Param(0)))).unwrap();
         let mut wrong_field = program.clone();
