@@ -1365,6 +1365,8 @@ workers.
 The clock is monotone. A non-overlapping opaque event advances the clock while
 its frame is on top, so its interval lies inside that frame and is disjoint from
 children. `Nat` addition models saturating additions without u64 saturation.
+The path accounting comparison applies to captures within the Rust evaluator's
+call-path limit. Rust tests exercise omitted paths and worker merges at the limit.
 The model omits per-site accumulators, allocation counters, stage timing, and a
 Rust refinement proof. Blocked path totals and active-work counters are ghost
 accounting state, as are each frame's recorded child durations. Worker merge

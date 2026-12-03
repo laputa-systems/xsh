@@ -25,7 +25,7 @@ struct Edge { caller: u32, callee: u32, calls: u64 }
 #[derive(deser::Serialize)]
 struct Opaque { kind: String, span: Option<Location>, wall_ns: u64, count: u64, overlapping: bool }
 #[derive(deser::Serialize)]
-struct Completeness { mode: &'static str, overhead_ns_per_hook: u64, dropped: u64, blocked_time_rule: &'static str, opaque_regions: Vec<Opaque> }
+struct Completeness { mode: &'static str, overhead_ns_per_hook: u64, dropped: u64, omitted_path_calls: u64, blocked_time_rule: &'static str, opaque_regions: Vec<Opaque> }
 #[derive(deser::Serialize)]
 struct Report { complete: bool, execution_status: u8, format: &'static str, completeness: Completeness, sites: Vec<Site>, edges: Vec<Edge>, stages: Vec<Stage>, critical_path: Vec<CriticalSite>, critical_path_kind: &'static str, unobserved: Vec<&'static str> }
 #[derive(deser::Serialize)]
@@ -120,7 +120,7 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
         }
         next = dominant_child[index];
     }
-    let report = Report { complete: profile.dropped == 0, execution_status: status, format: "xsht-profile/1", completeness: Completeness { mode: "attribution", overhead_ns_per_hook: overhead, dropped: profile.dropped, blocked_time_rule: "Evaluator host-call and parallel wait wall time; overlapping lifetimes are opaque.", opaque_regions }, sites, edges, stages, critical_path, critical_path_kind: "dominant-aggregate-stack", unobserved: vec!["entry-script preparation (see xsht runtime-stats)", "fused par-map/reduce workers", "external command internals", "cross-thread frees debit the freeing thread, not the allocating site", "per-worker critical path frames"] };
+    let report = Report { complete: profile.dropped == 0, execution_status: status, format: "xsht-profile/1", completeness: Completeness { mode: "attribution", overhead_ns_per_hook: overhead, dropped: profile.dropped, omitted_path_calls: profile.omitted_path_calls, blocked_time_rule: "Evaluator host-call and parallel wait wall time; overlapping lifetimes are opaque.", opaque_regions }, sites, edges, stages, critical_path, critical_path_kind: "dominant-aggregate-stack", unobserved: vec!["entry-script preparation (see xsht runtime-stats)", "fused par-map/reduce workers", "external command internals", "cross-thread frees debit the freeing thread, not the allocating site", "per-worker critical path frames"] };
     if let Some(path) = options.json {
         let json = deser_json::to_string(&report).expect("profile report encodes");
         if let Err(error) = fs::write(&path, format!("{json}\n")) { push_text(&mut stderr, &format!("xsht profile: failed to write '{path}': {error}\n")); return CliOutput { status: 4, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
