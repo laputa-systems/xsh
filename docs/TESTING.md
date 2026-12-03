@@ -14,6 +14,47 @@ the archive before relying on an updated `Cargo.lock`.
 
 ## Performance baseline
 
+## Frozen baseline 2026-12-03 (integrated closeout)
+
+XSH revision `dc8e5710b5938c30f22f5f6a28546a954242b711`
+(`settle/integrated-closeout`: `settle/schema` + `settle/observe` plus the
+retained-schema callback fix; tree clean) on AMD Ryzen 9 9950X, 32 cores,
+x86_64 Linux. `perf-gate-ready` passed before and after every timed window;
+no window was discarded. Core and startup rows use the `dist` profile (fat
+LTO, static musl) built in the pinned test image; harness rows use the
+`release` musl products the bench harness builds in the same image. Every
+run matched its exact oracle.
+
+| Family | Workload ID | Runner command | Median [range] | Oracle |
+|---|---|---|---|---|
+| text and filesystem processing | core-wc-small | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-wc-SMALL` ×7 | 0.0200 [0.0173, 0.0207] s | pass, every run |
+| text and filesystem processing | core-wc-medium | same, medium | 0.0204 [0.0183, 0.0211] s | pass, every run |
+| text and filesystem processing | core-wc-large | same, large | 0.0232 [0.0194, 0.0247] s | pass, every run |
+| text and filesystem processing | core-sort-small | same, small | 0.0677 [0.0637, 0.0707] s | pass, every run |
+| text and filesystem processing | core-sort-medium | same, medium | 0.0959 [0.0929, 0.0994] s | pass, every run |
+| text and filesystem processing | core-sort-large | same, large | 0.3082 [0.3058, 0.3231] s | pass, every run |
+| text and filesystem processing | core-awk-small | same, small | 0.2912 [0.2718, 0.2991] s | pass, every run |
+| text and filesystem processing | core-awk-medium | same, medium | 1.0700 [1.0033, 1.1501] s | pass, every run |
+| text and filesystem processing | core-awk-large | same, large | 7.0922 [6.9072, 7.3805] s | pass, every run |
+| text and filesystem processing | core-traversal-small | same, small | 0.0038 [0.0034, 0.0045] s | pass, every run |
+| text and filesystem processing | core-traversal-medium | same, medium | 0.0056 [0.0051, 0.0059] s | pass, every run |
+| text and filesystem processing | core-traversal-large | same, large | 0.0227 [0.0222, 0.0236] s | pass, every run |
+| structured data | core-json-small | same, small | 0.0048 [0.0042, 0.0049] s | pass, every run |
+| structured data | core-json-medium | same, medium | 0.0105 [0.0101, 0.0113] s | pass, every run |
+| structured data | core-json-large | same, large | 0.0632 [0.0610, 0.0648] s | pass, every run |
+| preparation and checking | tooling-check | `cargo dev bench --workload tooling-check` (21 samples) | 0.0285 [0.0276, 0.0333] s per corpus | pass, within budget |
+| text and filesystem processing | consolidation-directory | `cargo dev bench --workload consolidation-directory` (90 samples) | 11.807 ms (MAD 0.223) | pass, 7 parity checks |
+| structured data | consolidation-json | `cargo dev bench --workload consolidation-json` (90 samples) | 9.401 ms (MAD 0.147) | pass, 7 parity checks |
+| startup | trivial script, per process | 15 batches of 50 | 0.8 ms | pass |
+| preparation and checking | `xsht check core` | 5 runs, CPU time | 122.1 [116.1, 126.7] s | pass |
+
+The following rows have no measurement on this revision:
+
+- Comparative full, which needs the 7-interpreter image.
+- Laputa registry rows, which need the Laputa seed rebuilt from this revision.
+- Abstraction pairs, which were not re-run on this revision.
+- Memory views, which need profiler runs against this revision.
+- Self-profiling overhead, which has no accepted measurement on this revision.
 
 The B1 matrix below records XSH revision
 `5784eaec0fabf0f7ee7eba690dc73f7600bad652` on 2026-11-24, except where the
