@@ -1,16 +1,17 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustix::fs::{self as rfs, XattrFlags};
 use rustix::io::Errno;
 use xsh_root::transfer::{
-    Action, Cancellation, EngineOptions, Observation, Progress, PublishRequest, TreeTransfer,
-    observe_entry, publish_tree, transfer_tree,
+    Action, Boundary, Cancellation, EngineOptions, Observation, Progress, PublishRequest,
+    TreeTransfer, observe_entry, publish_tree, transfer_tree,
 };
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -279,5 +280,22 @@ pub fn try_set_user_xattr(fd: std::os::fd::BorrowedFd<'_>, name: &[u8], value: &
             false
         }
         Err(error) => panic!("set source xattr: {error}"),
+    }
+}
+
+pub fn wait_ready(child: &mut Child, boundary: Boundary) {
+    let stdout = child.stdout.take().expect("child stdout");
+    let mut output = BufReader::new(stdout);
+    let mut line = String::new();
+    loop {
+        assert_ne!(
+            output.read_line(&mut line).expect("read child stdout"),
+            0,
+            "child ended before {boundary:?}"
+        );
+        if line.split_whitespace().last() == Some("ready") {
+            return;
+        }
+        line.clear();
     }
 }
