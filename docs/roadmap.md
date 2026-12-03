@@ -105,6 +105,18 @@ The signed-integer call plan at `ac776b906` reduced the registered 200,000-call 
 
 A separate four-worker experiment loaded the 92 package recipes concurrently. Across seven interleaved process pairs the median wall-time ratio was 0.368 (range 0.202–1.941), and median peak RSS rose from 100,720 to 129,788 KiB. A legal metapackage initializer that wrote a file followed by one that read it succeeded in the ordinary catalog and failed under parallel loading. Keep initialization ordered. Only independently verified preparation is eligible for concurrency, with live resolution and content checked at use.
 
+The dynamic import cache can reuse stale exports when a new, higher-priority
+import has identical bytes but its relative imports resolve differently.
+Commit `22ff464c6` adds the native reproducer in
+`tests/xsh/dynamic-module-imports.xsh`. Its proposed revalidation consumed a
+newly selected FIFO twice with one writer. A follow-up preserved the usual
+single read but associated consumed bytes with the wrong FIFO when the path
+was replaced during the read. The replacement returned the first value twice.
+The local research snapshot `e6db7a493` retains the host regression in
+`tests/runtime/module_resolution.rs`. It also records unresolved ordering,
+inode reuse and permission cases. The shipped cache still needs a design that
+checks regular import resolution while preserving observable stream reads.
+
 ### Execution order on resume
 
 1. **Repair the measurements.** Reproduce each remaining defect on integrated products and qualify the parked repairs in **Status**. Use focused negative controls for lost profile, trace or coverage observations during dynamic initialization, including errors, reuse and reload. Check output, progress, status and profile for every M1 repetition and retain every report. Mutate a nonfinal repetition. Reject malformed attribution. Make incomplete or incomparable observations inconclusive, and distinguish missing child observations from unexecuted code. Run timed adapters against mutations of every condition their matrix oracle claims.
