@@ -94,7 +94,7 @@ cost of profiling PM help. On the pinned distribution at `b5a7266a8`, median
 CPU was 424 ms versus 589 ms at `4ee8a47dd`. Seven paired ratios ranged from
 0.647 to 0.798, with a median of 0.695. Both versions printed all 1,114 help
 bytes and reported zero executed sites. The fresh-source ordinary `xsh` help
-target is measured separately.
+target is measured separately. Across all 38 frozen workloads, the median of the per-workload paired CPU overheads was 25.6% at `4ee8a47dd` and 26.8% at `b5a7266a8`. Host contention prevents resolving the difference between those portfolio results.
 
 Building the dominant stack now visits each captured path once
 (`723496161`). On the 20,000-level self-recursion fixture, the complete
@@ -159,7 +159,7 @@ identity helper used 46.2% of its previous CPU (seven paired ratios,
 arithmetic on the same builds measured 1.002× its former cost. Calls whose
 type arguments or runtime obligations remain open keep the ordinary frame.
 
-Updating an exclusively owned integer binding now requires one lookup. Across three pinned hardware-counter pairs at 200,000 iterations, the static arithmetic helper retired 2.004 billion instructions, down from 2.257 billion, and the generic identity retired 1.876 billion, down from 2.131 billion. Direct arithmetic stayed at 1.690 billion. A held-out while loop also improved, and a list assignment used 0.2% more instructions. Commit `64ad9f418` records the fixtures and snapshot checks. The helper target is based on elapsed runtime.
+Updating an exclusively owned integer binding now requires one lookup. Across three pinned hardware-counter pairs at 200,000 iterations, the static arithmetic helper retired 2.004 billion instructions, down from 2.257 billion, and the generic identity retired 1.876 billion, down from 2.131 billion. Direct arithmetic stayed at 1.690 billion. A held-out while loop also improved, and a list assignment used 0.2% more instructions. Commit `64ad9f418` records the fixtures and snapshot checks. On seven alternating pairs at 200,000 iterations, median helper CPU fell 10.1% (range 5.5–16.5%). Median paired helper/direct CPU ratios were 1.271 before and 1.217 after. The helper target is based on elapsed runtime.
 
 A separate four-worker experiment loaded the 92 package recipes concurrently. Across seven interleaved process pairs the median wall-time ratio was 0.368 (range 0.202–1.941), and median peak RSS rose from 100,720 to 129,788 KiB. A legal metapackage initializer that wrote a file followed by one that read it succeeded in the ordinary catalog and failed under parallel loading. Keep initialization ordered. Only independently verified preparation is eligible for concurrency, with live resolution and content checked at use.
 
