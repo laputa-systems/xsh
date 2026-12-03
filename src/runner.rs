@@ -7,7 +7,7 @@ use crate::loader::{
 };
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
 use crate::runtime::eval::{CliLowering, Evaluator};
-use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes};
+use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes, ScriptProfile};
 use crate::runtime::process::{cancellation_requested_signal, path_bytes};
 use crate::sema::check::{CheckOptions, Checker, byte_argument_main};
 use crate::source::SourceMap;
@@ -59,6 +59,14 @@ impl PreparedRun {
     }
 
     fn run_observed(self, execution: Option<PhaseDurationSlot<'_>>) -> RunAttempt {
+        self.run_observing_output(execution, |_| {})
+    }
+
+    fn run_observing_output(
+        self,
+        execution: Option<PhaseDurationSlot<'_>>,
+        observe: impl FnOnce(&mut crate::runtime::eval::EvalOutput),
+    ) -> RunAttempt {
         let route_witness = self.route_witness;
         let route_witness_sink = route_witness
             .as_ref()
@@ -66,7 +74,7 @@ impl PreparedRun {
         let evaluator = self.evaluator;
         let plan = self.plan;
         let output = observe_phase_time(execution, || evaluator.eval_installed_compact_indexed_only(plan));
-        let output = match output {
+        let mut output = match output {
             Ok(output) => output,
             Err(evaluator) => {
                 return diagnostic_attempt(
@@ -76,6 +84,7 @@ impl PreparedRun {
                 );
             }
         };
+        observe(&mut output);
         if let (Some(route_witness), Some(sink)) = (route_witness, route_witness_sink)
             && let Err(error) = route_witness.write_records(&sink.take_records())
         {
@@ -193,6 +202,32 @@ pub fn run_script(options: RunOptions) -> ScriptOutput {
     }
 }
 
+/// Profiles the same selected entry and module roots as a normal script run.
+/// A syntactically valid program rejected before execution has an empty profile.
+pub fn run_script_with_profile(options: RunOptions) -> (ScriptOutput, Option<ScriptProfile>) {
+    let mut parsed = false;
+    let mut profile = None;
+    let prepared = try_prepare_program_observed(&options, None, CliLowering::SelectedEntry, || parsed = true);
+    let attempt = match prepared {
+        Ok(Ok(mut prepared)) => {
+            prepared.evaluator = prepared.evaluator.with_profiling();
+            prepared.run_observing_output(None, |output| {
+                profile = output.profile.take().map(|state| ScriptProfile {
+                    state,
+                    sources: Arc::clone(&output.sources),
+                });
+            })
+        }
+        Ok(Err(attempt)) => attempt,
+        Err(error) => return (read_error_output(&options, error), None),
+    };
+    let output = finish_run_attempt(&options, attempt);
+    if parsed && profile.is_none() {
+        profile = Some(ScriptProfile { state: Default::default(), sources: Arc::new(SourceMap::new()) });
+    }
+    (output, profile)
+}
+
 /// Run one script as this process's program: buffered output is written to
 /// the process's stdout and stderr before any child that shares them runs, so
 /// script output and child output keep their order.
@@ -219,7 +254,7 @@ pub fn run_script_with_test_fakes(
 ) -> ScriptOutput {
     let replay = unix.clone();
     let network_replay = linux.clone();
-    let attempt = match try_prepare_program_observed(&options, None, CliLowering::EveryEntry) {
+    let attempt = match try_prepare_program_observed(&options, None, CliLowering::EveryEntry, || {}) {
         Ok(Ok(mut prepared)) => {
             let mut evaluator = prepared.evaluator.with_shared_stdio();
             if let Some(fake) = linux {
@@ -268,7 +303,7 @@ pub(crate) fn run_script_with_allocation_stats(
     crate::symbol::reserve_dynamic_symbols(MEASURED_RUN_SYMBOL_RESERVE);
     mem_track::begin_stage();
     let preparation_start = PhaseClockReading::now();
-    let prepared = try_prepare_program_observed(&options, Some(&mut phase_times), CliLowering::SelectedEntry);
+    let prepared = try_prepare_program_observed(&options, Some(&mut phase_times), CliLowering::SelectedEntry, || {});
     let preparation = preparation_start.elapsed(PhaseClockReading::now());
     phase_times.wall_time_ns.preparation_inclusive = preparation.wall_ns;
     phase_times.cpu_time_ns.preparation_inclusive = preparation.cpu_ns;
@@ -507,13 +542,14 @@ fn observe_phase_time_with_clock<T>(duration: Option<PhaseDurationSlot<'_>>, mut
 fn try_prepare_program(
     options: &RunOptions,
 ) -> Result<Result<PreparedRun, RunAttempt>, std::io::Error> {
-    try_prepare_program_observed(options, None, CliLowering::SelectedEntry)
+    try_prepare_program_observed(options, None, CliLowering::SelectedEntry, || {})
 }
 
 fn try_prepare_program_observed(
     options: &RunOptions,
     phase_times: Option<&mut RuntimePhaseTimes>,
     cli_lowering: CliLowering,
+    parsed_entry: impl FnOnce(),
 ) -> Result<Result<PreparedRun, RunAttempt>, std::io::Error> {
     let route_witness_context =
         match crate::runtime::eval::route_witness::ChildCaptureContext::from_inherited_descriptor()
@@ -538,7 +574,7 @@ fn try_prepare_program_observed(
         }
     };
     let entry_source = entry_source_from_bytes(&options.script, bytes);
-    Ok(prepare_entry_source(options, entry_source, route_witness, phase_times, cli_lowering))
+    Ok(prepare_entry_source(options, entry_source, route_witness, phase_times, cli_lowering, parsed_entry))
 }
 
 /// Reads the script, or returns `None` when SIGINT or SIGTERM arrives first.
@@ -597,6 +633,7 @@ fn prepare_entry_source(
     route_witness: Option<crate::runtime::eval::route_witness::ChildCapture>,
     mut phase_times: Option<&mut RuntimePhaseTimes>,
     cli_lowering: CliLowering,
+    parsed_entry: impl FnOnce(),
 ) -> Result<PreparedRun, RunAttempt> {
     let source_id = entry_source.source_id;
     if !entry_source.diagnostics.is_empty() {
@@ -627,6 +664,7 @@ fn prepare_entry_source(
     if !parsed.diagnostics.is_empty() {
         return Err(diagnostic_attempt(sources, source_id, module_roots));
     }
+    parsed_entry();
     let crate::syntax::parser::ArenaParseOutput {
         arena,
         cst,

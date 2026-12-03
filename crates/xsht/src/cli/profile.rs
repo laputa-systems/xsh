@@ -1,10 +1,9 @@
 use super::{CliOutput, push_text, text_bytes};
 use std::fs;
-use xsh::diagnostic::DiagnosticRenderer;
 use xsh::execution::evaluator::Evaluator;
-use xsh::frontend::load::{entry_source_from_bytes, parse_load_entry_source_arena_only};
+use xsh::execution::script::RunOptions;
 use xsh::frontend::source::{SourceMap, Span};
-use xsh::trace::TracebackRenderer;
+use xsh::runtime_stats::run_script_with_profile;
 
 #[derive(Clone, Debug)]
 pub struct ProfileOptions {
@@ -58,24 +57,22 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
         if options.quiet { return failure("xsht profile: --quiet cannot be combined with --compare\n".into()); }
         return compare_profiles(base, new, *threshold, options.json.as_deref());
     }
-    let bytes = match fs::read(&options.script) { Ok(bytes) => bytes, Err(error) => return failure(format!("xsht profile: failed to read '{}': {error}\n", options.script)) };
-    let entry = entry_source_from_bytes(&options.script, bytes);
-    let source_id = entry.source_id;
-    if !entry.diagnostics.is_empty() { return failure(DiagnosticRenderer::new().render(&entry.diagnostics, &entry.sources)); }
-    let (sources, parsed) = parse_load_entry_source_arena_only(&options.script, entry, Vec::new());
-    if !parsed.diagnostics.is_empty() { return failure(DiagnosticRenderer::new().render(&parsed.diagnostics, &sources)); }
     xsh::mem_track::enable_tracking();
     xsh::mem_track::begin_stage();
     let overhead = Evaluator::profile_calibration_ns();
     xsh::mem_track::end_stage();
     xsh::mem_track::begin_worker_collection();
-    let output = Evaluator::new_with_sources(options.args, sources).with_profiling().eval(&parsed.arena, source_id);
+    let (output, observation) = run_script_with_profile(RunOptions {
+        script: options.script,
+        args: options.args.into_iter().map(Into::into).collect(),
+        coverage_trace_dir: None,
+    });
     let _ = xsh::mem_track::end_worker_collection();
-    let sources = &output.sources;
+    let status = output.status;
     let mut stderr = output.stderr;
-    if !output.diagnostics.is_empty() { push_text(&mut stderr, &DiagnosticRenderer::new().render(&output.diagnostics, sources)); }
-    let status = if let Some(traceback) = output.traceback { push_text(&mut stderr, &TracebackRenderer::new().render(&traceback, sources)); 3 } else { output.status };
-    let Some(profile) = output.profile else { return CliOutput { status, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None } };
+    let Some(observation) = observation else { return CliOutput { status, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None } };
+    let sources = &observation.sources;
+    let profile = observation.state;
     let mut sites = Vec::new();
     let mut edges = Vec::new();
     for (index, site) in profile.sites.iter().enumerate() {
