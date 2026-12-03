@@ -1072,12 +1072,7 @@ pure ieee_kind(plain: Str) -> Int {
 pure infinity() -> Float { let zero = 0.0; 1.0 / zero }
 pure not_a_number() -> Float { let zero = 0.0; zero / zero }
 pure input(content: Str) -> Result[Scalar] {
-  let plain = trimmed(content)
-  return Ok(Input(content, plain as Float)) when rx"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?\z".matches(plain)
-  let kind = ieee_kind(plain)
-  return Ok(Input(content, infinity())) when kind == 1
-  return Ok(Input(content, -infinity())) when kind == 2
-  return Ok(Input(content, not_a_number())) when kind >= 3
+  return Ok(Input(content, content as Float)) when rx"^[ \t\n\r\x0b\x0c]*([+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?|[+-](?i:inf|nan))[ \t\n\r\x0b\x0c]*\z".matches(content)
   Ok(Input(content, null))
 }
 pure numeric_prefix(content: Str) -> Result[Float] {
