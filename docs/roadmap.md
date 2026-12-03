@@ -258,6 +258,8 @@ XSH `9738ded5c` checked 105 fresh recipe entries in both Laputa's catalog and of
 
 On a diagnostic build of `2795fc5ab`, 179 procedure checks accounted for 32.52 MB of catalog local-return inference allocation traffic. The 22 pure checks accounted for 0.84 MB. Across all 202 body checks, checking the statements allocated 28.07 MB, including 10.03 MB in 1,575 outermost call checks. On eleven recipes sharing imports, procedure and pure checks accounted for 4.62 MB and 0.14 MB. Two runs reproduced the allocation counts and validated the expected package outputs. A separate experiment scanned shared scopes before narrowing invalidation and skipped copying scopes with no matching bindings. PM help preparation saved 4.24 MB, but whole-process instructions fell less than 0.4% on help, catalog and world plan. The experiment remains outside the runtime.
 
+The checker now releases branch scopes as soon as a return rules out fallthrough (`331e98972`). With 512 checked dispatch arms the construction peak fell from 186.94 MB to 7.53 MB. Across six fresh processes median maximum RSS fell from 211,090 to 36,672 KiB and paired elapsed time fell 42% (range 38–44%). At 128 arms construction peak fell from 13.60 MB to 2.67 MB. On real PM help and world-plan construction, allocation traffic fell 9.65 MB each. The PM help process RSS changed by less than 1%.
+
 | Workload | Entry roots | Lowered function instances | Distinct source functions | Repeated imported instances | Bytes allocated lowering, encoding and verifying repeated owners |
 |---|---:|---:|---:|---:|---:|
 | Catalog and world plan, each | 105 | 1,345 | 285 | 1,060 | 47,821,436 |

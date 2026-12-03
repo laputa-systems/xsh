@@ -6623,12 +6623,11 @@ impl Checker {
             }
         }
         self.inference_reachable = previous_reachable;
-        if capture_exit {
-            self.block_exit_bindings.insert(block_id, self.scopes.clone());
-        }
         if self.block_definitely_exits_arena(arena, block_id) {
             self.definitely_exiting_block_spans
                 .insert(arena.arena.span(block.span));
+        } else if capture_exit {
+            self.block_exit_bindings.insert(block_id, self.scopes.clone());
         }
         self.boundary.block_depth -= 1;
     }
