@@ -37,3 +37,10 @@ test test_regex_host_byte_captures_use_host_dialect {
   assert captures[0] == {start: 0, end: 4}
   test.error_kind(regex.captures_bytes(r"\bdev0\b", b"dev0", extended: true), "regex-match")
 }
+
+test test_regex_find_bytes_preserves_match_progress_and_anchors {
+  let matches = regex.find_bytes("^b|a*", b"baab", extended: true)?
+  assert matches == [{start: 0, end: 1}, {start: 1, end: 3}, {start: 3, end: 3}, {start: 4, end: 4}]
+  assert regex.find_bytes("x", b"xx")? == [{start: 0, end: 1}, {start: 1, end: 2}]
+  test.error_kind(regex.find_bytes("x", b"x\x00"), "regex-match")
+}
