@@ -278,3 +278,18 @@ proc main() [io] {
   assert stream_output.success, stream_output.stderr
   assert stream_output.stdout == list_output.stdout
 }
+
+test test_group_and_unique_keep_first_items_across_scalar_views {
+  let text = "éalpha🦀"
+  let input = [
+    {key: text[1..6], ordinal: 7},
+    {key: "beta", ordinal: 3},
+    {key: "alpha", ordinal: 8},
+    {key: "xbetay"[1..5], ordinal: 4},
+  ]
+  assert (input |> unique-by .key |> map .ordinal) == [7, 3]
+  let buckets = input |> group-by .key
+  assert (buckets |> map .key) == ["alpha", "beta"]
+  assert (buckets[0].items |> map .ordinal) == [7, 8]
+  assert (buckets[1].items |> map .ordinal) == [3, 4]
+}
