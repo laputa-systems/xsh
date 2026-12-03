@@ -31,6 +31,9 @@ ROOT = Path(__file__).resolve().parents[2]
 FAMILIES = ('wc', 'sort', 'awk', 'traversal', 'json')
 SHAPES = ('small', 'medium', 'large')
 CASES = tuple(f'core-{family}-{shape}' for family in FAMILIES for shape in SHAPES)
+_starting = False
+_pending_signal: int | None = None
+_stopping = False
 
 
 @dataclass(frozen=True)
@@ -66,13 +69,22 @@ def measure(xsh, workload, directory, *, timeout=60):
     initial = snapshot(directory)
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
-    process = subprocess.Popen(workload.argv(xsh), cwd=directory, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, start_new_session=True)
+    global _starting, _pending_signal
+    _starting = True
     try:
+        process = subprocess.Popen(workload.argv(xsh), cwd=directory, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, start_new_session=True)
+    except BaseException:
+        _starting = False
+        if _pending_signal is not None:
+            raise owned.SignalReceived(_pending_signal)
+        raise
+    try:
+        _starting = False
+        if _pending_signal is not None:
+            raise owned.SignalReceived(_pending_signal)
         stdout, stderr = process.communicate(timeout=timeout)
     except BaseException as exc:
-        if isinstance(exc, owned.SignalReceived):
-            signal.signal(exc.signum, signal.SIG_DFL)
         with owned.cleanup_window():
             cleanup = owned.terminate_process_group(process)
         if process.stdout is not None:
@@ -168,6 +180,10 @@ def run_comparators(xsh: str, cases: tuple[str, ...], repeats: int, source_root:
                     for key in keys:
                         samples[key].append(measure(xsh, commands[key], directory))
             result[name] = {
+                'commands': {key: list(command.arguments) for key, command in commands.items()},
+                'executables': {key: str(Path(command.arguments[0]).resolve()) for key, command in commands.items()},
+                'python_version': sys.version,
+                'environment': {name: os.environ.get(name) for name in ('LC_ALL', 'LC_CTYPE', 'LANG')},
                 'first': {key: {'wall': row.wall, 'cpu': row.cpu} for key, row in first.items()},
                 'samples': {key: [{'wall': row.wall, 'cpu': row.cpu} for row in rows] for key, rows in samples.items()},
                 'summary': {key: {'wall': describe([row.wall for row in rows]),
@@ -244,10 +260,23 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def cli(entry: Callable[[], int]) -> int:
-    previous = owned.install_signal_handlers()
+    global _starting, _pending_signal, _stopping
+    _starting = False
+    _pending_signal = None
+    _stopping = False
+    previous = {}
     def cancel(signum: int, _frame: object) -> None:
+        global _pending_signal, _stopping
+        if _stopping:
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+            return
+        _stopping = True
+        if _starting:
+            _pending_signal = signum
+            return
         raise owned.SignalReceived(signum)
-    for signum in (signal.SIGHUP, signal.SIGQUIT):
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
         previous[signum] = signal.signal(signum, cancel)
     try:
         return entry()
