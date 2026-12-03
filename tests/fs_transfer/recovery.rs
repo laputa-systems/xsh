@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
@@ -10,6 +10,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::Mode;
+
+use super::support::wait_ready;
 
 use xsh_root::transfer::{
     Ancestor, Boundary, EntryIdentity, Removal, Retirement, Session, observe_entry, observe_fd,
@@ -68,23 +70,6 @@ fn start_crash_child(root: &Path, boundary: Boundary, restrictive_umask: bool) -
         command.env("XSH_JOURNAL_RESTRICTIVE_UMASK", "1");
     }
     command.spawn().expect("spawn journal child")
-}
-
-fn wait_ready(child: &mut Child, boundary: Boundary) {
-    let stdout = child.stdout.take().expect("child stdout");
-    let mut output = BufReader::new(stdout);
-    let mut line = String::new();
-    loop {
-        assert_ne!(
-            output.read_line(&mut line).expect("read child stdout"),
-            0,
-            "child ended before {boundary:?}"
-        );
-        if line.trim() == "ready" {
-            return;
-        }
-        line.clear();
-    }
 }
 
 fn recover(root: &Path) -> std::io::Result<()> {
