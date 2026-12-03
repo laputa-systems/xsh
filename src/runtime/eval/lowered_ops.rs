@@ -2808,20 +2808,36 @@ pub(super) fn lowered_slice_value(
     end: Option<LoweredValue>,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
+    fn index_argument(value: LoweredValue, span: Span) -> Result<i64, RuntimeError> {
+        match value {
+            LoweredValue::Int(index) => Ok(index),
+            value => Err(RuntimeError::new(
+                "type-error",
+                format!("slice index expected Int, found {}", value.type_name()),
+            )
+            .with_span(span)),
+        }
+    }
+
     fn to_index(
         value: Option<LoweredValue>,
         len: usize,
         span: Span,
     ) -> Result<Option<usize>, RuntimeError> {
-        match value {
-            None => Ok(None),
-            Some(LoweredValue::Int(index)) if index >= 0 => Ok(Some((index as usize).min(len))),
-            Some(LoweredValue::Int(index)) => Ok(Some((len as i64 + index).max(0) as usize)),
-            Some(value) => Err(RuntimeError::new(
-                "type-error",
-                format!("slice index expected Int, found {}", value.type_name()),
-            )
-            .with_span(span)),
+        let Some(value) = value else { return Ok(None); };
+        let index = index_argument(value, span)?;
+        let distance = usize::try_from(index.unsigned_abs()).unwrap_or(usize::MAX);
+        Ok(Some(if index >= 0 { distance.min(len) } else { len.saturating_sub(distance) }))
+    }
+
+    fn scalar_boundary(text: &str, index: i64) -> usize {
+        if index == 0 { return 0; }
+        let distance = index.unsigned_abs();
+        if distance >= text.len() as u64 { return if index > 0 { text.len() } else { 0 }; }
+        if index > 0 {
+            text.char_indices().nth(distance as usize).map_or(text.len(), |(byte, _)| byte)
+        } else {
+            text.char_indices().nth_back(distance as usize - 1).map_or(0, |(byte, _)| byte)
         }
     }
 
@@ -2842,21 +2858,15 @@ pub(super) fn lowered_slice_value(
             let (text, view_start, view_end) =
                 lowered_str_parts(&value).expect("text slice receiver");
             let slice = &text[view_start..view_end];
-            let len = slice.chars().count();
-            let start = to_index(start, len, span)?.unwrap_or(0);
-            let end = to_index(end, len, span)?.unwrap_or(len).max(start);
-            // Bounds count Unicode scalars; the backing view uses UTF-8 bytes.
-            let mut boundaries = slice
-                .char_indices()
-                .map(|(offset, _)| offset)
-                .chain(std::iter::once(slice.len()));
-            let byte_start = boundaries.nth(start).expect("normalized scalar start");
-            let byte_end = if start == end {
-                byte_start
-            } else {
-                boundaries
-                    .nth(end - start - 1)
-                    .expect("normalized scalar end")
+            let start = start.map(|value| index_argument(value, span)).transpose()?.unwrap_or(0);
+            let end = end.map(|value| index_argument(value, span)).transpose()?;
+            let byte_start = scalar_boundary(slice, start);
+            let byte_end = match end {
+                None => slice.len(),
+                Some(end) if start >= 0 && end >= 0 => {
+                    byte_start + scalar_boundary(&slice[byte_start..], (end - start).max(0))
+                }
+                Some(end) => scalar_boundary(slice, end).max(byte_start),
             };
             Ok(lowered_str_view_value(
                 text,
