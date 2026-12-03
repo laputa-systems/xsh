@@ -59,6 +59,7 @@ pub struct SiteStats {
     pub blocked_ns: u64,
     pub alloc_count: u64,
     pub alloc_bytes: u64,
+    /// Calls grouped by callee after collection finishes.
     pub children: FxHashMap<u32, u64>,
 }
 
@@ -108,11 +109,18 @@ pub struct ProfileState {
 impl ProfileState {
     pub fn finish(&mut self) {
         self.dropped = self.dropped.saturating_add(self.stack.len() as u64);
+        for site in &mut self.sites { site.children.clear(); }
+        for path in &self.paths {
+            if let Some(parent) = path.parent {
+                let caller = self.paths[parent as usize].site;
+                let count = self.sites[caller as usize].children.entry(path.site).or_default();
+                *count = count.saturating_add(path.calls);
+            }
+        }
     }
 
-    pub fn merge_worker(&mut self, mut worker: ProfileState, span: Span, wall_ns: u64) {
-        worker.finish();
-        self.dropped = self.dropped.saturating_add(worker.dropped);
+    pub fn merge_worker(&mut self, worker: ProfileState, span: Span, wall_ns: u64) {
+        self.dropped = self.dropped.saturating_add(worker.dropped).saturating_add(worker.stack.len() as u64);
         let mut ids = Vec::with_capacity(worker.sites.len());
         for site in &worker.sites {
             let id = self.site_id(site.key.clone());
@@ -125,17 +133,11 @@ impl ProfileState {
             target.alloc_count = target.alloc_count.saturating_add(site.alloc_count);
             target.alloc_bytes = target.alloc_bytes.saturating_add(site.alloc_bytes);
         }
-        for (index, site) in worker.sites.iter().enumerate() {
-            for (&child, &calls) in &site.children {
-                let value = self.sites[ids[index] as usize].children.entry(ids[child as usize]).or_default();
-                *value = value.saturating_add(calls);
-            }
-        }
-        let root = self.stack.last().map(|frame| (frame.path, frame.site));
+        let root = self.stack.last().map(|frame| frame.path);
         let mut paths = Vec::with_capacity(worker.paths.len());
         for path in &worker.paths {
             let site = ids[path.site as usize];
-            let parent = path.parent.map(|id| paths[id as usize]).or(root.map(|v| v.0));
+            let parent = path.parent.map(|id| paths[id as usize]).or(root);
             let id = if let Some(&id) = self.path_index.get(&(parent, site, true)) { id } else {
                 let id = self.paths.len() as u32;
                 self.paths.push(StackPath { parent, site, calls: 0, exclusive_ns: 0, inclusive_ns: 0, worker: true });
@@ -150,13 +152,6 @@ impl ProfileState {
         for mut stage in worker.stages {
             stage.path = stage.path.map(|id| paths[id as usize]);
             self.merge_stage(stage);
-        }
-        if let Some((_, parent)) = root {
-            for path in worker.paths.iter().filter(|path| path.parent.is_none()) {
-                let calls = path.calls;
-                let entry = self.sites[parent as usize].children.entry(ids[path.site as usize]).or_default();
-                *entry = entry.saturating_add(calls);
-            }
         }
         for region in worker.opaque {
             if let Some(existing) = self.opaque.iter_mut().find(|r| r.kind == region.kind && r.span == region.span && r.overlapping == region.overlapping) {
@@ -216,9 +211,6 @@ impl ProfileState {
             self.path_index.insert((parent, site, false), id);
             id
         };
-        if let Some(frame) = self.stack.last() {
-            *self.sites[frame.site as usize].children.entry(site).or_default() += 1;
-        }
         self.sites[site as usize].calls += 1;
         self.paths[path as usize].calls += 1;
         let alloc = crate::mem_track::snapshot();
@@ -285,6 +277,8 @@ mod tests {
         timed(&mut worker, SiteKind::Pure, long);
         state.merge_worker(worker, crate::source::Span::at(SourceId::new(0), 0), long.as_nanos() as u64);
         state.exit();
+        state.finish();
+        assert_eq!(state.sites[0].children.get(&1), Some(&2));
 
         let parent = state.paths.iter().position(|path| path.parent.is_none()).expect("parent path") as u32;
         let children: Vec<_> = state.paths.iter().filter(|path| path.parent == Some(parent)).collect();
