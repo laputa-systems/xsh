@@ -1106,6 +1106,26 @@ impl FullStore {
             .map_err(|_| IrVerifyError::new("full IR string is not UTF-8"))
     }
 
+    fn span(&self, raw: u32) -> Result<Span, IrVerifyError> {
+        let id = IrLocationId::from_raw(raw)
+            .ok_or_else(|| IrVerifyError::new("location id is invalid"))?;
+        let location = self
+            .locations
+            .get(id.index())
+            .copied()
+            .ok_or_else(|| IrVerifyError::new("location id is out of bounds"))?;
+        let source_id = self
+            .location_sources
+            .get(id.index())
+            .copied()
+            .ok_or_else(|| IrVerifyError::new("location source is out of bounds"))?;
+        Ok(Span::new(
+            source_id,
+            location.start as usize,
+            location.start as usize + location.len as usize,
+        ))
+    }
+
     fn bytes(&self, raw: u32) -> Result<&[u8], IrVerifyError> {
         let id = super::IrBytesId::from_raw(raw)
             .ok_or_else(|| IrVerifyError::new("full IR bytes id is invalid"))?;
@@ -7617,6 +7637,14 @@ impl<'p> FullExecution<'p> {
     }
 }
 impl<'a> FullCursor<'a> {
+    fn slot(&mut self, slot_count: u32) -> Result<usize, IrVerifyError> {
+        let slot = self.raw()? as usize;
+        if slot >= slot_count as usize {
+            return Err(IrVerifyError::new("slot is out of bounds"));
+        }
+        Ok(slot)
+    }
+
     #[inline(always)]
     fn new(words: &'a [u32]) -> Self {
         Self {
@@ -21097,6 +21125,14 @@ macro_rules! impl_word_codec {
                 ($decode)(input.raw())
             }
         }
+
+        impl BorrowCodec for $ty {
+            type View<'a> = Self;
+
+            fn borrow<'a>(_context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+                ($decode)(input.raw())
+            }
+        }
     };
 }
 
@@ -21151,11 +21187,7 @@ impl FullCodec for usize {
         decoder: &FullDecoder<'_>,
         input: &mut FullCursor<'_>,
     ) -> Result<Self, IrVerifyError> {
-        let slot = input.raw()? as usize;
-        if slot >= decoder.slot_count as usize {
-            return Err(IrVerifyError::new("slot is out of bounds"));
-        }
-        Ok(slot)
+        input.slot(decoder.slot_count)
     }
 }
 impl_word_codec!(bool, |value: &bool| Ok(u32::from(*value)), |raw: Result<
@@ -21298,23 +21330,8 @@ impl FullCodec for DurationValue {
     }
 }
 
-impl FullCodec for Name {
-    fn encode(
-        &self,
-        _builder: &mut FullBuilder,
-        output: &mut Vec<u32>,
-    ) -> Result<(), IrBuildError> {
-        output.push(self.symbol().raw());
-        Ok(())
-    }
-
-    fn decode(
-        _decoder: &FullDecoder<'_>,
-        input: &mut FullCursor<'_>,
-    ) -> Result<Self, IrVerifyError> {
-        Ok(Name::from_symbol(Symbol::from_raw(input.raw()?)))
-    }
-}
+impl_word_codec!(Name, |name: &Name| Ok(name.symbol().raw()), |raw: Result<u32, IrVerifyError>|
+    raw.map(|raw| Name::from_symbol(Symbol::from_raw(raw))));
 
 impl FullCodec for QualifiedName {
     fn encode(&self, builder: &mut FullBuilder, output: &mut Vec<u32>) -> Result<(), IrBuildError> {
@@ -21403,25 +21420,7 @@ impl FullCodec for Span {
         decoder: &FullDecoder<'_>,
         input: &mut FullCursor<'_>,
     ) -> Result<Self, IrVerifyError> {
-        let id = IrLocationId::from_raw(input.raw()?)
-            .ok_or_else(|| IrVerifyError::new("location id is invalid"))?;
-        let location = decoder
-            .store
-            .locations
-            .get(id.index())
-            .copied()
-            .ok_or_else(|| IrVerifyError::new("location id is out of bounds"))?;
-        let source_id = decoder
-            .store
-            .location_sources
-            .get(id.index())
-            .copied()
-            .ok_or_else(|| IrVerifyError::new("location source is out of bounds"))?;
-        Ok(Span::new(
-            source_id,
-            location.start as usize,
-            location.start as usize + location.len as usize,
-        ))
+        decoder.store.span(input.raw()?)
     }
 }
 
