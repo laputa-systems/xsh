@@ -170,22 +170,26 @@ def comparators(case: Workload, xsh: str) -> dict[str, Command]:
     return commands
 
 
-def native_identity(executable: str, family: str) -> str:
+def native_identity(executable: str, family: str, window_lock: Path | None = None) -> str:
     resolved = str(Path(executable).resolve())
     if family != 'awk':
         return resolved
     for arguments in (('--version',), ('-W', 'version')):
         try:
-            _, probe = execute('', Command('native-version', b'', (resolved, *arguments)), Path.cwd(), timeout=5)
+            with window(window_lock):
+                _, probe = execute('', Command('native-version', b'', (executable, *arguments)), Path.cwd(), timeout=5)
         except ValueError:
             continue
         output = (probe.stdout + probe.stderr).decode('utf-8', errors='replace')
         lines = [line.strip() for line in output.splitlines() if line.strip()]
-        identity = next((line for line in lines if any(signature in line for signature in ('BusyBox v', 'GNU Awk ', 'mawk '))), '')
+        busybox = next((line for line in lines if 'BusyBox v' in line), '')
+        if busybox:
+            return f'{busybox} awk applet'
+        identity = next((line for line in lines if any(signature in line for signature in ('GNU Awk ', 'mawk '))), '')
         if not identity:
             identity = next((line for line in lines if not line.lower().startswith(('awk:', 'usage:'))), '')
         if probe.returncode == 0 and identity:
-            return f'{resolved} ({identity})'
+            return identity
     return resolved
 
 
@@ -216,7 +220,7 @@ def run_comparators(xsh: str, cases: tuple[str, ...], repeats: int, source_root:
             row = {
                 'commands': {key: list(command.arguments) for key, command in commands.items()},
                 'executables': {key: str(Path(command.arguments[0]).resolve()) for key, command in commands.items()},
-                'native_identity': native_identity(commands['native'].arguments[0], case.name.split('-')[1]),
+                'native_identity': native_identity(commands['native'].arguments[0], case.name.split('-')[1], window_lock),
                 'python_version': sys.version,
                 'environment': {name: os.environ.get(name) for name in ('LC_ALL', 'LC_CTYPE', 'LANG')},
                 'first': {key: {'wall': row.wall, 'cpu': row.cpu} for key, row in first.items()},
