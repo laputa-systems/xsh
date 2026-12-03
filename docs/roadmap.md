@@ -245,7 +245,7 @@ XSH `9738ded5c` checked 105 fresh recipe entries in both Laputa's catalog and of
 
 The catalog and world plan each spent 13,219,494 bytes lowering repeated functions, 11,621,656 encoding them and 22,980,286 verifying their individual owners. These counts exclude whole-image verification. Absolute source paths contribute to allocated bytes. Requiring the same ordered set of selected imports across two roots reduces that opportunity to 6,205,455 bytes. Matching the selected bodies independently per module accounts for 20,082,768 bytes. Two fresh-process runs reproduced the counts, the 92-package catalog, the canonical world-plan digest and the eleven package names.
 
-A bounded experiment could reuse a selected, closed monomorphic imported body from the same checked generation, then encode it into each destination image and run the full verifier. Root-first function numbering, checked callable relationships and binding namespaces belong to each image. The loader must preserve the selected import bodies and run top-level initializers in their original order. The allocation counts measure repeated work. End-to-end speed requires a paired product measurement. The diagnostic harness and counters are at `467d46083`.
+A candidate for reuse within the same checked generation required a monomorphic imported body with an empty capture list. Across the repeated functions above, zero met that condition in any of the three workloads. Reusing these bodies would require accounting for their captured bindings in each destination image. Root-first function numbering, checked callable relationships and binding namespaces also belong to each image. The diagnostic harness and counters are at `467d46083`.
 
 ### Historical checker design comparison (2026-11-29)
 
