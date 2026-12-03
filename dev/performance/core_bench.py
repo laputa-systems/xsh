@@ -31,6 +31,8 @@ ROOT = Path(__file__).resolve().parents[2]
 FAMILIES = ('wc', 'sort', 'awk', 'traversal', 'json')
 SHAPES = ('small', 'medium', 'large')
 CASES = tuple(f'core-{family}-{shape}' for family in FAMILIES for shape in SHAPES)
+INTERRUPT_HELP = ('Ctrl-C cancels the run and cleans temporary work; a second Ctrl-C forces exit. '
+                  'SIGINT exits 130; other handled signals exit 128 plus the signal number.')
 _starting = False
 _pending_signal: int | None = None
 _stopping = False
@@ -65,8 +67,27 @@ def evaluate(samples):
     return {'samples': counts.pop(), 'cycles': cycles[0] is not None, 'cases': results}
 
 
-def measure(xsh, workload, directory, *, timeout=60):
+def measure(xsh, workload, directory, *, timeout=60, window_lock=None):
     initial = snapshot(directory)
+    with window(window_lock):
+        sample, done = execute(xsh, workload, directory, timeout)
+    effects = initial != snapshot(directory)
+    if not matches_expected(status=done.returncode, stdout=done.stdout, stderr=done.stderr, timed_out=False,
+                            effects=effects, expected=workload.expected_stdout):
+        differences = []
+        if done.returncode != 0:
+            differences.append(f'exit {done.returncode}')
+        if done.stdout != workload.expected_stdout:
+            differences.append('stdout differs')
+        if done.stderr:
+            differences.append(f'stderr {done.stderr[:200]!r}')
+        if effects:
+            differences.append('working directory changed')
+        raise ValueError(f'{workload.name}: observation differs from the oracle: {", ".join(differences)}')
+    return sample
+
+
+def execute(xsh, workload, directory, timeout):
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
     global _starting, _pending_signal
@@ -99,21 +120,8 @@ def measure(xsh, workload, directory, *, timeout=60):
     done = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
     wall = time.monotonic() - started
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
-    effects = initial != snapshot(directory)
-    if not matches_expected(status=done.returncode, stdout=done.stdout, stderr=done.stderr, timed_out=False,
-                            effects=effects, expected=workload.expected_stdout):
-        differences = []
-        if done.returncode != 0:
-            differences.append(f'exit {done.returncode}')
-        if done.stdout != workload.expected_stdout:
-            differences.append('stdout differs')
-        if done.stderr:
-            differences.append(f'stderr {done.stderr[:200]!r}')
-        if effects:
-            differences.append('working directory changed')
-        raise ValueError(f'{workload.name}: observation differs from the oracle: {", ".join(differences)}')
     cpu = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
-    return Sample(wall, cpu, None)
+    return Sample(wall, cpu, None), done
 
 
 def run(xsh, cases, repeats):
@@ -169,16 +177,15 @@ def run_comparators(xsh: str, cases: tuple[str, ...], repeats: int, source_root:
             case = prepare_case(name, fixtures=fixtures, source_root=source_root)
             commands = comparators(case, xsh)
             directory = fixtures / name
-            with window(window_lock):
-                first = {key: measure(xsh, command, directory) for key, command in commands.items()}
-                samples = {key: [] for key in commands}
-                for index in range(repeats):
-                    keys = list(commands)
-                    keys = keys[index % len(keys):] + keys[:index % len(keys)]
-                    if index % 2:
-                        keys.reverse()
-                    for key in keys:
-                        samples[key].append(measure(xsh, commands[key], directory))
+            first = {key: measure(xsh, command, directory, window_lock=window_lock) for key, command in commands.items()}
+            samples = {key: [] for key in commands}
+            for index in range(repeats):
+                keys = list(commands)
+                keys = keys[index % len(keys):] + keys[:index % len(keys)]
+                if index % 2:
+                    keys.reverse()
+                for key in keys:
+                    samples[key].append(measure(xsh, commands[key], directory, window_lock=window_lock))
             result[name] = {
                 'commands': {key: list(command.arguments) for key, command in commands.items()},
                 'executables': {key: str(Path(command.arguments[0]).resolve()) for key, command in commands.items()},
@@ -223,7 +230,8 @@ def write_json(path: Path, value: object) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], epilog=
+        'Example: python3 -m dev.performance.core_bench --xsh target/xsh --comparators --case core-wc-small. ' + INTERRUPT_HELP)
     parser.add_argument('--xsh', required=True, type=Path)
     parser.add_argument('--case', action='append', choices=CASES)
     parser.add_argument('--repeats', type=int, default=7)

@@ -53,7 +53,7 @@ def profile_report(path: Path, allow_empty: bool) -> dict[str, str | int]:
 
 
 def profile_case(case: workloads.Workload, xsh: Path, xsht: Path, directory: Path, report: Path,
-                 repeats: int, *, allow_empty: bool = False) -> dict[str, object]:
+                 repeats: int, *, allow_empty: bool = False, window_lock: Path | None = None) -> dict[str, object]:
     ordinary = core_bench.Command(case.name, case.expected_stdout, tuple(case.argv(xsh)))
     observed = core_bench.Command(case.name, case.expected_stdout,
         (str(xsht), 'profile', '--quiet', '--json', str(report), *case.argv(xsh)[1:]))
@@ -64,7 +64,7 @@ def profile_case(case: workloads.Workload, xsh: Path, xsht: Path, directory: Pat
                               else [('profile', observed), ('plain', ordinary)]):
             if name == 'profile':
                 report.unlink(missing_ok=True)
-            sample = core_bench.measure(xsh, command, directory, timeout=240)
+            sample = core_bench.measure(xsh, command, directory, timeout=240, window_lock=window_lock)
             row[name] = {'wall': sample.wall, 'cpu': sample.cpu}
             if name == 'profile':
                 row['report'] = profile_report(report, allow_empty)
@@ -77,7 +77,7 @@ def profile_case(case: workloads.Workload, xsh: Path, xsht: Path, directory: Pat
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, epilog='Example: python3 -m dev.performance.profile_bench --xsh target/xsh --xsht target/xsht --case core-wc-small. Ctrl-C stops the current run and removes temporary files.')
+    parser = argparse.ArgumentParser(description=__doc__, epilog='Example: python3 -m dev.performance.profile_bench --xsh target/xsh --xsht target/xsht --case core-wc-small. ' + core_bench.INTERRUPT_HELP)
     parser.add_argument('--xsh', type=Path, help='XSH executable')
     parser.add_argument('--xsht', type=Path, help='XSHT executable')
     parser.add_argument('--case', action='append', help='select a registered case, repeatable')
@@ -143,10 +143,9 @@ def main(argv: list[str] | None = None) -> int:
                 cwd.mkdir()
                 if case.family in ('algorithms', 'filesystem-process') and case.arguments:
                     cwd = Path(case.arguments[0])
-            with core_bench.window(args.window_lock):
-                results[name] = profile_case(case, args.xsh.resolve(), args.xsht.resolve(), cwd,
-                                             root / 'profile.json', args.repeats,
-                                             allow_empty=name in ('pm-help', 'spawn-128'))
+            results[name] = profile_case(case, args.xsh.resolve(), args.xsht.resolve(), cwd,
+                                         root / 'profile.json', args.repeats,
+                                         allow_empty=name in ('pm-help', 'spawn-128'), window_lock=args.window_lock)
             if args.json:
                 core_bench.write_json(args.json, results)
             print(json.dumps({name: results[name]}), flush=True)
