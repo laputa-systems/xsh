@@ -1,12 +1,15 @@
+import json
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
-from dev.performance.abstraction import Sample, evaluate, execute, expected_output, rank, ratio
+from dev.performance.abstraction import Sample, call_routes, evaluate, execute, expected_output, rank, ratio
 
 
 def sample(output, cpu, wall=3, execution=1, preparation=1):
-    return Sample(output, wall, cpu, preparation, execution, 3)
+    return Sample(output, wall, cpu, preparation, execution, 3, 10, 256, 128)
 
 
 class AbstractionTests(unittest.TestCase):
@@ -35,10 +38,29 @@ class AbstractionTests(unittest.TestCase):
     def test_oracles_at_small_sizes(self):
         for n in range(10):
             self.assertEqual(expected_output('inline', n), f'{sum(2 * i + 1 for i in range(n))}\n')
+            self.assertEqual(expected_output('branch', n), f'{sum(i if i % 2 == 0 else -i for i in range(n))}\n')
+            self.assertEqual(expected_output('boolean', n), f'{sum(i % 2 == 0 for i in range(n))}\n')
+            self.assertEqual(expected_output('above-limit', n), f'{sum(17 * i for i in range(n))}\n')
             self.assertEqual(expected_output('generic', n), f'{sum(range(n))}\n')
             self.assertEqual(expected_output('pipeline', n),
                              f'{sum(2 * i + 1 for i in range(n) if (2 * i + 1) % 3)}\n')
             self.assertEqual(expected_output('stage', n), f'{sum(i + 1 for i in range(n))}\n')
+
+    def test_route_measurement_rejects_missing_or_impossible_counts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'helper.xsh'
+            report = Path(directory) / 'report.json'
+            for counter in ({}, {'scalar_plan_calls': 2}, {'scalar_plan_calls': True}):
+                site = {'kind': 'pure', 'name': 'step', 'calls': 1, **counter}
+
+                def profile(*_):
+                    report.write_text(json.dumps({'sites': [site]}))
+                    return '1\n', 0.01, 0.01
+
+                with self.subTest(counter=counter), patch('dev.performance.abstraction.execute', profile), \
+                        patch('dev.performance.abstraction.profile_report'):
+                    with self.assertRaisesRegex(ValueError, 'missing or invalid scalar plan count'):
+                        call_routes('xsht', script, '1\n', report)
 
     def test_original_fixture_outputs(self):
         outputs = {'inline': '40000000000\n', 'import': '40000000000\n',
