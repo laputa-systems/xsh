@@ -83,6 +83,11 @@ test test_wc_line_endings_and_binary_data { |ctx|
 test test_wc_byte_only_stdin_counts_across_read_chunks { |ctx|
   let input = bytes.zero(131073)?
   assert wc_text(ctx, ["-c"], input)? == "131073\n"
+  let split = bytes.concat([bytes.zero(65535)?, b"\n\n", bytes.zero(65536)?, b"\xff"])
+  assert wc_text(ctx, ["-lc"], split)? == "      2  131074\n"
+  let dir = test.temp_dir(ctx, name: "wc-byte-locale")?
+  let result = wc_in(ctx, dir, ["-lmc"], split, {LC_ALL: "C"})?
+  assert result.stdout == "      2  131074  131074\n", result.stdout
 }
 
 test test_wc_characters_and_invalid_bytes { |ctx|

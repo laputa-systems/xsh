@@ -226,12 +226,16 @@ pure byte_words(data: Bytes, posix: Bool) -> Int {
   words
 }
 
+pure newline_count(data: Bytes) -> Int {
+  let trailing = if ! data.is_empty() and ! data.ends_with(b"\n") { 1 } else { 0 }
+  data.count_lines() - trailing
+}
+
 pure count_data(data: Bytes, shown: Shown, posix: Bool, utf8: Bool) -> Counts {
   var counts = {lines: 0, words: 0, chars: 0, bytes: byte_count(data.len()), longest: 0}
 
   if shown.lines {
-    let trailing = if ! data.is_empty() and ! data.ends_with(b"\n") { 1 } else { 0 }
-    counts = {...counts, lines: data.count_lines() - trailing}
+    counts = {...counts, lines: newline_count(data)}
   }
 
   if ! utf8 {
@@ -383,14 +387,18 @@ proc count_input(
   var read_error = null
   var counted: Counts? = null
 
-  if input.stdin and only_bytes {
+  if input.stdin and ! shown.words and ! shown.longest and (! shown.chars or ! utf8) {
     var stdin_size = byte_count(0)
+    var lines = 0
+    var chars = 0
 
     loop {
-      match io.stdin_read(65536) {
+      match io.stdin_read(operand_io.CHUNK) {
         Ok(chunk) => {
           break when chunk.is_empty()
           stdin_size = add_bytes(stdin_size, byte_count(chunk.len()))
+          if shown.lines { lines += newline_count(chunk) }
+          if shown.chars { chars += chunk.len() }
         }
         Err(failure) => {
           read_error = gnu.strerror(failure)
@@ -399,7 +407,9 @@ proc count_input(
       }
     }
 
-    counted = {lines: 0, words: 0, chars: 0, bytes: stdin_size, longest: 0}
+    counted = if read_error != null and ! only_bytes { zero } else {
+      {lines: lines, words: 0, chars: chars, bytes: stdin_size, longest: 0}
+    }
   } else if input.stdin {
     match io.stdin_bytes() {
       Ok(read) => data = read
