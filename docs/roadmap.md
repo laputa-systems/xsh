@@ -4,7 +4,7 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-**Optimization campaign active.** The performance baseline is the repaired master at `b3f867c5d`. The [current measurements](#december-optimization-results) cover the first integrated runtime and core-command changes. The older `dc8e5710b` portfolio and the qualification results below belong to the pre-performance closeout.
+**Optimization campaign active.** The performance baseline is the repaired master at `b3f867c5d`. The [current measurements](#december-optimization-results) cover the first integrated runtime and core-command changes. The older `dc8e5710b` portfolio and the qualification results below belong to the pre-performance closeout. On the combined runtime at `2795fc5ab`, all 21 profiler CLI tests passed. Ordinary and profiled execution agreed on the 92-package catalog and produced the same offline world plan. Both scalar frame modes also passed the generic projection and resource-lifetime controls.
 
 - Master incorporates the six-trace Lean/Rust differential and capture-route proofs, initializer observation, profile comparability and benchmark acceptance. Both affected Lean modules passed fresh kernel replay. Inventory passed with 11 of 77 universal obligations closed. Three real warm M1 pairs checked both fetch phases with complete reports and zero workload failures. These runs qualify fidelity only.
 - The signal/net-job failures recorded at `92da0f072` do not reproduce in focused verification-profile integration controls on the integrated tree. The schema-procedure native control passes. XSH-208 remains an independent assertion rejection reproduced on frozen XSH `dc4372f6b`.
@@ -61,7 +61,7 @@ The performance execution order below takes priority over the older slice depend
 
 ### Performance scoreboard
 
-Measure current integrated products on one declared reference host. The 2026-12-03 closeout baseline in [Testing](TESTING.md#performance-baseline) froze the XSH-side portfolio rows at `dc8e5710b`, but final repair commits followed it and the comparative, Laputa, abstraction, memory and self-profiling rows remained unmeasured. Treat all eight rows as requiring current-master measurements; reuse the frozen commands, input registration and oracles as the starting point. Record host CPU, available cores, memory, OS, architecture, shipped optimization settings, XSH and Laputa revisions and the actual binaries used. Preserve the baseline products, including the seed XSH used for Laputa scenarios. Rebuild and identify the candidate seed before attributing scenario changes to XSH.
+The [frozen portfolio](TESTING.md#performance-baseline) defines the commands, inputs and oracles. The December results below use the repaired `b3f867c5d` distribution as their campaign baseline and identify later products for each comparison. Refresh the affected rows on integrated shipping products. Record the reference host, available cores, optimization settings, XSH and Laputa revisions and binary digests. Preserve the separate baseline and candidate seeds used by the Laputa scenarios.
 
 | Workload and measure | Main target | Stretch target |
 |---|---|---|
