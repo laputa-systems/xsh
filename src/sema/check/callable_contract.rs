@@ -536,6 +536,7 @@ impl CheckedCallableContract {
         let mut instantiate = |schema: Option<&SchemaExpectation<SchemeType>>| {
             schema.map(|schema| evidence.constraints.instantiate_schema(schema, &evidence.instance, evidence.origin)
                 .map(|schema| schema.map(&mut |ty| SchemeType::Ground(ty.clone())))).transpose()
+                .map(|schema| schema.filter(|schema| !schema.is_vacuous()))
         };
         if !matches!(instantiate(owner.scheme.return_schema()), Ok(ref schema) if schema == result) { return false; }
         owner.scheme.params().iter().zip(parameters).all(|(parameter, verified)|

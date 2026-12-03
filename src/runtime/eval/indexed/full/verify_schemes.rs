@@ -7038,8 +7038,9 @@ pub(super) fn invocation_parameter_schemas(
     schemas.into_iter().map(|schema| schema.map(|schema| {
         let decoded = decode_schema_with(store, schema, &mut budget, 0, &mut |ty, budget|
             instantiate_bound_type(store, ty, substitution, budget, 0).map(SchemeType::Ground))?;
-        decoded.try_map(&mut |ty| ty.closed_ground_type().ok_or_else(|| IrVerifyError::new("parameter schema remains unresolved")))
-    }).transpose()).collect()
+        let schema = decoded.try_map(&mut |ty| ty.closed_ground_type().ok_or_else(|| IrVerifyError::new("parameter schema remains unresolved")))?;
+        Ok((!schema.is_vacuous()).then_some(schema))
+    }).transpose().map(|schema| schema.flatten())).collect()
 }
 
 pub(super) fn invocation_return_schema(
@@ -7055,8 +7056,9 @@ pub(super) fn invocation_return_schema(
     schema.map(|schema| {
         let decoded = decode_schema_with(store, schema, &mut budget, 0, &mut |ty, budget|
             instantiate_bound_type(store, ty, substitution, budget, 0).map(SchemeType::Ground))?;
-        decoded.try_map(&mut |ty| ty.closed_ground_type().ok_or_else(|| IrVerifyError::new("return schema remains unresolved")))
-    }).transpose()
+        let schema = decoded.try_map(&mut |ty| ty.closed_ground_type().ok_or_else(|| IrVerifyError::new("return schema remains unresolved")))?;
+        Ok((!schema.is_vacuous()).then_some(schema))
+    }).transpose().map(|schema| schema.flatten())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -7103,9 +7105,11 @@ pub(super) fn invocation_callable_signature(
             }
             let mut instantiate_schema = |schema| decode_schema_with(store, schema, &mut budget, 0, &mut |ty, budget|
                 instantiate_bound_type(store, ty, substitution, budget, 0).map(SchemeType::Ground));
-            let parameter_schemas = parameters.iter().map(|parameter| parameter.schema.map(&mut instantiate_schema).transpose())
+            let parameter_schemas = parameters.iter().map(|parameter| parameter.schema.map(&mut instantiate_schema).transpose()
+                .map(|schema| schema.filter(|schema| !schema.is_vacuous())))
                 .collect::<Result<Vec<_>, IrVerifyError>>()?;
-            let result_schema = scheme.return_schema.map(&mut instantiate_schema).transpose()?;
+            let result_schema = scheme.return_schema.map(&mut instantiate_schema).transpose()
+                .map(|schema| schema.filter(|schema| !schema.is_vacuous()))?;
             budget.charge(parameters.len())?;
             let params = parameters.iter().zip(physical).map(|(parameter, physical)| {
                 Ok(crate::sema::types::CallableParamType {
