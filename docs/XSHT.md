@@ -299,8 +299,9 @@ module reused from the evaluator cache is not initialized again. Totals are lowe
 bounds when a selected trace is incomplete or missing. The JSON field
 `unobserved_children_possible` is always true: observed test and child traces
 contribute evidence, but an untraced child or a child killed before writing its
-trace cannot be ruled out. A truncated observed child trace marks its test
-incomplete; the status does not certify that every child was observed.
+trace cannot be ruled out. A truncated observed child trace or malformed trace
+row marks its test incomplete. Complete records from other observed traces still
+contribute; the status does not certify that every child was observed.
 
 Fused scanner loops report their entire source span as executed once per fused node run.
 Branch points within that span are reported as `fused`, neither taken nor not

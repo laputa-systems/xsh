@@ -567,7 +567,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
             write_test_error(&bytes_text_lossy(&outcome.stderr));
         }
         if let Some(collector) = coverage.as_mut()
-            && let Err(message) = collector.ingest_test(&id, outcome.coverage_trace.as_deref())
+            && let Err(message) = ingest_coverage_trace(collector, &id, outcome.coverage_trace.as_ref())
         {
             failed += 1;
             coverage_error.get_or_insert(message.clone());
@@ -992,8 +992,22 @@ struct TestOutcome {
     duration: Duration,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
-    coverage_trace: Option<String>,
+    coverage_trace: Option<CoverageTrace>,
     cleanup_error: Option<String>,
+}
+
+struct CoverageTrace {
+    text: String,
+    error: Option<String>,
+}
+
+fn ingest_coverage_trace(collector: &mut CoverageCollector, id: &str, trace: Option<&CoverageTrace>) -> Result<(), String> {
+    let result = collector.ingest_test(id, trace.map(|trace| trace.text.as_str()));
+    if let Some(error) = trace.and_then(|trace| trace.error.as_ref()) {
+        collector.mark_test_incomplete(id);
+        return result.and(Err(error.clone()));
+    }
+    result
 }
 
 enum TestOutcomeKind {
@@ -1912,14 +1926,17 @@ fn run_native_test_in_directory(
     }
 
     let coverage_trace = if options.collect_coverage() {
-        let mut trace = CoverageTraceRenderer::new()
-            .render_events(&evaluated.output.trace_events, &evaluated.output.sources);
+        let mut trace = CoverageTrace {
+            text: CoverageTraceRenderer::new().render_events(&evaluated.output.trace_events, &evaluated.output.sources),
+            error: None,
+        };
         if let Some(dir) = &nested_coverage_dir {
             match read_nested_coverage_traces(dir) {
-                Ok(nested) => trace.push_str(&nested),
-                Err(message) => { detail.push_str(&format!("coverage: {message}\n")); trace.push_str("invalid coverage JSONL"); },
+                Ok(nested) => { trace.text.push_str(&nested.text); trace.error = nested.error; }
+                Err(message) => trace.error = Some(message),
             }
         }
+        if let Some(message) = &trace.error { detail.push_str(&format!("coverage: {message}\n")); }
         Some(trace)
     } else {
         None
@@ -2431,9 +2448,9 @@ fn test_context_value(
     ])))
 }
 
-fn read_nested_coverage_traces(dir: &Path) -> Result<String, String> {
+fn read_nested_coverage_traces(dir: &Path) -> Result<CoverageTrace, String> {
     if !dir.exists() {
-        return Ok(String::new());
+        return Ok(CoverageTrace { text: String::new(), error: None });
     }
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).map_err(|err| {
@@ -2450,18 +2467,28 @@ fn read_nested_coverage_traces(dir: &Path) -> Result<String, String> {
     }
     files.sort_unstable();
 
-    let mut output = String::new();
+    let mut output = CoverageTrace { text: String::new(), error: None };
     for file in files {
-        let text = fs::read_to_string(&file).map_err(|err| {
-            format!(
-                "failed to read nested coverage trace '{}': {err}",
-                file.display()
-            )
-        })?;
-        if text.is_empty() || !text.ends_with('\n') {
-            return Err(format!("truncated nested coverage trace '{}'", file.display()));
+        let bytes = match fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                output.error.get_or_insert_with(|| format!("failed to read nested coverage trace '{}': {err}", file.display()));
+                continue;
+            }
+        };
+        if bytes.is_empty() {
+            output.error.get_or_insert_with(|| format!("truncated nested coverage trace '{}'", file.display()));
         }
-        output.push_str(&text);
+        for (index, row) in bytes.split_inclusive(|byte| *byte == b'\n').enumerate() {
+            if !row.ends_with(b"\n") {
+                output.error.get_or_insert_with(|| format!("truncated nested coverage trace '{}'", file.display()));
+                continue;
+            }
+            match std::str::from_utf8(row) {
+                Ok(row) => output.text.push_str(row),
+                Err(err) => { output.error.get_or_insert_with(|| format!("invalid UTF-8 in nested coverage trace '{}' line {}: {err}", file.display(), index + 1)); }
+            }
+        }
     }
     Ok(output)
 }
@@ -2496,14 +2523,54 @@ mod tests {
     };
 
     #[test]
-    fn nested_coverage_preserves_truncation_across_children() {
+    fn nested_coverage_preserves_complete_records_and_marks_incomplete() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a"), "{\"kind\":\"source.file\"}\n").unwrap();
-        std::fs::write(dir.path().join("b"), "{\"kind\":\"source.file\"}\n").unwrap();
-        assert_eq!(super::read_nested_coverage_traces(dir.path()).unwrap().lines().count(), 2);
-        std::fs::write(dir.path().join("a"), "{\"kind\":\"source.file\"}\n{\"kind\":\"source.file\"}").unwrap();
-        let error = super::read_nested_coverage_traces(dir.path()).unwrap_err();
-        assert!(error.contains("truncated"), "{error}");
+        let event = |line| format!("{{\"kind\":\"coverage.statement\",\"source_span\":{{\"file\":\"/missing.xsh\",\"start_line\":{line},\"end_line\":{line}}}}}\n");
+        std::fs::write(dir.path().join("a"), event(1)).unwrap();
+        std::fs::write(dir.path().join("b"), format!("{}{{\"kind\":", event(2))).unwrap();
+        std::fs::write(dir.path().join("c"), format!("invalid\n{}", event(3))).unwrap();
+        std::fs::write(dir.path().join("d"), event(4)).unwrap();
+        let mut bad_utf8 = event(5).into_bytes();
+        bad_utf8.extend_from_slice(b"\xff\n");
+        bad_utf8.extend_from_slice(event(6).as_bytes());
+        std::fs::write(dir.path().join("e"), bad_utf8).unwrap();
+        let mut truncated_utf8 = event(7).into_bytes();
+        truncated_utf8.extend_from_slice(b"\xc3");
+        std::fs::write(dir.path().join("f"), truncated_utf8).unwrap();
+        let nested = super::read_nested_coverage_traces(dir.path()).unwrap();
+        let mut collector = super::CoverageCollector::with_api_and_excludes(false, &[]);
+        assert!(super::ingest_coverage_trace(&mut collector, "case", Some(&nested)).is_err());
+        let report = dir.path().join("report.json");
+        collector.write_json(report.to_str().unwrap()).unwrap();
+        let report = xsh::host::json::parse(&std::fs::read_to_string(report).unwrap()).unwrap();
+        assert_eq!(report.get("test_collection").unwrap().get("case").unwrap().as_str(), Some("incomplete"));
+        let source = report.get("unavailable_sources").unwrap().as_seq().unwrap().iter().find(|source| source.get("file").and_then(|v| v.as_str()) == Some("/missing.xsh")).unwrap();
+        for line in ["1", "2", "3", "4", "5", "6", "7"] {
+            assert!(source.get("line_tests").unwrap().get(line).unwrap().as_seq().unwrap().iter().any(|id| id.as_str() == Some("case")));
+        }
+        let utf8_dir = tempfile::tempdir().unwrap();
+        let mut bytes = event(5).into_bytes();
+        bytes.extend_from_slice(b"\xff\n");
+        bytes.extend_from_slice(event(6).as_bytes());
+        std::fs::write(utf8_dir.path().join("child"), bytes).unwrap();
+        let utf8 = super::read_nested_coverage_traces(utf8_dir.path()).unwrap();
+        assert!(utf8.error.unwrap().contains("invalid UTF-8"));
+        assert_eq!(utf8.text, format!("{}{}", event(5), event(6)));
+        let malformed = super::CoverageTrace { text: format!("{}invalid\n{}", event(1), event(4)), error: None };
+        let mut collector = super::CoverageCollector::with_api_and_excludes(false, &[]);
+        let error = super::ingest_coverage_trace(&mut collector, "malformed", Some(&malformed)).unwrap_err();
+        assert!(error.contains("failed to parse trace JSONL"), "{error}");
+        collector.write_json(dir.path().join("malformed.json").to_str().unwrap()).unwrap();
+        let report = xsh::host::json::parse(&std::fs::read_to_string(dir.path().join("malformed.json")).unwrap()).unwrap();
+        assert_eq!(report.get("test_collection").unwrap().get("malformed").unwrap().as_str(), Some("incomplete"));
+        let source = &report.get("unavailable_sources").unwrap().as_seq().unwrap()[0];
+        assert!(source.get("line_tests").unwrap().get("4").is_some());
+        let missing_kind = super::CoverageTrace { text: format!("{{}}\n{}", event(4)), error: None };
+        let error = super::ingest_coverage_trace(&mut collector, "missing-kind", Some(&missing_kind)).unwrap_err();
+        assert!(error.contains("no event kind"), "{error}");
+        let blank = super::CoverageTrace { text: format!("\n{}", event(4)), error: None };
+        let error = super::ingest_coverage_trace(&mut collector, "blank", Some(&blank)).unwrap_err();
+        assert!(error.contains("line 1 is empty"), "{error}");
     }
 
     fn invalid_case(id: &str) -> TestCase {
