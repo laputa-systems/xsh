@@ -3,15 +3,41 @@ use rustc_hash::FxHashMap;
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum SiteKind { Proc, Pure, Module, ModulePrepare, ModuleInit, PrepareParse, PrepareCheck, PrepareLower, Method, Core }
+pub enum SiteKind { Proc, Pure, Module, NativeOperation(xsh_registry::RuntimeOp), RegisteredMethod(xsh_registry::signature::RegisteredMethodId), NamedMethod(xsh_registry::signature::NamedMethodId), ModulePrepare, ModuleInit, PrepareParse, PrepareCheck, PrepareLower, Method, Core, ParMap, Print, Eprint }
 
 impl SiteKind {
     pub fn phase_name(self) -> Option<&'static str> {
         match self { Self::PrepareParse => Some("parse"), Self::PrepareCheck => Some("check"), Self::PrepareLower => Some("lower"), _ => None }
     }
 
+    pub(crate) fn named_method(name: &str) -> Self {
+        crate::modules::api_spec().named_method_id(name).map_or(Self::Method, Self::NamedMethod)
+    }
+
+    /// Operation or preparation phase reported independently of source spelling.
+    pub fn operation_name(self) -> Option<String> {
+        match self {
+            Self::NativeOperation(op) => {
+                let api = crate::modules::signature::api_spec();
+                if let Some(name) = api.op_trace_name(op) {
+                    return Some(name.to_owned());
+                }
+                api.method_entries().find_map(|(receiver, methods)| {
+                    let method = methods.iter().find(|m| m.overloads.iter().any(|sig| sig.sig.op == op))?;
+                    Some(format!("{}.{}", xsh_registry::signature::receiver_name(receiver), method.name))
+                })
+            }
+            Self::NamedMethod(id) => crate::modules::api_spec().named_method_name(id).map(str::to_owned),
+            Self::RegisteredMethod(id) => crate::modules::api_spec().registered_method(id).map(|(_, name, _)| name.to_owned()),
+            Self::ParMap => Some("par-map".to_owned()),
+            Self::Print => Some("print".to_owned()),
+            Self::Eprint => Some("eprint".to_owned()),
+            _ => self.phase_name().map(str::to_owned),
+        }
+    }
+
     pub fn name(self) -> &'static str {
-        match self { Self::Proc => "proc", Self::Pure => "pure", Self::Module => "module", Self::ModulePrepare => "module-prepare", Self::ModuleInit => "module-init", Self::PrepareParse | Self::PrepareCheck | Self::PrepareLower => "prepare-phase", Self::Method => "method", Self::Core => "core" }
+        match self { Self::Proc => "proc", Self::Pure => "pure", Self::Module | Self::NativeOperation(_) => "module", Self::ModulePrepare => "module-prepare", Self::ModuleInit => "module-init", Self::PrepareParse | Self::PrepareCheck | Self::PrepareLower => "prepare-phase", Self::Method | Self::RegisteredMethod(_) | Self::NamedMethod(_) => "method", Self::Core | Self::ParMap | Self::Print | Self::Eprint => "core" }
     }
 }
 
@@ -74,6 +100,7 @@ pub struct ProfileState {
     pub paths: Vec<StackPath>,
     pub stages: Vec<StageTiming>,
     site_index: FxHashMap<SiteKey, u32>,
+    names: crate::symbol::SymbolOwner,
     path_index: FxHashMap<(Option<u32>, u32, bool), u32>,
     stack: Vec<Frame>,
 }
@@ -88,12 +115,7 @@ impl ProfileState {
         self.dropped = self.dropped.saturating_add(worker.dropped);
         let mut ids = Vec::with_capacity(worker.sites.len());
         for site in &worker.sites {
-            let id = if let Some(&id) = self.site_index.get(&site.key) { id } else {
-                let id = self.sites.len() as u32;
-                self.sites.push(SiteStats { key: site.key.clone(), calls: 0, inclusive_ns: 0, exclusive_ns: 0, blocked_ns: 0, alloc_count: 0, alloc_bytes: 0, children: FxHashMap::default() });
-                self.site_index.insert(site.key.clone(), id);
-                id
-            };
+            let id = self.site_id(site.key.clone());
             ids.push(id);
             let target = &mut self.sites[id as usize];
             target.calls = target.calls.saturating_add(site.calls);
@@ -170,17 +192,23 @@ impl ProfileState {
         } else { self.stages.push(stage); }
     }
 
+    fn site_id(&mut self, key: SiteKey) -> u32 {
+        if let Some(&id) = self.site_index.get(&key) { return id; }
+        if let Some(name) = key.function_name && !name.is_preloaded() {
+            self.names.intern(name.as_str().as_str());
+        }
+        let id = self.sites.len() as u32;
+        self.sites.push(SiteStats { key: key.clone(), calls: 0, inclusive_ns: 0, exclusive_ns: 0, blocked_ns: 0, alloc_count: 0, alloc_bytes: 0, children: FxHashMap::default() });
+        self.site_index.insert(key, id);
+        id
+    }
+
     pub fn enter(&mut self, key: SiteKey) {
         self.enter_with_clock(key, Instant::now);
     }
 
     fn enter_with_clock(&mut self, key: SiteKey, clock: impl FnOnce() -> Instant) {
-        let site = if let Some(&id) = self.site_index.get(&key) { id } else {
-            let id = self.sites.len() as u32;
-            self.sites.push(SiteStats { key: key.clone(), calls: 0, inclusive_ns: 0, exclusive_ns: 0, blocked_ns: 0, alloc_count: 0, alloc_bytes: 0, children: FxHashMap::default() });
-            self.site_index.insert(key, id);
-            id
-        };
+        let site = self.site_id(key);
         let parent = self.stack.last().map(|frame| frame.path);
         let path = if let Some(&id) = self.path_index.get(&(parent, site, false)) { id } else {
             let id = self.paths.len() as u32;

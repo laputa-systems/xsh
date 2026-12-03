@@ -2264,9 +2264,51 @@ fn profile_parallel_rendezvous() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
     assert!(report.complete && report.completeness.dropped == 0);
-    let callback = report.sites.iter().position(|site| site.name == "fp" && site.calls == 2).unwrap_or_else(|| panic!("{:?}", report.sites.iter().map(|s| (&s.name, s.calls)).collect::<Vec<_>>()));
-    assert!(report.edges.iter().any(|edge| edge.callee == callback && edge.calls == 2));
+    let stage = report.sites.iter().position(|site| site.name == "par-map" && site.kind == "core").expect("parallel stage");
+    let callback = report.sites.iter().position(|site| site.name == "touch" && site.kind == "method" && site.calls == 2).unwrap_or_else(|| panic!("{:?}", report.sites.iter().map(|s| (&s.name, s.calls)).collect::<Vec<_>>()));
+    assert!(report.edges.iter().any(|edge| edge.caller == stage && edge.callee == callback && edge.calls == 2));
     assert!(report.completeness.opaque_regions.iter().any(|r| r.kind == "parallel-workers" && r.overlapping && r.count == 2 && r.wall_ns > 0));
+}
+
+#[test]
+fn profile_names_native_operations_at_the_dispatch_site() {
+    let root = cli_tempdir();
+    let script = root.path().join("names.xsh");
+    let report = root.path().join("profile.json");
+    fs::write(&script, r#"let payload = "mango"
+print payload.replace("ma", with: "ta")
+print json.encode(payload)?
+"#).unwrap();
+    let output = Command::new(test_bin!("xsht"))
+        .args(["profile", "--quiet", "--json"]).arg(&report).arg(&script).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"tango\n\"mango\"\n");
+    let observed: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
+    for (name, kind) in [("replace", "method"), ("json.encode", "module")] {
+        let (_, site) = profile_site(&observed, name);
+        assert_eq!((site.kind.as_str(), site.calls), (kind, 1));
+    }
+}
+
+#[test]
+fn profile_resolves_the_project_modules_used_by_the_script() {
+    let root = cli_tempdir();
+    let lib = root.path().join("lib");
+    fs::create_dir(&lib).unwrap();
+    fs::write(root.path().join("xsht-config.ini"), "module_path = lib\n").unwrap();
+    let exported = format!("profile_answer_{}", std::process::id());
+    fs::write(lib.join("choice.xsh"), format!("##! Project values.\n## Returns the configured answer.\nexport pure {exported}() -> Int {{ 42 }}\n")).unwrap();
+    let script = root.path().join("probe.xsh");
+    fs::write(&script, format!("use choice\nprint choice.{exported}()\n")).unwrap();
+    let report = root.path().join("profile.json");
+    let output = Command::new(test_bin!("xsht"))
+        .args(["profile", "--quiet", "--json"]).arg(&report).arg(&script)
+        .env_remove("XSH_MODULE_PATH").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"42\n");
+    let observed: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
+    assert!(observed.complete);
+    assert_eq!(profile_site(&observed, &exported).1.calls, 1);
 }
 
 #[test]

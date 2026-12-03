@@ -3223,7 +3223,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
 
         let trace_name = if state.stderr { "eprint" } else { "print" };
-        self.evaluator.profile_enter(crate::runtime::eval::SiteKind::Core, None, Some(state.span));
+        let kind = if state.stderr { crate::runtime::eval::SiteKind::Eprint } else { crate::runtime::eval::SiteKind::Print };
+        self.evaluator.profile_enter(kind, None, Some(state.span));
         self.evaluator.trace_enter(
             TraceKind::CoreCall,
             Some(state.span),
