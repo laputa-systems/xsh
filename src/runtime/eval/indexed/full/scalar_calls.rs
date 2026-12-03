@@ -7,13 +7,16 @@
 
 use super::decode::CallArgView;
 use super::schema::{ExprView, StmtView};
-use super::schemes::FullCallableContract;
-use super::{BinaryOp, FullExecution, FullTag, FxHashMap, LoweredFunctionKey, Span};
+use super::schemes::{FullCallableContract, FullSchemeId};
+use super::{
+    BinaryOp, ExecutableOwner, FullExecution, FullTag, FxHashMap, LoweredFunctionKey,
+    PreparedInvocationBindings, PreparedInvocationLayouts, Span, verify_schemes,
+};
 use crate::runtime::eval::lowered_ops::checked_int_binary;
 use crate::runtime::eval::{
     FunctionHeader, LoweredParamKind, LoweredReturnKind, LoweredType, LoweredValue, RuntimeError,
 };
-use crate::sema::types::CallableKind;
+use crate::sema::types::{CallableKind, Type};
 use smallvec::SmallVec;
 use std::mem::size_of;
 use std::sync::{Arc, OnceLock};
@@ -46,7 +49,13 @@ impl ScalarCallSites {
         self.sites.capacity() * size_of::<(u32, OnceLock<Option<Box<ScalarCall>>>)>()
             + self.sites.values().filter_map(OnceLock::get).filter_map(Option::as_deref)
                 .map(|call| size_of::<ScalarCall>() + std::mem::size_of_val(call.steps.as_ref())
-                    + if call.arguments.spilled() { call.arguments.capacity() * size_of::<ScalarOperand>() } else { 0 })
+                    + if call.arguments.spilled() { call.arguments.capacity() * size_of::<ScalarOperand>() } else { 0 }
+                    + call.applications.as_ref().map_or(0, |bindings| {
+                        size_of::<PreparedInvocationBindings>()
+                            + size_of::<verify_schemes::CallSubstitution>()
+                            + size_of::<PreparedInvocationLayouts>()
+                            + bindings.substitution.types.capacity() * size_of::<Type>()
+                    }))
                 .sum::<usize>()
     }
 }
@@ -71,6 +80,7 @@ pub(in crate::runtime::eval) struct ScalarCall {
     pub(in crate::runtime::eval) definition_span: Span,
     pub(in crate::runtime::eval) return_span: Option<Span>,
     pub(in crate::runtime::eval) header: Arc<FunctionHeader>,
+    pub(in crate::runtime::eval) applications: Option<Box<PreparedInvocationBindings>>,
     arguments: SmallVec<[ScalarOperand; 4]>,
     steps: Box<[ScalarStep]>,
 }
@@ -80,9 +90,6 @@ pub(in crate::runtime::eval) type ScalarArguments = SmallVec<[i64; MAX_PARAMETER
 impl ScalarCall {
     fn prepare(execution: &FullExecution<'_>, instruction: u32) -> Option<Self> {
         let program = execution.program();
-        if program.has_invocation(instruction) {
-            return None;
-        }
         let (tag, payload) = execution.instruction_id(instruction).ok()?;
         let ExprView::DirectPureCall { function, args, span: call_span } = ExprView::decode(execution, tag, payload).ok()? else {
             return None;
@@ -90,11 +97,14 @@ impl ScalarCall {
         let index = function.id.index();
         let (function, kind) = function.identity(execution).ok()?;
         let view = program.function_view(function, kind).ok()??;
-        if kind != CallableKind::Pure || view.index() != index || args.len() > MAX_PARAMETERS
-            || !matches!(program.store.functions[index].contract, FullCallableContract::Ground(_))
-        {
+        if kind != CallableKind::Pure || view.index() != index || args.len() > MAX_PARAMETERS {
             return None;
         }
+        let scheme = match program.store.functions[index].contract {
+            FullCallableContract::Ground(_) if !program.has_invocation(instruction) => None,
+            FullCallableContract::Scheme(scheme) if program.has_invocation(instruction) => Some(scheme),
+            _ => return None,
+        };
         let header = view.header().ok()?;
         // Ground script functions can carry an implicit `args` capture even
         // when the body uses only parameters. Its binding is checked at call
@@ -104,9 +114,13 @@ impl ScalarCall {
                 capture.mutable
                     || !capture.runtime_identity.as_ref().is_some_and(|identity| identity.is_script_args())
             })
-            || !matches!(header.return_kind, LoweredReturnKind::Plain(LoweredType::Int))
+            || !(header.return_kind == LoweredReturnKind::Plain(LoweredType::Int)
+                || scheme.is_some() && header.return_kind == LoweredReturnKind::Erased)
             || header.return_check.is_some()
-            || header.param_kinds.iter().any(|kind| *kind != LoweredParamKind::Typed(LoweredType::Int))
+            || header.param_kinds.iter().any(|kind| {
+                *kind != LoweredParamKind::Typed(LoweredType::Int)
+                    && !(scheme.is_some() && *kind == LoweredParamKind::Erased)
+            })
             || header.param_rest.iter().any(|rest| *rest)
             || header.param_checks.iter().any(Option::is_some)
         {
@@ -132,7 +146,10 @@ impl ScalarCall {
             return None;
         }
         let statement = statements.next()?.ok()?.raw();
-        if callee.transfers_resource(statement) {
+        // An uninstantiated projection may return an owned resource. Its
+        // verified transfer marking stays intact for general invocations.
+        // Below, a closed Int projection cannot carry any such resource.
+        if scheme.is_none() && callee.transfers_resource(statement) {
             return None;
         }
         let (tag, payload) = callee.instruction_id(statement).ok()?;
@@ -143,6 +160,16 @@ impl ScalarCall {
         let mut steps = Vec::new();
         let mut remaining = MAX_STEPS;
         compile_expression(&callee, value.raw(), arguments.len(), &mut steps, &mut remaining)?;
+        let applications = if let Some(scheme) = scheme {
+            // A closed projection has no operation whose implementation,
+            // validation, or wrapper can depend on a substituted requirement.
+            if !matches!(steps.as_slice(), [ScalarStep::Operand(_)]) {
+                return None;
+            }
+            Some(Box::new(prepare_closed_projection(execution, instruction, index, scheme)?))
+        } else {
+            None
+        };
         Some(Self {
             function,
             index,
@@ -150,6 +177,7 @@ impl ScalarCall {
             definition_span: view.definition_span().ok()?,
             return_span: callee.statement_span(statement),
             header,
+            applications,
             arguments,
             steps: steps.into_boxed_slice(),
         })
@@ -184,6 +212,49 @@ impl ScalarCall {
         }
         Ok(values.pop().expect("verified scalar expression produces a value"))
     }
+}
+
+fn prepare_closed_projection(
+    caller: &FullExecution<'_>,
+    instruction: u32,
+    target: usize,
+    id: FullSchemeId,
+) -> Option<PreparedInvocationBindings> {
+    let program = caller.program();
+    let store = &program.store;
+    // A plan is keyed by its verified instruction. A scheme-owned caller
+    // can use the same instruction with a different substitution.
+    if let ExecutableOwner::Function(function) = ExecutableOwner::from_raw(caller.owner).ok()?
+        && matches!(store.functions[function.index()].contract, FullCallableContract::Scheme(_))
+    {
+        return None;
+    }
+    if store.scheme_callable_calls.binary_search_by_key(&instruction, |call| call.instruction).is_ok() {
+        return None;
+    }
+    let scheme = store.scheme(id).ok()?;
+    if scheme.type_parameters.len as usize > MAX_PARAMETERS
+        || scheme.row_parameters.len != 0
+        || scheme.effect_parameters.len != 0
+        || scheme.effect_predicates.len != 0
+        || scheme.applications.len != 0
+        || scheme.operations.len != 0
+        || scheme.methods.len != 0
+        || scheme.wrappers.len != 0
+        || scheme.guards.len != 0
+        || scheme.guard_calls.len != 0
+    {
+        return None;
+    }
+    let bindings = program.invocation_applications(instruction, target, &PreparedInvocationBindings::default()).ok()?;
+    if bindings.substitution.types.iter().any(|ty| *ty != Type::Int) {
+        return None;
+    }
+    let signature = verify_schemes::invocation_callable_signature(store, target, &bindings.substitution).ok()?;
+    (signature.ty.sig.return_ty.as_ref() == &Type::Int
+        && signature.ty.sig.params.iter().all(|parameter| parameter.ty == Type::Int)
+        && signature.parameters.iter().all(Option::is_none)
+        && signature.result.is_none()).then_some(bindings)
 }
 
 fn compile_expression(
@@ -235,6 +306,8 @@ pure generic(value) { value }
 pure invoke(value: Int) -> Int { step(value, 1) }
 pure invoke_err(value: Int) -> Int { explicit(value, 0) }
 pure other(value: Int) -> Int { multi(value) + generic(value) }
+pure forward(value) { generic(value) }
+pure nonint(value: Str) -> Str { generic(value) }
 "#;
 
     #[test]
@@ -259,37 +332,57 @@ pure other(value: Int) -> Int { multi(value) + generic(value) }
             let explicit = plans("invoke_err");
             assert_eq!(explicit.len(), 1);
             assert!(matches!(explicit[0], Ok(6)));
-            assert!(plans("other").is_empty());
+            let other = plans("other");
+            assert_eq!(other.len(), 1);
+            assert!(matches!(other[0], Ok(7)));
+            assert!(plans("forward").is_empty());
+            assert!(plans("nonint").is_empty());
         });
     }
 
     #[test]
-    fn scalar_call_admits_an_ordinary_loop_helper() {
+    fn scalar_call_admits_the_ordinary_integer_and_generic_loop_helpers() {
         run_with_large_stack(|| {
-            let source = include_str!("../../../../../dev/performance/abstraction/inline-b.xsh");
-            let program = checked_program("scalar-call-loop.xsh", source);
-            let _symbols = program.symbol_owner().enter();
-            let mut plans = 0;
-            let mut calls = Vec::new();
-            for step in 0..program.driver_step_count().unwrap() {
-                let execution = program.driver_step_view(step).unwrap().execution().unwrap();
-                for instruction in execution.instruction_range.clone() {
-                    let instruction = instruction as u32;
-                    if let Some(plan) = execution.scalar_call(instruction) {
-                        assert!(plan.reads_slots());
-                        assert!(matches!(plan.evaluate(&[9]), Ok(19)));
-                        plans += 1;
-                    }
-                    let (tag, payload) = execution.instruction_id(instruction).unwrap();
-                    if matches!(tag, FullTag::ExprCall | FullTag::ExprDirectPureCall) {
-                        let (ExprView::Call { function, args, .. } | ExprView::DirectPureCall { function, args, .. }) =
-                            ExprView::decode(&execution, tag, payload).unwrap() else { unreachable!() };
-                        calls.push((tag, program.has_invocation(instruction), args.len(),
-                            program.function_view_at(function.id.index()).unwrap().header().unwrap()));
+            for (source, generic, expected) in [
+                (include_str!("../../../../../dev/performance/abstraction/inline-b.xsh"), false, 19),
+                (include_str!("../../../../../dev/performance/abstraction/generic-b.xsh"), true, 9),
+            ] {
+                let program = checked_program("scalar-call-loop.xsh", source);
+                let _symbols = program.symbol_owner().enter();
+                let mut plans = 0;
+                let mut calls = Vec::new();
+                for step in 0..program.driver_step_count().unwrap() {
+                    let execution = program.driver_step_view(step).unwrap().execution().unwrap();
+                    for instruction in execution.instruction_range.clone() {
+                        let instruction = instruction as u32;
+                        if let Some(plan) = execution.scalar_call(instruction) {
+                            assert_eq!(plan.applications.is_some(), generic);
+                            assert!(plan.reads_slots());
+                            assert!(matches!(plan.evaluate(&[9]), Ok(value) if value == expected));
+                            plans += 1;
+                        }
+                        let (tag, payload) = execution.instruction_id(instruction).unwrap();
+                        if matches!(tag, FullTag::ExprCall | FullTag::ExprDirectPureCall) {
+                            let (ExprView::Call { function, args, .. } | ExprView::DirectPureCall { function, args, .. }) =
+                                ExprView::decode(&execution, tag, payload).unwrap() else { unreachable!() };
+                            let index = function.id.index();
+                            let view = program.function_view_at(index).unwrap();
+                            calls.push((tag, program.has_invocation(instruction), args.len(), view.header().unwrap()));
+                            if generic {
+                                let FullCallableContract::Scheme(scheme) = program.store.functions[index].contract
+                                else { panic!("registered generic helper lost its scheme"); };
+                                let callee = view.execution().unwrap();
+                                let (body, _) = view.body(&callee).unwrap();
+                                let statement = callee.statement_block_view_id(body).unwrap().next().unwrap().unwrap().raw();
+                                assert!(callee.transfers_resource(statement), "erased identity has a conservative transfer fact");
+                                assert!(prepare_closed_projection(&execution, instruction, index, scheme).is_some(),
+                                    "the encoded generic invocation resolves to a closed Int projection");
+                            }
+                        }
                     }
                 }
+                assert_eq!(plans, 1, "the loop uses the scalar plan. Generic: {generic}. Calls: {calls:?}");
             }
-            assert_eq!(plans, 1, "the loop uses the scalar plan for step. Calls: {calls:?}");
         });
     }
 
@@ -298,6 +391,14 @@ pure other(value: Int) -> Int { multi(value) + generic(value) }
         run_with_large_stack(|| {
             for (statement, expected_error) in [
                 ("assert invoke(7) == 15", None),
+                (r#"assert other(7) == 21
+assert nonint("string") == "string"
+assert forward(7) == 7
+assert forward("string") == "string"
+let unsigned: UInt = 42
+assert generic(unsigned) == unsigned
+let payload: Result[Int, Str] = Err("kept")
+assert generic(payload) == payload"#, None),
                 ("let _ = invoke_err(7)", Some("division-by-zero")),
                 ("let _ = invoke_err(-9223372036854775807 - 1)", Some("integer-overflow")),
             ] {
