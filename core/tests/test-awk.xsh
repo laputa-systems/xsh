@@ -14,6 +14,24 @@ test test_awk_fields_begin_end_and_precedence { |ctx|
   assert output == "start\n1 one 14\n2 two 14\n5\n"
 }
 
+test test_awk_literal_and_computed_field_addresses { |ctx|
+  let input = test.temp_file(ctx, name: "fields", contents: b"42\nalpha beta\n")?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""{ i=2; printf "<%s>|<%s>|<%s>|<%s>|<%s>|<%s>|%d\n", $0, $1, $2.75, $(+2), $(-0.75), $(i++), i }""" $input
+  assert output == "<42>|<42>|<>|<>|<42>|<>|3\n<alpha beta>|<alpha>|<beta>|<beta>|<alpha beta>|<beta>|3\n"
+  let edge = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""BEGIN { if (0) print $10000001; print "[" $10000000.9 "]" }"""
+  assert edge == "[]\n"
+  let script = fp"{ctx.core_dir}/awk.xsh".read_text()?
+  for failure in [
+    {program: r"""BEGIN { print $10000001 }""", index: "10000001"},
+    {program: r"""BEGIN { print $(-1.25) }""", index: "-1"},
+    {program: r"""BEGIN { print $1e300 }""", index: "9223372036854775807"},
+  ] {
+    let result = test.expect(ctx, script, status: 2, args: [failure.program], env: {XSH_MODULE_PATH: ctx.core_dir})?
+    assert result.stdout == ""
+    assert result.stderr == f"awk: cmd. line:1: fatal: attempt to access field {failure.index}\n"
+  }
+}
+
 test test_awk_arrays_functions_and_loops { |ctx|
   let input = test.temp_file(ctx, name: "keys", contents: b"a\nb\na\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""function double(x) { return x*2 } { count[$1]++ } END { for (key in count) total += count[key]; for (i=0; i<3; i++) sum+=i; print double(total), sum, count["a"] }""" $input
@@ -30,6 +48,27 @@ test test_awk_record_and_field_mutation { |ctx|
   let input = test.temp_file(ctx, name: "csv", contents: b"a,b,c\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- -F , -v OFS=: r"""{ $2="B"; NF=2; print $0, NF; $0="x,y"; print $2, NF }""" $input
   assert output == "a:B:2\ny:2\n"
+}
+
+test test_awk_field_values_after_separator_and_record_changes { |ctx|
+  let input = test.temp_file(ctx, name: "fields", contents: b"001,keep,tail\n")?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- -F , -v "OFS=|" r"""
+    {
+      FS=":"
+      print typeof($1), $1+0, $1+0, NF
+      $2 += 7
+      print $0
+      NF=4
+      print "[" $0 "]"
+      $0="2:003"
+      print typeof($2), $1+$2, NF
+    }
+    END {
+      n=split("007,word", parts, ",")
+      print n, typeof(parts[1]), parts[1]+0, typeof(parts[2])
+    }
+  """ $input
+  assert output == "strnum|1|1|3\n001|7|tail\n[001|7|tail|]\nstrnum|5|2\n2|strnum|7|string\n"
 }
 
 test test_awk_range_next_and_file_counters { |ctx|
