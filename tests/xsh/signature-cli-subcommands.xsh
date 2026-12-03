@@ -204,6 +204,22 @@ cli main build() [] {}
   assert "`cli main` is only permitted in the entry module" in output.stderr, output.stderr
 }
 
+test test_help_rejects_invalid_imported_function_body { |ctx|
+  let root = test.temp_dir(ctx, name: "cli-invalid-import")?
+  fp"{root}/broken.xsh".write(
+    """##! Invalid imported module.
+## Return a number.
+export pure number() -> Int { "not a number" }
+""",
+  )
+  let script = fp"{root}/tool.xsh"
+  script.write("use broken\ncli main(...names: List[Str]) { let all: List[Str] = args; print all.join(\",\") }\n")
+  let output = run.capture --text ${ctx.xsh_bin} $script --help
+  assert output.status.exited_with(2), output.stderr
+  assert "check.type-mismatch" in output.stderr, output.stderr
+  assert "Usage:" not in output.stdout, output.stdout
+}
+
 test test_subcommand_entries_format_and_lint_as_declared { |ctx|
   let root = test.temp_dir(ctx, name: "cli-subcommand-tooling")?
   let script = fp"{root}/tool.xsh"
