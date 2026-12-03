@@ -237,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--repeats', type=int, default=7)
     parser.add_argument('--json', type=Path)
     parser.add_argument('--source-root', type=Path, help='source checkout for comparator runs')
-    parser.add_argument('--window-lock', type=Path, help='serialize each comparator cohort with this lock')
+    parser.add_argument('--window-lock', type=Path, help='serialize each measured child with this lock')
     parser.add_argument('--comparators', action='store_true', help='compare XSH with native and Python core text commands')
     args = parser.parse_args(argv)
     if args.repeats < 1:

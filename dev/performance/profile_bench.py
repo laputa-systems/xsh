@@ -86,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--source-root', type=Path, default=ROOT, help='XSH source checkout')
     parser.add_argument('--repeats', type=int, default=5, help='number of measured pairs (default: 5)')
     parser.add_argument('--json', type=Path, help='write completed cases as JSON')
-    parser.add_argument('--window-lock', type=Path, help='serialize each profile cohort with this lock')
+    parser.add_argument('--window-lock', type=Path, help='serialize each measured child with this lock')
     args = parser.parse_args(argv)
     if args.repeats < 1:
         parser.error('--repeats must be positive')
