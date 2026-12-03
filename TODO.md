@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 209
+Next: 210
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -71,6 +71,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** src/runtime/eval/indexed/full/verify_schemes/producers.rs
 - **Problem:** At dc4372f6b, a valid script fails with compact.indexed-build: ground callable has no executable function target. The module exports `proc callback(value) [time] { let _ = time.now(); return Ok(value) }` inside `export let callbacks = {run: callback}`. The caller declares `type Callbacks = {run: proc(value: Str) -> Result[Str, Error]}` and `type Plugin = module { export let callbacks: Callbacks }`, loads and requires Plugin, binds `let result = plugin.callbacks.run("ok")?`, then runs `assert result == "ok"`. Replacing the assertion with `print $result` prints ok. This needs no retained schema.
 - **Recommendation:** Repair producer tracing for the valid assertion while retaining rejection of unauthenticated callable targets; add positive and negative regression coverage.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-209 · P3 · Accept null elements in compound list assignment
+
+- **Area:** Indexed IR producer verification
+- **Where:** src/runtime/eval/indexed/full/verify_schemes/producers.rs, compound storage writer operand check
+- **Problem:** Both the b3f867c5d distribution and the 2795fc5ab verification build reject this checked program with compact.indexed-build (compound storage writer has incompatible operands). Declare `enum Scalar { Empty, Number(Int) }`, `type Fields = {values: List[Scalar?]}` and `var fields: Fields = {values: []}` on separate lines. Append with `fields.values += [null for _ in range(3)]` and print the length. Binding the added list to an explicit List[Scalar?] first prints 3. The failure surfaced while reducing AWK record allocation.
+- **Recommendation:** Reconcile the compound writer's inferred element domain with the declared nullable element type. Exercise both the valid null list and an incompatible element at the same storage position.
 - **Fix with:** root-cause
 - **Effort:** M
 
