@@ -384,9 +384,18 @@ fn record_test_preparation(
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct SharedModuleRecords(Arc<Mutex<FxHashMap<ModuleRecordKey, Arc<ModuleRecord>>>>);
+pub(crate) struct SharedModuleRecords {
+    records: Arc<Mutex<FxHashMap<ModuleRecordKey, Arc<ModuleRecord>>>>,
+    prefix: Option<Arc<super::fact_slots::SlotRows>>,
+}
 
 impl SharedModuleRecords {
+    /// The loader resumes this exact arena when adding the next dynamic root.
+    /// In-flight checks retain the index for the prefix they were parsed with.
+    pub(crate) fn retain_arena_prefix(&mut self, program: &ArenaProgram) {
+        self.prefix = Some(Arc::new(super::fact_slots::SlotRows::for_program(program)));
+    }
+
     pub(crate) fn check_root(
         &self,
         program: &Arc<ArenaProgram>,
@@ -395,12 +404,15 @@ impl SharedModuleRecords {
         entry_id: SourceId,
     ) -> CheckOutput {
         let view = CheckBundleView::for_root(program, root, Some(sources), Some(entry_id));
+        if let Some(prefix) = &self.prefix {
+            view.fact_slots.get_or_init(|| Arc::new(super::fact_slots::FactSlots::extending(program, Arc::clone(prefix))));
+        }
         let source = sources.get(entry_id).expect("entry source exists").text();
-        let mut cache = ModuleRecordCache::with_shared(Arc::clone(&self.0), CacheTrace::shared());
+        let mut cache = ModuleRecordCache::with_shared(Arc::clone(&self.records), CacheTrace::shared());
         let output = Checker::check_bundle_in_session(
             &view, source, super::CheckOptions::for_execution(), Arc::clone(program), Some(sources), &mut cache,
         );
-        self.0.lock().expect("module record cache poisoned").retain(|key, _| {
+        self.records.lock().expect("module record cache poisoned").retain(|key, _| {
             key.role != ModuleRecordRole::Entry || key.source_id != entry_id
         });
         output
@@ -1065,7 +1077,7 @@ mod tests {
             output.prepared_bindings.is_some(),
             "every module merged by its own entries, so the entry bindings still derive from their prepared base"
         );
-        let records = records.0.lock().unwrap();
+        let records = records.records.lock().unwrap();
         let mut unchanged = 0;
         let mut extended = 0;
         for record in records.values().filter(|record| record.key.role == ModuleRecordRole::User) {

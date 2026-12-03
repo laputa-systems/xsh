@@ -255,12 +255,16 @@ impl Checker {
             }
             let root_annotation_facts = std::mem::take(&mut output.annotation_facts);
             let root_reveal_types = std::mem::take(&mut output.reveal_types);
-            for mut module_output in module_outputs {
-                module_diagnostics.append(&mut module_output.diagnostics);
-                if let Err(error) = super::scheme_values::rebase::output(&mut module_output, &mut relationships) {
-                    return CheckOutput { diagnostics: vec![crate::diagnostic::Diagnostic::error(format!("checked module callable relationship cannot be published: {error:?}")).with_code(crate::diagnostic::DiagnosticCode::CheckLocalInference)], ..CheckOutput::default() };
+            for checked in module_outputs {
+                let module = match super::scheme_values::rebase::module_output(&checked.output, &mut relationships) {
+                    Ok(module) => module,
+                    Err(error) => return CheckOutput { diagnostics: vec![crate::diagnostic::Diagnostic::error(format!("checked module callable relationship cannot be published: {error:?}")).with_code(crate::diagnostic::DiagnosticCode::CheckLocalInference)], ..CheckOutput::default() },
+                };
+                module_diagnostics.extend_from_slice(&module.diagnostics);
+                if options.reveal_types {
+                    output.reveal_types.extend_from_slice(&module.reveal_types);
                 }
-                output.merge_module_facts(module_output);
+                output.merge_module_facts(&module);
             }
             output.scheme_callables = relationships.snapshot();
             output.resource_transfers.extend(suppressed_resource_transfers);
@@ -314,7 +318,7 @@ impl Checker {
     ) -> (
         Arc<FxHashMap<String, UserModuleSig>>,
         std::collections::BTreeMap<EffectDeclarationId, EffectSummary>,
-        Vec<CheckOutput>,
+        Vec<Arc<CheckedModuleFacts>>,
         ResourceTransferFacts,
         Arc<super::stream_origins::StreamOriginSummaries>,
     ) {
@@ -356,11 +360,7 @@ impl Checker {
             Self::extend_effect_summaries(&mut summaries, &checked.output.function_effect_facts);
             Arc::make_mut(&mut origin_summaries).extend(checked.output.stream_origin_summaries.clone());
             if Self::publish_embedded_record(view.program, module, options) {
-                let mut output = checked.output.clone();
-                if !options.reveal_types {
-                    output.reveal_types.clear();
-                }
-                outputs.insert(module.key.clone(), output);
+                outputs.insert(module.key.clone(), checked);
             } else {
                 suppressed_resource_transfers.extend(checked.suppressed_body_transfers.clone());
             }
