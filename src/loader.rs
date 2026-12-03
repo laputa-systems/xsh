@@ -86,6 +86,24 @@ pub struct CompactModuleGraph {
     source_order: Vec<(SourceId, String)>,
 }
 
+/// Either checked declarations or their published module graph can supply the
+/// immutable schemes that lowering uses for qualified calls.
+pub(crate) trait QualifiedFunctionSchemes {
+    fn qualified_schemes(&self) -> &BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>>;
+}
+
+impl QualifiedFunctionSchemes for CompactModuleGraph {
+    fn qualified_schemes(&self) -> &BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>> {
+        &self.qualified_schemes
+    }
+}
+
+impl QualifiedFunctionSchemes for CompactDeclOutput {
+    fn qualified_schemes(&self) -> &BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>> {
+        &self.function_schemes
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompactModuleImportEdge {
     pub importer: SourceId,
@@ -176,32 +194,11 @@ impl CompactFileUnit {
 
 impl CompactModuleGraph {
     pub fn from_file_unit(file: &CompactFileUnit, declarations: &CompactDeclOutput) -> Self {
-        Self::from_program(
-            file.program(), file.source_id(), file.display_path(), file.imports(),
-            file.parse_diagnostics(), declarations,
-        )
-    }
-
-    pub(crate) fn from_checked_program(
-        program: &ArenaProgram,
-        source_id: SourceId,
-        display_path: &str,
-        declarations: &CompactDeclOutput,
-    ) -> Self {
-        Self::from_program(program, source_id, display_path, &collect_compact_file_imports(program), &[], declarations)
-    }
-
-    fn from_program(
-        program: &ArenaProgram,
-        source_id: SourceId,
-        display_path: &str,
-        imports: &[CompactFileImport],
-        parse_diagnostics: &[Diagnostic],
-        declarations: &CompactDeclOutput,
-    ) -> Self {
-        let import_edges = imports.iter()
+        let import_edges = file
+            .imports()
+            .iter()
             .map(|import| CompactModuleImportEdge {
-                importer: source_id,
+                importer: file.source_id(),
                 statement: import.statement,
                 path: import.path.clone(),
                 alias: import.alias,
@@ -228,7 +225,7 @@ impl CompactModuleGraph {
             })
             .collect::<BTreeMap<_, _>>();
         let mut diagnostics = declarations.diagnostics.clone();
-        diagnostics.extend_from_slice(parse_diagnostics);
+        diagnostics.extend(file.parse_diagnostics().iter().cloned());
         sort_diagnostics_by_source(&mut diagnostics);
 
         Self {
@@ -244,9 +241,9 @@ impl CompactModuleGraph {
                 .into_iter()
                 .collect(),
             type_defs: declarations.types.clone().into_iter().collect(),
-            exported_top_level_bindings: collect_exported_top_level_binding_names(program),
+            exported_top_level_bindings: collect_exported_top_level_binding_names(file.program()),
             diagnostics,
-            source_order: compact_module_source_order(program, source_id, display_path),
+            source_order: compact_module_source_order(file),
         }
     }
 
@@ -268,12 +265,6 @@ impl CompactModuleGraph {
 
     pub fn qualified_streams(&self) -> &BTreeMap<QualifiedName, CompactFunctionSig> {
         &self.qualified_streams
-    }
-
-    pub(crate) fn qualified_schemes(
-        &self,
-    ) -> &BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>> {
-        &self.qualified_schemes
     }
 
     pub fn qualified_error_families(&self) -> &BTreeMap<QualifiedName, ErrorFamilyInfo> {
@@ -469,9 +460,9 @@ fn collect_exported_top_level_binding_names(program: &ArenaProgram) -> BTreeSet<
     names
 }
 
-fn compact_module_source_order(program: &ArenaProgram, source_id: SourceId, display_path: &str) -> Vec<(SourceId, String)> {
-    let mut sources = vec![(source_id, display_path.to_string())];
-    for module in &program.modules {
+fn compact_module_source_order(file: &CompactFileUnit) -> Vec<(SourceId, String)> {
+    let mut sources = vec![(file.source_id(), file.display_path().to_string())];
+    for module in &file.program().modules {
         sources.push((module.source_id, module.key.clone()));
     }
     sources.sort_by_key(|(source_id, display)| (*source_id, display.clone()));

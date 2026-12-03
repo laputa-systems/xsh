@@ -1601,16 +1601,16 @@ fn prepare_dynamic_module(
                 span,
             ));
         }
-        let module_graph = crate::loader::CompactModuleGraph::from_checked_program(program, module_source_id, display_path, &declarations);
         let binding_namespace = super::indexed::full::FullProgram::fresh_binding_namespace();
         let mut module_program =
-            profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || super::indexed::full::FullBuilder::build_compact_external_stdlib_with_scope(
+            profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || super::indexed::full::FullBuilder::build_compact_with_scope(
                 program,
                 &declarations,
-                &module_graph,
                 module_text,
                 Arc::new(module_sources.clone()),
                 module_source_id,
+                false,
+                super::lower::StdlibLowerLinkage::External,
                 &super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources),
             ))
             .map_err(|error| {
