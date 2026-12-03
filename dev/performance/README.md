@@ -256,19 +256,22 @@ Core workload timings use ordinary processes and the shared status, output, time
 
 Run `python3 -B -m dev.performance.abstraction --repeats 7` from the XSH
 checkout. The runner uses `target/verification/xsh` and `xsht`; `--xsh` and
-`--xsht` select other verification products. `--json PATH` writes the ranked
-rows. Each pair uses a fixed input and prints its result. Every ordinary and
-instrumented run must print the same result across both variants. The runner
-alternates the A/B order on successive repeats.
+`--xsht` select other products. `--json PATH` writes the ranked rows. `--size`
+selects the input size from 1 to 1,000,000, defaulting to the original 200,000.
+The runner copies the original fixtures to scratch and substitutes the selected
+size, preserving the imported helper beside them. Each ordinary and instrumented
+run must exit successfully, produce no stderr, and match the independent exact
+arithmetic output for that pair and size. The original-size outputs are frozen
+in the tests. The runner alternates A/B order on successive repeats.
 
-The table ranks the ratio of B to A median `execution_exclusive` wall time.
-The preparation ratio uses median `preparation_inclusive`. Each side also
-reports median and minimum–maximum spread for uninstrumented process wall time,
-instrumented preparation, execution and `run_inclusive`. Runtime statistics
-include observer overhead and are attribution indicators, not unobserved timing
-samples. Small preparation times and their ratios are especially sensitive to
-load. A row is explained only when a cause and its citation are supplied;
-otherwise it remains unexplained. No cause is assumed from source shape alone.
+The table ranks the median of the paired B/A uninstrumented process CPU ratios,
+and reports the paired wall ratios and their ranges. CPU includes the process
+and any waited-for children. Each side also reports median and minimum–maximum
+spread for ordinary CPU and wall time and instrumented preparation, execution,
+and `run_inclusive` wall time. Runtime statistics include observer overhead
+and serve only for attribution. They are not the speed measurement. A row is
+explained only when a cause and its citation are supplied; otherwise it remains
+unexplained. No cause is assumed from source shape alone.
 
 The eight pairs compare an inline expression with a pure helper, a local helper
 with the same imported helper, a monomorphic identity with a generic identity,
@@ -277,8 +280,8 @@ a `for` loop with `map`/`where`/`reduce`, scalar arguments with a record built
 for each call, and a builtin string method in a stage with a helper around that
 method. `where` is XSH's filter stage. The stage fixture repeatedly trims the
 same short string; it does not establish a cost for every builtin or workload.
-The input sizes target 0.2–1 second for the A variants on the verification
-binary. See [Performance baseline](../../docs/TESTING.md#performance-baseline)
+The original input size was chosen for 0.2–1 second A variants on the
+verification binary. See [Performance baseline](../../docs/TESTING.md#performance-baseline)
 for this host's measured ranking and limitations.
 
 On 2026-11-24, a busy-host run ranked the execution ratios as follows. All
