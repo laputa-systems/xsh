@@ -781,10 +781,24 @@ impl DynamicLoadWorkspace {
     pub(crate) fn load_entry(&mut self, file: &str, bytes: Vec<u8>, roots: &[PathBuf]) -> Result<WorkspaceLoad, WorkspaceStale> {
         let mut sources = self.sources.clone();
         let (entry_id, mut diagnostics) = add_source_bytes(&mut sources, file, bytes);
-        let mut builder = ArenaProgramBuilder::resume(self.program.clone());
         let text = sources.get(entry_id).expect("entry source exists").text();
-        let root = Parser::parse_source_into_arena_builder(entry_id, text, &mut builder);
+        let symbols = self.program.symbol_owner().clone();
+        let (mut builder, root, needs_workspace) = symbols.with_current(|| {
+            let parser = Parser::from_source(entry_id, text, symbols.clone());
+            let needs_workspace = parser.may_import_modules();
+            let mut builder = if needs_workspace {
+                ArenaProgramBuilder::resume(self.program.clone())
+            } else {
+                ArenaProgramBuilder::with_token_capacity_and_symbols(0, symbols.clone())
+            };
+            let root = parser.parse_into_arena_builder(&mut builder);
+            (builder, root, needs_workspace)
+        });
         diagnostics.extend(root.diagnostics);
+        if !needs_workspace {
+            let arena = builder.finish_with_statements(root.statements);
+            return Ok(WorkspaceLoad { sources, parsed: ArenaParseOutput { arena, cst: root.cst, diagnostics }, entry_id, records: Default::default() });
+        }
         let mut loaded = FxHashSet::default();
         let mut stale = false;
         let mut selected = FxHashMap::default();
@@ -808,6 +822,7 @@ impl DynamicLoadWorkspace {
         if stale { return Err(WorkspaceStale); }
         let mut arena = builder.finish_with_statements(root.statements);
         if parsed_new_module {
+            self.records.retain_arena_prefix(&arena);
             self.program = arena.clone();
             self.sources = sources.clone();
         }
@@ -1568,6 +1583,25 @@ mod tests {
         ));
         fs::write(&shared, "export const value = 2\n").unwrap();
         assert!(workspace.load_entry(first.to_str().unwrap(), b"use shared\n".to_vec(), &[]).is_err());
+    }
+
+    #[test]
+    fn dynamic_entry_without_imports_has_only_its_own_arena_rows() {
+        let root = tempfile::TempDir::new().unwrap();
+        fs::write(root.path().join("common.xsh"), "export const n = [1, 2, 3]\n").unwrap();
+        let entry = root.path().join("entry.xsh");
+        let mut workspace = DynamicLoadWorkspace::default();
+        let first = workspace.load_entry(entry.to_str().unwrap(), b"use common\n".to_vec(), &[]).ok().unwrap();
+        assert!(!first.parsed.arena.modules.is_empty());
+        let standalone = workspace.load_entry(entry.to_str().unwrap(), b"# use common\nlet name = \"use common\"\n".to_vec(), &[]).ok().unwrap();
+        assert!(standalone.parsed.diagnostics.is_empty());
+        let arena = &standalone.parsed.arena.arena;
+        assert!(!arena.expr_tags.is_empty());
+        for index in 0..arena.expr_tags.len() {
+            assert_eq!(arena.expr_span(crate::syntax::arena::ExprId::from_index(index)).source_id, standalone.entry_id);
+        }
+        let again = workspace.load_entry(entry.to_str().unwrap(), b"use common\n".to_vec(), &[]).ok().unwrap();
+        assert_eq!(first.parsed.arena.modules[0].source_id, again.parsed.arena.modules[0].source_id);
     }
 
     #[test]

@@ -1,36 +1,76 @@
 use super::{ArenaProgram, ExprId, FxHashMap, Span};
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct FactSlots {
+pub(super) struct SlotRows {
     spans: Vec<Span>,
     by_span: FxHashMap<Span, u32>,
     by_expr: Vec<u32>,
 }
 
+impl SlotRows {
+    fn collect(program: &ArenaProgram, prefix: Option<&Self>) -> Self {
+        let first_expr = prefix.map_or(0, |rows| rows.by_expr.len());
+        let first_slot = prefix.map_or(0, |rows| rows.spans.len());
+        let mut rows = Self::default();
+        rows.by_expr.reserve(program.arena.expr_tags.len() - first_expr);
+        for index in first_expr..program.arena.expr_tags.len() {
+            let span = program.arena.expr_span(ExprId::from_index(index));
+            let slot = prefix.and_then(|base| base.by_span.get(&span)).copied().unwrap_or_else(|| {
+                *rows.by_span.entry(span).or_insert_with(|| {
+                    let slot = u32::try_from(first_slot + rows.spans.len()).expect("expression fact slot overflow");
+                    rows.spans.push(span);
+                    slot
+                })
+            });
+            rows.by_expr.push(slot);
+        }
+        rows
+    }
+
+    pub(super) fn for_program(program: &ArenaProgram) -> Self {
+        Self::collect(program, None)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct FactSlots {
+    prefix: Option<std::sync::Arc<SlotRows>>,
+    local: SlotRows,
+}
+
 impl FactSlots {
     pub(super) fn new(program: &ArenaProgram) -> Self {
-        let mut result = Self::default();
-        result.by_expr.reserve(program.arena.expr_tags.len());
-        for index in 0..program.arena.expr_tags.len() {
-            let span = program.arena.expr_span(ExprId::from_index(index));
-            let slot = *result.by_span.entry(span).or_insert_with(|| {
-                let slot = u32::try_from(result.spans.len()).expect("expression fact slot overflow");
-                result.spans.push(span);
-                slot
-            });
-            result.by_expr.push(slot);
-        }
-        result
+        Self { prefix: None, local: SlotRows::for_program(program) }
+    }
+
+    pub(super) fn extending(program: &ArenaProgram, prefix: std::sync::Arc<SlotRows>) -> Self {
+        Self { local: SlotRows::collect(program, Some(&prefix)), prefix: Some(prefix) }
+    }
+
+    fn has_expressions(&self) -> bool {
+        !self.local.by_expr.is_empty() || self.prefix.as_ref().is_some_and(|base| !base.by_expr.is_empty())
     }
 
     pub(super) fn for_expr(&self, id: ExprId) -> usize {
-        self.by_expr[id.index()] as usize
+        let mut index = id.index();
+        if let Some(base) = &self.prefix {
+            if let Some(slot) = base.by_expr.get(index) { return *slot as usize; }
+            index -= base.by_expr.len();
+        }
+        self.local.by_expr[index] as usize
+    }
+
+    fn span(&self, mut slot: usize) -> &Span {
+        if let Some(base) = &self.prefix {
+            if let Some(span) = base.spans.get(slot) { return span; }
+            slot -= base.spans.len();
+        }
+        &self.local.spans[slot]
     }
 
     pub(super) fn for_span(&self, span: &Span) -> Option<usize> {
-        self.by_span.get(span).map(|&slot| slot as usize)
+        self.local.by_span.get(span).or_else(|| self.prefix.as_ref()?.by_span.get(span)).map(|&slot| slot as usize)
     }
-
 }
 
 pub(super) fn span_order_key(span: Span) -> u128 {
@@ -128,7 +168,7 @@ impl ExpressionTypes {
     }
 
     pub(super) fn get_expr(&self, program: &ArenaProgram, id: ExprId) -> Option<&super::Type> {
-        if self.slots.by_expr.is_empty() { return self.get(&program.arena.expr_span(id)); }
+        if !self.slots.has_expressions() { return self.get(&program.arena.expr_span(id)); }
         self.value(self.slots.for_expr(id))
     }
 
@@ -164,7 +204,7 @@ impl ExpressionTypes {
     }
 
     pub(super) fn insert_expr(&mut self, program: &ArenaProgram, id: ExprId, ty: super::Type) {
-        if self.slots.by_expr.is_empty() { self.insert(program.arena.expr_span(id), ty); return; }
+        if !self.slots.has_expressions() { self.insert(program.arena.expr_span(id), ty); return; }
         self.insert_slot(self.slots.for_expr(id), ty);
     }
 
@@ -185,7 +225,7 @@ impl ExpressionTypes {
     pub(super) fn iter(&self) -> impl Iterator<Item = (&Span, &super::Type)> {
         let mut pairs: Vec<_> = self.active.iter().filter_map(|&slot| {
             let index = slot as usize;
-            self.value(index).map(|value| (&self.slots.spans[index], value))
+            self.value(index).map(|value| (self.slots.span(index), value))
         }).chain(self.other.iter().map(|(span, &id)| (span, self.types.get(id)))).collect();
         pairs.sort_unstable_by_key(|(span, _)| **span);
         pairs.into_iter()
@@ -200,7 +240,7 @@ impl ExpressionTypes {
         let mut order: Vec<_> = self.active.iter().filter_map(|&slot| {
             let index = slot as usize;
             let id = self.value_id(index)?;
-            self.needs_finalization(id).then_some((self.slots.spans[index], Some(index)))
+            self.needs_finalization(id).then_some((*self.slots.span(index), Some(index)))
         }).chain(self.other.iter().filter(|&(_, &id)| self.needs_finalization(id)).map(|(&span, _)| (span, None))).collect();
         order.sort_unstable_by_key(|(span, _)| *span);
         for (span, slot) in order {
@@ -222,7 +262,7 @@ impl ExpressionTypes {
         for &slot in &self.active {
             let index = slot as usize;
             let value = &mut self.values[index - self.first_slot];
-            if value.is_some_and(|id| !keep(&self.slots.spans[index], self.types.get(id))) { *value = None; }
+            if value.is_some_and(|id| !keep(self.slots.span(index), self.types.get(id))) { *value = None; }
         }
         self.other.retain(|span, id| keep(span, self.types.get(*id)));
     }
@@ -231,7 +271,7 @@ impl ExpressionTypes {
         let mut pairs = Vec::with_capacity(self.active.len() + self.other.len());
         for slot in self.active {
             let index = slot as usize;
-            if let Some(id) = self.values[index - self.first_slot] { pairs.push((self.slots.spans[index], id)); }
+            if let Some(id) = self.values[index - self.first_slot] { pairs.push((*self.slots.span(index), id)); }
         }
         pairs.extend(self.other);
         pairs.sort_unstable_by_key(|(span, _)| span_order_key(*span));
@@ -290,7 +330,7 @@ impl ExpressionSpans {
     }
 
     pub(super) fn contains_expr(&self, id: ExprId, span: &Span) -> bool {
-        if self.slots.by_expr.is_empty() { return self.other.contains(span); }
+        if !self.slots.has_expressions() { return self.other.contains(span); }
         self.contains_slot(self.slots.for_expr(id))
     }
 
@@ -300,7 +340,7 @@ impl ExpressionSpans {
             let mut remaining = bits;
             while remaining != 0 {
                 let bit = remaining.trailing_zeros() as usize;
-                spans.push(self.slots.spans[word * 64 + bit]);
+                spans.push(*self.slots.span(word * 64 + bit));
                 remaining &= remaining - 1;
             }
         }
@@ -400,13 +440,13 @@ mod tests {
         let span = |start| Span::new(SourceId::new(0), start, start + 1);
         let variable = constraints.fresh(span(100));
         let slotted = [span(6), span(2), span(4)];
-        let slots = FactSlots {
+        let slots = SlotRows {
             spans: slotted.to_vec(),
             by_span: slotted.iter().copied().enumerate().map(|(index, span)| (span, index as u32)).collect(),
             by_expr: Vec::new(),
         };
         let mut facts = ExpressionTypes::default();
-        facts.attach(std::sync::Arc::new(slots));
+        facts.attach(std::sync::Arc::new(FactSlots { local: slots, prefix: None }));
         facts.insert(span(6), Type::List(Box::new(variable.clone())));
         facts.insert(span(2), Type::Int);
         facts.insert(span(4), variable.clone());
@@ -421,6 +461,31 @@ mod tests {
         assert_eq!(facts.get(&span(1)), Some(&Type::Str));
         assert_eq!(facts.get(&span(2)), Some(&Type::Int));
         for finished in [span(4), span(5), span(6)] { assert_eq!(facts.get(&finished), Some(&Type::Bool)); }
+    }
+
+    #[test]
+    fn resumed_slots_match_a_fresh_index_for_shared_and_new_spans() {
+        use crate::syntax::arena::{ArenaProgramBuilder, ArenaRange};
+        let span = Span::new(SourceId::new(8), 0, 1);
+        let mut base = ArenaProgramBuilder::with_token_capacity(4);
+        let first = base.push_bool_expr(true, span);
+        let base = base.finish_with_statements(ArenaRange::default());
+        let prefix = std::sync::Arc::new(SlotRows::for_program(&base));
+        let mut next = ArenaProgramBuilder::resume(base);
+        let second = next.push_bool_expr(false, span);
+        let third = next.push_null_expr(Span::new(SourceId::new(9), 0, 1));
+        let program = next.finish_with_statements(ArenaRange::default());
+        let reused = FactSlots::extending(&program, prefix);
+        let fresh = FactSlots::new(&program);
+        assert_eq!(reused.for_expr(first), reused.for_expr(second));
+        assert_ne!(reused.for_expr(second), reused.for_expr(third));
+        for expression in [first, second, third] {
+            let span = program.arena.expr_span(expression);
+            let slot = fresh.for_expr(expression);
+            assert_eq!(reused.for_expr(expression), slot);
+            assert_eq!(reused.for_span(&span), Some(slot));
+            assert_eq!(*reused.span(slot), span);
+        }
     }
 
     #[test]
@@ -441,13 +506,13 @@ mod tests {
     #[test]
     fn fact_storage_preserves_out_of_order_slots() {
         let spans = [Span::new(SourceId::new(0), 1, 2), Span::new(SourceId::new(0), 3, 4), Span::new(SourceId::new(0), 5, 6)];
-        let slots = FactSlots {
+        let slots = SlotRows {
             spans: spans.to_vec(),
             by_span: spans.iter().copied().enumerate().map(|(index, span)| (span, index as u32)).collect(),
             by_expr: Vec::new(),
         };
         let mut facts = ExpressionTypes::default();
-        facts.attach(std::sync::Arc::new(slots));
+        facts.attach(std::sync::Arc::new(FactSlots { local: slots, prefix: None }));
         facts.insert(spans[2], super::super::Type::Int);
         assert_eq!(facts.values.len(), 1);
         facts.insert(spans[0], super::super::Type::Bool);
