@@ -2324,6 +2324,16 @@ fn profile_preserves_nonzero_workload_status() {
     assert_eq!(report.complete, report.completeness.dropped == 0);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn profile_reports_folded_flush_failure() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/nested.xsh");
+    let output = Command::new(test_bin!("xsht"))
+        .args(["profile", "--quiet", "--folded", "/dev/full"]).arg(fixture).output().unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("failed to write '/dev/full'"));
+}
+
 #[test]
 fn profile_quiet_preserves_workload_output_and_reports() {
     let temp = cli_tempdir();
