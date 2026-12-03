@@ -2295,9 +2295,10 @@ fn profile_resolves_the_project_modules_used_by_the_script() {
     let lib = root.path().join("lib");
     fs::create_dir(&lib).unwrap();
     fs::write(root.path().join("xsht-config.ini"), "module_path = lib\n").unwrap();
-    fs::write(lib.join("choice.xsh"), "##! Project values.\n## Returns the configured answer.\nexport pure answer() -> Int { 42 }\n").unwrap();
+    let exported = format!("profile_answer_{}", std::process::id());
+    fs::write(lib.join("choice.xsh"), format!( "##! Project values.\n## Returns the configured answer.\nexport pure {exported}() -> Int {{ 42 }}\n")).unwrap();
     let script = root.path().join("probe.xsh");
-    fs::write(&script, "use choice\nprint choice.answer()\n").unwrap();
+    fs::write(&script, format!("use choice\nprint choice.{exported}()\n")).unwrap();
     let report = root.path().join("profile.json");
     let output = Command::new(test_bin!("xsht"))
         .args(["profile", "--quiet", "--json"]).arg(&report).arg(&script)
@@ -2306,7 +2307,7 @@ fn profile_resolves_the_project_modules_used_by_the_script() {
     assert_eq!(output.stdout, b"42\n");
     let observed: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
     assert!(observed.complete);
-    assert_eq!(profile_site(&observed, "answer").1.calls, 1);
+    assert_eq!(profile_site(&observed, &exported).1.calls, 1);
 }
 
 #[test]
