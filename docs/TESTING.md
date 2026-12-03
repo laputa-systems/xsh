@@ -1246,6 +1246,10 @@ short standard-library run uses the same product on both sides and establishes
 harness operation, not a regression verdict. Existing `--fast` allocation and
 `--syscalls` diagnostic aliases remain available.
 
+For the core text workloads, `python3 -B -m dev.performance.core_bench --comparators --xsh XSH --repeats 5 --json RESULTS` compares XSH, native commands and standard-library Python. `--source-root ROOT` selects the XSH script checkout. `--window-lock PATH` serializes measured child executions.
+
+For profile overhead, `python3 -B -m dev.performance.profile_bench --xsh XSH --xsht XSHT --repeats 5 --json RESULTS` runs the frozen registry and core cases. Add `--laputa ROOT` for the PM cases. `--list` lists cases, and repeat `--case NAME` to select them. Reports contain the first pair, measured pairs, medians, ranges and attribution status. Both commands validate output and working-directory effects for every run. Comparator reports record executable paths, Python version and locale. A native command whose output differs from the frozen oracle fails the run.
+
 ### Benchmark coverage and limitations
 
 | Outcome | Workload and oracle | Metric and attribution |
