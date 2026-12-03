@@ -770,22 +770,27 @@ pub(crate) struct WorkspaceStale;
 
 impl DynamicLoadWorkspace {
     pub(crate) fn load_entry(&mut self, file: &str, bytes: Vec<u8>, roots: &[PathBuf]) -> Result<WorkspaceLoad, WorkspaceStale> {
+        let mut measure = crate::mem_track::PrepareMeasurement::new();
         let mut sources = self.sources.clone();
         let (entry_id, mut diagnostics) = add_source_bytes(&mut sources, file, bytes);
         let text = sources.get(entry_id).expect("entry source exists").text();
         let symbols = self.program.symbol_owner().clone();
-        let (mut builder, root, needs_workspace) = symbols.with_current(|| {
+measure.mark("source-map");
+                let (mut builder, root, needs_workspace) = symbols.with_current(|| {
             let parser = Parser::from_source(entry_id, text, symbols.clone());
-            let needs_workspace = parser.may_import_modules();
+measure.mark("lex");
+                    let needs_workspace = parser.may_import_modules();
             let mut builder = if needs_workspace {
                 ArenaProgramBuilder::resume(self.program.clone())
             } else {
                 ArenaProgramBuilder::with_token_capacity_and_symbols(0, symbols.clone())
             };
-            let root = parser.parse_into_arena_builder(&mut builder);
+measure.mark("prefix-copy");
+                    let root = parser.parse_into_arena_builder(&mut builder);
             (builder, root, needs_workspace)
         });
-        diagnostics.extend(root.diagnostics);
+measure.mark("root-parse");
+                diagnostics.extend(root.diagnostics);
         if !needs_workspace {
             let arena = builder.finish_with_statements(root.statements);
             return Ok(WorkspaceLoad { sources, parsed: ArenaParseOutput { arena, cst: root.cst, diagnostics }, entry_id, records: Default::default() });
@@ -799,7 +804,8 @@ impl DynamicLoadWorkspace {
             let mut loader = ModuleLoader::new(&mut sources, &mut builder);
             loader.workspace_modules = Some(std::mem::take(&mut self.modules));
             let imports = loader.load_imports(&entry_import_path(Path::new(file)), root.statements, roots);
-            stale = loader.workspace_stale;
+measure.mark("import-load");
+                    stale = loader.workspace_stale;
             if !stale {
                 runtime_import_diagnostics(&imports, &loader.modules, &mut loaded, &mut diagnostics);
                 for key in &loaded {
@@ -813,11 +819,13 @@ impl DynamicLoadWorkspace {
         if stale { return Err(WorkspaceStale); }
         let mut arena = builder.finish_with_statements(root.statements);
         if parsed_new_module {
-            self.records.retain_arena_prefix(&arena);
+measure.mark("prefix-before-save");
+                    self.records.retain_arena_prefix(&arena);
             self.program = arena.clone();
             self.sources = sources.clone();
         }
-        arena.modules.retain(|module| module.internal || selected.get(&module.key) == Some(&module.statements));
+measure.mark("prefix-done");
+                arena.modules.retain(|module| module.internal || selected.get(&module.key) == Some(&module.statements));
         Ok(WorkspaceLoad { sources, parsed: ArenaParseOutput { arena, cst: root.cst, diagnostics }, entry_id, records: self.records.clone() })
     }
 }

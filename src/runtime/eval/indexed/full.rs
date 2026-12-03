@@ -20180,11 +20180,13 @@ impl FullVerifier {
     }
 
     fn verify_with_contexts(program: &FullProgram, contexts: verify_schemes::ProducerContexts<'_>) -> Result<Vec<(u32, ExecutableOwner, Arc<Type>)>, IrVerifyError> {
+        let mut measure = crate::mem_track::PrepareMeasurement::new();
         let _symbols = program.symbol_owner().enter();
         let store = &program.store;
         let tables = VerificationTables::new(store);
         let mut producer_index = verify_schemes::GroundProducerIndex::new_with_types(store, &tables.types)?;
-        Self::verify_resource_transfer_sites(store)?;
+measure.mark("verify-index");
+                Self::verify_resource_transfer_sites(store)?;
         Self::verify_checked_call_target_coverage(store)?;
         let mut wire_types = rustc_hash::FxHashSet::default();
         for mapping in &store.wire_enums {
@@ -20257,7 +20259,8 @@ impl FullVerifier {
                 "canonical nominal pattern declarations do not match checked pattern schemas",
             ));
         }
-        let function_signature_index = Rc::new(FunctionSignatureIndex::build(store)?);
+measure.mark("verify-semantic");
+                let function_signature_index = Rc::new(FunctionSignatureIndex::build(store)?);
         let mut previous_checked_expression = None;
         for fact in &store.checked_expr_types {
             let instruction = fact.instruction as usize;
@@ -20451,8 +20454,10 @@ impl FullVerifier {
         }
         let mut in_place_marks = vec![false; store.tags.len()];
         let owned_blocks = owned_block_counts(store);
-        let mut previous_slot_type_fact_end = 0usize;
+measure.mark("verify-initial");
+                let mut previous_slot_type_fact_end = 0usize;
         for (index, function) in store.functions.iter().enumerate() {
+            let mut unit_measure = crate::mem_track::PrepareMeasurement::new();
             store.string(function.name)?;
             let metadata = store.function_metadata[index];
             if metadata.owner != IR_NONE {
@@ -20803,8 +20808,11 @@ impl FullVerifier {
                     "function {index} body does not terminate with a return"
                 )));
             }
+            let span = program.function_definition_spans[index];
+            unit_measure.unit("verify", program.sources.get(span.source_id).map_or("?", |s| s.name()), span);
         }
-        if previous_slot_type_fact_end != store.slot_type_facts.len() {
+measure.mark("verify-owners");
+                if previous_slot_type_fact_end != store.slot_type_facts.len() {
             return Err(IrVerifyError::new(
                 "unowned function callable slot type rows",
             ));
@@ -21052,9 +21060,12 @@ impl FullVerifier {
                 "full IR contains instructions outside executable owner ranges",
             ));
         }
-        producer_index.verify_callable_facts(store, &tables)?;
-        let used_contexts = verify_schemes::verify(store, &producer_index, contexts, &function_signature_index, &tables)?;
-        let marks = store.in_place.get_or_init(|| in_place_marks.clone());
+measure.mark("verify-driver");
+                producer_index.verify_callable_facts(store, &tables)?;
+measure.mark("verify-callable");
+                let used_contexts = verify_schemes::verify(store, &producer_index, contexts, &function_signature_index, &tables)?;
+measure.mark("verify-schemes");
+                let marks = store.in_place.get_or_init(|| in_place_marks.clone());
         if marks != &in_place_marks {
             return Err(IrVerifyError::new(
                 "full IR in-place mark cache does not match verifier proof",

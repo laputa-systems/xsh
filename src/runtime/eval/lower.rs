@@ -794,6 +794,7 @@ pub(super) fn lower_compact_function_units_into(
     let mut prefixes: FxHashMap<Option<Name>, CompactTopLevelPrefix> = FxHashMap::default();
     let mut scratch = Rc::new(RefCell::new(BuildScratch { producer_demand: Some(producer_demand), ..BuildScratch::default() }));
     for function in index.defs.iter().copied() {
+        let mut measure = crate::mem_track::PrepareMeasurement::new();
         recorder.current_namespace = function.namespace;
         let prefix = prefixes
             .entry(function.namespace)
@@ -833,7 +834,11 @@ pub(super) fn lower_compact_function_units_into(
             scc_member_count,
             scc_group,
         );
+        let span = unit.source_span();
+        let name = sources.get(span.source_id).map_or("?", |s| s.name());
+        measure.unit("lower", name, span);
         emit(unit)?;
+        measure.unit("encode", name, span);
         drop(probe);
         if let Some(scratch) = Rc::get_mut(&mut scratch) {
             clear_function_scratch(scratch.get_mut());
