@@ -1580,8 +1580,8 @@ fn prepare_dynamic_module(
 
         let view = crate::sema::check::CheckBundleView::for_root(program, program.statements, Some(&module_sources), Some(module_source_id));
         let (mut declarations, checked_contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
-            let checked = records.check_root(&type_program, &module_sources, program.statements, module_source_id);
-            let contracts = checked.checked_declarations.functions.values().filter_map(|declaration| {
+            let checked = records.check_compact_root(&type_program, &module_sources, program.statements, module_source_id);
+            let contracts = checked.declarations().functions.values().filter_map(|declaration| {
                 let kind = match declaration.kind {
                     crate::sema::check::CheckedFunctionKind::Pure => CallableKind::Pure,
                     crate::sema::check::CheckedFunctionKind::Proc => CallableKind::Proc,
@@ -1590,7 +1590,7 @@ fn prepare_dynamic_module(
                 };
                 Some(((declaration.namespace, declaration.name, kind), declaration.callable_contract()?))
             }).collect();
-            (crate::sema::check::Checker::compact_declarations(program, checked), contracts)
+            (checked.into_compact(), contracts)
         });
         if !declarations.diagnostics.is_empty() {
             return Err(module_load_failure(
