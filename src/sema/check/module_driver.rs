@@ -132,6 +132,18 @@ impl Checker {
         sources: Option<&SourceMap>,
         records: &mut ModuleRecordCache,
     ) -> CheckOutput {
+        Self::check_bundle_for_publication(view, source, options, type_program, sources, records, None)
+    }
+
+    pub(super) fn check_bundle_for_publication(
+        view: &CheckBundleView<'_>,
+        source: &str,
+        options: CheckOptions,
+        type_program: Arc<ArenaProgram>,
+        sources: Option<&SourceMap>,
+        records: &mut ModuleRecordCache,
+        mut imports: Option<&mut Vec<super::module_record::CompactImport>>,
+    ) -> CheckOutput {
         let program = view.program;
         program.symbol_owner().with_current(|| {
             let args_domain = records.checked_entry_domain(view).unwrap_or_else(|| {
@@ -264,7 +276,15 @@ impl Checker {
                 if options.reveal_types {
                     output.reveal_types.extend_from_slice(&module.reveal_types);
                 }
-                output.merge_module_facts(&module);
+                if let Some(imports) = imports.as_deref_mut() {
+                    output.merge_module_compact_inputs(&module);
+                    imports.push(match module {
+                        std::borrow::Cow::Borrowed(_) => super::module_record::CompactImport::Published(checked),
+                        std::borrow::Cow::Owned(rebased) => super::module_record::CompactImport::Rebased(Box::new(rebased)),
+                    });
+                } else {
+                    output.merge_module_facts(&module);
+                }
             }
             output.scheme_callables = relationships.snapshot();
             output.resource_transfers.extend(suppressed_resource_transfers);
