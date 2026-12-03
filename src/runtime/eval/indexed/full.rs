@@ -10,6 +10,7 @@ mod guard_schemes;
 mod scheme_values;
 mod value_materialization;
 pub(in crate::runtime::eval) mod statement_matches;
+pub(in crate::runtime::eval) mod scalar_calls;
 use schemes::{
     FullCallableContract, FullSchemeId, FullSchemeTypeNode, SchemeTypeId,
 };
@@ -890,6 +891,7 @@ struct FullStore {
     semantic: SemanticPools,
     /// Derived from verified operand graphs so runtime dispatch needs only a table lookup.
     in_place: std::sync::OnceLock<Vec<bool>>,
+    scalar_calls: std::sync::OnceLock<scalar_calls::ScalarCallSites>,
 }
 
 impl Default for FullStore {
@@ -1012,6 +1014,7 @@ impl Default for FullStore {
             redirection_kinds: Vec::new(),
             semantic: SemanticPools::default(),
             in_place: std::sync::OnceLock::new(),
+            scalar_calls: std::sync::OnceLock::new(),
         }
     }
 }
@@ -1336,6 +1339,7 @@ impl FullStore {
                 .in_place
                 .get()
                 .map_or(0, |marks| marks.capacity() * size_of::<bool>())
+            + self.scalar_calls.get().map_or(0, scalar_calls::ScalarCallSites::retained_bytes)
             + self
                 .semantic
                 .retained_bytes()
