@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import select
@@ -7,7 +8,7 @@ import sys
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from dev.performance import core_bench, profile_bench, workloads
 
@@ -49,12 +50,42 @@ class ProfileBenchTests(unittest.TestCase):
                     process.kill()
                     process.wait()
 
+    def test_lock_covers_execution_but_not_effect_snapshots(self):
+        with tempfile.TemporaryDirectory(dir=core_bench.ROOT / '.work/tmp') as tmp:
+            root = Path(tmp)
+            lock = root / 'window.lock'
+            lock.touch()
+            states = []
+            def probe(label):
+                with lock.open('a') as handle:
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        states.append((label, False))
+                        fcntl.flock(handle, fcntl.LOCK_UN)
+                    except BlockingIOError:
+                        states.append((label, True))
+            def snapshot(_directory):
+                probe('snapshot')
+                return {}
+            def execute(*_args):
+                probe('execute')
+                return core_bench.Sample(1.0, 1.0, None), subprocess.CompletedProcess([], 0, b'ok', b'')
+            case = core_bench.Command('case', b'ok', ('unused',))
+            with patch.object(core_bench, 'snapshot', side_effect=snapshot), patch.object(core_bench, 'execute', side_effect=execute):
+                core_bench.measure('', case, root, window_lock=lock)
+            self.assertEqual(states, [('snapshot', False), ('execute', True), ('snapshot', False)])
+
     def test_help_exits_successfully_for_both_entry_points(self):
         for module in ('core_bench', 'profile_bench'):
             result = subprocess.run([sys.executable, '-B', '-m', f'dev.performance.{module}', '--help'],
                                     cwd=core_bench.ROOT, capture_output=True, timeout=20)
             self.assertEqual(result.returncode, 0)
             self.assertIn(b'usage:', result.stdout)
+            help_text = b' '.join(result.stdout.split())
+            self.assertIn(b'Ctrl-C cancels the run and cleans temporary work', help_text)
+            self.assertIn(b'second Ctrl-C forces exit', help_text)
+            self.assertIn(b'SIGINT exits 130', help_text)
+            self.assertIn(b'other handled signals exit 128 plus the signal number', help_text)
             self.assertEqual(result.stderr, b'')
 
     def test_signal_after_spawn_cleans_child_for_both_entry_points(self):
