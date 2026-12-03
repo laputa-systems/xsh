@@ -46,9 +46,9 @@ test test_awk_numeric_strings_and_short_circuit { |ctx|
 }
 
 test test_awk_input_numeric_classification { |ctx|
-  let input = test.temp_file(ctx, name: "numeric-fields", contents: b"x|0|y\nx|-0|y\nx|+.5|y\nx|1.|y\nx|1e+2|y\nx|1e+|y\nx|1.2.3|y\nx|0x10|y\nx|+Inf|y\nx|inf|y\nx|  2.5  |y\nx|\t-3\r|y\nx| |y\nx||y\nx|2\xc2\xa0|y\n")?
+  let input = test.temp_file(ctx, name: "numeric-fields", contents: b"x|0|y\nx|-0|y\nx|+.5|y\nx|1.|y\nx|1e+2|y\nx|1e+|y\nx|1.2.3|y\nx|0x10|y\nx|+Inf|y\nx| +nAn\x0b|y\nx|inf|y\nx|  2.5  |y\nx|\t-3\r|y\nx| |y\nx||y\nx|2\xc2\xa0|y\nx|\xc2\xa02\xc2\xa0|y\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- -F "|" r"""{ print typeof($2), ($2 == 0), ($2 ? 1 : 0) }""" $input
-  assert output == "strnum 1 0\nstrnum 1 0\nstrnum 0 1\nstrnum 0 1\nstrnum 0 1\nstring 0 1\nstring 0 1\nstring 0 1\nstrnum 0 1\nstring 0 1\nstrnum 0 1\nstrnum 0 1\nstring 0 1\nstring 0 0\nstring 0 1\n"
+  assert output == "strnum 1 0\nstrnum 1 0\nstrnum 0 1\nstrnum 0 1\nstrnum 0 1\nstring 0 1\nstring 0 1\nstring 0 1\nstrnum 0 1\nstrnum 0 1\nstring 0 1\nstrnum 0 1\nstrnum 0 1\nstring 0 1\nstring 0 0\nstring 0 1\nstring 0 1\n"
 }
 
 test test_awk_getline_reads_stdin_in_begin { |ctx|
