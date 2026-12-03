@@ -140,6 +140,8 @@ The combined AWK changes at `52a52ad9b` preserved the registered 16,384-record o
 
 AWK reads a long record with a one-character literal separator in pieces and joins it once (`6c4cff9ba`). At 1, 4 and 16 MiB per record, allocation traffic in `read_record` fell from 32.56, 431.47 and 6,556.92 MB to 7.87, 30.60 and 121.54 MB. The largest file took the same 258 buffer fills on both versions. All 365 AWK and BusyBox cases passed.
 
+AWK record splitting now stops at the first nonempty regex separator. With 1,024 copies of `item::` and `RS=":+"`, the same 1,025 matcher calls allocated 19.09 MB, down from 1,882.69 MB. Allocation traffic in the whole interpreter fell from 2,053.48 to 174.40 MB. With direct field storage, 512 records of 64 columns allocated 7.99 MB in field construction, down from 22.67 MB. All 366 native and BusyBox cases passed on the combined change, alongside 16 independent separator controls.
+
 The signed-integer call plan at `ac776b906` reduced the registered 200,000-call helper's CPU to 45.1% of its prior cost (seven paired ratios, 41.2–45.9%). Helper/direct fell from 2.888× to 1.345×. The ordinary generic call did not share in that reduction. A 1.1× ratio at the same direct-form median would require saving roughly another 170 ns per call. Forced-frame, error, signal and proof checks are recorded with the implementation. Final distribution qualification remains open.
 
 In `0e60e8eca`, a generic projection whose verified arguments and return are
