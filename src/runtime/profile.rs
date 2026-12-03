@@ -3,7 +3,7 @@ use rustc_hash::FxHashMap;
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum SiteKind { Proc, Pure, Module, NativeOperation(xsh_registry::RuntimeOp), RegisteredMethod(xsh_registry::signature::RegisteredMethodId), NamedMethod(xsh_registry::signature::NamedMethodId), ModulePrepare, ModuleInit, PrepareParse, PrepareCheck, PrepareLower, Method, Core }
+pub enum SiteKind { Proc, Pure, Module, NativeOperation(xsh_registry::RuntimeOp), RegisteredMethod(xsh_registry::signature::RegisteredMethodId), NamedMethod(xsh_registry::signature::NamedMethodId), ModulePrepare, ModuleInit, PrepareParse, PrepareCheck, PrepareLower, Method, Core, ParMap, Print, Eprint }
 
 impl SiteKind {
     pub fn phase_name(self) -> Option<&'static str> {
@@ -29,12 +29,15 @@ impl SiteKind {
             }
             Self::NamedMethod(id) => crate::modules::api_spec().named_method_name(id).map(str::to_owned),
             Self::RegisteredMethod(id) => crate::modules::api_spec().registered_method(id).map(|(_, name, _)| name.to_owned()),
+            Self::ParMap => Some("par-map".to_owned()),
+            Self::Print => Some("print".to_owned()),
+            Self::Eprint => Some("eprint".to_owned()),
             _ => self.phase_name().map(str::to_owned),
         }
     }
 
     pub fn name(self) -> &'static str {
-        match self { Self::Proc => "proc", Self::Pure => "pure", Self::Module | Self::NativeOperation(_) => "module", Self::ModulePrepare => "module-prepare", Self::ModuleInit => "module-init", Self::PrepareParse | Self::PrepareCheck | Self::PrepareLower => "prepare-phase", Self::Method | Self::RegisteredMethod(_) | Self::NamedMethod(_) => "method", Self::Core => "core" }
+        match self { Self::Proc => "proc", Self::Pure => "pure", Self::Module | Self::NativeOperation(_) => "module", Self::ModulePrepare => "module-prepare", Self::ModuleInit => "module-init", Self::PrepareParse | Self::PrepareCheck | Self::PrepareLower => "prepare-phase", Self::Method | Self::RegisteredMethod(_) | Self::NamedMethod(_) => "method", Self::Core | Self::ParMap | Self::Print | Self::Eprint => "core" }
     }
 }
 
