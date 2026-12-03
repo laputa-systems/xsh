@@ -1,6 +1,6 @@
 #!/bin/xsh
 use lib.gnu
-use lib.textio_a1 as tio
+use lib.operand_io
 
 const USAGE = """Usage: wc [OPTION]... [FILE]...
   or:  wc [OPTION]... --files0-from=F
@@ -594,7 +594,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     }
 
     let from_stdin = list == "-"
-    streamed_list = from_stdin and tio.standard_file(0) == ""
+    streamed_list = from_stdin and operand_io.standard_file(0) == ""
 
     if ! streamed_list {
       var data = b""
@@ -673,7 +673,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     var index = 0
 
     loop {
-      guard let chunk = io.stdin_read(tio.CHUNK) else { |failure|
+      guard let chunk = io.stdin_read(operand_io.CHUNK) else { |failure|
         gnu.error(f"{gnu.quote_maybe("-")}: read error: {gnu.strerror(failure)}")
         exit 1
       }
