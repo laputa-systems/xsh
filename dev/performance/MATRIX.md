@@ -10,7 +10,7 @@ Oracle fixtures copy the build, archive comparison and service checks from Laput
 | text and filesystem processing | 5 | 0 | 1 | 1 |
 | structured data | 2 | 0 | 1 | 1 |
 | build orchestration | 2 | 1 | 1 | 2 |
-| parallel work | 2 | 1 | 2 | 1 |
+| parallel work | 3 | 1 | 2 | 1 |
 | long-running services | 1 | 0 | 0 | 1 |
 | deployment boundaries | 4 | 4 | 1 | 3 |
 
@@ -29,6 +29,7 @@ Oracle fixtures copy the build, archive comparison and service checks from Laput
 | structured data | consolidation-json (dev/performance/workloads.py:61) | bench/consolidation/xsh/json.xsh package metadata processing | common and 16384–65536 synthetic package records with a duplicate and an insertion | equivalent checks exact fixture stdout, status, stderr, timeout and working-directory effects | strong | performance benchmark; demanding sizes unqualified | yes |
 | build orchestration | warm-rebuild (laputa:bench/registry.xsh:15) | Laputa pm/execute.xsh rebuilds the baselayout and xsh closure | five rounds, warm artifacts, one build job | build_oracle requires nonempty plan, no build start, done or failure lines, and exactly one reuse-count line matching plan length | strong | performance benchmark | no |
 | build orchestration | make-graph (laputa:bench/registry.xsh:11) | Laputa packages/linux/kbuild.xsh and make task execution | synthetic small and medium kernel graphs with two workers, fresh, reused and one changed source | pyramid_graph_behavior checks task dependencies, outputs, reuse counts and changed-source invalidation; mutation calibration outstanding | weak | correctness and harness case | yes |
+| parallel work | artifact-hashes (dev/performance/par_map/artifact-hashes.xsh:1) | ordered SHA-256 inventory of package payloads on a warm filesystem | 1 versus 8 workers, 16 files of 64 KiB or 16 MiB each, or one 64 MiB and fifteen 256 KiB files | core_bench.measure checks all 16 digests from hashlib in input order, exit, stderr and working-directory effects | strong | performance benchmark | no |
 | parallel work | kbuild-parallel-archive-analysis (dev/performance/laputa_plan.py:41) | Laputa packages/linux/kbuild-archive-analysis-worker.xsh archive planning | three object inputs, serial versus two workers | native test compares archives, links, generated and missing objects; its archive equality rejects a dropped archive. Task ordering, arguments and dependencies are not mutation-calibrated | strong | correctness and harness case | yes |
 | parallel work | make-graph (laputa:packages/linux/tests/pyramid.xsh:200) | Laputa make task execution and kernel archive graph | two workers; selected closure, full build, reuse, changed source | native test checks exact archive contents and per-task execution counts; mutation calibration outstanding | weak | correctness and harness case | yes |
 | long-running services | xinit-service-start (laputa:bench/registry.xsh:19) | Laputa xinit service scanner starts a notify service | five rounds in a disposable container, one service | service_oracle checks old service down, new running and ready PID equals notifier; runner checks scanner and container cleanup | strong | performance benchmark | no |
