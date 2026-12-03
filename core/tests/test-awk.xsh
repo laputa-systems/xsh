@@ -14,6 +14,14 @@ test test_awk_fields_begin_end_and_precedence { |ctx|
   assert output == "start\n1 one 14\n2 two 14\n5\n"
 }
 
+test test_awk_long_records_with_a_multibyte_separator { |ctx|
+  let separator = bytes.from_text("é")
+  let data = bytes.concat([bytes.zero(65535)?, separator, separator, bytes.zero(131073)?])
+  let input = test.temp_file(ctx, name: "records", contents: data)?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""BEGIN { RS="é"; FS=":" } { print NR, length($0), length(RT), NF }""" $input
+  assert output == "1 65535 1 1\n2 0 1 0\n3 131073 0 1\n", output
+}
+
 test test_awk_literal_and_computed_field_addresses { |ctx|
   let input = test.temp_file(ctx, name: "fields", contents: b"42\nalpha beta\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""{ i=2; printf "<%s>|<%s>|<%s>|<%s>|<%s>|<%s>|%d\n", $0, $1, $2.75, $(+2), $(-0.75), $(i++), i }""" $input
