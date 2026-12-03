@@ -1432,7 +1432,8 @@ struct PreparedDynamicModule {
     export_callable_aliases: FxHashMap<Name, crate::sema::check::StaticCallableAlias>,
     local_schemes: FxHashMap<(Name, CallableKind), Arc<crate::sema::schemes::TypeScheme>>,
     checked_contracts: FxHashMap<(Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract>,
-    declarations: crate::sema::check::CompactDeclOutput,
+    qualified_schemes: BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>>,
+    export_signatures: Vec<(Name, super::ModuleExportSignature)>,
     module_program: Arc<super::indexed::full::FullProgram>,
     exported_functions: Vec<(Name, CallableKind)>,
     exported_let_names: Vec<Name>,
@@ -1559,13 +1560,13 @@ fn prepare_dynamic_module(
         let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
         let module_text = module_sources
             .get(module_source_id)
-            .map(|source| source.text().to_string())
+            .map(|source| source.text())
             .expect("loaded module source exists");
-        let file = crate::loader::CompactFileUnit::new(display_path, module_source_id, parsed);
-        let program = file.program();
+        let type_program = Arc::new(parsed.arena);
+        let program = type_program.as_ref();
 
         let doc_diagnostics =
-            crate::sema::check::Checker::check_public_module_docs(program, &module_text);
+            crate::sema::check::Checker::check_public_module_docs(program, module_text);
         if let Some(diagnostic) = doc_diagnostics.first() {
             return Err(RuntimeError::new(
                 "module-load",
@@ -1577,9 +1578,8 @@ fn prepare_dynamic_module(
             .with_span(span));
         }
 
-        let type_program = Arc::new(program.clone());
         let view = crate::sema::check::CheckBundleView::for_root(program, program.statements, Some(&module_sources), Some(module_source_id));
-        let (declarations, checked_contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
+        let (mut declarations, checked_contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
             let checked = records.check_root(&type_program, &module_sources, program.statements, module_source_id);
             let contracts = checked.checked_declarations.functions.values().filter_map(|declaration| {
                 let kind = match declaration.kind {
@@ -1601,14 +1601,14 @@ fn prepare_dynamic_module(
                 span,
             ));
         }
-        let module_graph = crate::loader::CompactModuleGraph::from_file_unit(&file, &declarations);
+        let module_graph = crate::loader::CompactModuleGraph::from_checked_program(program, module_source_id, display_path, &declarations);
         let binding_namespace = super::indexed::full::FullProgram::fresh_binding_namespace();
         let mut module_program =
             profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || super::indexed::full::FullBuilder::build_compact_external_stdlib_with_scope(
                 program,
                 &declarations,
                 &module_graph,
-                &module_text,
+                module_text,
                 Arc::new(module_sources.clone()),
                 module_source_id,
                 &super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources),
@@ -1666,6 +1666,19 @@ fn prepare_dynamic_module(
             let body = program.arena.span(program.arena.block(definition.body).span);
             declarations.scheme_bodies.get(&body).map(|facts| ((definition.name, kind), Arc::clone(facts.scheme())))
         }).collect();
+        let export_signatures = exported_functions.iter().filter_map(|&(name, kind)| {
+            let signature = match kind {
+                CallableKind::Pure => declarations.pures.remove(&name),
+                CallableKind::Proc => declarations.procs.remove(&name),
+                CallableKind::Stream => declarations.streams.remove(&name),
+            }?;
+            let sig = super::CallableType {
+                params: signature.params,
+                return_ty: Box::new(signature.return_ty),
+                effects: crate::sema::types::CallableEffects::from_clause(signature.effects),
+            };
+            Some((name, super::ModuleExportSignature { kind, sig }))
+        }).collect();
         Ok(PreparedDynamicModule {
             local_schemes,
             checked_contracts,
@@ -1673,7 +1686,8 @@ fn prepare_dynamic_module(
             entry_bytes,
             imported_files,
             export_callable_aliases,
-            declarations,
+            qualified_schemes: declarations.function_schemes,
+            export_signatures,
             module_program,
             exported_functions,
             exported_let_names,
@@ -7713,15 +7727,13 @@ impl Evaluator {
         self.include_sources(&prepared.module_program.shared_sources());
         let PreparedDynamicModule {
             export_callable_aliases,
-            declarations,
+            export_signatures,
             module_program,
             exported_functions,
             exported_let_names,
             harvest,
             ..
         } = &*prepared;
-        let exported_functions = exported_functions.clone();
-        let exported_let_names = exported_let_names.clone();
         let dynamic_namespace = module_program.symbol_owner().with_current(||
             Name::intern(format!("dynamic:{}", module_program.binding_namespace())));
         let generation = Arc::new(super::ModuleGeneration {
@@ -7729,7 +7741,7 @@ impl Evaluator {
             _lease: self.retain_binding_namespace(module_program.binding_namespace()),
             revision: Arc::clone(&self.binding_namespace_leases.generation_revision),
         });
-        for (name, kind) in &exported_functions {
+        for (name, kind) in exported_functions {
             let qualified = QualifiedName::new(dynamic_namespace, *name);
             self.dynamic_functions_mut().insert(
                 qualified,
@@ -7743,18 +7755,11 @@ impl Evaluator {
                 },
             );
         }
-        for (name, kind) in &exported_functions {
-            let function = crate::runtime::value::FunctionName::qualified(QualifiedName::new(
-                dynamic_namespace,
-                *name,
-            ));
-            let sig = match kind {
-                CallableKind::Pure => declarations.pures.get(name),
-                CallableKind::Proc => declarations.procs.get(name),
-                CallableKind::Stream => declarations.streams.get(name),
-            };
-            if let Some(sig) = sig {
-                self.record_module_export_signature(function, *kind, sig);
+        if !export_signatures.is_empty() {
+            let signatures = Arc::make_mut(&mut self.module_export_signatures);
+            for (name, signature) in export_signatures {
+                let function = FunctionName::qualified(QualifiedName::new(dynamic_namespace, *name));
+                signatures.insert(function, signature.clone());
             }
         }
 
@@ -7781,7 +7786,7 @@ impl Evaluator {
         child.trace_dropped_events = std::mem::take(&mut self.trace_dropped_events);
         child.event_stack = std::mem::take(&mut self.event_stack);
         child.coverage = self.coverage.clone();
-        let child_output = child.run_prepared_module_top_level(&exported_let_names, span);
+        let child_output = child.run_prepared_module_top_level(exported_let_names, span);
         self.profile = child.profile.take();
         self.trace_events = std::mem::take(&mut child.trace_events);
         self.trace_dropped_events = child.trace_dropped_events;
@@ -7815,7 +7820,7 @@ impl Evaluator {
                 .len()
                 .saturating_add(exported_functions.len()),
         );
-        for name in exported_let_names {
+        for &name in exported_let_names {
             if let Some(value) = child_exports.get_name(name) {
                 let alias = export_callable_aliases.get(&name);
                 let value = if let Some(alias) = alias {
@@ -7857,13 +7862,13 @@ impl Evaluator {
                     Value::Callable(crate::runtime::value::CallableValue::module_export(alias.kind, function, original, Arc::clone(&generation)))
                 } else {
                     let mut value = value.clone();
-                    self.bind_module_collection_callables(&mut value, dynamic_namespace, module_program, &generation, &prepared.local_schemes, &prepared.declarations.function_schemes, &prepared.checked_contracts);
+                    self.bind_module_collection_callables(&mut value, dynamic_namespace, module_program, &generation, &prepared.local_schemes, &prepared.qualified_schemes, &prepared.checked_contracts);
                     value
                 };
                 record_fields.push((name, value));
             }
         }
-        for (name, kind) in exported_functions {
+        for &(name, kind) in exported_functions {
             let function = crate::runtime::value::FunctionName::qualified(QualifiedName::new(
                 dynamic_namespace,
                 name,
