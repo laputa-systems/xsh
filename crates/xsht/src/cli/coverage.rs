@@ -127,6 +127,10 @@ impl CoverageCollector {
         self.test_status.insert(id.to_string(), "missing".to_string());
     }
 
+    pub(crate) fn mark_test_incomplete(&mut self, id: &str) {
+        self.test_status.insert(id.to_string(), "incomplete".to_string());
+    }
+
     pub fn ingest_test(&mut self, id: &str, trace: Option<&str>) -> Result<(), String> {
         let Some(trace) = trace else {
             self.register_test(id);
@@ -159,15 +163,23 @@ impl CoverageCollector {
                 value.get("kind").and_then(|value| value.as_str()) == Some("coverage.statement")
             })
         });
+        let mut error = None;
         for (index, line) in jsonl.lines().enumerate() {
             if line.trim().is_empty() {
+                error.get_or_insert_with(|| format!("trace JSONL line {} is empty", index + 1));
                 continue;
             }
-            let value = xsh::host::json::parse(line)
-                .map_err(|err| format!("failed to parse trace JSONL line {}: {err}", index + 1))?;
-            let kind = value.get("kind")
-                .and_then(|value| value.as_str())
-                .unwrap_or("");
+            let value = match xsh::host::json::parse(line) {
+                Ok(value) => value,
+                Err(err) => {
+                    error.get_or_insert_with(|| format!("failed to parse trace JSONL line {}: {err}", index + 1));
+                    continue;
+                }
+            };
+            let Some(kind) = value.get("kind").and_then(|value| value.as_str()).filter(|kind| !kind.is_empty()) else {
+                error.get_or_insert_with(|| format!("trace JSONL line {} has no event kind", index + 1));
+                continue;
+            };
             if kind == "source.file" {
                 self.ingest_source_file(&value);
                 continue;
@@ -212,7 +224,7 @@ impl CoverageCollector {
                 );
             }
         }
-        Ok(())
+        match error { Some(error) => Err(error), None => Ok(()) }
     }
 
     pub fn render(&self) -> String {
