@@ -257,6 +257,7 @@ impl RawFullProgram {
         let dynamic_identities = self.dynamic_module.then(|| (0..store.functions.len()).map(|_| std::sync::OnceLock::new()).collect());
         FullProgram {
             store,
+            statement_match_indexes: statement_matches::StatementMatchIndexes::default(),
             statement_spans: Arc::from([]),
             sources: self.sources,
             symbols,

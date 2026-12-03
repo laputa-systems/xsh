@@ -47,6 +47,7 @@ use crate::runtime::eval::indexed::full::schema::{
     BoolView, ExprView, ExprViewKind, InstructionKind, IntView,
 };
 use crate::runtime::eval::indexed::full::schema::StmtView;
+use crate::runtime::eval::indexed::full::statement_matches::{IndexedStatementMatch, StatementMatchArm};
 use crate::runtime::eval::indexed::full::decode::{
     AssignStepView, CallArgView, CompQualifierView, CompTargetView, FmtPartView, ListPosition,
     ListView,
@@ -220,6 +221,14 @@ type StatementPatternIfPosition =
 type StatementMatchPosition =
     ListPosition<(BuildPatternId, Option<BuildExprId>, Vec<BuildStmtId>)>;
 
+enum StatementMatchCursor {
+    Linear(StatementMatchPosition),
+    Indexed {
+        plan: Arc<IndexedStatementMatch>,
+        offset: usize,
+    },
+}
+
 #[derive(Clone, Copy)]
 enum CallArgumentMode {
     Single,
@@ -330,7 +339,7 @@ fn statement_match_arm(
     statement: u32,
     position: StatementMatchPosition,
     span: Span,
-) -> Result<(Option<(u32, Option<u32>, u32)>, StatementMatchPosition), RuntimeError> {
+) -> Result<(Option<StatementMatchArm>, StatementMatchPosition), RuntimeError> {
     let (tag, payload) = execution
         .instruction_id(statement)
         .map_err(|error| indexed_error(error, span))?;
@@ -345,8 +354,10 @@ fn statement_match_arm(
         .next()
         .transpose()
         .map_err(|error| indexed_error(error, span))?
-        .map(|(pattern, guard, body)| {
-            (pattern.raw(), guard.map(|guard| guard.raw()), body.block_id())
+        .map(|(pattern, guard, body)| StatementMatchArm {
+            pattern: pattern.raw(),
+            guard: guard.map(|guard| guard.raw()),
+            body: body.block_id(),
         });
     Ok((arm, arms.position()))
 }
@@ -1329,7 +1340,7 @@ struct MethodReceiverState {
 
 struct MatchGuardState {
         instruction: u32,
-        position: StatementMatchPosition,
+        position: StatementMatchCursor,
         body: u32,
         value: LoweredValue,
         span: Span,
@@ -1645,7 +1656,7 @@ enum FrameContinuation {
     },
     MatchValue {
         instruction: u32,
-        position: StatementMatchPosition,
+        position: StatementMatchCursor,
         span: Span,
     },
     MatchGuard(Box<MatchGuardState>),
@@ -5690,15 +5701,21 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 mut arms,
                 span: value_span,
             } => {
-                arms.preflight()
-                    .map_err(|error| indexed_error(error, value_span))?;
+                let plan = self.calls[index].execution.indexed_statement_match(instruction, arms.len());
+                let position = match plan {
+                    Some(plan) => StatementMatchCursor::Indexed { plan, offset: 0 },
+                    None => {
+                        arms.preflight().map_err(|error| indexed_error(error, value_span))?;
+                        StatementMatchCursor::Linear(arms.position())
+                    }
+                };
                 self.push_expr(
                     index,
                     value.raw(),
                     value_span,
                     FrameContinuation::MatchValue {
                         instruction,
-                        position: arms.position(),
+                        position,
                         span: value_span,
                     },
                 );
@@ -10932,21 +10949,31 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &mut self,
         index: usize,
         instruction: u32,
-        mut position: StatementMatchPosition,
+        mut position: StatementMatchCursor,
         value: LoweredValue,
         span: Span,
     ) -> Result<(), RuntimeError> {
         loop {
-            let (arm, next_position) = statement_match_arm(
-                &self.calls[index].execution,
-                instruction,
-                position,
-                span,
-            )?;
-            let Some((pattern, guard, body)) = arm else {
+            let arm = match &mut position {
+                StatementMatchCursor::Linear(position) => {
+                    let (arm, next_position) = statement_match_arm(
+                        &self.calls[index].execution,
+                        instruction,
+                        *position,
+                        span,
+                    )?;
+                    *position = next_position;
+                    arm
+                }
+                StatementMatchCursor::Indexed { plan, offset } => {
+                    let arm = plan.arm_at(&value, *offset);
+                    *offset += 1;
+                    arm
+                }
+            };
+            let Some(StatementMatchArm { pattern, guard, body }) = arm else {
                 break;
             };
-            position = next_position;
             let matches = {
                 let call = &mut self.calls[index];
                 Evaluator::indexed_pattern_matches(
