@@ -602,6 +602,8 @@ impl Evaluator {
                         .with_span(span)
                     })?;
                     *slot = Self::share_indexed_root_value(value);
+                } else if matches!(slot, LoweredValue::Path(_)) {
+                    continue;
                 }
                 *previous = slot.clone();
             }
