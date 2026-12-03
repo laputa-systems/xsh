@@ -767,6 +767,53 @@ impl CheckOutput {
     }
 
     pub(super) fn merge_module_facts(&mut self, module: &Self) {
+        self.merge_module_compact_inputs(module);
+        self.resolved_type_expressions
+            .instantiations
+            .extend(module.resolved_type_expressions.instantiations.iter().map(|(key, value)| (*key, value.clone())));
+        module.selected_function_calls.publish(&mut self.selected_function_calls);
+        module.call_instantiations.publish(&mut self.call_instantiations);
+        module.scheme_callable_calls.publish(&mut self.scheme_callable_calls);
+        module.proven_nonnull_fallback_receivers.publish(&mut self.proven_nonnull_fallback_receivers);
+        module.requirement_targets.publish(&mut self.requirement_targets);
+        module.expr_types.publish(&mut self.expr_types);
+        module.projections.publish(&mut self.projections);
+        module.propagating_conditions.publish(&mut self.propagating_conditions);
+        module.statically_resolved_call_spans.publish(&mut self.statically_resolved_call_spans);
+        module.api_calls.publish(&mut self.api_calls);
+        module.inferred_variants.publish(&mut self.inferred_variants);
+        module.path_literals.publish(&mut self.path_literals);
+        module.record_constructor_fields.publish(&mut self.record_constructor_fields);
+        module.error_constructors.publish(&mut self.error_constructors);
+        module.typed_callable_calls.publish(&mut self.typed_callable_calls);
+        module.from_end_indexes.publish(&mut self.from_end_indexes);
+        module.conversions.publish(&mut self.conversions);
+        module.resource_scopes.publish(&mut self.resource_scopes);
+        module.selected_function_value_references.publish(&mut self.selected_function_value_references);
+        module.record_constructor_instances.publish(&mut self.record_constructor_instances);
+        module.requirement_expected_targets.publish(&mut self.requirement_expected_targets);
+        module.binary_operators.publish(&mut self.binary_operators);
+        module.assertion_effect_spans.publish(&mut self.assertion_effect_spans);
+        module.statement_expression_spans.publish(&mut self.statement_expression_spans);
+        module.propagating_statements.publish(&mut self.propagating_statements);
+        module.discardable_bindings.publish(&mut self.discardable_bindings);
+        module.redundant_condition_propagations.publish(&mut self.redundant_condition_propagations);
+        module.unvalidated_command_vectors.publish(&mut self.unvalidated_command_vectors);
+        module.membership_migration_spans.publish(&mut self.membership_migration_spans);
+        module.standard_call_spans.publish(&mut self.standard_call_spans);
+        module.stream_origin_summaries.publish(&mut self.stream_origin_summaries);
+        module.definitely_exiting_block_spans.publish(&mut self.definitely_exiting_block_spans);
+        module.redundant_variant_qualifiers.publish(&mut self.redundant_variant_qualifiers);
+        module.message_payload_constructors.publish(&mut self.message_payload_constructors);
+        module.record_require_migrations.publish(&mut self.record_require_migrations);
+        self.annotation_facts.extend_from_slice(&module.annotation_facts);
+        self.same_scope_resource_assignments.extend(&module.same_scope_resource_assignments);
+    }
+
+    /// Publish facts read across the bundle and check agreement between owners.
+    /// Compact lowering can project the remaining expression facts directly
+    /// from each checked input, after its callable relationships are rebased.
+    pub(super) fn merge_module_compact_inputs(&mut self, module: &Self) {
         // Each checked module owns command-word bindings resolved from its body.
         // The entry record already owns aggregate constructor facts; module records
         // also carry dependency views that would publish their instances repeatedly.
@@ -774,6 +821,10 @@ impl CheckOutput {
             .merge_cli_plan_facts(&module.prepared_constants);
         self.merge_module_bindings(module);
         self.assignment_facts.merge(&module.assignment_facts);
+        self.function_body_check_entries = self
+            .function_body_check_entries
+            .checked_add(module.function_body_check_entries)
+            .expect("function body check entry count overflowed");
         module.checked_declarations.types.publish(&mut self.checked_declarations.types);
         module.checked_declarations.errors.publish(&mut self.checked_declarations.errors);
         module.checked_declarations.functions.publish(&mut self.checked_declarations.functions);
@@ -783,30 +834,11 @@ impl CheckOutput {
         self.resolved_type_expressions
             .templates
             .extend(module.resolved_type_expressions.templates.iter().map(|(key, value)| (*key, value.clone())));
-        self.resolved_type_expressions
-            .instantiations
-            .extend(module.resolved_type_expressions.instantiations.iter().map(|(key, value)| (*key, value.clone())));
         module.static_callable_aliases.publish(&mut self.static_callable_aliases);
-        module.selected_function_calls.publish(&mut self.selected_function_calls);
-        module.selected_function_value_references.publish(&mut self.selected_function_value_references);
-        module.call_instantiations.publish(&mut self.call_instantiations);
-        module.scheme_callable_calls.publish(&mut self.scheme_callable_calls);
         module.local_binding_types.publish(&mut self.local_binding_types);
-        self.function_body_check_entries = self
-            .function_body_check_entries
-            .checked_add(module.function_body_check_entries)
-            .expect("function body check entry count overflowed");
-        module.proven_nonnull_fallback_receivers.publish(&mut self.proven_nonnull_fallback_receivers);
-        self.annotation_facts.extend_from_slice(&module.annotation_facts);
         module.function_return_types.publish(&mut self.function_return_types);
-        module.record_constructor_instances.publish(&mut self.record_constructor_instances);
         module.parameter_types.publish(&mut self.parameter_types);
-        module.requirement_targets.publish(&mut self.requirement_targets);
-        module.requirement_expected_targets.publish(&mut self.requirement_expected_targets);
-        module.expr_types.publish(&mut self.expr_types);
-        module.binary_operators.publish(&mut self.binary_operators);
         module.stream_stage_types.publish(&mut self.stream_stage_types);
-        module.projections.publish(&mut self.projections);
         module.statement_positions.publish(&mut self.statement_positions);
         for (identity, fact) in &module.function_effect_facts {
             if let Some(existing) = self.function_effect_facts.get(identity) {
@@ -818,37 +850,12 @@ impl CheckOutput {
                 self.function_effect_facts.insert(*identity, fact.clone());
             }
         }
-        module.assertion_effect_spans.publish(&mut self.assertion_effect_spans);
-        module.statement_expression_spans.publish(&mut self.statement_expression_spans);
-        module.propagating_statements.publish(&mut self.propagating_statements);
-        module.discardable_bindings.publish(&mut self.discardable_bindings);
-        module.propagating_conditions.publish(&mut self.propagating_conditions);
-        module.redundant_condition_propagations.publish(&mut self.redundant_condition_propagations);
-        module.unvalidated_command_vectors.publish(&mut self.unvalidated_command_vectors);
-        module.membership_migration_spans.publish(&mut self.membership_migration_spans);
-        module.standard_call_spans.publish(&mut self.standard_call_spans);
-        module.statically_resolved_call_spans.publish(&mut self.statically_resolved_call_spans);
-        module.api_calls.publish(&mut self.api_calls);
         module.argument_bindings.publish(&mut self.argument_bindings);
-        module.stream_origin_summaries.publish(&mut self.stream_origin_summaries);
-        module.definitely_exiting_block_spans.publish(&mut self.definitely_exiting_block_spans);
         module.handler_input_types.publish(&mut self.handler_input_types);
-        module.inferred_variants.publish(&mut self.inferred_variants);
-        module.path_literals.publish(&mut self.path_literals);
-        module.redundant_variant_qualifiers.publish(&mut self.redundant_variant_qualifiers);
-        module.record_constructor_fields.publish(&mut self.record_constructor_fields);
-        module.message_payload_constructors.publish(&mut self.message_payload_constructors);
-        module.record_require_migrations.publish(&mut self.record_require_migrations);
-        module.error_constructors.publish(&mut self.error_constructors);
         self.checked_control_flow.merge_from(&module.checked_control_flow);
         module.optional_binding_spans.publish(&mut self.optional_binding_spans);
         module.collect_yields.publish(&mut self.collect_yields);
-        module.typed_callable_calls.publish(&mut self.typed_callable_calls);
-        module.from_end_indexes.publish(&mut self.from_end_indexes);
-        module.conversions.publish(&mut self.conversions);
-        module.resource_scopes.publish(&mut self.resource_scopes);
         self.resource_transfers.extend(&module.resource_transfers);
-        self.same_scope_resource_assignments.extend(&module.same_scope_resource_assignments);
         module.text_patterns.publish(&mut self.text_patterns);
         module.inferred_variant_patterns.publish(&mut self.inferred_variant_patterns);
     }
