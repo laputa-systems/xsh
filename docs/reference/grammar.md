@@ -207,7 +207,7 @@ proc_declaration = "proc" NAME "(" inferred_parameters ")" effects? ( "->" type_
 pure_declaration = "pure" IDENT "(" inferred_parameters ")" ( "->" type_expr )? block ;
 stream_declaration = "stream" IDENT "(" inferred_parameters ")" effects? ( "->" type_expr )? block ;
 cli_entry = "cli" "main" IDENT* "(" parameters ")" effects? ( "->" type_expr )? ( "with" condition_expression )? block ;
-test_declaration = "test" IDENT effects? "{" separator* ( "|" ( IDENT ","? )? "|" )? statements "}" ;
+test_declaration = "test" IDENT effects? "{" separator* ( "|" IDENT ","? "|" )? statements "}" ;
 inferred_parameters = list(parameter | ( "." ~"." ~"." )? IDENT &( "," | ")" )) ;
 parameters = list(parameter) ;
 parameter = IDENT ":" type_expr ( "=" expression )? | IDENT "=" expression | "." ~"." ~"." IDENT ":" type_expr ;
