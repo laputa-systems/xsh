@@ -22,3 +22,20 @@ test test_script_path_is_the_script_as_invoked { |ctx|
   assert process.run(relative)?.exited_with(0)
   assert stdout.read_text()? == "./alias\n", "a relative path must stay relative and unresolved"
 }
+
+test test_observers_preserve_the_entry_script_alias { |ctx|
+  let root = test.temp_dir(ctx, name: "observed-path")?.resolve()?
+  fp"{root}/helper.xsh".write("##! Invocation probe.\n## Reports the original script operand.\nexport proc entry() { process.script_path()?.display() }")
+  fp"{root}/probe.xsh".write("use helper\nprint helper.entry()?")
+  fp"{root}/alias".symlink(to: p"probe.xsh")
+  let report = fp"{root}/report"
+  let alias = fp"{root}/alias"
+  let ordinary = run.text ${ctx.xsh_bin} $alias
+  assert ordinary == f"{alias}\n"
+  let measured = run.text "xsht" runtime-stats --json $report $alias
+  let profiled = run.text "xsht" profile --quiet --json $report $alias
+  let traced = run.text "xsht" trace --trace-file $report $alias
+  assert measured == ordinary, measured
+  assert profiled == ordinary, profiled
+  assert traced == ordinary, traced
+}
