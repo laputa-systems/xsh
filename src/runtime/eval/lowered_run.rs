@@ -7787,6 +7787,7 @@ impl Evaluator {
 
         self.active_modules.push(key.clone());
         let mut child = Evaluator::new_lowered_worker(harvest);
+        child.script_operand = self.script_operand.clone();
         child.cwd = self.cwd.clone();
         child.par_map_depth = self.par_map_depth.clone();
         child.env = self.env.clone();
