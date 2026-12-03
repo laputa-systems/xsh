@@ -7305,6 +7305,19 @@ impl Evaluator {
         value: Value,
         span: Span,
     ) -> Result<(), RuntimeError> {
+        // An Int carries no resources or binding edges. An exclusive map can
+        // validate and replace its entry through the same lookup.
+        if matches!(value, Value::Int(_))
+            && self.binding_graph_edges.is_empty()
+            && let Some(binding) = Arc::get_mut(&mut self.binding_values)
+                .and_then(|bindings| bindings.get_mut(identity))
+            && binding.mutable
+        {
+            binding.value = value;
+            Self::mirror_binding_value(&mut self.scopes, identity, &binding.value);
+            self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
+            return Ok(());
+        }
         let Some(binding) = self.binding_values.get(identity) else {
             return Err(RuntimeError::new(
                 "unknown-name",
@@ -7326,15 +7339,23 @@ impl Evaluator {
             .get_mut(identity)
             .expect("binding existence checked");
         binding.value = stored;
-        for scope in &mut self.scopes {
+        Self::mirror_binding_value(&mut self.scopes, identity, &binding.value);
+        self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
+        Ok(())
+    }
+
+    fn mirror_binding_value(
+        scopes: &mut [FxHashMap<Name, Binding>],
+        identity: &RuntimeBindingIdentity,
+        value: &Value,
+    ) {
+        for scope in scopes {
             for scoped in scope.values_mut() {
                 if scoped.identity.as_ref() == Some(identity) {
-                    scoped.value = binding.value.clone();
+                    scoped.value = value.clone();
                 }
             }
         }
-        self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
-        Ok(())
     }
 
     fn current_scope_id(&self) -> u64 {
