@@ -94,7 +94,7 @@ cost of profiling PM help. On the pinned distribution at `b5a7266a8`, median
 CPU was 424 ms versus 589 ms at `4ee8a47dd`. Seven paired ratios ranged from
 0.647 to 0.798, with a median of 0.695. Both versions printed all 1,114 help
 bytes and reported zero executed sites. The fresh-source ordinary `xsh` help
-target is measured separately. Across all 38 frozen workloads, the median of the per-workload paired CPU overheads was 25.6% at `4ee8a47dd` and 26.8% at `b5a7266a8`. Host contention prevents resolving the difference between those portfolio results. At shipping revision `746e8638d`, the same 38-case run measured 24.5% median CPU overhead.
+target is measured separately. Across all 38 frozen workloads, the median of the per-workload paired CPU overheads was 25.6% at `4ee8a47dd` and 26.8% at `b5a7266a8`. Host contention prevents resolving the difference between those portfolio results. At shipping revision `746e8638d`, the same 38-case run measured 24.5% median CPU overhead. At `455f0019a`, it measured 2.83% median CPU overhead and 3.09% median wall overhead. Twenty-five of 38 cases were within 5% CPU overhead. All reports validated, including the two expected zero-site cases. This run met the numerical threshold. The spread across busy-host runs leaves repeatability open.
 
 Building the dominant stack now visits each captured path once
 (`723496161`). On the 20,000-level self-recursion fixture, the complete
