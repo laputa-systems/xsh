@@ -402,6 +402,38 @@ class CoreBenchTests(unittest.TestCase):
         binary.chmod(0o755)
         return str(binary)
 
+    def test_native_awk_identity_uses_the_applet_alias_and_accepts_busybox_error_banner(self):
+        busybox = self.root / 'busybox'
+        busybox.write_bytes(b'')
+        applet = self.root / 'awk'
+        applet.symlink_to(busybox)
+        output = SimpleNamespace(stdout=b'', stderr=b'awk: unrecognized option: --version\nBusyBox v1.38.0 test\n', returncode=2)
+
+        with patch.object(core_bench, 'execute', return_value=(core_bench.Sample(0, 0, None), output)) as execute:
+            identity = core_bench.native_identity(str(applet), 'awk')
+
+        self.assertEqual(identity, 'BusyBox v1.38.0 test awk applet')
+        self.assertEqual(execute.call_args.args[1].arguments, (str(applet), '--version'))
+
+    def test_native_awk_identity_recognizes_gnu_and_mawk(self):
+        for banner, expected, results in (
+            (b'GNU Awk 5.3.2, API 4.0\n', 'GNU Awk 5.3.2, API 4.0', [(0, b'')]),
+            (b'mawk 1.3.4 20200120\n', 'mawk 1.3.4 20200120', [(2, b'mawk: not an option: --version\n'), (0, b'')]),
+        ):
+            with self.subTest(expected=expected):
+                executable = self.root / 'awk'
+                calls = iter(results)
+
+                def execute(_xsh, command, _directory, *, timeout):
+                    self.assertEqual(command.arguments[0], str(executable))
+                    self.assertEqual(timeout, 5)
+                    status, stderr = next(calls)
+                    stdout = banner if status == 0 else b''
+                    return core_bench.Sample(0, 0, None), SimpleNamespace(stdout=stdout, stderr=stderr, returncode=status)
+
+                with patch.object(core_bench, 'execute', side_effect=execute):
+                    self.assertEqual(core_bench.native_identity(str(executable), 'awk'), expected)
+
     def test_summaries_report_median_and_range_per_metric(self):
         samples = {'core-wc-small': [core_bench.Sample(w, w / 2, int(w * 1000)) for w in (0.3, 0.1, 0.2)],
                    'core-json-small': [core_bench.Sample(w, w, int(w * 10)) for w in (1.0, 3.0, 2.0)]}
