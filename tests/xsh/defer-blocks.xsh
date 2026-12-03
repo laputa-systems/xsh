@@ -373,6 +373,23 @@ test test_defer_block_restores_mutable_capture_types { |ctx|
   assert immutable.stderr == "", immutable.stderr
 }
 
+test test_defer_capture_uses_nearest_shadowed_binding { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""proc work(input: Str?) [io] {
+  var value: Str? = input
+  if true {
+    let value: Str? = input
+    if value != null { defer { let text: Str = value; print $text } }
+  }
+}
+work("nearest")
+""",
+    status: 0,
+  )?
+  assert output.stdout == "nearest\n", output.stdout
+}
+
 test test_defer_block_rejects_yield_delegation { |ctx|
   test.expect(
     ctx,
