@@ -7239,16 +7239,11 @@ impl Evaluator {
             && capture.kind == LoweredType::List
             && let Some(identity) = &capture.runtime_identity
             && identity.is_script_args()
-            && let Some(Type::List(item)) = &capture.checked_type
-            && let Some(binding) = self.binding_by_identity(identity)
-            && let Value::List(words) = &binding.value
+            && let Some(checked) = &capture.checked_type
+            && matches!(checked, Type::List(item) if matches!(item.as_ref(), Type::Str | Type::Bytes))
+            && self.script_arguments.matches(checked)
         {
-            let matches = match item.as_ref() {
-                Type::Str => words.iter().all(|word| matches!(word, Value::Str(_))),
-                Type::Bytes => words.iter().all(|word| matches!(word, Value::Bytes(_))),
-                _ => false,
-            };
-            if matches { return Ok(()); }
+            return Ok(());
         }
         self.lowered_capture_values(header, span).map(drop)
     }
@@ -7272,7 +7267,11 @@ impl Evaluator {
                 )
                 .with_span(call_span));
             };
-            let value = lowered_value_from_runtime(&binding.value, capture.kind);
+            let value = if capture.kind == LoweredType::List && identity.is_script_args() {
+                self.script_arguments.lowered()
+            } else {
+                lowered_value_from_runtime(&binding.value, capture.kind)
+            };
             let Some(value) = value
             else {
                 let detail = if capture.kind == LoweredType::Module {
@@ -7298,9 +7297,7 @@ impl Evaluator {
                 .with_span(call_span));
             };
             if identity.is_script_args()
-                && capture.checked_type.as_ref().is_some_and(|ty| {
-                    !value_matches_static_type(ValueView::Runtime(&binding.value), ty)
-                })
+                && capture.checked_type.as_ref().is_some_and(|ty| !self.script_arguments.matches(ty))
             {
                 return Err(RuntimeError::new(
                     "type-error",
@@ -7791,6 +7788,7 @@ impl Evaluator {
         child.cwd = self.cwd.clone();
         child.par_map_depth = self.par_map_depth.clone();
         child.env = self.env.clone();
+        child.script_arguments = Arc::clone(&self.script_arguments);
         child.binding_values = Arc::clone(&self.binding_values);
         child.binding_graph_edges = Arc::clone(&self.binding_graph_edges);
         child.binding_namespace_leases = self.binding_namespace_leases.clone();
