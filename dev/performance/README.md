@@ -273,7 +273,7 @@ and serve only for attribution. They are not the speed measurement. A row is
 explained only when a cause and its citation are supplied; otherwise it remains
 unexplained. No cause is assumed from source shape alone.
 
-The eight pairs compare an inline expression with a pure helper, a local helper
+The original eight pairs compare an inline expression with a pure helper, a local helper
 with the same imported helper, a monomorphic identity with a generic identity,
 a direct call with a typed callable, annotated bindings with inferred bindings,
 a `for` loop with `map`/`where`/`reduce`, scalar arguments with a record built
@@ -283,6 +283,16 @@ same short string; it does not establish a cost for every builtin or workload.
 The original input size was chosen for 0.2–1 second A variants on the
 verification binary. See [Performance baseline](../../docs/TESTING.md#performance-baseline)
 for this host's measured ranking and limitations.
+
+The additional pairs cover a local binding and return, an integer branch,
+Boolean and record results, nested and higher-order helpers, local and imported
+generic functions with field and integer requirements, and sums on either side
+of the scalar plan's size limit. Repeat `--case NAME` to select pairs.
+`--window-lock PATH` serializes each pair with other campaign measurements.
+The JSON retains the individual samples, cumulative managed execution
+allocation counts and bytes, and peak live managed bytes. For observed routes,
+use `--routes` with an `xsht` that reports `scalar_plan_calls`. The separate
+profile run records total calls and scalar-plan entries at each callable site.
 
 On 2026-11-24, a busy-host run ranked the execution ratios as follows. All
 rows remain unexplained; the ratios alone do not identify a cause.
