@@ -9,6 +9,7 @@ mod schemes;
 mod guard_schemes;
 mod scheme_values;
 mod value_materialization;
+pub(in crate::runtime::eval) mod statement_matches;
 use schemes::{
     FullCallableContract, FullSchemeId, FullSchemeTypeNode, SchemeTypeId,
 };
@@ -1477,6 +1478,7 @@ impl std::fmt::Debug for ExternalScopes {
 #[derive(Clone, Debug)]
 pub(in crate::runtime::eval) struct FullProgram {
     store: FullStore,
+    statement_match_indexes: statement_matches::StatementMatchIndexes,
     statement_spans: Arc<[Option<Span>]>,
     sources: Arc<SourceMap>,
     symbols: crate::symbol::SymbolOwner,
@@ -1904,6 +1906,7 @@ impl FullProgram {
             substitution
         };
         let temporary = FullProgram {
+            statement_match_indexes: statement_matches::StatementMatchIndexes::default(),
             store: builder.store,
             statement_spans: Arc::clone(&self.statement_spans),
             sources: Arc::clone(&self.sources),
@@ -4707,6 +4710,7 @@ impl FullBuilder {
         statement_spans.resize(self.store.tags.len(), None);
         let mut program = FullProgram {
             store: self.store,
+            statement_match_indexes: statement_matches::StatementMatchIndexes::default(),
             statement_spans: statement_spans.into(),
             sources,
             symbols,
@@ -4741,6 +4745,8 @@ impl FullBuilder {
             program.store.checked_expr_types.insert(position, FullCheckedExprType { instruction, type_id, purpose: FullCheckedExprPurpose::ProducerContext(owner) });
         }
         program.store.checked_expr_types.shrink_to_fit();
+        program.statement_match_indexes =
+            statement_matches::StatementMatchIndexes::from_tags(&program.store.tags);
         Ok(program)
     }
 
@@ -58016,6 +58022,7 @@ let rejected = captured(stopped)
 
         let program = FullProgram {
             store: builder.store,
+            statement_match_indexes: statement_matches::StatementMatchIndexes::default(),
             statement_spans: Arc::from([]),
             sources: Arc::new(sources),
             symbols: crate::symbol::SymbolOwner::new(),
