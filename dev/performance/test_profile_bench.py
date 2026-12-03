@@ -49,6 +49,55 @@ class ProfileBenchTests(unittest.TestCase):
                     process.kill()
                     process.wait()
 
+    def test_help_exits_successfully_for_both_entry_points(self):
+        for module in ('core_bench', 'profile_bench'):
+            result = subprocess.run([sys.executable, '-B', '-m', f'dev.performance.{module}', '--help'],
+                                    cwd=core_bench.ROOT, capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn(b'usage:', result.stdout)
+            self.assertEqual(result.stderr, b'')
+
+    def test_signal_after_spawn_cleans_child_for_both_entry_points(self):
+        with tempfile.TemporaryDirectory(dir=core_bench.ROOT / '.work/tmp') as tmp:
+            root = Path(tmp)
+            child = root / 'xsh'
+            child.write_text(f"#!{sys.executable}\nimport signal\nsignal.pause()\n")
+            child.chmod(0o755)
+            for module in ('core_bench', 'profile_bench'):
+                for second in (False, True):
+                    with self.subTest(module=module, second=second):
+                        pidfile = root / 'pid'
+                        pidfile.unlink(missing_ok=True)
+                        script = f"""
+import os, signal
+from pathlib import Path
+from dev.performance import core_bench, profile_bench
+real = core_bench.subprocess.Popen
+def spawn(*args, **kwargs):
+    process = real(*args, **kwargs)
+    Path({str(pidfile)!r}).write_text(str(process.pid))
+    os.kill(os.getpid(), signal.SIGTERM)
+    return process
+core_bench.subprocess.Popen = spawn
+if {second!r}:
+    terminate = core_bench.owned.terminate_process_group
+    def terminate_again(process):
+        result = terminate(process)
+        os.kill(os.getpid(), signal.SIGINT)
+        return result
+    core_bench.owned.terminate_process_group = terminate_again
+if {module!r} == 'core_bench':
+    entry = lambda: core_bench.main(['--xsh', {str(child)!r}, '--case', 'core-wc-small'])
+else:
+    entry = lambda: profile_bench.main(['--xsh', {str(child)!r}, '--xsht', {str(child)!r}, '--case', 'core-wc-small'])
+raise SystemExit(core_bench.cli(entry))
+"""
+                        result = subprocess.run([sys.executable, '-B', '-c', script], cwd=core_bench.ROOT,
+                                                capture_output=True, timeout=20)
+                        self.assertEqual(result.returncode, -signal.SIGINT if second else -signal.SIGTERM)
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(int(pidfile.read_text()), 0)
+
     def test_empty_attribution_requires_explicit_permission(self):
         report = {'format': 'xsht-profile/1', 'complete': True, 'execution_status': 0,
                   'completeness': {'dropped': 0, 'mode': 'attribution', 'opaque_regions': []}, 'sites': [], 'stages': [], 'critical_path': [], 'edges': [],
