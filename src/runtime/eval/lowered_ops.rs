@@ -69,26 +69,23 @@ pub(super) fn lowered_map_key_ref(
     value: &LoweredValue,
     span: Span,
 ) -> Result<MapKeyRef<'_>, RuntimeError> {
-    let key = match value {
+    lowered_scalar_key_ref(value).ok_or_else(|| {
+        RuntimeError::new("type-error", "Map keys require an ordered scalar value").with_span(span)
+    })
+}
+
+pub(super) fn lowered_scalar_key_ref(value: &LoweredValue) -> Option<MapKeyRef<'_>> {
+    Some(match value {
         LoweredValue::Int(value) => MapKeyRef::Int(*value),
         LoweredValue::Bool(value) => MapKeyRef::Bool(*value),
         LoweredValue::Duration(value) => MapKeyRef::Duration(value.millis),
         LoweredValue::Path(value) => MapKeyRef::Path(&value.bytes),
-        _ if lowered_str_value(value).is_some() => {
-            MapKeyRef::Str(lowered_str_value(value).unwrap())
-        }
-        _ if lowered_bytes_value(value).is_some() => {
-            MapKeyRef::Bytes(lowered_bytes_value(value).unwrap())
-        }
-        _ => {
-            return Err(RuntimeError::new(
-                "type-error",
-                "Map keys require an ordered scalar value",
-            )
-            .with_span(span));
-        }
-    };
-    Ok(key)
+        LoweredValue::Str(value) => MapKeyRef::Str(value),
+        LoweredValue::StrView(view) => MapKeyRef::Str(view.as_str()),
+        LoweredValue::Bytes(value) => MapKeyRef::Bytes(value),
+        LoweredValue::BytesView(view) => MapKeyRef::Bytes(view.as_slice()),
+        _ => return None,
+    })
 }
 
 pub(super) fn lowered_map_key_value(key: &MapKey) -> LoweredValue {
