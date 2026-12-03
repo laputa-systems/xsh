@@ -2264,8 +2264,9 @@ fn profile_parallel_rendezvous() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
     assert!(report.complete && report.completeness.dropped == 0);
-    let callback = report.sites.iter().position(|site| site.name == "fp" && site.calls == 2).unwrap_or_else(|| panic!("{:?}", report.sites.iter().map(|s| (&s.name, s.calls)).collect::<Vec<_>>()));
-    assert!(report.edges.iter().any(|edge| edge.callee == callback && edge.calls == 2));
+    let stage = report.sites.iter().position(|site| site.name == "par-map" && site.kind == "core").expect("parallel stage");
+    let callback = report.sites.iter().position(|site| site.name == "touch" && site.kind == "method" && site.calls == 2).unwrap_or_else(|| panic!("{:?}", report.sites.iter().map(|s| (&s.name, s.calls)).collect::<Vec<_>>()));
+    assert!(report.edges.iter().any(|edge| edge.caller == stage && edge.callee == callback && edge.calls == 2));
     assert!(report.completeness.opaque_regions.iter().any(|r| r.kind == "parallel-workers" && r.overlapping && r.count == 2 && r.wall_ns > 0));
 }
 
@@ -2296,7 +2297,7 @@ fn profile_resolves_the_project_modules_used_by_the_script() {
     fs::create_dir(&lib).unwrap();
     fs::write(root.path().join("xsht-config.ini"), "module_path = lib\n").unwrap();
     let exported = format!("profile_answer_{}", std::process::id());
-    fs::write(lib.join("choice.xsh"), format!( "##! Project values.\n## Returns the configured answer.\nexport pure {exported}() -> Int {{ 42 }}\n")).unwrap();
+    fs::write(lib.join("choice.xsh"), format!("##! Project values.\n## Returns the configured answer.\nexport pure {exported}() -> Int {{ 42 }}\n")).unwrap();
     let script = root.path().join("probe.xsh");
     fs::write(&script, format!("use choice\nprint choice.{exported}()\n")).unwrap();
     let report = root.path().join("profile.json");
