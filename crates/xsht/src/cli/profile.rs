@@ -1,5 +1,6 @@
 use super::{CliOutput, push_text, text_bytes};
 use std::fs;
+use std::io::{BufWriter, Write};
 use xsh::execution::evaluator::Evaluator;
 use xsh::execution::script::RunOptions;
 use xsh::frontend::source::{SourceMap, Span};
@@ -115,16 +116,29 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
         if let Err(error) = fs::write(&path, format!("{json}\n")) { push_text(&mut stderr, &format!("xsht profile: failed to write '{path}': {error}\n")); return CliOutput { status: 4, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
     }
     if let Some(path) = options.folded {
-        let mut folded = String::new();
-        for item in &profile.paths {
-            if item.exclusive_ns == 0 { continue; }
-            let mut names = vec![report.sites[item.site as usize].name.replace(';', "_")];
-            let mut parent = item.parent;
-            while let Some(index) = parent { let node = &profile.paths[index as usize]; names.push(report.sites[node.site as usize].name.replace(';', "_")); parent = node.parent; }
-            names.reverse();
-            folded.push_str(&format!("{} {}\n", names.join(";"), item.exclusive_ns));
-        }
-        if let Err(error) = fs::write(&path, folded) { push_text(&mut stderr, &format!("xsht profile: failed to write '{path}': {error}\n")); return CliOutput { status: 4, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
+        let result = fs::File::create(&path).and_then(|file| {
+            let mut writer = BufWriter::new(file);
+            let names: Vec<_> = report.sites.iter().map(|site| site.name.replace(';', "_")).collect();
+            let mut stack = Vec::new();
+            for item in &profile.paths {
+                if item.exclusive_ns == 0 { continue; }
+                stack.clear();
+                stack.push(item.site);
+                let mut parent = item.parent;
+                while let Some(index) = parent {
+                    let node = &profile.paths[index as usize];
+                    stack.push(node.site);
+                    parent = node.parent;
+                }
+                for (level, site) in stack.iter().rev().enumerate() {
+                    if level > 0 { writer.write_all(b";")?; }
+                    writer.write_all(names[*site as usize].as_bytes())?;
+                }
+                writeln!(writer, " {}", item.exclusive_ns)?;
+            }
+            writer.flush()
+        });
+        if let Err(error) = result { push_text(&mut stderr, &format!("xsht profile: failed to write '{path}': {error}\n")); return CliOutput { status: 4, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
     }
     if options.quiet { return CliOutput { status, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
     let mut stdout = output.stdout;
