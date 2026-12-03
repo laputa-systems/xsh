@@ -389,6 +389,38 @@ pub(crate) struct SharedModuleRecords {
     prefix: Option<Arc<super::fact_slots::SlotRows>>,
 }
 
+/// A module's expression facts live in its immutable checked record unless
+/// callable relationships needed rebasing into this execution image.
+pub(super) enum CompactImport {
+    Published(Arc<CheckedModuleFacts>),
+    Rebased(Box<CheckOutput>),
+}
+
+impl CompactImport {
+    pub(super) fn output(&self) -> &CheckOutput {
+        match self {
+            Self::Published(record) => &record.output,
+            Self::Rebased(output) => output,
+        }
+    }
+}
+
+pub(crate) struct CheckedDynamicRoot {
+    program: Arc<ArenaProgram>,
+    checked: CheckOutput,
+    imports: Vec<CompactImport>,
+}
+
+impl CheckedDynamicRoot {
+    pub(crate) fn declarations(&self) -> &super::CheckedDeclarations {
+        &self.checked.checked_declarations
+    }
+
+    pub(crate) fn into_compact(self) -> super::CompactDeclOutput {
+        Checker::compact_declarations_with_imports(&self.program, self.checked, &self.imports)
+    }
+}
+
 impl SharedModuleRecords {
     /// The loader resumes this exact arena when adding the next dynamic root.
     /// In-flight checks retain the index for the prefix they were parsed with.
@@ -396,6 +428,7 @@ impl SharedModuleRecords {
         self.prefix = Some(Arc::new(super::fact_slots::SlotRows::for_program(program)));
     }
 
+    #[cfg(test)]
     pub(crate) fn check_root(
         &self,
         program: &Arc<ArenaProgram>,
@@ -403,14 +436,37 @@ impl SharedModuleRecords {
         root: crate::syntax::arena::ArenaRange,
         entry_id: SourceId,
     ) -> CheckOutput {
+        self.check_workspace_root(program, sources, root, entry_id, None)
+    }
+
+    pub(crate) fn check_compact_root(
+        &self,
+        program: &Arc<ArenaProgram>,
+        sources: &crate::source::SourceMap,
+        root: crate::syntax::arena::ArenaRange,
+        entry_id: SourceId,
+    ) -> CheckedDynamicRoot {
+        let mut imports = Vec::new();
+        let checked = self.check_workspace_root(program, sources, root, entry_id, Some(&mut imports));
+        CheckedDynamicRoot { program: Arc::clone(program), checked, imports }
+    }
+
+    fn check_workspace_root(
+        &self,
+        program: &Arc<ArenaProgram>,
+        sources: &crate::source::SourceMap,
+        root: crate::syntax::arena::ArenaRange,
+        entry_id: SourceId,
+        imports: Option<&mut Vec<CompactImport>>,
+    ) -> CheckOutput {
         let view = CheckBundleView::for_root(program, root, Some(sources), Some(entry_id));
         if let Some(prefix) = &self.prefix {
             view.fact_slots.get_or_init(|| Arc::new(super::fact_slots::FactSlots::extending(program, Arc::clone(prefix))));
         }
         let source = sources.get(entry_id).expect("entry source exists").text();
         let mut cache = ModuleRecordCache::with_shared(Arc::clone(&self.records), CacheTrace::shared());
-        let output = Checker::check_bundle_in_session(
-            &view, source, super::CheckOptions::for_execution(), Arc::clone(program), Some(sources), &mut cache,
+        let output = Checker::check_bundle_for_publication(
+            &view, source, super::CheckOptions::for_execution(), Arc::clone(program), Some(sources), &mut cache, imports,
         );
         self.records.lock().expect("module record cache poisoned").retain(|key, _| {
             key.role != ModuleRecordRole::Entry || key.source_id != entry_id
@@ -1061,6 +1117,67 @@ mod tests {
         let records = SharedModuleRecords::default();
         let output = records.check_root(&workspace.program, &workspace.sources, workspace.root, workspace.root_source);
         (output, records)
+    }
+
+    #[test]
+    fn compact_import_projection_matches_full_publication_including_errors() {
+        let valid = workspace(&CHAIN_MODULES, CHAIN_ROOT);
+        let invalid = workspace(&[("invalid", "##! Invalid module.\n## Returns an integer.\nexport pure broken() -> Int { false }\n")],
+            "use invalid\nlet entry_bad: Bool = 3\n");
+        for (workspace, succeeds) in [(valid, true), (invalid, false)] {
+            let (full, records) = check_workspace(&workspace);
+            let expected = Checker::compact_declarations(&workspace.program, full);
+            let direct = records.check_compact_root(&workspace.program, &workspace.sources, workspace.root, workspace.root_source);
+            assert!(!direct.imports.is_empty());
+            if succeeds {
+                assert!(direct.imports.iter().any(|import| matches!(import, CompactImport::Published(_))));
+            }
+            let actual = direct.into_compact();
+            assert_eq!(actual.diagnostics, expected.diagnostics);
+            assert_eq!(actual.diagnostics.is_empty(), succeeds);
+            workspace.program.symbol_owner().with_current(|| {
+                macro_rules! compare_maps {
+                    ($($field:ident),+) => { $(
+                        assert_eq!(actual.bodies.$field.len(), expected.bodies.$field.len());
+                        for (site, value) in &expected.bodies.$field {
+                            assert_eq!(format!("{:?}", actual.bodies.$field.get(site).unwrap()), format!("{value:?}"), "{}", stringify!($field));
+                        }
+                    )+ };
+                }
+                compare_maps!(expr_types, requirement_targets, api_calls, selected_function_calls, typed_callable_calls, call_instantiations,
+                    record_constructor_fields, inferred_variants, error_constructors, from_end_indexes, conversions,
+                    resource_scopes, selected_function_references, argument_bindings, statement_positions);
+                assert_eq!(actual.bodies.projections, expected.bodies.projections);
+                assert_eq!(actual.bodies.statically_resolved_calls, expected.bodies.statically_resolved_calls);
+                assert_eq!(actual.bodies.path_literals, expected.bodies.path_literals);
+                assert_eq!(actual.bodies.propagating_conditions, expected.bodies.propagating_conditions);
+                assert_eq!(actual.bodies.proven_nonnull_fallback_receivers, expected.bodies.proven_nonnull_fallback_receivers);
+                assert_eq!(actual.bodies.optional_binding_conditions, expected.bodies.optional_binding_conditions);
+            });
+        }
+    }
+
+    #[test]
+    fn compact_import_relationships_keep_their_destination_table() {
+        let workspace = workspace(&[
+            ("leaf", "##! Callable data.\n## Copy a value.\nexport pure identity(value) { value }\n## Retained operations.\nexport let actions = {apply: identity}\n"),
+            ("bridge", "##! Forward callable data.\nuse leaf\n## Retained operations.\nexport let actions = leaf.actions\n"),
+        ], "use bridge\nassert bridge.actions.apply(7) == 7\n");
+        let records = SharedModuleRecords::default();
+        let prepare = || {
+            let checked = records.check_compact_root(&workspace.program, &workspace.sources, workspace.root, workspace.root_source);
+            assert!(checked.imports.iter().any(|import| matches!(import, CompactImport::Rebased(_))));
+            let compact = checked.into_compact();
+            assert!(compact.diagnostics.is_empty(), "{:?}", compact.diagnostics);
+            let call = *compact.bodies.scheme_callable_calls.iter().find(|(site, _)| site.role == crate::sema::schemes::InstantiationRole::Call).unwrap().1;
+            assert!(compact.scheme_callables.get(call).is_ok());
+            (compact, call)
+        };
+        let (first, first_call) = prepare();
+        let (second, second_call) = prepare();
+        assert_ne!(first_call, second_call);
+        assert!(first.scheme_callables.get(second_call).is_err());
+        assert!(second.scheme_callables.get(first_call).is_err());
     }
 
     #[test]

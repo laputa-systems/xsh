@@ -114,6 +114,14 @@ In the offline world plan, a four-worker prototype for per-package input fingerp
 
 At `e7cb93f4f`, sharing previously checked imports removed another 99.65 MB of allocation traffic on both the real catalog and world plan. The existing checks, all 92 names and the plan bytes were preserved. At `4cd0203bb`, `wc -l` counted stdin in bounded chunks. On 32 MiB of binary input, median peak RSS fell from 127,668 to 29,632 KiB when piped and from 127,680 to 27,612 KiB with file stdin. Commit `4cd0203bb` records the fresh-process pairs and independent newline oracle.
 
+At `9738ded5c`, dynamic module preparation projects imported checker facts
+directly from their owners. Compared with `be522cb98`, this removed 11.95 MB
+of allocation traffic from both catalog and world-plan execution. Catalog
+checking allocated 202.74 MB, down from 214.69 MB, for the same 105 fresh
+entry checks. On five matched Linux process pairs, median retired user
+instructions fell 2.98% for catalog and 1.04% for the world plan. The latter
+still produced the same 92-package plan bytes.
+
 At `ac823448b`, defers retain only mutable bindings visible at the capture point. On the 614-body PM help check, checker allocation traffic fell from 214.44 to 206.85 MB. The integrated Linux gate passed its checker, loader, bundle and defer cases. At `424bc56da`, 128 AWK array traversals following churn with 16 live keys allocated 16.88 MB, down from 97.94 MB before the sparse traversal change. All five ordinary rolling-report pairs favored the change, with a median CPU ratio of 0.839 and a range of 0.739–0.984.
 
 The signed-integer call plan at `ac776b906` reduced the registered 200,000-call helper's CPU to 45.1% of its prior cost (seven paired ratios, 41.2–45.9%). Helper/direct fell from 2.888× to 1.345×. The ordinary generic call did not share in that reduction. A 1.1× ratio at the same direct-form median would require saving roughly another 170 ns per call. Forced-frame, error, signal and proof checks are recorded with the implementation. Final distribution qualification remains open.
