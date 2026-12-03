@@ -39,3 +39,21 @@ test test_observers_preserve_the_entry_script_alias { |ctx|
   assert profiled == ordinary, profiled
   assert traced == ordinary, traced
 }
+
+test test_module_initializer_sees_the_invoking_script { |ctx|
+  let root = test.temp_dir(ctx, name: "dynamic-entry-path")?.resolve()?
+  fp"{root}/probe.xsh".write("##! Dynamic entry path probe.\n## The operand observed at initialization.\nexport let observed = process.script_path()?.display()")
+  fp"{root}/main.xsh".write(r"""type Probe = module { export let observed: Str }
+let entry = process.script_path()?
+let loaded = module.load(fp"{entry.parent}/probe.xsh")?.require(Probe)?
+print $loaded.observed
+""")
+  let alias = fp"{root}/alias"
+  alias.symlink(to: p"main.xsh")
+  let report = fp"{root}/report"
+  let expected = f"{alias}\n"
+  assert (run.text ${ctx.xsh_bin} $alias) == expected
+  assert (run.text "xsht" runtime-stats --json $report $alias) == expected
+  assert (run.text "xsht" profile --quiet --json $report $alias) == expected
+  assert (run.text "xsht" trace --trace-file $report $alias) == expected
+}
