@@ -68,6 +68,9 @@ class ProfileBenchTests(unittest.TestCase):
             path.write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError, 'call graph'):
                 profile_bench.profile_report(path, True)
+            path.write_text('{"format": "xsht-profile/1", "format": "xsht-profile/1"}')
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                profile_bench.profile_report(path, True)
             path.write_text('{')
             with self.assertRaisesRegex(ValueError, 'invalid profile'):
                 profile_bench.profile_report(path, True)

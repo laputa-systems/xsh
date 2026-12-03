@@ -71,6 +71,8 @@ def measure(xsh, workload, directory, *, timeout=60):
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except BaseException as exc:
+        if isinstance(exc, owned.SignalReceived):
+            signal.signal(exc.signum, signal.SIG_DFL)
         with owned.cleanup_window():
             cleanup = owned.terminate_process_group(process)
         if process.stdout is not None:
@@ -218,6 +220,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error('--repeats must be positive')
     cases = tuple(args.case or (tuple(f'core-{family}-{shape}' for family in ('wc', 'sort', 'awk') for shape in SHAPES) if args.comparators else CASES))
     if args.comparators:
+        if args.json:
+            write_json(args.json, {})
         result = run_comparators(str(args.xsh.resolve()), cases, args.repeats, (args.source_root or ROOT).resolve(),
                                  (lambda value: write_json(args.json, value)) if args.json else None, args.window_lock)
         print(json.dumps(result, indent=2))
@@ -241,6 +245,10 @@ def main(argv: list[str] | None = None) -> int:
 
 def cli(entry: Callable[[], int]) -> int:
     previous = owned.install_signal_handlers()
+    def cancel(signum: int, _frame: object) -> None:
+        raise owned.SignalReceived(signum)
+    for signum in (signal.SIGHUP, signal.SIGQUIT):
+        previous[signum] = signal.signal(signum, cancel)
     try:
         return entry()
     except (ValueError, OSError, RuntimeError) as error:
