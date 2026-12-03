@@ -97,9 +97,19 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
         let max = stage.worker.iter().map(|worker| worker.busy_ns).max().unwrap_or(0);
         Stage { span: location(sources, Some(stage.span)), file: loc.as_ref().map_or_else(String::new, |loc| loc.file.clone()), line: loc.map_or(0, |loc| loc.line), executions: stage.executions, items: stage.items, workers: stage.workers, worker: stage.worker.iter().map(|worker| Worker { items: worker.items, start_delay_ns: worker.start_delay_ns, setup_ns: worker.setup_ns, busy_ns: worker.busy_ns, wall_ns: worker.wall_ns, worker_alloc_peak_bytes: worker.worker_alloc_peak_bytes }).collect(), critical_ns: stage.critical_ns, imbalance: if busy == 0 { 1.0 } else { max as f64 * stage.worker.len() as f64 / busy as f64 }, parent_setup_ns: stage.parent_setup_ns, parent_spawn_ns: stage.parent_spawn_ns, parent_wait_ns: stage.parent_wait_ns, buffered_results: stage.buffered_results, buffered_bytes: stage.buffered_bytes, buffered_item_max_bytes: stage.buffered_item_max_bytes, input_bytes: stage.input_bytes }
     }).collect();
+    let root = profile.paths.len();
+    let mut dominant_child: Vec<Option<usize>> = vec![None; root + 1];
+    for (index, path) in profile.paths.iter().enumerate() {
+        if path.worker { continue; }
+        let parent = path.parent.map_or(root, |id| id as usize);
+        if dominant_child[parent].is_none_or(|old| profile.paths[old].inclusive_ns <= path.inclusive_ns) {
+            dominant_child[parent] = Some(index);
+        }
+    }
     let mut critical_path = Vec::new();
-    let mut parent = None;
-    while let Some((index, path)) = profile.paths.iter().enumerate().filter(|(_, path)| path.parent == parent && !path.worker).max_by_key(|(_, path)| path.inclusive_ns) {
+    let mut next = dominant_child[root];
+    while let Some(index) = next {
+        let path = &profile.paths[index];
         let site = &sites[path.site as usize];
         critical_path.push(CriticalSite { name: site.name.clone(), kind: site.kind.clone(), file: site.file.clone(), line: site.line, inclusive_ns: path.inclusive_ns });
         if let Some(stage) = profile.stages.iter().find(|stage| profile.sites[path.site as usize].key.call_site == Some(stage.span)) {
@@ -108,7 +118,7 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
             }
             break;
         }
-        parent = Some(index as u32);
+        next = dominant_child[index];
     }
     let report = Report { complete: profile.dropped == 0, execution_status: status, format: "xsht-profile/1", completeness: Completeness { mode: "attribution", overhead_ns_per_hook: overhead, dropped: profile.dropped, blocked_time_rule: "Evaluator host-call and parallel wait wall time; overlapping lifetimes are opaque.", opaque_regions }, sites, edges, stages, critical_path, critical_path_kind: "dominant-aggregate-stack", unobserved: vec!["entry-script preparation (see xsht runtime-stats)", "fused par-map/reduce workers", "external command internals", "cross-thread frees debit the freeing thread, not the allocating site", "per-worker critical path frames"] };
     if let Some(path) = options.json {
