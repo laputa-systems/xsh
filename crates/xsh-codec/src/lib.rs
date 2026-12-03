@@ -2,6 +2,8 @@
 //!
 //! Decoders validate trailers only when read to EOF. A budget checks
 //! cancellation between reads; the source must unblock its own pending reads.
+//! The default `full` feature enables all codecs. With default features off,
+//! gzip remains available and other codec constructors return `Unsupported`.
 
 mod budget;
 mod compression;

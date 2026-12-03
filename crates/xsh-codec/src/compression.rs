@@ -1,12 +1,18 @@
 use crate::error::{Error, Result};
+#[cfg(feature = "full")]
 use bzip2::Compression as Bzip2Level;
+#[cfg(feature = "full")]
 use bzip2::bufread::MultiBzDecoder;
+#[cfg(feature = "full")]
 use bzip2::write::BzEncoder;
 use flate2::Compression as GzipLevel;
 use flate2::bufread::MultiGzDecoder;
 use flate2::write::GzEncoder;
+#[cfg(feature = "full")]
 use liblzma::bufread::XzDecoder;
+#[cfg(feature = "full")]
 use liblzma::stream::{self, Stream};
+#[cfg(feature = "full")]
 use lzma_rust2::{LzmaOptions, LzmaReader, LzmaWriter, XzOptions, XzWriter};
 use std::io::{self, BufRead, Read, Write};
 
@@ -146,6 +152,10 @@ pub struct Encode {
 
 impl Encode {
     pub fn new(codec: Codec, level: Option<i64>) -> Result<Self> {
+        #[cfg(not(feature = "full"))]
+        if codec != Codec::Gzip {
+            return Err(Error::unsupported(format!("{} codec is not enabled", codec.name())));
+        }
         let level = level.unwrap_or(DEFAULT_LEVEL);
         let (low, high) = codec.level_range();
         if !(low..=high).contains(&level) {
@@ -185,10 +195,17 @@ pub struct Encoder<W: Write> {
 
 enum EncoderInner<W: Write> {
     Plain(W),
+    #[cfg(feature = "full")]
     Gzip(GzEncoder<W>),
+    #[cfg(not(feature = "full"))]
+    Gzip(Box<GzEncoder<W>>),
+    #[cfg(feature = "full")]
     Bzip2(BzEncoder<W>),
+    #[cfg(feature = "full")]
     Xz(Box<XzWriter<W>>),
+    #[cfg(feature = "full")]
     Lzma(Box<LzmaWriter<W>>),
+    #[cfg(feature = "full")]
     Zstd(zstd::stream::write::Encoder<'static, W>),
 }
 
@@ -207,13 +224,19 @@ impl<W: Write> Encoder<W> {
                 if let Some(header) = &encode.gzip_header {
                     builder = builder.filename(header.name.clone()).mtime(header.mtime);
                 }
-                EncoderInner::Gzip(builder.write(sink, level))
+                let encoder = builder.write(sink, level);
+                #[cfg(not(feature = "full"))]
+                let encoder = Box::new(encoder);
+                EncoderInner::Gzip(encoder)
             }
+            #[cfg(feature = "full")]
             Codec::Bzip2 => EncoderInner::Bzip2(BzEncoder::new(sink, Bzip2Level::new(level as u32))),
+            #[cfg(feature = "full")]
             Codec::Xz => EncoderInner::Xz(Box::new(
                 XzWriter::new(sink, XzOptions::with_preset(level as u32))
                     .map_err(|error| Error::from_host(&error))?,
             )),
+            #[cfg(feature = "full")]
             Codec::Lzma => EncoderInner::Lzma(Box::new(
                 LzmaWriter::new_use_header(
                     sink,
@@ -222,6 +245,7 @@ impl<W: Write> Encoder<W> {
                 )
                 .map_err(|error| Error::from_host(&error))?,
             )),
+            #[cfg(feature = "full")]
             Codec::Zstd => {
                 let mut encoder = zstd::stream::write::Encoder::new(sink, level)
                     .map_err(|error| Error::from_host(&error))?;
@@ -230,6 +254,8 @@ impl<W: Write> Encoder<W> {
                     .map_err(|error| Error::from_host(&error))?;
                 EncoderInner::Zstd(encoder)
             }
+            #[cfg(not(feature = "full"))]
+            codec => return Err(Error::unsupported(format!("{} codec is not enabled", codec.name()))),
         };
         Ok(Self { inner })
     }
@@ -238,9 +264,13 @@ impl<W: Write> Encoder<W> {
         let finished = match self.inner {
             EncoderInner::Plain(mut sink) => sink.flush().map(|()| sink),
             EncoderInner::Gzip(encoder) => encoder.finish(),
+            #[cfg(feature = "full")]
             EncoderInner::Bzip2(encoder) => encoder.finish(),
+            #[cfg(feature = "full")]
             EncoderInner::Xz(encoder) => encoder.finish(),
+            #[cfg(feature = "full")]
             EncoderInner::Lzma(encoder) => encoder.finish(),
+            #[cfg(feature = "full")]
             EncoderInner::Zstd(encoder) => encoder.finish(),
         };
         finished.map_err(|error| Error::from_host(&error).with_context("finishing compression"))
@@ -252,9 +282,13 @@ impl<W: Write> Write for Encoder<W> {
         match &mut self.inner {
             EncoderInner::Plain(writer) => writer.write(buffer),
             EncoderInner::Gzip(writer) => writer.write(buffer),
+            #[cfg(feature = "full")]
             EncoderInner::Bzip2(writer) => writer.write(buffer),
+            #[cfg(feature = "full")]
             EncoderInner::Xz(writer) => writer.write(buffer),
+            #[cfg(feature = "full")]
             EncoderInner::Lzma(writer) => writer.write(buffer),
+            #[cfg(feature = "full")]
             EncoderInner::Zstd(writer) => writer.write(buffer),
         }
     }
@@ -263,9 +297,13 @@ impl<W: Write> Write for Encoder<W> {
         match &mut self.inner {
             EncoderInner::Plain(writer) => writer.flush(),
             EncoderInner::Gzip(writer) => writer.flush(),
+            #[cfg(feature = "full")]
             EncoderInner::Bzip2(writer) => writer.flush(),
+            #[cfg(feature = "full")]
             EncoderInner::Xz(writer) => writer.flush(),
+            #[cfg(feature = "full")]
             EncoderInner::Lzma(writer) => writer.flush(),
+            #[cfg(feature = "full")]
             EncoderInner::Zstd(writer) => writer.flush(),
         }
     }
@@ -311,9 +349,13 @@ pub fn decoder_with_mtime<R: BufRead + Send + 'static>(
 
 enum Decoder<R: BufRead> {
     Gzip(MultiGzDecoder<R>),
+    #[cfg(feature = "full")]
     Bzip2(MultiBzDecoder<R>),
+    #[cfg(feature = "full")]
     Xz(XzWorkspaceDecoder<R>),
+    #[cfg(feature = "full")]
     Lzma(LzmaReader<R>),
+    #[cfg(feature = "full")]
     Zstd(zstd::stream::read::Decoder<'static, R>),
 }
 
@@ -321,9 +363,13 @@ impl<R: BufRead> Read for Decoder<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Gzip(reader) => reader.read(buffer),
+            #[cfg(feature = "full")]
             Self::Bzip2(reader) => reader.read(buffer),
+            #[cfg(feature = "full")]
             Self::Xz(reader) => reader.read(buffer),
+            #[cfg(feature = "full")]
             Self::Lzma(reader) => reader.read(buffer),
+            #[cfg(feature = "full")]
             Self::Zstd(reader) => reader.read(buffer),
         }
     }
@@ -332,10 +378,14 @@ impl<R: BufRead> Read for Decoder<R> {
 fn make_decoder<R: BufRead>(
     codec: Codec,
     reader: R,
-    workspace_bytes: u64,
+    _workspace_bytes: u64,
 ) -> Result<(Decoder<R>, Option<u32>)> {
+    #[cfg(feature = "full")]
     let host = |error: io::Error| Error::from_read(&error);
+    #[cfg(feature = "full")]
     let mut mtime = None;
+    #[cfg(not(feature = "full"))]
+    let mtime;
     let decoder = match codec {
         Codec::Gzip => {
             let decoder = MultiGzDecoder::new(reader);
@@ -345,22 +395,28 @@ fn make_decoder<R: BufRead>(
                 .filter(|time| *time != 0);
             Decoder::Gzip(decoder)
         }
+        #[cfg(feature = "full")]
         Codec::Bzip2 => Decoder::Bzip2(MultiBzDecoder::new(reader)),
+        #[cfg(feature = "full")]
         Codec::Xz => {
-            let stream = Stream::new_stream_decoder(workspace_bytes, stream::CONCATENATED | stream::TELL_UNSUPPORTED_CHECK)
+            let stream = Stream::new_stream_decoder(_workspace_bytes, stream::CONCATENATED | stream::TELL_UNSUPPORTED_CHECK)
                 .map_err(|error| Error::from_read(&error.into()))?;
             Decoder::Xz(XzWorkspaceDecoder(XzDecoder::new_stream(SourceReader(reader), stream)))
         },
+        #[cfg(feature = "full")]
         Codec::Lzma => {
-            let limit = u32::try_from(workspace_bytes / 1024).unwrap_or(u32::MAX);
+            let limit = u32::try_from(_workspace_bytes / 1024).unwrap_or(u32::MAX);
             Decoder::Lzma(LzmaReader::new_mem_limit(reader, limit, None).map_err(host)?)
         }
+        #[cfg(feature = "full")]
         Codec::Zstd => {
             let mut decoder = zstd::stream::read::Decoder::with_buffer(reader).map_err(host)?;
-            let window_log = (u64::BITS - 1 - workspace_bytes.max(1).leading_zeros()).min(27);
+            let window_log = (u64::BITS - 1 - _workspace_bytes.max(1).leading_zeros()).min(27);
             decoder.window_log_max(window_log).map_err(host)?;
             Decoder::Zstd(decoder)
         }
+        #[cfg(not(feature = "full"))]
+        other => return Err(Error::unsupported(format!("{} codec is not enabled", other.name()))),
     };
     Ok((decoder, mtime))
 }
@@ -372,25 +428,31 @@ pub fn gzip_header_name<R: BufRead>(reader: R) -> Option<Option<Vec<u8>>> {
         .map(|header| header.filename().map(<[u8]>::to_vec))
 }
 
+#[cfg(feature = "full")]
 struct SourceReader<R>(R);
 
+#[cfg(feature = "full")]
 #[derive(Debug)]
 struct SourceError(io::Error);
 
+#[cfg(feature = "full")]
 impl std::fmt::Display for SourceError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(formatter)
     }
 }
 
+#[cfg(feature = "full")]
 impl std::error::Error for SourceError {}
 
+#[cfg(feature = "full")]
 impl<R: Read> Read for SourceReader<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.0.read(buffer).map_err(|error| io::Error::new(error.kind(), SourceError(error)))
     }
 }
 
+#[cfg(feature = "full")]
 impl<R: BufRead> BufRead for SourceReader<R> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         self.0.fill_buf().map_err(|error| io::Error::new(error.kind(), SourceError(error)))
@@ -401,8 +463,10 @@ impl<R: BufRead> BufRead for SourceReader<R> {
     }
 }
 
+#[cfg(feature = "full")]
 struct XzWorkspaceDecoder<R>(XzDecoder<SourceReader<R>>);
 
+#[cfg(feature = "full")]
 impl<R: BufRead> Read for XzWorkspaceDecoder<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.0.read(buffer).map_err(|error| {
@@ -419,7 +483,7 @@ impl<R: BufRead> Read for XzWorkspaceDecoder<R> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full"))]
 mod tests {
     use super::*;
 
