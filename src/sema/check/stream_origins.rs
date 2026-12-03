@@ -142,9 +142,10 @@ impl StreamOriginSummaries {
         self.loops.extend(other.loops);
     }
 
-    pub(super) fn append(&mut self, other: &mut Self) {
-        self.declarations.append(&mut other.declarations);
-        self.loops.append(&mut other.loops);
+    pub(super) fn publish(&self, destination: &mut Self) {
+        use super::PublishFacts;
+        self.declarations.publish(&mut destination.declarations);
+        self.loops.publish(&mut destination.loops);
     }
 
     pub(super) fn reject_declarations(&mut self, rejected: &BTreeSet<EffectDeclarationId>) {
