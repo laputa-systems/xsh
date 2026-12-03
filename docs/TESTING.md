@@ -14,6 +14,10 @@ the archive before relying on an updated `Cargo.lock`.
 
 ## Performance baseline
 
+Core text comparisons depend on the native tool implementation as well as the
+input size. Keep the native and Python comparator results beside XSH results
+when comparing these workloads; no single comparator represents every host.
+
 The profile portfolio compares ordinary and instrumented execution per case.
 Profile overhead varies with the workload, and contention can make individual
 pairs inconclusive. A complete report can have no user-call attribution when
