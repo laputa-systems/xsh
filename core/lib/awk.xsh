@@ -1196,7 +1196,7 @@ pure parse_format(format: Str, start: Int, values: List[Scalar], argument: Int) 
   if code not in ["s", "c", "d", "i", "o", "u", "x", "X", "f", "F", "e", "E", "g", "G", "a", "A", "%"] {
     # A character that is not a conversion (UTF-8 aware) is taken whole.
     let tail = format.byte_slice(at)
-    let shown = tail.split("")[0]
+    let shown = tail[..1]
     return Ok({format: null, at: at + shown.byte_len(), argument: arg, literal: "%" + format.byte_slice(start, length: at - start) + shown})
   }
   if spec.width > 1000000 or (spec.precision ?? 0) > 1000000 { return Err(runtime("printf width or precision exceeds limit")) }
@@ -1217,13 +1217,13 @@ pure formatted(value: Scalar, spec: Format, conversion: Str) -> Result[Str] {
   var prefix = ""
   if code == "s" {
     result = scalar_text(value, conversion)?
-    if spec.precision != null and result.count_chars() > spec.precision { result = result.split("")[0..spec.precision].join("") }
+    if spec.precision != null { result = result[..spec.precision] }
   } else if code == "c" {
     if numeric(value) {
       result = utf8_char(integer(number(value)?)?)
     } else {
       let content = scalar_text(value, conversion)?
-      result = if content.is_empty() { "\0" } else { content.split("")[0] }
+      result = if content.is_empty() { "\0" } else { content[..1] }
     }
   } else {
     let n = number(value)?
@@ -3005,7 +3005,7 @@ pure shown_name(variable_name: Str) -> Str { if variable_name.starts_with("\u{1}
 # The record separator; only its first character counts outside GNU awk's own dialect.
 pure record_separator(globals: Map[Scalar], mode: Int) -> Result[Str] {
   let text = plain_text(globals.get("RS") ?? Empty)?
-  return Ok(text.split("")[0]) when mode != 0 and text.count_chars() > 1
+  return Ok(text[..1]) when mode != 0
   Ok(text)
 }
 pure fold_case(globals: Map[Scalar]) -> Bool {
@@ -3107,15 +3107,17 @@ pure parse_field_widths(spec: Str) -> Result[List[FieldWidth]] {
 }
 # The fields of a record cut at fixed character positions.
 pure cut_fields(record: Str, widths: List[FieldWidth]) -> Result[List[Str]] {
-  let characters = record.split("")
+  let size = record.count_chars()
+  let bytewise = size == record.byte_len()
+  let characters = if bytewise { [] } else { record.split("") }
   var at = 0
   let fields: List[Str] = collect {
     for designator in widths {
       at += designator.skip
-      break when at >= characters.len()
-      let available = characters.len() - at
+      break when at >= size
+      let available = size - at
       let take = if designator.width < 0 or designator.width > available { available } else { designator.width }
-      yield characters[at..at + take].join("")
+      yield if bytewise { record.byte_slice(at, length: take) } else { characters[at..at + take].join("") }
       at += take
     }
   }
@@ -4508,9 +4510,8 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
           } else if builtin_name == "substr" {
             if count < 2 or count > 3 { Err(fatal_error("substr: wrong number of arguments"))? }
             let content = scalar_text(values[0], conversion)?
-            let pieces = content.split("")
             let given = number(values[1])? |> truncate(_)
-            let size = pieces.len()
+            let size = content.count_chars()
             let first = if is_nan(given) or given < 1.0 { 0 } else if given > size.float() { size } else { integer(given - 1.0)? }
             var length = size
             if count == 3 {
@@ -4518,7 +4519,8 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
               length = if is_nan(wanted) or wanted < 0.0 { 0 } else if wanted > size.float() { size } else { integer(wanted)? }
             }
             let end = if first + length > size { size } else { first + length }
-            result = String(pieces[first..end].join(""))
+            # An AWK array can keep this substring after the input record is gone.
+            result = String(if first == 0 and end == size { content } else { content[first..end].byte_slice(0) })
           } else if builtin_name == "index" {
             if count != 2 { Err(fatal_error("index: wrong number of arguments"))? }
             var content = scalar_text(values[0], conversion)?
