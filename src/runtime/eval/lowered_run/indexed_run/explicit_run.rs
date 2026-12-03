@@ -6163,7 +6163,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         };
         self.publish_caller_bindings(index, span)?;
         self.check_call_depth(plan.function, span)?;
-        self.evaluator.lowered_capture_values(&plan.header, span)?;
+        self.evaluator.validate_unused_scalar_captures(&plan.header, span)?;
         self.observe_call_enter(plan.function, CallableKind::Pure, caller.sources(), plan.definition_span, span);
         let scope_id = self.evaluator.enter_owned_host_scope();
         let namespace = self.evaluator.retain_call_binding_namespace(caller.program().binding_namespace());
