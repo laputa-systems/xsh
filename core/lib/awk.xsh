@@ -1985,6 +1985,28 @@ pure scan_record(text: Str, position: Int, separator: Str, done: Bool, ignore_ca
   Ok({kind: 1, content: rest, next: size, terminator: ""})
 }
 type Read = {reader: Reader, record: Str?, terminator: Str}
+proc finish_literal_record(source: Reader, separator: Str) -> Result[Read] {
+  var r = source
+  var terminator = ""
+  let pieces: List[Str] = collect {
+    yield r.text.byte_slice(r.at)
+    loop {
+      r.text = ""
+      r.at = 0
+      r = fill(r)?
+      if let at = r.text.find(separator) {
+        yield r.text.byte_slice(0, length: at)
+        r.at = at + separator.byte_len()
+        terminator = separator
+        break
+      }
+      yield r.text
+      break when r.done
+    }
+  }
+  if terminator.is_empty() { r.at = r.text.byte_len() }
+  Ok({reader: r, record: pieces.join(""), terminator: terminator})
+}
 proc read_record(source: Reader, separator: Str, ignore_case: Bool) -> Result[Read] {
   var r = source
   loop {
@@ -1994,6 +2016,9 @@ proc read_record(source: Reader, separator: Str, ignore_case: Bool) -> Result[Re
       return Ok({reader: r, record: scanned.content, terminator: scanned.terminator})
     }
     return Ok({reader: r, record: null, terminator: ""}) when scanned.kind == 2
+    if r.at < r.text.byte_len() and ! ignore_case and separator.count_chars() == 1 {
+      return finish_literal_record(r, separator)
+    }
     r = fill(r)?
   }
 }
