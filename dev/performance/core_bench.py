@@ -164,10 +164,29 @@ def comparators(case: Workload, xsh: str) -> dict[str, Command]:
                           (sys.executable, '-B', str(ROOT / 'dev/performance/core_reference.py'), family, case.arguments[-1])),
     }
     if family == 'awk':
-        direct_script = case.script.parents[1] / 'dev/performance/fixtures/core-cases/direct-aggregate.xsh'
+        direct_script = ROOT / 'dev/performance/fixtures/core-cases/direct-aggregate.xsh'
         commands['xsh_direct'] = Command(case.name, case.expected_stdout,
                                          (xsh, str(direct_script), '--', case.arguments[-1]))
     return commands
+
+
+def native_identity(executable: str, family: str) -> str:
+    resolved = str(Path(executable).resolve())
+    if family != 'awk':
+        return resolved
+    for arguments in (('--version',), ('-W', 'version')):
+        try:
+            _, probe = execute('', Command('native-version', b'', (resolved, *arguments)), Path.cwd(), timeout=5)
+        except ValueError:
+            continue
+        output = (probe.stdout + probe.stderr).decode('utf-8', errors='replace')
+        lines = [line.strip() for line in output.splitlines() if line.strip()]
+        identity = next((line for line in lines if any(signature in line for signature in ('BusyBox v', 'GNU Awk ', 'mawk '))), '')
+        if not identity:
+            identity = next((line for line in lines if not line.lower().startswith(('awk:', 'usage:'))), '')
+        if probe.returncode == 0 and identity:
+            return f'{resolved} ({identity})'
+    return resolved
 
 
 def run_comparators(xsh: str, cases: tuple[str, ...], repeats: int, source_root: Path = ROOT,
@@ -191,19 +210,27 @@ def run_comparators(xsh: str, cases: tuple[str, ...], repeats: int, source_root:
                     keys.reverse()
                 for key in keys:
                     samples[key].append(measure(xsh, commands[key], directory, window_lock=window_lock))
-            result[name] = {
+            ratios = {key: {metric: describe([getattr(xsh_row, metric) / getattr(other, metric)
+                for xsh_row, other in zip(samples['xsh'], rows, strict=True)]) for metric in ('wall', 'cpu')}
+                for key, rows in samples.items() if key != 'xsh'}
+            row = {
                 'commands': {key: list(command.arguments) for key, command in commands.items()},
                 'executables': {key: str(Path(command.arguments[0]).resolve()) for key, command in commands.items()},
+                'native_identity': native_identity(commands['native'].arguments[0], case.name.split('-')[1]),
                 'python_version': sys.version,
                 'environment': {name: os.environ.get(name) for name in ('LC_ALL', 'LC_CTYPE', 'LANG')},
                 'first': {key: {'wall': row.wall, 'cpu': row.cpu} for key, row in first.items()},
                 'samples': {key: [{'wall': row.wall, 'cpu': row.cpu} for row in rows] for key, rows in samples.items()},
                 'summary': {key: {'wall': describe([row.wall for row in rows]),
                                   'cpu': describe([row.cpu for row in rows])} for key, rows in samples.items()},
-                'xsh_to_comparator_ratio': {key: {metric: describe([getattr(xsh_row, metric) / getattr(other, metric)
-                    for xsh_row, other in zip(samples['xsh'], rows, strict=True)]) for metric in ('wall', 'cpu')}
-                    for key, rows in samples.items() if key != 'xsh'},
+                'xsh_to_comparator_ratio': ratios,
             }
+            if 'xsh_direct' in samples:
+                row['xsh_direct_to_python_ratio'] = {
+                    metric: describe([getattr(direct, metric) / getattr(python, metric)
+                        for direct, python in zip(samples['xsh_direct'], samples['python'], strict=True)])
+                    for metric in ('wall', 'cpu')}
+            result[name] = row
             if on_result is not None:
                 on_result(result)
     return result
