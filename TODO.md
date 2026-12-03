@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 208
+Next: 209
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -63,5 +63,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** Dynamic contracts can specialize nested generalized pure functions and procedures, including imported qualified targets. The owner verifies guard-call bindings and procedure effect bounds. Forwarded callbacks retain their supplying program. Generalized pure callbacks now specialize against retained parameter and return schemas. Generalized procedures still need owner-authenticated specialization for those schemas.
 - **Recommendation:** Extend owner-authenticated specialization to the remaining callable kinds and guard calls. Verify substitutions, signatures, operations, guards and layouts against the owning program, and retain the correct module generation.
 - **Fix with:** error-model, lifecycle-concurrency
+- **Effort:** M
+
+### XSH-208 · P3 · Accept assertions on dynamic procedure results
+
+- **Area:** Indexed IR producer verification
+- **Where:** src/runtime/eval/indexed/full/verify_schemes/producers.rs
+- **Problem:** At dc4372f6b, a valid script fails with compact.indexed-build: ground callable has no executable function target. The module exports `proc callback(value) [time] { let _ = time.now(); return Ok(value) }` inside `export let callbacks = {run: callback}`. The caller declares `type Callbacks = {run: proc(value: Str) -> Result[Str, Error]}` and `type Plugin = module { export let callbacks: Callbacks }`, loads and requires Plugin, binds `let result = plugin.callbacks.run("ok")?`, then runs `assert result == "ok"`. Replacing the assertion with `print $result` prints ok. This needs no retained schema.
+- **Recommendation:** Repair producer tracing for the valid assertion while retaining rejection of unauthenticated callable targets; add positive and negative regression coverage.
+- **Fix with:** root-cause
 - **Effort:** M
 
