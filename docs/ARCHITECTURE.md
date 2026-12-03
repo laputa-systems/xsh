@@ -1444,7 +1444,10 @@ command operands and checks command options against canonical registry contracts
 
 Indexed IDs refer to program-owned tables. `SymbolOwner` owns dynamic names.
 The installed program retains its source map, but not the CST, arena program,
-or checker output.
+or checker output. Source snapshots share immutable file text and line indices.
+After verification, dynamic module preparation releases its compact checker body
+tables. The module cache keeps the signatures, schemes and contracts needed to
+bind exported values.
 
 `src/stdlib.rs` embeds script-backed standard modules at build time, so an
 installed XSH does not read a stdlib tree at runtime. The loader selects modules

@@ -8359,23 +8359,6 @@ impl Evaluator {
         self.module_export_signatures.get(&function)
     }
 
-    /// Record a module export's signature (from the compact declaration probe)
-    /// so contract validation can compare against it later.
-    pub(super) fn record_module_export_signature(
-        &mut self,
-        function: crate::runtime::value::FunctionName,
-        kind: CallableKind,
-        sig: &crate::sema::check::CompactFunctionSig,
-    ) {
-        let sig = CallableType {
-            params: sig.params.clone(),
-            return_ty: Box::new(sig.return_ty.clone()),
-            effects: crate::sema::types::CallableEffects::from_clause(sig.effects.clone()),
-        };
-        Arc::make_mut(&mut self.module_export_signatures)
-            .insert(function, ModuleExportSignature { kind, sig });
-    }
-
     /// Resolve a `PathValue` to the path handed to the kernel. A relative
     /// path stays relative while the evaluator's working directory is the
     /// process's own, so the kernel sees exactly what the program wrote
