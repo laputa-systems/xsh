@@ -2980,7 +2980,10 @@ pure fold_case(globals: Map[Scalar]) -> Bool {
 # literals).
 pure split_fields(content: Str, separator: Str, regex_mode: Bool, ignore_case: Bool) -> Result[List[Str]] {
   return Ok([]) when content.is_empty()
-  if separator == " " and ! regex_mode { return Ok([piece for piece in content.replace("\n", with: " ").replace("\t", with: " ").split(" ") if ! piece.is_empty()]) }
+  if separator == " " and ! regex_mode {
+    return Ok(content.words()) unless rx"[\x0b-\x0d]|[^\x00-\x7f]".matches(content)
+    return Ok([piece for piece in content.replace("\n", with: " ").replace("\t", with: " ").split(" ") if ! piece.is_empty()])
+  }
   if separator.is_empty() and ! regex_mode { return Ok([piece for piece in content]) }
   if separator.count_chars() == 1 and ! regex_mode { return Ok(content.split(separator)) }
   var start = 0
