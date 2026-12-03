@@ -332,6 +332,10 @@ test test_wc_utf8_word_joiner_and_posix_whitespace { |ctx|
   let input = bytes.from_text("a\u{2060}b\u{2003}c")
   let result = wc_in(ctx, dir, ["-w"], input)?
   assert result.stdout == "3\n", result.stdout
+  let differing = bytes.from_text("a\u{85}b \u{a0} \u{2007} \u{202f} \u{2060} c")
+  assert wc_in(ctx, dir, ["-w"], differing)?.stdout == "2\n"
+  assert wc_in(ctx, dir, ["-w"], differing, {LC_ALL: "C.UTF-8", POSIXLY_CORRECT: "1"})?.stdout == "6\n"
+  assert wc_in(ctx, dir, ["-w"], b"a\x0bb\x0cc\x1cd", {LC_ALL: "C"})?.stdout == "3\n"
   assert wc_in(ctx, dir, ["-L"], bytes.from_text("a\u{2060}b"))?.stdout == "2\n"
   let strict = wc_in(ctx, dir, ["-w"], input, {LC_ALL: "C.UTF-8", POSIXLY_CORRECT: "1"})?
   assert strict.stdout == "2\n", strict.stdout
