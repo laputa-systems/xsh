@@ -30,7 +30,7 @@ def profile_report(path: Path, allow_empty: bool) -> dict[str, str | int]:
     if (not isinstance(report, dict) or report.get('format') != 'xsht-profile/1'
             or report.get('complete') is not True or type(report.get('execution_status')) is not int
             or report['execution_status'] != 0 or not isinstance(completeness, dict)
-            or type(completeness.get('dropped')) is not int or completeness['dropped'] != 0
+            or not m1.valid_drop_counts(completeness) or completeness['dropped'] != 0
             or completeness.get('mode') != 'attribution'
             or not isinstance(completeness.get('opaque_regions'), list)
             or not m1.valid_attribution(report)):

@@ -2070,6 +2070,7 @@ struct ProfileTestCritical { kind: String }
 struct ProfileTestCompleteness {
     overhead_ns_per_hook: u64,
     dropped: u64,
+    omitted_path_calls: u64,
     blocked_time_rule: String,
     opaque_regions: Vec<ProfileTestOpaque>,
 }
@@ -2097,6 +2098,7 @@ fn run_profile_fixture(name: &str) -> ProfileTestReport {
     assert!(String::from_utf8_lossy(&output.stdout).contains("profile: dominant aggregate stack"));
     assert!(report.complete);
     assert_eq!(report.completeness.dropped, 0);
+    assert_eq!(report.completeness.omitted_path_calls, 0);
     assert!(report.completeness.overhead_ns_per_hook > 0);
     assert!(report.completeness.blocked_time_rule.contains("overlapping"));
     report
@@ -2396,6 +2398,7 @@ fn profile_compare_rejects_unusable_collection_metadata() {
     for metadata in [
         r#""complete":false,"completeness":{"mode":"attribution","dropped":0,"overhead_ns_per_hook":1}"#,
         r#""complete":true,"completeness":{"mode":"attribution","dropped":1,"overhead_ns_per_hook":1}"#,
+        r#""complete":true,"completeness":{"mode":"attribution","dropped":0,"omitted_path_calls":1,"overhead_ns_per_hook":1}"#,
         r#""complete":true,"completeness":{"mode":"sampling","dropped":0,"overhead_ns_per_hook":1}"#,
         r#""completeness":{"overhead_ns_per_hook":1}"#,
     ] {
@@ -2468,6 +2471,30 @@ fn profile_compare_reports_ambiguous_and_material_unmatched_work() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(3), "{text}");
     assert!(text.contains("added") && text.contains("removed"), "{text}");
+}
+
+#[test]
+fn profile_path_limit_preserves_execution_and_marks_the_report_incomplete() {
+    let temp = cli_tempdir();
+    let script = temp.path().join("branch.xsh");
+    fs::write(&script, "pure branch(n: Int) -> Int {
+  if n == 0 { 1 } else { branch(n - 1) + branch(n - 1) }
+}
+print branch(15)
+").unwrap();
+    let json = temp.path().join("report.json");
+    let output = Command::new(test_bin!("xsht"))
+        .args(["profile", "--quiet", "--json"]).arg(&json).arg(&script).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"32768\n");
+    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
+    assert!(!report.complete);
+    assert_eq!(report.completeness.omitted_path_calls, 32768);
+    assert_eq!(report.completeness.dropped, report.completeness.omitted_path_calls);
+    assert_eq!(report.sites.iter().map(|site| site.calls).sum::<u64>(), 65536);
+    let compared = Command::new(test_bin!("xsht"))
+        .args(["profile", "--compare"]).arg(&json).arg(&json).output().unwrap();
+    assert_eq!(compared.status.code(), Some(3));
 }
 
 #[test]
