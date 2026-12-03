@@ -510,6 +510,7 @@ mod tests {
     }
 
     fn fixture_stream(socket: std::net::TcpStream) -> rustls::StreamOwned<rustls::ServerConnection, std::net::TcpStream> {
+        socket.set_nonblocking(false).unwrap();
         socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
         let config = rustls::ServerConfig::builder_with_provider(Arc::new(default_provider()))
