@@ -289,10 +289,13 @@ Boolean and record results, nested and higher-order helpers, local and imported
 generic functions with field and integer requirements, and sums on either side
 of the scalar plan's size limit. Repeat `--case NAME` to select pairs.
 `--window-lock PATH` serializes each pair with other campaign measurements.
-The JSON retains the individual samples, cumulative managed execution
-allocation counts and bytes, and peak live managed bytes. For observed routes,
-use `--routes` with an `xsht` that reports `scalar_plan_calls`. The separate
-profile run records total calls and scalar-plan entries at each callable site.
+Each JSON sample combines two executions of the same fixture. Plain `xsh`
+supplies process CPU and wall time. A separate `xsht runtime-stats` invocation
+supplies phase times, cumulative managed execution allocation counts and bytes,
+and peak live managed bytes. With `--routes`, a third invocation runs
+`xsht profile` once per formulation. It records total calls and observed
+scalar-plan entries at each callable site. This option requires an `xsht`
+that reports `scalar_plan_calls`.
 
 On 2026-11-24, a busy-host run ranked the execution ratios as follows. All
 rows remain unexplained; the ratios alone do not identify a cause.
