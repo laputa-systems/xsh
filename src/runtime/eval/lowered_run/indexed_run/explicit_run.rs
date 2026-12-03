@@ -6209,7 +6209,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.observe_call_return(plan.function, CallableKind::Pure, span);
         drop(namespace);
         self.evaluator.prune_binding_values();
-        self.refresh_caller_bindings(index, span)?;
+        // The scalar body cannot write its caller's slots. The root was
+        // published on entry, and a hook or scope write requires a refresh.
+        if !matches!(self.calls[index].owner, FrameOwner::Block { .. })
+            || self.evaluator.indexed_root_publication_pending()
+        {
+            self.refresh_caller_bindings(index, span)?;
+        }
         if let Err(error) = cleanup {
             if let FrameContinuation::UtilsCacheResult(state) = next {
                 self.evaluator.trace_lowered_utils_cache_result(state.span);

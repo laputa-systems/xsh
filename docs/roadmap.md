@@ -165,6 +165,8 @@ Updating an exclusively owned integer binding now requires one lookup. Across th
 
 At `6f78b42b2`, calling an integer helper 20,000 times with 128 command-line words allocated 14,033 execution bytes, down from 81,934,033. Fresh-process CPU fell 76% across six pairs (candidate/baseline range 0.193–0.320). With 16 words the reduction was 30%. A byte-oriented main using 128 arguments allocated 163.72 MB, down from 327.40 MB, and used 44% less CPU. The ordinary and forced-frame products preserved raw non-UTF-8 input, signal snapshots, checked errors and all 20,000 observed calls.
 
+At `47f62521c`, scalar calls reuse an already synchronized root snapshot. In a 4,096-call loop with 64 or 256 live root bindings, retired instructions fell 17.4% and 14.5%. Median process CPU fell 12.7% and 8.6% across six paired trials. The equivalent inline loop changed by less than 0.1% in retired instructions. The commit records the observed, forced-frame and signal checks.
+
 A separate four-worker experiment loaded the 92 package recipes concurrently. Across seven interleaved process pairs the median wall-time ratio was 0.368 (range 0.202–1.941), and median peak RSS rose from 100,720 to 129,788 KiB. A legal metapackage initializer that wrote a file followed by one that read it succeeded in the ordinary catalog and failed under parallel loading. Keep initialization ordered. Only independently verified preparation is eligible for concurrency, with live resolution and content checked at use.
 
 The dynamic import cache can reuse stale exports when a new, higher-priority
