@@ -43,6 +43,17 @@ class CoreCasesTests(unittest.TestCase):
     def prepare(self, name):
         return core_cases.prepare_case(name, fixtures=self.fixtures)
 
+    def test_text_comparators_match_the_shared_oracle(self):
+        for family in ('wc', 'sort', 'awk'):
+            case = self.prepare(f'core-{family}-small')
+            commands = core_bench.comparators(case, '/unused/xsh')
+            for name in ('native', 'python'):
+                with self.subTest(family=family, comparator=name):
+                    core_bench.measure('', commands[name], self.fixtures / case.name)
+            bad = core_bench.Command(case.name, b'wrong', commands['python'].arguments)
+            with self.assertRaisesRegex(ValueError, 'stdout differs'):
+                core_bench.measure('', bad, self.fixtures / case.name)
+
     def test_json_cases_count_and_validate_structured_records(self):
         for shape, count in (('small', 256), ('medium', 2048), ('large', 16384)):
             with self.subTest(shape=shape):
