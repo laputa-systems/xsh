@@ -7,7 +7,9 @@ Use `xsht --help` for the complete command reference and examples, or
 `xsht help COMMAND` for one command; the
 registry in `crates/xsht/src/commands.rs` owns that interface. The plain `xsh`
 runner rejects tracing flags. Script stdout and stderr stay undecorated;
-diagnostics go to stderr.
+diagnostics go to stderr. Scripts run by `xsht profile`, `xsht trace`, or
+`xsht runtime-stats` see their original script operand through
+`process.script_path()`, including a relative path or symlink alias.
 
 ## Configuration
 
