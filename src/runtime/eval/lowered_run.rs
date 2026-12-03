@@ -6460,7 +6460,7 @@ impl Evaluator {
                 lowered_result_ok(LoweredValue::Int(std::process::id() as i64))
             }
             callable; RuntimeOp::ProcessScriptPath if values.is_empty() => {
-                match process_module::script_path(span) {
+                match process_module::script_path(self.script_operand.as_deref(), span) {
                     Ok(path) => lowered_result_ok(LoweredValue::Path(path)),
                     Err(error) => lowered_result_err_value(error),
                 }
