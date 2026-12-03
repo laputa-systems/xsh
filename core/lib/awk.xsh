@@ -3637,7 +3637,7 @@ pure record_fields(record: Str, globals: Map[Scalar], mode: Int, separator: Str,
   } else {
     split_fields(record, separator, false, ignore_case)?
   }
-  Ok([text for text in pieces])
+  Ok([@pieces])
 }
 # Subscripts on the stack joined with SUBSEP.
 pure subscript_key(stack: List[Scalar], top: Int, count: Int, globals: Map[Scalar]) -> Result[Str] {
