@@ -1032,8 +1032,8 @@ pure parse(pieces: List[Piece], sandbox: Bool, mode: Int) -> Result[Program] {
 # comparison and truth semantics even when their spelling is a decimal number.
 # Positive and negative NaN print differently in GNU awk, so NaN carries its sign.
 enum Scalar { Empty, Numeric(Float), String(Str), Input(Str, Float?), Nan(Bool) }
-enum RecordField { RawField(Str), StoredField(Scalar) }
-const EMPTY_FIELD = StoredField(Input("", null))
+type RecordField = Union[Str, Scalar]
+const EMPTY_FIELD = Input("", null)
 
 pure decimal_end(content: Str) -> Int? {
   var at = 0
@@ -3133,8 +3133,8 @@ pure joined_fields(fields: List[RecordField], separator: Str, conversion: Str) -
   let pieces = collect {
     for field in fields {
       match field {
-        RawField(text) => yield text
-        StoredField(value) => yield scalar_text(value, conversion)?
+        text is Str => yield text
+        value is Scalar => yield scalar_text(value, conversion)?
       }
     }
   }
@@ -3599,7 +3599,7 @@ pure record_fields(record: Str, globals: Map[Scalar], mode: Int, separator: Str,
   } else {
     split_fields(record, separator, false, ignore_case)?
   }
-  Ok([RawField(text) for text in pieces])
+  Ok([text for text in pieces])
 }
 # Subscripts on the stack joined with SUBSEP.
 pure subscript_key(stack: List[Scalar], top: Int, count: Int, globals: Map[Scalar]) -> Result[Str] {
@@ -3656,8 +3656,8 @@ pure resolve_target(spot: Spot, stack: List[Scalar], top: Int, globals: Map[Scal
       if index < 0 or index > MAX_FIELD_INDEX { return Err(fatal_error(f"attempt to access field {index}")) }
       let current = if index == 0 { Input(record, null) } else {
         match fields.get(index - 1) ?? EMPTY_FIELD {
-          RawField(text) => input(text)?
-          StoredField(value) => value
+          text is Str => input(text)?
+          value is Scalar => value
         }
       }
       Ok({kind: 4, name: "", slot: index, key: "", used: 1, current: current})
@@ -3825,11 +3825,11 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
             result = input(record)?
           } else {
             match fields.get(index - 1) ?? EMPTY_FIELD {
-              RawField(text) => {
+              text is Str => {
                 result = input(text)?
-                fields[index - 1] = StoredField(result)
+                fields[index - 1] = result
               }
-              StoredField(value) => { result = value }
+              value is Scalar => { result = value }
             }
           }
           produced = true
@@ -4928,7 +4928,7 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
         } else if pending == 4 {
           if pending_slot < 0 or pending_slot > MAX_FIELD_INDEX { Err(fatal_error(f"attempt to access field {pending_slot}"))? }
           while fields.len() < pending_slot { fields += [EMPTY_FIELD] }
-          fields[pending_slot - 1] = StoredField(pending_value)
+          fields[pending_slot - 1] = pending_value
           record = joined_fields(fields, plain_text(globals.get("OFS") ?? Empty)?, plain_text(globals.get("CONVFMT") ?? Empty)?)?
           globals["NF"] = Numeric(fields.len().float())
         }
