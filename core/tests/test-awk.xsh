@@ -95,6 +95,27 @@ test test_awk_getline_reads_stdin_in_begin { |ctx|
   assert output.stdout == "got a\nrest b\n"
 }
 
+test test_awk_record_setup_follows_delayed_assignments { |ctx|
+  let first = test.temp_file(ctx, name: "space-fields", contents: b"1 2\n3 4\n")?
+  let second = test.temp_file(ctx, name: "comma-fields", contents: b"5,6\n7,8\n")?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""
+    BEGIN { ARGV[2]="FS=," }
+    {
+      print NR, NF, $2
+      if (NR==2) { getline; print NR, NF, $2 }
+    }
+  """ $first ignored $second
+  assert output == "1 2 2\n2 2 4\n3 2 6\n4 2 8\n"
+
+  let loop_output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""
+    {
+      print NF, $2
+      if (NR==1) { a[","]=1; for (FS in a) {} }
+    }
+  """ $first $second
+  assert loop_output == "2 2\n1 \n2 6\n2 8\n"
+}
+
 test test_awk_array_function_arguments_and_field_increment { |ctx|
   let input = test.temp_file(ctx, name: "numbers", contents: b"2 7\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""function fill(a) { a[1]=9 } { fill(values); print $1++, $1, values[1] }""" $input
