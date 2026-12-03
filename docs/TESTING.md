@@ -14,6 +14,11 @@ the archive before relying on an updated `Cargo.lock`.
 
 ## Performance baseline
 
+The profile portfolio compares ordinary and instrumented execution per case.
+Profile overhead varies with the workload, and contention can make individual
+pairs inconclusive. A complete report can have no user-call attribution when
+execution stays at top level, as with PM help and the spawn workload.
+
 ## Frozen baseline 2026-12-03 (integrated closeout)
 
 XSH revision `dc8e5710b5938c30f22f5f6a28546a954242b711`
