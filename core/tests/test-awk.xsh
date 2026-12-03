@@ -50,6 +50,27 @@ test test_awk_record_and_field_mutation { |ctx|
   assert output == "a:B:2\ny:2\n"
 }
 
+test test_awk_field_values_after_separator_and_record_changes { |ctx|
+  let input = test.temp_file(ctx, name: "fields", contents: b"001,keep,tail\n")?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- -F , -v "OFS=|" r"""
+    {
+      FS=":"
+      print typeof($1), $1+0, $1+0, NF
+      $2 += 7
+      print $0
+      NF=4
+      print "[" $0 "]"
+      $0="2:003"
+      print typeof($2), $1+$2, NF
+    }
+    END {
+      n=split("007,word", parts, ",")
+      print n, typeof(parts[1]), parts[1]+0, typeof(parts[2])
+    }
+  """ $input
+  assert output == "strnum|1|1|3\n001|7|tail\n[001|7|tail|]\nstrnum|5|2\n2|strnum|7|string\n"
+}
+
 test test_awk_range_next_and_file_counters { |ctx|
   let first = test.temp_file(ctx, name: "first", contents: b"skip\nstart\nend\n")?
   let second = test.temp_file(ctx, name: "second", contents: b"start\nend\n")?
