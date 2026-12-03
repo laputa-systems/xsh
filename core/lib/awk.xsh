@@ -2186,20 +2186,13 @@ type Subscripts = {keys: List[Str], seqs: List[Int]}
 # the live numbers when deletions have left most of that range empty.
 pure insertion_order(table: Table) -> Subscripts {
   if table.next / table.cells.len() >= 8 {
-    var by_seq: Map[Str] = {}
-    var live: List[Int] = []
-    for key in table.cells.keys() {
-      let seq = (table.cells.get(key) ?? Cell(Empty, 0)).seq
-      by_seq[f"{seq}"] = key
-      live += [seq]
-    }
-    let seqs = merge_integers(live)
-    return {keys: [by_seq[f"{seq}"] for seq in seqs], seqs: seqs}
+    let live = [{key: key, seq: table.cells[key].seq} for key in table.cells.keys()] |> sort-by .seq
+    return {keys: [item.key for item in live], seqs: [item.seq for item in live]}
   }
   var slots: List[Str] = ["" for _ in range(table.next)]
   var present: List[Bool] = [false for _ in range(table.next)]
   for key in table.cells.keys() {
-    let seq = (table.cells.get(key) ?? Cell(Empty, 0)).seq
+    let seq = table.cells[key].seq
     slots[seq] = key
     present[seq] = true
   }
