@@ -2400,6 +2400,17 @@ duplicate row, an out-of-domain operand and a malformed row, exit 101 with
 typed-scalar route, operand-order, UInt, frame-span and Duration arithmetic
 tests pass through `cargo dev gate`.
 
+The execution-only scalar call plan derives from verified call, slot, statement,
+and signed arithmetic rows. It accepts a ground pure call with supplied Int
+operands and a single arithmetic value or return. It checks any implicit
+script argument capture at call entry. Each operation uses the same checked
+arithmetic decision and operator span. The raw instruction protocol
+and its certificates stay the same. The plan keeps the ordinary callee
+interruption checkpoint, trace and coverage events, and error unwinding.
+Focused force-frame comparisons exercise those observations. The certificate
+theorems describe the exported artifact. They provide no refinement theorem
+for the Rust call plan.
+
 ## Build and check
 
 The [Lake config](lakefile.toml) keeps build and package output under the
