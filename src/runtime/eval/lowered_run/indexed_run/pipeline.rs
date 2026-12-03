@@ -89,7 +89,7 @@ impl Evaluator {
         span: Span,
     ) -> Result<Vec<LoweredValue>, RuntimeError> {
         let stage_start = self.profile.as_ref().map(|_| std::time::Instant::now());
-        self.profile_enter(crate::runtime::eval::SiteKind::Core, None, Some(span));
+        self.profile_enter(crate::runtime::eval::SiteKind::ParMap, None, Some(span));
         let worker_count = jobs.min(items.len()).max(1);
         let item_count = items.len();
         let input_bytes = if self.profile.is_some() {

@@ -1,10 +1,9 @@
 use super::{CliOutput, push_text, text_bytes};
 use std::fs;
-use xsh::diagnostic::DiagnosticRenderer;
 use xsh::execution::evaluator::Evaluator;
-use xsh::frontend::load::{entry_source_from_bytes, parse_load_entry_source_arena_only};
+use xsh::execution::script::RunOptions;
 use xsh::frontend::source::{SourceMap, Span};
-use xsh::trace::TracebackRenderer;
+use xsh::runtime_stats::run_script_with_profile;
 
 #[derive(Clone, Debug)]
 pub struct ProfileOptions {
@@ -58,38 +57,34 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
         if options.quiet { return failure("xsht profile: --quiet cannot be combined with --compare\n".into()); }
         return compare_profiles(base, new, *threshold, options.json.as_deref());
     }
-    let bytes = match fs::read(&options.script) { Ok(bytes) => bytes, Err(error) => return failure(format!("xsht profile: failed to read '{}': {error}\n", options.script)) };
-    let entry = entry_source_from_bytes(&options.script, bytes);
-    let source_id = entry.source_id;
-    if !entry.diagnostics.is_empty() { return failure(DiagnosticRenderer::new().render(&entry.diagnostics, &entry.sources)); }
-    let (sources, parsed) = parse_load_entry_source_arena_only(&options.script, entry, Vec::new());
-    if !parsed.diagnostics.is_empty() { return failure(DiagnosticRenderer::new().render(&parsed.diagnostics, &sources)); }
     xsh::mem_track::enable_tracking();
     xsh::mem_track::begin_stage();
     let overhead = Evaluator::profile_calibration_ns();
     xsh::mem_track::end_stage();
     xsh::mem_track::begin_worker_collection();
-    let output = Evaluator::new_with_sources(options.args, sources).with_profiling().eval(&parsed.arena, source_id);
+    let (output, observation) = run_script_with_profile(RunOptions {
+        script: options.script,
+        args: options.args.into_iter().map(Into::into).collect(),
+        coverage_trace_dir: None,
+    });
     let _ = xsh::mem_track::end_worker_collection();
-    let sources = &output.sources;
+    let status = output.status;
     let mut stderr = output.stderr;
-    if !output.diagnostics.is_empty() { push_text(&mut stderr, &DiagnosticRenderer::new().render(&output.diagnostics, sources)); }
-    let status = if let Some(traceback) = output.traceback { push_text(&mut stderr, &TracebackRenderer::new().render(&traceback, sources)); 3 } else { output.status };
-    let Some(profile) = output.profile else { return CliOutput { status, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None } };
+    let Some(observation) = observation else { return CliOutput { status, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None } };
+    let sources = &observation.sources;
+    let profile = observation.state;
     let mut sites = Vec::new();
     let mut edges = Vec::new();
     for (index, site) in profile.sites.iter().enumerate() {
         let span = site.key.definition.or(site.key.call_site);
         let loc = span.and_then(|span| sources.location(span.source_id, span.start()));
         let kind = site.key.kind.name();
-        let name = match site.key.kind {
-            xsh_kind if xsh_kind.phase_name().is_some() => xsh_kind.phase_name().unwrap().to_string(),
-            _ if site.key.function_name.is_some() => site.key.function_name.unwrap().as_str().as_str().to_string(),
-            _ => site.key.module.as_ref().map(|module| {
-                let path = std::path::Path::new(module.as_ref());
-                std::env::current_dir().ok().and_then(|cwd| path.strip_prefix(cwd).ok().map(|path| path.to_string_lossy().into_owned())).unwrap_or_else(|| module.to_string())
-            }).unwrap_or_else(|| site_name(sources, site.key.definition, site.key.call_site, kind)),
-        };
+        let name = site.key.kind.operation_name().or_else(|| {
+            site.key.function_name.map(|name| name.as_str().as_str().to_string())
+        }).or_else(|| site.key.module.as_ref().map(|module| {
+            let path = std::path::Path::new(module.as_ref());
+            std::env::current_dir().ok().and_then(|cwd| path.strip_prefix(cwd).ok().map(|path| path.to_string_lossy().into_owned())).unwrap_or_else(|| module.to_string())
+        })).unwrap_or_else(|| site_name(sources, site.key.definition, site.key.call_site, kind));
         sites.push(Site { kind: kind.to_string(), name, file: loc.as_ref().map_or_else(String::new, |loc| loc.file.clone()), line: loc.map_or(0, |loc| loc.line), definition_span: location(sources, site.key.definition), call_site_span: location(sources, site.key.call_site), calls: site.calls, inclusive_ns: site.inclusive_ns, exclusive_ns: site.exclusive_ns, blocked_ns: site.blocked_ns, alloc_count: site.alloc_count, alloc_bytes: site.alloc_bytes });
         for (&callee, &calls) in &site.children { edges.push(Edge { caller: index as u32, callee, calls }); }
     }
