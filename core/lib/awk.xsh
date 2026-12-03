@@ -1693,6 +1693,10 @@ pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: Lis
       }
     }
     let hits = regex.find_bytes(translated, subject, extended: true, ignore_case:)?
+    if first_nonempty {
+      for hit in hits { return Ok([{start: hit.start, end: hit.end}]) when hit.start < hit.end }
+      return Ok([])
+    }
     return Ok([{start: hit.start, end: hit.end} for hit in hits])
   }
   var offset = 0
@@ -1713,8 +1717,8 @@ pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: Lis
   Ok(found)
 }
 
-# All non-overlapping leftmost-longest matches of an awk regular expression,
-# as byte offsets into content.
+# Non-overlapping leftmost-longest matches as byte offsets into the original
+# text. Record splitting requests only the first nonempty match.
 pure rx_matches(pattern: Str, content: Str, ignore_case: Bool, first_nonempty: Bool = false) -> Result[List[Match]] {
   let bounds = split_boundaries(pattern)
   var no_marks = [false for _ in range(128)]
@@ -1985,8 +1989,7 @@ pure scan_record(text: Str, position: Int, separator: Str, done: Bool, ignore_ca
   }
   let rest = text.byte_slice(position)
   let hits = rx_matches(separator, rest, ignore_case, first_nonempty: true)?
-  for hit in hits {
-    continue when hit.end == hit.start
+  if let Ok(hit) = hits.get(0) {
     # A match that reaches the end of the buffered text might extend with more input.
     if hit.end >= rest.byte_len() and ! done { return Ok({kind: 0, content: "", next: position, terminator: ""}) }
     return Ok({kind: 1, content: rest.byte_slice(0, length: hit.start), next: position + hit.end, terminator: rest.byte_slice(hit.start, length: hit.end - hit.start)})
