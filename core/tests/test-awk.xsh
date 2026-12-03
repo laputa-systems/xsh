@@ -38,6 +38,20 @@ test test_awk_arrays_functions_and_loops { |ctx|
   assert output == "6 3 2\n"
 }
 
+test test_awk_array_subscripts_preserve_field_spelling_and_live_formats { |ctx|
+  let input = test.temp_file(ctx, name: "keys", contents: b"001\n1\n001\n")?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""
+    function put(tbl,k) { tbl[k]++; tbl["r",k]++ }
+    { put(a,$1) }
+    END {
+      CONVFMT="%.2f"; SUBSEP=":"; put(a,1.376)
+      CONVFMT="%.1f"; SUBSEP="|"; put(a,1.376)
+      print a["001"],a["1"],a["1.38"],a["1.4"],a["r:1.38"],a["r|1.4"]
+    }
+  """ $input
+  assert output == "2 1 1 1 1 1\n"
+}
+
 test test_awk_regex_substitution_and_printf { |ctx|
   let input = test.temp_file(ctx, name: "text", contents: b"apple 4\nbanana 2\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""/^a/ { gsub(/p/, "P", $1); printf "%s:%04d:%.2f\n", $1, $2, $2/3 }""" $input
@@ -69,6 +83,14 @@ test test_awk_field_values_after_separator_and_record_changes { |ctx|
     }
   """ $input
   assert output == "strnum|1|1|3\n001|7|tail\n[001|7|tail|]\nstrnum|5|2\n2|strnum|7|string\n"
+}
+
+test test_awk_space_fields_split_only_at_space_tab_and_newline { |ctx|
+  let input = test.temp_file(ctx, name: "spaces", contents: bytes.from_text(" x\ty\u{b}z\u{c}w\rA\u{a0}B \n  first  \t second   \n"))?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""
+    { count=split($0, parts, " "); printf "%d:%d|%s|%s|%s\n", NF, count, $1, $2, parts[2] }
+  """ $input
+  assert output == "2:2|x|y\u{b}z\u{c}w\rA\u{a0}B|y\u{b}z\u{c}w\rA\u{a0}B\n2:2|first|second|second\n"
 }
 
 test test_awk_range_next_and_file_counters { |ctx|

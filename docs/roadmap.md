@@ -132,6 +132,8 @@ still produced the same 92-package plan bytes.
 
 At `ac823448b`, defers retain only mutable bindings visible at the capture point. On the 614-body PM help check, checker allocation traffic fell from 214.44 to 206.85 MB. The integrated Linux gate passed its checker, loader, bundle and defer cases. At `424bc56da`, 128 AWK array traversals following churn with 16 live keys allocated 16.88 MB, down from 97.94 MB before the sparse traversal change. All five ordinary rolling-report pairs favored the change, with a median CPU ratio of 0.839 and a range of 0.739–0.984.
 
+The combined AWK changes at `52a52ad9b` preserved the registered 16,384-record output and reduced allocation traffic in `run_machine` from 2.387 GB to 2.035 GB. The same 32,768 assignment-target lookups allocated 180.85 MB, down from 476.68 MB. Five paired whole-process CPU ratios ranged from 0.840 to 0.937 with a median of 0.912 on a busy host. On a separate 512-record, 64-column input, default whitespace splitting alone reduced allocation traffic from 68.12 MB to 4.13 MB. Commits `c663c4336` and `4f8f6baac` give the fixtures, formatting and separator controls.
+
 The signed-integer call plan at `ac776b906` reduced the registered 200,000-call helper's CPU to 45.1% of its prior cost (seven paired ratios, 41.2–45.9%). Helper/direct fell from 2.888× to 1.345×. The ordinary generic call did not share in that reduction. A 1.1× ratio at the same direct-form median would require saving roughly another 170 ns per call. Forced-frame, error, signal and proof checks are recorded with the implementation. Final distribution qualification remains open.
 
 In `0e60e8eca`, a generic projection whose verified arguments and return are
