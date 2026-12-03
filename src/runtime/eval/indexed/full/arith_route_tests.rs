@@ -466,6 +466,12 @@ fn assert_route_in(form: Form, operation: &Operation, program: &FullProgram, sco
         Form::Constant => typed == 0 && expression == 0,
     };
     assert!(shape, "{form:?} {:?}: IntBinary {typed}, ExprBinary {expression}\n{source}", operation.op);
+    if expression != 0 {
+        let marks = program.store.in_place.get().expect("verification installs marks");
+        assert!(scope.iter().filter(|&&instruction| {
+            program.store.tags[instruction] == FullTag::ExprBinary && row_op(program, instruction) == operation.op
+        }).all(|&instruction| marks[instruction]), "{form:?} {:?} should run in place\n{source}", operation.op);
+    }
 }
 
 fn evaluate(source: &str, force_frames: bool) -> crate::runtime::eval::EvalOutput {

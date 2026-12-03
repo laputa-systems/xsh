@@ -99,6 +99,20 @@ pure literal_operand(op: Str, operand: Str) -> Str {
   operand
 }
 
+test test_int_return_evaluates_left_before_right { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""pure compute(left: Int, right: Int) -> Int {
+  left * 2 + 1 / right
+}
+print ${compute(9223372036854775807, 0)}
+""",
+    status: 3,
+    stderr: ["err: integer-overflow: integer overflow", ":2:3"],
+  )?
+  assert output.stdout == "", output.stdout
+}
+
 test test_int_routes_report_each_failure_at_its_operator { |ctx|
   for failure in [
     {op: "+", left: "9223372036854775807", right: "1", code: "integer-overflow", message: "integer overflow"},
