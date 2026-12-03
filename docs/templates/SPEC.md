@@ -1129,17 +1129,19 @@ while the module and its imports are unchanged on disk, and reloads it once
 they change. Previously returned exports keep the code and captured values of
 the version that produced them.
 At `.require`, the owning module checks callable values nested in exported
-records, lists, or maps against the full callable signature. A generalized
-pure function or procedure can satisfy a concrete contract when its owner
-verifies the instantiation, including optional-value branches of helpers it
-calls. A procedure's declared or inferred effects must fit the contract.
+records, lists, maps and either arm of a `Result` against the full callable
+signature. A generalized pure function or procedure can satisfy a concrete
+contract when its owner verifies the instantiation, including optional-value
+branches of helpers it calls. A procedure's declared or inferred effects must fit the contract.
 Imported and forwarded callables keep the code and captures of the generation
 that supplied them.
 
 A scalar annotation such as `Str` can appear on the parameters or return
 of a nested generalized callable. Its concrete callable signature carries
-the complete scalar type. A callable with additional schema requirements
-on its parameters or return still needs a checked instance before export.
+the complete scalar type. A generalized pure or procedure callback may also
+use retained schemas in its parameters or return when its checked instance
+matches the contract's schema declarations and type arguments. Ordinary
+structural schemas remain assignable by their fields.
 
 A failed `.require(Contract)` on a module reports every violation in one
 error, not only the first. Its message names each missing required export
@@ -4095,8 +4097,10 @@ A proc may declare an effect clause between its parameters and its return type:
 
 A clause, including `[]`, is a checked upper bound: the body and every callee
 must stay within it, or the checker reports `check.effect-violation` with the
-call chain. `print` and `eprint` need no effect. Pure functions satisfy any
-bound.
+call chain. When a callee declares an effect, its promise is sufficient to
+explain the requirement. For inferred local calls the chain can continue to
+the declaration that requires it. `print` and `eprint` need no effect. Pure
+functions satisfy any bound.
 
 The file-backed operations `bytes.resize`, `bytes.read_at`, `bytes.write_at`,
 `bytes.zero_at`, `bytes.copy`, and `bytes.copy_file` require `fs`. Operations
