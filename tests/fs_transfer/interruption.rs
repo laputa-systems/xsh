@@ -291,7 +291,7 @@ fn wait_ready(child: &mut Child, boundary: Boundary) {
             0,
             "child ended before {boundary:?}"
         );
-        if line.trim() == "ready" {
+        if line.split_whitespace().last() == Some("ready") {
             return;
         }
         line.clear();
