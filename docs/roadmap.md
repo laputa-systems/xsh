@@ -61,6 +61,8 @@ The performance execution order below takes priority over the older slice depend
 
 ### Performance scoreboard
 
+Ordinary systems scripts drive language and runtime design. The primary workloads cover fresh-source preparation, Laputa catalog and planning, helper and callback calls, collections, strings, streams, typed JSON metadata, process and filesystem operations, bounded live memory and self-profiling. Full interpreters and query engines such as the XSH implementations of AWK and jq have separate application budgets. Keep their correctness gates and report their timings. Changes to shared machinery motivated by those applications must also show the effect on startup, help, catalog, planning, ordinary calls, data operations and memory. A repeatable regression on those workloads requires a demonstrated benefit to a primary workload.
+
 The [frozen portfolio](TESTING.md#performance-baseline) defines the commands, inputs and oracles. The December results below use the repaired `b3f867c5d` distribution as their campaign baseline and identify later products for each comparison. Refresh the affected rows on integrated shipping products. Record the reference host, available cores, optimization settings, XSH and Laputa revisions and binary digests. Preserve the separate baseline and candidate seeds used by the Laputa scenarios.
 
 | Workload and measure | Main target | Stretch target |
@@ -69,10 +71,16 @@ The [frozen portfolio](TESTING.md#performance-baseline) defines the commands, in
 | Fresh-source `pm --help`, including all preparation, reusable compilation and module caches disabled | Median ≤25 ms and p95 ≤50 ms | Median ≤10 ms |
 | Laputa offline `world-plan` and `pm-catalog`, end-to-end wall time for each | ≥3× faster | ≥5× faster |
 | Statically resolvable helper, imported and generic forms, runtime divided by equivalent direct form | ≤1.10× | ≤1.05× |
-| Registered bulk text workloads, equivalent Python and native utility | Faster than Python and ≤2× native time | Native parity or better |
-| Coarse independent CPU work, one versus eight workers on eight available cores | ≥6× speedup | Approach linear scaling with bounded memory |
+| Ordinary bulk operations with equivalent direct Python and named native implementations | Faster than Python and ≤2× the applicable native-backed operation | Native parity or better |
+| Balanced coarse independent CPU work, one versus eight workers on eight available physical cores | ≥6× speedup | Approach linear scaling with bounded memory |
 | Two independently attributed major memory hotspots | ≥2× reduction in peak retained bytes or allocation traffic in each | Eliminate the responsible copy or materialization |
 | Routine self-profiling on the fixed portfolio | Median overhead ≤5%, with each workload reported | Lower overhead with useful attribution |
+
+Publish direct XSH, direct Python, XSH-hosted AWK and the named native AWK separately for the same record aggregation. Keep the original AWK row and its oracle. The ordinary JSON metadata row stays primary. Interpret the small hash case as an overhead control. With one 64 MiB file and fifteen 256 KiB files, the largest indivisible file bounds ideal compute-only speedup at 1.059×. Compare balanced scaling with native and independent-process controls before changing the scheduler.
+
+At the next checkpoint, measure local bindings, branches, Boolean and record returns, nested and higher-order calls, constrained generics, imports and bodies around the scalar plan's size limit. Record the observed execution route, elapsed time and allocations before extending specialization. Prioritize repeated preparation and general abstraction costs. A new lazy interface may change diagnostic timing under a documented contract with an eager checking path, migrated consumers and sound body-derived requirements. Preserve initialization order unless a new contract establishes independence.
+
+Run checkpoint timings in one serialized window on identified shipping products, record readiness, and retain the per-workload times, memory measures and oracle results. Compare both with the fixed campaign baseline and with the immediate predecessor. A portfolio median alone cannot qualify routine profiling or application latency.
 
 ### December optimization results
 
