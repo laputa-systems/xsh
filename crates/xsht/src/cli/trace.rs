@@ -63,6 +63,7 @@ pub(crate) fn trace_script_without_syscalls(options: TraceOptions) -> CliOutput 
     }
 
     let output = Evaluator::new_with_sources(options.args, sources)
+        .with_script_operand(&options.script)
         .with_tracing()
         .with_trace_limit(options.limit)
         .eval(&parsed.arena, entry_source_id);

@@ -700,6 +700,7 @@ fn prepare_entry_source(
         &options.args, byte_arguments, sources, script_command_name(&options.script),
     )
     .map_err(RunAttempt::Output)?
+    .with_script_operand(&options.script)
     .with_module_roots(module_roots.clone())
     .without_harness_control_env();
     if let Some(capture) = &route_witness {

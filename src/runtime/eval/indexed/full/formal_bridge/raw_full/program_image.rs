@@ -1949,6 +1949,7 @@ fn load_entry(path: &str) -> LoadedEntry {
 fn script_evaluator(path: &str, args: &[&str], sources: Arc<SourceMap>, module_roots: Vec<std::path::PathBuf>) -> Evaluator {
     let args = args.iter().map(|arg| (*arg).to_owned()).collect();
     Evaluator::new_with_shared_sources_and_command(args, sources, crate::runner::script_command_name(path))
+        .with_script_operand(path)
         .with_module_roots(module_roots)
         .without_harness_control_env()
 }

@@ -3399,6 +3399,7 @@ pub(super) struct ModuleExportSignature {
 pub struct Evaluator {
     sources: Arc<SourceMap>,
     command_name: String,
+    script_operand: Option<Arc<str>>,
     exe_path: String,
     scopes: Vec<FxHashMap<Name, Binding>>,
     binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
@@ -3645,6 +3646,7 @@ struct LoweredSharedState {
     sources: Arc<SourceMap>,
     coverage: Option<CoverageCounts>,
     command_name: String,
+    script_operand: Option<Arc<str>>,
     exe_path: String,
     scopes: Vec<FxHashMap<Name, Binding>>,
     binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
@@ -3894,6 +3896,7 @@ impl Evaluator {
         let mut evaluator = Self {
             sources,
             command_name,
+            script_operand: None,
             // The invocation name is available without reading process metadata.
             exe_path: std::env::args_os()
                 .next()
@@ -4165,6 +4168,12 @@ impl Evaluator {
         }
     }
 
+    /// Supplies the script operand exactly as passed to the execution frontend.
+    pub fn with_script_operand(mut self, operand: &str) -> Self {
+        self.script_operand = Some(Arc::from(operand));
+        self
+    }
+
     pub fn with_module_roots(mut self, roots: Vec<PathBuf>) -> Self {
         self.module_roots = Arc::from(roots);
         self
@@ -4235,6 +4244,7 @@ impl Evaluator {
             sources: self.sources.clone(),
             coverage: self.coverage.clone(),
             command_name: self.command_name.clone(),
+            script_operand: self.script_operand.clone(),
             exe_path: self.exe_path.clone(),
             scopes: self.scopes.clone(),
             binding_values: self.binding_values.clone(),
@@ -4268,6 +4278,7 @@ impl Evaluator {
         Self {
             sources: shared.sources.clone(),
             command_name: shared.command_name.clone(),
+            script_operand: shared.script_operand.clone(),
             exe_path: shared.exe_path.clone(),
             scopes: shared.scopes.clone(),
             binding_values: shared.binding_values.clone(),
