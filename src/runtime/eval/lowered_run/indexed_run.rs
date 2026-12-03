@@ -1469,7 +1469,7 @@ impl Evaluator {
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let cli_descriptor = call_plan.and_then(ModuleCallPlan::cli_descriptor);
         if self.profile.is_some() && !self.trace_enabled && op != RuntimeOp::ModuleLoad {
-            self.profile_enter(crate::runtime::eval::SiteKind::Module, None, Some(span));
+            self.profile_enter(crate::runtime::eval::SiteKind::NativeOperation(op), None, Some(span));
             let result = self.eval_lowered_module_call_values(op, values, span, cli_descriptor);
             self.profile_exit();
             let mut result = result?;

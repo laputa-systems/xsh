@@ -274,7 +274,8 @@ impl Evaluator {
         span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         if self.profile.is_some() && !self.trace_enabled {
-            self.profile_enter(crate::runtime::eval::SiteKind::Method, None, Some(span));
+            let kind = crate::runtime::eval::SiteKind::named_method(&plan.name);
+            self.profile_enter(kind, None, Some(span));
             let result = self.eval_indexed_registered_method_value(plan, receiver, values, span);
             self.profile_exit();
             let mut result = ControlFlow::Continue(result?);
@@ -329,7 +330,7 @@ impl Evaluator {
             );
         }
         if self.profile.is_some() && !self.trace_enabled {
-            self.profile_enter(crate::runtime::eval::SiteKind::Method, None, Some(span));
+            self.profile_enter(crate::runtime::eval::SiteKind::RegisteredMethod(method), None, Some(span));
             let result = super::super::super::lowered_ops::lowered_registered_method_identity_value(method, receiver, values, span);
             self.profile_exit();
             let mut result = ControlFlow::Continue(result?);
@@ -359,7 +360,8 @@ impl Evaluator {
         span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         if self.profile.is_some() && !self.trace_enabled {
-            self.profile_enter(crate::runtime::eval::SiteKind::Method, None, Some(span));
+            let kind = crate::runtime::eval::SiteKind::named_method(name);
+            self.profile_enter(kind, None, Some(span));
             let result = self.eval_lowered_method_dispatch(receiver, name, values, &span);
             self.profile_exit();
             let mut result = result?;

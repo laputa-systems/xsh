@@ -3,15 +3,38 @@ use rustc_hash::FxHashMap;
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum SiteKind { Proc, Pure, Module, ModulePrepare, ModuleInit, PrepareParse, PrepareCheck, PrepareLower, Method, Core }
+pub enum SiteKind { Proc, Pure, Module, NativeOperation(xsh_registry::RuntimeOp), RegisteredMethod(xsh_registry::signature::RegisteredMethodId), NamedMethod(xsh_registry::signature::NamedMethodId), ModulePrepare, ModuleInit, PrepareParse, PrepareCheck, PrepareLower, Method, Core }
 
 impl SiteKind {
     pub fn phase_name(self) -> Option<&'static str> {
         match self { Self::PrepareParse => Some("parse"), Self::PrepareCheck => Some("check"), Self::PrepareLower => Some("lower"), _ => None }
     }
 
+    pub(crate) fn named_method(name: &str) -> Self {
+        crate::modules::api_spec().named_method_id(name).map_or(Self::Method, Self::NamedMethod)
+    }
+
+    /// Operation or preparation phase reported independently of source spelling.
+    pub fn operation_name(self) -> Option<String> {
+        match self {
+            Self::NativeOperation(op) => {
+                let api = crate::modules::signature::api_spec();
+                if let Some(name) = api.op_trace_name(op) {
+                    return Some(name.to_owned());
+                }
+                api.method_entries().find_map(|(receiver, methods)| {
+                    let method = methods.iter().find(|m| m.overloads.iter().any(|sig| sig.sig.op == op))?;
+                    Some(format!("{}.{}", xsh_registry::signature::receiver_name(receiver), method.name))
+                })
+            }
+            Self::NamedMethod(id) => crate::modules::api_spec().named_method_name(id).map(str::to_owned),
+            Self::RegisteredMethod(id) => crate::modules::api_spec().registered_method(id).map(|(_, name, _)| name.to_owned()),
+            _ => self.phase_name().map(str::to_owned),
+        }
+    }
+
     pub fn name(self) -> &'static str {
-        match self { Self::Proc => "proc", Self::Pure => "pure", Self::Module => "module", Self::ModulePrepare => "module-prepare", Self::ModuleInit => "module-init", Self::PrepareParse | Self::PrepareCheck | Self::PrepareLower => "prepare-phase", Self::Method => "method", Self::Core => "core" }
+        match self { Self::Proc => "proc", Self::Pure => "pure", Self::Module | Self::NativeOperation(_) => "module", Self::ModulePrepare => "module-prepare", Self::ModuleInit => "module-init", Self::PrepareParse | Self::PrepareCheck | Self::PrepareLower => "prepare-phase", Self::Method | Self::RegisteredMethod(_) | Self::NamedMethod(_) => "method", Self::Core => "core" }
     }
 }
 

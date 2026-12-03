@@ -2270,6 +2270,26 @@ fn profile_parallel_rendezvous() {
 }
 
 #[test]
+fn profile_names_native_operations_at_the_dispatch_site() {
+    let root = cli_tempdir();
+    let script = root.path().join("names.xsh");
+    let report = root.path().join("profile.json");
+    fs::write(&script, r#"let payload = "mango"
+print payload.replace("ma", with: "ta")
+print json.encode(payload)?
+"#).unwrap();
+    let output = Command::new(test_bin!("xsht"))
+        .args(["profile", "--quiet", "--json"]).arg(&report).arg(&script).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"tango\n\"mango\"\n");
+    let observed: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
+    for (name, kind) in [("replace", "method"), ("json.encode", "module")] {
+        let (_, site) = profile_site(&observed, name);
+        assert_eq!((site.kind.as_str(), site.calls), (kind, 1));
+    }
+}
+
+#[test]
 fn profile_resolves_the_project_modules_used_by_the_script() {
     let root = cli_tempdir();
     let lib = root.path().join("lib");
