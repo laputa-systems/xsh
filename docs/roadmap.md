@@ -96,6 +96,14 @@ CPU was 424 ms versus 589 ms at `4ee8a47dd`. Seven paired ratios ranged from
 bytes and reported zero executed sites. The fresh-source ordinary `xsh` help
 target is measured separately.
 
+Building the dominant stack now visits each captured path once
+(`723496161`). On the 20,000-level self-recursion fixture, the complete
+profiler process retired 642.5 million user instructions, down from 5.64
+billion. Median CPU fell from 849 to 333 ms across seven pairs. Mutual
+recursion retained all 20,001 alternating frames and used 636.7 million
+instructions, down from 5.64 billion. The smaller 2,000-level self-recursion
+case went from 120.9 to 70.8 million instructions.
+
 Reproduce the helper and parallel cases with `python3 -B -m dev.performance.abstraction --repeats 5 --size 200000 --xsh XSH --xsht XSHT` and `taskset -c 0-7 python3 -B -m dev.performance.par_map --artifact-hashes uniform --repeats 7 --xsh XSH`. Repeat with the small and skewed shapes. For AWK attribution generate `core-awk-medium` with `dev.performance.core_cases.prepare_case`, set `XSH_MODULE_PATH` to the selected revision's core directory, and run `xsht profile --quiet --json REPORT` with the generated workload's script and arguments. Compare the `input` site with 6,144 calls. For catalog and plan memory run `xsht runtime-stats` with the same arguments as `bench/catalog.xsh` and `pm.xsh -- repo plan --repo . --all --target x86_64-linux-musl --output PLAN` from the Laputa root. The standalone process RSS check uses `/usr/bin/time -v` around the corresponding xsh command.
 
 For the first combined pinned distribution (`e2307d9ac` versus `b3f867c5d`), five interleaved process pairs per case verified the original 15 core outputs, exit statuses and working-directory effects. Median paired candidate/baseline CPU ratios for small, medium and large inputs were wc 0.932/0.868/0.685, sort 1.001/0.934/0.760, AWK 0.877/0.712/0.671, traversal 0.976/1.023/0.923, and JSON 0.945/0.938/0.945. Contention was substantial. Large AWK ranged from 0.605 to 1.112. Use the per-case spreads in this checkpoint's commit for comparisons. The baseline and candidate must each use their matching core sources.
