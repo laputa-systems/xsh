@@ -2398,6 +2398,7 @@ fn profile_compare_rejects_unusable_collection_metadata() {
     for metadata in [
         r#""complete":false,"completeness":{"mode":"attribution","dropped":0,"overhead_ns_per_hook":1}"#,
         r#""complete":true,"completeness":{"mode":"attribution","dropped":1,"overhead_ns_per_hook":1}"#,
+        r#""complete":true,"completeness":{"mode":"attribution","dropped":0,"omitted_path_calls":1,"overhead_ns_per_hook":1}"#,
         r#""complete":true,"completeness":{"mode":"sampling","dropped":0,"overhead_ns_per_hook":1}"#,
         r#""completeness":{"overhead_ns_per_hook":1}"#,
     ] {

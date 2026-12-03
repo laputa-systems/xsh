@@ -166,7 +166,7 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
 #[derive(deser::Deserialize)]
 struct CompareInput { format: String, execution_status: Option<u8>, complete: Option<bool>, completeness: Option<CompareCompleteness>, sites: Option<Vec<CompareSite>> }
 #[derive(deser::Deserialize)]
-struct CompareCompleteness { mode: Option<String>, dropped: Option<u64>, overhead_ns_per_hook: Option<u64> }
+struct CompareCompleteness { mode: Option<String>, dropped: Option<u64>, omitted_path_calls: Option<u64>, overhead_ns_per_hook: Option<u64> }
 #[derive(deser::Deserialize)]
 struct CompareLocation { start: usize }
 #[derive(deser::Deserialize)]
@@ -207,7 +207,7 @@ fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -
             match report.completeness {
                 Some(meta) => {
                     if meta.mode.as_deref() != Some("attribution") { reasons.push(format!("{label} profile has missing or unsupported collection mode")); }
-                    if meta.dropped != Some(0) { reasons.push(format!("{label} profile has dropped or unknown attribution")); }
+                    if meta.dropped != Some(0) || meta.omitted_path_calls.unwrap_or(0) != 0 { reasons.push(format!("{label} profile has dropped or unknown attribution")); }
                     if let Some(value) = meta.overhead_ns_per_hook { overhead = overhead.max(value); }
                     else { reasons.push(format!("{label} profile has no calibration")); }
                 }
