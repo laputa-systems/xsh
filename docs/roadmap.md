@@ -151,6 +151,8 @@ identity helper used 46.2% of its previous CPU (seven paired ratios,
 arithmetic on the same builds measured 1.002× its former cost. Calls whose
 type arguments or runtime obligations remain open keep the ordinary frame.
 
+Updating an exclusively owned integer binding now requires one lookup. Across three pinned hardware-counter pairs at 200,000 iterations, the static arithmetic helper retired 2.004 billion instructions, down from 2.257 billion, and the generic identity retired 1.876 billion, down from 2.131 billion. Direct arithmetic stayed at 1.690 billion. A held-out while loop also improved, and a list assignment used 0.2% more instructions. Commit `64ad9f418` records the fixtures and snapshot checks. The helper target is based on elapsed runtime.
+
 A separate four-worker experiment loaded the 92 package recipes concurrently. Across seven interleaved process pairs the median wall-time ratio was 0.368 (range 0.202–1.941), and median peak RSS rose from 100,720 to 129,788 KiB. A legal metapackage initializer that wrote a file followed by one that read it succeeded in the ordinary catalog and failed under parallel loading. Keep initialization ordered. Only independently verified preparation is eligible for concurrency, with live resolution and content checked at use.
 
 The dynamic import cache can reuse stale exports when a new, higher-priority
