@@ -420,7 +420,7 @@ impl Evaluator {
         } else {
             program.external_invocation(target, &evidence, expected)
         };
-        let Some(bindings) = bindings.map_err(|error| super::indexed_run::indexed_error(error, span))? else { return Ok(callable); };
+        let Ok(Some(bindings)) = bindings.map_err(|error| super::indexed_run::indexed_error(error, span)) else { return Ok(callable); };
         instances.push(ModuleCallableInstance { program: Arc::clone(&program), function, expected: expected.clone(), requirement: requirement.cloned(), bindings: bindings.clone() });
         let prepared = Arc::new(crate::runtime::eval::PreparedCallable {
             program, function, kind,
