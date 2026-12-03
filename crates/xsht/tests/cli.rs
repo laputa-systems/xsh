@@ -2336,6 +2336,19 @@ fn profile_reports_folded_flush_failure() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("failed to write '/dev/full'"));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn profile_reports_json_write_failure_and_preserves_output() {
+    let temp = cli_tempdir();
+    let script = temp.path().join("output.xsh");
+    fs::write(&script, "print 42\n").unwrap();
+    let output = Command::new(test_bin!("xsht"))
+        .args(["profile", "--quiet", "--json", "/dev/full"]).arg(script).output().unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(output.stdout, b"42\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("failed to write '/dev/full'"));
+}
+
 #[test]
 fn profile_quiet_preserves_workload_output_and_reports() {
     let temp = cli_tempdir();

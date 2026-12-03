@@ -1,4 +1,5 @@
 use super::{CliOutput, push_text, text_bytes};
+use std::borrow::Cow;
 use std::fs;
 use std::io::{BufWriter, Write};
 use xsh::execution::evaluator::Evaluator;
@@ -27,13 +28,21 @@ struct Opaque { kind: String, span: Option<Location>, wall_ns: u64, count: u64, 
 #[derive(deser::Serialize)]
 struct Completeness { mode: &'static str, overhead_ns_per_hook: u64, dropped: u64, omitted_path_calls: u64, blocked_time_rule: &'static str, opaque_regions: Vec<Opaque> }
 #[derive(deser::Serialize)]
-struct Report { complete: bool, execution_status: u8, format: &'static str, completeness: Completeness, sites: Vec<Site>, edges: Vec<Edge>, stages: Vec<Stage>, critical_path: Vec<CriticalSite>, critical_path_kind: &'static str, unobserved: Vec<&'static str> }
+struct Report<'a> { complete: bool, execution_status: u8, format: &'static str, completeness: Completeness, sites: &'a [Site], edges: Vec<Edge>, stages: Vec<Stage>, critical_path: Vec<CriticalSite<'a>>, critical_path_kind: &'static str, unobserved: Vec<&'static str> }
 #[derive(deser::Serialize)]
 struct Worker { items: u64, start_delay_ns: u64, setup_ns: u64, busy_ns: u64, wall_ns: u64, worker_alloc_peak_bytes: u64 }
 #[derive(deser::Serialize)]
 struct Stage { span: Option<Location>, file: String, line: usize, executions: u64, items: u64, workers: u64, worker: Vec<Worker>, critical_ns: u64, imbalance: f64, parent_setup_ns: u64, parent_spawn_ns: u64, parent_wait_ns: u64, buffered_results: u64, buffered_bytes: u64, buffered_item_max_bytes: u64, input_bytes: u64 }
 #[derive(deser::Serialize)]
-struct CriticalSite { name: String, kind: String, file: String, line: usize, inclusive_ns: u64 }
+struct CriticalSite<'a> { name: Cow<'a, str>, kind: &'a str, file: &'a str, line: usize, inclusive_ns: u64 }
+
+fn write_json_report(path: &str, report: &impl deser::Serialize) -> Result<(), deser::Error> {
+    let file = fs::File::create(path)?;
+    deser_json::SerializerConfig::builder()
+        .trailing(deser_json::Trailing::Newline)
+        .build()
+        .to_writer(file, report)
+}
 
 fn location(sources: &SourceMap, span: Option<Span>) -> Option<Location> {
     let span = span?;
@@ -111,19 +120,18 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
     while let Some(index) = next {
         let path = &profile.paths[index];
         let site = &sites[path.site as usize];
-        critical_path.push(CriticalSite { name: site.name.clone(), kind: site.kind.clone(), file: site.file.clone(), line: site.line, inclusive_ns: path.inclusive_ns });
+        critical_path.push(CriticalSite { name: Cow::Borrowed(&site.name), kind: &site.kind, file: &site.file, line: site.line, inclusive_ns: path.inclusive_ns });
         if let Some(stage) = profile.stages.iter().find(|stage| profile.sites[path.site as usize].key.call_site == Some(stage.span)) {
             if let Some((worker_index, worker)) = stage.worker.iter().enumerate().max_by_key(|(_, worker)| worker.start_delay_ns.saturating_add(worker.wall_ns)) {
-                critical_path.push(CriticalSite { name: format!("{} worker {}", site.name, worker_index), kind: "parallel-worker".into(), file: site.file.clone(), line: site.line, inclusive_ns: worker.wall_ns });
+                critical_path.push(CriticalSite { name: Cow::Owned(format!("{} worker {}", site.name, worker_index)), kind: "parallel-worker", file: &site.file, line: site.line, inclusive_ns: worker.wall_ns });
             }
             break;
         }
         next = dominant_child[index];
     }
-    let report = Report { complete: profile.dropped == 0, execution_status: status, format: "xsht-profile/1", completeness: Completeness { mode: "attribution", overhead_ns_per_hook: overhead, dropped: profile.dropped, omitted_path_calls: profile.omitted_path_calls, blocked_time_rule: "Evaluator host-call and parallel wait wall time; overlapping lifetimes are opaque.", opaque_regions }, sites, edges, stages, critical_path, critical_path_kind: "dominant-aggregate-stack", unobserved: vec!["entry-script preparation (see xsht runtime-stats)", "fused par-map/reduce workers", "external command internals", "cross-thread frees debit the freeing thread, not the allocating site", "per-worker critical path frames"] };
+    let report = Report { complete: profile.dropped == 0, execution_status: status, format: "xsht-profile/1", completeness: Completeness { mode: "attribution", overhead_ns_per_hook: overhead, dropped: profile.dropped, omitted_path_calls: profile.omitted_path_calls, blocked_time_rule: "Evaluator host-call and parallel wait wall time; overlapping lifetimes are opaque.", opaque_regions }, sites: &sites, edges, stages, critical_path, critical_path_kind: "dominant-aggregate-stack", unobserved: vec!["entry-script preparation (see xsht runtime-stats)", "fused par-map/reduce workers", "external command internals", "cross-thread frees debit the freeing thread, not the allocating site", "per-worker critical path frames"] };
     if let Some(path) = options.json {
-        let json = deser_json::to_string(&report).expect("profile report encodes");
-        if let Err(error) = fs::write(&path, format!("{json}\n")) { push_text(&mut stderr, &format!("xsht profile: failed to write '{path}': {error}\n")); return CliOutput { status: 4, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
+        if let Err(error) = write_json_report(&path, &report) { push_text(&mut stderr, &format!("xsht profile: failed to write '{path}': {error}\n")); return CliOutput { status: 4, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
     }
     if let Some(path) = options.folded {
         let result = fs::File::create(&path).and_then(|file| {
@@ -279,8 +287,7 @@ fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -
         for reason in &reasons { text.push_str(&format!("  {reason}\n")); }
         if let Some(path) = json {
             let report = Comparison { format: "xsht-profile-comparison/1", threshold_pct: threshold, outcome, reasons, sites: rows };
-            let data = deser_json::to_string(&report).map_err(|error| error.to_string())?;
-            fs::write(path, format!("{data}\n")).map_err(|error| format!("{path}: {error}"))?;
+            write_json_report(path, &report).map_err(|error| format!("{path}: {error}"))?;
         }
         Ok((text, status))
     })();
