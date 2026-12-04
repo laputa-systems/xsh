@@ -21,3 +21,5 @@ python3 -B -m dev.performance.compression.shootout \
 The report records executable and adapter hashes, fixture and compressed-stream identities, the selected levels, frame settings, output bytes, first/warm timings and dedicated RSS. A failed command, oracle or readiness check leaves the run without a completion record. The [adapter contracts](OPERATIONS.md) describe framing, checksums, publication and supported modes. Brotli has no production XSH operation in this family.
 
 Render the per-file results table with `python3 -B -m dev.performance.compression.report "$RESULT"`. Absolute startup and throughput from different architectures require separate windows.
+
+An isolated `xsh-archive` experiment moved the existing 64 KiB buffer before the encoder. Five paired runs on three published trees showed no repeatable CPU-time improvement. The change altered the PM fingerprint fixture and increased its compressed output by one byte, so we rejected it; the evidence bundle is preserved in the commit body.
