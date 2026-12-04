@@ -55,3 +55,24 @@ git show -s --format=%B "$REV" \
     | sha256sum -c - && tar -xzf gzip-level-evidence.tar.gz
 )
 ```
+
+## Restore the quiet gzip expansion
+
+Restore the complete December 4 quiet-host ledger, launch command, readiness logs, and per-file report. This run recorded 50 parity cases, 42 warmups and 294 timed observations. Both readiness checks passed.
+
+```sh
+REV=$(git log -1 --format=%H --fixed-strings \
+  --grep='docs(perf): record the quiet gzip level comparison' -- dev/performance/compression/README.md)
+test -n "$REV" || exit 1
+EVIDENCE=$(mktemp -d)
+git show -s --format=%B "$REV" \
+  | awk '/^GZIP-LEVEL-CONFIRMATION-BEGIN$/{copy=1;next}
+         /^GZIP-LEVEL-CONFIRMATION-END$/{copy=0}
+         copy' \
+  | base64 -d > "$EVIDENCE/gzip-level-confirmation.tar.gz"
+(
+  cd "$EVIDENCE" || exit 1
+  printf '%s  %s\n' 18821b928cf6f3be82d6d875926b6972ce510ad364c376bc5fb78a0df70bdd9a gzip-level-confirmation.tar.gz \
+    | sha256sum -c - && tar -xzf gzip-level-confirmation.tar.gz
+)
+```
