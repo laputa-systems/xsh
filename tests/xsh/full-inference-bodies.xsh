@@ -705,6 +705,17 @@ assert nullable[0] == null
   )?
 }
 
+test test_generic_call_uses_the_contextual_empty_map_type { |ctx|
+  test.expect(
+    ctx,
+    r"""pure keep(value) { value }
+let checked: Map[Str, Int] = keep(map.empty())
+assert checked.len() == 0
+""",
+    status: 0,
+  )?
+}
+
 test test_full_inference_guard_let_over_an_unresolved_subject_binds_the_present_value { |ctx|
   let output = test.run_xsh(
     ctx,
