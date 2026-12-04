@@ -7021,26 +7021,49 @@ pub(super) fn invocation_parameter_types(
 pub(super) fn invocation_parameter_schemas(
     store: &FullStore, target: usize, substitution: &CallSubstitution,
 ) -> Result<Vec<Option<crate::sema::constants::SchemaExpectation>>, IrVerifyError> {
+    let mut schemas = Vec::new();
+    let count = visit_invocation_parameter_schemas(store, target, substitution, |slot, schema| {
+        schemas.resize_with(slot + 1, || None);
+        schemas[slot] = Some(schema);
+        Ok(())
+    })?;
+    schemas.resize_with(count, || None);
+    Ok(schemas)
+}
+
+pub(super) fn visit_invocation_parameter_schemas(
+    store: &FullStore, target: usize, substitution: &CallSubstitution,
+    mut visit: impl FnMut(usize, crate::sema::constants::SchemaExpectation) -> Result<(), IrVerifyError>,
+) -> Result<usize, IrVerifyError> {
     let function = store.functions.get(target).ok_or_else(|| IrVerifyError::new("parameter schema owner is out of bounds"))?;
-    let schemas: Vec<_> = match function.contract {
+    let mut budget = SchemeInstantiationBudget::new(store);
+    let mut decode = |slot, schema| {
+        let Some(schema) = schema else { return Ok(()); };
+        let decoded = decode_schema_with(store, schema, &mut budget, 0, &mut |ty, budget|
+            instantiate_bound_type(store, ty, substitution, budget, 0).map(SchemeType::Ground))?;
+        let schema = decoded.try_map(&mut |ty| ty.closed_ground_type().ok_or_else(|| IrVerifyError::new("parameter schema remains unresolved")))?;
+        if !schema.is_vacuous() { visit(slot, schema)?; }
+        Ok(())
+    };
+    match function.contract {
         FullCallableContract::Ground(_) => {
             let schemas = store.function_parameter_schemas.get(target)
                 .ok_or_else(|| IrVerifyError::new("ground parameter schema owner is absent"))?;
-            if schemas.is_empty() { vec![None; function.params.len as usize] } else { schemas.clone() }
+            if schemas.is_empty() { return Ok(function.params.len as usize); }
+            for (slot, schema) in schemas.iter().enumerate() {
+                decode(slot, *schema)?;
+            }
+            Ok(schemas.len())
         }
         FullCallableContract::Scheme(id) => {
             let scheme = store.scheme(id)?;
             let params = scheme.params.bounds(store.scheme_params.len()).ok_or_else(|| IrVerifyError::new("scheme parameter range is invalid"))?;
-            store.scheme_params[params].iter().map(|parameter| parameter.schema).collect()
+            for (slot, parameter) in store.scheme_params[params.clone()].iter().enumerate() {
+                decode(slot, parameter.schema)?;
+            }
+            Ok(params.len())
         }
-    };
-    let mut budget = SchemeInstantiationBudget::new(store);
-    schemas.into_iter().map(|schema| schema.map(|schema| {
-        let decoded = decode_schema_with(store, schema, &mut budget, 0, &mut |ty, budget|
-            instantiate_bound_type(store, ty, substitution, budget, 0).map(SchemeType::Ground))?;
-        let schema = decoded.try_map(&mut |ty| ty.closed_ground_type().ok_or_else(|| IrVerifyError::new("parameter schema remains unresolved")))?;
-        Ok((!schema.is_vacuous()).then_some(schema))
-    }).transpose().map(|schema| schema.flatten())).collect()
+    }
 }
 
 pub(super) fn invocation_return_schema(
