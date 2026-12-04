@@ -2253,6 +2253,7 @@ pub(super) struct CallFrame<'p> {
     pub(super) scope_id: u64,
     pub(super) execution: FullExecution<'p>,
     applications: PreparedInvocationBindings,
+    last_instantiation: Option<InstantiatedCall>,
     _binding_namespace_lease: Option<BindingNamespaceLease>,
     /// Keeps a cross-program frame's interned names current through cleanup.
     _symbol_owner: Option<crate::symbol::SymbolOwnerGuard>,
@@ -2265,6 +2266,26 @@ pub(super) struct CallFrame<'p> {
     pub(super) block_scopes: Vec<u64>,
     block_defer_offsets: Vec<usize>,
     return_to: Option<Box<FrameContinuation>>,
+}
+
+struct InstantiatedCall {
+    instruction: u32,
+    target: usize,
+    bindings: PreparedInvocationBindings,
+}
+
+impl CallFrame<'_> {
+    fn instantiate_call(&mut self, instruction: u32, target: usize, span: Span) -> Result<PreparedInvocationBindings, RuntimeError> {
+        if let Some(last) = &self.last_instantiation
+            && last.instruction == instruction && last.target == target
+        {
+            return Ok(last.bindings.clone());
+        }
+        let bindings = self.execution.program().invocation_applications(instruction, target, &self.applications)
+            .map_err(|error| indexed_error(error, span))?;
+        self.last_instantiation = Some(InstantiatedCall { instruction, target, bindings: bindings.clone() });
+        Ok(bindings)
+    }
 }
 
 enum ProducerSuspension {
@@ -2500,6 +2521,7 @@ impl Evaluator {
             scope_id,
             execution: execution.thread_local(),
             applications: PreparedInvocationBindings::default(),
+            last_instantiation: None,
             _binding_namespace_lease: None,
             _symbol_owner: None,
             slots: FrameSlots::Lent(slots),
@@ -3088,6 +3110,7 @@ impl<'p> CallFrame<'p> {
             scope_id: state.scope_id,
             applications: state.applications,
             execution,
+            last_instantiation: None,
             _binding_namespace_lease: None,
             _symbol_owner: symbol_owner,
             slots: FrameSlots::Owned(state.slots),
@@ -4078,9 +4101,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let mut resolved = self.resolve_active_call(index, function, kind, true, span)?;
         let program = self.calls[index].execution.program();
         if program.has_invocation(instruction) {
-            resolved.applications = program
-                .invocation_applications(instruction, resolved.index, &self.calls[index].applications)
-                .map_err(|error| indexed_error(error, span))?;
+            resolved.applications = self.calls[index].instantiate_call(instruction, resolved.index, span)?;
         }
         self.push_resolved_target(index, resolved, values, span, next)
     }
@@ -4470,8 +4491,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             if !std::ptr::eq(caller, resolved.program.program()) {
                 return Err(RuntimeError::new("indexed-ir", "callable invocation evidence belongs to another program").with_span(span));
             }
-            resolved.applications = caller.invocation_applications(instruction, resolved.index, &self.calls[index].applications)
-                .map_err(|error| indexed_error(error, span))?;
+            resolved.applications = self.calls[index].instantiate_call(instruction, resolved.index, span)?;
         } else if resolved.program.program().function_requires_invocation(resolved.index).map_err(|error| indexed_error(error, span))?
             && matches!(&callee, LoweredValue::Callable(callable) if callable.instance().is_none_or(|instance| matches!(instance.state, crate::runtime::eval::PreparedCallableState::SchemeValue(_))))
         {
@@ -4668,6 +4688,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             scope_id,
             execution,
             applications,
+            last_instantiation: None,
             _binding_namespace_lease: binding_namespace_lease,
             _symbol_owner: symbol_owner,
             slots: FrameSlots::Owned(slots),
@@ -6201,6 +6222,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     execution,
                     applications: plan.applications.as_deref().cloned()
                         .unwrap_or_else(|| self.evaluator.frame_scratch.empty_applications.clone()),
+                    last_instantiation: None,
                     _binding_namespace_lease: namespace,
                     _symbol_owner: None,
                     slots: FrameSlots::Owned(Vec::new()),
