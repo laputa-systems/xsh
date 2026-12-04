@@ -3074,3 +3074,24 @@ match plugin.outcome {
 """, status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "ready\n", output.stdout
 }
+
+test test_module_contract_specializes_generic_method_for_distinct_receivers { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-method-receivers")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(r"""##! Generic method callback.
+pure first(value) -> Int { value.byte_at(0) ?? -1 }
+## Exported callback.
+export let callbacks = {run: first}
+""")
+  let output = test.expect(ctx, r"""type TextCallbacks = {run: pure(value: Str) -> Int}
+type ByteCallbacks = {run: pure(value: Bytes) -> Int}
+type TextPlugin = module { export let callbacks: TextCallbacks }
+type BytePlugin = module { export let callbacks: ByteCallbacks }
+let loaded = module.load(Path(args[0]))?
+let text = loaded.require(TextPlugin)?
+let binary = loaded.require(BytePlugin)?
+print $text.callbacks.run("abc")
+print $binary.callbacks.run(b"\xff")
+""", status: 0, args: [plugin])?
+  assert output.stdout == "97\n255\n", output.stdout
+}
