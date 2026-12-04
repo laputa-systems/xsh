@@ -28,6 +28,52 @@ absent attribution separately from an incomplete or invalid profile report.
 Count a profile case only after its report and observable effects pass validation.
 Profile calibration is included in the instrumented execution cost.
 
+### Native shipping comparison, 2026-12-04
+
+The six-product window compared the fixed XSH release, source-only
+configuration, previous integrated build, prepared build, unrepaired joined
+call entry build, and final candidate across 17 workloads. All 92 ordered catalog names matched.
+World and stack-world both produced the frozen Laputa plan byte for byte.
+World used one PM entry for all builds. Stack-world used each build's paired
+PM entry with the same frozen package repository.
+
+The final candidate `a005e65f5` ran catalog in 348.906 ms, world in
+841.244 ms, and stack-world in 688.163 ms. Their median paired speedups
+from the fixed release were 1.169×, 1.203×, and 1.461×.
+
+The report gives wall and CPU medians and ranges from 101 timed repetitions
+for startup and help and seven for the other workloads. It includes the first
+observation separately and gives the median peak RSS across three separate
+processes per workload and product. One separate instrumented execution
+records managed allocation counts and bytes per workload and product.
+Host-wide readiness passed at both ends, with execution pinned to CPU 12 and
+its SMT sibling CPU 28 held out of cooperative leases.
+
+Restore the raw samples, product and fixture fingerprints, command, gate
+receipts, and rendered report from the evidence commit. The last two commands
+regenerate the report for comparison. The restored `REPLAY.md` describes
+a cold reconstruction of the worktrees, binaries, and fixtures.
+
+```sh
+rev=$(git log -1 --format=%H --fixed-strings \
+    --grep='docs(perf): record the six-product native shipping window' -- docs/TESTING.md)
+test -n "$rev" || exit 1
+evidence=$(mktemp -d)
+git show -s --format=%B "$rev" \
+    | awk '/^XSH-SHIPPING-SIX-PRODUCT-BEGIN$/{copy=1;next}
+           /^XSH-SHIPPING-SIX-PRODUCT-END$/{copy=0}
+           copy' \
+    | base64 -d > "$evidence/six-product-shipping.tar.gz"
+(
+    cd "$evidence" || exit 1
+    printf '%s  %s\n' 6b5c8f97b22e271f8faa1173da6640e812629f074068e140665900ca1c21bb55 six-product-shipping.tar.gz | sha256sum -c - \
+        && tar -xzf six-product-shipping.tar.gz \
+        && python3 -B render.py --archived-inputs rendered/verified-inputs.json \
+            --window window --coordinator coordinator --out regenerated \
+        && diff -r rendered regenerated
+)
+```
+
 ## Frozen baseline 2026-12-03 (integrated closeout)
 
 XSH revision `dc8e5710b5938c30f22f5f6a28546a954242b711`
