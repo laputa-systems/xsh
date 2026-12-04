@@ -23,4 +23,10 @@ For each row, read `setup_ns` and `first_ns` together for the first operation. R
 
 Read `retained_context_bytes` in setup, first, then last warm order. A null entry means the adapter has no measurement for that phase. Use `adapter_io_buffer_bytes` for the caller's I/O buffers and `sink_copy_bytes_per_iter` for bytes copied to the retained result. These fields exclude allocations inside the codec.
 
-The [December 4 sample rows](../../../dev/performance/compression/evidence/archive-backend-2026-12-04.jsonl) record exact fixture and product digests, all phases, and build provenance. Both readiness checks returned 75 in that run.
+Both readiness checks returned 75 for the December 4 diagnostic. Restore the 795 rows, build provenance and exact input and product digests with the following command.
+
+```sh
+git log -1 --format=%b --grep='^ARCHIVE-BACKEND-RAW-GZIP-BASE64$' |
+  awk 'body {print} /^ARCHIVE-BACKEND-RAW-GZIP-BASE64$/ {body=1}' |
+  base64 -d | gzip -dc > archive-backend.jsonl
+```
