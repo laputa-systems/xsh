@@ -74,6 +74,8 @@ To select a smaller cohort, repeat `--tool`, such as `--tool xsh --tool bun`.
 When Bun is supplied, the cohort must include XSH and Bun. Without `--tool`,
 the runner retains all existing comparators.
 
+The quiet Linux x86_64 run in commit `af6f69593` retains all 1,620 timing and 45 RSS observations for the initial Bun and XSH comparison. The December 4 directory rerun covers UTF-8 ordering across Unicode planes. The commit titled `test(perf): qualify the corrected bun directory comparator` contains the exact command and full sample file for that run.
+
 The runner uses one unprivileged, read-only, network-disabled container.
 Inputs are read-only; output and per-tool scratch are writable. It requires
 exact stdout, empty stderr, status zero, no timeout, and unchanged scratch before
