@@ -4317,9 +4317,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let actual = lowered_types.get(&value)?;
         let kind = lowered_scheme_physical_type(actual);
         let retained_assignment = annotation.is_some() && kind.is_none()
-            && ty.as_ref().is_some_and(|expected| !expected.has_unsigned_constraint()
-                && matches!(initializer, ArenaExprOrRun::Expr(expression) if facts.optional_assignment_matches(expression, actual, &SchemeType::Ground(expected.clone()))));
-        let checked = if retained_assignment { value } else {
+            && ty.as_ref().is_some_and(|expected|
+                matches!(initializer, ArenaExprOrRun::Expr(expression) if facts.optional_assignment_matches(expression, actual, &SchemeType::Ground(expected.clone()))));
+        let checked = if retained_assignment && !ty.as_ref()?.has_unsigned_constraint() { value } else {
+            let kind = kind.or(retained_assignment.then_some(LoweredType::Any));
             self.lower_binding_storage_value(annotation, ty.as_ref(), kind, value, self.program.arena.stmt_span(statement))?
         };
         if checked != value {
