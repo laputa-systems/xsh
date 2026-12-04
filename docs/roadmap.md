@@ -356,6 +356,8 @@ Expanding the gzip sweep to levels 4 and 5 selected XSH level 5 and Bun level 4 
 
 The shared archive backend probe measures compressor setup, first and warmed operations separately. Reused zstd encoder contexts grew from 5,280 bytes to 1.37, 3.66, 5.50 and 15.46 MB at levels 1, 3, 6 and 9. Keeping a high-level context resident carries a material per-worker cost. The gzip decoder kept its 64 KiB buffer after 8 KiB helped the tiny case but cost 18–24% on large inputs. A native zlib-ng 2.3.3 experiment produced byte-identical gzip for all 15 fixture/level combinations, left mixed logs at 300,716 bytes and increased warm Mesa gzip-9 time by 6.7%. Both experiments ran on a busy host. The shared backend and CLI still enforce checksums, multi-member gzip and atomic publication. The [backend driver](../crates/xsh-archive/examples/README.md) gives the build, reproduction and raw-data commands.
 
+A bounded short-file zstd window-cap experiment was rejected because a stale positive size hint grew held-out output by 7.74% without repeatable memory or instruction benefit; the commit introducing this sentence embeds the patch, exact inputs, raw samples and reproduction commands under the `ZSTD-WINDOW-HINT-EVIDENCE-TAR-GZIP-BASE64` marker.
+
 The distinct-image catalog experiment reused 79 imported functions across 14 verified prefix matches in each full workload. Catalog and world still prepared and initialized all 105 recipes. Catalog retired 0.094% fewer instructions and world 0.248% fewer, while both allocated 3.40 MB more and grew peak live memory by 0.984 MB. XSH retains the existing preparation path for these dynamic modules.
 
 
