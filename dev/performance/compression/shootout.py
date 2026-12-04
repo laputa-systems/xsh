@@ -76,7 +76,7 @@ class Shootout:
                     encoded, _ = self.observe(product, case, False, measure=False)
                     self.frozen[name, codec, product] = encoded
 
-    def observe(self, product, case, rss, *, measure=True):
+    def observe(self, product, case, rss, *, measure=True, cpu=None):
         origin = self.inputs / case.fixture
         plain = origin.read_bytes()
         data = plain if case.source == 'plain' else self.frozen[case.fixture, case.codec, case.source]
@@ -99,10 +99,11 @@ class Shootout:
                 rss_file.unlink(missing_ok=True)
                 argv = ['/usr/bin/time', '-f', '%M', '-o', rss_file, *argv]
             env = dict(os.environ, LC_ALL='C', XSH_MODULE_PATH=str(self.args.xsh_source / 'core'))
-            start = time.monotonic_ns() if measure and not rss else None
-            done = subprocess.run(argv, cwd=wd, env=env, input=data if stream else b'',
-                                  capture_output=True, timeout=180)
-            elapsed = None if start is None else time.monotonic_ns() - start
+            with core_bench.pin_cpu(cpu):
+                start = time.monotonic_ns() if measure and not rss else None
+                done = subprocess.run(argv, cwd=wd, env=env, input=data if stream else b'',
+                                      capture_output=True, timeout=180)
+                elapsed = None if start is None else time.monotonic_ns() - start
             if done.returncode or done.stderr:
                 raise ValueError(f'{product} {case}: exit {done.returncode}, stderr {done.stderr[:500]!r}')
             if stream:
