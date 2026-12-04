@@ -2178,9 +2178,7 @@ pub(super) struct CallFrame<'p> {
     pub(super) execution: FullExecution<'p>,
     applications: PreparedInvocationBindings,
     last_instantiation: Option<InstantiatedCall>,
-    _binding_namespace_lease: Option<BindingNamespaceLease>,
-    /// Keeps a cross-program frame's interned names current through cleanup.
-    _symbol_owner: Option<crate::symbol::SymbolOwnerGuard>,
+    namespace_guards: Option<Box<FrameNamespaceGuards>>,
     pub(super) slots: FrameSlots<'p>,
     pub(super) slot_scopes: Vec<u64>,
     pub(super) call_span: Span,
@@ -2190,6 +2188,19 @@ pub(super) struct CallFrame<'p> {
     pub(super) block_scopes: Vec<u64>,
     block_defer_offsets: Vec<usize>,
     return_to: Option<Box<FrameContinuation>>,
+}
+
+struct FrameNamespaceGuards {
+    binding_namespace: Option<BindingNamespaceLease>,
+    /// Keeps a cross-program frame's interned names current through cleanup.
+    _symbol_owner: Option<crate::symbol::SymbolOwnerGuard>,
+}
+
+impl FrameNamespaceGuards {
+    fn new(binding: Option<BindingNamespaceLease>, symbols: Option<crate::symbol::SymbolOwnerGuard>) -> Option<Box<Self>> {
+        if binding.is_none() && symbols.is_none() { return None; }
+        Some(Box::new(Self { binding_namespace: binding, _symbol_owner: symbols }))
+    }
 }
 
 struct InstantiatedCall {
@@ -2446,8 +2457,7 @@ impl Evaluator {
             execution: execution.thread_local(),
             applications: PreparedInvocationBindings::default(),
             last_instantiation: None,
-            _binding_namespace_lease: None,
-            _symbol_owner: None,
+            namespace_guards: None,
             slots: FrameSlots::Lent(slots),
             slot_scopes,
             call_span: span,
@@ -3035,8 +3045,7 @@ impl<'p> CallFrame<'p> {
             applications: state.applications,
             execution,
             last_instantiation: None,
-            _binding_namespace_lease: None,
-            _symbol_owner: symbol_owner,
+            namespace_guards: FrameNamespaceGuards::new(None, symbol_owner),
             slots: FrameSlots::Owned(state.slots),
             slot_scopes: state.slot_scopes,
             call_span,
@@ -4609,8 +4618,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             execution,
             applications,
             last_instantiation: None,
-            _binding_namespace_lease: binding_namespace_lease,
-            _symbol_owner: symbol_owner,
+            namespace_guards: FrameNamespaceGuards::new(binding_namespace_lease, symbol_owner),
             slots: FrameSlots::Owned(slots),
             slot_scopes,
             call_span,
@@ -6148,8 +6156,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     applications: plan.applications.as_deref().cloned()
                         .unwrap_or_else(|| self.evaluator.frame_scratch.empty_applications.clone()),
                     last_instantiation: None,
-                    _binding_namespace_lease: namespace,
-                    _symbol_owner: None,
+                    namespace_guards: FrameNamespaceGuards::new(namespace, None),
                     slots: FrameSlots::Owned(Vec::new()),
                     slot_scopes: Vec::new(),
                     call_span: span,
@@ -10921,7 +10928,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Ok(()) => cleanup.map(|()| value),
             },
         };
-        drop(call._binding_namespace_lease.take());
+        if let Some(guards) = &mut call.namespace_guards {
+            drop(guards.binding_namespace.take());
+        }
         self.evaluator.prune_binding_values();
         let return_to = call.return_to.map(|next| self.evaluator.frame_scratch.recycle_continuation(next, call.call_span));
         match (return_to, value) {
