@@ -177,8 +177,9 @@ impl Checker {
             };
         }
         if let Some(default) = param.default {
-            let actual = self.check_expr_arena(program, source, default, None);
-            let actual = self
+            let mut probe = self.constraint_probe();
+            let actual = probe.check_expr_arena(program, source, default, None);
+            let actual = probe
                 .type_constraints
                 .resolve(&actual)
                 .unwrap_or(Type::Invalid);

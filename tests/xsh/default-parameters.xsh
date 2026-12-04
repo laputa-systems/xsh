@@ -27,6 +27,18 @@ print ${explicit()} ${inferred()} ${inferred(9)}
 """
 }
 
+test test_default_parameters_infer_generic_call_defaults { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""pure id(x) { x }
+pure f(x = id(1)) { x }
+print ${f()} ${f(9)}
+""",
+    status: 0,
+  )?
+  assert output.stdout == "1 9\n"
+}
+
 test test_default_parameters_cli_uses_checked_inferred_prepared_types { |ctx|
   let source = r"""const defaults = {jobs: 4, delay: 20ms, verbose: false, tags: [1, 2]}
 cli main(jobs = defaults.jobs + 1, delay = defaults.delay, verbose = defaults.verbose, tags = defaults.tags) [] {
