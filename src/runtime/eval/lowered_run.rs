@@ -30,7 +30,7 @@ use crate::runtime::value::{
     identified_structured_error_constructor,
 };
 use crate::sema::types::Type;
-use crate::source::Span;
+use crate::source::{SourceFile, Span};
 use crate::symbol::QualifiedName;
 use crate::syntax::arena::ArenaProgram;
 use crate::syntax::node::{
@@ -1427,8 +1427,8 @@ fn module_load_failure(
 
 struct PreparedDynamicModule {
     module_roots: Arc<[PathBuf]>,
-    entry_bytes: Vec<u8>,
-    imported_files: Vec<(PathBuf, Vec<u8>)>,
+    entry_source: SourceFile,
+    imported_files: Vec<SourceFile>,
     export_callable_aliases: FxHashMap<Name, crate::sema::check::StaticCallableAlias>,
     local_schemes: FxHashMap<(Name, CallableKind), Arc<crate::sema::schemes::TypeScheme>>,
     checked_contracts: FxHashMap<(Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract>,
@@ -1479,11 +1479,11 @@ fn lookup_prepared_dynamic_module(
         .get(key)
         .cloned()?;
     let unchanged = prepared.module_roots == *module_roots
-        && prepared.entry_bytes == entry_bytes
+        && prepared.entry_source.text().as_bytes() == entry_bytes
         && prepared
             .imported_files
             .iter()
-            .all(|(path, bytes)| std::fs::read(path).is_ok_and(|current| current == *bytes));
+            .all(|file| std::fs::read(file.name()).is_ok_and(|current| current == file.text().as_bytes()));
     unchanged.then_some(prepared)
 }
 
@@ -1512,7 +1512,6 @@ fn prepare_dynamic_module(
 ) -> Result<PreparedDynamicModule, RuntimeError> {
     use crate::loader::entry_source_from_bytes;
 
-    let entry_bytes = bytes.clone();
     let entry_source = entry_source_from_bytes(display_path, bytes.clone());
     if !entry_source.diagnostics.is_empty() {
         return Err(module_load_failure(
@@ -1558,10 +1557,8 @@ fn prepare_dynamic_module(
         validate_dynamic_module_top_level(&parsed.arena, display_path, span)?;
         let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
         let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
-        let module_text = module_sources
-            .get(module_source_id)
-            .map(|source| source.text())
-            .expect("loaded module source exists");
+        let module_source = module_sources.get(module_source_id).expect("loaded module source exists");
+        let module_text = module_source.text();
         let type_program = Arc::new(parsed.arena);
         let program = type_program.as_ref();
 
@@ -1639,8 +1636,7 @@ fn prepare_dynamic_module(
 
         let imported_files = view.modules().filter(|module| !module.internal).filter_map(|module| {
             let file = module_sources.get(module.source_id)?;
-            let path = PathBuf::from(file.name());
-            path.is_file().then(|| (path, file.text().as_bytes().to_vec()))
+            Path::new(file.name()).is_file().then(|| file.clone())
         }).collect();
         let export_callable_aliases = exported_let_names.iter().filter_map(|&name| {
             program.statement_ids().find_map(|statement| {
@@ -1683,7 +1679,7 @@ fn prepare_dynamic_module(
             local_schemes,
             checked_contracts,
             module_roots: Arc::clone(module_roots),
-            entry_bytes,
+            entry_source: module_source.clone(),
             imported_files,
             export_callable_aliases,
             qualified_schemes: declarations.function_schemes,
