@@ -236,6 +236,30 @@ The local research snapshot `e6db7a493` retains the host regression in
 inode reuse and permission cases. The shipped cache still needs a design that
 checks regular import resolution while preserving observable stream reads.
 
+### December 4 integrated primary window
+
+The fixed `b3f867c5d` distribution, immediate predecessor `c2413f88d`, and integrated `0ec743be8` products completed one matched 13-case window. Host-wide readiness passed before and after on CPUs 0–31. Sampling used CPU12 with sibling CPU28 reserved. Every process passed its exact output, status, stderr and working-directory oracle. World-plan outputs, including RSS and runtime-stats runs, matched the pinned digest.
+
+Each cell gives wall median and range in seconds for repeated samples, excluding the first `rep=0` process. The two cold-start rows have 101 repetitions and show nearest-rank p95. Other rows have seven repetitions. Per-process CPU, RSS, managed counters and raw samples are recorded in the durable commit message.
+
+| Case | n | Fixed wall median [min, max]; p95 | Previous wall median [min, max]; p95 | Candidate wall median [min, max]; p95 |
+|---|---:|---:|---:|---:|
+| minimal | 101 | 0.000884 [0.000866, 0.002747]; 0.000932 | 0.000831 [0.000815, 0.001468]; 0.000899 | 0.000786 [0.000773, 0.000935]; 0.000839 |
+| pm-help | 101 | 0.128759 [0.126749, 0.132544]; 0.130236 | 0.002854 [0.002431, 0.003486]; 0.003288 | 0.002958 [0.002375, 0.003343]; 0.003051 |
+| catalog | 7 | 0.403141 [0.398493, 0.413848]; — | 0.342486 [0.340133, 0.350859]; — | 0.341561 [0.339313, 0.344961]; — |
+| world | 7 | 1.015503 [1.004875, 1.018366]; — | 0.882672 [0.880244, 0.894296]; — | 0.882805 [0.878408, 0.887635]; — |
+| core-json-medium | 7 | 0.009835 [0.009805, 0.010730]; — | 0.008645 [0.008490, 0.009667]; — | 0.008572 [0.008459, 0.008860]; — |
+| inline | 7 | 0.099632 [0.098419, 0.100834]; — | 0.080526 [0.079997, 0.081399]; — | 0.077728 [0.077175, 0.078889]; — |
+| inline-b | 7 | 0.351973 [0.351012, 0.361605]; — | 0.100651 [0.099088, 0.104064]; — | 0.098013 [0.096864, 0.103832]; — |
+| higher-order | 7 | 0.689535 [0.681839, 0.691571]; — | 0.532874 [0.527571, 0.536796]; — | 0.504834 [0.502024, 0.506615]; — |
+| local-return | 7 | 0.367954 [0.362836, 0.372584]; — | 0.284323 [0.281990, 0.286057]; — | 0.281962 [0.279492, 0.287711]; — |
+| nested | 7 | 0.505554 [0.503146, 0.513906]; — | 0.272506 [0.270318, 0.277171]; — | 0.275077 [0.273653, 0.277243]; — |
+| core-traversal-medium | 7 | 0.004652 [0.004464, 0.005358]; — | 0.004394 [0.004254, 0.005157]; — | 0.004326 [0.004256, 0.004622]; — |
+| core-spawn-medium | 7 | 0.006059 [0.005993, 0.006867]; — | 0.005896 [0.005806, 0.006535]; — | 0.005827 [0.005756, 0.006634]; — |
+| core-wc-large | 7 | 0.020478 [0.019634, 0.020662]; — | 0.018999 [0.018674, 0.019180]; — | 0.018563 [0.018287, 0.018732]; — |
+
+The fixed binaries are pinned by SHA-256 in the commit message. The complete sample sequence and per-product identities accompany the summary.
+
 ### Execution order on resume
 
 1. **Repair the measurements.** Reproduce each remaining defect on integrated products and qualify the parked repairs in **Status**. Use focused negative controls for lost profile, trace or coverage observations during dynamic initialization, including errors, reuse and reload. Check output, progress, status and profile for every M1 repetition and retain every report. Mutate a nonfinal repetition. Reject malformed attribution. Make incomplete or incomparable observations inconclusive, and distinguish missing child observations from unexecuted code. Run timed adapters against mutations of every condition their matrix oracle claims.
