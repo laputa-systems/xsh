@@ -18,7 +18,7 @@ from dev.performance import core_bench
 from dev.performance.compression import corpus, reference
 
 HERE = Path(__file__).resolve().parent
-LEVELS = {'gzip': (1, 6, 9), 'zstd': (1, 3, 6, 9)}
+LEVELS = {'gzip': (1, 4, 5, 6, 9), 'zstd': (1, 3, 6, 9)}
 REFERENCE_LEVEL = {'gzip': 6, 'zstd': 3}
 ITERATIONS = 6
 
@@ -73,10 +73,10 @@ class Shootout:
                 self.budgets[name, codec] = (len(standard) * 105 + 99) // 100 + 32
                 case = Case(name, codec, 'compress', 'stream', 'default')
                 for product in self.products:
-                    encoded, _ = self.observe(product, case, False)
+                    encoded, _ = self.observe(product, case, False, measure=False)
                     self.frozen[name, codec, product] = encoded
 
-    def observe(self, product, case, rss):
+    def observe(self, product, case, rss, *, measure=True):
         origin = self.inputs / case.fixture
         plain = origin.read_bytes()
         data = plain if case.source == 'plain' else self.frozen[case.fixture, case.codec, case.source]
@@ -99,10 +99,10 @@ class Shootout:
                 rss_file.unlink(missing_ok=True)
                 argv = ['/usr/bin/time', '-f', '%M', '-o', rss_file, *argv]
             env = dict(os.environ, LC_ALL='C', XSH_MODULE_PATH=str(self.args.xsh_source / 'core'))
-            start = time.monotonic_ns()
+            start = time.monotonic_ns() if measure and not rss else None
             done = subprocess.run(argv, cwd=wd, env=env, input=data if stream else b'',
                                   capture_output=True, timeout=180)
-            elapsed = time.monotonic_ns() - start
+            elapsed = None if start is None else time.monotonic_ns() - start
             if done.returncode or done.stderr:
                 raise ValueError(f'{product} {case}: exit {done.returncode}, stderr {done.stderr[:500]!r}')
             if stream:
@@ -141,7 +141,7 @@ class Shootout:
                         raise ValueError('explicit checksum contract differs')
             if rss:
                 row['rss_kib'] = int(rss_file.read_text())
-            else:
+            elif elapsed is not None:
                 row['wall_ns'] = elapsed
                 if phases:
                     row['first_ns'], row['warm_ns'] = phases[0], phases[1:]
@@ -174,7 +174,7 @@ class Shootout:
             products = ['bun'] if 'buffer' in case.mode else list(self.products)
             for rep in range(self.args.pairs + 1 if measure else 1):
                 for product in products if rep % 2 == 0 else products[::-1]:
-                    _, row = self.observe(product, case, False)
+                    _, row = self.observe(product, case, False, measure=measure)
                     sample = {'product': product, **asdict(case), **row}
                     kind = ('sample' if rep else 'warmup') if measure else 'parity'
                     print(json.dumps(dict(kind=kind, rep=rep, **sample)), file=stream, flush=True)
@@ -187,23 +187,27 @@ class Shootout:
                         print(json.dumps(dict(kind='rss', rep=rep, product=product, **asdict(case), **row)),
                               file=stream, flush=True)
 
+    def level_costs(self, product, codec):
+        costs = {}
+        for level in LEVELS[codec]:
+            total = 0
+            for name, fixture in self.manifest.items():
+                if fixture['held_out']:
+                    continue
+                rows = self.tune[product, codec, level, name]
+                if not rows or any(row['output_bytes'] > self.budgets[name, codec] for row in rows):
+                    break
+                total += statistics.median(row['wall_ns'] for row in rows)
+            else:
+                costs[level] = total
+        return costs
+
     def select(self):
         selected = {}
         for product in self.products:
-            for codec, levels in LEVELS.items():
-                costs = []
-                for level in levels:
-                    total = 0
-                    for name, fixture in self.manifest.items():
-                        if fixture['held_out']:
-                            continue
-                        rows = self.tune[product, codec, level, name]
-                        if not rows or any(row['output_bytes'] > self.budgets[name, codec] for row in rows):
-                            break
-                        total += statistics.median(row['wall_ns'] for row in rows)
-                    else:
-                        costs.append((total, level))
-                selected[product, codec] = min(costs)[1] if costs else None
+            for codec in LEVELS:
+                costs = self.level_costs(product, codec)
+                selected[product, codec] = min(costs, key=costs.get) if costs else None
         return selected
 
 
