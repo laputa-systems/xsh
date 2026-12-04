@@ -3743,9 +3743,9 @@ proc emit_stdout(text: Str, lossy: Bool) -> Result[Unit] {
 
 pure invariant_record_setup(program: Program) -> Bool {
   for seen in program.uses { return false when seen.name in RECORD_VARIABLES }
-  for statement in program.statements {
+  for node in program.statements {
     # A for-in key is assigned by the loop and is absent from program.uses.
-    if let Each(key, _, _) = statement { return false when key in RECORD_VARIABLES }
+    if let Each(key, _, _) = node { return false when key in RECORD_VARIABLES }
   }
   true
 }
