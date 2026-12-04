@@ -672,6 +672,26 @@ proc main() [error, io] {
   assert output.stdout == "2\n"
 }
 
+test test_generic_proc_propagates_callbacks_in_its_declared_error_domain { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""proc fail() -> Result[Unit, Str] { Err("bad") }
+proc wrap(cb) -> Result[Int] { cb(); 1 }
+proc keep(cb) -> Result[Int, Str] { cb(); 1 }
+match wrap(fail) {
+  Err(e) => print $e.message
+  Ok(_) => {}
+}
+match keep(fail) {
+  Err(e) => print $e
+  Ok(_) => {}
+}
+""",
+    status: 0,
+  )?
+  assert output.stdout == "bad\nbad\n"
+}
+
 test test_full_inference_guard_let_over_an_unresolved_subject_binds_the_present_value { |ctx|
   let output = test.run_xsh(
     ctx,
