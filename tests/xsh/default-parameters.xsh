@@ -327,6 +327,15 @@ pure second(value = first()) { value }
 """,
   )?
   assert ! rejected.success, rejected.stdout
+  let unanchored = test.expect(
+    ctx,
+    r"""pure first(value = second()) { 7 }
+pure second(value = first()) { 9 }
+""",
+    status: 2,
+    stderr: ["[check.infer-param]", "declare an annotation"],
+  )?
+  assert "Build(RecoveryType)" not in unanchored.stderr, unanchored.stderr
 }
 
 test test_default_parameters_use_the_callable_return_target { |ctx|
@@ -478,6 +487,7 @@ let _ = build(...bad)
 
 test test_default_parameters_inference_needs_own_default_anchor_and_never_body_or_callers { |ctx|
   for source in [
+    "pure choose(value = null) { value }\n",
     "pure choose(value = null) -> Str { value.trim() }\nlet x = choose(\"anchored caller\")\n",
     "pure choose(value = []) -> List[Int] { value }\nlet x = choose([1])\n",
     "pure choose(first: Int = 1, second = first) -> Int { second }\n",
