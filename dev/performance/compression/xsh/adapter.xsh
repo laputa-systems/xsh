@@ -19,7 +19,7 @@ if if mode == "stream" { args[4] != "-" or args[5] != "-" } else { args[4] == "-
 let count = if mode == "repeat-file" { args[6].parse_int() ?? 0 } else { 1 }
 if count <= 0 or count > 10000 { eprint "iterations must be 1..10000"; exit 2 }
 let level = if requested == "default" { 0 } else if requested == "applet-default" { if format == "gzip" { 6 } else { 3 } } else { requested.parse_int() ?? -1 }
-if requested != "default" and ! ((format == "gzip" and (level == 1 or level == 6 or level == 9)) or (format == "zstd" and (level == 1 or level == 3 or level == 6 or level == 9))) { eprint "unsupported level"; exit 2 }
+if requested != "default" and ! ((format == "gzip" and (level == 1 or level == 4 or level == 5 or level == 6 or level == 9)) or (format == "zstd" and (level == 1 or level == 3 or level == 6 or level == 9))) { eprint "unsupported level"; exit 2 }
 let source = if mode == "stream" { null } else { Path(args[4]) }
 let destination = if mode == "stream" { null } else { Path(args[5]) }
 let decode = action == "decompress"
