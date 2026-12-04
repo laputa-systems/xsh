@@ -24,7 +24,8 @@ repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 here=$repo/dev/verify/aeneas
 work=$repo/.work/impl
 mutant=$work/mutant
-image=xsh-aeneas-extract:nightly-2026-09-17
+image=xsh-aeneas-extract:nightly-2026-09-17-musl
+platform=linux/amd64
 
 mutate() {
   mutate_file=$1
@@ -52,14 +53,16 @@ mutate "$mutant/root/src/duration.rs" \
 
 uid=$(id -u)
 gid=$(id -g)
-docker run --rm -u "$uid:$gid" -e HOME=/tmp -e CARGO_TARGET_DIR="$mutant/target" \
+docker run --rm --platform "$platform" -u "$uid:$gid" -e HOME=/tmp -e CARGO_TARGET_DIR="$mutant/target" \
   -v "$work:$work" -w "$mutant/root/dev/verify/aeneas/slice" "$image" \
-  "$work/release/charon" cargo --preset=aeneas --sysroot default \
+  charon cargo --preset=aeneas --sysroot default \
   --start-from 'crate::arith' --start-from 'crate::duration' \
   --include 'core::convert::num::{impl core::convert::TryFrom<_> for _}' \
   --include 'core::num::error::TryFromIntError' \
   --dest-file "$mutant/out/xsh_arith_slice.llbc" -- --locked --quiet
-"$work/release/aeneas" -backend lean -dest "$mutant/out/lean" -abort-on-error \
+docker run --rm --platform "$platform" -u "$uid:$gid" -e HOME=/tmp \
+  -v "$work:$work" -w "$mutant/out" "$image" \
+  "$work/release/aeneas" -backend lean -dest "$mutant/out/lean" -abort-on-error \
   -no-progress-bar "$mutant/out/xsh_arith_slice.llbc" >"$mutant/out/aeneas.log"
 generated=$mutant/out/lean/XshArithSlice.lean
 for kind in PosOverflow NegOverflow; do

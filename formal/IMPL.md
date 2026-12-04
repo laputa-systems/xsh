@@ -51,7 +51,9 @@ GiB of memory.
 Rust crate into pure Lean functions over a library of Rust models. Its
 nightly-2026.11.09-5a392f4 release is the last on Lean 4.35.0 and bundles
 Charon 0.1.315 at its pinned commit `454586e9`. The extraction uses that
-release's binaries; the proofs use its Lean library from the
+release's Aeneas binary and Charon built from that commit on a musl host,
+because the bundled Charon links the glibc `rustc_driver`; the proofs use its
+Lean library from the
 [laputa-systems fork](https://github.com/laputa-systems/aeneas) at
 `6d7c51a5bcaafd876542afa5804f53b4173abaff`, which is `5a392f4b80a4` plus one
 commit that corrects the signed remainder model (below).
@@ -337,7 +339,9 @@ python3 formal/scripts/check-inventory.py
 ```
 
 `extract.sh` downloads the Aeneas release and checks its SHA-256, builds the
-extraction image from `extract.Dockerfile`, extracts the slice and compares the
+`linux/amd64` extraction image from `extract.Dockerfile` (Alpine, the owned musl
+clang, a musl-host nightly and Charon built from source), runs Charon and Aeneas
+in it, extracts the slice and compares the
 translation with the committed file (without `--check` it installs it).
 `check.sh` fetches Mathlib's cache, requires the Aeneas package to be the
 pinned fork commit with a clean working tree, builds `XshImpl`, audits the axioms of the 25 recorded theorems
@@ -391,6 +395,7 @@ binary built by another compiler, not the x86_64 and aarch64 products.
 | Attempt | Classification | Outcome |
 |---|---|---|
 | Charon from source at `454586e9` | resource exhaustion (shared Rust build slot) | Replaced by the Charon bundled in the pinned Aeneas release, run under glibc in the extraction image |
+| Bundled glibc Charon on a musl host | toolchain boundary | `charon-driver` needs the glibc `librustc_driver-415cc549468a4aa5.so`; the musl-host nightly ships `librustc_driver-3dabf58963e930a8.so`, so the image builds Charon at `454586e9` against it |
 | Aeneas `-print-unknown-externals` | tool limitation | Aeneas crashed naming a tuple; the flag is not used |
 | Translation without core bodies | tool limitation | Two `TryFrom` impls became axioms; including core's bodies replaced them |
 | Including core's `TryFrom` bodies alone | tool limitation | Aeneas could not read the fields of opaque `TryFromIntError`; including the struct fixed it |
