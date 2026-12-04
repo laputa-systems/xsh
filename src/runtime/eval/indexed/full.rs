@@ -38223,6 +38223,12 @@ assert results == [4]
                 .statement_block_view_id(body)
                 .expect("cloned store has the same block layout");
             assert!(foreign_statements.resume(position).is_err());
+            let mut cursor = decode::StatementListPosition::open(&execution, body.raw()).unwrap();
+            assert!(cursor.next(&foreign_execution).is_err());
+            for statement in statements {
+                assert_eq!(cursor.next(&execution).unwrap(), Some(statement.unwrap().raw()));
+            }
+            assert_eq!(cursor.next(&execution).unwrap(), None);
         });
     }
 
