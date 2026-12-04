@@ -494,7 +494,7 @@ struct TemporarySlotWriters {
     /// Any statement, destructuring pattern or comprehension target that
     /// names the slot, proven or not. It only rules out a second writer of a
     /// structurally initialized slot; it never counts as a writer's proof.
-    other: bool,
+    other: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -9587,7 +9587,7 @@ impl<'a> FullDecoder<'a> {
                 "generic argument temporary has no MatchExpr initializer",
             ));
         };
-        if writers.other {
+        if writers.other != 0 {
             return Err(IrVerifyError::new(
                 "generic argument temporary has another slot writer",
             ));
@@ -10417,7 +10417,7 @@ impl<'a> FullDecoder<'a> {
                 continue;
             }
             let initializers = writes.map_or(&[][..], |writes| &writes.initializers[..]);
-            let has_other_writer = writes.is_some_and(|writes| writes.other);
+            let has_other_writer = writes.is_some_and(|writes| writes.other != 0);
             if initializers.is_empty() && !matches!(expected, Type::Module(_)) {
                 if self
                     .proven_callable_writers
@@ -10428,28 +10428,34 @@ impl<'a> FullDecoder<'a> {
                 }
                 return Err(IrVerifyError::new("temporary driver slot has no writer"));
             }
-            let [initializer] = initializers else {
-                return Err(IrVerifyError::new(if initializers.is_empty() {
-                    "temporary driver slot has no structural initializer"
-                } else {
-                    "temporary driver slot has multiple structural initializers"
-                }));
+            let initializer = match initializers {
+                [initializer] => {
+                    if has_other_writer {
+                        return Err(IrVerifyError::new(
+                            "temporary driver slot has a writer besides its structural initializer",
+                        ));
+                    }
+                    *initializer
+                }
+                [] if matches!(expected, Type::Module(_)) && writes.is_some_and(|writes| writes.other == 1) => {
+                    self.local_immutable_let_initializer(slot.slot as usize)?.1.ok_or_else(|| {
+                        IrVerifyError::new("temporary module slot has no unique local initializer")
+                    })?
+                }
+                [] => return Err(IrVerifyError::new("temporary driver slot has no structural initializer")),
+                _ => return Err(IrVerifyError::new("temporary driver slot has multiple structural initializers")),
             };
-            if has_other_writer {
-                return Err(IrVerifyError::new(
-                    "temporary driver slot has a writer besides its structural initializer",
-                ));
-            }
-            let initializer = *initializer;
             let result = if matches!(expected, Type::Module(_)) {
-                let actual = self
-                    .expression_checked_type_id(initializer)?
-                    .ok_or_else(|| {
-                        IrVerifyError::new(
-                            "temporary module receiver has no checked source type",
-                        )
-                    })?;
-                if self.semantic_type(actual)? == expected {
+                let actual = match self.expression_checked_type_id(initializer)? {
+                    Some(type_id) => Some(self.semantic_type(type_id)?),
+                    None => self.derive_checked_expression_type(initializer)?,
+                }
+                .ok_or_else(|| {
+                    IrVerifyError::new(
+                        "temporary module receiver has no checked source type",
+                    )
+                })?;
+                if actual == expected {
                     Ok(())
                 } else {
                     Err(IrVerifyError::new(
@@ -10599,7 +10605,7 @@ impl<'a> FullDecoder<'a> {
             for slot in written.drain(..) {
                 charge(1)?;
                 if temporaries.contains(&slot) {
-                    writers.entry(slot).or_default().other = true;
+                    writers.entry(slot).or_default().other += 1;
                 }
             }
         }
@@ -10607,7 +10613,7 @@ impl<'a> FullDecoder<'a> {
             charge(1)?;
             let entry = writers.entry(slot).or_default();
             if condition_roots.contains(&instruction) {
-                entry.other = true;
+                entry.other += 1;
             } else {
                 entry.initializers.push(value);
             }
@@ -37632,6 +37638,52 @@ assert results == [4]
             "{}",
             error.message
         );
+    }
+
+    #[test]
+    fn checked_module_loop_binding_rejects_forged_writers() {
+        let program = fixture("checked-module-loop-binding.xsh", r#"type Reader = module { export pure read() -> Int }
+for _ in range(2) {
+  let loaded = module.load(p"/reader.xsh")?.require(Reader)?
+  let other = module.load(p"/other.xsh")?.require(Reader)?
+  let wrong = "wrong"
+  print (loaded.read()) (other.read()) $wrong
+}
+"#);
+        FullVerifier::verify(&program).unwrap();
+        let (loaded_writer, other_writer, wrong_writer, loaded_slot) = (0..program.store.driver_steps.len())
+            .find_map(|step| {
+                let rows = temporary_rows(&program, step);
+                let mut modules = Vec::new();
+                let mut wrong = None;
+                for instruction in program.store.driver_instruction_range(step).unwrap() {
+                    if program.store.tags[instruction] != FullTag::StmtLet { continue; }
+                    let payload = payload_start(&program, instruction);
+                    let slot = program.store.extra[payload];
+                    let value = program.store.extra[payload + 1] as usize;
+                    if program.store.tags[value] == FullTag::ExprStr { wrong = Some(instruction); }
+                    if rows.iter().any(|row| {
+                        let binding = program.store.driver_slots[*row];
+                        binding.slot == slot && matches!(program.store.semantic.to_type(binding.type_id), Ok(Type::Module(_)))
+                    }) {
+                        modules.push((instruction, slot));
+                    }
+                }
+                let [(loaded, slot), (other, _)] = modules.as_slice() else { return None; };
+                Some((*loaded, *other, wrong?, *slot))
+            })
+            .expect("loop has two module bindings and a string binding");
+
+        let mut wrong_initializer = program.clone();
+        let loaded_value = payload_start(&wrong_initializer, loaded_writer) + 1;
+        let wrong_value = payload_start(&wrong_initializer, wrong_writer) + 1;
+        wrong_initializer.store.extra.swap(loaded_value, wrong_value);
+        assert!(FullVerifier::verify(&wrong_initializer).is_err());
+
+        let mut duplicate_writer = program.clone();
+        let other_slot = payload_start(&duplicate_writer, other_writer);
+        duplicate_writer.store.extra[other_slot] = loaded_slot;
+        assert!(FullVerifier::verify(&duplicate_writer).is_err());
     }
 
     #[test]

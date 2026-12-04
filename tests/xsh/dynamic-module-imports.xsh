@@ -229,3 +229,21 @@ test test_import_check_errors_fail_the_load { |ctx|
     }
   }
 }
+
+test test_checked_module_call_in_top_level_loop { |ctx|
+  let root = test.temp_dir(ctx, name: "checked-module-loop")?
+  let module_path = fp"{root}/reader.xsh"
+  module_path.write("""##! Reader.
+## Returns a value.
+export pure read() -> Int { 3 }
+""")
+  let source = """type Reader = module { export pure read() -> Int }
+for _ in range(2) {
+  let loaded = module.load(Path(args[0]))?.require(Reader)?
+  print (loaded.read())
+}
+"""
+  let result = test.run_xsh(ctx, source, script_args: [module_path.display()])?
+  assert result.success, result.stderr
+  assert result.stdout == "3\n3\n", result.stdout
+}

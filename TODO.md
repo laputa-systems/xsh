@@ -92,12 +92,3 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-210 · P3 · Calling a checked dynamic module inside a top-level loop fails verification
-
-- **Area:** Indexed IR verification and dynamic modules
-- **Where:** src/runtime/eval/indexed/full.rs, verify_temporary_driver_slot_types; tests/xsh/dynamic-module-imports.xsh
-- **Problem:** Shipping b3f867c5d and verification 0ec743be8 reject an ordinary checked module call in a top-level loop with compact.indexed-build and “temporary driver slot has no structural initializer”. Define a documented module exporting pure read() -> Int { 3 }. In the script declare type Reader = module { export pure read() -> Int }. Inside for _ in range(2), bind let loaded = module.load(p"shared.xsh")?.require(Reader)? using the module’s absolute path and print (loaded.read()). Removing the loop prints 3. Loading inside the loop and printing a literal also succeeds. Shipping xsht check at c1a6ed862 reproduces the verification failure.
-- **Recommendation:** Trace the actual writer for the loop-local module binding. Authenticate its exact module type and preserve rejection of an incompatible initializer or a second writer. Cover two iterations on the ordinary and forced-frame routes.
-- **Fix with:** root-cause
-- **Effort:** M
-
