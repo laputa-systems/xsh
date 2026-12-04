@@ -94,9 +94,7 @@ impl Evaluator {
                 .with_span(call_span)
             })?;
             if identity.is_script_args()
-                && slot.checked_type.as_ref().is_some_and(|ty| {
-                    !value_matches_static_type(ValueView::Runtime(&binding.value), ty)
-                })
+                && slot.checked_type.as_ref().is_some_and(|ty| !self.script_arguments.matches(ty))
             {
                 return Err(RuntimeError::new(
                     "type-error",

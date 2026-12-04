@@ -4,7 +4,7 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-**Optimization campaign active.** The performance baseline is the repaired master at `b3f867c5d`. The [current measurements](#december-optimization-results) cover the first integrated runtime and core-command changes. The older `dc8e5710b` portfolio and the qualification results below belong to the pre-performance closeout. On the combined runtime at `2795fc5ab`, all 21 profiler CLI tests passed. Ordinary and profiled execution agreed on the 92-package catalog and produced the same offline world plan. Both scalar frame modes also passed the generic projection and resource-lifetime controls.
+**The performance campaign is paused after the December 4 planning checkpoint.** The Linux x86_64 Bun shootout is complete. Shipping XSH `a005e65f5` reached 0.782 ms median minimal startup (0.865 ms p95) and 2.68 ms fresh PM help (2.90 ms p95). The [planning window](#december-4-planning-winddown) measured 1.20× for the catalog and 1.60× for the deployed world plan against the fixed pair. The 3× planning and ≤1.10× statically resolvable helper targets remain open. See the [next performance checkpoint](#next-performance-checkpoint) for the resume order and the [integrated Bun comparison](#integrated-bun-comparison) for the shipping results. The qualification results below predate the performance campaign.
 
 - Master incorporates the six-trace Lean/Rust differential and capture-route proofs, initializer observation, profile comparability and benchmark acceptance. Both affected Lean modules passed fresh kernel replay. Inventory passed with 11 of 77 universal obligations closed. Three real warm M1 pairs checked both fetch phases with complete reports and zero workload failures. These runs qualify fidelity only.
 - The signal/net-job failures recorded at `92da0f072` do not reproduce in focused verification-profile integration controls on the integrated tree. The schema-procedure native control passes. XSH-208 remains an independent assertion rejection reproduced on frozen XSH `dc4372f6b`.
@@ -61,6 +61,8 @@ The performance execution order below takes priority over the older slice depend
 
 ### Performance scoreboard
 
+Ordinary systems scripts drive language and runtime design. The primary workloads cover fresh-source preparation, Laputa catalog and planning, helper and callback calls, collections, strings, streams, typed JSON metadata, process and filesystem operations, bounded live memory and self-profiling. Full interpreters and query engines such as the XSH implementations of AWK and jq have separate application budgets. Keep their correctness gates and report their timings. Changes to shared machinery motivated by those applications must also show the effect on startup, help, catalog, planning, ordinary calls, data operations and memory. A repeatable regression on those workloads requires a demonstrated benefit to a primary workload.
+
 The [frozen portfolio](TESTING.md#performance-baseline) defines the commands, inputs and oracles. The December results below use the repaired `b3f867c5d` distribution as their campaign baseline and identify later products for each comparison. Refresh the affected rows on integrated shipping products. Record the reference host, available cores, optimization settings, XSH and Laputa revisions and binary digests. Preserve the separate baseline and candidate seeds used by the Laputa scenarios.
 
 | Workload and measure | Main target | Stretch target |
@@ -69,19 +71,102 @@ The [frozen portfolio](TESTING.md#performance-baseline) defines the commands, in
 | Fresh-source `pm --help`, including all preparation, reusable compilation and module caches disabled | Median ≤25 ms and p95 ≤50 ms | Median ≤10 ms |
 | Laputa offline `world-plan` and `pm-catalog`, end-to-end wall time for each | ≥3× faster | ≥5× faster |
 | Statically resolvable helper, imported and generic forms, runtime divided by equivalent direct form | ≤1.10× | ≤1.05× |
-| Registered bulk text workloads, equivalent Python and native utility | Faster than Python and ≤2× native time | Native parity or better |
-| Coarse independent CPU work, one versus eight workers on eight available cores | ≥6× speedup | Approach linear scaling with bounded memory |
+| Ordinary bulk operations with equivalent direct Python and named native implementations | Faster than Python and ≤2× the applicable native-backed operation | Native parity or better |
+| Balanced coarse independent CPU work, one versus eight workers on eight available physical cores | ≥6× speedup | Approach linear scaling with bounded memory |
 | Two independently attributed major memory hotspots | ≥2× reduction in peak retained bytes or allocation traffic in each | Eliminate the responsible copy or materialization |
 | Routine self-profiling on the fixed portfolio | Median overhead ≤5%, with each workload reported | Lower overhead with useful attribution |
 
+Publish direct XSH, direct Python, XSH-hosted AWK and the named native AWK separately for the same record aggregation. Keep the original AWK row and its oracle. The ordinary JSON metadata row stays primary. Interpret the small hash case as an overhead control. With one 64 MiB file and fifteen 256 KiB files, the largest indivisible file bounds ideal compute-only speedup at 1.059×. Compare balanced scaling with native and independent-process controls before changing the scheduler.
+
+#### December 4 planning winddown
+
+The fixed pair used XSH `b3f867c5d` and Laputa `caabb670`. Both newer planners used the same shipping XSH `a005e65f5` and matching core. The previous Laputa entry was `ab8b8190` and the candidate was `b12ac1f1`, integrated at `ffb50b8b` with identical PM sources. Each entry operated on the frozen `caabb670` repository. Both host-wide readiness checks passed. Values are median wall milliseconds across seven rotating fresh-process samples after the first process.
+
+| Workload | Fixed pair | Previous planner | Integrated planner (range) | Median paired speedup vs fixed |
+|---|---:|---:|---:|---:|
+| Complete catalog | 398.2 | 342.1 | 332.5 (329.5–335.8) | 1.20× |
+| Deployed world plan | 1,039.6 | 708.2 | 651.3 (638.2–665.5) | 1.60× |
+
+All products validated the ordered 92-name inventory and produced identical stdout and plan bytes (91,410 bytes, SHA-256 `18d64ffef25edbc8019bb5e2dff013d788fe33422aa39e43470d98964aeb732b`). The changes index graph dependencies, reduce repeated recipe checks, and reuse validation when writing and rendering a freshly resolved plan. Independent plan reads and writes retain validation. The real `--all --without cmake --without linux` bootstrap control kept its exact 57-node plan. All 117 affected recipe, graph, plan and CLI tests passed.
+
+The deployed plan’s median peak RSS fell from 102,024 to 97,088 KiB against the previous planner. Its managed allocation traffic fell from 687.8 to 660.8 MB, with 15.2 MB live at the end and a 22.1 MB managed peak. Catalog RSS fell from 97,312 to 94,008 KiB. The [winddown evidence commit](https://github.com/laputa-systems/xsh/commit/97d46420b0a63f652edcdd6c0bc62900512d52d9) contains every sample, separate memory runs and archive restoration instructions. This window changed Laputa alone. The [fixed-source runtime comparison](TESTING.md#native-shipping-comparison-2026-12-04) remains 1.20× for the world plan.
+
+The module inspection prototype (`49be37dfc`, Laputa `351d2172`) passed both frozen output oracles in a verification build. The final stream and resource-handle filtering, source-matched shipping build, and latency still need qualification. The separate batch prototype (`64f52ecce`) has yet to admit the full cohort. Both remain local. The common binding/return experiment (`3b6795aeb`) remains uncompiled. The capability-pipeline control measured 114,688 capture calls and 112.6 MB of cumulative execution allocations. Its staged controls narrow the cost to matching, capture construction and evaluator work, with the candidate regex implementation still unverified.
+
+#### Next performance checkpoint
+
+1. **Repeated module preparation.** Five shipping catalog profiles observed 105 dynamic preparations per invocation. Median parsing, checking and lowering took about 23, 103 and 110 ms. Preparation accounted for about 242 ms of 307 ms attributed to catalog execution. First repair [dynamic import resolution](#dynamic-import-cache-identity). A newly preferred path with identical bytes can change the meaning of relative imports. Validate search order, transitive meaning, access failures, and replacement during a one-writer FIFO read before extending reuse. Then compare the parked data-inspection and shared-preparation experiments. Retain eager `xsht check`, sound callable requirements, ordered effectful initialization and an explicit diagnostic contract. Measure checking and lowering independently.
+2. **Ordinary functions and callbacks.** In the matched shipping window, 200,000 iterations took 68 ms direct, 260 ms with a local binding and return, 257 ms with nested helpers, and 478 ms through a typed higher-order helper. Test shared statement and call machinery against the full [abstraction matrix](../dev/performance/README.md#abstraction-costs). Report the execution route and the absolute direct time. Check guard scope, errors, overflow, cleanup and tracing on the actual execution paths.
+3. **Everyday text processing.** The capability generator took 205 ms against Python’s 57 ms and Bun’s 18 ms for 114,688 lines and 335,872 ordered output bytes. Use the original [comparative contract](../bench/consolidation/README.md), along with held-out Unicode, CRLF and optional captures. Separate line iteration, dispatch, regex execution, capture construction and output assembly. The first milestone is beating direct Python with the same output.
+
+Use the [warm two-artifact rebuild](TESTING.md#native-shipping-comparison-2026-12-04) as a cross-check for module preparation changes alongside the frozen catalog and world-plan workloads. Keep the warm store and artifact reuse checks identical across products.
+
+Keep fixed-application and combined XSH/Laputa timings separate. Report absolute wall time, allocation traffic, retained memory, RSS and per-workload profiling overhead. The quiet profiler sweep measured 3.74% median paired CPU overhead, with 13 of 38 cases over 5%. Rank remaining costs by absolute impact and include full world planning and the helper holdouts when qualifying their attribution. Entry preparation is available in `xsht runtime-stats`; the call profile still lacks that phase and fused parallel worker detail.
+
+Balanced eight-core hashing qualified at 6.34×. Address callback ownership in [XSH-211](../TODO.md#xsh-211--p2--dynamic-module-callbacks-lose-their-owner-after-par-map) before revisiting scheduling. Use an interpreted callback control for claims about interpreted parallel work. Keep hosted AWK and jq separately budgeted. Resume codec tuning when actual package publication profiles show material cost. Focus proof work on the changed preparation identities, invocation guards, worker ownership and cleanup boundaries.
+
+Run checkpoint timings in one serialized window on identified shipping products, record readiness, and retain the per-workload times, memory measures and oracle results. Compare both with the fixed campaign baseline and with the immediate predecessor. A portfolio median alone cannot qualify routine profiling or application latency.
+
 ### December optimization results
+
+On the quiet December 4 Linux x86_64 window, shipping XSH `0ec743be8` met the balanced eight-core hashing target. Sixteen 16 MiB artifacts took 115.70 ms with one worker and 18.41 ms with eight. The median paired speedup was 6.34× (6.02–6.77×, seven pairs); the small and straggler controls reached 1.15× and 1.07×. Eight independent XSH processes reached 6.25× on the balanced input. Every run checked all 16 digests in order and an empty working directory. CPUs 8–15 are eight physical cores on this host; both host-wide readiness checks passed.
+
+The matching offline world plan took 1.049 s on the fixed XSH and Laputa sources, 0.918 s with XSH `0ec743be8` and the original Laputa entry point, and 0.806 s with the same XSH product and Laputa `b392914c`. Seven rotating fresh-process samples retained identical stdout and the 91,410-byte JSON file (SHA-256 `18d64ffef25edbc8019bb5e2dff013d788fe33422aa39e43470d98964aeb732b`). This is a 1.30× cumulative speedup against the 3× target.
+
+The cheap call and ordinary control-flow work now has three held-out checks. Reusing a successful typed-record argument check cut world-plan instructions 6.74% on the original Laputa entry point. At 128 calls with 4, 32, 256 and 1,024 nested records, instructions fell 3.43%, 18.93%, 57.43% and 73.92%. Changing between distinct records or updating a field kept the result exact and the instruction count within 0.04%. The world plan retained an extra 936 managed bytes. Advancing directly through preflighted statement lists cut inline arithmetic instructions 4.88% and typed JSON 2.03%. Reusing frame-local generic bindings cut constrained-call instructions 6.38% and removed 212.8 MB of cumulative allocations at 200,000 calls. An 8,192-frame recursion control used 0.50 MiB more peak memory. A single cache per frame machine passed the 320-byte frame gate and saved 512 KiB at 8,192 frames. Nested generic calls used 5.95% more instructions and added 3.2 million allocations when the child evicted the caller’s cached projection, so the per-frame design was retained. These are matching verification products. The [shipping window](#december-4-integrated-primary-window) measures application latency separately.
+
+Laputa opts into selected-command preparation. Ordinary runs prepare each selected handler and its dependencies. `xsht check` still checks every body. Omitted imports no longer cause early initialization of dependencies shared with a retained import. With identical warm store contents, the real two-artifact build retired 16.0% fewer instructions, and the complete world plan retired 8.1% fewer. Seven busy-host pairs showed 15.4% and 6.0% median paired elapsed reductions respectively. World-plan peak RSS fell from 123,948 to 96,064 KiB. Standalone catalog instructions changed by +0.02% and `repo check` by +0.79%. The full cases, including output bytes, are recorded at XSH `d4972f5b3` and Laputa `aed44c899`.
+
+#### Integrated Bun comparison
+
+The Linux x86_64 distribution at `a005e65f5` and the [pinned Bun release](bun-product-dec04.md) passed the five original glue contracts. Each row gives the median wall time through process exit, with rotating product order, identical inputs and exact output. The sample count is per product. The [evidence archive](../dev/performance/compression/README.md#restore-the-full-shipping-comparisons) contains every sample, its oracle, the observed ranges, separate RSS runs and commands.
+
+| Workload | Samples | XSH ms | Bun ms | Python ms |
+|---|---:|---:|---:|---:|
+| Minimal startup | 180 | 0.707 | 1.808 | 6.225 |
+| 128 sequential children | 90 | 16.754 | 16.322 | 30.679 |
+| Capability-name pipeline | 90 | 205.277 | 17.871 | 57.126 |
+| Directory traversal | 90 | 8.188 | 8.501 | 22.257 |
+| JSON metadata edit | 90 | 6.792 | 7.116 | 15.530 |
+
+On the matched XSH products, the pipeline fell from 234.843 to 204.725 ms. Skipping repeated anchored-regex searches and reusing capture offsets removed work, but the same useful transformation still took 11.49× Bun's time. Next, measure the remaining per-line evaluator dispatch and capture materialization with the same ordered output. For package planning, isolate repeated preparation and execution inside the selected command. The frozen entry fell from 1.014 s to 0.841 s and the deployed entry from 1.005 s to 0.688 s. Both produced the same 91,410-byte plan. The warm two-artifact build fell from 148.625 to 124.636 ms against the pre-redesign control. The [six-product results and replay commands](TESTING.md#native-shipping-comparison-2026-12-04) cover all 17 primary workloads.
+
+The public compression suite ran 200 parity operations, 1,400 measured processes and 600 dedicated RSS processes. At the declared per-file size budget, the fastest measured tuning choices were gzip 5 for XSH, gzip 4 for Bun and zstd 1 for both. All choices fit both held-out files. Laputa's reproducible gzip publication retains level 6. On the mixed logs at gzip 6, XSH took 8.261 ms per warm file operation and produced 300,716 bytes. Bun took 4.714 ms and produced 262,989 bytes. Its gzip backend remains a relevant comparison. On the 8 MiB tar prefix at gzip 1, 11 distinct XSH stream outputs in the integrated run all decoded correctly and exceeded the budget. The report gives their range.
+
+For a known short zstd file, the shared archive encoder can pledge the observed input length at finish while preserving checksums and omitting the frame content-size field. In a separate seven-pair test, the 828-byte recipe fell from 3.727 to 3.507 ms per fresh process and from 0.855 to 0.772 ms per warm synchronized publication. Output shrank from 395 to 390 bytes. The two held-out scripts grew by two bytes each. At 8,192 bytes, warm publication fell from 0.805 to 0.711 ms and output grew from 2,118 to 2,239 bytes. The 8,193-byte, larger-file and stdin controls retained their compressed digests. Dedicated RSS fell about 0.18 MiB on the recipe and rose about 0.6 MiB on the large file controls. The [operation contracts](../dev/performance/compression/OPERATIONS.md) distinguish the public file and stream calls from the shared-backend diagnostics. Brotli remains unsupported by XSH.
+
+#### Bun systems scripting comparison
+
+XSH `0ec743be8`, the [verified Bun distribution](bun-product-dec04.md) and the pinned Python comparator passed all 15 parity checks. All 1,620 fresh-process timing samples and 45 dedicated RSS measurements passed the same workload oracles. Both host-readiness checks passed. These are medians on Linux x86_64, with rotating product order.
+
+| Workload | Samples per product | XSH ms | Bun ms | Python ms | XSH / Bun peak RSS MiB |
+|---|---:|---:|---:|---:|---:|
+| Minimal startup | 180 | 0.765 | 1.830 | 6.314 | 14.61 / 28.80 |
+| 128 sequential children | 90 | 17.105 | 16.526 | 31.134 | 19.04 / 29.80 |
+| Capability-name pipeline | 90 | 221.757 | 18.235 | 57.507 | 28.28 / 62.01 |
+| Directory traversal | 90 | 8.347 | 8.123 | 22.403 | 24.84 / 39.08 |
+| JSON metadata edit | 90 | 7.094 | 7.246 | 15.746 | 28.88 / 40.53 |
+
+The pipeline processes 114,688 lines and checks 335,872 output bytes in order. The 12.16× gap warrants measuring stream iteration, capture matching and output construction individually on the same bytes. The full Laputa PM, catalog and planning rows retain their independent XSH oracles. The [comparative harness](../bench/consolidation/README.md) records the Bun selector and rotating protocol. Commit `af6f69593` contains the losslessly encoded samples, fixture hashes, executable identities and separate RSS runs.
+
+A busy-host native diagnostic found a 5.61× paired median scan ratio between
+separately built `regex-lite` and canonical `regex` 1.13.0 binaries on the
+capability fixture (range 5.23–6.07, seven pairs). An earlier combined-binary
+probe measured 3.98× with different capture materialization. Treat the result
+as a four-to-six-times engine difference. Release binaries were 729,408 and
+2,936,192 bytes. Both engines matched 413 harvested `rx` literals across a
+12-string UTF-8 smoke set. Compatibility controls exposed Unicode `\w`,
+case-folding and `\p{Greek}` differences. These busy-host microbenchmarks do
+not attribute time in the quiet Bun comparison to regex matching. The
+diagnostic compared the capture and feature paths in `src/modules/regex.rs`
+using the pipeline source and oracle in `bench/consolidation`.
 
 Baseline host: Ryzen 9 9950X, 16 physical cores, 32 logical CPUs, 60 GiB RAM, x86_64 Linux 7.2.9. Baseline XSH `b3f867c5d` was built with the repository's pinned Docker image and dist profile. The xsh SHA-256 is `1151ffe4289fe5b2188dec14b497dca4978f4e1ab3a524b67f1790ddc3f41806`. Laputa `3b6f0ea0` uses its own package-tools release seed. Its baseline xsh SHA-256 is `1ae5f9ddddab3030a614a3e402c4c465df75707b34861afd4e3430231e1aac8f`. Its seed rebuilt with the module change at `ad5d86798` has SHA-256 `e28afc1c0bcb867d34635c0293c609ea9a700d7ab0da01fd0574b04c6278c923`. Both manifests identify clean XSH source. Filesystem pages were warm and processes fresh. Host contention leaves absolute latency and wall-time release gates open.
 
 | Target | Measurement and current status |
 |---|---|
 | Minimal startup | Baseline median 0.787 ms, p95 0.989 ms, 101 fresh processes after the first invocation. Each printed `hello`. Quiet-host qualification open. |
-| `pm --help` | Baseline median 174 ms, p95 192 ms, 101 exact-output invocations. Well above the 25/50 ms target. The checker visits all 614 function bodies even though help executes none of them. |
+| `pm --help` | Met the 25/50 ms target on shipping `c2413f88d` in 31 fresh-process pairs. Median 3.18 ms, p95 3.80 ms, with exact output. The preceding distribution took 139.27 ms median in the same window. The fixed baseline originally measured 174 ms median and 192 ms p95. |
 | World plan and catalog | Matched verification builds at `b3f867c5d` and `ad5d86798`, five alternating pairs. Median world-plan wall time 1.347 → 1.333 s, catalog 0.521 → 0.514 s. The separately rebuilt Laputa seeds confirmed the RSS saving: 212,060 → 109,332 KiB for the world plan and 170,464 → 91,892 KiB for the catalog. Their median wall times were 4.264 → 4.340 s and 1.137 → 1.198 s on a busy host. No evidence of a 3× speedup. Each host plan contained the same 92 names and had identical bytes; both seeds separately passed five package-tools registry rounds. All 105 dynamic checks and lowerings still execute. |
 | Static helper overhead | Baseline at 200,000 iterations: 120 ms median CPU inline, 391 ms through the pure helper. Paired helper/direct ratios were 3.24× locally, 1.03× for the import pair and 1.15× for the generic pair. `fca19d636` removes eight frame dispatches per eligible arithmetic helper call. Imported helper CPU fell 11–16% across five matched verification pairs. The direct-form target remains open. |
 | Bulk text | Large baseline median CPU in milliseconds (XSH / Python / BusyBox 1.38): wc 28 / 14 / 46, sort 427 / 16 / 104, AWK 11,047 / 19 / 10. Six interleaved trials per implementation, with exact output and unchanged working directories. Separately, five paired XSH trials at 16,384 AWK records gave 11.89 → 9.98 s median CPU after `66ba3b283`; each candidate/base CPU ratio fell between 0.827 and 0.849. At 16 MiB, `669afcdc7` cut median paired wc CPU by 12% by reducing command preparation. At 16,384 rows, `a94e3e132` avoided 16,384 numeric-prefix capture calls; median sort candidate/base CPU was 0.833 (range 0.808–0.873). Target missed. |
@@ -89,12 +174,70 @@ Baseline host: Ryzen 9 9950X, 16 physical cores, 32 logical CPUs, 60 GiB RAM, x8
 | Two memory hot spots | Met for the measured paths. At 2,048 AWK records, the same 6,144 numeric field classifications allocated 78,315,988 → 19,773,524 bytes (3.96× less traffic). On five matched process pairs, catalog execution peak live bytes fell 109,123,168 → 25,204,254 (4.33×), and world-plan peak live bytes fell 109,766,597 → 25,426,605 (4.32×). Median whole-process RSS fell 201,068 → 113,500 KiB and 227,040 → 139,772 KiB, respectively. |
 | Routine self-profiling | The fully validated C-locale baseline measured 16.9% median CPU overhead across 38 fixed cases (`0e68f1fac`). Rerunning the 15 core workloads and PM help with the final report validator replaced an earlier 9.8% estimate. The spread between runs limits timing comparisons on this host. The integrated all-C run at `e2307d9ac` measured 11.0% across the same 38 cases (`1d4188077`). Each case had a first ordinary/profile pair and five alternating pairs with checked outputs, effects and completed reports. Commit `8dbdc10b9` records individual CPU and wall distributions, binary identities and attribution. At `b5a7266a8`, another 38-case distribution run measured 26.8% with the same validator and per-case pairing. Commit `fdd084911` records all first and measured pairs. The two zero-call cases completed with empty attribution. The 5% threshold remains open on the busy host. |
 
+Prepared callback validation now visits the schemas present on a function's parameters. At 200,000 typed callbacks this reduced cumulative execution allocation from 260.82 to 228.82 MB and removed 600,000 allocations. Execution still peaked at 13,969 bytes. Three instruction pairs showed 1.0% less work. Each value is still bound and validated against the type and schema for its original slot. Local arithmetic, nested calls, constrained generics, catalog, world, startup, help and typed JSON remain separate controls.
+
+Together, the sparse schema visit and the verified expression type tag reduced 200,000 typed callbacks from 4,000,188 allocations to 2,800,188. Traffic fell from 260.82 to 190.42 MB with the same 14,509-byte execution peak and no live execution bytes after completion. Three matched verification instruction counts fell 3.50%. The ten controls included nested and constrained calls, inline arithmetic, startup, package-manager help, catalog, offline world planning and typed JSON. This qualifies allocation and instruction costs for this formulation. The application latency targets remain open.
+
+A shared immutable representation for lowered regex values removed 229,378 allocations and 9.52 MB of allocation traffic from the fixed 9.63 MB text pipeline, with no meaningful execution-peak change. On five paired verification-product runs after the first, it reduced retired instructions by 0.67% on the original pipeline and 0.60% on a different regex and input; a line-only control also fell 0.36%. Busy-host CPU ratios did not establish a latency improvement. Exact outputs and nine native regex tests passed. The candidate is not shipped; regex engine and capture work remain the larger opportunity. After anchored restart suppression, a literal-prefix rejection prototype reduced standalone capture instructions by 5.56% on the registered pipeline and 2.49% on held-out input. The result fell short of the 10% feasibility threshold, so the engine keeps the existing search.
+
+The combined regex, selected CLI and runtime changes at `86b37e60a` passed all 23 selected Linux verification gates; the qualification commit retains product identities, case counts and the earlier bridge failure context.
+
+The joined guarded-frame, regex and short-zstd source at `d21da0675` passed all 33 selected Linux gate cases, its five archive library tests, and 119 focused benchmark-harness tests. Commit `9d8e84da0` identifies the products and gate coverage. The 84 module tests use the verification XSH binary with native test helpers enabled. The shipping XSH excludes those helpers.
+
+#### Matched shipping products, December 4
+
+Three pinned Linux musl distributions ran in rotating order on CPU 12 with warm filesystem pages, fresh processes and no persistent prepared-program cache. The fixed baseline was `b3f867c5d`, the preceding distribution `34d3415f9`, and the candidate `c2413f88d`. Laputa was `caabb670`. All 13 ordinary workload oracles passed on every repetition, including the complete plan digest. All 39 paired-product/workload memory reports passed. The host was busy. Small differences between adjacent releases remain inconclusive.
+
+| Workload | Fixed median wall (ms) | Previous (ms) | Candidate (ms) | Candidate median peak RSS (KiB) |
+|---|---:|---:|---:|---:|
+| Minimal | 2.61 | 2.44 | 2.24 | 17,068 |
+| PM help | 194.89 | 192.51 | 4.25 | 21,040 |
+| Catalog, 92 packages | 835.72 | 789.20 | 806.31 | 99,832 |
+| Complete world plan | 1,935.17 | 1,762.13 | 1,786.12 | 123,000 |
+| Typed JSON, medium | 20.25 | 17.52 | 16.85 | 23,912 |
+| File traversal, medium | 9.60 | 9.08 | 8.47 | 23,852 |
+| Process spawning, medium | 11.03 | 10.63 | 10.19 | 22,060 |
+| Named wc, large | 32.41 | 30.26 | 29.52 | 41,176 |
+| Arithmetic inline | 202.49 | 162.62 | 162.51 | 21,680 |
+| Arithmetic helper | 666.75 | 183.77 | 185.34 | 22,764 |
+| Local binding and return | 769.90 | 584.43 | 586.12 | 22,764 |
+| Nested helper | 1,026.85 | 565.94 | 562.59 | 22,764 |
+| Higher-order helper | 1,447.69 | 1,134.26 | 1,109.57 | 22,824 |
+
+Startup and PM help had 101 measured runs each. Their candidate wall p95 values were 2.38 and 5.45 ms. The other rows had seven measured runs per product. The ordinary arithmetic helper took 1.14× its inline equivalent. Catalog and world plan improved 1.04× and 1.08× over the fixed baseline. Their managed execution peaks fell from 109.51 to 25.12 MB and from 110.17 to 25.37 MB, respectively. Candidate cumulative execution allocations were 501.94 and 737.77 MB. The benchmark commit records first runs, per-repetition wall and CPU times, three RSS samples per product and workload, managed memory and preparation timings.
+
+The full 92-package plan at Laputa `bd482bdc` retired 8.354 billion instructions with XSH distribution `c1a6ed862`. The same binary and frozen inputs used 8.872 billion instructions with the original `caabb670` planner. Indexing dependents accounts for the first 0.290 billion, and computing canonical proof keys once removed a further 0.228 billion. Against the fixed campaign pair, the combined change reduced instructions from 10.084 billion and cumulative execution allocation from 1,006.00 to 722.20 MB. Every invocation reproduced the same 91,410 plan bytes and stdout. This comparison measures work and memory. The 3× elapsed-time target remains open.
+
+Laputa `a10b22e7` validates a plan once when the CLI saves and renders it. The standalone writer and renderer each still validate their input. In the 92-package plan this removed one canonical digest and 92 node checks. Laputa `b392914c` then narrowed two private recipe path helpers to the repository root they read. Passing the whole catalog had caused 276 redundant argument traversals per plan. In a matched shipping work-count run, the fixed campaign pair retired 10.095 billion instructions, XSH `c1a6ed862` with the single validation retired 7.820 billion and the same XSH with the narrower arguments retired 7.360 billion. Each plan matched all original bytes. The fixed and final pairs used 1,006.00 and 700.31 MB cumulative execution allocation. On eight workers a separate package fingerprint prototype used 7.6% more CPU and 8.5% more RSS than simplified serial execution. The planner keeps serial early failure in catalog order.
+
+The historical warm rebuild on Laputa `f9b1245f` reused its two artifacts. Of 1.120 seconds instrumented process CPU at XSH `c1a6ed862`, preparation used 1.105 seconds, including 855 ms checking, and execution used 14.35 ms. Preparation allocated 236.72 MB cumulatively with a 41.44 MB peak. Execution allocated 4.26 MB with a 0.49 MB peak. The five uninstrumented process CPU medians per product were 587 ms at the fixed baseline, 642 ms at `c2413f88d` and 569 ms at `c1a6ed862`. Their distributions overlapped on the busy host. This is a warm build with no proof or fetch work; retain the separate M1 two-fetch oracle.
+
+Reusing checked source files for dynamic module invalidation at `0c6931b9a` reduced the catalog's managed peak from 25.12 to 22.07 MB and the world's from 25.37 to 22.31 MB. With 32 modules importing the same 128 KiB source, peak use fell from 5.18 to 1.07 MB. Each load continues to compare exact source bytes. Using the resolved index at frame entry (`0a24ae102`) saved 1.9–2.4% of instructions in record-return, local-return, nested and higher-order helpers. Inline storage for the existing typed scalar evaluator (`bb6c3885d`) removed 65,540 of 547,276 allocations in large typed JSON. Its managed peak stayed at 4,381,206 bytes and it retired 0.72% fewer instructions. Deep expressions spill to the heap.
+
+On the 16 × 16 MiB balanced hash workload, eight workers retired 0.12% more instructions than one. Seven paired runs on eight contended physical cores gave 2.36× median speedup. Independent XSH processes started before the timer reached 2.43× with floating affinity and 4.51× when pinned to individual cores. Pinned, prestarted OpenSSL 3.5.9 workers reached 5.54× with warm files and 5.69× with memory blocks. Each invocation checked all sixteen ordered digests. Repeat the absolute scaling gate with eight available physical cores before changing scheduling policy.
+
+Decoding ordinary assignment selectors once at `cd296040f` removed 16,384 allocations from the 16,384-record direct XSH aggregate. The same output took 4.06% fewer verification-product instructions and 1.44 MB less cumulative execution allocation. For 1,024 indexed updates at depths 1, 4, 12 and 24, instruction counts fell 9.9–13.6%. At depths 4–24 the decoded pending selectors increased cumulative allocation by 1.5–2.1%. Measured execution peaks at each depth were unchanged. The AWK implementation and its separate comparator are unaffected by the benchmark design.
+
+The companion aggregation run used the same shipping product, seven measured repetitions and identical input bytes for all four implementations. Each output passed the independent aggregate oracle.
+
+| Records | Direct XSH | Direct Python | XSH-hosted AWK | BusyBox 1.38.0 awk applet |
+|---:|---:|---:|---:|---:|
+| 256 | 9.66 ms | 25.33 ms | 677.95 ms | 1.54 ms |
+| 2,048 | 20.66 ms | 18.71 ms | 1,206.40 ms | 3.17 ms |
+| 16,384 | 134.58 ms | 26.74 ms | 7,202.72 ms | 20.78 ms |
+
+On 16,384 records, direct XSH allocated 29.26 MB cumulatively and peaked at 16,990 managed execution bytes. Its profile counted 16,384 field splits and integer parses. On the same 16,384 input rows, counting lines retired 89.6 million instructions, splitting and counting fields 211.8 million, splitting and summing the numeric column 396.7 million, and the complete grouped aggregate 754.4 million. Changing from one to 4,096 fixed-width group keys increased complete-loop instructions from 749.7 to 790.3 million. The next experiment targets the repeated cost of evaluating and assigning one map entry. Seven paired SHA-256 runs on physical cores 8–15 gave 2.27× balanced speedup (range 1.34–3.79×), 1.00× for small files and 1.02× for skewed files. Every ordered digest passed. Balanced scaling remains open.
+
+At `0ec743be8`, the 38-case profiler sweep passed both readiness checks and every output and report oracle. Median paired CPU overhead across cases was 5.35%; individual cases ranged from -4.92% to 22.54%. The 5% target remains open. The commit records each case and pair; an earlier busy-host `c2413f88d` sweep is separate.
+
+At `a005e65f5`, the same 38-case sweep passed host readiness before and after, all output oracles, and all 228 full attribution reports. Median paired CPU overhead across cases was 3.74%, meeting the portfolio median target in this window. Thirteen case medians exceeded 5%; startup-trivial was highest at 21.29%. Per-case medians ranged from -4.94% to 21.29%. The commit retains every report and timing pair.
+
 Running `xsht profile` through the ordinary script entry also reduced the
 cost of profiling PM help. On the pinned distribution at `b5a7266a8`, median
 CPU was 424 ms versus 589 ms at `4ee8a47dd`. Seven paired ratios ranged from
 0.647 to 0.798, with a median of 0.695. Both versions printed all 1,114 help
 bytes and reported zero executed sites. The fresh-source ordinary `xsh` help
-target is measured separately. Across all 38 frozen workloads, the median of the per-workload paired CPU overheads was 25.6% at `4ee8a47dd` and 26.8% at `b5a7266a8`. Host contention prevents resolving the difference between those portfolio results. At shipping revision `746e8638d`, the same 38-case run measured 24.5% median CPU overhead. At `455f0019a`, it measured 2.83% median CPU overhead and 3.09% median wall overhead. Twenty-five of 38 cases were within 5% CPU overhead. All reports validated, including the two expected zero-site cases. This run met the numerical threshold. The spread across busy-host runs leaves repeatability open.
+target is measured separately. Across all 38 frozen workloads, the median of the per-workload paired CPU overheads was 25.6% at `4ee8a47dd` and 26.8% at `b5a7266a8`. Host contention prevents resolving the difference between those portfolio results. At shipping revision `746e8638d`, the same 38-case run measured 24.5% median CPU overhead. At `455f0019a`, it measured 2.83% median CPU overhead and 3.09% median wall overhead. Twenty-five of 38 cases were within 5% CPU overhead. All reports validated, including the two expected zero-site cases. The next complete shipping run at `389b6ab57` measured 16.45% median CPU overhead and 17.42% median wall overhead. Eight of 38 cases were within 5% CPU overhead. All 38 reports and workload oracles passed. The 5% routine profiling target remains open.
 
 Building the dominant stack now visits each captured path once
 (`723496161`). On the 20,000-level self-recursion fixture, the complete
@@ -107,6 +250,39 @@ case went from 120.9 to 70.8 million instructions.
 The profiler retains up to 32,768 distinct call paths per evaluator. On a depth-19 branching script with 1,048,576 observed calls, the capped collector reported all site calls and marked the 1,015,808 omitted path calls explicitly. Across five matched runs, median peak RSS fell from 153,064 to 45,832 KiB. Catalog and world-plan profiles stayed complete, retained the same sites and edges, and changed whole-process retired instructions by less than 0.1%.
 
 Profiler JSON output now streams as it is encoded and borrows repeated labels from the site table. For a 20,001-frame stack, the largest observed output write fell from 3,472,841 bytes to 8,285 bytes. Across three hardware-counter pairs, total instructions rose 0.12% for that stack. Whole-process peak RSS varied across repetitions. All 23 profiler CLI tests passed.
+
+At distribution revision `389b6ab57`, fresh-process median wall times against the campaign baseline were 4.01 versus 3.96 ms for the minimal script and 529 versus 535 ms for PM help. Catalog took 1.60 versus 1.81 s and the offline world plan 4.40 versus 4.56 s. Each of the seven measured plans and the first plan matched the original bytes. On the three large bulk cases, paired XSH/Python wall ratios were 1.67 for `wc`, 17.72 for numeric sort and 275.37 for AWK. XSH took 0.56 times the native utility's time on large `wc`. On eight physical cores, median SHA-256 speedup was 3.27× for uniform 16 MiB files, 0.98× for small files and 1.01× with a skewed input. The host was busy before and after the run.
+
+Caching the source spelling used to label profiled calls saved 1.93% of total profiled instructions in the 200,000-call arithmetic helper and 0.81% in the higher-order variant. Profiled typed JSON, traversal and sorting moved less than 0.1%. Ordinary inline execution used 0.70% more instructions in this build. The runtime keeps the existing source lookup while profiler work concentrates on costs shared across workloads.
+
+The December 3 serialized shipping window compared fixed baseline `b3f867c5d`, previous distribution `389b6ab57`, and `0c12ff681` with shared arguments, ordered record reads and static name lookup. Laputa `caabb670` used the frozen x86-64 seed. The offline world plan and stdout matched the original bytes. These are fresh-process median elapsed times on core 12. Minimal and help have 101 repetitions, the other rows seven. RSS is the median of three separate process measurements. Host readiness reported contention at both ends.
+
+| Workload | Fixed baseline (ms) | Previous shipping (ms) | Candidate (ms) | Candidate RSS (MiB) |
+|---|---:|---:|---:|---:|
+| Minimal script | 4.03 | 3.71 | 3.23 | 16.9 |
+| PM help | 474 | 477 | 474 | 100.2 |
+| Catalog | 729 | 582 | 585 | 91.4 |
+| World plan | 4,277 | 4,032 | 3,823 | 116.8 |
+| Arithmetic helper | 1,143 | 410 | 383 | 21.1 |
+| Inline arithmetic | 357 | 356 | 362 | 19.8 |
+| Typed JSON, 2,048 records | 35.17 | 34.43 | 35.09 | 22.3 |
+| Traversal, 256 files | 14.43 | 14.36 | 14.51 | 22.6 |
+| Process launches, medium | 30.91 | 29.90 | 26.94 | 20.7 |
+| Named line count, 16 MiB | 66.48 | 66.09 | 58.72 | 28.8 |
+
+The same candidate removed the duplicate static name table and borrowed ordered record fields during comparison. Relative to the previous distribution, the 8,192-record minimum and maximum each went from 327,871 allocations to 82,142, and from 48.19 MB to 37.18 MB of traffic. Peak live execution memory stayed near 12.92 MB. Minimal startup retired 13.9% fewer user instructions in the full-project configuration. The argument formatting and argument-count controls retained their earlier allocation savings.
+
+The 16,384-record aggregation took 207 ms in direct XSH, 35 ms in direct Python, 10.97 s in XSH-hosted AWK, and 31 ms in the BusyBox 1.38.0 AWK applet. All four read the same bytes and passed the same oracle on every run. All three input sizes and the CPU and elapsed distributions are in the checkpoint commit. On cores 8–15, balanced 16 MiB file hashes scaled 4.03× across eight workers. Small and skewed controls both measured 1.00×. The 3× application latency and 6× balanced scaling targets remain open in this window. A second seven-pair control on the same physical cores measured balanced speedups of 2.88× for `par-map`, 4.07× for independently launched XSH hash processes and 5.08× for BusyBox `sha256sum` processes. Their eight-worker elapsed medians were 130, 119 and 479 ms respectively. The tools have different single-worker throughput. The skewed `par-map` control again measured about 1×. These controls give no basis for a scheduler rewrite.
+
+At `f8d73d5e4`, calls share script arguments and reuse the checked element type of each immutable argument list. In 4,096 calls with 128 words, a formatting helper used 53.6% of its prior CPU and its execution allocation traffic fell from 18.51 to 1.74 MB. A helper reading `args.len()` used 54.4% and allocated 0.58 MB, down from 17.51 MB. Managed execution peak rose about 4.5 KB for both. At zero words the five paired CPU trials showed no clear change. All 132 integrated module, script-path, trace, CLI, argument and signal checks passed, alongside 43 forced-frame checks. The five world-plan pairs produced identical plan bytes and the 92-package catalog matched throughout.
+
+The declarative CLI interface at `c2413f88d` lets an exact custom-help request check the entry's local declarations before loading command implementations. On the original Laputa `caabb670` package manager, the pinned distribution ran root help in 3.18 ms median and 3.80 ms p95, down from 139.27 ms median. Plan help went from 135.08 ms to 3.09 ms median. These are 31 interleaved fresh-process pairs on core 12. Root help retired 12.80 million user instructions, down from 989.38 million. All 23 declared help responses matched. A complete check and ordinary execution still diagnosed the tested invalid implementations before effects. Generated help, imported interface dependencies and ambiguous local names have dedicated coverage. Five offline plans matched the original bytes. The larger shared shipping window repeats the root-help target alongside the primary workloads.
+
+At `c1a6ed862`, the loader reuses the parsed root when a help request needs ordinary preparation. Against shipping `c2413f88d`, median retired user instructions fell 8.3% for `wc --help`, 8.4% for `sort --help`, and 7.0% for `ls --help`. Root package-manager help fell from 12.81 to 11.81 million instructions. The `sort` and `ls` version controls each moved less than 0.01%. All 23 package-manager help responses still matched. Host contention limits elapsed-time comparisons in this repeat.
+
+The shipping decoder at `34d3415f9` reads verified execution operands directly from the instruction store. Compared with `0c12ff681`, the median paired user-instruction count fell 18.4% for inline arithmetic, 9.1% for its helper, 11.2% for typed JSON, 10.8% for numeric sort, 2.3% for catalog, and 6.3% for world planning. The paired CPU reductions for JSON, sort and world were 14.4%, 9.0% and 6.5%. Package-manager help instructions moved less than 0.1%. Output and plan bytes matched throughout. These changes keep the existing verified representation and apply to ordinary execution across the measured formulations.
+
+The broader helper comparison at shipping revision `389b6ab57` measured each formulation at 20,000 and 200,000 iterations. On the larger input, a local binding and explicit return cost 2.73× the equivalent expression helper, nested helpers 2.59×, and passing the helper as a typed argument 5.36×. Local and imported forms of the same constrained generic were within 2.3% of one another, while the generic cost 1.95× the concrete record helper. At 31 scalar-plan steps the helper cost 0.59× its inline form. At 33 steps it cost 2.27×. Separate call-site profiles confirmed the execution routes. The nested form added about 3 KB of managed allocation traffic, while the higher-order form added 260.8 MB. Several distinct costs remain. Reusing the active frame’s function identity for capture handling and return reduced nested-helper instructions by 2.5% and typed callback instructions by 1.8%. The direct arithmetic instruction control was unchanged. Caching the checked target signature in the callable-membership comparison left the typed callback's 4,000,187 allocations and 260.82 MB of traffic unchanged. We rejected that cache. Allocation stacks on the same program instead identified repeated parameter-schema and expression-type decoding during indirect argument handling.
 
 Reproduce the helper and parallel cases with `python3 -B -m dev.performance.abstraction --repeats 5 --size 200000 --xsh XSH --xsht XSHT` and `taskset -c 0-7 python3 -B -m dev.performance.par_map --artifact-hashes uniform --repeats 7 --xsh XSH`. Repeat with the small and skewed shapes. For AWK attribution generate `core-awk-medium` with `dev.performance.core_cases.prepare_case`, set `XSH_MODULE_PATH` to the selected revision's core directory, and run `xsht profile --quiet --json REPORT` with the generated workload's script and arguments. Compare the `input` site with 6,144 calls. For catalog and plan memory run `xsht runtime-stats` with the same arguments as `bench/catalog.xsh` and `pm.xsh -- repo plan --repo . --all --target x86_64-linux-musl --output PLAN` from the Laputa root. The standalone process RSS check uses `/usr/bin/time -v` around the corresponding xsh command.
 
@@ -130,9 +306,13 @@ At shipping revision `746e8638d`, the 200,000-call arithmetic helper used 41.2% 
 
 The pinned distribution at `455f0019a` used 53.4% of campaign-baseline CPU on the registered 16,384-record AWK command (five paired ratios, 43.7–65.9%). The 200,000-call arithmetic helper used 36.0% of baseline CPU and took 1.206× the equivalent inline wall time across seven pairs. The import and generic ratios were 0.972 and 0.954. On the same busy host, catalog validation took 0.853 s median, and the identical offline plan took 2.718 s. Fresh PM help took 434 ms median and 509 ms p95 over 101 pairs. The commit records all 15 core cases and both helper sizes.
 
-For the 16-file uniform hash workload on eight distinct physical cores, eight XSH workers achieved 2.72× median speedup, eight independent XSH processes achieved 3.14×, and eight native checksum processes achieved 4.89× on the busy host. In a separate complete XSH profile, parent setup and thread launch took 2.08 ms of a 92.21 ms parallel stage. The sixfold target remains open.
+For the 16-file uniform hash workload on eight distinct physical cores, eight XSH workers achieved 2.72× median speedup, eight independent XSH processes achieved 3.14×, and eight native checksum processes achieved 4.89× on the busy host. In a separate complete XSH profile, parent setup and thread launch took 2.08 ms of a 92.21 ms parallel stage. The later quiet December 4 window reached the sixfold target on cores 8–15.
+
+Combining two checker walks over function bodies saved 0.14% of user instructions on package-manager help, 1.02% on catalog and 0.33% on world planning. Help and catalog median CPU moved by less than 0.5%. We kept the existing checker traversal and shifted preparation work to the command interface. The experiment passed 197 native inference tests and 11 focused Rust tests.
 
 A rejected PM entrypoint experiment replaced the static CLI import with a checked dynamic interface per command. Fresh help fell from 296 ms to 49 ms median across 101 pairs on the same shipping binary. Across seven paired offline world plans the median candidate took 9.2% longer, and help accepted an invalid body that the static entry rejected before execution. The candidate used unchanged package inputs and produced identical plan bytes. It does not qualify the fresh-source target. The experiment also exposed a measurement bug: the three observation tools now preserve the invoked script path, including in workers (`c4080943b`). With the fix, the observed world plan from an unrelated working directory matched the ordinary plan byte for byte. A follow-up at `3113cc7fa` restores the same operand in dynamically loaded module initializers. All four entry points printed the original relative symlink spelling, and the cache, failure, reload and trace-limit controls passed.
+
+A follow-up moved only the world-plan implementation and its nine actual module dependencies behind a checked dynamic interface. Across 101 interleaved trials, root help fell from 367 ms to 59 ms. Deferring even the CLI error constructor brought help to 55 ms. The same seven world plans took 4.04 s, 4.10 s and 4.13 s respectively. The lightest entry reduced world instructions from 9.80 to 9.40 billion but raised peak live execution allocations from 25.4 to 37.3 MB. All 23 help texts, five typed usage errors and the plan bytes matched. The application restructuring remains an experiment. The language-level interface experiment uses the original package manager.
 
 At `e7cb93f4f`, sharing previously checked imports removed another 99.65 MB of allocation traffic on both the real catalog and world plan. The existing checks, all 92 names and the plan bytes were preserved. At `4cd0203bb`, `wc -l` counted stdin in bounded chunks. On 32 MiB of binary input, median peak RSS fell from 127,668 to 29,632 KiB when piped and from 127,680 to 27,612 KiB with file stdin. Commit `4cd0203bb` records the fresh-process pairs and independent newline oracle.
 
@@ -152,6 +332,8 @@ Named `wc --lines` now streams its input (`4752a54d5`). Across five matched proc
 
 The combined AWK changes at `52a52ad9b` preserved the registered 16,384-record output and reduced allocation traffic in `run_machine` from 2.387 GB to 2.035 GB. The same 32,768 assignment-target lookups allocated 180.85 MB, down from 476.68 MB. Five paired whole-process CPU ratios ranged from 0.840 to 0.937 with a median of 0.912 on a busy host. On a separate 512-record, 64-column input, default whitespace splitting alone reduced allocation traffic from 68.12 MB to 4.13 MB. Commits `c663c4336` and `4f8f6baac` give the fixtures, formatting and separator controls.
 
+A prototype that returned literal-separated records directly from the AWK reader passed 78 affected cases. On the registered large aggregation it reduced allocation traffic by 0.49%, and five paired CPU ratios ranged from 0.957 to 1.027. The existing reader stays in use.
+
 AWK reads a long record with a one-character literal separator in pieces and joins it once (`6c4cff9ba`). At 1, 4 and 16 MiB per record, allocation traffic in `read_record` fell from 32.56, 431.47 and 6,556.92 MB to 7.87, 30.60 and 121.54 MB. The largest file took the same 258 buffer fills on both versions. All 365 AWK and BusyBox cases passed.
 
 AWK record splitting now stops at the first nonempty regex separator. With 1,024 copies of `item::` and `RS=":+"`, the same 1,025 matcher calls allocated 19.09 MB, down from 1,882.69 MB. Allocation traffic in the whole interpreter fell from 2,053.48 to 174.40 MB. With direct field storage, 512 records of 64 columns allocated 7.99 MB in field construction, down from 22.67 MB. All 366 native and BusyBox cases passed on the combined change, alongside 16 independent separator controls.
@@ -163,6 +345,8 @@ String slices now seek from the requested end of their UTF-8 view (`76b798bde`).
 At `d3280c08b`, `group-by` and `unique-by` index positions for scalar keys and retain first-seen order. Across five paired runs on 8,192 input records with 7,919 distinct keys, integer grouping used 29.5% of the previous CPU and string deduplication used 14.5%. Four integer groups used 100.2%. Peak execution memory for string deduplication remained 5.59 MB while allocation traffic grew from 19.42 to 20.50 MB. The 41 list, stream, floating-point, dynamic-key and pstree controls passed on ordinary and forced frames.
 
 At `fd926e9f5`, `sort -u` uses the original bytes to identify identical input records. Across five alternating pairs with 8,192 rows and 7,879 distinct values, median paired CPU fell 88.8% (range 87.4–90.0%). Execution allocated 45.47 MB, down from 673.63 MB. Binary reverse sorting with NUL delimiters used 15.8% less CPU at 512 rows. Four-key input, numeric-key sorting and ordinary sorting showed no clear CPU change. All 122 sort cases passed. The registered bulk-sort workload uses numeric field ordering and is measured separately.
+
+A follow-up kept only the numeric key and UTF-8 text during sorting, then rebuilt the output records. On the registered 16,384-row numeric sort, execution allocated 215.95 MB versus 203.45 MB with the original records. The five candidate/base CPU ratios were 1.042–1.138. Keep the original records.
 
 On 8,192 newline-terminated records, POSIX byte matching at `4ef8a6aa5` allocated 8.88 MB, down from 346.36 MB. The whole script used 55% less CPU across six alternating pairs (candidate/baseline range 0.438–0.466). With one additional matching line, `grep -c matched` returned 1 on both versions and used 14% less CPU (range 0.816–0.925). The same five byte searches in grep allocated 18.85 MB, down from 693.93 MB.
 
@@ -185,6 +369,8 @@ At `bb8d08b70`, synchronized mutable root paths retain their existing byte snaps
 
 A separate four-worker experiment loaded the 92 package recipes concurrently. Across seven interleaved process pairs the median wall-time ratio was 0.368 (range 0.202–1.941), and median peak RSS rose from 100,720 to 129,788 KiB. A legal metapackage initializer that wrote a file followed by one that read it succeeded in the ordinary catalog and failed under parallel loading. Keep initialization ordered. Only independently verified preparation is eligible for concurrency, with live resolution and content checked at use.
 
+<a id="dynamic-import-cache-identity"></a>
+
 The dynamic import cache can reuse stale exports when a new, higher-priority
 import has identical bytes but its relative imports resolve differently.
 Commit `22ff464c6` adds the native reproducer in
@@ -197,7 +383,62 @@ The local research snapshot `e6db7a493` retains the host regression in
 inode reuse and permission cases. The shipped cache still needs a design that
 checks regular import resolution while preserving observable stream reads.
 
-### Execution order on resume
+### December 4 integrated primary window
+
+The fixed `b3f867c5d` distribution, immediate predecessor `c2413f88d`, and integrated `0ec743be8` products completed one matched 13-case window. Host-wide readiness passed before and after on CPUs 0–31. Sampling used CPU12 with sibling CPU28 reserved. Every process passed its exact output, status, stderr and working-directory oracle. World-plan outputs, including RSS and runtime-stats runs, matched the pinned digest.
+
+Each cell gives wall median and range in seconds for repeated samples, excluding the first `rep=0` process. The two cold-start rows have 101 repetitions and show nearest-rank p95. Other rows have seven repetitions. Per-process CPU, RSS, managed counters and raw samples are recorded in the durable commit message.
+
+| Case | n | Fixed wall median [min, max]; p95 | Previous wall median [min, max]; p95 | Candidate wall median [min, max]; p95 |
+|---|---:|---:|---:|---:|
+| minimal | 101 | 0.000884 [0.000866, 0.002747]; 0.000932 | 0.000831 [0.000815, 0.001468]; 0.000899 | 0.000786 [0.000773, 0.000935]; 0.000839 |
+| pm-help | 101 | 0.128759 [0.126749, 0.132544]; 0.130236 | 0.002854 [0.002431, 0.003486]; 0.003288 | 0.002958 [0.002375, 0.003343]; 0.003051 |
+| catalog | 7 | 0.403141 [0.398493, 0.413848]; — | 0.342486 [0.340133, 0.350859]; — | 0.341561 [0.339313, 0.344961]; — |
+| world | 7 | 1.015503 [1.004875, 1.018366]; — | 0.882672 [0.880244, 0.894296]; — | 0.882805 [0.878408, 0.887635]; — |
+| core-json-medium | 7 | 0.009835 [0.009805, 0.010730]; — | 0.008645 [0.008490, 0.009667]; — | 0.008572 [0.008459, 0.008860]; — |
+| inline | 7 | 0.099632 [0.098419, 0.100834]; — | 0.080526 [0.079997, 0.081399]; — | 0.077728 [0.077175, 0.078889]; — |
+| inline-b | 7 | 0.351973 [0.351012, 0.361605]; — | 0.100651 [0.099088, 0.104064]; — | 0.098013 [0.096864, 0.103832]; — |
+| higher-order | 7 | 0.689535 [0.681839, 0.691571]; — | 0.532874 [0.527571, 0.536796]; — | 0.504834 [0.502024, 0.506615]; — |
+| local-return | 7 | 0.367954 [0.362836, 0.372584]; — | 0.284323 [0.281990, 0.286057]; — | 0.281962 [0.279492, 0.287711]; — |
+| nested | 7 | 0.505554 [0.503146, 0.513906]; — | 0.272506 [0.270318, 0.277171]; — | 0.275077 [0.273653, 0.277243]; — |
+| core-traversal-medium | 7 | 0.004652 [0.004464, 0.005358]; — | 0.004394 [0.004254, 0.005157]; — | 0.004326 [0.004256, 0.004622]; — |
+| core-spawn-medium | 7 | 0.006059 [0.005993, 0.006867]; — | 0.005896 [0.005806, 0.006535]; — | 0.005827 [0.005756, 0.006634]; — |
+| core-wc-large | 7 | 0.020478 [0.019634, 0.020662]; — | 0.018999 [0.018674, 0.019180]; — | 0.018563 [0.018287, 0.018732]; — |
+
+The fixed binaries are pinned by SHA-256 in the commit message. The complete sample sequence and per-product identities accompany the summary.
+
+### December 4 compression baseline
+
+The pinned XSH `0ec743be8` distribution and Bun 1.4.6 completed the five-file gzip and zstd corpus on CPU 12. Both host readiness checks passed. Each row has one warmup, seven alternating process pairs, three RSS samples, and independent decode and header validation. The benchmark selects levels on the three tuning files, then evaluates the two held-out files. Commit `f7667fc78` includes the per-file table, every raw sample, effective headers and the command to restore them.
+
+Both products selected gzip level 6 and zstd level 1. Gzip level 1 exceeded the size budget for both products on the tiny recipe and Mesa tar, and for XSH on mixed logs. Every selected level met the budgets on both held-out files.
+
+The largest XSH wall-time loss was Mesa tar gzip level 9: 66.639 ms versus Bun’s 48.336 ms, with a paired median ratio of 1.379 and range 1.352–1.448. This is not the selected level. On mixed logs, six repeated gzip level 6 file compressions took 54.879 ms versus 43.581 ms, with paired median ratio 1.268 and range 1.200–1.306. The median warm operation took 8.406 ms versus 4.930 ms. On the held-out already-compressed Mesa bundle, gzip level 6 took 24.680 ms versus 20.718 ms, with paired median ratio 1.217 and range 1.146–1.285. These losses identify gzip backend and repeated-operation work for investigation.
+
+Adding gzip levels 4 and 5 on a quiet CPU 12 window confirmed the choices seen in the earlier busy-host diagnostic. Both readiness checks returned 0. All 50 parity cases and 294 timed observations passed, with seven fresh processes per row. Under the 105% reference-size budget plus 32 bytes per file, XSH selected level 5 and Bun selected level 4. The summed tuning medians fell from 54.284 to 45.026 ms for XSH and from 80.045 to 76.063 ms for Bun against each product's level 6.
+
+| Fixture | Set | Budget B | XSH 5 bytes and median wall ms [min, max] | Bun 4 bytes and median wall ms [min, max] |
+|---|---|---:|---:|---:|
+| Tiny recipe | Tuning | 434 | 382 / 4.095 [3.934, 4.855] | 385 / 15.665 [15.528, 16.748] |
+| Mixed logs | Tuning | 326,568 | 300,605 / 12.986 [12.244, 13.218] | 262,989 / 19.685 [19.450, 21.405] |
+| Mesa tar prefix | Tuning | 447,908 | 437,262 / 27.945 [27.277, 29.557] | 442,772 / 40.713 [39.431, 41.586] |
+| Source package | Held out | 363,722 | 347,199 / 9.963 [9.802, 10.454] | 342,884 / 17.091 [16.616, 17.725] |
+| Already-compressed Mesa | Held out | 1,627,198 | 1,549,689 / 27.296 [27.042, 29.286] | 1,549,547 / 21.377 [20.317, 21.957] |
+
+On the Mesa tar prefix, XSH saved 7.590 ms and used 10,855 more bytes relative to its level 6. Bun saved 3.133 ms and used 30,470 more bytes. Both selected levels fit both holdout budgets. On already-compressed Mesa, the paired XSH/Bun median was 1.283 (1.256–1.379). The [restoration commands](../dev/performance/compression/README.md#restore-the-quiet-gzip-expansion) recover the full table and ledger.
+
+The separate replay of published package contents used a zero-growth budget and selected XSH level 6. In that busy-host diagnostic, XSH gzip 5 used 14% less CPU for CMake and 17.5% less for XSH at 0.23% and 0.29% more bytes. Level 5 changes Laputa’s encoding fingerprint and hence every payload key. Level 6 is the XSH and PM gzip default. Commit `97713ec32` contains the diagnostic and publication ledgers, replay commands and independently checked tar metadata.
+
+The shared archive backend probe measures compressor setup, first and warmed operations separately. Reused zstd encoder contexts grew from 5,280 bytes to 1.37, 3.66, 5.50 and 15.46 MB at levels 1, 3, 6 and 9. Keeping a high-level context resident carries a material per-worker cost. The gzip decoder kept its 64 KiB buffer after 8 KiB helped the tiny case but cost 18–24% on large inputs. A native zlib-ng 2.3.3 experiment produced byte-identical gzip for all 15 fixture/level combinations, left mixed logs at 300,716 bytes and increased warm Mesa gzip-9 time by 6.7%. Both experiments ran on a busy host. The shared backend and CLI still enforce checksums, multi-member gzip and atomic publication. The [backend driver](../crates/xsh-archive/examples/README.md) gives the build, reproduction and raw-data commands.
+
+A bounded short-file zstd window-cap experiment was rejected because a stale positive size hint grew held-out output by 7.74% without repeatable memory or instruction benefit; the commit introducing this sentence embeds the patch, exact inputs, raw samples and reproduction commands under the `ZSTD-WINDOW-HINT-EVIDENCE-TAR-GZIP-BASE64` marker.
+
+The distinct-image catalog experiment reused 79 imported functions across 14 verified prefix matches in each full workload. Catalog and world still prepared and initialized all 105 recipes. Catalog retired 0.094% fewer instructions and world 0.248% fewer, while both allocated 3.40 MB more and grew peak live memory by 0.984 MB. XSH retains the existing preparation path for these dynamic modules.
+
+
+### Original campaign sequence
+
+The [next performance checkpoint](#next-performance-checkpoint) sets the current order of work. The original sequence below records the measurement and acceptance requirements.
 
 1. **Repair the measurements.** Reproduce each remaining defect on integrated products and qualify the parked repairs in **Status**. Use focused negative controls for lost profile, trace or coverage observations during dynamic initialization, including errors, reuse and reload. Check output, progress, status and profile for every M1 repetition and retain every report. Mutate a nonfinal repetition. Reject malformed attribution. Make incomplete or incomparable observations inconclusive, and distinguish missing child observations from unexecuted code. Run timed adapters against mutations of every condition their matrix oracle claims.
 2. **Freeze the portfolio before tuning.** Register inputs, sizes, held-out corpus cases, comparators and oracles in the existing [workload matrix](../dev/performance/MATRIX.md). Keep the original cases when adding new ones. Include imported CLI preparation, text pipelines and utilities, JSON, filesystem processing, ordinary abstractions, graph reuse and invalidation, uniform, skewed, nested and small parallel tasks, and long-running resource use. Exercise small, realistic and demanding sizes. Compare output, diagnostics, effects, ordering and cleanup.

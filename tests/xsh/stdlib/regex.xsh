@@ -44,3 +44,21 @@ test test_regex_find_bytes_preserves_match_progress_and_anchors {
   assert regex.find_bytes("x", b"xx")? == [{start: 0, end: 1}, {start: 1, end: 2}]
   test.error_kind(regex.find_bytes("x", b"x\x00"), "regex-match")
 }
+
+test test_regex_captures_keep_optional_groups_across_repeated_searches {
+  let first = rx"^(é)?(文)(a)?$"
+  let second = rx"^(文)(é)?$"
+  assert first.captures("é文") == ["é文", "é", "文", ""]
+  assert first.captures("nothing").is_empty()
+  assert first.captures("文a") == ["文a", "", "文", "a"]
+  assert second.captures("文é") == ["文é", "文", "é"]
+  assert first.captures("文") == ["文", "", "文", ""]
+  let large = rx"^(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)$"
+  let large_captures = large.captures("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+  assert large_captures.len() == 66
+  assert large_captures[65] == "a"
+  assert large.captures("a").is_empty()
+  assert first.captures("文a") == ["文a", "", "文", "a"]
+  let values = ["é文", "文a", "nothing", "文"] |> par-map(jobs: 4) { |text| first.captures(text) } |> collect()
+  assert values == [["é文", "é", "文", ""], ["文a", "", "文", "a"], [], ["文", "", "文", ""]]
+}

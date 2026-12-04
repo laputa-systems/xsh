@@ -30,7 +30,7 @@ use crate::runtime::value::{
     identified_structured_error_constructor,
 };
 use crate::sema::types::Type;
-use crate::source::Span;
+use crate::source::{SourceFile, Span};
 use crate::symbol::QualifiedName;
 use crate::syntax::arena::ArenaProgram;
 use crate::syntax::node::{
@@ -1427,8 +1427,8 @@ fn module_load_failure(
 
 struct PreparedDynamicModule {
     module_roots: Arc<[PathBuf]>,
-    entry_bytes: Vec<u8>,
-    imported_files: Vec<(PathBuf, Vec<u8>)>,
+    entry_source: SourceFile,
+    imported_files: Vec<SourceFile>,
     export_callable_aliases: FxHashMap<Name, crate::sema::check::StaticCallableAlias>,
     local_schemes: FxHashMap<(Name, CallableKind), Arc<crate::sema::schemes::TypeScheme>>,
     checked_contracts: FxHashMap<(Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract>,
@@ -1479,11 +1479,11 @@ fn lookup_prepared_dynamic_module(
         .get(key)
         .cloned()?;
     let unchanged = prepared.module_roots == *module_roots
-        && prepared.entry_bytes == entry_bytes
+        && prepared.entry_source.text().as_bytes() == entry_bytes
         && prepared
             .imported_files
             .iter()
-            .all(|(path, bytes)| std::fs::read(path).is_ok_and(|current| current == *bytes));
+            .all(|file| std::fs::read(file.name()).is_ok_and(|current| current == file.text().as_bytes()));
     unchanged.then_some(prepared)
 }
 
@@ -1512,7 +1512,6 @@ fn prepare_dynamic_module(
 ) -> Result<PreparedDynamicModule, RuntimeError> {
     use crate::loader::entry_source_from_bytes;
 
-    let entry_bytes = bytes.clone();
     let entry_source = entry_source_from_bytes(display_path, bytes.clone());
     if !entry_source.diagnostics.is_empty() {
         return Err(module_load_failure(
@@ -1558,10 +1557,8 @@ fn prepare_dynamic_module(
         validate_dynamic_module_top_level(&parsed.arena, display_path, span)?;
         let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
         let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
-        let module_text = module_sources
-            .get(module_source_id)
-            .map(|source| source.text())
-            .expect("loaded module source exists");
+        let module_source = module_sources.get(module_source_id).expect("loaded module source exists");
+        let module_text = module_source.text();
         let type_program = Arc::new(parsed.arena);
         let program = type_program.as_ref();
 
@@ -1639,8 +1636,7 @@ fn prepare_dynamic_module(
 
         let imported_files = view.modules().filter(|module| !module.internal).filter_map(|module| {
             let file = module_sources.get(module.source_id)?;
-            let path = PathBuf::from(file.name());
-            path.is_file().then(|| (path, file.text().as_bytes().to_vec()))
+            Path::new(file.name()).is_file().then(|| file.clone())
         }).collect();
         let export_callable_aliases = exported_let_names.iter().filter_map(|&name| {
             program.statement_ids().find_map(|statement| {
@@ -1683,7 +1679,7 @@ fn prepare_dynamic_module(
             local_schemes,
             checked_contracts,
             module_roots: Arc::clone(module_roots),
-            entry_bytes,
+            entry_source: module_source.clone(),
             imported_files,
             export_callable_aliases,
             qualified_schemes: declarations.function_schemes,
@@ -4094,6 +4090,45 @@ fn validate_parameter_default(
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(super) struct CheckedRecordArguments {
+    slots: std::sync::OnceLock<Arc<[std::sync::Mutex<Option<CheckedRecord>>]>>,
+}
+
+#[derive(Debug)]
+enum CheckedRecord {
+    Named(std::sync::Weak<BTreeMap<Arc<str>, LoweredValue>>),
+    Indexed(std::sync::Weak<Vec<(Name, LoweredValue)>>),
+}
+
+impl CheckedRecordArguments {
+    fn accepts(&self, slot: usize, arity: usize, value: &LoweredValue, expected: &Type) -> bool {
+        let check = || value_matches_static_type(ValueView::Lowered(value), expected);
+        let shared = match value {
+            LoweredValue::Record(fields) => Arc::strong_count(fields) > 1,
+            LoweredValue::RecordVec(fields) => Arc::strong_count(fields) > 1,
+            _ => false,
+        };
+        if !shared || !matches!(expected, Type::Record(_)) { return check(); }
+        let slots = self.slots.get_or_init(|| (0..arity).map(|_| std::sync::Mutex::default()).collect());
+        let Ok(mut previous) = slots[slot].try_lock() else { return check(); };
+        match (previous.as_ref(), value) {
+            (Some(CheckedRecord::Named(prior)), LoweredValue::Record(fields))
+                if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
+            (Some(CheckedRecord::Indexed(prior)), LoweredValue::RecordVec(fields))
+                if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
+            _ => {}
+        }
+        if !check() { return false; }
+        *previous = match value {
+            LoweredValue::Record(fields) => Some(CheckedRecord::Named(Arc::downgrade(fields))),
+            LoweredValue::RecordVec(fields) => Some(CheckedRecord::Indexed(Arc::downgrade(fields))),
+            _ => unreachable!(),
+        };
+        true
+    }
+}
+
 fn lowered_value_matches_param(
     lowered: &FunctionHeader,
     index: usize,
@@ -4112,7 +4147,7 @@ fn lowered_value_matches_param(
     };
     physical_type_matches
         && lowered_param_check(lowered, index)
-            .is_none_or(|check| value_matches_static_type(ValueView::Lowered(value), &check.ty))
+            .is_none_or(|check| lowered.checked_records.accepts(index, lowered.params.len(), value, &check.ty))
 }
 
 fn lowered_param_type_name(
@@ -7239,16 +7274,11 @@ impl Evaluator {
             && capture.kind == LoweredType::List
             && let Some(identity) = &capture.runtime_identity
             && identity.is_script_args()
-            && let Some(Type::List(item)) = &capture.checked_type
-            && let Some(binding) = self.binding_by_identity(identity)
-            && let Value::List(words) = &binding.value
+            && let Some(checked) = &capture.checked_type
+            && matches!(checked, Type::List(item) if matches!(item.as_ref(), Type::Str | Type::Bytes))
+            && self.script_arguments.matches(checked)
         {
-            let matches = match item.as_ref() {
-                Type::Str => words.iter().all(|word| matches!(word, Value::Str(_))),
-                Type::Bytes => words.iter().all(|word| matches!(word, Value::Bytes(_))),
-                _ => false,
-            };
-            if matches { return Ok(()); }
+            return Ok(());
         }
         self.lowered_capture_values(header, span).map(drop)
     }
@@ -7272,7 +7302,11 @@ impl Evaluator {
                 )
                 .with_span(call_span));
             };
-            let value = lowered_value_from_runtime(&binding.value, capture.kind);
+            let value = if capture.kind == LoweredType::List && identity.is_script_args() {
+                self.script_arguments.lowered()
+            } else {
+                lowered_value_from_runtime(&binding.value, capture.kind)
+            };
             let Some(value) = value
             else {
                 let detail = if capture.kind == LoweredType::Module {
@@ -7298,9 +7332,7 @@ impl Evaluator {
                 .with_span(call_span));
             };
             if identity.is_script_args()
-                && capture.checked_type.as_ref().is_some_and(|ty| {
-                    !value_matches_static_type(ValueView::Runtime(&binding.value), ty)
-                })
+                && capture.checked_type.as_ref().is_some_and(|ty| !self.script_arguments.matches(ty))
             {
                 return Err(RuntimeError::new(
                     "type-error",
@@ -7791,6 +7823,7 @@ impl Evaluator {
         child.cwd = self.cwd.clone();
         child.par_map_depth = self.par_map_depth.clone();
         child.env = self.env.clone();
+        child.script_arguments = Arc::clone(&self.script_arguments);
         child.binding_values = Arc::clone(&self.binding_values);
         child.binding_graph_edges = Arc::clone(&self.binding_graph_edges);
         child.binding_namespace_leases = self.binding_namespace_leases.clone();
@@ -8514,6 +8547,25 @@ impl Evaluator {
 mod record_binding_tests {
     use super::*;
     use crate::runtime::eval::LoweredCompFields;
+
+    #[test]
+    fn record_parameter_rechecks_replacements_and_does_not_retain_values() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let name = Name::intern("count");
+            let positive = Type::Record(BTreeMap::from([(name, Type::UInt)]).into());
+            let cache = CheckedRecordArguments::default();
+            let mut fields = Arc::new(vec![(name, LoweredValue::Int(2))]);
+            let value = LoweredValue::RecordVec(Arc::clone(&fields));
+            let original = Arc::downgrade(&fields);
+            assert!(cache.accepts(0, 1, &value, &positive));
+            assert!(cache.accepts(0, 1, &value, &positive));
+            drop(value);
+            Arc::make_mut(&mut fields)[0].1 = LoweredValue::Int(-2);
+            assert!(original.upgrade().is_none());
+            let changed = LoweredValue::RecordVec(Arc::clone(&fields));
+            assert!(!cache.accepts(0, 1, &changed, &positive));
+        });
+    }
 
     #[test]
     fn record_binding_selects_all_fields_before_writing_any_slot() {

@@ -1106,6 +1106,26 @@ impl FullStore {
             .map_err(|_| IrVerifyError::new("full IR string is not UTF-8"))
     }
 
+    fn span(&self, raw: u32) -> Result<Span, IrVerifyError> {
+        let id = IrLocationId::from_raw(raw)
+            .ok_or_else(|| IrVerifyError::new("location id is invalid"))?;
+        let location = self
+            .locations
+            .get(id.index())
+            .copied()
+            .ok_or_else(|| IrVerifyError::new("location id is out of bounds"))?;
+        let source_id = self
+            .location_sources
+            .get(id.index())
+            .copied()
+            .ok_or_else(|| IrVerifyError::new("location source is out of bounds"))?;
+        Ok(Span::new(
+            source_id,
+            location.start as usize,
+            location.start as usize + location.len as usize,
+        ))
+    }
+
     fn bytes(&self, raw: u32) -> Result<&[u8], IrVerifyError> {
         let id = super::IrBytesId::from_raw(raw)
             .ok_or_else(|| IrVerifyError::new("full IR bytes id is invalid"))?;
@@ -1532,6 +1552,14 @@ struct PreparedInvocationLayouts {
     arguments: Vec<Arc<crate::sema::arguments::StaticArgumentBinding>>,
     guards: BTreeMap<crate::sema::guarded_requirements::GuardScopeId, Option<PreparedInvocationBindings>>,
     guard_calls: Vec<PreparedGuardCall>,
+    methods: Option<PreparedMethodBindings>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PreparedMethodBindings {
+    owner: schemes::FullSchemeId,
+    scope: Option<crate::sema::guarded_requirements::GuardScopeId>,
+    bindings: IrRange,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2028,6 +2056,9 @@ impl FullProgram {
         let substitution = Arc::new(substitution);
         let scheme = self.store.scheme(id)?;
         let mut layouts = self.invocation_layouts(instance.application_bindings, caller, &mut budget)?;
+        if source != PreparedCallSource::External {
+            layouts.methods = Some(PreparedMethodBindings { owner: id, scope: None, bindings: instance.method_bindings });
+        }
         layouts.guard_calls = if self.store.call_guard_bindings.get(instance.guard_call_bindings.bounds(self.store.call_guard_bindings.len()).ok_or_else(|| IrVerifyError::new("prepared guard call bindings are invalid"))?).is_some_and(|bindings| bindings.contains(&guard_schemes::FullGuardBinding::Recursive)) {
             self.reuse_own_guard_calls(id, scheme.guard_calls, &substitution, enclosing.ok_or_else(|| IrVerifyError::new("prepared recursive guard call has no enclosing invocation"))?, &mut budget)?
         } else {
@@ -2110,7 +2141,7 @@ impl FullProgram {
             };
             guards.insert(id, packet);
         }
-        let result = PreparedInvocationBindings { substitution, layouts: Arc::new(PreparedInvocationLayouts { arguments: prepared.layouts.arguments.clone(), guards, guard_calls }) };
+        let result = PreparedInvocationBindings { substitution, layouts: Arc::new(PreparedInvocationLayouts { arguments: prepared.layouts.arguments.clone(), guards, guard_calls, methods: None }) };
         completed.insert(key, result.clone());
         Ok(result)
     }
@@ -2202,6 +2233,9 @@ impl FullProgram {
         };
         let substitution = Arc::new(verify_schemes::instantiate_guard_invocation(&self.store, owner, &guard, &arguments, &caller.substitution, parent, budget)?);
         let mut layouts = self.invocation_layouts(arguments.application_bindings, caller, budget)?;
+        if source != PreparedCallSource::External {
+            layouts.methods = Some(PreparedMethodBindings { owner, scope: substitution.prepared_guard(), bindings: arguments.method_bindings });
+        }
         layouts.guard_calls = self.prepare_guard_calls(guard.guard_calls, arguments.guard_call_bindings, Arc::clone(&substitution), caller, source, budget)?;
         let packet = PreparedInvocationBindings { substitution, layouts: Arc::new(layouts) };
         Ok(Some((packet, Some(arguments))))
@@ -2317,7 +2351,7 @@ impl FullProgram {
             };
             layouts.push(layout);
         }
-        Ok(PreparedInvocationLayouts { arguments: layouts, guards: BTreeMap::new(), guard_calls: Vec::new() })
+        Ok(PreparedInvocationLayouts { arguments: layouts, guards: BTreeMap::new(), guard_calls: Vec::new(), methods: None })
     }
 
     pub(in crate::runtime::eval) fn normalizes_result_error_payload(
@@ -2473,16 +2507,18 @@ impl FullProgram {
 
     pub(in crate::runtime::eval) fn invocation_parameter_schema_contracts(
         &self, function: usize, invocation: &PreparedInvocationBindings, types: &[Type],
-    ) -> Result<Vec<BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>>, IrVerifyError> {
+    ) -> Result<BTreeMap<usize, BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>>, IrVerifyError> {
         self.symbols.with_current(|| {
-            let schemas = verify_schemes::invocation_parameter_schemas(&self.store, function, &invocation.substitution)?;
-            if schemas.len() != types.len() { return Err(IrVerifyError::new("parameter schema count differs from its instantiated signature")); }
-            if schemas.iter().all(|schema| schema.as_ref().is_none_or(|schema| schema.is_vacuous())) {
-                return Ok(types.iter().map(|_| BTreeMap::new()).collect());
-            }
-            let identities = Arc::new(self.store.schema_identities.clone());
-            Ok(types.iter().zip(schemas).map(|(ty, schema)| schema.map_or_else(BTreeMap::new, |schema|
-                crate::sema::check::module_requirement_contracts(ty, &schema, &identities, &self.symbols))).collect())
+            let mut contracts = BTreeMap::new();
+            let mut identities = None;
+            let count = verify_schemes::visit_invocation_parameter_schemas(&self.store, function, &invocation.substitution, |slot, schema| {
+                let ty = types.get(slot).ok_or_else(|| IrVerifyError::new("parameter schema count differs from its instantiated signature"))?;
+                let identities = identities.get_or_insert_with(|| Arc::new(self.store.schema_identities.clone()));
+                contracts.insert(slot, crate::sema::check::module_requirement_contracts(ty, &schema, identities, &self.symbols));
+                Ok(())
+            })?;
+            if count != types.len() { return Err(IrVerifyError::new("parameter schema count differs from its instantiated signature")); }
+            Ok(contracts)
         })
     }
 
@@ -2774,13 +2810,13 @@ impl FullProgram {
         key: LoweredFunctionKey,
         kind: CallableKind,
     ) -> bool {
-        let _symbols = self.symbol_owner().enter();
         if let Some(identities) = self
             .identities
             .get_or_init(|| self.resolve_identities().ok())
         {
             return identities.contains_key(&(key, kind));
         }
+        let _symbols = self.symbol_owner().enter();
         (0..self.store.functions.len()).any(|function_index| {
             self.function_identity(function_index)
                 .is_ok_and(|identity| identity == (key, kind))
@@ -2804,7 +2840,6 @@ impl FullProgram {
         key: LoweredFunctionKey,
         kind: CallableKind,
     ) -> Result<Option<FullFunctionView<'_>>, IrVerifyError> {
-        let _symbols = self.symbol_owner().enter();
         let identities = self
             .identities
             .get_or_init(|| self.resolve_identities().ok());
@@ -2814,6 +2849,7 @@ impl FullProgram {
                 index: *index,
             }));
         }
+        let _symbols = self.symbol_owner().enter();
         for index in 0..self.store.functions.len() {
             if self.function_identity(index)? == (key, kind) {
                 return Ok(Some(FullFunctionView {
@@ -2829,6 +2865,7 @@ impl FullProgram {
     fn resolve_identities(
         &self,
     ) -> Result<FxHashMap<(LoweredFunctionKey, CallableKind), usize>, IrVerifyError> {
+        let _symbols = self.symbol_owner().enter();
         let mut identities = FxHashMap::default();
         identities.reserve(self.store.functions.len());
         for index in 0..self.store.functions.len() {
@@ -4189,6 +4226,7 @@ impl<'a> FullFunctionView<'a> {
             }
         };
         Ok(FunctionHeader {
+            checked_records: Default::default(),
             params: param_names,
             param_kinds,
             param_checks,
@@ -7222,6 +7260,16 @@ impl<'p> FullExecution<'p> {
             return Err(IrVerifyError::new("generic method fact has an invalid kind"));
         };
         let invocation = self.program().invocation_at(self.owner, instruction, invocation)?;
+        if let Some(evidence) = invocation.layouts.methods
+            && invocation.substitution.owns_prepared_scope(evidence.owner, evidence.scope)
+            && evidence.owner == scheme_id
+        {
+            let range = evidence.bindings.bounds(self.store().call_method_bindings.len())
+                .ok_or_else(|| IrVerifyError::new("prepared method binding range is invalid"))?;
+            let binding = self.store().call_method_bindings[range].get(ordinal as usize)
+                .ok_or_else(|| IrVerifyError::new("prepared method binding ordinal is invalid"))?;
+            if let schemes::FullMethodBinding::Selected(method) = binding { return Ok(Some(*method)); }
+        }
         let (_, _, pack) = self.store().requirement_pack_at(self.owner, instruction)?.ok_or_else(|| IrVerifyError::new("generic method has no prepared owner"))?;
         let method_range = pack.methods.bounds(self.store().scheme_methods.len())
             .ok_or_else(|| IrVerifyError::new("generic method range is invalid"))?;
@@ -7344,17 +7392,18 @@ impl<'p> FullExecution<'p> {
         self.program.program()
     }
 
-    pub(in crate::runtime::eval) fn function_return_kind(
-        &self,
-    ) -> Result<Option<LoweredReturnKind>, IrVerifyError> {
+    pub(in crate::runtime::eval) fn owner_function(&self) -> Result<Option<FullFunctionView<'_>>, IrVerifyError> {
         let ExecutableOwner::Function(function) = ExecutableOwner::from_raw(self.owner)? else {
             return Ok(None);
         };
-        let view = self
-            .program()
-            .function_view_at(function.index())
-            .ok_or_else(|| IrVerifyError::new("execution function owner is out of bounds"))?;
-        Ok(Some(view.header()?.return_kind))
+        self.program().function_view_at(function.index()).map(Some)
+            .ok_or_else(|| IrVerifyError::new("execution function owner is out of bounds"))
+    }
+
+    pub(in crate::runtime::eval) fn function_return_kind(
+        &self,
+    ) -> Result<Option<LoweredReturnKind>, IrVerifyError> {
+        self.owner_function()?.map(|view| view.header().map(|header| header.return_kind)).transpose()
     }
 
     fn store(&self) -> &FullStore {
@@ -7454,39 +7503,37 @@ impl<'p> FullExecution<'p> {
         &self,
         raw: u32,
     ) -> Result<(FullTag, FullPayload<'_>), IrVerifyError> {
-        let decoder = self.decoder();
-        if decoder.verified {
+        let store = self.store();
+        if self.verified {
             let index = raw as usize;
-            let tag = unsafe { *decoder.store.tags.get_unchecked(index) };
-            let data = unsafe { *decoder.store.data.get_unchecked(index) };
-            let words = unsafe { decoder.store.payload_unchecked(data.range()) };
+            let tag = unsafe { *store.tags.get_unchecked(index) };
+            let data = unsafe { *store.data.get_unchecked(index) };
+            let words = unsafe { store.payload_unchecked(data.range()) };
             return Ok((
                 tag,
                 FullPayload {
-                    store: decoder.store,
+                    store,
                     cursor: FullCursor::verified(words),
                 },
             ));
         }
         let index = raw as usize;
-        if !decoder.instruction_range.contains(&index) {
+        if !self.instruction_range.contains(&index) {
             return Err(IrVerifyError::new(
                 "full IR instruction belongs to another function",
             ));
         }
-        let tag = decoder
-            .store
+        let tag = store
             .tags
             .get(index)
             .copied()
             .ok_or_else(|| IrVerifyError::new("full IR instruction is out of bounds"))?;
-        let data = decoder.store.data[index];
+        let data = store.data[index];
         Ok((
             tag,
             FullPayload {
-                store: decoder.store,
-                cursor: decoder
-                    .cursor(decoder.store.payload(data.range())?),
+                store,
+                cursor: FullCursor::new(store.payload(data.range())?),
             },
         ))
     }
@@ -7495,34 +7542,32 @@ impl<'p> FullExecution<'p> {
         &self,
         raw: u32,
     ) -> Result<(FullPatternTag, FullPayload<'_>), IrVerifyError> {
-        let decoder = self.decoder();
+        let store = self.store();
         let index = raw as usize;
-        if decoder.verified {
-            let tag = unsafe { *decoder.store.patterns.get_unchecked(index) };
-            let data = unsafe { *decoder.store.pattern_data.get_unchecked(index) };
+        if self.verified {
+            let tag = unsafe { *store.patterns.get_unchecked(index) };
+            let data = unsafe { *store.pattern_data.get_unchecked(index) };
             return Ok((
                 tag,
                 FullPayload {
-                    store: decoder.store,
-                    cursor: decoder.cursor(unsafe {
-                        decoder.store.payload_unchecked(data.range())
+                    store,
+                    cursor: FullCursor::verified(unsafe {
+                        store.payload_unchecked(data.range())
                     }),
                 },
             ));
         }
-        let tag = decoder
-            .store
+        let tag = store
             .patterns
             .get(index)
             .copied()
             .ok_or_else(|| IrVerifyError::new("pattern id is out of bounds"))?;
-        let data = decoder.store.pattern_data[index];
+        let data = store.pattern_data[index];
         Ok((
             tag,
             FullPayload {
-                store: decoder.store,
-                cursor: decoder
-                    .cursor(decoder.store.payload(data.range())?),
+                store,
+                cursor: FullCursor::new(store.payload(data.range())?),
             },
         ))
     }
@@ -7556,13 +7601,13 @@ impl<'p> FullExecution<'p> {
         raw: u32,
         expected_flags: u8,
     ) -> Result<(IrBlockId, FullPayload<'_>), IrVerifyError> {
-        let decoder = self.decoder();
+        let store = self.store();
         let id = IrBlockId::from_raw(raw)
             .ok_or_else(|| IrVerifyError::new("full IR block id is invalid"))?;
-        if decoder.verified {
-            let block = unsafe { *decoder.store.blocks.get_unchecked(id.index()) };
+        if self.verified {
+            let block = unsafe { *store.blocks.get_unchecked(id.index()) };
             debug_assert!(
-                block.owner == IR_NONE || block.owner == decoder.owner,
+                block.owner == IR_NONE || block.owner == self.owner,
                 "verified block owner changed"
             );
             debug_assert_eq!(
@@ -7574,20 +7619,19 @@ impl<'p> FullExecution<'p> {
             return Ok((
                 id,
                 FullPayload {
-                    store: decoder.store,
-                    cursor: decoder.cursor(unsafe {
-                        decoder.store.payload_unchecked(block.instructions)
+                    store,
+                    cursor: FullCursor::verified(unsafe {
+                        store.payload_unchecked(block.instructions)
                     }),
                 },
             ));
         }
-        let block = decoder
-            .store
+        let block = store
             .blocks
             .get(id.index())
             .copied()
             .ok_or_else(|| IrVerifyError::new("full IR block id is out of bounds"))?;
-        if block.owner != IR_NONE && block.owner != decoder.owner {
+        if block.owner != IR_NONE && block.owner != self.owner {
             return Err(IrVerifyError::new(
                 "full IR block belongs to another executable owner",
             ));
@@ -7603,8 +7647,8 @@ impl<'p> FullExecution<'p> {
         Ok((
             id,
             FullPayload {
-                store: decoder.store,
-                cursor: decoder.cursor(decoder.store.payload(block.instructions)?),
+                store,
+                cursor: FullCursor::new(store.payload(block.instructions)?),
             },
         ))
     }
@@ -7617,6 +7661,14 @@ impl<'p> FullExecution<'p> {
     }
 }
 impl<'a> FullCursor<'a> {
+    fn slot(&mut self, slot_count: u32) -> Result<usize, IrVerifyError> {
+        let slot = self.raw()? as usize;
+        if slot >= slot_count as usize {
+            return Err(IrVerifyError::new("slot is out of bounds"));
+        }
+        Ok(slot)
+    }
+
     #[inline(always)]
     fn new(words: &'a [u32]) -> Self {
         Self {
@@ -21097,6 +21149,14 @@ macro_rules! impl_word_codec {
                 ($decode)(input.raw())
             }
         }
+
+        impl BorrowCodec for $ty {
+            type View<'a> = Self;
+
+            fn borrow<'a>(_context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+                ($decode)(input.raw())
+            }
+        }
     };
 }
 
@@ -21151,11 +21211,7 @@ impl FullCodec for usize {
         decoder: &FullDecoder<'_>,
         input: &mut FullCursor<'_>,
     ) -> Result<Self, IrVerifyError> {
-        let slot = input.raw()? as usize;
-        if slot >= decoder.slot_count as usize {
-            return Err(IrVerifyError::new("slot is out of bounds"));
-        }
-        Ok(slot)
+        input.slot(decoder.slot_count)
     }
 }
 impl_word_codec!(bool, |value: &bool| Ok(u32::from(*value)), |raw: Result<
@@ -21298,23 +21354,8 @@ impl FullCodec for DurationValue {
     }
 }
 
-impl FullCodec for Name {
-    fn encode(
-        &self,
-        _builder: &mut FullBuilder,
-        output: &mut Vec<u32>,
-    ) -> Result<(), IrBuildError> {
-        output.push(self.symbol().raw());
-        Ok(())
-    }
-
-    fn decode(
-        _decoder: &FullDecoder<'_>,
-        input: &mut FullCursor<'_>,
-    ) -> Result<Self, IrVerifyError> {
-        Ok(Name::from_symbol(Symbol::from_raw(input.raw()?)))
-    }
-}
+impl_word_codec!(Name, |name: &Name| Ok(name.symbol().raw()), |raw: Result<u32, IrVerifyError>|
+    raw.map(|raw| Name::from_symbol(Symbol::from_raw(raw))));
 
 impl FullCodec for QualifiedName {
     fn encode(&self, builder: &mut FullBuilder, output: &mut Vec<u32>) -> Result<(), IrBuildError> {
@@ -21403,25 +21444,7 @@ impl FullCodec for Span {
         decoder: &FullDecoder<'_>,
         input: &mut FullCursor<'_>,
     ) -> Result<Self, IrVerifyError> {
-        let id = IrLocationId::from_raw(input.raw()?)
-            .ok_or_else(|| IrVerifyError::new("location id is invalid"))?;
-        let location = decoder
-            .store
-            .locations
-            .get(id.index())
-            .copied()
-            .ok_or_else(|| IrVerifyError::new("location id is out of bounds"))?;
-        let source_id = decoder
-            .store
-            .location_sources
-            .get(id.index())
-            .copied()
-            .ok_or_else(|| IrVerifyError::new("location source is out of bounds"))?;
-        Ok(Span::new(
-            source_id,
-            location.start as usize,
-            location.start as usize + location.len as usize,
-        ))
+        decoder.store.span(input.raw()?)
     }
 }
 
@@ -38225,6 +38248,12 @@ assert results == [4]
                 .statement_block_view_id(body)
                 .expect("cloned store has the same block layout");
             assert!(foreign_statements.resume(position).is_err());
+            let mut cursor = decode::StatementListPosition::open(&execution, body.raw()).unwrap();
+            assert!(cursor.next(&foreign_execution).is_err());
+            for statement in statements {
+                assert_eq!(cursor.next(&execution).unwrap(), Some(statement.unwrap().raw()));
+            }
+            assert_eq!(cursor.next(&execution).unwrap(), None);
         });
     }
 
