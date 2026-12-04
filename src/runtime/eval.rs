@@ -1411,6 +1411,7 @@ struct FunctionBuild {
 
 #[derive(Clone, Debug)]
 struct FunctionHeader {
+    checked_records: lowered_run::CheckedRecordArguments,
     params: LoweredParamNames,
     param_kinds: LoweredParamKinds,
     param_checks: LoweredParamChecks,
