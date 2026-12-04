@@ -705,6 +705,7 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
       rust_gate(ctx, profile, "test-runner-unit", [@root_lib, "runner::"], debug: true)?,
       rust_gate(ctx, profile, "test-trace-unit", [@root_lib, "trace::"], debug: true)?,
       rust_gate(ctx, profile, "test-net-unit", ["-p", "xsh-net", "--lib"], debug: true)?,
+      rust_gate(ctx, profile, "test-net-explicit-dns", ["-p", "xsh-net", "--test", "explicit_dns"], debug: true)?,
       rust_gate(ctx, profile, "test-graviola-cpu-unit", ["-p", "graviola-cpu", "--lib"], debug: true)?,
     ]
     Tooling => [
