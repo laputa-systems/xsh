@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 211
+Next: 212
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -44,6 +44,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `Command::spawn` in `src/runtime/spawn.rs` (the macOS `pre_exec` + `execve` path); descriptor creation through the standard library and `src/modules/net`
 - **Problem:** macOS has no atomic close-on-exec for `pipe` or `socket`, so a descriptor created on one thread is inheritable until its `FD_CLOEXEC` is set. A child forked on another thread in that window inherits it. Reproduced at `1f738519f` on macOS 27.2 arm64: running `core/tests/test-uu-sort-2.xsh::test_uu_sort_merge_batch_size_with_limit` (a `sort` under `ulimit -n 7`) beside the network tests with `xsht test --exact-ids-file` failed in one of three runs with `sort: cannot read: ...: Too many open files`, and in the full native suite in three of four runs; alone it passed 10 of 10, and beside 528 process tests without sockets 3 of 3. A diagnostic `ls -l /dev/fd` in that child showed an inherited socket at descriptor 12. Linux creates these descriptors with `O_CLOEXEC` and is unaffected.
 - **Recommendation:** Darwin direct launches now use POSIX_SPAWN_CLOEXEC_DEFAULT when the command is absolute, resets signals, has no child hooks, and has inspectable standard descriptors. The fallback still uses the existing fork route. Preserve ordered stdio actions, pending error reporting, signal state and explicitly passed descriptors while ensuring unrelated descriptors close at exec. Translate applicable hooks to spawn actions and attributes, or apply remaining actions after entering a fresh image. Keep descriptor handling in the post-fork child within its async-signal-safety contract.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-211 · P2 · Dynamic module callbacks lose their owner after par-map
+
+- **Area:** Parallel evaluation and dynamic module leases
+- **Where:** src/runtime/eval/lowered_run/indexed_run/pipeline.rs, ordered worker result collection; explicit_run.rs, resolve_active_call; docs/SPEC.md §§4.9, 13.4, and 13.5
+- **Problem:** Frozen dist b3f867c5d and shipping dist c1a6ed862 exit 3 with unresolved-lowered-call: dynamic:2.captured. In plugin.xsh put a module doc block, let label = "original", an export doc comment, and export pure captured() -> Str { label }, on separate lines. In main.xsh declare type Plugin = module { export pure captured() -> Str }, type Read = pure() -> Str, and type Entry = {reader: Read}. Inside an invoked proc, bind let exported = [1, 2] |> par-map(jobs: 2) { |_| let plugin = module.load(p"./plugin.xsh")?.require(Plugin)?; Entry(reader: plugin.captured) }. Assert exported[0].reader() == "original" and exported[1].reader() == "original". Run xsh main.xsh from the fixture directory. The first invocation after workers finish fails. Replacing par-map(jobs: 2) with map succeeds. The spec preserves callback result values and the code and captures of returned module exports.
+- **Recommendation:** Transfer the verified owner and captured storage that reachable result values need when workers return. Exercise a typed callable nested in a record, simultaneous callables from two module generations, and cleanup when the last result is dropped. Keep result order and current cancellation behavior.
 - **Fix with:** root-cause
 - **Effort:** M
 
