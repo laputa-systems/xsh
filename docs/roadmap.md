@@ -149,6 +149,8 @@ The companion aggregation run used the same shipping product, seven measured rep
 
 On 16,384 records, direct XSH allocated 29.26 MB cumulatively and peaked at 16,990 managed execution bytes. Its profile counted 16,384 field splits and integer parses. On the same 16,384 input rows, counting lines retired 89.6 million instructions, splitting and counting fields 211.8 million, splitting and summing the numeric column 396.7 million, and the complete grouped aggregate 754.4 million. Changing from one to 4,096 fixed-width group keys increased complete-loop instructions from 749.7 to 790.3 million. The next experiment targets the repeated cost of evaluating and assigning one map entry. Seven paired SHA-256 runs on physical cores 8–15 gave 2.27× balanced speedup (range 1.34–3.79×), 1.00× for small files and 1.02× for skewed files. Every ordered digest passed. Balanced scaling remains open.
 
+At `0ec743be8`, the 38-case profiler sweep passed both readiness checks and every output and report oracle. Median paired CPU overhead across cases was 5.35%; individual cases ranged from -4.92% to 22.54%. The 5% target remains open. The commit records each case and pair; an earlier busy-host `c2413f88d` sweep is separate.
+
 Running `xsht profile` through the ordinary script entry also reduced the
 cost of profiling PM help. On the pinned distribution at `b5a7266a8`, median
 CPU was 424 ms versus 589 ms at `4ee8a47dd`. Seven paired ratios ranged from
