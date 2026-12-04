@@ -57,7 +57,7 @@ use crate::runtime::eval::indexed::full::decode::{
     ScanBytesView, ScanConditionView,
 };
 use crate::runtime::eval::{
-    BuildBoolId, BuildExprId, BuildPatternId, BuildStmtId, LoweredCallArg, LoweredAssignStep,
+    BuildBoolId, BuildExprId, BuildPatternId, BuildStmtId, LoweredCallArg,
     LoweredCompQualifier, LoweredCompTarget, LoweredFmtPart,
     LoweredRecordEntry, LoweredRunEnv, LoweredRunOption,
     LoweredRunPipelineSegment, LoweredRunTailOperand, ScanCheck,
@@ -758,21 +758,6 @@ fn indexed_fmt_parts_view_at<'e>(
     }
 }
 
-fn indexed_assign_path_view_at<'e>(
-    execution: &'e FullExecution<'_>,
-    statement: u32,
-    span: Span,
-) -> Result<ListView<'e, LoweredAssignStep>, RuntimeError> {
-    let (tag, payload) = indexed_value(execution.instruction_id(statement), span)?;
-    match StmtView::decode(execution, tag, payload)
-        .map_err(|error| indexed_error(error, span))?
-    {
-        StmtView::AssignPath { path, .. } => Ok(path),
-        _ => Err(RuntimeError::new("indexed-ir", "assignment path view is invalid")
-            .with_span(span)),
-    }
-}
-
 fn indexed_comp_qualifiers_view_at<'e>(
     execution: &'e FullExecution<'_>,
     instruction: u32,
@@ -843,8 +828,8 @@ impl FrameAssertionState {
 
 struct AssignPathState {
     slot: usize,
-    path: AssignPathCursor,
-    selectors: Vec<ResolvedAssignStep>,
+    pending: smallvec::SmallVec<[PendingAssignSelector; 2]>,
+    selectors: smallvec::SmallVec<[ResolvedAssignStep; 1]>,
     op: AssignOp,
     value: u32,
     singleton: bool,
@@ -853,14 +838,9 @@ struct AssignPathState {
     transfers_resource: bool,
 }
 
-#[derive(Clone, Copy)]
-enum AssignPathCursor {
-    DirectField(Name),
-    Encoded {
-        statement: u32,
-        position: ListPosition<LoweredAssignStep>,
-    },
-    Exhausted,
+enum PendingAssignSelector {
+    Field(Name),
+    Index(u32),
 }
 
 struct FramePrintState {
@@ -5444,8 +5424,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     Box::new(AssignPathState {
                         slot,
-                        path: AssignPathCursor::DirectField(Name::intern(field)),
-                        selectors: Vec::new(),
+                        pending: smallvec::SmallVec::new(),
+                        selectors: smallvec::smallvec![ResolvedAssignStep::Field(Name::intern(field))],
                         op,
                         value,
                         singleton,
@@ -5473,8 +5453,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     Box::new(AssignPathState {
                         slot,
-                        path: AssignPathCursor::DirectField(Name::intern(field)),
-                        selectors: Vec::new(),
+                        pending: smallvec::SmallVec::new(),
+                        selectors: smallvec::smallvec![ResolvedAssignStep::Field(Name::intern(field))],
                         op,
                         value,
                         singleton,
@@ -5524,16 +5504,24 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             StmtView::AssignPath {
                 slot,
-                mut path,
+                path,
                 op,
                 value,
                 check,
                 span: value_span,
             } => {
                 let value = value.raw();
-                path.preflight()
-                    .map_err(|error| indexed_error(error, value_span))?;
-                let position = path.position();
+                let mut pending = smallvec::SmallVec::new();
+                for step in path {
+                    match step.map_err(|error| indexed_error(error, value_span))? {
+                        AssignStepView::Field(name) => pending.push(PendingAssignSelector::Field(name)),
+                        AssignStepView::Index(expr) | AssignStepView::IndexStore(expr, _) => {
+                            pending.push(PendingAssignSelector::Index(expr.raw()));
+                        }
+                        AssignStepView::CompoundOperation(_) | AssignStepView::StoreValue(_) => {}
+                    }
+                }
+                pending.reverse();
                 let check = check
                     .map(|check| {
                         Ok(LoweredTypeCheck {
@@ -5557,11 +5545,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     Box::new(AssignPathState {
                         slot,
-                        path: AssignPathCursor::Encoded {
-                            statement: instruction,
-                            position,
-                        },
-                        selectors: Vec::new(),
+                        pending,
+                        selectors: smallvec::SmallVec::new(),
                         op,
                         value,
                         singleton,
@@ -11919,74 +11904,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         index: usize,
         mut state: Box<AssignPathState>,
     ) -> Result<(), RuntimeError> {
-        let next_selector = match state.path {
-            AssignPathCursor::DirectField(name) => {
-                state.path = AssignPathCursor::Exhausted;
-                state.selectors.push(ResolvedAssignStep::Field(name));
-                None
-            }
-            AssignPathCursor::Encoded {
-                statement,
-                position,
-            } => {
-                let mut path = indexed_assign_path_view_at(
-                    &self.calls[index].execution,
-                    statement,
-                    state.span,
-                )?;
-                path.resume(position)
-                    .map_err(|error| indexed_error(error, state.span))?;
-                let mut next_selector = None;
-                loop {
-                    let step = path
-                        .next()
-                        .transpose()
-                        .map_err(|error| indexed_error(error, state.span))?;
-                    let position = path.position();
-                    match step {
-                        Some(AssignStepView::Field(name)) => {
-                            state.selectors.push(ResolvedAssignStep::Field(name));
-                            state.path = AssignPathCursor::Encoded {
-                                statement,
-                                position,
-                            };
-                        }
-                        Some(AssignStepView::Index(expr) | AssignStepView::IndexStore(expr, _)) => {
-                            state.path = AssignPathCursor::Encoded {
-                                statement,
-                                position,
-                            };
-                            next_selector = Some(expr.raw());
-                            break;
-                        }
-                        Some(AssignStepView::CompoundOperation(_) | AssignStepView::StoreValue(_)) => {
-                            state.path = AssignPathCursor::Encoded { statement, position };
-                        }
-                        None => {
-                            state.path = AssignPathCursor::Exhausted;
-                            break;
-                        }
-                    }
+        while let Some(step) = state.pending.pop() {
+            match step {
+                PendingAssignSelector::Field(name) => state.selectors.push(ResolvedAssignStep::Field(name)),
+                PendingAssignSelector::Index(expr) => {
+                    self.push_expr(index, expr, state.span, FrameContinuation::AssignSelector(state));
+                    return Ok(());
                 }
-                next_selector
             }
-            AssignPathCursor::Exhausted => None,
-        };
-        if let Some(selector) = next_selector {
-            self.push_expr(
-                index,
-                selector,
-                state.span,
-                FrameContinuation::AssignSelector(state),
-            );
-        } else {
-            self.push_expr(
-                index,
-                state.value,
-                state.span,
-                FrameContinuation::AssignPath(state),
-            );
         }
+        self.push_expr(index, state.value, state.span, FrameContinuation::AssignPath(state));
         Ok(())
     }
 
