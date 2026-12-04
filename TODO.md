@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 215
+Next: 216
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -63,5 +63,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** On this x86_64 Linux host (2026-12-04, master ac80e1354), `cargo dev dist` with the default auto Docker policy builds natively, links xshi through clang with `-B/usr/local/libexec/mold`, and fails with `clang: error: unknown argument: '--defsym=__isoc23_sscanf=sscanf'`. The native dist path adds the musl symbol aliases in linker form but never applies `mold_driver_rustflags`, which the other host-driver paths use. `cargo dev dist --docker always` avoids it.
 - **Recommendation:** Apply the same driver-form conversion in native_dist when the host link driver is clang/mold, and add a dist flag test beside the existing cargo_steps flag tests.
 - **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-215 · P3 · Temporary roots fail to close on macOS when a subdirectory lacks search permission
+
+- **Area:** Runtime filesystem
+- **Where:** `src/modules/fs.rs` temporary-root removal (`empty_directory_tree`), reached through `FsRoot.close()` on `fs.tempdir_in`
+- **Problem:** On macOS arm64, closing a temporary root fails with `fs-root: could not remove temporary root: Permission denied (os error 13)` when the root contains an empty directory with mode 0644, and the `.tmpXXXXXX` directory is left behind; `rm -rf` and Python's `shutil.rmtree` remove the same tree. Reproduced at pin `66a1e397e` and master `1e8e74ac8`, both `--release` builds with nightly-2026-11-09 for aarch64-apple-darwin, with: `let parent = Path("rmt3"); parent.mkdir(parents: true)?; let temporary = fs.tempdir_in(parent)?; let staging = temporary.host_path()?; fp"{staging}/tree/rg".mkdir(parents: true)?; fp"{staging}/tree/rg".chmod(420)?; temporary.close()? (one statement per line)`. Expected the close to succeed and no `rmt3/.tmp*`. The buildlib XSH spike reaches this through an untrusted archive whose directory member has mode 0644 (its `publication-conflict` control): the install is correctly rejected but the staging root is not removed on macOS. The same control passed on the Linux VM at the pin. Darwin's directory listing re-opens `.` through the descriptor, which needs search permission; the listing fallback in `RootDirectoryEntries::open` does not cover this removal path.
+- **Recommendation:** Let temporary-root removal give the owner search and write permission on a subdirectory it cannot list or empty (fchmod through the opened descriptor, never following links) before descending. Add the reproducer to `tests/xsh/stdlib/fs_root_lifetime.xsh` and run it on macOS.
+- **Fix with:** os-boundaries
 - **Effort:** S
 
