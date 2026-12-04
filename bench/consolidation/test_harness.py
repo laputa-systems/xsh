@@ -76,6 +76,17 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(argv[-1], str(self.root))
         self.assertTrue(argv[-2].endswith("/bun/spawn.js"))
 
+    @unittest.skipUnless(os.environ.get("BUN_CODEC_TEST_BINARY"), "requires the supplied Bun executable")
+    def test_bun_directory_sorts_utf8_names_across_planes(self):
+        tree = self.root / "tree"
+        tree.mkdir()
+        for name in ("\U00010000", "\ue000", "a"):
+            (tree / name).touch()
+        result = subprocess.run([os.environ["BUN_CODEC_TEST_BINARY"], HERE / "bun/directory.js", self.root],
+                                capture_output=True, check=True, timeout=5)
+        self.assertEqual(result.stdout, "a\tfile\n\ue000\tfile\n\U00010000\tfile\n".encode())
+        self.assertEqual(result.stderr, b"")
+
     def test_bun_measurement_requires_all_workload_parity(self):
         with self.assertRaisesRegex(ValueError, "all workloads"):
             validate_measure_workloads(Path("/bun"), True, ["startup"])
