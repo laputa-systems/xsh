@@ -692,6 +692,19 @@ match keep(fail) {
   assert output.stdout == "bad\nbad\n"
 }
 
+test test_named_generic_list_arguments_use_the_contextual_type { |ctx|
+  test.expect(
+    ctx,
+    r"""pure keep(value) { value }
+let empty: List[Int] = keep(value: [])
+let nullable: List[Str?] = keep(value: [null])
+assert empty.len() == 0
+assert nullable[0] == null
+""",
+    status: 0,
+  )?
+}
+
 test test_full_inference_guard_let_over_an_unresolved_subject_binds_the_present_value { |ctx|
   let output = test.run_xsh(
     ctx,

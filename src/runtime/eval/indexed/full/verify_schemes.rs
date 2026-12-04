@@ -5032,7 +5032,7 @@ fn verify_instantiated_call_arguments(
             .or_else(|| expected_ground_type.cloned())
             .ok_or_else(|| IrVerifyError::new("generic call argument type is invalid"))?;
         let pipeline_item = if is_splice { None } else { producer_proof.pipeline_item_argument_type(decoder.owner, value.raw() as usize)? };
-        let literal_context = if pipeline_item.is_some() { None } else { producer_proof.literal_argument_type(decoder.owner, value.raw() as usize)? };
+        let literal_context = if pipeline_item.is_some() { None } else { producer_proof.literal_argument_type(decoder.owner, instruction, value.raw() as usize)? };
         let has_literal_context = literal_context.is_some();
         let actual = if producer_proof.contextual_relative_path_argument(decoder.owner, value.raw() as usize, &expected)? {
             materialization.charge_clone(&expected)?;
