@@ -80,3 +80,4 @@ git show -s --format=%B "$REV" \
     | sha256sum -c - && tar -xzf gzip-level-confirmation.tar.gz
 )
 ```
+The busy-host short-input zstd pledge diagnostic, including its probe and raw paired ledgers, is preserved in this commit body; restore it with `git show -s --format=%B HEAD | awk '/^BEGIN_ZSTD_SHORT_PLEDGE_TAR_GZ_BASE64$/{copy=1;next} /^END_ZSTD_SHORT_PLEDGE_TAR_GZ_BASE64$/{copy=0} copy' | base64 -d | tar -xz` (the archive excludes duplicate fixture files).
