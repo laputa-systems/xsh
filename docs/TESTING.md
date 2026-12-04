@@ -90,6 +90,24 @@ git show -s --format=%B "$rev" \
 )
 ```
 
+
+### Post-stabilization shipping baseline, 2026-12-04
+
+The measured candidate is the Linux x86_64 distribution built from `ae9c0c31f4c6bb02a31f8cc1cf58c8aaac578176` in the pinned test image `sha256:d35fa30cfb2e842b7ec4de078166f789fc99ac69924ddd7ef7c94b99106fa3a5`. Product SHA-256 values are `bf3cca4b4e92b5df5a3dd7198859d304f6bb73c2ca8469bccaecee5179ba26d9` for `xsh` (27.7 MiB), `8c33953507a6837fc91bfd2cbd60ba1b3926d02e3200be448bcf0f3e79cf65eb` for `xshi` (46.6 KiB), and `d2da89840ab6c85d24c578a833bdb36765e62333b44e263b6a27fe40f92251cc` for `xsht` (39.9 MiB). The `xshi` help text is the expected disabled distribution stub.
+
+The frozen Laputa repository stayed at `caabb6706ebb6b4e6646dcb9de126de28f4865ca`. Startup/help used 101 timed repetitions after one warmup; catalog and world used seven after one warmup, with rotating order and exact stdout/status/working-directory oracles. The world run regenerated the 91,410-byte plan with SHA-256 `18d64ffef25edbc8019bb5e2dff013d788fe33422aa39e43470d98964aeb732b`. Execution was pinned to CPU 12 with sibling CPU 28 excluded from cooperative leases; host readiness passed before and after (`perf-gate-ready` then `perf-gate-ready -1`). Medians below are milliseconds, with ranges in parentheses.
+
+| workload | fixed `bc6a40dacc` | previous `f6f7eb167` | stabilized `ae9c0c31f` |
+|---|---:|---:|---:|
+| startup | 0.806 (0.743–1.003) | 0.758 (0.708–0.964) | 0.771 (0.715–0.981) |
+| PM help | 128.499 (126.092–145.539) | 2.834 (2.381–3.583) | 2.851 (2.493–3.555) |
+| catalog | 411.556 (405.408–417.923) | 353.436 (348.558–356.440) | 356.334 (349.914–359.854) |
+| world plan | 1141.924 (1107.519–1375.833) | 946.621 (899.931–3049.506) | 959.481 (917.987–4514.209) |
+
+The stabilized product is within measurement spread of its immediate predecessor: median paired ratios of predecessor over candidate were 0.984× for startup, 0.979× for help, 0.993× for catalog, and 0.989× for world. Against the fixed campaign reference, corresponding candidate ratios were 1.047×, 47.669×, 1.154×, and 1.206×. The fixed reference predates selected-command preparation, which accounts for the large help ratio; these are baseline measurements, not a new optimization claim.
+
+Candidate median peak RSS was 15.9 MiB for startup, 20.4 MiB for help, 99.9 MiB for catalog, and 121.3 MiB for world. One instrumented candidate execution attributed preparation/execution wall time as 0.7/0.1 ms for startup, 2.4/0.1 ms for help, 32.0/329.3 ms for catalog, and 141.6/792.1 ms for world. Execution allocation traffic was 6.4 KiB, 9.5 KiB, 484.8 MiB, and 708.1 MiB respectively.
+
 ## Frozen baseline 2026-12-03 (integrated closeout)
 
 XSH revision `74bedc79e95720d59a89af7f93aed35d95ab07ca`
