@@ -9243,16 +9243,13 @@ impl<'a> ProducerProof<'a> {
     }
 
     fn storage_replacement(&mut self, decoder: &FullDecoder<'a>, value: usize, op: crate::syntax::node::AssignOp, expected: Arc<Type>) -> Result<(), IrVerifyError> {
-        use crate::syntax::node::{AssignOp, BinaryOp};
+        use crate::syntax::node::AssignOp;
         if op == AssignOp::Set || *expected == Type::Any {
             self.expression(decoder.owner, value, expected, false);
             return Ok(());
         }
-        let actual = self.need_context(decoder, value)?.ok_or_else(|| IrVerifyError::new("compound storage writer has no operand contract"))?;
-        let binary = match op { AssignOp::Set => unreachable!(), AssignOp::Add => BinaryOp::Add, AssignOp::Sub => BinaryOp::Sub, AssignOp::Mul => BinaryOp::Mul, AssignOp::Div => BinaryOp::Div, AssignOp::Rem => BinaryOp::Rem };
-        let result = FullDecoder::checked_binary_result_type(binary, &expected, &actual).ok_or_else(|| IrVerifyError::new("compound storage writer has incompatible operands"))?;
-        if !result.matches_expected(&expected) { return Err(IrVerifyError::new("compound storage writer changes its declaration type")); }
-        self.expression(decoder.owner, value, actual, false);
+        let operand = self.compound_operand_type(decoder, value, op, &expected)?;
+        self.expression(decoder.owner, value, operand, false);
         Ok(())
     }
 

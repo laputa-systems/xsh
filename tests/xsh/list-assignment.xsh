@@ -315,3 +315,37 @@ test test_compound_assignment_reads_its_target_after_the_right_side {
   }
   assert rows == [15, 20]
 }
+
+enum NullableScalar { Empty, Number(Int) }
+type NullableFields = {values: List[NullableScalar?]}
+
+test test_compound_list_assignment_accepts_nullable_elements {
+  var fields: NullableFields = {values: []}
+  fields.values += [null for _ in range(3)]
+  assert fields.values.len() == 3
+
+  var mixed: NullableFields = {values: []}
+  mixed.values += [null, Number(1)]
+  assert mixed.values.len() == 2
+  assert mixed.values[1] == Number(1)
+
+  var typed: NullableFields = {values: []}
+  let added: List[NullableScalar?] = [null for _ in range(2)]
+  typed.values += added
+  assert typed.values.len() == 2
+}
+
+test test_compound_list_assignment_rejects_incompatible_elements { |ctx|
+  let output = test.run_script(
+    ctx,
+    r"""
+enum FieldsScalar { Empty, Number(Int) }
+type ScriptedFields = {values: List[FieldsScalar?]}
+var fields: ScriptedFields = {values: []}
+fields.values += [1 for _ in range(3)]
+print fields.values.len()
+""",
+  )?
+  assert ! output.success
+  assert "expected FieldsScalar?, found Int" in output.stderr
+}

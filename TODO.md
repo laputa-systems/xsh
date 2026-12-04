@@ -56,12 +56,3 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-209 · P3 · Accept null elements in compound list assignment
-
-- **Area:** Indexed IR producer verification
-- **Where:** src/runtime/eval/indexed/full/verify_schemes/producers.rs, compound storage writer operand check
-- **Problem:** Both the b3f867c5d distribution and the 2795fc5ab verification build reject this checked program with compact.indexed-build (compound storage writer has incompatible operands). Declare `enum Scalar { Empty, Number(Int) }`, `type Fields = {values: List[Scalar?]}` and `var fields: Fields = {values: []}` on separate lines. Append with `fields.values += [null for _ in range(3)]` and print the length. Binding the added list to an explicit List[Scalar?] first prints 3. The failure surfaced while reducing AWK record allocation.
-- **Recommendation:** Reconcile the compound writer's inferred element domain with the declared nullable element type. Exercise both the valid null list and an incompatible element at the same storage position.
-- **Fix with:** root-cause
-- **Effort:** M
-

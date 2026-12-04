@@ -131,7 +131,7 @@ fn imported_module_storage_rejects_forged_registered_exports() {
     replace_module_reads(&mut program, actual.raw(), forged);
     program.store.driver_steps[step].registered_module_type = forged.raw();
     let error = FullVerifier::verify(&program).unwrap_err();
-    assert_eq!(error.message, "compound storage writer has incompatible operands");
+    assert_eq!(error.message, "ground producer value disagrees with its checked contract");
 }
 
 fn module_export_binding_word(program: &FullProgram, step: usize, name: &str) -> usize {
