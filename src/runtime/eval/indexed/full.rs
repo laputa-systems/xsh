@@ -16462,8 +16462,13 @@ impl<'a> FullDecoder<'a> {
             | FullTag::StmtWhileBool
             | FullTag::StmtPatternWhile
             | FullTag::StmtLoop
-            | FullTag::ExprLoop
-            | FullTag::ExprRetry => return Ok(true),
+            | FullTag::ExprLoop => return Ok(true),
+            FullTag::ExprRetry => {
+                let schema::ExprView::Retry { delays, .. } = self.expression_view(loop_instruction)? else {
+                    unreachable!("retry expression tag and generated view disagree");
+                };
+                return Ok(delays.len() != 0);
+            }
             _ => return Ok(false),
         };
         Ok(!self.checked_instruction_is_in_roots(child, &[source], charge)?)
