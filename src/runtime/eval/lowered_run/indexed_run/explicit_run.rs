@@ -4126,13 +4126,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     ) -> Result<(), RuntimeError> {
         self.retain_cross_program_arguments(index, &resolved, &mut values, span)?;
         self.publish_caller_bindings(index, span)?;
-        let target = resolved.program.program();
-        let stream_call = match target.function_view(resolved.function, resolved.kind)
-            .map_err(|error| indexed_error(error, span))? {
-            Some(view) => view.callable_kind().map_err(|error| indexed_error(error, span))? == crate::sema::types::CallableKind::Stream,
-            None => false,
-        };
-        if stream_call {
+        if resolved.kind == CallableKind::Stream {
             let program = resolved
                 .program
                 .dispatch_arc(self.evaluator.indexed_program.as_ref())
@@ -4563,8 +4557,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let view = resolved
             .program
             .program()
-            .function_view(resolved.function, resolved.kind)
-            .map_err(|error| indexed_error(error, call_span))?
+            .function_view_at(resolved.index)
             .ok_or_else(|| RuntimeError::new("unresolved-lowered-call", resolved.function.display_name()).with_span(call_span))?;
         let header = view.header().map_err(|error| indexed_error(error, call_span))?;
         let slots = self.evaluator.bind_lowered_values_owned(&header, values, call_span)?;
