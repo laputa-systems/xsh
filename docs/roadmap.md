@@ -185,6 +185,8 @@ On 16,384 records, direct XSH allocated 29.26 MB cumulatively and peaked at 16,9
 
 At `0ec743be8`, the 38-case profiler sweep passed both readiness checks and every output and report oracle. Median paired CPU overhead across cases was 5.35%; individual cases ranged from -4.92% to 22.54%. The 5% target remains open. The commit records each case and pair; an earlier busy-host `c2413f88d` sweep is separate.
 
+At `a005e65f5`, the same 38-case sweep passed host readiness before and after, all output oracles, and all 228 full attribution reports. Median paired CPU overhead across cases was 3.74%, meeting the portfolio median target in this window. Thirteen case medians exceeded 5%; startup-trivial was highest at 21.29%. Per-case medians ranged from -4.94% to 21.29%. The commit retains every report and timing pair.
+
 Running `xsht profile` through the ordinary script entry also reduced the
 cost of profiling PM help. On the pinned distribution at `b5a7266a8`, median
 CPU was 424 ms versus 589 ms at `4ee8a47dd`. Seven paired ratios ranged from
