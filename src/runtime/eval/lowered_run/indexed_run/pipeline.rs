@@ -7,9 +7,28 @@ use super::{
     lowered_reduce_fields_owned, lowered_reduce_group_insert, lowered_reduce_key_value_owned,
     lowered_stats_field_value, lowered_str_value, lowered_value_from_runtime_any,
 };
+use crate::runtime::eval::Binding;
 use crate::runtime::eval::indexed::full::decode::{ListView, RecordEntryView};
 use crate::runtime::eval::LoweredRecordEntry;
 use crate::trace::TraceEvent;
+
+struct ParMapWorkerOwnership {
+    indexed_dynamic_functions: Arc<rustc_hash::FxHashMap<crate::symbol::QualifiedName, crate::runtime::eval::DynamicFunction>>,
+    module_export_signatures: Arc<rustc_hash::FxHashMap<crate::runtime::value::FunctionName, crate::runtime::eval::ModuleExportSignature>>,
+    binding_values: Arc<rustc_hash::FxHashMap<crate::runtime::eval::RuntimeBindingIdentity, Binding>>,
+    binding_graph_edges: Arc<rustc_hash::FxHashMap<crate::runtime::eval::RuntimeBindingIdentity, Vec<u64>>>,
+}
+
+impl ParMapWorkerOwnership {
+    fn capture(worker: &Evaluator) -> Self {
+        Self {
+            indexed_dynamic_functions: Arc::clone(&worker.indexed_dynamic_functions),
+            module_export_signatures: Arc::clone(&worker.module_export_signatures),
+            binding_values: Arc::clone(&worker.binding_values),
+            binding_graph_edges: Arc::clone(&worker.binding_graph_edges),
+        }
+    }
+}
 
 /// Whether a `par-map` item failed: by a runtime error, by a failure that is
 /// propagating out of its callback, or by returning an `Err` from the
@@ -243,6 +262,7 @@ impl Evaluator {
                             (std::mem::take(&mut worker.trace_events), worker.trace_dropped_events),
                             worker.profile.take(),
                             timing,
+                            ParMapWorkerOwnership::capture(&worker),
                         ));
                     })
                     .expect("failed to spawn lowered par-map worker");
@@ -250,7 +270,7 @@ impl Evaluator {
             }
             spawn_end = profiling.then(std::time::Instant::now);
             drop(sender);
-            let mut completed: Vec<Option<(Vec<(usize, ParMapItemOutcome)>, Vec<u8>)>> =
+            let mut completed: Vec<Option<(Vec<(usize, ParMapItemOutcome)>, Vec<u8>, ParMapWorkerOwnership)>> =
                 (0..workers.len()).map(|_| None).collect();
             let mut remaining = workers.len();
             // The stage never returns before its workers do: they borrow this
@@ -261,10 +281,10 @@ impl Evaluator {
             let mut gave_up: Option<RuntimeError> = None;
             while remaining > 0 {
                 match receiver.recv_timeout(std::time::Duration::from_millis(1)) {
-                    Ok((chunk_index, results, worker_stderr, events, profile, timing)) => {
+                    Ok((chunk_index, results, worker_stderr, events, profile, timing, ownership)) => {
                         worker_profiles.push((profile, timing.wall_ns));
                         if profiling { worker_timings[chunk_index] = timing; }
-                        completed[chunk_index] = Some((results, worker_stderr));
+                        completed[chunk_index] = Some((results, worker_stderr, ownership));
                         worker_traces[chunk_index] = events;
                         remaining -= 1;
                     }
@@ -305,11 +325,20 @@ impl Evaluator {
             if let Some(reason) = gave_up {
                 return Err(reason);
             }
+            let mut bindings_added = false;
+            for completed in &completed {
+                let Some((_, _, ownership)) = completed else { continue };
+                bindings_added |= self.adopt_par_map_worker_ownership(ownership);
+            }
+            if bindings_added {
+                self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
+            }
+            self.prune_binding_values();
             let mut ordered: Vec<Option<ParMapItemOutcome>> =
                 (0..item_count).map(|_| None).collect();
             let mut stderr = Vec::new();
             for completed in completed {
-                let (mut results, worker_stderr) = completed.expect("par-map worker missing");
+                let (mut results, worker_stderr, _) = completed.expect("par-map worker missing");
                 for (item_index, result) in results.drain(..) {
                     ordered[item_index] = Some(result);
                 }
@@ -461,6 +490,48 @@ impl Evaluator {
         }
     }
 
+    fn adopt_par_map_worker_ownership(&mut self, ownership: &ParMapWorkerOwnership) -> bool {
+        let mut bindings_added = false;
+        if !Arc::ptr_eq(&ownership.indexed_dynamic_functions, &self.indexed_dynamic_functions) {
+            for (name, function) in ownership.indexed_dynamic_functions.iter() {
+                if !self.indexed_dynamic_functions.contains_key(name) {
+                    self.dynamic_functions_mut().insert(*name, function.clone());
+                }
+            }
+        }
+        if !Arc::ptr_eq(&ownership.module_export_signatures, &self.module_export_signatures)
+            && !ownership.module_export_signatures.is_empty()
+        {
+            let signatures = Arc::make_mut(&mut self.module_export_signatures);
+            for (name, signature) in ownership.module_export_signatures.iter() {
+                signatures.entry(name.clone()).or_insert_with(|| signature.clone());
+            }
+        }
+        let program_namespace = self
+            .indexed_program
+            .as_ref()
+            .map(|program| program.binding_namespace());
+        let foreign = |identity: &crate::runtime::eval::RuntimeBindingIdentity| {
+            identity.namespace != 0 && Some(identity.namespace) != program_namespace
+        };
+        if !Arc::ptr_eq(&ownership.binding_values, &self.binding_values) {
+            for (identity, binding) in ownership.binding_values.iter() {
+                if foreign(identity) && !self.binding_values.contains_key(identity) {
+                    Arc::make_mut(&mut self.binding_values).insert(identity.clone(), binding.clone());
+                    bindings_added = true;
+                }
+            }
+        }
+        if !Arc::ptr_eq(&ownership.binding_graph_edges, &self.binding_graph_edges) {
+            for (identity, edges) in ownership.binding_graph_edges.iter() {
+                if foreign(identity) && !self.binding_graph_edges.contains_key(identity) {
+                    Arc::make_mut(&mut self.binding_graph_edges).insert(identity.clone(), edges.clone());
+                }
+            }
+        }
+        bindings_added
+    }
+
     pub(super) fn eval_indexed_par_map_flat_map_reduce_by(
         &mut self,
         execution: &FullExecution<'_>,
@@ -595,6 +666,7 @@ impl Evaluator {
                         if let Some(error) = worker.finish_owned_resources() {
                             worker.report_cleanup_error(&error, span);
                         }
+                        let ownership = ParMapWorkerOwnership::capture(&worker);
                         (
                             chunk_index,
                             result,
@@ -602,6 +674,7 @@ impl Evaluator {
                             flow,
                             traceback,
                             interrupted,
+                            ownership,
                         )
                     })
                     .expect("failed to spawn fused par-map worker");
@@ -614,6 +687,7 @@ impl Evaluator {
                     Option<StmtFlow>,
                     Option<Traceback>,
                     bool,
+                    ParMapWorkerOwnership,
                 )>,
             > = (0..workers.len()).map(|_| None).collect();
             // As in `par-map`, the stage waits for every worker even when it
@@ -625,10 +699,10 @@ impl Evaluator {
                 while index < workers.len() {
                     if workers[index].is_finished() {
                         let worker = workers.swap_remove(index);
-                        let (chunk_index, result, worker_stderr, flow, traceback, interrupted) =
+                        let (chunk_index, result, worker_stderr, flow, traceback, interrupted, ownership) =
                             worker.join().expect("fused par-map worker thread panicked");
                         completed[chunk_index] =
-                            Some((result, worker_stderr, flow, traceback, interrupted));
+                            Some((result, worker_stderr, flow, traceback, interrupted, ownership));
                         progress = true;
                     } else {
                         index += 1;
@@ -665,13 +739,21 @@ impl Evaluator {
             completed
                 .iter()
                 .filter_map(|entry| entry.as_ref())
-                .flat_map(|(_, stderr, _, _, _)| stderr.iter().copied()),
+                .flat_map(|(_, stderr, _, _, _, _)| stderr.iter().copied()),
         );
+        let mut bindings_added = false;
+        for entry in completed.iter().flatten() {
+            bindings_added |= self.adopt_par_map_worker_ownership(&entry.5);
+        }
+        if bindings_added {
+            self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
+        }
+        self.prune_binding_values();
         let mut groups = BTreeMap::new();
         let mut decided = false;
         let mut interrupted_chunks = false;
         for completed in completed {
-            let (result, _, flow, traceback, interrupted) =
+            let (result, _, flow, traceback, interrupted, _) =
                 completed.expect("fused par-map worker missing");
             // A chunk the stage interrupted did not end on its own: the
             // chunk that stopped the stage decides it.

@@ -305,3 +305,99 @@ for _ in range(2) {
   assert result.success, result.stderr
   assert result.stdout == "3\n3\n", result.stdout
 }
+
+test test_par_map_module_callables_keep_their_owner { |ctx|
+  let root = test.temp_dir(ctx, name: "par-map-module-owner")?
+  let plugin_path = fp"{root}/plugin.xsh"
+  let label_path = fp"{root}/label.txt"
+  plugin_path.write("""##! Plugin.
+let label = Path("LABEL_PATH").read_text()?
+## Returns the captured label.
+export pure captured() -> Str { label }
+""".replace("LABEL_PATH", with: label_path.display()))
+  label_path.write("original")
+  let output = test.expect(ctx, """type Plugin = module { export pure captured() -> Str }
+type Read = pure() -> Str
+type Entry = {reader: Read}
+proc collect(plugin_path: Str) [fs, error] -> Result[List[Entry]] {
+  let exported = [1, 2] |> par-map(jobs: 2) { |_|
+    let plugin = module.load(Path(plugin_path))?.require(Plugin)?
+    Entry(reader: plugin.captured)
+  }
+  Ok(exported)
+}
+let exported = collect(args[0])?
+assert exported[0].reader() == "original"
+assert exported[1].reader() == "original"
+print "ok"
+""", status: 0, args: [plugin_path.display()], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "ok\n", output.stdout
+}
+
+test test_par_map_keeps_simultaneous_module_generations { |ctx|
+  let root = test.temp_dir(ctx, name: "par-map-generations")?
+  let plugin_path = fp"{root}/plugin.xsh"
+  let first_source = """##! First generation.
+let label = "one"
+## Returns the captured label.
+export pure captured() -> Str { label }
+"""
+  let second_source = """##! Second generation.
+let label = "two"
+## Returns the captured label.
+export pure captured() -> Str { label }
+"""
+  plugin_path.write(first_source)
+  let output = test.expect(ctx, """type Plugin = module { export pure captured() -> Str }
+proc collect(plugin_path: Str) [fs, error] -> Result[List[Plugin]] {
+  let loaded = [0, 1] |> par-map(jobs: 2) { |_|
+    module.load(Path(plugin_path))?.require(Plugin)?
+  }
+  Ok(loaded)
+}
+let plugin_path = args[0]
+let second_source = args[1]
+let first = collect(plugin_path)?
+Path(plugin_path).write(second_source)?
+let second = collect(plugin_path)?
+assert first[0].captured() == "one"
+assert first[1].captured() == "one"
+assert second[0].captured() == "two"
+assert second[1].captured() == "two"
+print "ok"
+""", status: 0, args: [plugin_path.display(), second_source], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "ok\n", output.stdout
+}
+
+test test_par_map_failure_keeps_selection_with_module_callables { |ctx|
+  let root = test.temp_dir(ctx, name: "par-map-module-failure")?
+  let plugin_path = fp"{root}/plugin.xsh"
+  plugin_path.write("""##! Plugin.
+## Returns the label.
+export pure captured() -> Str { "original" }
+""")
+  let output = test.run_script(ctx, """error TestError = ItemFailed(message: Str) : InvalidData
+
+type Plugin = module { export pure captured() -> Str }
+type Read = pure() -> Str
+type Entry = {reader: Read}
+proc reject() [error] -> Result[Entry] {
+  Err(TestError.ItemFailed("item failed"))
+}
+proc collect(plugin_path: Str) [fs, error] -> Result[List[Entry]] {
+  let exported = [0, 1] |> par-map(jobs: 2) { |item|
+    if item == 1 {
+      let plugin = module.load(Path(plugin_path))?.require(Plugin)?
+      Entry(reader: plugin.captured)
+    } else {
+      reject()?
+    }
+  }
+  Ok(exported)
+}
+let _ = collect(args[0])?
+""", args: [plugin_path.display()], env: {XSH_MODULE_PATH: root})?
+  assert !output.success
+  assert output.status == 3, output.stderr
+  assert "item failed" in output.stderr, output.stderr
+}

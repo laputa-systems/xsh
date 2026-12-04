@@ -47,15 +47,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-211 · P2 · Dynamic module callbacks lose their owner after par-map
-
-- **Area:** Parallel evaluation and dynamic module leases
-- **Where:** src/runtime/eval/lowered_run/indexed_run/pipeline.rs, ordered worker result collection; explicit_run.rs, resolve_active_call; docs/SPEC.md §§4.9, 13.4, and 13.5
-- **Problem:** Frozen dist b3f867c5d and shipping dist c1a6ed862 exit 3 with unresolved-lowered-call: dynamic:2.captured. In plugin.xsh put a module doc block, let label = "original", an export doc comment, and export pure captured() -> Str { label }, on separate lines. In main.xsh declare type Plugin = module { export pure captured() -> Str }, type Read = pure() -> Str, and type Entry = {reader: Read}. Inside an invoked proc, bind let exported = [1, 2] |> par-map(jobs: 2) { |_| let plugin = module.load(p"./plugin.xsh")?.require(Plugin)?; Entry(reader: plugin.captured) }. Assert exported[0].reader() == "original" and exported[1].reader() == "original". Run xsh main.xsh from the fixture directory. The first invocation after workers finish fails. Replacing par-map(jobs: 2) with map succeeds. The spec preserves callback result values and the code and captures of returned module exports.
-- **Recommendation:** Transfer the verified owner and captured storage that reachable result values need when workers return. Exercise a typed callable nested in a record, simultaneous callables from two module generations, and cleanup when the last result is dropped. Keep result order and current cancellation behavior.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance
