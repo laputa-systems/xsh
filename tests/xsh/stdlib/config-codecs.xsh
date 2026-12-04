@@ -151,8 +151,8 @@ test test_toml_declared_keys_reject_what_decode_rejects_and_non_tables {
   let source = "value = 1\nlist = [{x = 1}]\n[[rows]]\nname = \"one\"\n[table]\nkey = 1\n"
   for table_path in [["missing"], ["value"], ["list"], ["rows"], ["table", "missing"], ["table", "key"]] {
     match toml.declared_keys(source, table_path) {
-      Err(CodecError.Schema {value_path, ..}) => assert value_path == table_path.join(".")
-      other => assert false, "expected CodecError.Schema for {table_path}, got {other}"
+      Err(.Schema {value_path, ..}) => assert value_path == table_path.join(".")
+      other => assert false, f"expected CodecError.Schema for {table_path.join(".")}, got success: {other is Ok(_)}"
     }
   }
 }
