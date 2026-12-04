@@ -555,8 +555,8 @@ local declarations. The runner parses the whole entry file and checks the
 local signatures, defaults and metadata before printing the declared text.
 Implementation diagnostics in CLI bodies and imported modules may then be
 deferred. An interface that needs an imported binding uses ordinary preparation.
-Running a command or invoking `xsht check` checks the complete implementation
-before any script effect.
+Running a command checks the entry and its static imports before any script
+effect. `xsht check` checks those sources eagerly.
 
 For dynamic schemas or other advanced policies, use `cli.parse`,
 `cli.parse_full`, and `cli.commands`. A `cli.parse` error propagated with `?`
