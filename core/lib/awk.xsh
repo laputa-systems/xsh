@@ -3634,7 +3634,7 @@ pure record_fields(record: Str, globals: Map[Scalar], mode: Int, separator: Str,
   let pieces = if mode == 1 {
     cut_fields(record, parse_field_widths(plain_text(globals.get("FIELDWIDTHS") ?? Empty)?)?)?
   } else if mode == 2 {
-    pattern_fields(record, plain_text(globals.get("FPAT") ?? Empty)?)?
+    plain_text(globals.get("FPAT") ?? Empty)? |> pattern_fields(record, _)?
   } else {
     split_fields(record, separator, false, ignore_case)?
   }
