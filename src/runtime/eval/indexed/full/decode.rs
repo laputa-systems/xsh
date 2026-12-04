@@ -9,22 +9,23 @@ use super::{
 };
 
 use super::{
-    Arc, AssignOp, BinaryOp, BuildBoolId, BuildExprId, BuildIntId, BuildPatternId, BuildStmtId,
+    Arc, BuildBoolId, BuildExprId, BuildIntId, BuildPatternId, BuildStmtId,
     Cell, OnceCell, DurationValue, FloatValue, FormatSpec, FullCodec, FullCursor, FullDecoder, RefCell,
     FullExecution, FullStore, FunctionName, HashAlgorithm, IrBlockId, IrFunctionId,
     IrVerifyError, LoweredFunctionKey, LoweredModuleExport,
     LoweredStrPredicate, LoweredTopLevelSlot, LoweredType, LoweredValue, Name,
     NameText, PathValue, PreparedConstantValue, QualifiedName, RedirectionKind, RegexValue,
-    ReduceByOp, RunKind, RuntimeOp, Span, Type, TypeId,
+    ReduceByOp, RunKind, Span, Type, TypeId,
 };
 use super::schema::InstructionKind;
+use crate::syntax::node::FormatSpecKind;
 use std::marker::PhantomData;
 
 /// The verified store and owner of a borrowed field. No verifier traversal
 /// state is retained or rebuilt while execution reads its operands.
 #[derive(Clone, Copy)]
 pub(in crate::runtime::eval) struct DecodeContext<'a> {
-    store: &'a FullStore,
+    pub(super) store: &'a FullStore,
     owner: u32,
     start: usize,
     end: usize,
@@ -78,6 +79,49 @@ impl<'a> DecodeContext<'a> {
         prepared_constant_work: Cell::new(0),
             verified: self.verified,
         }
+    }
+
+    #[inline(always)]
+    fn block(
+        self,
+        input: &mut FullCursor<'_>,
+        expected_flags: u8,
+    ) -> Result<(IrBlockId, FullCursor<'a>), IrVerifyError> {
+        let raw = input.raw()?;
+        if self.verified {
+            // SAFETY: verified stores authenticate every encoded block id, owner, kind, and payload range.
+            let id = unsafe { IrBlockId::from_raw(raw).unwrap_unchecked() };
+            let block = unsafe { *self.store.blocks.get_unchecked(id.index()) };
+            debug_assert!(block.owner == super::IR_NONE || block.owner == self.owner);
+            debug_assert_eq!(block.flags & super::BLOCK_SEQUENCE_KIND_MASK, expected_flags);
+            debug_assert_eq!(block.result, super::IR_NONE);
+            return Ok((
+                id,
+                FullCursor::verified(unsafe { self.store.payload_unchecked(block.instructions) }),
+            ));
+        }
+        let id = IrBlockId::from_raw(raw)
+            .ok_or_else(|| IrVerifyError::new("full IR block id is invalid"))?;
+        let block = self
+            .store
+            .blocks
+            .get(id.index())
+            .copied()
+            .ok_or_else(|| IrVerifyError::new("full IR block id is out of bounds"))?;
+        if block.owner != super::IR_NONE && block.owner != self.owner {
+            return Err(IrVerifyError::new(
+                "full IR block belongs to another executable owner",
+            ));
+        }
+        if block.flags & super::BLOCK_SEQUENCE_KIND_MASK != expected_flags {
+            return Err(IrVerifyError::new("full IR block kind is invalid"));
+        }
+        if block.result != super::IR_NONE {
+            return Err(IrVerifyError::new(
+                "full IR statement/list block has an unexpected result",
+            ));
+        }
+        Ok((id, FullCursor::new(self.store.payload(block.instructions)?)))
     }
 
     /// Opens a tagged stage row without materializing its stored payload.
@@ -151,9 +195,16 @@ macro_rules! instruction_id {
     ($build:ty, $kind:ident, $view:ident) => {
         impl BorrowCodec for $build {
             type View<'a> = $view<'a>;
+            #[inline(always)]
             fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>)
             -> Result<Self::View<'a>, IrVerifyError> {
                 let raw = input.raw()?;
+                if context.verified {
+                    let index = raw as usize;
+                    debug_assert!((context.start..context.end).contains(&index));
+                    debug_assert_eq!(context.store.tags.get(index).map(|t| t.kind()), Some(InstructionKind::$kind));
+                    return Ok(InstructionId { raw, program: PhantomData });
+                }
                 let index = raw as usize;
                 if !(context.start..context.end).contains(&index) {
                     return Err(IrVerifyError::new("full IR instruction belongs to another function"));
@@ -206,11 +257,16 @@ impl PatternId<'_> {
 }
 impl BorrowCodec for BuildPatternId {
     type View<'a> = PatternId<'a>;
+    #[inline(always)]
     fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>)
     -> Result<Self::View<'a>, IrVerifyError> {
         let raw = input.raw()?;
-        context.store.patterns.get(raw as usize)
-            .ok_or_else(|| IrVerifyError::new("pattern id is out of bounds"))?;
+        if !context.verified {
+            context.store.patterns.get(raw as usize)
+                .ok_or_else(|| IrVerifyError::new("pattern id is out of bounds"))?;
+        } else {
+            debug_assert!((raw as usize) < context.store.patterns.len());
+        }
         Ok(PatternId {
             raw,
             #[cfg(test)]
@@ -224,7 +280,13 @@ impl BorrowCodec for BuildPatternId {
 impl BorrowCodec for usize {
     type View<'a> = Self;
 
+    #[inline(always)]
     fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+        if context.verified {
+            let slot = input.raw()? as usize;
+            debug_assert!(slot < context.slots as usize);
+            return Ok(slot);
+        }
         input.slot(context.slots)
     }
 }
@@ -232,29 +294,130 @@ impl BorrowCodec for usize {
 impl BorrowCodec for Span {
     type View<'a> = Self;
 
+    #[inline(always)]
     fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
         context.store.span(input.raw()?)
     }
 }
 
-macro_rules! scalar_field {
-    ($($ty:ty),* $(,)?) => {$(
-        impl BorrowCodec for $ty {
-            type View<'a> = Self;
-            fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>)
-            -> Result<Self, IrVerifyError> {
-                fn scalar<T: FullCodec>(context: DecodeContext<'_>, input: &mut FullCursor<'_>)
-                -> Result<T, IrVerifyError> { T::decode(&context.decoder(), input) }
-                scalar(context, input)
-            }
-        }
-    )*};
+impl BorrowCodec for i64 {
+    type View<'a> = Self;
+    #[inline(always)]
+    fn borrow<'a>(_context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+        let low = input.raw()? as u64;
+        let high = input.raw()? as u64;
+        Ok((low | (high << 32)) as i64)
+    }
 }
-scalar_field!(
-    i64, u64, FloatValue, DurationValue, QualifiedName, BinaryOp, AssignOp, RuntimeOp, LoweredStrPredicate,
-    RedirectionKind, RunKind, HashAlgorithm, FormatSpec, ReduceByOp, crate::runtime::eval::EndDistance,
-    crate::syntax::arena::UnknownFields,
-);
+
+impl BorrowCodec for u64 {
+    type View<'a> = Self;
+    #[inline(always)]
+    fn borrow<'a>(_context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+        let low = input.raw()? as u64;
+        let high = input.raw()? as u64;
+        Ok(low | (high << 32))
+    }
+}
+
+impl BorrowCodec for FloatValue {
+    type View<'a> = Self;
+    #[inline(always)]
+    fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+        Ok(Self(f64::from_bits(u64::borrow(context, input)?)))
+    }
+}
+
+impl BorrowCodec for DurationValue {
+    type View<'a> = Self;
+    #[inline(always)]
+    fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+        Ok(Self { millis: u64::borrow(context, input)? })
+    }
+}
+
+impl BorrowCodec for QualifiedName {
+    type View<'a> = Self;
+    #[inline(always)]
+    fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+        Ok(Self::new(Name::borrow(context, input)?, Name::borrow(context, input)?))
+    }
+}
+
+impl BorrowCodec for LoweredStrPredicate {
+    type View<'a> = Self;
+    #[inline(always)]
+    fn borrow<'a>(_context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+        match input.raw()? {
+            0 => Ok(Self::StartsWith),
+            1 => Ok(Self::EndsWith),
+            _ => Err(IrVerifyError::new("string predicate is invalid")),
+        }
+    }
+}
+
+impl BorrowCodec for ReduceByOp {
+    type View<'a> = Self;
+    #[inline(always)]
+    fn borrow<'a>(_context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+        match input.raw()? {
+            0 => Ok(Self::Sum),
+            1 => Ok(Self::Min),
+            2 => Ok(Self::Max),
+            _ => Err(IrVerifyError::new("reduce-by operation is invalid")),
+        }
+    }
+}
+
+impl BorrowCodec for HashAlgorithm {
+    type View<'a> = Self;
+    #[inline(always)]
+    fn borrow<'a>(_context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+        match input.raw()? {
+            0 => Ok(Self::Md5),
+            1 => Ok(Self::Sha1),
+            2 => Ok(Self::Sha256),
+            3 => Ok(Self::Sha512),
+            _ => Err(IrVerifyError::new("hash algorithm is invalid")),
+        }
+    }
+}
+
+impl BorrowCodec for FormatSpec {
+    type View<'a> = Self;
+    #[inline(always)]
+    fn borrow<'a>(_context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+        let kind = match input.raw()? {
+            0 => FormatSpecKind::RightAlign,
+            1 => FormatSpecKind::LeftAlign,
+            2 => FormatSpecKind::ZeroPad,
+            _ => return Err(IrVerifyError::new("format specifier kind is invalid")),
+        };
+        Ok(Self { kind, width: input.raw()? as usize })
+    }
+}
+
+impl BorrowCodec for crate::runtime::eval::EndDistance {
+    type View<'a> = Self;
+    #[inline(always)]
+    fn borrow<'a>(_context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+        Self::new(input.raw()?)
+            .ok_or_else(|| IrVerifyError::new("an index from the end counts from one"))
+    }
+}
+
+impl BorrowCodec for crate::syntax::arena::UnknownFields {
+    type View<'a> = Self;
+    #[inline(always)]
+    fn borrow<'a>(_context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+        match input.raw()? {
+            0 => Ok(Self::Preserve),
+            1 => Ok(Self::Reject),
+            2 => Ok(Self::Strip),
+            _ => Err(IrVerifyError::new("unknown-field policy is invalid")),
+        }
+    }
+}
 
 macro_rules! text_field {
     ($($ty:ty),* $(,)?) => {$(
@@ -429,7 +592,34 @@ impl ValueRef<'_> {
     }
 
     pub(in crate::runtime::eval) fn materialize(self) -> Result<LoweredValue, IrVerifyError> {
-        LoweredValue::decode(&self.context.decoder(), &mut FullCursor::new(&[self.raw]))
+        use super::FullValueTag as V;
+        let index = self.raw as usize;
+        let tag = self.context.store.values.get(index).copied()
+            .ok_or_else(|| IrVerifyError::new("literal value id is out of bounds"))?;
+        let data = self.context.store.value_data[index];
+        let words = self.context.store.payload(data.range())?;
+        let mut payload = if self.context.verified { FullCursor::verified(words) } else { FullCursor::new(words) };
+        let value = match tag {
+            V::Null => LoweredValue::Null,
+            V::Unit => LoweredValue::Unit,
+            V::Int => LoweredValue::Int(i64::borrow(self.context, &mut payload)?),
+            V::Float => LoweredValue::Float(FloatValue::borrow(self.context, &mut payload)?),
+            V::Duration => LoweredValue::Duration(DurationValue::borrow(self.context, &mut payload)?),
+            V::Bool => LoweredValue::Bool(bool::borrow(self.context, &mut payload)?),
+            V::Str => LoweredValue::Str(Arc::from(self.context.store.string(payload.raw()?)?)),
+            V::Bytes => LoweredValue::Bytes(Arc::from(self.context.store.bytes(payload.raw()?)?)),
+            V::Regex => LoweredValue::Regex(Box::new(
+                self.context.store.prepared_regexes.get(payload.raw()? as usize).cloned()
+                    .ok_or_else(|| IrVerifyError::new("prepared regex is out of bounds"))?,
+            )),
+            V::Path => LoweredValue::Path(
+                PathValue::new(self.context.store.bytes(payload.raw()?)?.to_vec())
+                    .map_err(|error| IrVerifyError::new(error.message.clone()))?,
+            ),
+            _ => return LoweredValue::decode(&self.context.decoder(), &mut FullCursor::new(&[self.raw])),
+        };
+        payload.finish()?;
+        Ok(value)
     }
 }
 impl BorrowCodec for LoweredValue {
@@ -513,6 +703,9 @@ impl<T> ListView<'_, T> {
     where
         T: BorrowCodec,
     {
+        if self.context.verified {
+            return Ok(());
+        }
         // Validate every element before effects while leaving the borrowed view reusable.
         let position = ListView::position(self);
         for entry in self.by_ref() {
@@ -588,8 +781,10 @@ impl StatementListPosition {
         let context = statements.context;
         let block = context.store.blocks[statements.block.index()];
         let count = statements.len();
-        for statement in statements {
-            statement?;
+        if !context.verified {
+            for statement in statements {
+                statement?;
+            }
         }
         let begin = block.instructions.start as usize + 1;
         let words = begin..begin + count;
@@ -636,9 +831,10 @@ impl<'a, T: BorrowCodec> Iterator for ListView<'a, T> {
 }
 impl<T: VectorElement> BorrowCodec for Vec<T> where Vec<T>: FullCodec {
     type View<'a> = ListView<'a, T>;
+    #[inline(always)]
     fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>)
     -> Result<Self::View<'a>, IrVerifyError> {
-        let (block, entries) = context.decoder().block(input, T::BLOCK_FLAGS)?;
+        let (block, entries) = context.block(input, T::BLOCK_FLAGS)?;
         ListView::from_block(context, block, entries)
     }
 }

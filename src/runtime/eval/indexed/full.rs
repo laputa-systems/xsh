@@ -21756,6 +21756,23 @@ macro_rules! impl_copy_pool_codec {
                     .ok_or_else(|| IrVerifyError::new(concat!($label, " is out of bounds")))
             }
         }
+
+        impl BorrowCodec for $ty {
+            type View<'a> = Self;
+
+            #[inline(always)]
+            fn borrow<'a>(
+                context: DecodeContext<'a>,
+                input: &mut FullCursor<'a>,
+            ) -> Result<Self, IrVerifyError> {
+                context
+                    .store
+                    .$field
+                    .get(input.raw()? as usize)
+                    .copied()
+                    .ok_or_else(|| IrVerifyError::new(concat!($label, " is out of bounds")))
+            }
+        }
     };
 }
 
