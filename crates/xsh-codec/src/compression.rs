@@ -319,6 +319,27 @@ impl<W: Write> Write for Encoder<W> {
     }
 }
 
+/// Decodes a borrowed input without requiring it to be `Send` or `'static`.
+///
+/// Read to EOF to check the complete stream, including checksums and trailers.
+/// Wrap the returned reader in `Metered` to enforce output and cancellation
+/// budgets. Cancellation is checked between reads; it cannot interrupt a
+/// blocked input read. `workspace_bytes` limits xz, lzma and zstd workspaces.
+///
+/// # Errors
+///
+/// Returns an error if the codec cannot be initialized or its input header
+/// cannot be read. Later input and decoding errors are returned by `Read`;
+/// the LZMA decoder may replace an input error with a decoding error.
+pub fn borrowed_decoder<'a, R: BufRead + 'a>(
+    codec: Codec,
+    reader: R,
+    workspace_bytes: u64,
+) -> Result<Box<dyn Read + 'a>> {
+    let (decoder, _) = make_decoder(codec, reader, workspace_bytes)?;
+    Ok(Box::new(decoder))
+}
+
 pub fn decoder<R: BufRead + Send + 'static>(
     codec: Codec,
     reader: R,
@@ -332,32 +353,61 @@ pub fn decoder_with_mtime<R: BufRead + Send + 'static>(
     reader: R,
     workspace_bytes: u64,
 ) -> Result<(Box<dyn Read + Send>, Option<u32>)> {
+    let (decoder, mtime) = make_decoder(codec, reader, workspace_bytes)?;
+    Ok((Box::new(decoder), mtime))
+}
+
+enum Decoder<R: BufRead> {
+    Gzip(MultiGzDecoder<R>),
+    Bzip2(MultiBzDecoder<R>),
+    Xz(XzWorkspaceDecoder<R>),
+    Lzma(LzmaReader<R>),
+    Zstd(zstd::stream::read::Decoder<'static, R>),
+}
+
+impl<R: BufRead> Read for Decoder<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Gzip(reader) => reader.read(buffer),
+            Self::Bzip2(reader) => reader.read(buffer),
+            Self::Xz(reader) => reader.read(buffer),
+            Self::Lzma(reader) => reader.read(buffer),
+            Self::Zstd(reader) => reader.read(buffer),
+        }
+    }
+}
+
+fn make_decoder<R: BufRead>(
+    codec: Codec,
+    reader: R,
+    workspace_bytes: u64,
+) -> Result<(Decoder<R>, Option<u32>)> {
     let host = |error: io::Error| Error::from_read(&error);
     let mut mtime = None;
-    let decoder: Box<dyn Read + Send> = match codec {
+    let decoder = match codec {
         Codec::Gzip => {
             let decoder = MultiGzDecoder::new(reader);
             mtime = decoder
                 .header()
                 .map(flate2::GzHeader::mtime)
                 .filter(|time| *time != 0);
-            Box::new(decoder)
+            Decoder::Gzip(decoder)
         }
-        Codec::Bzip2 => Box::new(MultiBzDecoder::new(reader)),
+        Codec::Bzip2 => Decoder::Bzip2(MultiBzDecoder::new(reader)),
         Codec::Xz => {
             let stream = Stream::new_stream_decoder(workspace_bytes, stream::CONCATENATED | stream::TELL_UNSUPPORTED_CHECK)
                 .map_err(|error| Error::from_read(&error.into()))?;
-            Box::new(XzWorkspaceDecoder(XzDecoder::new_stream(SourceReader(reader), stream)))
+            Decoder::Xz(XzWorkspaceDecoder(XzDecoder::new_stream(SourceReader(reader), stream)))
         },
         Codec::Lzma => {
             let limit = u32::try_from(workspace_bytes / 1024).unwrap_or(u32::MAX);
-            Box::new(LzmaReader::new_mem_limit(reader, limit, None).map_err(host)?)
+            Decoder::Lzma(LzmaReader::new_mem_limit(reader, limit, None).map_err(host)?)
         }
         Codec::Zstd => {
             let mut decoder = zstd::stream::read::Decoder::with_buffer(reader).map_err(host)?;
             let window_log = (u64::BITS - 1 - workspace_bytes.max(1).leading_zeros()).min(27);
             decoder.window_log_max(window_log).map_err(host)?;
-            Box::new(decoder)
+            Decoder::Zstd(decoder)
         }
     };
     Ok((decoder, mtime))

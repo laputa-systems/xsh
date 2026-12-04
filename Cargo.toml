@@ -8,6 +8,7 @@ publish = false
 autotests = false
 
 [workspace]
+exclude = ["crates/xsh-codec"]
 members = [
     "crates/xsh-archive",
     "crates/xsh-fuzz",
