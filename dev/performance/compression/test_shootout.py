@@ -27,6 +27,8 @@ class CodecContracts(unittest.TestCase):
             timestamp_file(published, b'data')
             original = check_publication(published)
             os.utime(published, ns=(original['atime_ns'] - 1, original['mtime_ns']))
+            if published.stat().st_atime_ns == original['atime_ns']:
+                os.utime(published, ns=(original['atime_ns'] - 1_000_000_000, original['mtime_ns']))
             with self.assertRaisesRegex(ValueError, 'published mode, atime or mtime'):
                 check_publication(published)
 

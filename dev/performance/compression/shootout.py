@@ -46,13 +46,13 @@ def identity(binary):
     return dict(path=str(binary), sha256=file_digest(binary), bytes=binary.stat().st_size)
 
 
-def timestamp_file(path, contents):
+def timestamp_file(path: Path, contents: bytes) -> None:
     path.write_bytes(contents)
     path.chmod(PUBLICATION_MODE)
     os.utime(path, ns=(PUBLICATION_ATIME_NS, PUBLICATION_MTIME_NS))
 
 
-def check_publication(path):
+def check_publication(path: Path) -> dict[str, int]:
     published = path.stat()
     actual = (stat.S_IMODE(published.st_mode), published.st_atime_ns, published.st_mtime_ns)
     expected = (PUBLICATION_MODE, PUBLICATION_ATIME_NS, PUBLICATION_MTIME_NS)
