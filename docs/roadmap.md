@@ -123,6 +123,8 @@ Three pinned Linux musl distributions ran in rotating order on CPU 12 with warm 
 
 Startup and PM help had 101 measured runs each. Their candidate wall p95 values were 2.38 and 5.45 ms. The other rows had seven measured runs per product. The ordinary arithmetic helper took 1.14× its inline equivalent. Catalog and world plan improved 1.04× and 1.08× over the fixed baseline. Their managed execution peaks fell from 109.51 to 25.12 MB and from 110.17 to 25.37 MB, respectively. Candidate cumulative execution allocations were 501.94 and 737.77 MB. The benchmark commit records first runs, per-repetition wall and CPU times, three RSS samples per product and workload, managed memory and preparation timings.
 
+Decoding ordinary assignment selectors once at `cd296040f` removed 16,384 allocations from the 16,384-record direct XSH aggregate. The same output took 4.06% fewer verification-product instructions and 1.44 MB less cumulative execution allocation. For 1,024 indexed updates at depths 1, 4, 12 and 24, instruction counts fell 9.9–13.6%. At depths 4–24 the decoded pending selectors increased cumulative allocation by 1.5–2.1%. Measured execution peaks at each depth were unchanged. The AWK implementation and its separate comparator are unaffected by the benchmark design.
+
 The companion aggregation run used the same shipping product, seven measured repetitions and identical input bytes for all four implementations. Each output passed the independent aggregate oracle.
 
 | Records | Direct XSH | Direct Python | XSH-hosted AWK | BusyBox 1.38.0 awk applet |
