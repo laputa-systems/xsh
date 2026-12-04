@@ -2244,8 +2244,7 @@ pure insertion_order(table: Table) -> Subscripts {
 pure array_order(table: Table) -> List[Str] {
   return [] when table.cells.is_empty()
   let ordered = insertion_order(table)
-  let keys = ordered.keys
-  let seqs = ordered.seqs
+  let {keys, seqs, ..} = ordered
   let events: List[Int]? = if table.size > 0 { table.growths } else { null }
   return string_order(keys, seqs, events) when table.kind == 3
   var strings = []
