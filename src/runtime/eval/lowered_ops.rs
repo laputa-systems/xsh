@@ -2258,6 +2258,39 @@ pub(super) fn lowered_digest_method_value(
     }
 }
 
+const MAX_CACHED_REGEX_CAPTURE_GROUPS: usize = 64;
+
+struct RegexCaptureScratch {
+    regex: std::sync::Weak<regex_lite::Regex>,
+    locations: regex_lite::CaptureLocations,
+}
+
+thread_local! {
+    static REGEX_CAPTURE_SCRATCH: RefCell<Option<RegexCaptureScratch>> = const { RefCell::new(None) };
+}
+
+fn lowered_regex_captures(regex: &Arc<regex_lite::Regex>, text: &str) -> Vec<LoweredValue> {
+    if regex.captures_len() > MAX_CACHED_REGEX_CAPTURE_GROUPS {
+        return regex.captures(text).map_or_else(Vec::new, |captures| captures.iter().map(|capture|
+            LoweredValue::Str(capture.map_or("", |matched| matched.as_str()).into())).collect());
+    }
+    REGEX_CAPTURE_SCRATCH.with(|scratch| {
+        let mut scratch = scratch.borrow_mut();
+        let entry = scratch.get_or_insert_with(|| RegexCaptureScratch {
+            regex: Arc::downgrade(regex), locations: regex.capture_locations(),
+        });
+        if !std::ptr::eq(entry.regex.as_ptr(), Arc::as_ptr(regex)) {
+            *entry = RegexCaptureScratch { regex: Arc::downgrade(regex), locations: regex.capture_locations() };
+        }
+        let locations = &mut entry.locations;
+        if regex.captures_read(locations, text).is_none() { return Vec::new(); }
+        (0..locations.len()).map(|index| {
+            let matched = locations.get(index).map_or("", |(start, end)| &text[start..end]);
+            LoweredValue::Str(matched.into())
+        }).collect()
+    })
+}
+
 pub(super) fn lowered_regex_method_value(
     regex: RegexValue,
     name: &str,
@@ -2287,16 +2320,7 @@ pub(super) fn lowered_regex_method_value(
         }
         "captures" if args.len() == 1 => {
             let text = lowered_str_arg(&args[0], "captures", span)?;
-            let captures = match regex.regex.captures(text) {
-                Some(captures) => captures
-                    .iter()
-                    .map(|capture| {
-                        LoweredValue::Str(capture.map_or("", |matched| matched.as_str()).into())
-                    })
-                    .collect(),
-                None => Vec::new(),
-            };
-            Ok(LoweredValue::List(captures))
+            Ok(LoweredValue::List(lowered_regex_captures(&regex.regex, text)))
         }
         "replace" if args.len() == 2 => {
             let text = lowered_str_arg(&args[0], "replace", span)?;
