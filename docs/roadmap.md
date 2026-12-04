@@ -4,7 +4,7 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-**The Bun shootout and its integrated XSH checkpoint are complete on Linux x86_64.** Against the fixed distribution `b3f867c5d`, shipping `a005e65f5` ran fresh PM help in 2.68 ms (48.6×), standalone catalog in 349 ms (1.17×), and the deployed offline world plan in 688 ms (1.46×). Minimal startup was 0.782 ms median and 0.865 ms p95. The [integrated comparison](#integrated-bun-comparison) records the public codec, orchestration and text-processing results. The 3× planning target, cost of ordinary factoring, and profiler outliers remain open. The qualification results below predate the performance campaign.
+**The performance campaign is paused after the December 4 planning checkpoint.** The Linux x86_64 Bun shootout is complete. Shipping XSH `a005e65f5` reached 0.782 ms median minimal startup (0.865 ms p95) and 2.68 ms fresh PM help (2.90 ms p95). The [planning window](#december-4-planning-winddown) measured 1.20× for the catalog and 1.60× for the deployed world plan against the fixed pair. The 3× planning and ≤1.10× statically resolvable helper targets remain open. See the [next performance checkpoint](#next-performance-checkpoint) for the resume order and the [integrated Bun comparison](#integrated-bun-comparison) for the shipping results. The qualification results below predate the performance campaign.
 
 - Master incorporates the six-trace Lean/Rust differential and capture-route proofs, initializer observation, profile comparability and benchmark acceptance. Both affected Lean modules passed fresh kernel replay. Inventory passed with 11 of 77 universal obligations closed. Three real warm M1 pairs checked both fetch phases with complete reports and zero workload failures. These runs qualify fidelity only.
 - The signal/net-job failures recorded at `92da0f072` do not reproduce in focused verification-profile integration controls on the integrated tree. The schema-procedure native control passes. XSH-208 remains an independent assertion rejection reproduced on frozen XSH `dc4372f6b`.
@@ -78,7 +78,30 @@ The [frozen portfolio](TESTING.md#performance-baseline) defines the commands, in
 
 Publish direct XSH, direct Python, XSH-hosted AWK and the named native AWK separately for the same record aggregation. Keep the original AWK row and its oracle. The ordinary JSON metadata row stays primary. Interpret the small hash case as an overhead control. With one 64 MiB file and fifteen 256 KiB files, the largest indivisible file bounds ideal compute-only speedup at 1.059×. Compare balanced scaling with native and independent-process controls before changing the scheduler.
 
-At the next checkpoint, measure local bindings, branches, Boolean and record returns, nested and higher-order calls, constrained generics, imports and bodies around the scalar plan's size limit. Record the observed execution route, elapsed time and allocations before extending specialization. Prioritize repeated preparation and general abstraction costs. A new lazy interface may change diagnostic timing under a documented contract with an eager checking path, migrated consumers and sound body-derived requirements. Preserve initialization order unless a new contract establishes independence.
+#### December 4 planning winddown
+
+The fixed pair used XSH `b3f867c5d` and Laputa `caabb670`. Both newer planners used the same shipping XSH `a005e65f5` and matching core. The previous Laputa entry was `ab8b8190` and the candidate was `b12ac1f1`, integrated at `ffb50b8b` with identical PM sources. Each entry operated on the frozen `caabb670` repository. Both host-wide readiness checks passed. Values are median wall milliseconds across seven rotating fresh-process samples after the first process.
+
+| Workload | Fixed pair | Previous planner | Integrated planner (range) | Median paired speedup vs fixed |
+|---|---:|---:|---:|---:|
+| Complete catalog | 398.2 | 342.1 | 332.5 (329.5–335.8) | 1.20× |
+| Deployed world plan | 1,039.6 | 708.2 | 651.3 (638.2–665.5) | 1.60× |
+
+All products validated the ordered 92-name inventory and produced identical stdout and plan bytes (91,410 bytes, SHA-256 `18d64ffef25edbc8019bb5e2dff013d788fe33422aa39e43470d98964aeb732b`). The changes index graph dependencies, reduce repeated recipe checks, and reuse validation when writing and rendering a freshly resolved plan. Independent plan reads and writes retain validation. The real `--all --without cmake --without linux` bootstrap control kept its exact 57-node plan. All 117 affected recipe, graph, plan and CLI tests passed.
+
+The deployed plan’s median peak RSS fell from 102,024 to 97,088 KiB against the previous planner. Its managed allocation traffic fell from 687.8 to 660.8 MB, with 15.2 MB live at the end and a 22.1 MB managed peak. Catalog RSS fell from 97,312 to 94,008 KiB. This window changed Laputa alone. The [fixed-source runtime comparison](TESTING.md#native-shipping-comparison-2026-12-04) remains 1.20× for the world plan.
+
+The module inspection prototype (`49be37dfc`, Laputa `351d2172`) passed both frozen output oracles in a verification build. The final stream and resource-handle filtering, source-matched shipping build, and latency still need qualification. The separate batch prototype (`64f52ecce`) has yet to admit the full cohort. Both remain local. The common binding/return experiment (`3b6795aeb`) remains uncompiled. The capability-pipeline control measured 114,688 capture calls and 112.6 MB of cumulative execution allocations. Its staged controls narrow the cost to matching, capture construction and evaluator work, with the candidate regex implementation still unverified.
+
+#### Next performance checkpoint
+
+1. **Repeated module preparation.** Five shipping catalog profiles observed 105 dynamic preparations per invocation. Median parsing, checking and lowering took about 23, 103 and 110 ms. Preparation accounted for about 242 ms of 307 ms attributed to catalog execution. First repair [dynamic import resolution](#dynamic-import-cache-identity). A newly preferred path with identical bytes can change the meaning of relative imports. Validate search order, transitive meaning, access failures, and replacement during a one-writer FIFO read before extending reuse. Then compare the parked data-inspection and shared-preparation experiments. Retain eager `xsht check`, sound callable requirements, ordered effectful initialization and an explicit diagnostic contract. Measure checking and lowering independently.
+2. **Ordinary functions and callbacks.** In the matched shipping window, 200,000 iterations took 68 ms direct, 260 ms with a local binding and return, 257 ms with nested helpers, and 478 ms through a typed higher-order helper. Test shared statement and call machinery against the full [abstraction matrix](../dev/performance/README.md#abstraction-costs). Report the execution route and the absolute direct time. Check guard scope, errors, overflow, cleanup and tracing on the actual execution paths.
+3. **Everyday text processing.** The capability generator took 205 ms against Python’s 57 ms and Bun’s 18 ms for 114,688 lines and 335,872 ordered output bytes. Use the original [comparative contract](../bench/consolidation/README.md), along with held-out Unicode, CRLF and optional captures. Separate line iteration, dispatch, regex execution, capture construction and output assembly. The first milestone is beating direct Python with the same output.
+
+Keep fixed-application and combined XSH/Laputa timings separate. Report absolute wall time, allocation traffic, retained memory, RSS and per-workload profiling overhead. The quiet profiler sweep measured 3.74% median paired CPU overhead, with 13 of 38 cases over 5%. Rank remaining costs by absolute impact and include full world planning and the helper holdouts when qualifying their attribution. Entry preparation is available in `xsht runtime-stats`; the call profile still lacks that phase and fused parallel worker detail.
+
+Balanced eight-core hashing qualified at 6.34×. Address callback ownership in [XSH-211](../TODO.md#xsh-211--p2--dynamic-module-callbacks-lose-their-owner-after-par-map) before revisiting scheduling. Use an interpreted callback control for claims about interpreted parallel work. Keep hosted AWK and jq separately budgeted. Resume codec tuning when actual package publication profiles show material cost. Focus proof work on the changed preparation identities, invocation guards, worker ownership and cleanup boundaries.
 
 Run checkpoint timings in one serialized window on identified shipping products, record readiness, and retain the per-workload times, memory measures and oracle results. Compare both with the fixed campaign baseline and with the immediate predecessor. A portfolio median alone cannot qualify routine profiling or application latency.
 
@@ -344,6 +367,8 @@ At `bb8d08b70`, synchronized mutable root paths retain their existing byte snaps
 
 A separate four-worker experiment loaded the 92 package recipes concurrently. Across seven interleaved process pairs the median wall-time ratio was 0.368 (range 0.202–1.941), and median peak RSS rose from 100,720 to 129,788 KiB. A legal metapackage initializer that wrote a file followed by one that read it succeeded in the ordinary catalog and failed under parallel loading. Keep initialization ordered. Only independently verified preparation is eligible for concurrency, with live resolution and content checked at use.
 
+<a id="dynamic-import-cache-identity"></a>
+
 The dynamic import cache can reuse stale exports when a new, higher-priority
 import has identical bytes but its relative imports resolve differently.
 Commit `22ff464c6` adds the native reproducer in
@@ -409,7 +434,9 @@ A bounded short-file zstd window-cap experiment was rejected because a stale pos
 The distinct-image catalog experiment reused 79 imported functions across 14 verified prefix matches in each full workload. Catalog and world still prepared and initialized all 105 recipes. Catalog retired 0.094% fewer instructions and world 0.248% fewer, while both allocated 3.40 MB more and grew peak live memory by 0.984 MB. XSH retains the existing preparation path for these dynamic modules.
 
 
-### Execution order on resume
+### Original campaign sequence
+
+The [next performance checkpoint](#next-performance-checkpoint) sets the current order of work. The original sequence below records the measurement and acceptance requirements.
 
 1. **Repair the measurements.** Reproduce each remaining defect on integrated products and qualify the parked repairs in **Status**. Use focused negative controls for lost profile, trace or coverage observations during dynamic initialization, including errors, reuse and reload. Check output, progress, status and profile for every M1 repetition and retain every report. Mutate a nonfinal repetition. Reject malformed attribution. Make incomplete or incomparable observations inconclusive, and distinguish missing child observations from unexecuted code. Run timed adapters against mutations of every condition their matrix oracle claims.
 2. **Freeze the portfolio before tuning.** Register inputs, sizes, held-out corpus cases, comparators and oracles in the existing [workload matrix](../dev/performance/MATRIX.md). Keep the original cases when adding new ones. Include imported CLI preparation, text pipelines and utilities, JSON, filesystem processing, ordinary abstractions, graph reuse and invalidation, uniform, skewed, nested and small parallel tasks, and long-running resource use. Exercise small, realistic and demanding sizes. Compare output, diagnostics, effects, ordering and cleanup.
