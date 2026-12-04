@@ -1,5 +1,7 @@
 ##! Indexed AWK syntax and evaluation implemented in XSH.
 
+const RECORD_VARIABLES = ["ARGC", "RS", "FS", "IGNORECASE", "FIELDWIDTHS", "FPAT"]
+
 # Messages are complete diagnostics without the leading "awk: ". Syntax errors
 # exit 1 after parsing (as gawk does); runtime failures and refused features exit 2.
 ## The failure kinds of the awk interpreter: syntax errors exit 1, the rest 2.
@@ -1687,9 +1689,9 @@ pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: Lis
   if bounds.lead.is_empty() and bounds.trail.is_empty() {
     if first_nonempty {
       let captures = regex.captures_bytes(translated, subject, 0, extended: true, ignore_case:)?
-      if captures.is_empty() { return Ok([]) }
+      return Ok([]) when captures.is_empty()
       if let hit = captures[0] {
-        if hit.start < hit.end { return Ok([{start: hit.start, end: hit.end}]) }
+        return Ok([{start: hit.start, end: hit.end}]) when hit.start < hit.end
       }
     }
     let hits = regex.find_bytes(translated, subject, extended: true, ignore_case:)?
@@ -1719,7 +1721,7 @@ pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: Lis
 
 # Non-overlapping leftmost-longest matches as byte offsets into the original
 # text. Record splitting requests only the first nonempty match.
-pure rx_matches(pattern: Str, content: Str, ignore_case: Bool, first_nonempty: Bool = false) -> Result[List[Match]] {
+pure rx_matches(pattern: Str, content: Str, ignore_case: Bool, first_nonempty = false) -> Result[List[Match]] {
   let bounds = split_boundaries(pattern)
   var no_marks = [false for _ in range(128)]
   if is_ascii_text(content) and is_ascii_text(pattern) {
@@ -2244,8 +2246,7 @@ pure insertion_order(table: Table) -> Subscripts {
 pure array_order(table: Table) -> List[Str] {
   return [] when table.cells.is_empty()
   let ordered = insertion_order(table)
-  let keys = ordered.keys
-  let seqs = ordered.seqs
+  let {keys, seqs, ..} = ordered
   let events: List[Int]? = if table.size > 0 { table.growths } else { null }
   return string_order(keys, seqs, events) when table.kind == 3
   var strings = []
@@ -3022,8 +3023,8 @@ pure split_fields(content: Str, separator: Str, regex_mode: Bool, ignore_case: B
     return Ok(content.words()) unless rx"[\x0b-\x0d]|[^\x00-\x7f]".matches(content)
     return Ok([piece for piece in content.replace("\n", with: " ").replace("\t", with: " ").split(" ") if ! piece.is_empty()])
   }
-  if separator.is_empty() and ! regex_mode { return Ok([piece for piece in content]) }
-  if separator.count_chars() == 1 and ! regex_mode { return Ok(content.split(separator)) }
+  return Ok([piece for piece in content]) when separator.is_empty() and ! regex_mode
+  return Ok(content.split(separator)) when separator.count_chars() == 1 and ! regex_mode
   var start = 0
   let fields: List[Str] = collect {
     for hit in rx_matches(separator, content, ignore_case)? {
@@ -3032,7 +3033,7 @@ pure split_fields(content: Str, separator: Str, regex_mode: Bool, ignore_case: B
       start = hit.end
     }
   }
-  Ok(fields + [content.byte_slice(start)])
+  Ok([@fields, content.byte_slice(start)])
 }
 # How records are cut into fields: by FS (0), FIELDWIDTHS (1) or FPAT (2),
 # whichever of the three variables was assigned last.
@@ -3635,7 +3636,7 @@ pure record_fields(record: Str, globals: Map[Scalar], mode: Int, separator: Str,
   let pieces = if mode == 1 {
     cut_fields(record, parse_field_widths(plain_text(globals.get("FIELDWIDTHS") ?? Empty)?)?)?
   } else if mode == 2 {
-    pattern_fields(record, plain_text(globals.get("FPAT") ?? Empty)?)?
+    plain_text(globals.get("FPAT") ?? Empty)? |> pattern_fields(record, _)?
   } else {
     split_fields(record, separator, false, ignore_case)?
   }
@@ -3740,13 +3741,11 @@ proc emit_stdout(text: Str, lossy: Bool) -> Result[Unit] {
   }
 }
 
-const RECORD_VARIABLES = ["ARGC", "RS", "FS", "IGNORECASE", "FIELDWIDTHS", "FPAT"]
-
 pure invariant_record_setup(program: Program) -> Bool {
   for seen in program.uses { return false when seen.name in RECORD_VARIABLES }
-  for statement in program.statements {
+  for node in program.statements {
     # A for-in key is assigned by the loop and is absent from program.uses.
-    if let Each(key, _, _) = statement { return false when key in RECORD_VARIABLES }
+    if let Each(key, _, _) = node { return false when key in RECORD_VARIABLES }
   }
   true
 }

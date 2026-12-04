@@ -2647,7 +2647,7 @@ pure select(payload, items: List[rows.Row[Int]]) { let _ = items; payload }
 ## The callback.
 export let callbacks = {run: select}
 """)
-  let output = test.expect(ctx, """use rows
+  let output = test.expect(ctx, r"""use rows
 type Callbacks = {run: pure(payload: Str, items: List[rows.Row[Int]]) -> Str}
 type Plugin = module { export let callbacks: Callbacks }
 let plugin = module.load(Path(args[0]))?.require(Plugin)?
@@ -2696,7 +2696,7 @@ pure select(payload, items: List[Row]) { let _ = items; payload }
 ## The callback.
 export let callbacks = {run: select}
 """)
-  let output = test.expect(ctx, """type OtherRow = {value: Int}
+  let output = test.expect(ctx, r"""type OtherRow = {value: Int}
 type Callbacks = {run: pure(payload: Str, items: List[OtherRow]) -> Str}
 type Plugin = module { export let callbacks: Callbacks }
 let plugin = module.load(Path(args[0]))?.require(Plugin)?
@@ -2716,7 +2716,7 @@ pure select(payload) -> rows.Row[Int] { let _ = payload; rows.Row(value: 4) }
 ## The callback.
 export let callbacks = {run: select}
 """)
-  let output = test.expect(ctx, """use rows
+  let output = test.expect(ctx, r"""use rows
 type Callbacks = {run: pure(payload: Str) -> rows.Row[Int]}
 type Plugin = module { export let callbacks: Callbacks }
 let plugin = module.load(Path(args[0]))?.require(Plugin)?
@@ -2822,7 +2822,7 @@ pure plain(value: Int) -> Int { value + 1 }
 ## The callbacks.
 export let callbacks = {run: select, plain: plain}
 """)
-  let output = test.expect(ctx, """use rows
+  let output = test.expect(ctx, r"""use rows
 type Callbacks = {run: pure(payload: Str, items: List[rows.Row[Int]]) -> Str, plain: pure(value: Int) -> Int}
 type Plugin = module { export let callbacks: Callbacks }
 let plugin = module.load(Path(args[0]))?.require(Plugin)?
@@ -2847,7 +2847,7 @@ pure live(name, suffix, depth, items: List[rows.Row[Int]]) {
 ## The callback.
 export let callbacks = {run: live}
 """)
-  let output = test.expect(ctx, """use rows
+  let output = test.expect(ctx, r"""use rows
 type Callbacks = {run: pure(name: Str, suffix: Str?, depth: Int, items: List[rows.Row[Int]]) -> Str}
 type Plugin = module { export let callbacks: Callbacks }
 let plugin = module.load(Path(args[0]))?.require(Plugin)?
@@ -2875,7 +2875,7 @@ type Callback = pure(payload: Str, items: List[rows.Row[Int]]) -> Str
 ## Invokes a callback.
 export pure apply(callback: Callback, items: List[rows.Row[Int]]) -> Str { callback("ok", items) }
 """)
-  let output = test.expect(ctx, """use rows
+  let output = test.expect(ctx, r"""use rows
 type Callback = pure(payload: Str, items: List[rows.Row[Int]]) -> Str
 type Callbacks = {run: Callback}
 type Producer = module { export let callbacks: Callbacks }
@@ -2940,7 +2940,7 @@ pure twice(value: Int) -> Int { value * 2 }
 ## The callbacks.
 export let callbacks = {run: select, plain: twice}
 """)
-  let output = test.expect(ctx, """use rows
+  let output = test.expect(ctx, r"""use rows
 type Callback[T] = pure(payload: Str, items: List[rows.Row[Int]]) -> Str
 type Plain[T] = pure(value: Int) -> Int
 type Callbacks = {run: Callback[Str], plain: Plain[Int]}
@@ -2963,7 +2963,7 @@ pure select(payload, items: List[rows.Row[Int]], suffix: Str = "!") { let _ = it
 ## The callback.
 export let callbacks = {run: select}
 """)
-  let output = test.expect(ctx, """use rows
+  let output = test.expect(ctx, r"""use rows
 type Callbacks = {run: pure(payload: Str, items: List[rows.Row[Int]], suffix: Str) -> Str}
 type Plugin = module { export let callbacks: Callbacks }
 let plugin = module.load(Path(args[0]))?.require(Plugin)?
@@ -2984,7 +2984,7 @@ type Callback = pure(payload: Str, items: List[rows.Row[Int]]) -> Str
 ## Invokes the callback.
 export pure apply(callback: Callback, items: List[rows.Row[Int]]) -> Str { callback("ok", items) }
 """)
-  let accepted = test.expect(ctx, """use rows
+  let accepted = test.expect(ctx, r"""use rows
 type Callback = pure(payload: Str, items: List[rows.Row[Int]]) -> Str
 type Consumer = module { export pure apply(callback: Callback, items: List[rows.Row[Int]]) -> Str }
 pure select(payload: Str, items: List[rows.Row[Int]]) -> Str { let _ = items; payload }
@@ -3018,7 +3018,7 @@ type Callback = pure(payload: Str, items: List[Plain]) -> Str
 ## Invokes the callback.
 export pure apply(callback: Callback, items: List[Plain]) -> Str { callback("ok", items) }
 """)
-  let output = test.expect(ctx, """type Plain = {value: Int}
+  let output = test.expect(ctx, r"""type Plain = {value: Int}
 type Other = {value: Int}
 type Callback = pure(payload: Str, items: List[Plain]) -> Str
 type Consumer = module { export pure apply(callback: Callback, items: List[Plain]) -> Str }
@@ -3040,7 +3040,7 @@ pure select(payload: Str, items: List[rows.Row[Int]]) -> Str { let _ = items; pa
 ## The callback.
 export let callbacks = {run: select}
 """)
-  let output = test.expect(ctx, """use rows
+  let output = test.expect(ctx, r"""use rows
 type Callbacks = {run: pure(payload: Str, items: List[rows.Row[Int]]) -> Str}
 type Plugin = module { export let callbacks: Callbacks }
 let plugin = module.load(Path(args[0]))?.require(Plugin)?
