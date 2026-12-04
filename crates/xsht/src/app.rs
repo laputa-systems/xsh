@@ -606,15 +606,16 @@ fn parse_profile(args: &[String]) -> Result<Command, String> {
     parse_command("profile", &reordered, |parsed| {
         let json = parsed.value("--json").map(str::to_string);
         if parsed.flag("--compare") {
+            if parsed.flag("--quiet") { return Err("`--quiet` cannot be combined with `--compare`".into()); }
             if parsed.positionals.len() != 2 || parsed.value("--folded").is_some() { return Err("`xsht profile --compare` requires BASE.json NEW.json and does not accept --folded".into()); }
             let threshold = parsed.value("--threshold").unwrap_or("10").parse::<f64>().map_err(|_| "`--threshold` must be a nonnegative percentage".to_string())?;
             if !threshold.is_finite() || threshold < 0.0 { return Err("`--threshold` must be a nonnegative percentage".into()); }
-            return Ok(Command::Profile { options: ProfileOptions { script: String::new(), args: Vec::new(), json, folded: None, compare: Some((parsed.positionals[0].clone(), parsed.positionals[1].clone(), threshold)) } });
+            return Ok(Command::Profile { options: ProfileOptions { script: String::new(), args: Vec::new(), json, folded: None, quiet: false, compare: Some((parsed.positionals[0].clone(), parsed.positionals[1].clone(), threshold)) } });
         }
         if parsed.value("--threshold").is_some() { return Err("`--threshold` requires `--compare`".into()); }
         let Some((script, args)) = parsed.positionals.split_first() else { return Err("`xsht profile` requires SCRIPT".to_string()); };
         let args = match args { [separator, rest @ ..] if separator == "--" => rest, all => all };
-        Ok(Command::Profile { options: ProfileOptions { script: script.clone(), args: args.to_vec(), json, folded: parsed.value("--folded").map(str::to_string), compare: None } })
+        Ok(Command::Profile { options: ProfileOptions { script: script.clone(), args: args.to_vec(), json, folded: parsed.value("--folded").map(str::to_string), quiet: parsed.flag("--quiet"), compare: None } })
     })
 }
 

@@ -97,11 +97,37 @@ theorem mixed_caller_instantiates : instantiateFunction identity mixedCallerSche
 theorem mixed_project_instantiates : instantiateFunction identity mixedProjectScheme mixedArguments =
     some (.argument mixedRuntimeRecord .argumentsEmpty, .integer, mixedArguments) := by decide +kernel
 
+def mixedProjectFunctionWith (principal : Substitution) : Function :=
+  { mixedProjectFunction with elaboration := principal }
+def mixedFunctionsWith (principal : Substitution) : FunctionTable := fun declaration =>
+  if declaration = mixedProjectDeclaration then some (.function (mixedProjectFunctionWith principal))
+  else if declaration = mixedCallerDeclaration then some (.function mixedCallerFunction) else none
+def mixedInitialMachineWith (base : Machine) (principal : Substitution) : Machine :=
+  { mixedInitialMachine base with functions := mixedFunctionsWith principal }
+
+theorem mixed_initial_store_callables (base : Machine) (principal : Substitution) :
+    StoreCallables (mixedInitialMachineWith base principal).functions (mixedInitialMachineWith base principal).store := by
+  intro cell entry present
+  by_cases same : cell = mixedGlobalCell
+  · subst cell
+    simp [mixedInitialMachineWith, mixedInitialMachine, mixedStore] at present
+    subst entry
+    apply ValueCallables.scheme
+    apply Or.inl
+    refine ⟨mixedProjectFunctionWith principal, ?_, rfl⟩
+    simp [mixedInitialMachineWith, mixedFunctionsWith]
+  · simp [mixedInitialMachineWith, mixedInitialMachine, mixedStore, same] at present
+
+theorem mixed_record_callables (functions : FunctionTable) : ValueCallables functions mixedRecord := by
+  exact .record (.cons .scalar (.cons .scalar .nil))
+
+
 set_option maxRecDepth 100000 in
-theorem mixed_projection_executes (base : Machine) :
-    ∃ final, Execution (mixedInitialMachine base) (List.replicate 20 .internal) final ∧
-      final.control = .value mixedSeven ∧ final.stack = [] := by
-  let initial := mixedInitialMachine base
+theorem mixed_projection_executes_with_callables (base : Machine) (principal : Substitution) :
+    ∃ final, Execution (mixedInitialMachineWith base principal) (List.replicate 20 .internal) final ∧
+      final.control = .value mixedSeven ∧ final.stack = [] ∧
+      StoreCallables final.functions final.store := by
+  let initial := mixedInitialMachineWith base principal
   let callerFrame := Frame.caller initial.cells initial.activation initial.solution .integer
   let outerSolution := compose identity (compose (schemeSubstitution mixedCallerScheme (witnessSubstitution [])) identity)
   let outer := {initial with
@@ -113,7 +139,7 @@ theorem mixed_projection_executes (base : Machine) :
   let projectTarget := Value.instantiatedFunction mixedProjectDeclaration
     (.argument mixedRuntimeRecord .argumentsEmpty) .integer outer.solution mixedArguments
   let callState := {outer with stack := .tailValue :: outer.stack}
-  let passed := ((bindParameters callState.nextActivation mixedProjectFunction.parameters [mixedRecord]
+  let passed := ((bindParameters callState.nextActivation (mixedProjectFunctionWith principal).parameters [mixedRecord]
     (.argument mixedRuntimeRecord .argumentsEmpty) callState.store).toOption).get (by rfl)
   let innerFrame := Frame.caller callState.cells callState.activation callState.solution .integer
   let inner := {callState with
@@ -122,7 +148,7 @@ theorem mixed_projection_executes (base : Machine) :
     activation := callState.nextActivation
     nextActivation := callState.nextActivation + 1
     solution := compose callState.solution (compose (schemeSubstitution mixedProjectScheme
-      (witnessSubstitution mixedArguments)) identity)
+      (witnessSubstitution mixedArguments)) principal)
     stack := innerFrame :: callState.stack}
   let afterProject := {callState with
     store := passed.2
@@ -133,7 +159,19 @@ theorem mixed_projection_executes (base : Machine) :
     solution := initial.solution
     control := .value mixedSeven
     stack := []}
-  refine ⟨final, ?_, rfl, rfl⟩
+  have finalSafe : StoreCallables final.functions final.store := by
+    have initialSafe := mixed_initial_store_callables base principal
+    have binding : bindParameters callState.nextActivation (mixedProjectFunctionWith principal).parameters [mixedRecord]
+        (.argument mixedRuntimeRecord .argumentsEmpty) callState.store = .ok (passed.1, passed.2) := by rfl
+    have stored := parameter_binding_preserves_callables (mixedFunctionsWith principal) callState.nextActivation
+      (mixedProjectFunctionWith principal).parameters [mixedRecord] (.argument mixedRuntimeRecord .argumentsEmpty)
+      callState.store passed.2 passed.1 initialSafe (by
+        intro value member
+        simp only [List.mem_singleton] at member
+        subst value
+        exact mixed_record_callables _) binding
+    exact stored
+  refine ⟨final, ?_, rfl, rfl, finalSafe⟩
   refine .next (Step.callFunction initial mixedCallerDeclaration [] .argumentsEmpty .integer identity [] []
     mixedCallerFunction emptyCells initial.store rfl mixed_caller_instantiates rfl (by simp)) ?_
   refine .next (Step.evaluateTail outer mixedCallNode) ?_
@@ -156,7 +194,7 @@ theorem mixed_projection_executes (base : Machine) :
   refine .next (Step.callArgumentsComplete callState projectTarget mixedRecord []) ?_
   refine .next (Step.callFunction callState mixedProjectDeclaration [mixedRecord]
     (.argument mixedRuntimeRecord .argumentsEmpty) .integer outer.solution mixedArguments mixedArguments
-    mixedProjectFunction passed.1 passed.2 rfl mixed_project_instantiates rfl (by simp [mixedRecord, mixedSeven, instantiatedContractsMatch, instantiatedFieldContractsMatch])) ?_
+    (mixedProjectFunctionWith principal) passed.1 passed.2 rfl mixed_project_instantiates rfl (by simp [mixedRecord, mixedSeven, instantiatedContractsMatch, instantiatedFieldContractsMatch])) ?_
   refine .next (Step.evaluateTail inner (.field (.read mixedProjectBinder []) projectionAmount)) ?_
   refine .next (Step.fieldStart {inner with stack := .tailValue :: inner.stack} (.read mixedProjectBinder []) projectionAmount) ?_
   refine .next (Step.read {inner with stack := .field projectionAmount :: .tailValue :: inner.stack}
@@ -167,6 +205,22 @@ theorem mixed_projection_executes (base : Machine) :
   refine .next (Step.completedToCaller {inner with stack := callState.stack} mixedSeven callState.cells callState.activation callState.solution .integer (by decide)) ?_
   refine .next (Step.tailValue {afterProject with stack := outer.stack} mixedSeven) ?_
   exact .next (Step.completedToCaller {afterProject with stack := []} mixedSeven initial.cells initial.activation initial.solution .integer (by decide)) (.done _)
+
+theorem mixed_projection_executes_with (base : Machine) (principal : Substitution) :
+    ∃ final, Execution (mixedInitialMachineWith base principal) (List.replicate 20 .internal) final ∧
+      final.control = .value mixedSeven ∧ final.stack = [] := by
+  obtain ⟨final, execution, value, stack, _⟩ := mixed_projection_executes_with_callables base principal
+  exact ⟨final, execution, value, stack⟩
+
+
+theorem mixed_projection_executes (base : Machine) :
+    ∃ final, Execution (mixedInitialMachine base) (List.replicate 20 .internal) final ∧
+      final.control = .value mixedSeven ∧ final.stack = [] := by
+  have table : mixedFunctionsWith identity = mixedFunctions := by
+    funext declaration
+    simp [mixedFunctionsWith, mixedFunctions, mixedProjectFunctionWith, mixedProjectFunction]
+  simpa only [mixedInitialMachineWith, mixedInitialMachine, table] using
+    mixed_projection_executes_with base identity
 
 theorem mixed_caller_has_source_type :
     ExpressionHasType [mixedGlobalBinding] identity mixedCallSource (.primitive .integer) :=

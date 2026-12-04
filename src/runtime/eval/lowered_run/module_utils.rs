@@ -3,9 +3,10 @@ use super::{
     NativeArgumentValues, RuntimeError, RuntimeOp, Span, TraceKind, TracePayload,
     lowered_value_from_runtime_any, utils_cache_key,
 };
-use crate::runtime::eval::type_view::{RetainedValueContract, ValueView, value_matches_type_with_contracts};
+use crate::runtime::eval::type_view::{CallableContractView, ContractPath, RetainedValueContract, ValueView, value_matches_type_with_contract_paths};
 use crate::runtime::value::Value;
 use crate::sema::types::Type;
+use smallvec::smallvec;
 
 use crate::runtime::eval::indexed::full::{FullProgram, PreparedInvocationBindings};
 use std::sync::Arc;
@@ -121,6 +122,7 @@ struct ModuleCallableInstance {
     program: Arc<FullProgram>,
     function: LoweredFunctionKey,
     expected: crate::sema::types::TypedCallable,
+    requirement: Option<crate::sema::check::CheckedCallableContract>,
     bindings: PreparedInvocationBindings,
 }
 
@@ -348,6 +350,7 @@ impl Evaluator {
 
     fn specialize_module_callable(
         &self, callable: crate::runtime::value::CallableValue, expected: &crate::sema::types::TypedCallable,
+        requirement: Option<&crate::sema::check::CheckedCallableContract>,
         instances: &mut Vec<ModuleCallableInstance>, span: Span,
     ) -> Result<crate::runtime::value::CallableValue, RuntimeError> {
         use crate::sema::constraints::TypeConstraints;
@@ -377,12 +380,20 @@ impl Evaluator {
             || dynamic.function != function || dynamic.kind != kind
         { return Ok(callable); }
         let scheme = dynamic.scheme.as_ref();
+        let requirement = requirement.filter(|requirement| requirement.requires_retained_schema()
+            || scheme.is_some_and(|scheme| scheme.return_schema().is_some_and(|schema| !schema.is_vacuous())
+                || scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(|schema| !schema.is_vacuous()))));
         let identity = match function {
             LoweredFunctionKey::Name(name) => crate::runtime::value::FunctionName::name(name),
             LoweredFunctionKey::Qualified(name) => crate::runtime::value::FunctionName::qualified(name),
         };
         if let Some(instance) = instances.iter().find(|instance|
-            Arc::ptr_eq(&instance.program, &program) && instance.function == function && instance.expected == *expected)
+            Arc::ptr_eq(&instance.program, &program) && instance.function == function && instance.expected == *expected
+                && match (instance.requirement.as_ref(), requirement) {
+                    (Some(left), Some(right)) => left.same_requirement(right),
+                    (None, None) => true,
+                    _ => false,
+                })
         {
             let prepared = Arc::new(crate::runtime::eval::PreparedCallable {
                 program, function, kind, state: crate::runtime::eval::PreparedCallableState::Instance(instance.bindings.clone()), binding_lease: None, declaration: None,
@@ -391,8 +402,8 @@ impl Evaluator {
         }
         let Some(scheme) = scheme else { return Ok(callable); };
         if scheme.kind() != expected.kind || scheme.params().len() != expected.sig.params.len()
-            || scheme.return_schema().is_some_and(|schema| !schema.is_vacuous())
-            || scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(|schema| !schema.is_vacuous()))
+            || (requirement.is_none() && (scheme.return_schema().is_some_and(|schema| !schema.is_vacuous())
+                || scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(|schema| !schema.is_vacuous()))))
         { return Ok(callable); }
         let mut constraints = TypeConstraints::default();
         let Ok(instance) = constraints.instantiate_callable(scheme.callable(), 1, span, crate::sema::constraints::CallableApplicationScope::Invocation) else { return Ok(callable); };
@@ -404,9 +415,14 @@ impl Evaluator {
             || constraints.solve_wrapper_operations().is_err() || constraints.finish_effect_constraints().is_err()
         { return Ok(callable); }
         let Ok(evidence) = constraints.resolve_call_instantiation(scheme.callable(), &instance) else { return Ok(callable); };
-        let Some(bindings) = program.external_invocation(target, &evidence, expected)
-            .map_err(|error| super::indexed_run::indexed_error(error, span))? else { return Ok(callable); };
-        instances.push(ModuleCallableInstance { program: Arc::clone(&program), function, expected: expected.clone(), bindings: bindings.clone() });
+        let bindings = if let Some(requirement) = requirement {
+            let Some(declaration) = dynamic.checked_contract.as_ref() else { return Ok(callable); };
+            program.external_schema_invocation(target, &evidence, expected, requirement, declaration)
+        } else {
+            program.external_invocation(target, &evidence, expected)
+        };
+        let Ok(Some(bindings)) = bindings.map_err(|error| super::indexed_run::indexed_error(error, span)) else { return Ok(callable); };
+        instances.push(ModuleCallableInstance { program: Arc::clone(&program), function, expected: expected.clone(), requirement: requirement.cloned(), bindings: bindings.clone() });
         let prepared = Arc::new(crate::runtime::eval::PreparedCallable {
             program, function, kind,
             state: crate::runtime::eval::PreparedCallableState::Instance(bindings),
@@ -415,15 +431,20 @@ impl Evaluator {
         Ok(callable.reprepare_with_identity(identity, prepared))
     }
 
-    fn specialize_module_value(&self, value: LoweredValue, ty: &Type, instances: &mut Vec<ModuleCallableInstance>, span: Span) -> Result<LoweredValue, RuntimeError> {
+    fn specialize_module_value(&self, value: LoweredValue, ty: &Type, instances: &mut Vec<ModuleCallableInstance>,
+        contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>,
+        path: &mut ContractPath, span: Span) -> Result<LoweredValue, RuntimeError> {
+        use crate::sema::constants::SchemaComponent;
         if !ty.contains_typed_callable() { return Ok(value); }
         Ok(match (value, ty) {
-            (LoweredValue::Callable(callable), Type::Callable(expected)) => LoweredValue::Callable(self.specialize_module_callable(callable, expected, instances, span)?),
+            (LoweredValue::Callable(callable), Type::Callable(expected)) => LoweredValue::Callable(self.specialize_module_callable(callable, expected, contracts.get(path.as_slice()), instances, span)?),
             (LoweredValue::Record(fields), Type::Record(types)) => {
                 let mut fields = (*fields).clone();
                 for (name, ty) in types.iter() {
                     if let Some(value) = fields.get_mut::<str>(name.as_str().as_str()) {
-                        *value = self.specialize_module_value(value.clone(), ty, instances, span)?;
+                        path.push(SchemaComponent::Field(*name));
+                        *value = self.specialize_module_value(value.clone(), ty, instances, contracts, path, span)?;
+                        path.pop();
                     }
                 }
                 LoweredValue::Record(Arc::new(fields))
@@ -431,27 +452,55 @@ impl Evaluator {
             (LoweredValue::RecordVec(fields), Type::Record(types)) => {
                 let mut fields = (*fields).clone();
                 for (name, value) in &mut fields {
-                    if let Some(ty) = types.get(name) { *value = self.specialize_module_value(value.clone(), ty, instances, span)?; }
+                    if let Some(ty) = types.get(name) {
+                        path.push(SchemaComponent::Field(*name));
+                        *value = self.specialize_module_value(value.clone(), ty, instances, contracts, path, span)?;
+                        path.pop();
+                    }
                 }
                 LoweredValue::RecordVec(Arc::new(fields))
             }
-            (LoweredValue::List(values), Type::List(ty)) => LoweredValue::List(values.into_iter().map(|value| self.specialize_module_value(value, ty, instances, span)).collect::<Result<_, _>>()?),
-            (LoweredValue::SharedList(values), Type::List(ty)) => LoweredValue::SharedList(Arc::new(values.iter().cloned().map(|value| self.specialize_module_value(value, ty, instances, span)).collect::<Result<_, _>>()?)),
-            (LoweredValue::Map(values), Type::Map(_, ty)) => LoweredValue::Map(Arc::new(values.iter().map(|(key, value)| Ok((key.clone(), self.specialize_module_value(value.clone(), ty, instances, span)?))).collect::<Result<_, RuntimeError>>()?)),
-            (value, Type::Optional(ty)) if !matches!(value, LoweredValue::Null) => self.specialize_module_value(value, ty, instances, span)?,
-            (LoweredValue::ResultOk(value), Type::Result(ty, _)) => LoweredValue::ResultOk(Box::new(self.specialize_module_value(*value, ty, instances, span)?)),
+            (LoweredValue::List(values), Type::List(ty)) => {
+                path.push(SchemaComponent::Item);
+                let result = values.into_iter().map(|value| self.specialize_module_value(value, ty, instances, contracts, path, span)).collect::<Result<_, _>>()?;
+                path.pop(); LoweredValue::List(result)
+            }
+            (LoweredValue::SharedList(values), Type::List(ty)) => {
+                path.push(SchemaComponent::Item);
+                let result = values.iter().cloned().map(|value| self.specialize_module_value(value, ty, instances, contracts, path, span)).collect::<Result<_, _>>()?;
+                path.pop(); LoweredValue::SharedList(Arc::new(result))
+            }
+            (LoweredValue::Map(values), Type::Map(_, ty)) => {
+                path.push(SchemaComponent::Value);
+                let result = values.iter().map(|(key, value)| Ok((key.clone(), self.specialize_module_value(value.clone(), ty, instances, contracts, path, span)?))).collect::<Result<_, RuntimeError>>()?;
+                path.pop(); LoweredValue::Map(Arc::new(result))
+            }
+            (value, Type::Optional(ty)) if !matches!(value, LoweredValue::Null) => {
+                path.push(SchemaComponent::Optional); let result = self.specialize_module_value(value, ty, instances, contracts, path, span)?; path.pop(); result
+            }
+            (LoweredValue::ResultOk(value), Type::Result(ty, _)) => {
+                path.push(SchemaComponent::Success); let result = self.specialize_module_value(*value, ty, instances, contracts, path, span)?; path.pop(); LoweredValue::ResultOk(Box::new(result))
+            }
+            (LoweredValue::ResultErr(value), Type::Result(_, ty)) if ty.contains_typed_callable() => {
+                let payload = super::lowered_runtime_value(*value, span)?;
+                path.push(SchemaComponent::Error);
+                let result = self.specialize_module_value(payload, ty, instances, contracts, path, span)?;
+                path.pop();
+                LoweredValue::ResultErr(Box::new(result.into_value()))
+            }
             (value, _) => value,
         })
     }
 
-    pub(in crate::runtime::eval) fn specialize_module_contract(&self, value: LoweredValue, ty: &Type, span: Span) -> Result<LoweredValue, RuntimeError> {
+    pub(in crate::runtime::eval) fn specialize_module_contract(&self, value: LoweredValue, ty: &Type,
+        contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>, span: Span) -> Result<LoweredValue, RuntimeError> {
         let (LoweredValue::Module(module), Type::Module(contract)) = (&value, ty) else { return Ok(value); };
         let mut module = (**module).clone();
         let mut instances = Vec::new();
         for (name, expected) in contract.iter() {
             if let crate::sema::types::ModuleExportType::Value { ty, .. } = expected
                 && let Some(value) = module.get_mut::<str>(name.as_str().as_str())
-            { *value = self.specialize_module_value(value.clone(), ty, &mut instances, span)?; }
+            { *value = self.specialize_module_value(value.clone(), ty, &mut instances, contracts, &mut smallvec![crate::sema::constants::SchemaComponent::Field(*name)], span)?; }
         }
         Ok(LoweredValue::Module(Arc::new(module)))
     }
@@ -459,28 +508,19 @@ impl Evaluator {
     pub(in crate::runtime::eval) fn module_value_matches(
         &self, value: super::ValueView<'_>, ty: &Type, span: Span,
     ) -> Result<bool, RuntimeError> {
+        self.module_value_matches_with_contracts(value, ty, &std::collections::BTreeMap::new(), &mut ContractPath::new(), span)
+    }
+
+    pub(in crate::runtime::eval) fn module_value_matches_with_contracts(
+        &self, value: super::ValueView<'_>, ty: &Type,
+        contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>,
+        path: &mut ContractPath, span: Span,
+    ) -> Result<bool, RuntimeError> {
         let context = self.indexed_program.as_deref();
         let mut proof_error = None;
-        let matches = value_matches_type_with_contracts(value, ty, &mut |value, contract| {
+        let matches = value_matches_type_with_contract_paths(value, ty, path, &mut |value, contract, path| {
             let result = match contract {
-                RetainedValueContract::Callable(expected) => {
-                    match self.actual_callable_target(context, value, span) {
-                        Ok(Some(target)) => {
-                            match target.program.function_requires_invocation(target.function) {
-                                Ok(true) if target.invocation.is_none() => Ok(false),
-                                Ok(_) => {
-                                    let empty = PreparedInvocationBindings::default();
-                                    target.program.invocation_callable_type(target.function, target.invocation.unwrap_or(&empty))
-                                        .map(|actual| expected.accepts(&actual))
-                                        .map_err(|error| super::indexed_run::indexed_error(error, span))
-                                }
-                                Err(error) => Err(super::indexed_run::indexed_error(error, span)),
-                            }
-                        }
-                        Ok(None) => Ok(false),
-                        Err(error) => Err(error),
-                    }
-                }
+                RetainedValueContract::Callable(expected) => self.checked_callable_matches(context, value, expected, contracts.get(path), span),
                 RetainedValueContract::GenericCallable(kind) => self.retained_generic_callable_matches(context, value, kind, span),
                 RetainedValueContract::SchemeCallable(id) => match context {
                     Some(program) => self.prepared_scheme_callable_matches(program, value, id, span),
@@ -495,6 +535,53 @@ impl Evaluator {
             }
         });
         if matches { Ok(true) } else { proof_error.map_or(Ok(false), Err) }
+    }
+
+    fn checked_callable_matches(
+        &self, context: Option<&FullProgram>, value: ValueView<'_>, expected: CallableContractView<'_>,
+        requirement: Option<&crate::sema::check::CheckedCallableContract>, span: Span,
+    ) -> Result<bool, RuntimeError> {
+        match self.actual_callable_target(context, value, span) {
+            Ok(Some(target)) => {
+                match target.program.function_requires_invocation(target.function) {
+                    Ok(true) if target.invocation.is_none() => Ok(false),
+                    Ok(_) => {
+                        let empty = PreparedInvocationBindings::default();
+                        let invocation = target.invocation.unwrap_or(&empty);
+                        let schema = match (requirement, expected, value) {
+                            (Some(requirement), CallableContractView::Value(expected), ValueView::Runtime(Value::Callable(callable)) | ValueView::Lowered(LoweredValue::Callable(callable))) => {
+                                callable.identity().as_qualified().and_then(|name| self.indexed_dynamic_functions.get(&name))
+                                    .filter(|dynamic| std::ptr::eq(dynamic.program.as_ref(), target.program)
+                                        && dynamic.program.function_view(dynamic.function, dynamic.kind).ok().flatten().is_some_and(|function| function.index() == target.function)
+                                        && dynamic.generation.as_ref().and_then(std::sync::Weak::upgrade)
+                                            .zip(callable.module_generation()).is_some_and(|(actual, generation)| Arc::ptr_eq(&actual, generation)))
+                                    .and_then(|dynamic| dynamic.checked_contract.as_ref().map(|declaration| (requirement, declaration, expected)))
+                            }
+                            _ => None,
+                        };
+                        if let Some((requirement, declaration, expected)) = schema {
+                            target.program.schema_invocation_matches(target.function, invocation, expected, requirement, declaration)
+                                .map_err(|error| super::indexed_run::indexed_error(error, span))
+                        } else if let (Some(requirement), CallableContractView::Value(expected),
+                            ValueView::Runtime(Value::Callable(callable)) | ValueView::Lowered(LoweredValue::Callable(callable))) = (requirement, expected, value)
+                            && callable.module_generation().is_none()
+                        {
+                            target.program.schema_owned_invocation_matches(target.function, invocation, expected, requirement)
+                                .map_err(|error| super::indexed_run::indexed_error(error, span))
+                        } else if requirement.is_some_and(|requirement| requirement.requires_retained_schema()) {
+                            Ok(false)
+                        } else {
+                            target.program.invocation_callable_type(target.function, invocation)
+                                .map(|actual| expected.accepts(&actual))
+                                .map_err(|error| super::indexed_run::indexed_error(error, span))
+                        }
+                    }
+                    Err(error) => Err(super::indexed_run::indexed_error(error, span)),
+                }
+            }
+            Ok(None) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     pub(in crate::runtime::eval) fn retained_generic_callable_matches(
@@ -544,11 +631,20 @@ impl Evaluator {
     pub(in crate::runtime::eval) fn prepared_value_matches(
         &self, program: &FullProgram, value: ValueView<'_>, ty: &Type, span: Span,
     ) -> Result<bool, RuntimeError> {
+        self.prepared_value_matches_with_schemas(program, value, ty, &std::collections::BTreeMap::new(), span)
+    }
+
+    fn prepared_value_matches_with_schemas(
+        &self, program: &FullProgram, value: ValueView<'_>, ty: &Type,
+        contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>, span: Span,
+    ) -> Result<bool, RuntimeError> {
         let mut proof_error = None;
-        let accepted = value_matches_type_with_contracts(value, ty, &mut |value, contract| {
+        let accepted = value_matches_type_with_contract_paths(value, ty, &mut ContractPath::new(), &mut |value, contract, path| {
             let result = match contract {
                 RetainedValueContract::SchemeCallable(id) => self.prepared_scheme_callable_matches(program, value, id, span),
-                RetainedValueContract::Callable(callable) => self.prepared_callable_matches(program, value, callable, span),
+                RetainedValueContract::Callable(callable) => if let Some(requirement) = contracts.get(path) {
+                    self.checked_callable_matches(Some(program), value, callable, Some(requirement), span)
+                } else { self.prepared_callable_matches(program, value, callable, span) },
                 RetainedValueContract::GenericCallable(kind) => self.retained_generic_callable_matches(Some(program), value, kind, span),
                 RetainedValueContract::Stream(item) => self.prepared_stream_matches(program, value, item, span),
                 RetainedValueContract::EnvironmentPathList => Ok(value.environment_path_snapshot().is_some()),
@@ -587,22 +683,37 @@ impl Evaluator {
         &mut self, program: &FullProgram, target: usize, invocation: &PreparedInvocationBindings,
         values: &[LoweredValue], span: Span,
     ) -> Result<(), RuntimeError> {
+        let slots = self.bind_and_validate_prepared_arguments(program, target, invocation, values, span)?;
+        if let Some(slots) = slots { self.recycle_lowered_slots(slots); }
+        Ok(())
+    }
+
+    pub(super) fn bind_and_validate_prepared_arguments(
+        &mut self, program: &FullProgram, target: usize, invocation: &PreparedInvocationBindings,
+        values: &[LoweredValue], span: Span,
+    ) -> Result<Option<Vec<LoweredValue>>, RuntimeError> {
         let Some(types) = program.invocation_parameter_types(target, invocation)
-            .map_err(|error| super::indexed_run::indexed_error(error, span))? else { return Ok(()); };
+            .map_err(|error| super::indexed_run::indexed_error(error, span))? else { return Ok(None); };
         let header = program.function_view_at(target).ok_or_else(|| RuntimeError::new("indexed-ir", "prepared target is absent").with_span(span))?
             .header().map_err(|error| super::indexed_run::indexed_error(error, span))?;
+        let contracts = program.invocation_parameter_schema_contracts(target, invocation, &types)
+            .map_err(|error| super::indexed_run::indexed_error(error, span))?;
         let slots = self.bind_lowered_values(&header, values, span)?;
+        let empty = std::collections::BTreeMap::new();
         let result = types.iter().zip(&slots).enumerate().try_for_each(|(slot, (ty, value))| {
+            let contracts = contracts.get(&slot).unwrap_or(&empty);
             if matches!(value, LoweredValue::OmittedArgument)
-                || self.prepared_value_matches(program, ValueView::Lowered(value), ty, span)?
+                || self.prepared_value_matches_with_schemas(program, ValueView::Lowered(value), ty, contracts, span)?
             {
                 Ok(())
             } else {
                 Err(RuntimeError::new("type-error", format!("argument {} violates its prepared callable type", slot + 1)).with_span(span))
             }
         });
-        self.recycle_lowered_slots(slots);
-        result
+        match result {
+            Ok(()) => Ok(Some(slots)),
+            Err(error) => { self.recycle_lowered_slots(slots); Err(error) }
+        }
     }
 
     fn resolve_callable_invocation(

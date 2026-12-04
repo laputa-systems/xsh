@@ -4928,19 +4928,20 @@ impl Checker {
             .scopes
             .iter()
             .flat_map(|scope| scope.iter())
-            .map(|(name, binding)| (*name, binding.clone()))
+            .map(|(name, binding)| (*name, binding))
             .collect::<FxHashMap<_, _>>();
+        let mutable = visible.into_iter()
+            .filter_map(|(name, binding)| binding.mutable.then(|| (name, binding.clone())))
+            .collect::<Vec<_>>();
         self.push_scope();
-        for (name, mut binding) in visible {
-            if binding.mutable {
-                binding.proof.mutate(&[]);
-                if let Some(original) = binding.unrefined_ty.take() {
-                    binding.ty = original;
-                }
-                binding.pure_local_mutation = false;
-                binding.stream_origins = super::stream_origins::StreamOrigins::unproven(&binding.ty);
-                self.current_scope_mut().insert(name, binding);
+        for (name, mut binding) in mutable {
+            binding.proof.mutate(&[]);
+            if let Some(original) = binding.unrefined_ty.take() {
+                binding.ty = original;
             }
+            binding.pure_local_mutation = false;
+            binding.stream_origins = super::stream_origins::StreamOrigins::unproven(&binding.ty);
+            self.current_scope_mut().insert(name, binding);
         }
     }
 
@@ -6622,12 +6623,11 @@ impl Checker {
             }
         }
         self.inference_reachable = previous_reachable;
-        if capture_exit {
-            self.block_exit_bindings.insert(block_id, self.scopes.clone());
-        }
         if self.block_definitely_exits_arena(arena, block_id) {
             self.definitely_exiting_block_spans
                 .insert(arena.arena.span(block.span));
+        } else if capture_exit {
+            self.block_exit_bindings.insert(block_id, self.scopes.clone());
         }
         self.boundary.block_depth -= 1;
     }

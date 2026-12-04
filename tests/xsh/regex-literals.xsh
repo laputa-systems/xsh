@@ -5,6 +5,10 @@ pure assignment_regex() -> Regex {
 test test_regex_literals_preserve_raw_patterns_and_existing_operations {
   let assignment = assignment_regex()
   assert assignment.matches("  SIZE=42")
+  assert rx"^a+|^b+".captures("abb") == ["a"]
+  assert rx"^a+|b+".captures("cbb") == ["bb"]
+  assert rx"(?m)^b+".find("a\nbb")[0].start == 2
+  assert rx"^(é*)?(文)?$".captures("éé文") == ["éé文", "éé", "文"]
   assert assignment.captures("SIZE=42")[1] == "42"
   assert assignment.replace("SIZE=42", with: "$1") == "42"
   assert rx"[a-z]+".find("a 1 bc").len() == 2

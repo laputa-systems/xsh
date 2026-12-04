@@ -1046,4 +1046,65 @@ proc call_rest(raw: Any) [error] -> Int {
             );
         }
     }
+    #[test]
+    fn module_requirement_retains_callable_parameter_and_return_schema_context() {
+        use crate::sema::constants::SchemaComponent;
+        let source = "type Row[T] = {value: Int}\ntype Callbacks = {run: pure(value: List[Row[Int]]) -> Row[Str]}\ntype Plugin = module { export let callbacks: Callbacks }\nlet raw: Any = null\nlet _ = raw.require(Plugin)\n";
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let _symbols = parsed.arena.symbol_owner().enter();
+        let output = Checker::check_arena(&parsed.arena, source);
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let target = output.requirement_targets.iter().find(|(span, _)| &source[span.range()] == "raw.require(Plugin)").unwrap().1;
+        let field = |context: &crate::sema::constants::SchemaExpectation, name: &str| context.children.get(&SchemaComponent::Field(crate::symbol::Name::intern(name))).cloned().unwrap();
+        let identities = super::super::callable_contract::module_requirement_schema_identities(
+            &parsed.arena, &output.checked_declarations.record_constructors, &output.checked_declarations.wire_enums,
+            &target.ty, &target.context,
+        ).unwrap();
+        assert!(identities.len() >= 2);
+        let callbacks = field(&target.context, "callbacks");
+        let run = field(&callbacks, "run");
+        let parameter = run.children.get(&SchemaComponent::CallableParameter(crate::symbol::Name::intern("value"))).unwrap();
+        let item = parameter.children.get(&SchemaComponent::Item).unwrap();
+        assert_eq!(item.instances[0].arguments, [crate::sema::types::Type::Int]);
+        let result = run.children.get(&SchemaComponent::CallableReturn).unwrap();
+        assert_eq!(result.instances[0].arguments, [crate::sema::types::Type::Str]);
+    }
+
+    #[test]
+    fn module_requirement_builds_owned_callable_interface() {
+        use crate::sema::constants::SchemaComponent;
+        use crate::sema::types::{ModuleExportType, Type};
+        use crate::symbol::Name;
+        use std::sync::Arc;
+        let source = "type Row[T] = {value: Int}\npure select(payload, items: List[Row[Int]]) { let _ = items; payload }\ntype Callbacks = {run: pure(payload: Str, items: List[Row[Int]]) -> Str}\ntype Plugin = module { export let callbacks: Callbacks }\nlet raw: Any = null\nlet _ = raw.require(Plugin)\n";
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let _symbols = parsed.arena.symbol_owner().enter();
+        let output = Checker::check_arena(&parsed.arena, source);
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let target = output.requirement_targets.iter().find(|(span, _)| &source[span.range()] == "raw.require(Plugin)").unwrap().1;
+        let Type::Module(module) = &target.ty else { panic!("module contract") };
+        let Some(ModuleExportType::Value { ty: Type::Record(fields), .. }) = module.get(&Name::intern("callbacks")) else { panic!("callbacks") };
+        let Some(Type::Callable(callable)) = fields.get(&Name::intern("run")) else { panic!("callable") };
+        let callbacks = &target.context.children[&SchemaComponent::Field(Name::intern("callbacks"))];
+        let context = &callbacks.children[&SchemaComponent::Field(Name::intern("run"))];
+        let identities = super::super::callable_contract::module_requirement_schema_identities(
+            &parsed.arena, &output.checked_declarations.record_constructors, &output.checked_declarations.wire_enums,
+            &target.ty, &target.context,
+        ).unwrap();
+        let expected = super::super::CheckedCallableContract::module_requirement(callable, context, Arc::clone(&identities), parsed.arena.symbol_owner().clone()).unwrap();
+        let path = vec![SchemaComponent::Field(Name::intern("callbacks")), SchemaComponent::Field(Name::intern("run"))];
+        let contracts = super::super::callable_contract::module_requirement_contracts(&target.ty, &target.context, &identities, parsed.arena.symbol_owner());
+        assert!(contracts.get(&path).is_some_and(|contract| contract.same_requirement(&expected)));
+        let actual = output.checked_declarations.functions.values().find(|declaration| declaration.name == Name::intern("select")).unwrap().callable_contract().unwrap();
+        assert_eq!(expected.module_generalized_by(&actual), Ok(true));
+        let mut wrong = context.clone();
+        let parameter = Arc::make_mut(&mut wrong.children).get_mut(&SchemaComponent::CallableParameter(Name::intern("items"))).unwrap();
+        let item = Arc::make_mut(&mut parameter.children).get_mut(&SchemaComponent::Item).unwrap();
+        item.instances[0].arguments[0] = Type::Str;
+        let wrong = super::super::CheckedCallableContract::module_requirement(callable, &wrong, Arc::clone(&identities), parsed.arena.symbol_owner().clone()).unwrap();
+        assert_eq!(wrong.module_generalized_by(&actual), Ok(false));
+    }
+
 }

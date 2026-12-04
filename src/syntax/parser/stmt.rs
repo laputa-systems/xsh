@@ -2407,9 +2407,9 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_block_params(&mut self) -> Vec<BlockParam> {
-        if self.consume(TokenKindMatch::Pipe).is_none() {
+        let Some(open) = self.consume(TokenKindMatch::Pipe) else {
             return Vec::new();
-        }
+        };
 
         let mut params = Vec::new();
         self.skip_newlines();
@@ -2429,6 +2429,13 @@ impl<'a> Parser<'a> {
             self.skip_newlines();
         }
         self.expect(TokenKindMatch::Pipe, "expected `|` after block parameters");
+        if params.is_empty() {
+            self.diagnostic_at(
+                self.span(open.start(), self.previous_end()),
+                "a block parameter list needs one name or `_` between the pipes",
+                DiagnosticCode::ParseBlockParams,
+            );
+        }
         params
     }
 

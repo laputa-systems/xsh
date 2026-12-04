@@ -292,7 +292,7 @@ private theorem countP_mono_on {α : Type} {items : List α} {left right : α �
           simp_all [headPointwise]
       simpa only [List.countP_cons] using Nat.add_le_add tailBelow headBelow
 
-private theorem countP_strict_of_member {α : Type} {items : List α}
+theorem countP_strict_of_member {α : Type} {items : List α}
     {left right : α → Bool} {witness : α}
     (pointwise : ∀ item, item ∈ items → left item = true → right item = true)
     (present : witness ∈ items) (leftFalse : left witness = false)

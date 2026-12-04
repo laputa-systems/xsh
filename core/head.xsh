@@ -1,6 +1,7 @@
 #!/bin/xsh
 use lib.gnu
 use lib.textio_a1 as tio
+use lib.operand_io
 use unix
 
 const USAGE = """Usage: head [OPTION]... [FILE]...
@@ -247,12 +248,12 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
       # Elided output must read to the end, and is rewound afterwards instead.
       let count = if source.mode == "stdin" and ! elide {
         if by_bytes {
-          if left < tio.CHUNK { left } else { tio.CHUNK }
+          if left < operand_io.CHUNK { left } else { operand_io.CHUNK }
         } else {
           1
         }
       } else {
-        tio.CHUNK
+        operand_io.CHUNK
       }
       let step = if wants { tio.read_chunk(source, offset, count) } else { Ok(b"") }
 
@@ -322,7 +323,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
       }
     }
 
-    if elide and source.mode == "stdin" and ! held.is_empty() and tio.standard_file(0) != "" {
+    if elide and source.mode == "stdin" and ! held.is_empty() and operand_io.standard_file(0) != "" {
       let _ = unix.seek_fd(0, tio.stdin_offset()? - held.len())?
     }
   }

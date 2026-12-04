@@ -1469,7 +1469,7 @@ impl Evaluator {
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let cli_descriptor = call_plan.and_then(ModuleCallPlan::cli_descriptor);
         if self.profile.is_some() && !self.trace_enabled && op != RuntimeOp::ModuleLoad {
-            self.profile_enter(crate::runtime::eval::SiteKind::Module, None, Some(span));
+            self.profile_enter(crate::runtime::eval::SiteKind::NativeOperation(op), None, Some(span));
             let result = self.eval_lowered_module_call_values(op, values, span, cli_descriptor);
             self.profile_exit();
             let mut result = result?;
@@ -1639,6 +1639,22 @@ impl Evaluator {
             return Err(unsupported());
         };
         let result = match view_kind {
+            ExprViewKind::Binary => {
+                let ExprView::Binary { op, left, right, span } = ExprView::decode(execution, tag, payload)
+                    .map_err(|error| indexed_error(error, call_span))?
+                else {
+                    unreachable!("binary tag has a binary view")
+                };
+                let left = match self.eval_indexed_expr(execution, left.raw(), slots, span)? {
+                    ControlFlow::Continue(value) => value,
+                    ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                };
+                let right = match self.eval_indexed_expr(execution, right.raw(), slots, span)? {
+                    ControlFlow::Continue(value) => value,
+                    ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                };
+                ControlFlow::Continue(lowered_binary_value(op, left, right, span)?)
+            }
             ExprViewKind::ResultFallback => {
                 let ExprView::ResultFallback { left, right } =
                     ExprView::decode(execution, tag, payload)
@@ -2021,7 +2037,6 @@ impl Evaluator {
             ExprViewKind::FunctionRef |
             ExprViewKind::PathFrom |
             ExprViewKind::Param |
-            ExprViewKind::Binary |
             ExprViewKind::IfExpr |
             ExprViewKind::PatternIf |
             ExprViewKind::MatchExpr |

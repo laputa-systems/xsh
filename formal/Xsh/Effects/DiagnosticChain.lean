@@ -44,7 +44,7 @@ private theorem preferred_antisymm {a b : Chain} (ab : Preferred a b) (ba : Pref
   · have eq := List.le_antisymm lex lex'
     cases a; cases b; simpa [Chain.names] using eq
 
-private theorem prepend_preferred (name : String) {a b : Chain} (h : Preferred a b) :
+theorem prepend_preferred (name : String) {a b : Chain} (h : Preferred a b) :
     Preferred (a.prepend name) (b.prepend name) := by
   rcases h with shorter | ⟨same,lex⟩
   · exact .inl (by simpa [Chain.prepend, Chain.names] using shorter)
@@ -60,22 +60,22 @@ def NoWorse : Option Chain → Option Chain → Prop
   | none, some _ => False
   | some a, some b => Preferred a b
 
-private theorem noWorse_refl (a : Option Chain) : NoWorse a a := by
+theorem noWorse_refl (a : Option Chain) : NoWorse a a := by
   cases a with
   | none => trivial
   | some v => exact preferred_refl v
 
-private theorem noWorse_trans {a b c : Option Chain} (ab : NoWorse a b) (bc : NoWorse b c) :
+theorem noWorse_trans {a b c : Option Chain} (ab : NoWorse a b) (bc : NoWorse b c) :
     NoWorse a c := by
   cases a <;> cases b <;> cases c <;> simp_all [NoWorse]
   exact preferred_trans ab bc
 
-private theorem noWorse_antisymm {a b : Option Chain} (ab : NoWorse a b) (ba : NoWorse b a) :
+theorem noWorse_antisymm {a b : Option Chain} (ab : NoWorse a b) (ba : NoWorse b a) :
     a = b := by
   cases a <;> cases b <;> simp_all [NoWorse]
   exact preferred_antisymm ab ba
 
-private theorem choice_bounds (a b : Option Chain) :
+theorem choice_bounds (a b : Option Chain) :
     NoWorse (choose a b) a ∧ NoWorse (choose a b) b := by
   cases a with
   | none => exact ⟨True.intro, noWorse_refl b⟩
@@ -207,7 +207,7 @@ private def Attained (graph : Graph n) (name : Fin n → String) (seed state : S
 private def Optimal (graph : Graph n) (name : Fin n → String) (seed state : State n) : Prop :=
   ∀ node tail chain, Route graph name seed node tail chain → NoWorse (state node) (some chain)
 
-private theorem choice_source (left right : Option Chain) : choose left right = left ∨ choose left right = right := by
+theorem choice_source (left right : Option Chain) : choose left right = left ∨ choose left right = right := by
   cases left with
   | none => exact .inr rfl
   | some old =>

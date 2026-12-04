@@ -47,3 +47,20 @@ print $second
   assert output.success, output.stderr
   assert output.stdout == "42\n42\n"
 }
+
+test test_full_inference_reuses_call_site_with_changing_generic_target { |ctx|
+  let output = test.run_xsh(
+    ctx,
+    r"""pure low(value) { value.bit_or(1) }
+pure high(value) { value.bit_or(2) }
+let operations = [low, high]
+var total = 0
+for i in range(12) {
+  total += operations[i % 2](0)
+}
+print $total
+""",
+  )?
+  assert output.success, output.stderr
+  assert output.stdout == "18\n"
+}

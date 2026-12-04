@@ -11,3 +11,6 @@ lx-*
 .claude/worktrees/
 __pycache__/
 .work/
+/dos.img
+/gpt.img
+/fat.img

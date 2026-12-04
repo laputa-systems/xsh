@@ -145,11 +145,16 @@ impl CheckedDeclarations {
                 signature,
                 scheme,
                 symbol_owner: _,
-                schema_identities: _,
+                schema_identities,
                 scheme_body_facts,
                 body,
                 parameter_spans,
             } = declaration;
+            for (definition, identity) in schema_identities.iter() {
+                if let Some(previous) = output.callable_schema_identities.insert(*definition, identity.clone()) {
+                    assert_eq!(&previous, identity, "checked schema identity agrees across declarations");
+                }
+            }
             output.function_defs += 1;
             output.params += parameter_spans.len();
             if let Some(scheme_body_facts) = scheme_body_facts {
