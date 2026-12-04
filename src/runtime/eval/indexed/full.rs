@@ -3642,6 +3642,7 @@ impl FullProgram {
                 ty,
                 validation,
                 annotation,
+                value,
                 ..
             } => {
                 if let Some(annotation) = annotation {
@@ -3655,6 +3656,12 @@ impl FullProgram {
                         validation.as_ref(),
                         None,
                     )?;
+                    if matches!(annotation.unvalidated(), Type::Set(_) | Type::Map(_, _))
+                        && let schema::ExprView::ModuleCall { op: RuntimeOp::MapEmpty | RuntimeOp::SetEmpty, .. } = decoder.expression_view(value.raw() as usize)?
+                        && !decoder.is_empty_collection_module_call(value.raw() as usize, &annotation)?
+                    {
+                        return Err(IrVerifyError::new("driver empty collection initializer disagrees with its annotation"));
+                    }
                 }
                 (vec![(target, None)], None)
             }
