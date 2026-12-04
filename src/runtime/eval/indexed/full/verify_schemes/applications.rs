@@ -258,6 +258,20 @@ pub(super) fn known_argument_assignment_matches(
     known_argument_assignment(store, owner, scope, actual, &|required| required.matches_body_return(expected), budget)
 }
 
+pub(super) fn known_symbolic_call_argument_matches(
+    store: &FullStore,
+    owner: u32,
+    scope: &SchemeScope,
+    actual: &SchemeType,
+    expected: &SchemeType,
+    budget: &mut SchemeInstantiationBudget,
+) -> Result<bool, IrVerifyError> {
+    if matches!((actual, expected), (SchemeType::Parameter(_), SchemeType::Parameter(_))) {
+        return known_argument_assignment(store, owner, scope, actual, &|required| required == expected, budget);
+    }
+    known_argument_assignment_matches(store, owner, scope, actual, expected, budget)
+}
+
 fn known_argument_assignment(
     store: &FullStore,
     owner: u32,
