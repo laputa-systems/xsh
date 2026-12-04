@@ -108,3 +108,7 @@ def baseline_path() -> Path:
 
 def agent_context_path() -> Path:
     return ROOT / "docs" / "agent-context.md"
+
+
+def held_manifest_path() -> Path:
+    return CONTEXTS.parent / "results" / "held-manifest.json"

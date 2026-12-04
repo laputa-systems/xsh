@@ -12,7 +12,10 @@ varies. The TypeScript arm has no context file.
 | `selected.md` | `xsh-selected` | The guide selected on development evidence, frozen before held-out runs |
 
 `bench/codemode/codemode context` rebuilds `baseline.md` from its rule and fails if the
-committed file differs; it prints the SHA-256 and size of every context present.
+committed file differs. It checks `selected.md` against the held-out manifest and
+prints the SHA-256 and size of each context. The published `docs/agent-context.md`
+may evolve after selection; the command reports whether it still matches the frozen
+context. Run `cargo dev docs check` to verify the published generated guide.
 
 ## Baseline selection rule
 

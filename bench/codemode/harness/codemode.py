@@ -153,11 +153,16 @@ def context(args: argparse.Namespace) -> int:
             print(f"{name}: sha256 {contexts.digest(text)}, {len(text.encode())} bytes")
     selected = path.parent / "selected.md"
     published = contexts.agent_context_path()
-    if selected.exists() and published.exists():
-        if contexts.published_body(published.read_text()) != selected.read_text():
-            print("docs/agent-context.md differs from contexts/selected.md; edit the template or the snippet")
-            return 1
-        print("docs/agent-context.md publishes selected.md byte for byte")
+    selected_text = selected.read_text()
+    recorded = json.loads(contexts.held_manifest_path().read_text())["contexts"]["xsh-selected"]
+    if recorded != {"file": selected.name, "sha256": contexts.digest(selected_text), "bytes": len(selected_text.encode())}:
+        print("selected.md differs from the held-out manifest")
+        return 1
+    published_text = contexts.published_body(published.read_text())
+    if published_text == selected_text:
+        print("docs/agent-context.md matches the frozen selected context")
+    else:
+        print("docs/agent-context.md differs from the frozen selected context; run cargo dev docs check to validate it")
     return 0
 
 
