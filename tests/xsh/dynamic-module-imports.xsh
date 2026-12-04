@@ -330,7 +330,7 @@ let exported = collect(args[0])?
 assert exported[0].reader() == "original"
 assert exported[1].reader() == "original"
 print "ok"
-""", status: 0, args: [plugin_path.display()], env: {XSH_MODULE_PATH: root})?
+""", status: 0, args: [plugin_path], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "ok\n", output.stdout
 }
 
@@ -365,7 +365,7 @@ assert first[1].captured() == "one"
 assert second[0].captured() == "two"
 assert second[1].captured() == "two"
 print "ok"
-""", status: 0, args: [plugin_path.display(), second_source], env: {XSH_MODULE_PATH: root})?
+""", status: 0, args: [plugin_path, second_source], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "ok\n", output.stdout
 }
 
@@ -396,7 +396,7 @@ proc collect(plugin_path: Str) [fs, error] -> Result[List[Entry]] {
   Ok(exported)
 }
 let _ = collect(args[0])?
-""", args: [plugin_path.display()], env: {XSH_MODULE_PATH: root})?
+""", args: [plugin_path], env: {XSH_MODULE_PATH: root})?
   assert !output.success
   assert output.status == 3, output.stderr
   assert "item failed" in output.stderr, output.stderr
@@ -424,6 +424,6 @@ let result = plugin.callbacks.run("ok")?
 assert result == "ok"
 assert result != "bad"
 print $result
-""", status: 0, args: [plugin_path.display()], env: {XSH_MODULE_PATH: root})?
+""", status: 0, args: [plugin_path], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "ok\n", output.stdout
 }
