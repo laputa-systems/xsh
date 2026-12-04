@@ -127,7 +127,7 @@ The companion aggregation run used the same shipping product, seven measured rep
 | 2,048 | 20.66 ms | 18.71 ms | 1,206.40 ms | 3.17 ms |
 | 16,384 | 134.58 ms | 26.74 ms | 7,202.72 ms | 20.78 ms |
 
-On 16,384 records, direct XSH allocated 29.26 MB cumulatively and peaked at 16,990 managed execution bytes. Its profile counted 16,384 field splits and integer parses. The ordinary direct loop is the next attribution target for this row. Seven paired SHA-256 runs on physical cores 8–15 gave 2.27× balanced speedup (range 1.34–3.79×), 1.00× for small files and 1.02× for skewed files. Every ordered digest passed. Balanced scaling remains open.
+On 16,384 records, direct XSH allocated 29.26 MB cumulatively and peaked at 16,990 managed execution bytes. Its profile counted 16,384 field splits and integer parses. On the same 16,384 input rows, counting lines retired 89.6 million instructions, splitting and counting fields 211.8 million, splitting and summing the numeric column 396.7 million, and the complete grouped aggregate 754.4 million. Changing from one to 4,096 fixed-width group keys increased complete-loop instructions from 749.7 to 790.3 million. The next experiment targets the repeated cost of evaluating and assigning one map entry. Seven paired SHA-256 runs on physical cores 8–15 gave 2.27× balanced speedup (range 1.34–3.79×), 1.00× for small files and 1.02× for skewed files. Every ordered digest passed. Balanced scaling remains open.
 
 Running `xsht profile` through the ordinary script entry also reduced the
 cost of profiling PM help. On the pinned distribution at `b5a7266a8`, median
