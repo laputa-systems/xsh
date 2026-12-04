@@ -266,7 +266,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 {
                     let value = self.lower_call_argument(argument, slots, current_function, item_slot)?;
                     let actual = self.canonicalize_checked_type(actual);
-                    if !self.scratch.borrow_mut().record_producer_context(value, actual) { return None; }
+                    let mut scratch = self.scratch.borrow_mut();
+                    if matches!(scratch.expressions[value.index()], BuildExprRow::List(_) | BuildExprRow::ListBuild(_))
+                        && !scratch.record_producer_context(value, actual)
+                    { return None; }
                     argument.lowered = Some(value);
                 }
                 let slot = if named { *argument_slots.as_ref()?.get(index)? } else { index.min(rest_slot.unwrap_or(index)) };
