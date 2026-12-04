@@ -324,6 +324,14 @@ Each cell gives wall median and range in seconds for repeated samples, excluding
 
 The fixed binaries are pinned by SHA-256 in the commit message. The complete sample sequence and per-product identities accompany the summary.
 
+### December 4 compression baseline
+
+The pinned XSH `0ec743be8` distribution and Bun 1.4.6 completed the five-file gzip and zstd corpus on CPU 12. Both host readiness checks passed. Each row has one warmup, seven alternating process pairs, three RSS samples, and independent decode and header validation. The benchmark selects levels on the three tuning files, then evaluates the two held-out files. The full samples, headers, frame identities, budgets, and per-row report are in the commit message.
+
+Both products selected gzip level 6 and zstd level 1. Gzip level 1 exceeded the size budget for both products on the tiny recipe and Mesa tar, and for XSH on mixed logs. Every selected level met the budgets on both held-out files.
+
+The largest XSH wall-time loss was Mesa tar gzip level 9: 66.639 ms versus Bun’s 48.336 ms, with a paired median ratio of 1.379 and range 1.352–1.448. This is not the selected level. On mixed logs, six repeated gzip level 6 file compressions took 54.879 ms versus 43.581 ms, with paired median ratio 1.268 and range 1.200–1.306. The median warm operation took 8.406 ms versus 4.930 ms. On the held-out already-compressed Mesa bundle, gzip level 6 took 24.680 ms versus 20.718 ms, with paired median ratio 1.217 and range 1.146–1.285. These losses identify gzip backend and repeated-operation work for investigation.
+
 ### Execution order on resume
 
 1. **Repair the measurements.** Reproduce each remaining defect on integrated products and qualify the parked repairs in **Status**. Use focused negative controls for lost profile, trace or coverage observations during dynamic initialization, including errors, reuse and reload. Check output, progress, status and profile for every M1 repetition and retain every report. Mutate a nonfinal repetition. Reject malformed attribution. Make incomplete or incomparable observations inconclusive, and distinguish missing child observations from unexecuted code. Run timed adapters against mutations of every condition their matrix oracle claims.
