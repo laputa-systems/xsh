@@ -501,6 +501,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     unreachable!("checked types are not lowered as source arguments")
                 }
             };
+            if let ArgumentValueSource::Expression(expression) = arg.value
+                && matches!(self.program.arena.expr_kind(expression), ArenaExprKind::List(_))
+                && matches!(arg.ty, Type::List(_))
+                && compact_checked_type_is_concrete(&arg.ty)
+                && constructor.is_some_and(|call| self.checked_invocation(&crate::sema::schemes::InstantiationSite::call(call)).is_some())
+            {
+                let ty = self.canonicalize_checked_type(arg.ty.clone());
+                if !self.scratch.borrow_mut().record_producer_context(value, ty) { return None; }
+            }
             let slot = slots.reserve("call argument");
             bindings.push((value, slot));
             let value = push_build_row!(self, expr, BuildExprRow::Param(slot));
