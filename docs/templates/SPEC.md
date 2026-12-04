@@ -459,6 +459,24 @@ subcommand path after `main`:
 - A command tree consumes one leading `--` before selecting its path. A single
   flat entry keeps ordinary `--` end-of-options parsing.
 
+An entry script can put `# xsh: selected-cli` in its leading comments to opt into
+selected-command preparation in `xsh`. All command signatures are checked and
+the same argument parser selects the entry. With an independently checkable
+interface, `xsh` then checks the selected body, its imports and their complete
+dependencies. Imports used solely by other command bodies are eligible for
+omission, including their load-time `let` initializers. Retained `use`
+statements keep their order. A shared dependency initializes when it is first
+reached through a retained import, so omitting an earlier import can move its
+initialization later. Put initialization required by several commands in a
+module those commands actually reference.
+
+Use `xsht check SCRIPT` to check the complete source, including the bodies
+and imports of all commands. Selected preparation requires a script with only
+`use`, `const`, `type`, `error`, and `cli main` declarations at the top level.
+It uses complete preparation when an interface declaration, including a
+parameter default, depends on an import, or when the arguments cannot select
+a command. The declared-help path still applies.
+
 An entry may attach literal metadata after its signature, effects and return
 annotation:
 
@@ -503,6 +521,16 @@ group, any of those words in the next path position prints its custom help and
 ignores later words. Help exits `0` before initializers and computed defaults.
 Missing or malformed leaf arguments keep strict usage and status `2`; errors
 raised by entry bodies keep their ordinary error family and exit status.
+
+An exact command path followed by a single custom-help word requests the
+declared interface. A declarative entry file containing only imports, local
+constants, type and error declarations, and CLI entries can answer from its
+local declarations. The runner parses the whole entry file and checks the
+local signatures, defaults and metadata before printing the declared text.
+Implementation diagnostics in CLI bodies and imported modules may then be
+deferred. An interface that needs an imported binding uses ordinary preparation.
+Running a command checks the entry and its static imports before any script
+effect. `xsht check` checks those sources eagerly.
 
 For dynamic schemas or other advanced policies, use `cli.parse`,
 `cli.parse_full`, and `cli.commands`. A `cli.parse` error propagated with `?`

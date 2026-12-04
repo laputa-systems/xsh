@@ -12,6 +12,7 @@ use super::{
     lowered_trim_str_predicate_value, lowered_value_from_runtime_any,
 };
 use crate::runtime::eval::indexed::full::schema::{BoolView, IntView};
+use smallvec::SmallVec;
 
 // Diagnostics retain only bounded scalar text; reporting never traverses or
 // materializes containers and never reevaluates an operand.
@@ -627,12 +628,13 @@ fn eval_indexed_typed_scalar(
     integer: bool,
     coverage: Option<&crate::runtime::eval::CoverageCounts>,
 ) -> Result<TypedScalarValue, RuntimeError> {
-    let mut work = vec![if integer {
+    let mut work = SmallVec::<[TypedScalarWork; 4]>::new();
+    work.push(if integer {
         TypedScalarWork::Int(instruction)
     } else {
         TypedScalarWork::Bool(instruction)
-    }];
-    let mut values = Vec::new();
+    });
+    let mut values = SmallVec::<[TypedScalarValue; 4]>::new();
     while let Some(task) = work.pop() {
         match task {
             TypedScalarWork::Int(instruction) => {

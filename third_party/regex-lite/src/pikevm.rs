@@ -141,7 +141,7 @@ impl PikeVM {
             // the start state if we already have a match. Namely, if we
             // did otherwise, we would never reach a terminating condition
             // because there would always be additional states to process.
-            if !matched {
+            if !matched && (!anchored || at == start) {
                 // Since we are adding to the 'curr' active states and since
                 // this is for the start ID, we use a slots slice that is
                 // guaranteed to have the right length but where every element

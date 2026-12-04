@@ -393,6 +393,10 @@ operation, and the call graph retains the names of functions in dynamic modules.
 `xsht-profile/1` format. `--quiet` suppresses the human profile summary while preserving script output and requested reports; it cannot be used with `--compare`. `--folded` writes stack paths and exclusive nanoseconds. The report labels its largest-inclusive-child walk as a dominant aggregate stack. It is not a causal critical path. At a parallel stage, the walk ends at the worker with the largest start-delay-plus-wall-time; worker frame paths are not separated by worker. JSON retains the `critical_path` array for existing consumers and adds `critical_path_kind: "dominant-aggregate-stack"`.
 
 `stages` reports each observed parallel stage's executions, items, workers, per-worker item counts and timings, critical time, busy-time imbalance, parent setup, spawn and wait, and buffered result count. Parent setup runs from after the input-size pass to scope entry; spawn runs through the last worker spawn; wait covers the rest of the scope. Times are nanoseconds. Repeated executions sum counts and worker timings; critical time is the maximum. Worker setup starts at thread entry; per-worker slot cloning is included in parent spawn. `buffered_bytes` and `input_bytes` sum per-item structural retained-size estimates, and `buffered_item_max_bytes` is the largest result estimate. Repeated executions sum the totals and take the maximum item size. Each item walk counts shared Arc payloads once, but sharing across items is counted separately. Strings and byte views count their entire backing payload; vectors count capacity, maps and sets count entry storage and nested values, and scalars count zero. The estimate excludes allocator metadata, B-tree node overhead, Arc headers, and opaque resource internals; it is not allocator-exact or RSS. `worker_alloc_peak_bytes` is the maximum thread-local allocation pressure for each worker slot across executions, not RSS or a concurrent live total. Cross-thread frees debit the freeing thread, not the allocating site. `unobserved` lists remaining gaps. Parallel worker timings overlap and must not be added to parent time.
+Each site's `scalar_plan_calls` counts calls that entered the verified integer
+execution plan. These calls are included in `calls`. Counts include merged
+worker observations. Reports written before this counter was added omit it.
+
 A dynamic module initializer retains its call stack beneath its `module-init` site,
 including work observed before a failed load. Cached reuse does not rerun it.
 Each evaluator retains up to 32,768 distinct call paths. After reaching this
@@ -429,7 +433,8 @@ network waits, and process-stream reads. A streamed process lifetime is an
 overlapping opaque region: the evaluator may run consumer code while the
 process exists. The lifetime is never subtracted from exclusive time.
 
-Parallel worker attribution is not collected in this version. Each parallel
-stage increments `completeness.dropped`; treat a nonzero value as incomplete.
+Ordinary `par-map` merges worker profiles into the parent report. The fused
+`par-map`/`reduce` route omits worker attribution and increments `completeness.dropped`.
+A nonzero dropped count marks the capture incomplete.
 Spawned-child opaque intervals end when the evaluator takes the handle for a
 wait or cleanup, so they describe observed overlap rather than exact exit time.

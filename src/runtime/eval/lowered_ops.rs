@@ -852,12 +852,10 @@ fn validate_lowered_extrema_pair(left: &LoweredValue, right: &LoweredValue, span
         | (LoweredValue::Path(_), LoweredValue::Path(_)) => Ok(()),
         (LoweredValue::Str(_) | LoweredValue::StrView(_), LoweredValue::Str(_) | LoweredValue::StrView(_)) => Ok(()),
         (LoweredValue::Record(_) | LoweredValue::RecordVec(_), LoweredValue::Record(_) | LoweredValue::RecordVec(_)) => {
-            let left_fields = lowered_record_sort_fields(left);
-            let right_fields = lowered_record_sort_fields(right);
-            let mut left_fields = left_fields.iter().peekable();
-            let mut right_fields = right_fields.iter().peekable();
+            let mut left_fields = ordered_record_fields(left).peekable();
+            let mut right_fields = ordered_record_fields(right).peekable();
             while let (Some(left_field), Some(right_field)) = (left_fields.peek(), right_fields.peek()) {
-                match left_field.0.cmp(&right_field.0) {
+                match left_field.0.compare(&right_field.0) {
                     Ordering::Less => { left_fields.next(); }
                     Ordering::Greater => { right_fields.next(); }
                     Ordering::Equal => {
@@ -913,6 +911,7 @@ pub(super) fn compare_lowered_sort_keys(left: &LoweredValue, right: &LoweredValu
 enum OrderedRecordFields<'a> {
     Map(std::collections::btree_map::Iter<'a, Arc<str>, LoweredValue>),
     Vec(std::slice::Iter<'a, (Name, LoweredValue)>),
+    Sorted(std::vec::IntoIter<&'a (Name, LoweredValue)>),
 }
 
 enum OrderedRecordName<'a> {
@@ -938,72 +937,48 @@ impl<'a> Iterator for OrderedRecordFields<'a> {
         match self {
             Self::Map(fields) => fields.next().map(|(name, value)| (OrderedRecordName::Text(name), value)),
             Self::Vec(fields) => fields.next().map(|(name, value)| (OrderedRecordName::Name(*name), value)),
+            Self::Sorted(fields) => fields.next().map(|(name, value)| (OrderedRecordName::Name(*name), value)),
         }
     }
 }
 
-fn ordered_record_fields(value: &LoweredValue) -> Option<OrderedRecordFields<'_>> {
+fn ordered_record_fields(value: &LoweredValue) -> OrderedRecordFields<'_> {
     match value {
-        LoweredValue::Record(fields) => Some(OrderedRecordFields::Map(fields.iter())),
+        LoweredValue::Record(fields) => OrderedRecordFields::Map(fields.iter()),
         LoweredValue::RecordVec(fields) if fields.windows(2).all(|pair| pair[0].0 <= pair[1].0) => {
-            Some(OrderedRecordFields::Vec(fields.iter()))
+            OrderedRecordFields::Vec(fields.iter())
         }
-        _ => None,
+        LoweredValue::RecordVec(fields) => {
+            let mut ordered: Vec<_> = fields.iter().collect();
+            ordered.sort_by_key(|(name, _)| *name);
+            OrderedRecordFields::Sorted(ordered.into_iter())
+        }
+        _ => unreachable!("field ordering requires a record"),
     }
 }
 
 fn compare_lowered_record_keys(
     left: &LoweredValue, right: &LoweredValue, compare_fields: fn(&LoweredValue, &LoweredValue) -> Ordering,
 ) -> Ordering {
-    if let (Some(mut left), Some(mut right)) = (ordered_record_fields(left), ordered_record_fields(right)) {
-        loop {
-            match (left.next(), right.next()) {
-                (Some((left_name, left_value)), Some((right_name, right_value))) => {
-                    match left_name.compare(&right_name) {
-                        Ordering::Equal => {}
-                        ordering => return ordering,
-                    }
-                    match compare_fields(left_value, right_value) {
-                        Ordering::Equal => {}
-                        ordering => return ordering,
-                    }
+    let mut left = ordered_record_fields(left);
+    let mut right = ordered_record_fields(right);
+    loop {
+        match (left.next(), right.next()) {
+            (Some((left_name, left_value)), Some((right_name, right_value))) => {
+                match left_name.compare(&right_name) {
+                    Ordering::Equal => {}
+                    ordering => return ordering,
                 }
-                (None, None) => return Ordering::Equal,
-                (None, Some(_)) => return Ordering::Less,
-                (Some(_), None) => return Ordering::Greater,
+                match compare_fields(left_value, right_value) {
+                    Ordering::Equal => {}
+                    ordering => return ordering,
+                }
             }
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
         }
     }
-    let left_fields = lowered_record_sort_fields(left);
-    let right_fields = lowered_record_sort_fields(right);
-    for (left_field, right_field) in left_fields.iter().zip(right_fields.iter()) {
-        match left_field.0.cmp(&right_field.0) {
-            Ordering::Equal => {}
-            ordering => return ordering,
-        }
-        match compare_fields(left_field.1, right_field.1) {
-            Ordering::Equal => {}
-            ordering => return ordering,
-        }
-    }
-    left_fields.len().cmp(&right_fields.len())
-}
-
-/// Deterministic field-name-ordered view of a record for key comparison.
-fn lowered_record_sort_fields(value: &LoweredValue) -> Vec<(Arc<str>, &LoweredValue)> {
-    let mut fields = match value {
-        LoweredValue::Record(fields) => fields
-            .iter()
-            .map(|(name, value)| (name.clone(), value))
-            .collect::<Vec<(Arc<str>, &LoweredValue)>>(),
-        LoweredValue::RecordVec(fields) => fields
-            .iter()
-            .map(|(name, value)| (Arc::<str>::from(name.as_str().as_str()), value))
-            .collect::<Vec<(Arc<str>, &LoweredValue)>>(),
-        _ => Vec::new(),
-    };
-    fields.sort_by(|(left, _), (right, _)| left.cmp(right));
-    fields
 }
 
 pub(super) fn lowered_find_text_bytes(text: &str, needle: &str, start: i64) -> i64 {
@@ -2283,6 +2258,39 @@ pub(super) fn lowered_digest_method_value(
     }
 }
 
+const MAX_CACHED_REGEX_CAPTURE_GROUPS: usize = 64;
+
+struct RegexCaptureScratch {
+    regex: std::sync::Weak<regex_lite::Regex>,
+    locations: regex_lite::CaptureLocations,
+}
+
+thread_local! {
+    static REGEX_CAPTURE_SCRATCH: RefCell<Option<RegexCaptureScratch>> = const { RefCell::new(None) };
+}
+
+fn lowered_regex_captures(regex: &Arc<regex_lite::Regex>, text: &str) -> Vec<LoweredValue> {
+    if regex.captures_len() > MAX_CACHED_REGEX_CAPTURE_GROUPS {
+        return regex.captures(text).map_or_else(Vec::new, |captures| captures.iter().map(|capture|
+            LoweredValue::Str(capture.map_or("", |matched| matched.as_str()).into())).collect());
+    }
+    REGEX_CAPTURE_SCRATCH.with(|scratch| {
+        let mut scratch = scratch.borrow_mut();
+        let entry = scratch.get_or_insert_with(|| RegexCaptureScratch {
+            regex: Arc::downgrade(regex), locations: regex.capture_locations(),
+        });
+        if !std::ptr::eq(entry.regex.as_ptr(), Arc::as_ptr(regex)) {
+            *entry = RegexCaptureScratch { regex: Arc::downgrade(regex), locations: regex.capture_locations() };
+        }
+        let locations = &mut entry.locations;
+        if regex.captures_read(locations, text).is_none() { return Vec::new(); }
+        (0..locations.len()).map(|index| {
+            let matched = locations.get(index).map_or("", |(start, end)| &text[start..end]);
+            LoweredValue::Str(matched.into())
+        }).collect()
+    })
+}
+
 pub(super) fn lowered_regex_method_value(
     regex: RegexValue,
     name: &str,
@@ -2312,16 +2320,7 @@ pub(super) fn lowered_regex_method_value(
         }
         "captures" if args.len() == 1 => {
             let text = lowered_str_arg(&args[0], "captures", span)?;
-            let captures = match regex.regex.captures(text) {
-                Some(captures) => captures
-                    .iter()
-                    .map(|capture| {
-                        LoweredValue::Str(capture.map_or("", |matched| matched.as_str()).into())
-                    })
-                    .collect(),
-                None => Vec::new(),
-            };
-            Ok(LoweredValue::List(captures))
+            Ok(LoweredValue::List(lowered_regex_captures(&regex.regex, text)))
         }
         "replace" if args.len() == 2 => {
             let text = lowered_str_arg(&args[0], "replace", span)?;

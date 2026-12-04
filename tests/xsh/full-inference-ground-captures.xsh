@@ -128,3 +128,37 @@ print ${shifted(1)}
   assert output.success, output.stderr
   assert output.stdout == "11\n"
 }
+
+test script_arguments_remain_shared_by_value_across_calls_and_workers { |ctx|
+  let result = test.expect(ctx, r"""pure changed() -> List[Str] {
+  var local = args
+  local[0] = "changed"
+  local
+}
+pure original() -> Str { args[0] }
+pure shadowed(args: List[Str]) -> Str { args[0] }
+assert changed() == ["changed", "two"]
+assert original() == "one"
+assert shadowed(["nested"]) == "nested"
+let observed = [1, 2, 3, 4] |> par-map(jobs: 2) { |item| f"{original()}-{item}" }
+assert observed == ["one-1", "one-2", "one-3", "one-4"]
+assert args == ["one", "two"]
+print "preserved"
+""", status: 0, args: ["one", "two"])?
+  assert result.stdout == "preserved\n"
+}
+
+test checked_script_argument_capture_rejects_a_byte_entry_in_a_dynamic_module { |ctx|
+  let root = test.temp_dir(ctx, name: "dynamic-argument-type")?.resolve()?
+  let library = fp"{root}/helper.xsh"
+  library.write("##! Argument capture probe.\n## Returns a fixed value.\nexport pure value() -> Int { 23 }")
+  let source = f"""type Probe = module {{ export pure value() -> Int }}
+proc main(...words: List[Bytes]) {{
+  let loaded = module.load(p"{library}")?.require(Probe)?
+  print ${{loaded.value()}}
+}}
+"""
+  let empty = test.expect(ctx, source, status: 0, args: [])?
+  assert empty.stdout == "23\n"
+  test.expect(ctx, source, status: 3, args: ["word"], stderr: ["script arguments do not match their checked type"])?
+}

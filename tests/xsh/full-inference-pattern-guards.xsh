@@ -839,3 +839,18 @@ print first_annotated(none)
     stderr: ["[check.type-mismatch]"],
   )?
 }
+
+test test_guarded_forwarded_generic_method_selects_each_receiver { |ctx|
+  let output = test.expect(ctx, r"""pure guarded(value) -> Int { if let present = value { present.byte_at(0) ?? -1 } else { -2 } }
+pure relay(value) -> Int { guarded(value) }
+let a: Str? = "a"
+let b: Str? = null
+let c: Bytes? = b"\xff"
+let d: Bytes? = null
+print $relay(a)
+print $relay(b)
+print $relay(c)
+print $relay(d)
+""", status: 0)?
+  assert output.stdout == "97\n-2\n255\n-2\n", output.stdout
+}

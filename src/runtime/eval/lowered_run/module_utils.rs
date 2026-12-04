@@ -683,14 +683,25 @@ impl Evaluator {
         &mut self, program: &FullProgram, target: usize, invocation: &PreparedInvocationBindings,
         values: &[LoweredValue], span: Span,
     ) -> Result<(), RuntimeError> {
+        let slots = self.bind_and_validate_prepared_arguments(program, target, invocation, values, span)?;
+        if let Some(slots) = slots { self.recycle_lowered_slots(slots); }
+        Ok(())
+    }
+
+    pub(super) fn bind_and_validate_prepared_arguments(
+        &mut self, program: &FullProgram, target: usize, invocation: &PreparedInvocationBindings,
+        values: &[LoweredValue], span: Span,
+    ) -> Result<Option<Vec<LoweredValue>>, RuntimeError> {
         let Some(types) = program.invocation_parameter_types(target, invocation)
-            .map_err(|error| super::indexed_run::indexed_error(error, span))? else { return Ok(()); };
+            .map_err(|error| super::indexed_run::indexed_error(error, span))? else { return Ok(None); };
         let header = program.function_view_at(target).ok_or_else(|| RuntimeError::new("indexed-ir", "prepared target is absent").with_span(span))?
             .header().map_err(|error| super::indexed_run::indexed_error(error, span))?;
         let contracts = program.invocation_parameter_schema_contracts(target, invocation, &types)
             .map_err(|error| super::indexed_run::indexed_error(error, span))?;
         let slots = self.bind_lowered_values(&header, values, span)?;
-        let result = types.iter().zip(&slots).zip(&contracts).enumerate().try_for_each(|(slot, ((ty, value), contracts))| {
+        let empty = std::collections::BTreeMap::new();
+        let result = types.iter().zip(&slots).enumerate().try_for_each(|(slot, (ty, value))| {
+            let contracts = contracts.get(&slot).unwrap_or(&empty);
             if matches!(value, LoweredValue::OmittedArgument)
                 || self.prepared_value_matches_with_schemas(program, ValueView::Lowered(value), ty, contracts, span)?
             {
@@ -699,8 +710,10 @@ impl Evaluator {
                 Err(RuntimeError::new("type-error", format!("argument {} violates its prepared callable type", slot + 1)).with_span(span))
             }
         });
-        self.recycle_lowered_slots(slots);
-        result
+        match result {
+            Ok(()) => Ok(Some(slots)),
+            Err(error) => { self.recycle_lowered_slots(slots); Err(error) }
+        }
     }
 
     fn resolve_callable_invocation(

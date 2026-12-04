@@ -51,13 +51,13 @@ use crate::runtime::eval::indexed::full::schema::StmtView;
 use crate::runtime::eval::indexed::full::statement_matches::{IndexedStatementMatch, StatementMatchArm};
 use crate::runtime::eval::indexed::full::decode::{
     AssignStepView, CallArgView, CompQualifierView, CompTargetView, FmtPartView, ListPosition,
-    ListView,
+    ListView, StatementListPosition,
     RecordEntryView, RunArgKindView, RunArgView, RunEnvView,
     RunOptionView, RunOperandsView, RunRedirectionView, RunTailOperandView,
     ScanBytesView, ScanConditionView,
 };
 use crate::runtime::eval::{
-    BuildBoolId, BuildExprId, BuildPatternId, BuildStmtId, LoweredCallArg, LoweredAssignStep,
+    BuildBoolId, BuildExprId, BuildPatternId, BuildStmtId, LoweredCallArg,
     LoweredCompQualifier, LoweredCompTarget, LoweredFmtPart,
     LoweredRecordEntry, LoweredRunEnv, LoweredRunOption,
     LoweredRunPipelineSegment, LoweredRunTailOperand, ScanCheck,
@@ -72,6 +72,12 @@ use crate::runtime::value::{DurationValue, Value};
 use crate::trace::Traceback;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[derive(Clone, Copy)]
+enum CallEntry {
+    Frame(CallableKind),
+    ScalarPlan,
+}
+
 /// Forced-frame evaluation reports a tag whose only remaining route is recursive.
 fn frame_strategy_error(tag: FullTag, span: Span) -> RuntimeError {
     RuntimeError::new(
@@ -84,52 +90,11 @@ fn frame_strategy_error(tag: FullTag, span: Span) -> RuntimeError {
     .with_span(span)
 }
 
-/// A statement block that has passed its eager list validation.
-#[derive(Clone, Copy)]
-pub(super) struct StatementBlock(IrBlockId);
-
-/// The next statement to run without owning copies of the block's rows.
+/// The next statement in a preflighted block, single statement, or empty body.
 pub(super) enum StatementCursor {
-    Block {
-        block: StatementBlock,
-        position: ListPosition<BuildStmtId>,
-    },
+    Block(StatementListPosition),
     Single(Option<u32>),
     Empty,
-}
-
-impl StatementBlock {
-    fn from_view(
-        mut statements: ListView<'_, BuildStmtId>,
-        span: Span,
-    ) -> Result<(Self, ListPosition<BuildStmtId>), RuntimeError> {
-        statements
-            .preflight()
-            .map_err(|error| indexed_error(error, span))?;
-        Ok((Self(statements.block_identity()), statements.position()))
-    }
-
-    fn open(
-        execution: &FullExecution<'_>,
-        raw: u32,
-        span: Span,
-    ) -> Result<(Self, ListPosition<BuildStmtId>), RuntimeError> {
-        let statements = execution
-            .statement_block_view(raw)
-            .map_err(|error| indexed_error(error, span))?;
-        Self::from_view(statements, span)
-    }
-
-    fn open_id(
-        execution: &FullExecution<'_>,
-        id: IrBlockId,
-        span: Span,
-    ) -> Result<(Self, ListPosition<BuildStmtId>), RuntimeError> {
-        let statements = execution
-            .statement_block_view_id(id)
-            .map_err(|error| indexed_error(error, span))?;
-        Self::from_view(statements, span)
-    }
 }
 
 impl StatementCursor {
@@ -138,8 +103,7 @@ impl StatementCursor {
         raw: u32,
         span: Span,
     ) -> Result<Self, RuntimeError> {
-        let (block, position) = StatementBlock::open(execution, raw, span)?;
-        Ok(Self::Block { block, position })
+        StatementListPosition::open(execution, raw).map(Self::Block).map_err(|error| indexed_error(error, span))
     }
 
     pub(super) fn function_body(
@@ -147,8 +111,7 @@ impl StatementCursor {
         id: IrBlockId,
         span: Span,
     ) -> Result<Self, RuntimeError> {
-        let (block, position) = StatementBlock::open_id(execution, id, span)?;
-        Ok(Self::Block { block, position })
+        StatementListPosition::open_id(execution, id).map(Self::Block).map_err(|error| indexed_error(error, span))
     }
 
     fn single(statement: u32) -> Self {
@@ -165,20 +128,7 @@ impl StatementCursor {
         span: Span,
     ) -> Result<Option<u32>, RuntimeError> {
         match self {
-            Self::Block { block, position } => {
-                let mut statements = execution
-                    .statement_block_view_id(block.0)
-                    .map_err(|error| indexed_error(error, span))?;
-                statements
-                    .resume(*position)
-                    .map_err(|error| indexed_error(error, span))?;
-                let statement = statements
-                    .next()
-                    .transpose()
-                    .map_err(|error| indexed_error(error, span))?;
-                *position = statements.position();
-                Ok(statement.map(|statement| statement.raw()))
-            }
+            Self::Block(position) => position.next(execution).map_err(|error| indexed_error(error, span)),
             Self::Single(statement) => Ok(statement.take()),
             Self::Empty => Ok(None),
         }
@@ -752,21 +702,6 @@ fn indexed_fmt_parts_view_at<'e>(
     }
 }
 
-fn indexed_assign_path_view_at<'e>(
-    execution: &'e FullExecution<'_>,
-    statement: u32,
-    span: Span,
-) -> Result<ListView<'e, LoweredAssignStep>, RuntimeError> {
-    let (tag, payload) = indexed_value(execution.instruction_id(statement), span)?;
-    match StmtView::decode(execution, tag, payload)
-        .map_err(|error| indexed_error(error, span))?
-    {
-        StmtView::AssignPath { path, .. } => Ok(path),
-        _ => Err(RuntimeError::new("indexed-ir", "assignment path view is invalid")
-            .with_span(span)),
-    }
-}
-
 fn indexed_comp_qualifiers_view_at<'e>(
     execution: &'e FullExecution<'_>,
     instruction: u32,
@@ -837,8 +772,8 @@ impl FrameAssertionState {
 
 struct AssignPathState {
     slot: usize,
-    path: AssignPathCursor,
-    selectors: Vec<ResolvedAssignStep>,
+    pending: smallvec::SmallVec<[PendingAssignSelector; 2]>,
+    selectors: smallvec::SmallVec<[ResolvedAssignStep; 1]>,
     op: AssignOp,
     value: u32,
     singleton: bool,
@@ -847,14 +782,9 @@ struct AssignPathState {
     transfers_resource: bool,
 }
 
-#[derive(Clone, Copy)]
-enum AssignPathCursor {
-    DirectField(Name),
-    Encoded {
-        statement: u32,
-        position: ListPosition<LoweredAssignStep>,
-    },
-    Exhausted,
+enum PendingAssignSelector {
+    Field(Name),
+    Index(u32),
 }
 
 struct FramePrintState {
@@ -2247,9 +2177,8 @@ pub(super) struct CallFrame<'p> {
     pub(super) scope_id: u64,
     pub(super) execution: FullExecution<'p>,
     applications: PreparedInvocationBindings,
-    _binding_namespace_lease: Option<BindingNamespaceLease>,
-    /// Keeps a cross-program frame's interned names current through cleanup.
-    _symbol_owner: Option<crate::symbol::SymbolOwnerGuard>,
+    last_instantiation: Option<InstantiatedCall>,
+    namespace_guards: Option<Box<FrameNamespaceGuards>>,
     pub(super) slots: FrameSlots<'p>,
     pub(super) slot_scopes: Vec<u64>,
     pub(super) call_span: Span,
@@ -2259,6 +2188,39 @@ pub(super) struct CallFrame<'p> {
     pub(super) block_scopes: Vec<u64>,
     block_defer_offsets: Vec<usize>,
     return_to: Option<Box<FrameContinuation>>,
+}
+
+struct FrameNamespaceGuards {
+    binding_namespace: Option<BindingNamespaceLease>,
+    /// Keeps a cross-program frame's interned names current through cleanup.
+    _symbol_owner: Option<crate::symbol::SymbolOwnerGuard>,
+}
+
+impl FrameNamespaceGuards {
+    fn new(binding: Option<BindingNamespaceLease>, symbols: Option<crate::symbol::SymbolOwnerGuard>) -> Option<Box<Self>> {
+        if binding.is_none() && symbols.is_none() { return None; }
+        Some(Box::new(Self { binding_namespace: binding, _symbol_owner: symbols }))
+    }
+}
+
+struct InstantiatedCall {
+    instruction: u32,
+    target: usize,
+    bindings: PreparedInvocationBindings,
+}
+
+impl CallFrame<'_> {
+    fn instantiate_call(&mut self, instruction: u32, target: usize, span: Span) -> Result<PreparedInvocationBindings, RuntimeError> {
+        if let Some(last) = &self.last_instantiation
+            && last.instruction == instruction && last.target == target
+        {
+            return Ok(last.bindings.clone());
+        }
+        let bindings = self.execution.program().invocation_applications(instruction, target, &self.applications)
+            .map_err(|error| indexed_error(error, span))?;
+        self.last_instantiation = Some(InstantiatedCall { instruction, target, bindings: bindings.clone() });
+        Ok(bindings)
+    }
 }
 
 enum ProducerSuspension {
@@ -2494,8 +2456,8 @@ impl Evaluator {
             scope_id,
             execution: execution.thread_local(),
             applications: PreparedInvocationBindings::default(),
-            _binding_namespace_lease: None,
-            _symbol_owner: None,
+            last_instantiation: None,
+            namespace_guards: None,
             slots: FrameSlots::Lent(slots),
             slot_scopes,
             call_span: span,
@@ -2979,6 +2941,15 @@ impl ProducerFrameState {
 }
 
 impl<'p> CallFrame<'p> {
+    fn function_view(&self, span: Span) -> Result<FullFunctionView<'_>, RuntimeError> {
+        self.execution.owner_function().map_err(|error| indexed_error(error, span))?
+            .ok_or_else(|| RuntimeError::new("indexed-ir", "function frame has no function owner").with_span(span))
+    }
+
+    fn function_header(&self, span: Span) -> Result<Arc<FunctionHeader>, RuntimeError> {
+        self.function_view(span)?.header().map_err(|error| indexed_error(error, span))
+    }
+
     pub(super) fn resume_context(&mut self, evaluator: &mut Evaluator) {
         ScopeRestores::outermost(&mut self.work).swap(evaluator);
     }
@@ -3073,8 +3044,8 @@ impl<'p> CallFrame<'p> {
             scope_id: state.scope_id,
             applications: state.applications,
             execution,
-            _binding_namespace_lease: None,
-            _symbol_owner: symbol_owner,
+            last_instantiation: None,
+            namespace_guards: FrameNamespaceGuards::new(None, symbol_owner),
             slots: FrameSlots::Owned(state.slots),
             slot_scopes: state.slot_scopes,
             call_span,
@@ -3795,13 +3766,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     fn discard_calls(&mut self) {
         while let Some(mut call) = self.calls.pop() {
-            if let FrameOwner::Function(function, kind) = call.owner
-                && let Ok(header) = Self::function_header(
-                    call.execution.program(),
-                    function,
-                    kind,
-                    call.call_span,
-                )
+            if matches!(call.owner, FrameOwner::Function(..))
+                && let Ok(header) = call.function_header(call.call_span)
             {
                 let _ = self.evaluator.write_back_lowered_captures(
                     &header,
@@ -4068,11 +4034,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let mut resolved = self.resolve_active_call(index, function, kind, true, span)?;
         let program = self.calls[index].execution.program();
         if program.has_invocation(instruction) {
-            resolved.applications = program
-                .invocation_applications(instruction, resolved.index, &self.calls[index].applications)
-                .map_err(|error| indexed_error(error, span))?;
+            resolved.applications = self.calls[index].instantiate_call(instruction, resolved.index, span)?;
         }
-        self.push_resolved_target(index, resolved, values, span, next)
+        self.push_resolved_target(index, resolved, values, None, span, next)
     }
 
     fn push_resolved_external(
@@ -4084,7 +4048,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
         let resolved = self.resolve_active_external(index, qualified, span)?;
-        self.push_resolved_target(index, resolved, values, span, next)
+        self.push_resolved_target(index, resolved, values, None, span, next)
     }
 
     fn publish_caller_bindings(
@@ -4098,11 +4062,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.evaluator
                     .sync_indexed_root_slots(&mut call.slots, span)
             }
-            FrameOwner::Function(function, kind) => {
-                let header = {
-                    let call = &self.calls[index];
-                    Self::function_header(call.execution.program(), function, kind, span)?
-                };
+            FrameOwner::Function(..) => {
+                let header = self.calls[index].function_header(span)?;
                 self.evaluator
                     .write_back_lowered_captures(&header, &self.calls[index].slots, span)
             }
@@ -4120,11 +4081,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.evaluator
                     .sync_indexed_root_slots(&mut call.slots, span)
             }
-            FrameOwner::Function(function, kind) => {
-                let header = {
-                    let call = &self.calls[index];
-                    Self::function_header(call.execution.program(), function, kind, span)?
-                };
+            FrameOwner::Function(..) => {
+                let header = self.calls[index].function_header(span)?;
                 let call = &mut self.calls[index];
                 self.evaluator
                     .hydrate_lowered_captures(&header, &mut call.slots, span)
@@ -4137,18 +4095,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         index: usize,
         resolved: ResolvedCall<'p>,
         mut values: Vec<LoweredValue>,
+        slots: Option<Vec<LoweredValue>>,
         span: Span,
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
         self.retain_cross_program_arguments(index, &resolved, &mut values, span)?;
         self.publish_caller_bindings(index, span)?;
-        let target = resolved.program.program();
-        let stream_call = match target.function_view(resolved.function, resolved.kind)
-            .map_err(|error| indexed_error(error, span))? {
-            Some(view) => view.callable_kind().map_err(|error| indexed_error(error, span))? == crate::sema::types::CallableKind::Stream,
-            None => false,
-        };
-        if stream_call {
+        if resolved.kind == CallableKind::Stream {
+            if let Some(slots) = slots { self.evaluator.recycle_lowered_slots(slots); }
             let program = resolved
                 .program
                 .dispatch_arc(self.evaluator.indexed_program.as_ref())
@@ -4171,7 +4125,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.push_value(index, FrameValue::Value(value), next);
             return Ok(());
         }
-        self.push_call_in_owner(index, resolved, values, span, Some(next))
+        self.push_call_in_owner(index, resolved, values, slots, span, Some(next))
     }
 
     fn retain_cross_program_arguments(
@@ -4466,8 +4420,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             if !std::ptr::eq(caller, resolved.program.program()) {
                 return Err(RuntimeError::new("indexed-ir", "callable invocation evidence belongs to another program").with_span(span));
             }
-            resolved.applications = caller.invocation_applications(instruction, resolved.index, &self.calls[index].applications)
-                .map_err(|error| indexed_error(error, span))?;
+            resolved.applications = self.calls[index].instantiate_call(instruction, resolved.index, span)?;
         } else if resolved.program.program().function_requires_invocation(resolved.index).map_err(|error| indexed_error(error, span))?
             && matches!(&callee, LoweredValue::Callable(callable) if callable.instance().is_none_or(|instance| matches!(instance.state, crate::runtime::eval::PreparedCallableState::SchemeValue(_))))
         {
@@ -4479,8 +4432,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.arrange_application_arguments(&resolved, values, group_ends, &layout, span)?
         } else { values };
         self.retain_cross_program_arguments(index, &resolved, &mut values, span)?;
-        self.evaluator.validate_prepared_arguments(resolved.program.program(), resolved.index, &resolved.applications, &values, span)?;
-        self.push_resolved_target(index, resolved, values, span, next)
+        let slots = self.evaluator.bind_and_validate_prepared_arguments(resolved.program.program(), resolved.index, &resolved.applications, &values, span)?;
+        self.push_resolved_target(index, resolved, values, slots, span, next)
     }
 
     fn argument_default_for_target(&self, target: &ResolvedCall<'_>, slot: usize, span: Span) -> Result<LoweredValue, RuntimeError> {
@@ -4567,6 +4520,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         caller_index: usize,
         resolved: ResolvedCall<'p>,
         values: Vec<LoweredValue>,
+        slots: Option<Vec<LoweredValue>>,
         call_span: Span,
         return_to: Option<FrameContinuation>,
     ) -> Result<(), RuntimeError> {
@@ -4579,11 +4533,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let view = resolved
             .program
             .program()
-            .function_view(resolved.function, resolved.kind)
-            .map_err(|error| indexed_error(error, call_span))?
+            .function_view_at(resolved.index)
             .ok_or_else(|| RuntimeError::new("unresolved-lowered-call", resolved.function.display_name()).with_span(call_span))?;
         let header = view.header().map_err(|error| indexed_error(error, call_span))?;
-        let slots = self.evaluator.bind_lowered_values_owned(&header, values, call_span)?;
+        let slots = match slots { Some(slots) => slots, None => self.evaluator.bind_lowered_values_owned(&header, values, call_span)? };
         let execution = FullExecution::for_function(resolved.program.clone(), resolved.index)
             .map_err(|error| indexed_error(error, call_span))?;
         self.push_call_with_header(
@@ -4648,7 +4601,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let definition_span = view
             .definition_span()
             .map_err(|error| indexed_error(error, call_span))?;
-        self.observe_call_enter(function, kind, execution.sources(), definition_span, call_span);
+        self.observe_call_enter(function, CallEntry::Frame(kind), execution.sources(), definition_span, call_span);
         let scope_id = self.evaluator.enter_owned_host_scope();
         let slot_scopes = self
             .evaluator
@@ -4664,8 +4617,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             scope_id,
             execution,
             applications,
-            _binding_namespace_lease: binding_namespace_lease,
-            _symbol_owner: symbol_owner,
+            last_instantiation: None,
+            namespace_guards: FrameNamespaceGuards::new(binding_namespace_lease, symbol_owner),
             slots: FrameSlots::Owned(slots),
             slot_scopes,
             call_span,
@@ -4712,11 +4665,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn observe_call_enter(
         &mut self,
         function: LoweredFunctionKey,
-        kind: CallableKind,
+        entry: CallEntry,
         sources: &crate::source::SourceMap,
         definition_span: Span,
         call_span: Span,
     ) {
+        let kind = match entry {
+            CallEntry::Frame(kind) => kind,
+            CallEntry::ScalarPlan => CallableKind::Pure,
+        };
         let (frame_kind, enter_kind) = match kind {
             CallableKind::Pure => (TracebackFrameKind::Pure, TraceKind::PureEnter),
             CallableKind::Proc => (TracebackFrameKind::Proc, TraceKind::ProcEnter),
@@ -4730,7 +4687,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let text = sources.span_text(definition_span).unwrap_or("");
                 let declared = text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|word| !word.is_empty()).take_while(|word| matches!(*word, "export" | "pure" | "proc" | "stream" | "optional")).any(|word| matches!(word, "pure" | "proc" | "stream"));
                 let function_name = declared.then_some(match function { LoweredFunctionKey::Name(name) => name, LoweredFunctionKey::Qualified(name) => name.member });
-                profile.enter(crate::runtime::eval::SiteKey { kind, definition: Some(definition_span), call_site: Some(call_span), module: None, function_name });
+                let key = crate::runtime::eval::SiteKey { kind, definition: Some(definition_span), call_site: Some(call_span), module: None, function_name };
+                match entry {
+                    CallEntry::Frame(_) => profile.enter(key),
+                    CallEntry::ScalarPlan => profile.enter_scalar_plan(key),
+                }
             }
         }
         if self.evaluator.trace_enabled {
@@ -5432,8 +5393,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     Box::new(AssignPathState {
                         slot,
-                        path: AssignPathCursor::DirectField(Name::intern(field)),
-                        selectors: Vec::new(),
+                        pending: smallvec::SmallVec::new(),
+                        selectors: smallvec::smallvec![ResolvedAssignStep::Field(Name::intern(field))],
                         op,
                         value,
                         singleton,
@@ -5461,8 +5422,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     Box::new(AssignPathState {
                         slot,
-                        path: AssignPathCursor::DirectField(Name::intern(field)),
-                        selectors: Vec::new(),
+                        pending: smallvec::SmallVec::new(),
+                        selectors: smallvec::smallvec![ResolvedAssignStep::Field(Name::intern(field))],
                         op,
                         value,
                         singleton,
@@ -5512,16 +5473,24 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             StmtView::AssignPath {
                 slot,
-                mut path,
+                path,
                 op,
                 value,
                 check,
                 span: value_span,
             } => {
                 let value = value.raw();
-                path.preflight()
-                    .map_err(|error| indexed_error(error, value_span))?;
-                let position = path.position();
+                let mut pending = smallvec::SmallVec::new();
+                for step in path {
+                    match step.map_err(|error| indexed_error(error, value_span))? {
+                        AssignStepView::Field(name) => pending.push(PendingAssignSelector::Field(name)),
+                        AssignStepView::Index(expr) | AssignStepView::IndexStore(expr, _) => {
+                            pending.push(PendingAssignSelector::Index(expr.raw()));
+                        }
+                        AssignStepView::CompoundOperation(_) | AssignStepView::StoreValue(_) => {}
+                    }
+                }
+                pending.reverse();
                 let check = check
                     .map(|check| {
                         Ok(LoweredTypeCheck {
@@ -5545,11 +5514,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     index,
                     Box::new(AssignPathState {
                         slot,
-                        path: AssignPathCursor::Encoded {
-                            statement: instruction,
-                            position,
-                        },
-                        selectors: Vec::new(),
+                        pending,
+                        selectors: smallvec::SmallVec::new(),
                         op,
                         value,
                         singleton,
@@ -6164,7 +6130,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.publish_caller_bindings(index, span)?;
         self.check_call_depth(plan.function, span)?;
         self.evaluator.validate_unused_scalar_captures(&plan.header, span)?;
-        self.observe_call_enter(plan.function, CallableKind::Pure, caller.sources(), plan.definition_span, span);
+        self.observe_call_enter(plan.function, CallEntry::ScalarPlan, caller.sources(), plan.definition_span, span);
         let scope_id = self.evaluator.enter_owned_host_scope();
         let namespace = self.evaluator.retain_call_binding_namespace(caller.program().binding_namespace());
         let result = self.check_statement_interruptions(span).and_then(|()| {
@@ -6189,8 +6155,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     execution,
                     applications: plan.applications.as_deref().cloned()
                         .unwrap_or_else(|| self.evaluator.frame_scratch.empty_applications.clone()),
-                    _binding_namespace_lease: namespace,
-                    _symbol_owner: None,
+                    last_instantiation: None,
+                    namespace_guards: FrameNamespaceGuards::new(namespace, None),
                     slots: FrameSlots::Owned(Vec::new()),
                     slot_scopes: Vec::new(),
                     call_span: span,
@@ -10130,17 +10096,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             && resolved.program.program().function_requires_invocation(resolved.index).map_err(|error| indexed_error(error, span))?
         { return Err(RuntimeError::new("indexed-ir", "generic callable has no checked invocation instance").with_span(span)); }
         self.retain_cross_program_arguments(index, &resolved, &mut call_values, span)?;
-        self.evaluator.validate_prepared_arguments(resolved.program.program(), resolved.index, &resolved.applications, &call_values, span)?;
+        let slots = self.evaluator.bind_and_validate_prepared_arguments(resolved.program.program(), resolved.index, &resolved.applications, &call_values, span)?;
         let program = resolved.program.dispatch_arc(self.evaluator.indexed_program.as_ref())
             .ok_or_else(|| RuntimeError::new("indexed-ir", "cache target lost its executable program owner").with_span(span))?;
         let key = super::super::module_utils::UtilsCacheKey::new(program, resolved.index, resolved.applications.clone(), encoded);
         if let Some(value) = self.evaluator.utils_cache.get(&key) {
-            return Evaluator::lowered_utils_cache_value(value, span).map(|value| Some((value, next)));
+            let result = Evaluator::lowered_utils_cache_value(value, span).map(|value| Some((value, next)));
+            if let Some(slots) = slots { self.evaluator.recycle_lowered_slots(slots); }
+            return result;
         }
         self.push_resolved_target(
             index,
             resolved,
             call_values,
+            slots,
             span,
             FrameContinuation::UtilsCacheResult(Box::new(UtilsCacheResultState {
                 key,
@@ -10738,19 +10707,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         debug_assert_eq!(index, self.calls.len() - 1);
         let active = &self.calls[index];
         let header = match active.owner {
-            FrameOwner::Function(function, kind) => Some(Self::function_header(
-                active.execution.program(), function, kind, active.call_span,
-            )?),
+            FrameOwner::Function(..) => Some(active.function_header(active.call_span)?),
             _ => None,
         };
         let mut returns_bound_result = false;
-        if let FrameOwner::Function(function, CallableKind::Proc) = active.owner
+        if let FrameOwner::Function(_, CallableKind::Proc) = active.owner
             && header.as_ref().is_some_and(|header| header.return_kind == LoweredReturnKind::Erased)
         {
             let program = active.execution.program();
-            let owner = program.function_view(function, CallableKind::Proc)
-                .map_err(|error| indexed_error(error, active.call_span))?
-                .ok_or_else(|| RuntimeError::new("indexed-ir", "erased return owner is missing").with_span(active.call_span))?;
+            let owner = active.function_view(active.call_span)?;
             returns_bound_result = program.invocation_returns_result(owner.index(), &active.applications)
                 .map_err(|error| indexed_error(error, active.call_span))?;
         }
@@ -10853,10 +10818,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         // been taken out of `slots`.
         self.evaluator.frame_scratch.recycle(&mut call);
         let program = call.execution.program();
-        let view = program
-            .function_view(function, kind)
-            .map_err(|error| indexed_error(error, call.call_span))?
-            .ok_or_else(|| RuntimeError::new("indexed-ir", "return owner is missing").with_span(call.call_span))?;
+        let view = call.function_view(call.call_span)?;
         let normalize_error_payload = program
             .normalizes_result_error_payload(view.index(), &call.applications)
             .map_err(|error| indexed_error(error, call.call_span))?;
@@ -10966,7 +10928,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Ok(()) => cleanup.map(|()| value),
             },
         };
-        drop(call._binding_namespace_lease.take());
+        if let Some(guards) = &mut call.namespace_guards {
+            drop(guards.binding_namespace.take());
+        }
         self.evaluator.prune_binding_values();
         let return_to = call.return_to.map(|next| self.evaluator.frame_scratch.recycle_continuation(next, call.call_span));
         match (return_to, value) {
@@ -11007,23 +10971,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if let FrameSlots::Owned(slots) = slots {
             self.evaluator.recycle_lowered_slots(slots);
         }
-    }
-
-    fn function_header(
-        program: &FullProgram,
-        function: LoweredFunctionKey,
-        kind: CallableKind,
-        span: Span,
-    ) -> Result<Arc<FunctionHeader>, RuntimeError> {
-        program
-            .function_view(function, kind)
-            .map_err(|error| indexed_error(error, span))?
-            .ok_or_else(|| {
-                RuntimeError::new("unresolved-lowered-call", function.display_name())
-                    .with_span(span)
-            })?
-            .header()
-            .map_err(|error| indexed_error(error, span))
     }
 
     fn finish_block(&mut self, index: usize, flow: StmtFlow) -> Result<(), RuntimeError> {
@@ -11931,74 +11878,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         index: usize,
         mut state: Box<AssignPathState>,
     ) -> Result<(), RuntimeError> {
-        let next_selector = match state.path {
-            AssignPathCursor::DirectField(name) => {
-                state.path = AssignPathCursor::Exhausted;
-                state.selectors.push(ResolvedAssignStep::Field(name));
-                None
-            }
-            AssignPathCursor::Encoded {
-                statement,
-                position,
-            } => {
-                let mut path = indexed_assign_path_view_at(
-                    &self.calls[index].execution,
-                    statement,
-                    state.span,
-                )?;
-                path.resume(position)
-                    .map_err(|error| indexed_error(error, state.span))?;
-                let mut next_selector = None;
-                loop {
-                    let step = path
-                        .next()
-                        .transpose()
-                        .map_err(|error| indexed_error(error, state.span))?;
-                    let position = path.position();
-                    match step {
-                        Some(AssignStepView::Field(name)) => {
-                            state.selectors.push(ResolvedAssignStep::Field(name));
-                            state.path = AssignPathCursor::Encoded {
-                                statement,
-                                position,
-                            };
-                        }
-                        Some(AssignStepView::Index(expr) | AssignStepView::IndexStore(expr, _)) => {
-                            state.path = AssignPathCursor::Encoded {
-                                statement,
-                                position,
-                            };
-                            next_selector = Some(expr.raw());
-                            break;
-                        }
-                        Some(AssignStepView::CompoundOperation(_) | AssignStepView::StoreValue(_)) => {
-                            state.path = AssignPathCursor::Encoded { statement, position };
-                        }
-                        None => {
-                            state.path = AssignPathCursor::Exhausted;
-                            break;
-                        }
-                    }
+        while let Some(step) = state.pending.pop() {
+            match step {
+                PendingAssignSelector::Field(name) => state.selectors.push(ResolvedAssignStep::Field(name)),
+                PendingAssignSelector::Index(expr) => {
+                    self.push_expr(index, expr, state.span, FrameContinuation::AssignSelector(state));
+                    return Ok(());
                 }
-                next_selector
             }
-            AssignPathCursor::Exhausted => None,
-        };
-        if let Some(selector) = next_selector {
-            self.push_expr(
-                index,
-                selector,
-                state.span,
-                FrameContinuation::AssignSelector(state),
-            );
-        } else {
-            self.push_expr(
-                index,
-                state.value,
-                state.span,
-                FrameContinuation::AssignPath(state),
-            );
         }
+        self.push_expr(index, state.value, state.span, FrameContinuation::AssignPath(state));
         Ok(())
     }
 
@@ -13302,13 +13191,7 @@ proc parent() {
                         None,
                     )
                     .expect("child frame starts");
-                let child_header = ExplicitFrames::function_header(
-                    &program,
-                    LoweredFunctionKey::Name(child),
-                    CallableKind::Proc,
-                    span,
-                )
-                .unwrap();
+                let child_header = frames.calls[1].function_header(span).unwrap();
                 let child_capture = child_header
                     .captures
                     .iter()

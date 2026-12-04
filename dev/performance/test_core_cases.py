@@ -54,6 +54,25 @@ class CoreCasesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'stdout differs'):
                 core_bench.measure('', bad, self.fixtures / case.name)
 
+    def test_direct_awk_comparator_uses_the_shared_input_and_oracle(self):
+        for shape in ('small', 'medium', 'large'):
+            with self.subTest(shape=shape):
+                case = self.prepare(f'core-awk-{shape}')
+                legacy_root = self.fixtures / 'legacy-source'
+                (legacy_root / 'core').mkdir(parents=True, exist_ok=True)
+                case = replace(case, script=legacy_root / 'core/awk.xsh')
+                commands = core_bench.comparators(case, '/unused/xsh')
+                command = commands['xsh_direct']
+                self.assertEqual(set(commands), {'xsh', 'native', 'python', 'xsh_direct'})
+                self.assertEqual(command.expected_stdout, case.expected_stdout)
+                self.assertEqual(Path(commands['xsh'].arguments[1]), legacy_root / 'core/awk.xsh')
+                self.assertEqual(command.arguments[0], '/unused/xsh')
+                self.assertEqual(command.arguments[2], '--')
+                self.assertEqual(command.arguments[3], case.arguments[-1])
+                direct_script = Path(command.arguments[1])
+                self.assertEqual(direct_script, core_bench.ROOT / 'dev/performance/fixtures/core-cases/direct-aggregate.xsh')
+                self.assertFalse((legacy_root / 'dev/performance/fixtures/core-cases/direct-aggregate.xsh').exists())
+
     def test_json_cases_count_and_validate_structured_records(self):
         for shape, count in (('small', 256), ('medium', 2048), ('large', 16384)):
             with self.subTest(shape=shape):
@@ -382,6 +401,38 @@ class CoreBenchTests(unittest.TestCase):
         binary.write_text(f"#!/bin/sh\nprintf '{output}'\n")
         binary.chmod(0o755)
         return str(binary)
+
+    def test_native_awk_identity_uses_the_applet_alias_and_accepts_busybox_error_banner(self):
+        busybox = self.root / 'busybox'
+        busybox.write_bytes(b'')
+        applet = self.root / 'awk'
+        applet.symlink_to(busybox)
+        output = SimpleNamespace(stdout=b'', stderr=b'awk: unrecognized option: --version\nBusyBox v1.38.0 test\n', returncode=2)
+
+        with patch.object(core_bench, 'execute', return_value=(core_bench.Sample(0, 0, None), output)) as execute:
+            identity = core_bench.native_identity(str(applet), 'awk')
+
+        self.assertEqual(identity, 'BusyBox v1.38.0 test awk applet')
+        self.assertEqual(execute.call_args.args[1].arguments, (str(applet), '--version'))
+
+    def test_native_awk_identity_recognizes_gnu_and_mawk(self):
+        for banner, expected, results in (
+            (b'GNU Awk 5.3.2, API 4.0\n', 'GNU Awk 5.3.2, API 4.0', [(0, b'')]),
+            (b'mawk 1.3.4 20200120\n', 'mawk 1.3.4 20200120', [(2, b'mawk: not an option: --version\n'), (0, b'')]),
+        ):
+            with self.subTest(expected=expected):
+                executable = self.root / 'awk'
+                calls = iter(results)
+
+                def execute(_xsh, command, _directory, *, timeout):
+                    self.assertEqual(command.arguments[0], str(executable))
+                    self.assertEqual(timeout, 5)
+                    status, stderr = next(calls)
+                    stdout = banner if status == 0 else b''
+                    return core_bench.Sample(0, 0, None), SimpleNamespace(stdout=stdout, stderr=stderr, returncode=status)
+
+                with patch.object(core_bench, 'execute', side_effect=execute):
+                    self.assertEqual(core_bench.native_identity(str(executable), 'awk'), expected)
 
     def test_summaries_report_median_and_range_per_metric(self):
         samples = {'core-wc-small': [core_bench.Sample(w, w / 2, int(w * 1000)) for w in (0.3, 0.1, 0.2)],
