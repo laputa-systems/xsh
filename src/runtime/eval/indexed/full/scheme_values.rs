@@ -251,7 +251,9 @@ impl super::FullProgram {
     pub(in crate::runtime::eval) fn scheme_callable_expression(&self, instruction: u32) -> Result<Option<u32>, super::IrVerifyError> {
         let Ok(index) = self.store.checked_expr_types.binary_search_by_key(&instruction, |fact| fact.instruction) else { return Ok(None); };
         let fact = self.store.checked_expr_types[index];
-        if !fact.is_contract() { return Ok(None); }
+        if !fact.is_contract() || self.store.semantic.type_tag(fact.type_id)? != crate::runtime::eval::indexed::semantic::TypeTag::SchemeCallable {
+            return Ok(None);
+        }
         match self.store.semantic.to_type(fact.type_id)? {
             Type::SchemeCallable(id) => self.store.semantic.scheme_callable_index(id).map(Some),
             _ => Ok(None),
