@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 216
+Next: 217
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -73,4 +73,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Let temporary-root removal give the owner search and write permission on a subdirectory it cannot list or empty (fchmod through the opened descriptor, never following links) before descending. Add the reproducer to `tests/xsh/stdlib/fs_root_lifetime.xsh` and run it on macOS.
 - **Fix with:** os-boundaries
 - **Effort:** S
+
+### XSH-216 · P3 · Concurrent callbacks cannot be dispatched as individual workers finish
+
+- **Area:** Runtime concurrency
+- **Where:** `par-map` stage engine and `process.wait_any`; the spec's parallelism section (13.5) and the no-futures note in 11.8
+- **Problem:** A bounded scheduler over typed callbacks cannot fill a freed worker slot until a whole par-map batch ends: par-map is eager, and the language has no futures, channels or wait-any for callbacks (process.wait_any covers process handles only). laputa-systems/buildlib's check_graph.reconcile therefore dispatches resource-disjoint batches. Its rolling journey (benchmarks/reconcile_workload.py variant rolling, run by make test-xsh XSH_AREA=reconcile) shows the effect at jobs 2: tasks first (fails at once) and a-waiting (waits up to 2 s for a marker) form one batch; z-release, which writes that marker, cannot start until the batch ends, so a-waiting fails with a deadline. The Python reference (tests/test_dag.py::test_blocked_task_does_not_delay_independent_ready_task) runs z-release in the freed slot and all three apply. Observed at pin 66a1e397e on macOS arm64; the batch semantics are platform independent.
+- **Recommendation:** Add one bounded primitive that runs typed callbacks on a worker pool and yields each result as it completes (for example a par-map option that emits in completion order with the input index, or a callback worker set with wait-any), keeping par-map's captured-write rule, deadline stop and cleanup semantics. Acceptance: buildlib's check_graph.reconcile rewritten to dispatch on each completion passes the rolling journey with the same receipt as Python.
+- **Fix with:** lifecycle-concurrency
+- **Effort:** M
 
