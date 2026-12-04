@@ -3065,3 +3065,15 @@ assert path_of_inferred({name: b"bad\0name"}) is Err(_)
     stderr: ["[check.type-mismatch]", "found Int"],
   )?
 }
+test test_generic_call_uses_the_checked_type_of_a_mutable_binding { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""pure identity(x) { x }
+var value = 1
+value = 2
+print ${identity(value)}
+""",
+    status: 0,
+  )?
+  assert output.stdout == "2\n"
+}
