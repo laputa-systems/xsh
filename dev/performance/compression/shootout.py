@@ -243,14 +243,20 @@ def campaign(args):
         raise ValueError('selected product digest differs from expected product')
     revision = subprocess.check_output(['git', '-C', args.xsh_source, 'rev-parse', 'HEAD'], text=True).strip()
     if revision != args.xsh_revision:
-        raise ValueError('XSH core source differs from product revision')
+        raise ValueError('XSH source checkout differs from the requested product revision')
+    revision_marker = args.xsh.parent / 'revision'
+    product_revision = revision_marker.read_text().strip() if revision_marker.is_file() else None
+    if product_revision is not None and product_revision != args.xsh_revision:
+        raise ValueError('XSH product revision marker differs from the requested product revision')
     core_id = subprocess.check_output(['git', '-C', args.xsh_source, 'rev-parse', 'HEAD:core'], text=True).strip()
     if subprocess.check_output(['git', '-C', args.xsh_source, 'status', '--porcelain', '--', 'core']):
         raise ValueError('matching core source has local changes')
     host = platform.uname()
     cpu_data = subprocess.check_output(['lscpu'], text=True, env=dict(os.environ, LC_ALL='C'))
     libc = subprocess.run(['ldd', '--version'], capture_output=True, text=True)
-    metadata = dict(tools=tools, xsh_revision=revision, core_git_tree=core_id,
+    metadata = dict(tools=tools, xsh_revision=revision, xsh_product_revision=product_revision,
+                    xsh_product_revision_marker=str(revision_marker) if product_revision is not None else None,
+                    core_git_tree=core_id,
                     system=host.system, kernel=host.release, machine=host.machine, lscpu=cpu_data,
                     os_release=Path('/etc/os-release').read_text(), host_libc=(libc.stdout + libc.stderr).strip(),
                     publication_input={'mode': format(PUBLICATION_MODE, '04o'),
