@@ -320,16 +320,16 @@ enum NullableScalar { Empty, Number(Int) }
 type NullableFields = {values: List[NullableScalar?]}
 
 test test_compound_list_assignment_accepts_nullable_elements {
-  var fields: NullableFields = {values: []}
+  var fields: NullableFields = NullableFields([])
   fields.values += [null for _ in range(3)]
   assert fields.values.len() == 3
 
-  var mixed: NullableFields = {values: []}
+  var mixed: NullableFields = NullableFields([])
   mixed.values += [null, Number(1)]
   assert mixed.values.len() == 2
   assert mixed.values[1] == Number(1)
 
-  var typed: NullableFields = {values: []}
+  var typed: NullableFields = NullableFields([])
   let added: List[NullableScalar?] = [null for _ in range(2)]
   typed.values += added
   assert typed.values.len() == 2
