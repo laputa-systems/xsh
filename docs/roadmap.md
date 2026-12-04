@@ -104,7 +104,7 @@ The Linux x86_64 distribution at `a005e65f5` and the [pinned Bun release](bun-pr
 | Directory traversal | 90 | 8.188 | 8.501 | 22.257 |
 | JSON metadata edit | 90 | 6.792 | 7.116 | 15.530 |
 
-On the matched XSH products, the pipeline fell from 234.843 to 204.725 ms. Skipping repeated anchored-regex searches and reusing capture offsets removed work, but the same useful transformation still took 11.49× Bun's time. Next, measure the remaining per-line evaluator dispatch and capture materialization with the same ordered output. For package planning, isolate repeated preparation and execution inside the selected command. The frozen entry fell from 1.014 s to 0.841 s and the deployed entry from 1.005 s to 0.688 s. Both produced the same 91,410-byte plan. The warm two-artifact build fell from 148.625 to 124.636 ms against the pre-redesign control.
+On the matched XSH products, the pipeline fell from 234.843 to 204.725 ms. Skipping repeated anchored-regex searches and reusing capture offsets removed work, but the same useful transformation still took 11.49× Bun's time. Next, measure the remaining per-line evaluator dispatch and capture materialization with the same ordered output. For package planning, isolate repeated preparation and execution inside the selected command. The frozen entry fell from 1.014 s to 0.841 s and the deployed entry from 1.005 s to 0.688 s. Both produced the same 91,410-byte plan. The warm two-artifact build fell from 148.625 to 124.636 ms against the pre-redesign control. The [six-product results and replay commands](TESTING.md#native-shipping-comparison-2026-12-04) cover all 17 primary workloads.
 
 The public compression suite ran 200 parity operations, 1,400 measured processes and 600 dedicated RSS processes. At the declared per-file size budget, the fastest measured tuning choices were gzip 5 for XSH, gzip 4 for Bun and zstd 1 for both. All choices fit both held-out files. Laputa's reproducible gzip publication retains level 6. On the mixed logs at gzip 6, XSH took 8.261 ms per warm file operation and produced 300,716 bytes. Bun took 4.714 ms and produced 262,989 bytes. Its gzip backend remains a relevant comparison. On the 8 MiB tar prefix at gzip 1, 11 distinct XSH stream outputs in the integrated run all decoded correctly and exceeded the budget. The report gives their range.
 
@@ -157,7 +157,7 @@ A shared immutable representation for lowered regex values removed 229,378 alloc
 
 The combined regex, selected CLI and runtime changes at `86b37e60a` passed all 23 selected Linux verification gates; the qualification commit retains product identities, case counts and the earlier bridge failure context.
 
-The joined guarded-frame, regex and short-zstd source at `d21da0675` passed all 33 selected Linux gate cases and the archive library tests; its qualification commit records identities, case counts, native module results and evidence locations.
+The joined guarded-frame, regex and short-zstd source at `d21da0675` passed all 33 selected Linux gate cases, its five archive library tests, and 119 focused benchmark-harness tests. Commit `9d8e84da0` identifies the products and gate coverage. The 84 module tests use the verification XSH binary with native test helpers enabled. The shipping XSH excludes those helpers.
 
 #### Matched shipping products, December 4
 
