@@ -22,6 +22,8 @@ mod coverage;
 mod linux;
 #[path = "runtime/modules.rs"]
 mod modules;
+#[path = "runtime/module_resolution.rs"]
+mod module_resolution;
 #[path = "runtime/os.rs"]
 mod os;
 #[path = "runtime/unix_connect_stream.rs"]

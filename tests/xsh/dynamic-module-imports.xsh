@@ -184,6 +184,64 @@ test test_changed_import_is_prepared_again { |ctx|
   assert reloaded.version() == 2
 }
 
+test test_changed_import_resolution_reloads_even_when_files_match { |ctx|
+  for symbolic in [false, true] {
+    let root = test.temp_dir(ctx, name: "changed-import-resolution")?.resolve()?
+    fp"{root}/entry".mkdir()
+    fp"{root}/far".mkdir()
+    let helper = """##! Shared helper.
+use inner
+## Current value.
+export pure value() -> Int { inner.value() }
+"""
+    fp"{root}/far/helper.xsh".write(helper)
+    fp"{root}/far/alias.xsh".symlink(to: fp"{root}/far/helper.xsh")
+    fp"{root}/far/inner.xsh".write("##! Far.\n## Current value.\nexport pure value() -> Int { 1 }\n")
+    fp"{root}/entry/inner.xsh".write("##! Near.\n## Current value.\nexport pure value() -> Int { 2 }\n")
+    fp"{root}/entry/plugin.xsh".write(f"""##! Plugin.
+use helper
+use alias
+let observed = p"{root}/state".read_text()?
+## Current value.
+export pure value() -> Int {{ helper.value() }}
+## Value captured during initialization.
+export pure captured() -> Str {{ observed }}
+""")
+    fp"{root}/state".write("first")
+    let create_helper = if symbolic {
+      f"p\"{root}/entry/helper.xsh\".symlink(to: p\"{root}/far/helper.xsh\")"
+    } else {
+      f"p\"{root}/entry/helper.xsh\".write(p\"{root}/far/helper.xsh\".read_text()?)"
+    }
+    let source = f"""type Plugin = module {{ export pure value() -> Int; export pure captured() -> Str }}
+let plugin_path = p"{root}/entry/plugin.xsh"
+let old = module.load(plugin_path)?.require(Plugin)?
+print f"{{old.value()}} {{old.captured()}}"
+p"{root}/state".write("second")
+let cached = module.load(plugin_path)?.require(Plugin)?
+print f"{{cached.value()}} {{cached.captured()}}"
+{create_helper}
+let new = module.load(plugin_path)?.require(Plugin)?
+print f"{{new.value()}} {{new.captured()}}"
+print f"{{old.value()}} {{old.captured()}}"
+let saved_helper = p"{root}/far/helper.xsh".read_text()?
+p"{root}/entry/helper.xsh".write("##! Broken.\\n## Current value.\\nexport pure value() -> Int {{ true }}\\n")
+match module.load(plugin_path) {{ Err(_) => print "rejected"; Ok(_) => print "unexpected" }}
+p"{root}/entry/helper.xsh".write(saved_helper)
+"""
+    let module_env = {XSH_MODULE_PATH: fp"{root}/far".display()}
+    let output = test.run_xsh(ctx, source, env: module_env)?
+    assert output.success, output.stderr
+    assert output.stdout == "1 first\n1 first\n2 second\n1 first\nrejected\n", output.stdout
+    let fresh = test.run_xsh(ctx, f"""type Plugin = module {{ export pure value() -> Int; export pure captured() -> Str }}
+let current = module.load(p"{root}/entry/plugin.xsh")?.require(Plugin)?
+print f"{{current.value()}} {{current.captured()}}"
+""", env: module_env)?
+    assert fresh.success, fresh.stderr
+    assert fresh.stdout == "2 second\n", fresh.stdout
+  }
+}
+
 test test_every_reference_form_reaches_its_import { |ctx|
   let root = test.temp_dir(ctx, name: "reference-forms")?
   write_module(root, "shared", REACHING_SHARED)

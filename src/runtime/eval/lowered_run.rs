@@ -1428,7 +1428,7 @@ fn module_load_failure(
 struct PreparedDynamicModule {
     module_roots: Arc<[PathBuf]>,
     entry_source: SourceFile,
-    imported_files: Vec<SourceFile>,
+    import_resolutions: Vec<crate::loader::ImportResolutionSnapshot>,
     export_callable_aliases: FxHashMap<Name, crate::sema::check::StaticCallableAlias>,
     local_schemes: FxHashMap<(Name, CallableKind), Arc<crate::sema::schemes::TypeScheme>>,
     checked_contracts: FxHashMap<(Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract>,
@@ -1472,6 +1472,7 @@ fn lookup_prepared_dynamic_module(
     key: &str,
     module_roots: &Arc<[PathBuf]>,
     entry_bytes: &[u8],
+    reads: &crate::loader::ModuleSourceReads,
 ) -> Option<Arc<PreparedDynamicModule>> {
     let prepared = prepared_dynamic_modules()
         .lock()
@@ -1481,9 +1482,9 @@ fn lookup_prepared_dynamic_module(
     let unchanged = prepared.module_roots == *module_roots
         && prepared.entry_source.text().as_bytes() == entry_bytes
         && prepared
-            .imported_files
+            .import_resolutions
             .iter()
-            .all(|file| std::fs::read(file.name()).is_ok_and(|current| current == file.text().as_bytes()));
+            .all(|resolution| resolution.unchanged(module_roots, reads));
     unchanged.then_some(prepared)
 }
 
@@ -1509,6 +1510,7 @@ fn prepare_dynamic_module(
     span: Span,
     profile: &mut Option<Box<ProfileState>>,
     module: Option<Arc<str>>,
+    reads: &crate::loader::ModuleSourceReads,
 ) -> Result<PreparedDynamicModule, RuntimeError> {
     use crate::loader::entry_source_from_bytes;
 
@@ -1529,11 +1531,11 @@ fn prepare_dynamic_module(
             workspaces
         });
         let workspace = workspaces.entry(Arc::clone(module_roots)).or_default();
-        match workspace.load_entry(display_path, bytes.clone(), module_roots) {
+        match workspace.load_entry(display_path, bytes.clone(), module_roots, reads) {
             Ok(loaded) => loaded,
             Err(_) => {
                 *workspace = Default::default();
-                workspace.load_entry(display_path, bytes, module_roots).unwrap_or_else(|_| unreachable!("fresh workspace cannot be stale"))
+                workspace.load_entry(display_path, bytes, module_roots, reads).unwrap_or_else(|_| unreachable!("fresh workspace cannot be stale"))
             }
         }
     });
@@ -1541,6 +1543,7 @@ fn prepare_dynamic_module(
     let parsed = loaded.parsed;
     let module_source_id = loaded.entry_id;
     let records = loaded.records;
+    let import_resolutions = loaded.import_resolutions;
     if !parsed.diagnostics.is_empty() {
         return Err(module_load_failure(
             "failed to parse",
@@ -1634,10 +1637,6 @@ fn prepare_dynamic_module(
         child.module_roots = Arc::clone(module_roots);
         let harvest = child.lowered_shared_state();
 
-        let imported_files = view.modules().filter(|module| !module.internal).filter_map(|module| {
-            let file = module_sources.get(module.source_id)?;
-            Path::new(file.name()).is_file().then(|| file.clone())
-        }).collect();
         let export_callable_aliases = exported_let_names.iter().filter_map(|&name| {
             program.statement_ids().find_map(|statement| {
                 let crate::syntax::arena::ArenaStmtKind::Export(inner) = program.arena.stmt(statement).kind else { return None; };
@@ -1680,7 +1679,7 @@ fn prepare_dynamic_module(
             checked_contracts,
             module_roots: Arc::clone(module_roots),
             entry_source: module_source.clone(),
-            imported_files,
+            import_resolutions,
             export_callable_aliases,
             qualified_schemes: declarations.function_schemes,
             export_signatures,
@@ -7749,7 +7748,8 @@ impl Evaluator {
             RuntimeError::new("module-load", format!("failed to read module: {error}"))
                 .with_span(span)
         })?;
-        let current = lookup_prepared_dynamic_module(&key, &self.module_roots, &bytes);
+        let reads = crate::loader::ModuleSourceReads::default();
+        let current = lookup_prepared_dynamic_module(&key, &self.module_roots, &bytes, &reads);
         // Loading an unchanged module again returns the same exports without
         // rerunning its initializers; a module whose files changed reloads.
         if let (Some(cached), Some(current)) = (self.module_value_cache.get(&key), &current)
@@ -7770,7 +7770,7 @@ impl Evaluator {
             None => {
                 if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::ModulePrepare, definition: None, call_site: Some(span), module: module.clone(), function_name: None }); }
                 let prepared = prepare_dynamic_module(
-                    &key, &display_path, bytes, &self.module_roots, span, &mut self.profile, module.clone(),
+                    &key, &display_path, bytes, &self.module_roots, span, &mut self.profile, module.clone(), &reads,
                 );
                 self.profile_exit();
                 let prepared = Arc::new(prepared?);

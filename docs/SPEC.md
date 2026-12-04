@@ -1390,8 +1390,9 @@ inferred effects as a set; an entry without a clause is unrestricted and
 accepts any effects. Statically imported modules satisfy contracts directly;
 `module.load` values are checked when `.require(Contract)` runs. Streams are
 not contract members. Loading the same file again returns the same exports
-while the module and its imports are unchanged on disk, and reloads it once
-they change. Previously returned exports keep the code and captured values of
+while the module, the file each of its imports resolves to and their contents
+are unchanged, and reloads it once any of them changes. Previously returned
+exports keep the code and captured values of
 the version that produced them.
 At `.require`, the owning module checks callable values nested in exported
 records, lists, maps and either arm of a `Result` against the full callable
