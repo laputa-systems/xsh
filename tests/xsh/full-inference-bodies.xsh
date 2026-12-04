@@ -1431,6 +1431,20 @@ proc main() [io, error] {
   assert "/run/sock" in output.stdout
 }
 
+test test_generic_pure_result_wraps_the_success_value_after_an_early_error { |ctx|
+  let output = test.run_xsh(
+    ctx,
+    r"""pure choose(flag: Bool, value) { return Err("bad") when flag; value }
+pure choose_block(flag: Bool, value) { if flag { return Err("bad") }; value }
+assert choose(false, 3) is Ok(3)
+assert choose(true, 3) is Err("bad")
+assert choose_block(false, "yes") is Ok("yes")
+assert choose_block(true, "yes") is Err("bad")
+""",
+  )?
+  assert output.success, output.stderr
+}
+
 test test_generic_record_constructor_accepts_an_optional_list_default { |ctx|
   let output = test.run_xsh(
     ctx,
