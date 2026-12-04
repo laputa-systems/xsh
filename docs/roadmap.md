@@ -346,11 +346,18 @@ The fixed binaries are pinned by SHA-256 in the commit message. The complete sam
 
 ### December 4 compression baseline
 
-The pinned XSH `0ec743be8` distribution and Bun 1.4.6 completed the five-file gzip and zstd corpus on CPU 12. Both host readiness checks passed. Each row has one warmup, seven alternating process pairs, three RSS samples, and independent decode and header validation. The benchmark selects levels on the three tuning files, then evaluates the two held-out files. The full samples, headers, frame identities, budgets, and per-row report are in the commit message.
+The pinned XSH `0ec743be8` distribution and Bun 1.4.6 completed the five-file gzip and zstd corpus on CPU 12. Both host readiness checks passed. Each row has one warmup, seven alternating process pairs, three RSS samples, and independent decode and header validation. The benchmark selects levels on the three tuning files, then evaluates the two held-out files. Commit `f7667fc78` includes the per-file table, every raw sample, effective headers and the command to restore them.
 
 Both products selected gzip level 6 and zstd level 1. Gzip level 1 exceeded the size budget for both products on the tiny recipe and Mesa tar, and for XSH on mixed logs. Every selected level met the budgets on both held-out files.
 
 The largest XSH wall-time loss was Mesa tar gzip level 9: 66.639 ms versus Bun’s 48.336 ms, with a paired median ratio of 1.379 and range 1.352–1.448. This is not the selected level. On mixed logs, six repeated gzip level 6 file compressions took 54.879 ms versus 43.581 ms, with paired median ratio 1.268 and range 1.200–1.306. The median warm operation took 8.406 ms versus 4.930 ms. On the held-out already-compressed Mesa bundle, gzip level 6 took 24.680 ms versus 20.718 ms, with paired median ratio 1.217 and range 1.146–1.285. These losses identify gzip backend and repeated-operation work for investigation.
+
+Expanding the gzip sweep to levels 4 and 5 selected XSH level 5 and Bun level 4 under the same 105% reference-size budget plus 32 bytes per file. Both choices met the two held-out budgets. The timing windows were busy. In a separate replay of published package contents, XSH gzip 5 used 14% less CPU for CMake and 17.5% less for XSH at 0.23% and 0.29% more bytes. Level 6 alone met the Mesa publication experiment’s zero-growth criterion among the faster candidates. Level 5 changes Laputa’s encoding fingerprint and hence every payload key. The global and PM defaults stay at 6. Commit `97713ec32` contains both ledgers, reproducible commands and the independently checked tar metadata.
+
+The shared archive backend probe measures compressor setup, first and warmed operations separately. Reused zstd encoder contexts grew from 5,280 bytes to 1.37, 3.66, 5.50 and 15.46 MB at levels 1, 3, 6 and 9. Keeping a high-level context resident carries a material per-worker cost. The gzip decoder kept its 64 KiB buffer after 8 KiB helped the tiny case but cost 18–24% on large inputs. A native zlib-ng 2.3.3 experiment produced byte-identical gzip for all 15 fixture/level combinations, left mixed logs at 300,716 bytes and increased warm Mesa gzip-9 time by 6.7%. Both experiments ran on a busy host. The shared backend and CLI still enforce checksums, multi-member gzip and atomic publication. The [backend driver](../crates/xsh-archive/examples/README.md) gives the build, reproduction and raw-data commands.
+
+The distinct-image catalog experiment reused 79 imported functions across 14 verified prefix matches in each full workload. Catalog and world still prepared and initialized all 105 recipes. Catalog retired 0.094% fewer instructions and world 0.248% fewer, while both allocated 3.40 MB more and grew peak live memory by 0.984 MB. XSH retains the existing preparation path for these dynamic modules.
+
 
 ### Execution order on resume
 
