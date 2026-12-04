@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 219
+Next: 220
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,14 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-219 · P3 · exec through PATH reports the resolved path as the command name on macOS
+
+- **Area:** Runtime process
+- **Where:** `tests/xsh/stdlib/unix_process.xsh` (`test_unix_exec_preserves_the_command_name_from_path`) and the exec path it covers
+- **Problem:** On macOS arm64 at master `8548e280d`, the test fails with `left: "/bin/sh"`, `right: "sh"` (exit 1): exec of a bare command name found on PATH passes the resolved path as argv[0] instead of the name. Observed under `cargo dev gate src/modules/fs.rs` while landing XSH-215; the failure is the same with and without that change. Linux not checked.
+- **Recommendation:** Run the single test on macOS to confirm, then make PATH-resolved exec keep the caller's argv[0] on Darwin, or record why the test's expectation is Linux-only.
+- **Fix with:** root-cause
 
 ### XSH-218 · P4 · The archive interop test assumes umask 022
 
