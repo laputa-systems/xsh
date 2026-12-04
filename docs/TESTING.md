@@ -44,6 +44,18 @@ from the fixed release were 1.169×, 1.203×, and 1.461×.
 The archived reports retain the pre-rewrite XSH commit IDs. Their fixed
 baseline `b3f867c5d` and candidate `a005e65f5` correspond to `bc6a40dacc`
 and `f6f7eb167b` in the current history. Their source trees are unchanged.
+The archived replay checks the original IDs and cannot use the rewritten
+history directly. On the host that performed the rewrite, the sibling bare
+repository `../xsh-before-author-rewrite.git` retains the original objects.
+To replay there, create the historical harness checkout below and use it as
+`xsh_root` in the archived `REPLAY.md`. A fresh clone needs access to that
+backup to run the unchanged replay; rendering the archived report does not.
+
+```sh
+printf '\n.work/\n' >> ../xsh-before-author-rewrite.git/info/exclude
+git --git-dir=../xsh-before-author-rewrite.git worktree add --detach \
+  "$PWD/.work/wt/shipping-replay-history" 9cbb5c862e3201434d41f804906d3182944f833c
+```
 
 The report gives wall and CPU medians and ranges from 101 timed repetitions
 for startup and help and seven for the other workloads. It includes the first
