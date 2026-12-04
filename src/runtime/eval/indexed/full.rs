@@ -1552,6 +1552,14 @@ struct PreparedInvocationLayouts {
     arguments: Vec<Arc<crate::sema::arguments::StaticArgumentBinding>>,
     guards: BTreeMap<crate::sema::guarded_requirements::GuardScopeId, Option<PreparedInvocationBindings>>,
     guard_calls: Vec<PreparedGuardCall>,
+    methods: Option<PreparedMethodBindings>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PreparedMethodBindings {
+    owner: schemes::FullSchemeId,
+    scope: Option<crate::sema::guarded_requirements::GuardScopeId>,
+    bindings: IrRange,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2048,6 +2056,9 @@ impl FullProgram {
         let substitution = Arc::new(substitution);
         let scheme = self.store.scheme(id)?;
         let mut layouts = self.invocation_layouts(instance.application_bindings, caller, &mut budget)?;
+        if source != PreparedCallSource::External {
+            layouts.methods = Some(PreparedMethodBindings { owner: id, scope: None, bindings: instance.method_bindings });
+        }
         layouts.guard_calls = if self.store.call_guard_bindings.get(instance.guard_call_bindings.bounds(self.store.call_guard_bindings.len()).ok_or_else(|| IrVerifyError::new("prepared guard call bindings are invalid"))?).is_some_and(|bindings| bindings.contains(&guard_schemes::FullGuardBinding::Recursive)) {
             self.reuse_own_guard_calls(id, scheme.guard_calls, &substitution, enclosing.ok_or_else(|| IrVerifyError::new("prepared recursive guard call has no enclosing invocation"))?, &mut budget)?
         } else {
@@ -2130,7 +2141,7 @@ impl FullProgram {
             };
             guards.insert(id, packet);
         }
-        let result = PreparedInvocationBindings { substitution, layouts: Arc::new(PreparedInvocationLayouts { arguments: prepared.layouts.arguments.clone(), guards, guard_calls }) };
+        let result = PreparedInvocationBindings { substitution, layouts: Arc::new(PreparedInvocationLayouts { arguments: prepared.layouts.arguments.clone(), guards, guard_calls, methods: None }) };
         completed.insert(key, result.clone());
         Ok(result)
     }
@@ -2222,6 +2233,9 @@ impl FullProgram {
         };
         let substitution = Arc::new(verify_schemes::instantiate_guard_invocation(&self.store, owner, &guard, &arguments, &caller.substitution, parent, budget)?);
         let mut layouts = self.invocation_layouts(arguments.application_bindings, caller, budget)?;
+        if source != PreparedCallSource::External {
+            layouts.methods = Some(PreparedMethodBindings { owner, scope: substitution.prepared_guard(), bindings: arguments.method_bindings });
+        }
         layouts.guard_calls = self.prepare_guard_calls(guard.guard_calls, arguments.guard_call_bindings, Arc::clone(&substitution), caller, source, budget)?;
         let packet = PreparedInvocationBindings { substitution, layouts: Arc::new(layouts) };
         Ok(Some((packet, Some(arguments))))
@@ -2337,7 +2351,7 @@ impl FullProgram {
             };
             layouts.push(layout);
         }
-        Ok(PreparedInvocationLayouts { arguments: layouts, guards: BTreeMap::new(), guard_calls: Vec::new() })
+        Ok(PreparedInvocationLayouts { arguments: layouts, guards: BTreeMap::new(), guard_calls: Vec::new(), methods: None })
     }
 
     pub(in crate::runtime::eval) fn normalizes_result_error_payload(
@@ -7246,6 +7260,16 @@ impl<'p> FullExecution<'p> {
             return Err(IrVerifyError::new("generic method fact has an invalid kind"));
         };
         let invocation = self.program().invocation_at(self.owner, instruction, invocation)?;
+        if let Some(evidence) = invocation.layouts.methods
+            && invocation.substitution.owns_prepared_scope(evidence.owner, evidence.scope)
+            && evidence.owner == scheme_id
+        {
+            let range = evidence.bindings.bounds(self.store().call_method_bindings.len())
+                .ok_or_else(|| IrVerifyError::new("prepared method binding range is invalid"))?;
+            let binding = self.store().call_method_bindings[range].get(ordinal as usize)
+                .ok_or_else(|| IrVerifyError::new("prepared method binding ordinal is invalid"))?;
+            if let schemes::FullMethodBinding::Selected(method) = binding { return Ok(Some(*method)); }
+        }
         let (_, _, pack) = self.store().requirement_pack_at(self.owner, instruction)?.ok_or_else(|| IrVerifyError::new("generic method has no prepared owner"))?;
         let method_range = pack.methods.bounds(self.store().scheme_methods.len())
             .ok_or_else(|| IrVerifyError::new("generic method range is invalid"))?;

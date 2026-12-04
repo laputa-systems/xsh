@@ -4027,7 +4027,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if program.has_invocation(instruction) {
             resolved.applications = self.calls[index].instantiate_call(instruction, resolved.index, span)?;
         }
-        self.push_resolved_target(index, resolved, values, span, next)
+        self.push_resolved_target(index, resolved, values, None, span, next)
     }
 
     fn push_resolved_external(
@@ -4039,7 +4039,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
         let resolved = self.resolve_active_external(index, qualified, span)?;
-        self.push_resolved_target(index, resolved, values, span, next)
+        self.push_resolved_target(index, resolved, values, None, span, next)
     }
 
     fn publish_caller_bindings(
@@ -4086,12 +4086,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         index: usize,
         resolved: ResolvedCall<'p>,
         mut values: Vec<LoweredValue>,
+        slots: Option<Vec<LoweredValue>>,
         span: Span,
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
         self.retain_cross_program_arguments(index, &resolved, &mut values, span)?;
         self.publish_caller_bindings(index, span)?;
         if resolved.kind == CallableKind::Stream {
+            if let Some(slots) = slots { self.evaluator.recycle_lowered_slots(slots); }
             let program = resolved
                 .program
                 .dispatch_arc(self.evaluator.indexed_program.as_ref())
@@ -4114,7 +4116,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.push_value(index, FrameValue::Value(value), next);
             return Ok(());
         }
-        self.push_call_in_owner(index, resolved, values, span, Some(next))
+        self.push_call_in_owner(index, resolved, values, slots, span, Some(next))
     }
 
     fn retain_cross_program_arguments(
@@ -4421,8 +4423,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.arrange_application_arguments(&resolved, values, group_ends, &layout, span)?
         } else { values };
         self.retain_cross_program_arguments(index, &resolved, &mut values, span)?;
-        self.evaluator.validate_prepared_arguments(resolved.program.program(), resolved.index, &resolved.applications, &values, span)?;
-        self.push_resolved_target(index, resolved, values, span, next)
+        let slots = self.evaluator.bind_and_validate_prepared_arguments(resolved.program.program(), resolved.index, &resolved.applications, &values, span)?;
+        self.push_resolved_target(index, resolved, values, slots, span, next)
     }
 
     fn argument_default_for_target(&self, target: &ResolvedCall<'_>, slot: usize, span: Span) -> Result<LoweredValue, RuntimeError> {
@@ -4509,6 +4511,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         caller_index: usize,
         resolved: ResolvedCall<'p>,
         values: Vec<LoweredValue>,
+        slots: Option<Vec<LoweredValue>>,
         call_span: Span,
         return_to: Option<FrameContinuation>,
     ) -> Result<(), RuntimeError> {
@@ -4524,7 +4527,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .function_view_at(resolved.index)
             .ok_or_else(|| RuntimeError::new("unresolved-lowered-call", resolved.function.display_name()).with_span(call_span))?;
         let header = view.header().map_err(|error| indexed_error(error, call_span))?;
-        let slots = self.evaluator.bind_lowered_values_owned(&header, values, call_span)?;
+        let slots = match slots { Some(slots) => slots, None => self.evaluator.bind_lowered_values_owned(&header, values, call_span)? };
         let execution = FullExecution::for_function(resolved.program.clone(), resolved.index)
             .map_err(|error| indexed_error(error, call_span))?;
         self.push_call_with_header(
@@ -10086,17 +10089,20 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             && resolved.program.program().function_requires_invocation(resolved.index).map_err(|error| indexed_error(error, span))?
         { return Err(RuntimeError::new("indexed-ir", "generic callable has no checked invocation instance").with_span(span)); }
         self.retain_cross_program_arguments(index, &resolved, &mut call_values, span)?;
-        self.evaluator.validate_prepared_arguments(resolved.program.program(), resolved.index, &resolved.applications, &call_values, span)?;
+        let slots = self.evaluator.bind_and_validate_prepared_arguments(resolved.program.program(), resolved.index, &resolved.applications, &call_values, span)?;
         let program = resolved.program.dispatch_arc(self.evaluator.indexed_program.as_ref())
             .ok_or_else(|| RuntimeError::new("indexed-ir", "cache target lost its executable program owner").with_span(span))?;
         let key = super::super::module_utils::UtilsCacheKey::new(program, resolved.index, resolved.applications.clone(), encoded);
         if let Some(value) = self.evaluator.utils_cache.get(&key) {
-            return Evaluator::lowered_utils_cache_value(value, span).map(|value| Some((value, next)));
+            let result = Evaluator::lowered_utils_cache_value(value, span).map(|value| Some((value, next)));
+            if let Some(slots) = slots { self.evaluator.recycle_lowered_slots(slots); }
+            return result;
         }
         self.push_resolved_target(
             index,
             resolved,
             call_values,
+            slots,
             span,
             FrameContinuation::UtilsCacheResult(Box::new(UtilsCacheResultState {
                 key,
