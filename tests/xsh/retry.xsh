@@ -117,6 +117,20 @@ assert iterations == 2
   assert output.success, output.stderr
 }
 
+test test_delay_free_retry_reads_a_guarded_binding_before_mutating_it { |ctx|
+  test.expect(ctx, r"""var cur: Int? = 1
+if cur != null {
+  let saved = retry [] {
+    let old = cur
+    cur = null
+    old
+  }?
+  assert saved == 1
+  assert cur == null
+}
+""", status: 0)?
+}
+
 test test_retry_return_keeps_the_enclosing_procedure_target { |ctx|
   let output = test.expect(
     ctx,

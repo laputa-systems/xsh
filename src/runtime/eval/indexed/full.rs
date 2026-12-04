@@ -2376,13 +2376,7 @@ impl FullProgram {
                     && self.store.semantic.is_generic_error_result(signature_return)?)
             }
             FullCallableContract::Scheme(scheme_id) => {
-                if !metadata.defaulted_proc_return() {
-                    return Ok(false);
-                }
                 let scheme = self.store.scheme(scheme_id)?;
-                if scheme.callable_kind != crate::sema::types::CallableKind::Proc || scheme.explicit_return {
-                    return Err(IrVerifyError::new("defaulted Proc return metadata disagrees with its scheme"));
-                }
                 instantiated_scheme_return_has_generic_error_result(
                     &self.store,
                     scheme.return_type,
@@ -12061,7 +12055,9 @@ impl<'a> FullDecoder<'a> {
     }
 
     fn checked_keyed_index_type(base_type: Type, key: Option<&str>) -> Result<Type, IrVerifyError> {
-        if base_type.unvalidated() == &Type::ErasedRecord {
+        if base_type.unvalidated() == &Type::ErasedRecord
+            || matches!(base_type.unvalidated(), Type::Record(_)) && key.is_none()
+        {
             return Ok(Type::Any);
         }
         if matches!(base_type.unvalidated(), Type::Record(_) | Type::Module(_)) {
@@ -16466,8 +16462,13 @@ impl<'a> FullDecoder<'a> {
             | FullTag::StmtWhileBool
             | FullTag::StmtPatternWhile
             | FullTag::StmtLoop
-            | FullTag::ExprLoop
-            | FullTag::ExprRetry => return Ok(true),
+            | FullTag::ExprLoop => return Ok(true),
+            FullTag::ExprRetry => {
+                let schema::ExprView::Retry { delays, .. } = self.expression_view(loop_instruction)? else {
+                    unreachable!("retry expression tag and generated view disagree");
+                };
+                return Ok(delays.len() != 0);
+            }
             _ => return Ok(false),
         };
         Ok(!self.checked_instruction_is_in_roots(child, &[source], charge)?)
