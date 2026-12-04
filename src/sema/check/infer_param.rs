@@ -2,6 +2,9 @@ use super::{Checker, Type};
 use crate::diagnostic::DiagnosticCode;
 use crate::syntax::arena::{ArenaFunctionDef, ArenaProgram, ArenaStmtKind, StmtId};
 
+pub(super) const UNANCHORED_DEFAULT: &str =
+    "default does not establish a concrete parameter type; declare an annotation (including in cyclic declaration dependencies)";
+
 impl Checker {
     pub(super) fn infer_default_parameter_types(
         &mut self,
@@ -198,7 +201,7 @@ impl Checker {
             Type::Unknown
         } else {
             if self.inferred_returns.is_none() {
-                self.error(span, "default does not establish a concrete parameter type; declare an annotation (including in cyclic declaration dependencies)", DiagnosticCode::CheckInferParam);
+                self.error(span, UNANCHORED_DEFAULT, DiagnosticCode::CheckInferParam);
             }
             Type::Invalid
         }
