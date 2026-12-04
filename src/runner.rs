@@ -3,7 +3,7 @@ use crate::diagnostic::{DiagnosticRenderer, Severity};
 use crate::execution::script::{RunOptions, ScriptOutput, XSH_COVERAGE_TRACE_DIR};
 use crate::loader::{
     EntrySource, entry_source_from_bytes, parse_load_check_entry_source_with_token_table,
-    parse_load_entry_source_arena_only,
+    EntryScope, load_entry_for_run, parse_load_entry_source_arena_only,
 };
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
 use crate::runtime::eval::{CliLowering, Evaluator};
@@ -659,29 +659,32 @@ fn prepare_entry_source(
         stdout: Vec::new(),
         stderr: text_bytes(format!("xsh: {message}\n")),
     }))?;
-    if options.args.last().and_then(|last| last.to_str()).is_some_and(crate::modules::cli::is_help_word) {
-        let parsed = observe_phase_time(
-            phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
-            || {
-                let source = entry_source.sources.get(source_id)?.text();
-                let mut parsed = crate::syntax::parser::Parser::parse_source_arena_only(source_id, source);
-                (parsed.diagnostics.is_empty() && parsed.arena.retain_local_cli_declarations(source)).then_some(parsed)
-            },
-        );
-        if let Some(parsed) = parsed
-            && let Ok(prepared) = prepare_parsed_entry(
-                options, entry_source.sources.clone(), source_id, parsed, module_roots.clone(), phase_times.as_deref_mut(), cli_lowering,
-            )
-            && prepared.plan.has_explicit_help_request(&script_command_name(&options.script))
-        {
-            parsed_entry();
-            return Ok(prepared);
-        }
-    }
-    let (sources, parsed) = observe_phase_time(
+    let requested = if options.args.last().and_then(|last| last.to_str()).is_some_and(crate::modules::cli::is_help_word) {
+        EntryScope::LocalCli
+    } else {
+        EntryScope::Complete
+    };
+    let (sources, parsed, scope) = observe_phase_time(
         phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
-        || parse_load_entry_source_arena_only(&options.script, entry_source, module_roots.clone()),
+        || load_entry_for_run(&options.script, entry_source, module_roots.clone(), requested),
     );
+    let (sources, parsed) = match scope {
+        EntryScope::Complete => (sources, parsed),
+        EntryScope::LocalCli => {
+            if let Ok(prepared) = prepare_parsed_entry(
+                options, sources.clone(), source_id, parsed, module_roots.clone(), phase_times.as_deref_mut(), cli_lowering,
+            ) && prepared.plan.has_explicit_help_request(&script_command_name(&options.script)) {
+                parsed_entry();
+                return Ok(prepared);
+            }
+            observe_phase_time(
+                phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
+                || parse_load_entry_source_arena_only(&options.script, EntrySource {
+                    sources, source_id, diagnostics: Vec::new(),
+                }, module_roots.clone()),
+            )
+        }
+    };
     if !parsed.diagnostics.is_empty() {
         return Err(diagnostic_attempt(sources, source_id, module_roots));
     }
