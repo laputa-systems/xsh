@@ -137,6 +137,8 @@ Together, the sparse schema visit and the verified expression type tag reduced 2
 
 A shared immutable representation for lowered regex values removed 229,378 allocations and 9.52 MB of allocation traffic from the fixed 9.63 MB text pipeline, with no meaningful execution-peak change. On five paired verification-product runs after the first, it reduced retired instructions by 0.67% on the original pipeline and 0.60% on a different regex and input; a line-only control also fell 0.36%. Busy-host CPU ratios did not establish a latency improvement. Exact outputs and nine native regex tests passed. The candidate is not shipped; regex engine and capture work remain the larger opportunity. After anchored restart suppression, a literal-prefix rejection prototype reduced standalone capture instructions by 5.56% on the registered pipeline and 2.49% on held-out input. The result fell short of the 10% feasibility threshold, so the engine keeps the existing search.
 
+The combined regex, selected CLI and runtime changes at `86b37e60a` passed all 23 selected Linux verification gates; the qualification commit retains product identities, case counts and the earlier bridge failure context.
+
 #### Matched shipping products, December 4
 
 Three pinned Linux musl distributions ran in rotating order on CPU 12 with warm filesystem pages, fresh processes and no persistent prepared-program cache. The fixed baseline was `b3f867c5d`, the preceding distribution `34d3415f9`, and the candidate `c2413f88d`. Laputa was `caabb670`. All 13 ordinary workload oracles passed on every repetition, including the complete plan digest. All 39 paired-product/workload memory reports passed. The host was busy. Small differences between adjacent releases remain inconclusive.
