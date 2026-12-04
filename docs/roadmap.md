@@ -371,17 +371,20 @@ A separate four-worker experiment loaded the 92 package recipes concurrently. Ac
 
 <a id="dynamic-import-cache-identity"></a>
 
-The dynamic import cache can reuse stale exports when a new, higher-priority
-import has identical bytes but its relative imports resolve differently.
-Commit `42f8e798a` adds the native reproducer in
-`tests/xsh/dynamic-module-imports.xsh`. Its proposed revalidation consumed a
-newly selected FIFO twice with one writer. A follow-up preserved the usual
-single read but associated consumed bytes with the wrong FIFO when the path
-was replaced during the read. The replacement returned the first value twice.
-The local research snapshot `09af9352d` retains the host regression in
-`tests/runtime/module_resolution.rs`. It also records unresolved ordering,
-inode reuse and permission cases. The shipped cache still needs a design that
-checks regular import resolution while preserving observable stream reads.
+The dynamic import cache now revalidates import resolution before reuse
+(`c05754ced`). A prepared module records each import edge: importer, `use`
+path, selected candidate, the identity of the descriptor actually read and the
+bytes of a regular source. Lookup replays the candidate search with metadata
+only: earlier candidates must still be absent, regular sources must read to the
+same bytes, and non-regular sources must keep their identity without being
+opened. One per-load read memo serves lookup, preparation and the workspace
+stale retry, so a one-writer FIFO is read once and bytes are never attributed
+to a replacement installed during the read. `tests/runtime/module_resolution.rs`
+covers cold, cached, stale, hot, nested, replaced and recreated FIFOs, fallback
+after deletion and an unreadable preferred candidate;
+`tests/xsh/dynamic-module-imports.xsh` covers identical bytes with different
+relative imports through a copy and a symlink. Preparation reuse may be
+extended on top of this identity.
 
 ### December 4 integrated primary window
 
