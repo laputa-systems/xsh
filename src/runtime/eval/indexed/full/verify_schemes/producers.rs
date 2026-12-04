@@ -5477,7 +5477,7 @@ impl<'a> ProducerProof<'a> {
                 }
                 schema::ExprView::EmptyMap => {}
                 schema::ExprView::ModuleCall { .. } => {
-                    total.opaque = true;
+                    has_contract_source = true;
                 }
                 _ => return Err(IrVerifyError::new(format!("ground callable has no resolved lexical function identity for {:?}", self.store.tags[instruction]))),
             }

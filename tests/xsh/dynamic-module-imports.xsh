@@ -401,3 +401,29 @@ let _ = collect(args[0])?
   assert output.status == 3, output.stderr
   assert "item failed" in output.stderr, output.stderr
 }
+
+test test_dynamic_proc_result_supports_assertions { |ctx|
+  let root = test.temp_dir(ctx, name: "dynamic-proc-assert")?
+  let plugin_path = fp"{root}/plugin.xsh"
+  plugin_path.write("""##! Plugin.
+proc callback(value) [time] {
+  let _ = time.now()
+  return Ok(value)
+}
+## The callbacks.
+export let callbacks = {run: callback}
+""")
+  let output = test.expect(ctx, """type Callbacks = {run: proc(value: Str) -> Result[Str, Error]}
+type WrongCallbacks = {run: proc(value: Str, extra: Int) -> Result[Str, Error]}
+type Plugin = module { export let callbacks: Callbacks }
+type WrongPlugin = module { export let callbacks: WrongCallbacks }
+let raw = module.load(Path(args[0]))?
+match raw.require(WrongPlugin) { Err(error) => assert error is MismatchedExport; Ok(_) => assert false }
+let plugin = raw.require(Plugin)?
+let result = plugin.callbacks.run("ok")?
+assert result == "ok"
+assert result != "bad"
+print $result
+""", status: 0, args: [plugin_path.display()], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "ok\n", output.stdout
+}
