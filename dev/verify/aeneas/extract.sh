@@ -28,7 +28,8 @@ release=nightly-2026.11.09-5a392f4
 archive=aeneas-linux-x86_64.tar.gz
 archive_sha256=54982f0f6bb8ec7080ef9d2a23932aebe6e3c032f32015963bbccc43103f723a
 charon_version='0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)'
-image=xsh-aeneas-extract:nightly-2026-09-17
+image=xsh-aeneas-extract:nightly-2026-09-17-musl
+platform=linux/amd64
 installed=$here/lean/XshImpl/XshArithSlice.lean
 
 exclude_path=$(git -C "$repo" rev-parse --git-path info/exclude)
@@ -39,30 +40,30 @@ if [ ! -x "$work/release/aeneas" ]; then
   curl -fsSL -o "$work/$archive" \
     "https://github.com/AeneasVerif/aeneas/releases/download/$release/$archive"
   printf '%s  %s\n' "$archive_sha256" "$work/$archive" | sha256sum -c - >/dev/null
-  tar -xzf "$work/$archive" -C "$work/release" aeneas charon charon-driver
+  tar -xzf "$work/$archive" -C "$work/release" aeneas
 fi
-aeneas_version=$("$work/release/aeneas" -version)
-[ "$aeneas_version" = "aeneas $release" ]
 
-docker build -q -t "$image" -f "$here/extract.Dockerfile" "$work/context" >/dev/null
+docker build -q --platform "$platform" -t "$image" -f "$here/extract.Dockerfile" "$work/context" >/dev/null
 in_image() {
-  docker run --rm -u "$uid:$gid" -e HOME=/tmp \
+  docker run --rm --platform "$platform" -u "$uid:$gid" -e HOME=/tmp \
     -e CARGO_TARGET_DIR="$work/target" -v "$repo:$repo" \
     -w "$here/slice" "$image" "$@"
 }
 uid=$(id -u)
 gid=$(id -g)
-charon_version_output=$(in_image "$work/release/charon" version)
+charon_version_output=$(in_image charon version)
 [ "$charon_version_output" = "$charon_version" ]
+aeneas_version=$(in_image "$work/release/aeneas" -version)
+[ "$aeneas_version" = "aeneas $release" ]
 
 rm -rf "$work/out"
 mkdir -p "$work/out/lean"
-in_image "$work/release/charon" cargo --preset=aeneas --sysroot default \
+in_image charon cargo --preset=aeneas --sysroot default \
   --start-from 'crate::arith' --start-from 'crate::duration' \
   --include 'core::convert::num::{impl core::convert::TryFrom<_> for _}' \
   --include 'core::num::error::TryFromIntError' \
   --dest-file "$work/out/xsh_arith_slice.llbc" -- --locked --quiet
-"$work/release/aeneas" -backend lean -dest "$work/out/lean" -abort-on-error \
+in_image "$work/release/aeneas" -backend lean -dest "$work/out/lean" -abort-on-error \
   -no-progress-bar "$work/out/xsh_arith_slice.llbc" >"$work/out/aeneas.log"
 
 generated=$work/out/lean/XshArithSlice.lean

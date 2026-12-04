@@ -16823,11 +16823,11 @@
         },
         {
           "path": "dev/verify/aeneas/extract.Dockerfile",
-          "sha256": "6ca80769276a7b96a9155690063480a6be30b47820fff1077181845ebd4199b3"
+          "sha256": "db1765bbd74187f53826c6b6a2326733b7be6ca1fb7c115ba977b404b5026ef2"
         },
         {
           "path": "dev/verify/aeneas/extract.sh",
-          "sha256": "d935147f4512aa498c9ecd0483387411238d9c230f5f56bda6280da5094b4790"
+          "sha256": "a8344469ae92ee1947a0a96791bd195ad2647ebf1994e0f9ff38fe15e9ad2c94"
         },
         {
           "path": "dev/verify/aeneas/lean/.gitignore",
@@ -16871,7 +16871,7 @@
         },
         {
           "path": "dev/verify/aeneas/mutant.sh",
-          "sha256": "16e79039691f47e57bc538076b2b0e0efb985490836ffe466d9fb11723df6671"
+          "sha256": "fa3527a89b9050c43d51c2e5b6d004648e4024569305bceae221a029f2b576e5"
         },
         {
           "path": "dev/verify/aeneas/mutate.py",
@@ -16949,7 +16949,7 @@
         ]
       },
       "assumptions": [
-        "rustc nightly-2026-09-17 (1.100.0-nightly 923c95cdf, host x86_64-unknown-linux-gnu, debian:trixie extraction image) lowers the slice to MIR with the same meaning that the production compiler nightly-2026-11-09 gives the same source; the slice compiles src/arith.rs and src/duration.rs verbatim and a build-checked verbatim copy of the BinaryOp declaration",
+        "rustc nightly-2026-09-17 (1.100.0-nightly 923c95cdf, host x86_64-unknown-linux-musl, Alpine 3.24 extraction image) lowers the slice to MIR with the same meaning that the production compiler nightly-2026-11-09 gives the same source; the slice compiles src/arith.rs and src/duration.rs verbatim and a build-checked verbatim copy of the BinaryOp declaration",
         "Charon 0.1.315 at 454586e9 translates that MIR to LLBC, and Aeneas nightly-2026.11.09-5a392f4 translates the LLBC to the Lean definitions, without changing their meaning",
         "the Aeneas Lean library at the laputa-systems fork commit 6d7c51a5 (upstream 5a392f4b80a4 plus a fix of the signed remainder model) models the Rust operations the translation calls: I64 checked_add, checked_sub, checked_mul, checked_div and checked_rem, U64 checked_add, checked_sub and checked_mul, unsigned /, Option::ok_or, Result::map_err, the ? operator (Try::branch and FromResidual) and the as casts between i64 and u64; upstream's IScalar.rem answered 0 for MIN % -1, where Rust panics and checked_rem returns None, and the fork makes it fail with integerOverflow as IScalar.div does",
         "the Lean 4.35.0 kernel, the bundled leanchecker, and the axioms propext, Quot.sound and Classical.choice"
@@ -17071,11 +17071,11 @@
         },
         {
           "path": "dev/verify/aeneas/extract.Dockerfile",
-          "sha256": "6ca80769276a7b96a9155690063480a6be30b47820fff1077181845ebd4199b3"
+          "sha256": "db1765bbd74187f53826c6b6a2326733b7be6ca1fb7c115ba977b404b5026ef2"
         },
         {
           "path": "dev/verify/aeneas/extract.sh",
-          "sha256": "d935147f4512aa498c9ecd0483387411238d9c230f5f56bda6280da5094b4790"
+          "sha256": "a8344469ae92ee1947a0a96791bd195ad2647ebf1994e0f9ff38fe15e9ad2c94"
         },
         {
           "path": "dev/verify/aeneas/lean/.gitignore",
@@ -17119,7 +17119,7 @@
         },
         {
           "path": "dev/verify/aeneas/mutant.sh",
-          "sha256": "16e79039691f47e57bc538076b2b0e0efb985490836ffe466d9fb11723df6671"
+          "sha256": "fa3527a89b9050c43d51c2e5b6d004648e4024569305bceae221a029f2b576e5"
         },
         {
           "path": "dev/verify/aeneas/mutate.py",
@@ -17197,7 +17197,7 @@
         ]
       },
       "assumptions": [
-        "rustc nightly-2026-09-17 (1.100.0-nightly 923c95cdf, host x86_64-unknown-linux-gnu, debian:trixie extraction image) lowers the slice to MIR with the same meaning that the production compiler nightly-2026-11-09 gives the same source; the slice compiles src/arith.rs and src/duration.rs verbatim and a build-checked verbatim copy of the BinaryOp declaration",
+        "rustc nightly-2026-09-17 (1.100.0-nightly 923c95cdf, host x86_64-unknown-linux-musl, Alpine 3.24 extraction image) lowers the slice to MIR with the same meaning that the production compiler nightly-2026-11-09 gives the same source; the slice compiles src/arith.rs and src/duration.rs verbatim and a build-checked verbatim copy of the BinaryOp declaration",
         "Charon 0.1.315 at 454586e9 translates that MIR to LLBC, and Aeneas nightly-2026.11.09-5a392f4 translates the LLBC to the Lean definitions, without changing their meaning",
         "the Aeneas Lean library at the laputa-systems fork commit 6d7c51a5 (upstream 5a392f4b80a4 plus a fix of the signed remainder model) models the Rust operations the translation calls: I64 checked_add, checked_sub, checked_mul, checked_div and checked_rem, U64 checked_add, checked_sub and checked_mul, unsigned /, Option::ok_or, Result::map_err, the ? operator (Try::branch and FromResidual) and the as casts between i64 and u64; upstream's IScalar.rem answered 0 for MIN % -1, where Rust panics and checked_rem returns None, and the fork makes it fail with integerOverflow as IScalar.div does",
         "the Lean 4.35.0 kernel, the bundled leanchecker, and the axioms propext, Quot.sound and Classical.choice",
