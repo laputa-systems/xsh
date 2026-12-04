@@ -21,3 +21,37 @@ python3 -B -m dev.performance.compression.shootout \
 The report records executable and adapter hashes, fixture and compressed-stream identities, the selected levels, frame settings, output bytes, first/warm timings and dedicated RSS. A failed command, oracle or readiness check leaves the run without a completion record. The [adapter contracts](OPERATIONS.md) describe framing, checksums, publication and supported modes. Brotli has no production XSH operation in this family.
 
 Render the per-file results table with `python3 -B -m dev.performance.compression.report "$RESULT"`. Absolute startup and throughput from different architectures require separate windows.
+
+## Measure gzip levels 4 and 5
+
+Use the same binaries, core checkout and corpus to compare the explicit gzip levels 1, 4, 5, 6 and 9. This run uses the registered streaming cases to select a level for each product, then measures both selected levels and level 6 on the two holdouts.
+
+```sh
+taskset -c "$CPU" python3 -B -m dev.performance.compression.gzip_levels \
+  --xsh "$XSH" --xsh-source "$XSH_SOURCE" --xsh-revision "$XSH_REV" --xsh-sha256 "$XSH_SHA" \
+  --bun "$BUN" --bun-sha256 "$BUN_SHA" --laputa "$LAPUTA" --cpu "$CPU" \
+  --out "$RESULT" --lock "$WINDOW_LOCK"
+```
+
+Add `--parity-only` to validate all explicit levels on every fixture without timing. Timed runs start after the full parity pass. A `completion` row qualifies the timings after all samples pass validation and both readiness checks pass.
+
+The archived diagnostic sweep records 339 stream observations and control rows. The 105% reference-size budget plus 32 bytes governs this stream selection. The separate Laputa publication replay allows zero gzip-byte growth over level 6 and records member metadata and the encoding fingerprints. The archived timings have readiness status 75.
+
+Restore both raw ledgers and the publication replay instructions from the commit that introduces this driver.
+
+```sh
+REV=$(git log -1 --format=%H --fixed-strings \
+  --grep='test(perf): register intermediate gzip levels' -- dev/performance/compression/gzip_levels.py)
+test -n "$REV" || exit 1
+EVIDENCE=$(mktemp -d)
+git show -s --format=%B "$REV" \
+  | awk '/^GZIP-LEVEL-EVIDENCE-TAR-GZIP-BASE64$/{copy=1;next}
+         /^END-GZIP-LEVEL-EVIDENCE-TAR-GZIP-BASE64$/{copy=0}
+         copy' \
+  | base64 -d > "$EVIDENCE/gzip-level-evidence.tar.gz"
+(
+  cd "$EVIDENCE" || exit 1
+  printf '%s  %s\n' 8b7db7feda908da6af07add7d050925ba2a405e154988524ffaa2fd6488dac7d gzip-level-evidence.tar.gz \
+    | sha256sum -c - && tar -xzf gzip-level-evidence.tar.gz
+)
+```
