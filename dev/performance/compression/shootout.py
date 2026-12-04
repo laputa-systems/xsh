@@ -163,6 +163,9 @@ class Shootout:
                     for mode in ('file', 'repeat-file'):
                         yield Case(name, codec, 'compress', mode, str(REFERENCE_LEVEL[codec]))
                         yield Case(name, codec, 'decompress', mode, 'default', 'reference')
+                if name == 'tiny-recipe' and codec == 'zstd':
+                    for mode in ('file', 'repeat-file'):
+                        yield Case(name, codec, 'compress', mode, str(REFERENCE_LEVEL[codec]))
                 if name == 'mixed-logs':
                     for mode in ('buffer-stream', 'repeat-buffer'):
                         yield Case(name, codec, 'compress', mode, 'default')

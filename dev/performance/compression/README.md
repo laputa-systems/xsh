@@ -18,6 +18,8 @@ python3 -B -m dev.performance.compression.shootout \
   --out "$RESULT" --lock "$WINDOW_LOCK" --measure
 ```
 
+The tiny recipe also runs through fresh and repeated zstd file publication at level 3 to expose short-input setup costs. Both products preserve mode and timestamps, synchronize the file and publish it atomically.
+
 The report records executable and adapter hashes, fixture and compressed-stream identities, the selected levels, frame settings, output bytes, first/warm timings and dedicated RSS. A failed command, oracle or readiness check leaves the run without a completion record. The [adapter contracts](OPERATIONS.md) describe framing, checksums, publication and supported modes. Brotli has no production XSH operation in this family.
 
 Render the per-file results table with `python3 -B -m dev.performance.compression.report "$RESULT"`. Absolute startup and throughput from different architectures require separate windows.
