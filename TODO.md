@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 212
+Next: 213
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -100,4 +100,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Trace the actual writer for the loop-local module binding. Authenticate its exact module type and preserve rejection of an incompatible initializer or a second writer. Cover two iterations on the ordinary and forced-frame routes.
 - **Fix with:** root-cause
 - **Effort:** M
+
+### XSH-212 · P3 · Reconcile the published guide with the frozen code-mode selection
+
+- **Area:** Code-mode experiment and agent documentation
+- **Where:** bench/codemode/harness/codemode.py context; bench/codemode/contexts/selected.md; docs/snippets/guide/08-hosts.xsh; docs/agent-context.md
+- **Problem:** bench/codemode/codemode context rebuilds the frozen baseline successfully but exits 1 because the published guide differs from the experiment’s frozen selected context. The lint.prefer-collect migration changed the guide example from an accumulator to a collect block while the measured selection remained unchanged. Updating the frozen selection would invalidate recorded context digests.
+- **Recommendation:** Decide how to verify the current published guide while preserving the exact selected context used by the experiment, then make the context command reflect that decision.
+- **Fix with:** none
+- **Effort:** S
 
