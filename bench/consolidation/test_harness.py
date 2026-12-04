@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from fixtures import generate
 from prepare import prepare
-from run import MEMORY_LIMIT_BYTES, equivalent, invoke, order_for, summarize_samples, validate_container_resources, validate_fixtures
+from run import MEMORY_LIMIT_BYTES, argv_for, collect_rss, equivalent, invoke, order_for, selected_tools, summarize_samples, validate_container_resources, validate_fixtures, validate_measure_workloads
 
 HERE = Path(__file__).resolve().parent
 
@@ -54,6 +54,41 @@ class HarnessTests(unittest.TestCase):
         for changed in ({"status": 1}, {"stderr_base64": "ZXJyb3I="}, {"effects": {"file": {"after": "new"}}}, {"timed_out": True}):
             self.assertFalse(equivalent(observation | changed, b"ok\n"))
 
+    def test_bun_selector_authenticates_the_requested_executable(self):
+        executable = self.root / "bun"
+        executable.write_bytes(b"test binary")
+        executable.chmod(0o755)
+        import hashlib
+        expected = hashlib.sha256(b"test binary").hexdigest()
+        self.assertEqual(selected_tools(executable, expected)[-1], "bun")
+        self.assertEqual(selected_tools(executable, expected, ["xsh", "bun", "python"]), ("xsh", "bun", "python"))
+        with self.assertRaisesRegex(ValueError, "XSH and Bun"):
+            selected_tools(executable, expected, ["bun"])
+        with self.assertRaisesRegex(ValueError, "repeated"):
+            selected_tools(executable, expected, ["xsh", "bun", "bun"])
+        self.assertNotIn("bun", selected_tools(None, None))
+        with self.assertRaisesRegex(ValueError, "digest"):
+            selected_tools(executable, "0" * 64)
+        with self.assertRaisesRegex(ValueError, "together"):
+            selected_tools(executable, None)
+        argv = argv_for("bun", "spawn", self.root, Path("/xsh"), executable)
+        self.assertEqual(argv[0], str(executable))
+        self.assertEqual(argv[-1], str(self.root))
+        self.assertTrue(argv[-2].endswith("/bun/spawn.js"))
+
+    def test_bun_measurement_requires_all_workload_parity(self):
+        with self.assertRaisesRegex(ValueError, "all workloads"):
+            validate_measure_workloads(Path("/bun"), True, ["startup"])
+        validate_measure_workloads(Path("/bun"), True, None)
+        validate_measure_workloads(Path("/bun"), True, ["startup", "spawn", "pipeline", "directory", "json"])
+        validate_measure_workloads(Path("/bun"), False, ["startup"])
+
+    def test_rotation_includes_explicit_bun(self):
+        tools = ("xsh", "dash", "bash", "nushell", "ysh", "elvish", "python", "bun")
+        for index in range(16):
+            self.assertEqual(sorted(order_for(0, index, tools)), sorted(tools))
+        self.assertEqual({order_for(0, index, tools).index("bun") for index in range(16)}, set(range(8)))
+
     def test_every_counterbalanced_sample_contains_every_tool_once(self):
         tools = ("a", "b", "c", "d", "e", "f", "g")
         for round_index in range(3):
@@ -64,6 +99,24 @@ class HarnessTests(unittest.TestCase):
             for position, tool in enumerate(order_for(0, sample_index, tools)):
                 positions[tool].add(position)
         self.assertTrue(all(len(value) == 7 for value in positions.values()))
+
+    def test_rss_uses_separate_fresh_observations_and_rejects_failed_oracle(self):
+        calls = []
+        report = {"rss_samples": [], "summary": {"bun/startup": {}}, "method": {}}
+        def record(tool, workload, rss=False):
+            self.assertTrue(rss)
+            calls.append((tool, workload))
+            return {"tool": tool, "workload": workload, "max_rss_bytes": len(calls) * 100,
+                    "equal": True, "stdout_base64": "cmVhZHkK"}
+        collect_rss(("bun",), ("startup",), record, report, lambda: None)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(report["summary"]["bun/startup"]["rss_median_bytes"], 200)
+        self.assertEqual(report["summary"]["bun/startup"]["rss_range_bytes"], [100, 300])
+        self.assertTrue(all("stdout_base64" not in sample for sample in report["rss_samples"]))
+        failed = {"rss_samples": [], "summary": {"bun/startup": {}}, "method": {}}
+        with self.assertRaisesRegex(ValueError, "RSS parity failed"):
+            collect_rss(("bun",), ("startup",), lambda tool, workload, rss=False: {"tool": tool, "workload": workload, "equal": False, "max_rss_bytes": 1}, failed, lambda: None)
+        self.assertNotIn("rss_median_bytes", failed["summary"]["bun/startup"])
 
     def test_round_medians_use_each_round_instead_of_the_pooled_samples(self):
         samples = [
