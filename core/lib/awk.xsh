@@ -3031,7 +3031,7 @@ pure split_fields(content: Str, separator: Str, regex_mode: Bool, ignore_case: B
       start = hit.end
     }
   }
-  Ok(fields + [content.byte_slice(start)])
+  Ok([@fields, content.byte_slice(start)])
 }
 # How records are cut into fields: by FS (0), FIELDWIDTHS (1) or FPAT (2),
 # whichever of the three variables was assigned last.
