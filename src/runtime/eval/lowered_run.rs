@@ -4090,6 +4090,45 @@ fn validate_parameter_default(
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(super) struct CheckedRecordArguments {
+    slots: std::sync::OnceLock<Arc<[std::sync::Mutex<Option<CheckedRecord>>]>>,
+}
+
+#[derive(Debug)]
+enum CheckedRecord {
+    Named(std::sync::Weak<BTreeMap<Arc<str>, LoweredValue>>),
+    Indexed(std::sync::Weak<Vec<(Name, LoweredValue)>>),
+}
+
+impl CheckedRecordArguments {
+    fn accepts(&self, slot: usize, arity: usize, value: &LoweredValue, expected: &Type) -> bool {
+        let check = || value_matches_static_type(ValueView::Lowered(value), expected);
+        let shared = match value {
+            LoweredValue::Record(fields) => Arc::strong_count(fields) > 1,
+            LoweredValue::RecordVec(fields) => Arc::strong_count(fields) > 1,
+            _ => false,
+        };
+        if !shared || !matches!(expected, Type::Record(_)) { return check(); }
+        let slots = self.slots.get_or_init(|| (0..arity).map(|_| std::sync::Mutex::default()).collect());
+        let Ok(mut previous) = slots[slot].try_lock() else { return check(); };
+        match (previous.as_ref(), value) {
+            (Some(CheckedRecord::Named(prior)), LoweredValue::Record(fields))
+                if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
+            (Some(CheckedRecord::Indexed(prior)), LoweredValue::RecordVec(fields))
+                if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
+            _ => {}
+        }
+        if !check() { return false; }
+        *previous = match value {
+            LoweredValue::Record(fields) => Some(CheckedRecord::Named(Arc::downgrade(fields))),
+            LoweredValue::RecordVec(fields) => Some(CheckedRecord::Indexed(Arc::downgrade(fields))),
+            _ => unreachable!(),
+        };
+        true
+    }
+}
+
 fn lowered_value_matches_param(
     lowered: &FunctionHeader,
     index: usize,
@@ -4108,7 +4147,7 @@ fn lowered_value_matches_param(
     };
     physical_type_matches
         && lowered_param_check(lowered, index)
-            .is_none_or(|check| value_matches_static_type(ValueView::Lowered(value), &check.ty))
+            .is_none_or(|check| lowered.checked_records.accepts(index, lowered.params.len(), value, &check.ty))
 }
 
 fn lowered_param_type_name(
@@ -8508,6 +8547,25 @@ impl Evaluator {
 mod record_binding_tests {
     use super::*;
     use crate::runtime::eval::LoweredCompFields;
+
+    #[test]
+    fn record_parameter_rechecks_replacements_and_does_not_retain_values() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let name = Name::intern("count");
+            let positive = Type::Record(BTreeMap::from([(name, Type::UInt)]).into());
+            let cache = CheckedRecordArguments::default();
+            let mut fields = Arc::new(vec![(name, LoweredValue::Int(2))]);
+            let value = LoweredValue::RecordVec(Arc::clone(&fields));
+            let original = Arc::downgrade(&fields);
+            assert!(cache.accepts(0, 1, &value, &positive));
+            assert!(cache.accepts(0, 1, &value, &positive));
+            drop(value);
+            Arc::make_mut(&mut fields)[0].1 = LoweredValue::Int(-2);
+            assert!(original.upgrade().is_none());
+            let changed = LoweredValue::RecordVec(Arc::clone(&fields));
+            assert!(!cache.accepts(0, 1, &changed, &positive));
+        });
+    }
 
     #[test]
     fn record_binding_selects_all_fields_before_writing_any_slot() {
