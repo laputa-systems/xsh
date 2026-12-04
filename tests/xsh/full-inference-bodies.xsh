@@ -1431,6 +1431,22 @@ proc main() [io, error] {
   assert "/run/sock" in output.stdout
 }
 
+test test_generic_record_constructor_accepts_an_optional_list_default { |ctx|
+  let output = test.run_xsh(
+    ctx,
+    r"""type Boxed[T] = {value: T, items: List[T]? = []}
+pure boxed(value) { Boxed(value:) }
+let numbers = boxed(7)
+let words = boxed("word")
+assert numbers.value == 7
+assert words.value == "word"
+assert numbers.items == []
+assert words.items == []
+""",
+  )?
+  assert output.success, output.stderr
+}
+
 test test_full_inference_null_fallback_over_a_generic_element_is_checked_at_the_call { |ctx|
   let output = test.run_xsh(
     ctx,
