@@ -81,3 +81,25 @@ git show -s --format=%B "$REV" \
 )
 ```
 The busy-host short-input zstd pledge diagnostic, including its probe and raw paired ledgers, is preserved in commit `57ada169b`. Restore it with `git show -s --format=%B 57ada169b | awk '/^BEGIN_ZSTD_SHORT_PLEDGE_TAR_GZ_BASE64$/{copy=1;next} /^END_ZSTD_SHORT_PLEDGE_TAR_GZ_BASE64$/{copy=0} copy' | base64 -d | tar -xz` (the archive excludes duplicate fixture files).
+
+## Restore the full shipping comparisons
+
+The December 4 native Linux x86_64 comparisons include the Bun executable from the pinned release, verified XSH distribution binaries, immutable inputs and independent decode results. Restore the original compression baseline from `f7667fc78`. Restore the final integrated comparison by its commit subject. The final archive also contains every glue sample and a separate shared-backend diagnostic. The public scripting rows report wall time through process exit and output draining.
+
+```sh
+mkdir -p .work/tmp/bun-shootout/baseline .work/tmp/bun-shootout/integrated
+git show -s --format=%B f7667fc78 |
+  awk '/^COMPRESSION_EVIDENCE_BEGIN$/{p=1;next}/^COMPRESSION_EVIDENCE_END$/{p=0}p' |
+  base64 -d | tar -xz -C .work/tmp/bun-shootout/baseline
+result=$(git log -1 --fixed-strings --format=%H --grep='test(perf): qualify the integrated bun and compression comparisons')
+test -n "$result" || exit 1
+git show -s --format=%B "$result" |
+  awk '/^BUN_SHIPPING_EVIDENCE_BEGIN$/{p=1;next}/^BUN_SHIPPING_EVIDENCE_END$/{p=0}p' |
+  base64 -d | tar -xz -C .work/tmp/bun-shootout/integrated
+python3 -B -m dev.performance.compression.report .work/tmp/bun-shootout/integrated/codec
+cat .work/tmp/bun-shootout/integrated/glue-report.md
+```
+
+Each compression row gives its sample count, median and range, compressed bytes, file-specific size budget and median dedicated-process peak RSS. Repeated operations also show the first call and the distribution of warm calls. `backend.jsonl` identifies the library example and its individual allocations and timings. See the [shared archive example](../../../crates/xsh-archive/examples/README.md) and the [glue comparison](../../../bench/consolidation/README.md) to rerun those measurements.
+
+The integrated archive's `short-report.md` gives the seven-pair before/after comparison for short XSH zstd files, including file and stream controls above the cutoff. `orchestration.jsonl` retains the matched warm package build. The primary XSH and profiler comparisons have separate evidence records in the [roadmap](../../../docs/roadmap.md#december-optimization-results).
