@@ -17,7 +17,7 @@ committed file differs; it prints the SHA-256 and size of every context present.
 ## Baseline selection rule
 
 `baseline.md` is built mechanically by `harness/contexts.py` from the lane base
-`c68ac9594` and the frozen `xsht`:
+`ded677340` and the frozen `xsht`:
 
 1. The output of `xsht api` with no selector, the toolchain's own getting-started text,
    verbatim in a `text` block.

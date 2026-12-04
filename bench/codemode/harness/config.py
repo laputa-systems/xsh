@@ -17,7 +17,7 @@ TOOLCHAIN_SHA256 = {
     "xsh": "08d7fe15e786931b9422a66df676de9477b0adfcfeb07611df360ca653985074",
     "xsht": "a4a5c9be204a301886dcab45c07606d0e589d64e5f28b821ab04bb012cd94e54",
 }
-LANE_BASE = "c68ac9594"
+LANE_BASE = "ded677340"
 SX_REVISION = "9e9e4e5bf3fcb834748eafedd227e22f5c95b527"
 
 MASKED_INTERPRETERS = ("/usr/bin/python3.14", "/usr/bin/perl", "/usr/bin/perl5.44.0")
