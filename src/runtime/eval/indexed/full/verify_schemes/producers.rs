@@ -3353,14 +3353,35 @@ impl<'a> ProducerProof<'a> {
         Ok(true)
     }
 
-    pub(super) fn literal_argument_type(&mut self, owner: u32, instruction: usize) -> Result<Option<CheckedArgumentType>, IrVerifyError> {
-        if !matches!(self.store.tags.get(instruction), Some(FullTag::ExprList | FullTag::ExprListBuild)) { return Ok(None); }
+    pub(super) fn literal_argument_type(&mut self, owner: u32, call: usize, instruction: usize) -> Result<Option<CheckedArgumentType>, IrVerifyError> {
+        if !matches!(self.store.tags.get(instruction), Some(FullTag::ExprParam | FullTag::ExprList | FullTag::ExprListBuild | FullTag::ExprModuleCall)) { return Ok(None); }
         let decoder = self.owner(owner)?;
-        if let Some(actual) = self.producer_context_type(&decoder, instruction, ProducerContextRole::LiteralListData)? {
+        if self.store.tags[instruction] == FullTag::ExprModuleCall
+            && decoder.is_empty_map_module_call(instruction)?
+            && let Some(actual) = self.contextual_producer_type(&decoder, instruction)?
+        {
+            if !matches!(actual.as_ref(), Type::Map(_, _)) { return Err(IrVerifyError::new("empty map argument has a non-map producer contract")); }
+            self.budget.charge_clone(&actual)?;
+            return Ok(Some(CheckedArgumentType::Known((*actual).clone())));
+        }
+        let literal = if let schema::ExprView::Param(slot) = decoder.expression_view(instruction)? {
+            let binding = self.binding(owner, instruction, slot)?;
+            let Some(pattern) = self.index.owners[&owner].pattern_sources.get(&binding) else { return Ok(None); };
+            if !matches!(self.store.tags.get(pattern.source), Some(FullTag::ExprList | FullTag::ExprListBuild)) {
+                return Ok(None);
+            }
+            let Some(source) = decoder.match_bind_initializer_for_use(call, slot, &mut |amount| self.budget.charge(amount))? else { return Ok(None); };
+            source
+        } else {
+            instruction
+        };
+        if !matches!(self.store.tags.get(literal), Some(FullTag::ExprList | FullTag::ExprListBuild)) { return Ok(None); }
+        if let Some(actual) = self.producer_context_type(&decoder, literal, ProducerContextRole::LiteralListData)? {
             ensure_closed_type(&actual)?;
             self.budget.charge_clone(&actual)?;
             return Ok(Some(CheckedArgumentType::Known((*actual).clone())));
         }
+        if literal != instruction { return Ok(None); }
         let Some(actual) = self.derive_unannotated_type(&decoder, instruction)? else { return Ok(None) };
         ensure_closed_type(&actual)?;
         let Type::List(item) = actual.as_ref() else { return Ok(None) };
@@ -3442,7 +3463,8 @@ impl<'a> ProducerProof<'a> {
                     let parameters = bounded(function.params, &self.store.params, "defaulted argument parameter range is invalid")?;
                     if parameters.get(parameter).is_none_or(|parameter| parameter.flags & 2 == 0) { return Ok(None); }
                 }
-                ProducerBinding::HeaderCapture(_) | ProducerBinding::DriverBinding(_) => return Ok(None),
+                ProducerBinding::HeaderCapture(_) => return Ok(None),
+                ProducerBinding::DriverBinding(_) => {}
             }
             let Some(source) = self.slot_context_type_for_binding(&decoder, instruction, slot, binding)? else { return Ok(None) };
             self.binding_slot(owner, binding, slot, source)?;

@@ -521,7 +521,9 @@ fn verify_ground_slot(
                 if actual.closed().is_none() || outward != actual { return Err(IrVerifyError::new("live guard effect export disagrees with its actual local contribution")); }
             }
             let actual_view = super::instantiate_bound_type(store, metadata.view, &local, budget, 0)?;
-            if &actual_view != payload { return Err(IrVerifyError::new("guard local payload disagrees with its actual source")); }
+            if &actual_view != payload
+                && !matches!((payload, &actual_view), (crate::sema::types::Type::UInt, crate::sema::types::Type::Int))
+            { return Err(IrVerifyError::new("guard local payload disagrees with its actual source")); }
             if let Some(output) = metadata.output { verify_output(store, metadata, output, &parent, Some(&local), budget)?; }
             let mut evidence = super::SchemeBinderEvidence::default();
             let mut ancestor = parent_id;
@@ -534,7 +536,7 @@ fn verify_ground_slot(
                 ancestor = census.parent(ancestor_id)?;
             }
             let validated = super::ValidatedCallSubstitution::new(store, &local_scope, &local, budget)?;
-            super::verify_scheme_argument_evidence(store, &local_scope, metadata.view, payload, &validated, &mut evidence, budget, 0)?;
+            super::verify_scheme_argument_evidence(store, &local_scope, metadata.view, &actual_view, &validated, &mut evidence, budget, 0)?;
             for read in super::bounded(metadata.reads, &store.scheme_guard_reads, "guard read range is invalid")? {
                 let actual = super::instantiate_bound_type(store, read.source, &parent, budget, 0)?;
                 let view = super::instantiate_bound_type(store, read.view, &local, budget, 0)?;

@@ -672,6 +672,50 @@ proc main() [error, io] {
   assert output.stdout == "2\n"
 }
 
+test test_generic_proc_propagates_callbacks_in_its_declared_error_domain { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""proc fail() -> Result[Unit, Str] { Err("bad") }
+proc wrap(cb) -> Result[Int] { cb(); 1 }
+proc keep(cb) -> Result[Int, Str] { cb(); 1 }
+match wrap(fail) {
+  Err(e) => print $e.message
+  Ok(_) => {}
+}
+match keep(fail) {
+  Err(e) => print $e
+  Ok(_) => {}
+}
+""",
+    status: 0,
+  )?
+  assert output.stdout == "bad\nbad\n"
+}
+
+test test_named_generic_list_arguments_use_the_contextual_type { |ctx|
+  test.expect(
+    ctx,
+    r"""pure keep(value) { value }
+let empty: List[Int] = keep(value: [])
+let nullable: List[Str?] = keep(value: [null])
+assert empty.len() == 0
+assert nullable[0] == null
+""",
+    status: 0,
+  )?
+}
+
+test test_generic_call_uses_the_contextual_empty_map_type { |ctx|
+  test.expect(
+    ctx,
+    r"""pure keep(value) { value }
+let checked: Map[Str, Int] = keep(map.empty())
+assert checked.len() == 0
+""",
+    status: 0,
+  )?
+}
+
 test test_full_inference_guard_let_over_an_unresolved_subject_binds_the_present_value { |ctx|
   let output = test.run_xsh(
     ctx,
@@ -1385,6 +1429,65 @@ proc main() [io, error] {
   assert output.success, output.stderr
   assert "unix" in output.stdout
   assert "/run/sock" in output.stdout
+}
+
+test test_inferred_guard_can_read_an_optional_uint_as_int { |ctx|
+  test.expect(ctx, r"""type Row = {count: UInt?}
+pure read(row) {
+  if row.count != null {
+    let count: Int = row.count
+    count
+  } else { 0 }
+}
+let found: Row = {count: 1}
+let absent: Row = {count: null}
+assert read(found) == 1
+assert read(absent) == 0
+""", status: 0)?
+}
+
+test test_inferred_value_stored_in_optional_uint_keeps_the_range_check { |ctx|
+  let declaration = r"""pure hold(value) {
+  let stored: UInt? = value
+  stored
+}
+"""
+  test.expect(ctx, declaration + r"""let unsigned: UInt = 4
+assert hold(7) == 7
+assert hold(unsigned) == 4
+assert hold(null) == null
+""", status: 0)?
+  test.expect(ctx, declaration + "let _ = hold(-1)\n", status: 3, stderr: ["value violates UInt constraint in UInt?"])?
+}
+
+test test_generic_pure_result_wraps_the_success_value_after_an_early_error { |ctx|
+  let output = test.run_xsh(
+    ctx,
+    r"""pure choose(flag: Bool, value) { return Err("bad") when flag; value }
+pure choose_block(flag: Bool, value) { if flag { return Err("bad") }; value }
+assert choose(false, 3) is Ok(3)
+assert choose(true, 3) is Err("bad")
+assert choose_block(false, "yes") is Ok("yes")
+assert choose_block(true, "yes") is Err("bad")
+""",
+  )?
+  assert output.success, output.stderr
+}
+
+test test_generic_record_constructor_accepts_an_optional_list_default { |ctx|
+  let output = test.run_xsh(
+    ctx,
+    r"""type Boxed[T] = {value: T, items: List[T]? = []}
+pure boxed(value) { Boxed(value:) }
+let numbers = boxed(7)
+let words = boxed("word")
+assert numbers.value == 7
+assert words.value == "word"
+assert numbers.items == []
+assert words.items == []
+""",
+  )?
+  assert output.success, output.stderr
 }
 
 test test_full_inference_null_fallback_over_a_generic_element_is_checked_at_the_call { |ctx|
@@ -3064,4 +3167,16 @@ assert path_of_inferred({name: b"bad\0name"}) is Err(_)
     status: 2,
     stderr: ["[check.type-mismatch]", "found Int"],
   )?
+}
+test test_generic_call_uses_the_checked_type_of_a_mutable_binding { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""pure identity(x) { x }
+var value = 1
+value = 2
+print ${identity(value)}
+""",
+    status: 0,
+  )?
+  assert output.stdout == "2\n"
 }
