@@ -80,6 +80,23 @@ if args.len() < 3 { main(@args)? }
   }
 }
 
+test test_implicit_quantified_main_binds_fixed_and_rest_arguments { |ctx|
+  let source = r"""proc main(first, ...rest: List[Str]) {
+  print rest.len()
+}
+"""
+  let output = test.expect(ctx, source, status: 0, args: ["first", "second"])?
+  assert output.stdout == "1\n"
+  let no_rest = test.expect(ctx, source, status: 0, args: ["first"])?
+  assert no_rest.stdout == "0\n"
+  let path_source = r"""proc main(first: Path, second, ...rest: List[Str]) {
+  print first.display() (second) rest.join(",")
+}
+"""
+  let with_path = test.expect(ctx, path_source, status: 0, args: ["file name", "value", "last"])?
+  assert with_path.stdout == "file name value last\n"
+}
+
 test test_quantified_main_splice_preserves_its_checked_invocation { |ctx|
   let output = test.expect(ctx, r"""proc main(first, ...rest: List[Str]) {
   print (first) rest.join(",")
