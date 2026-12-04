@@ -69,26 +69,23 @@ pub(super) fn lowered_map_key_ref(
     value: &LoweredValue,
     span: Span,
 ) -> Result<MapKeyRef<'_>, RuntimeError> {
-    let key = match value {
+    lowered_scalar_key_ref(value).ok_or_else(|| {
+        RuntimeError::new("type-error", "Map keys require an ordered scalar value").with_span(span)
+    })
+}
+
+pub(super) fn lowered_scalar_key_ref(value: &LoweredValue) -> Option<MapKeyRef<'_>> {
+    Some(match value {
         LoweredValue::Int(value) => MapKeyRef::Int(*value),
         LoweredValue::Bool(value) => MapKeyRef::Bool(*value),
         LoweredValue::Duration(value) => MapKeyRef::Duration(value.millis),
         LoweredValue::Path(value) => MapKeyRef::Path(&value.bytes),
-        _ if lowered_str_value(value).is_some() => {
-            MapKeyRef::Str(lowered_str_value(value).unwrap())
-        }
-        _ if lowered_bytes_value(value).is_some() => {
-            MapKeyRef::Bytes(lowered_bytes_value(value).unwrap())
-        }
-        _ => {
-            return Err(RuntimeError::new(
-                "type-error",
-                "Map keys require an ordered scalar value",
-            )
-            .with_span(span));
-        }
-    };
-    Ok(key)
+        LoweredValue::Str(value) => MapKeyRef::Str(value),
+        LoweredValue::StrView(view) => MapKeyRef::Str(view.as_str()),
+        LoweredValue::Bytes(value) => MapKeyRef::Bytes(value),
+        LoweredValue::BytesView(view) => MapKeyRef::Bytes(view.as_slice()),
+        _ => return None,
+    })
 }
 
 pub(super) fn lowered_map_key_value(key: &MapKey) -> LoweredValue {
@@ -855,12 +852,10 @@ fn validate_lowered_extrema_pair(left: &LoweredValue, right: &LoweredValue, span
         | (LoweredValue::Path(_), LoweredValue::Path(_)) => Ok(()),
         (LoweredValue::Str(_) | LoweredValue::StrView(_), LoweredValue::Str(_) | LoweredValue::StrView(_)) => Ok(()),
         (LoweredValue::Record(_) | LoweredValue::RecordVec(_), LoweredValue::Record(_) | LoweredValue::RecordVec(_)) => {
-            let left_fields = lowered_record_sort_fields(left);
-            let right_fields = lowered_record_sort_fields(right);
-            let mut left_fields = left_fields.iter().peekable();
-            let mut right_fields = right_fields.iter().peekable();
+            let mut left_fields = ordered_record_fields(left).peekable();
+            let mut right_fields = ordered_record_fields(right).peekable();
             while let (Some(left_field), Some(right_field)) = (left_fields.peek(), right_fields.peek()) {
-                match left_field.0.cmp(&right_field.0) {
+                match left_field.0.compare(&right_field.0) {
                     Ordering::Less => { left_fields.next(); }
                     Ordering::Greater => { right_fields.next(); }
                     Ordering::Equal => {
@@ -913,39 +908,77 @@ pub(super) fn compare_lowered_sort_keys(left: &LoweredValue, right: &LoweredValu
     }
 }
 
+enum OrderedRecordFields<'a> {
+    Map(std::collections::btree_map::Iter<'a, Arc<str>, LoweredValue>),
+    Vec(std::slice::Iter<'a, (Name, LoweredValue)>),
+    Sorted(std::vec::IntoIter<&'a (Name, LoweredValue)>),
+}
+
+enum OrderedRecordName<'a> {
+    Text(&'a str),
+    Name(Name),
+}
+
+impl OrderedRecordName<'_> {
+    fn compare(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Text(left), Self::Text(right)) => left.cmp(right),
+            (Self::Name(left), Self::Name(right)) => left.cmp(right),
+            (Self::Text(left), Self::Name(right)) => right.with_str(|text| left.cmp(&text)),
+            (Self::Name(left), Self::Text(right)) => left.with_str(|text| text.cmp(right)),
+        }
+    }
+}
+
+impl<'a> Iterator for OrderedRecordFields<'a> {
+    type Item = (OrderedRecordName<'a>, &'a LoweredValue);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Map(fields) => fields.next().map(|(name, value)| (OrderedRecordName::Text(name), value)),
+            Self::Vec(fields) => fields.next().map(|(name, value)| (OrderedRecordName::Name(*name), value)),
+            Self::Sorted(fields) => fields.next().map(|(name, value)| (OrderedRecordName::Name(*name), value)),
+        }
+    }
+}
+
+fn ordered_record_fields(value: &LoweredValue) -> OrderedRecordFields<'_> {
+    match value {
+        LoweredValue::Record(fields) => OrderedRecordFields::Map(fields.iter()),
+        LoweredValue::RecordVec(fields) if fields.windows(2).all(|pair| pair[0].0 <= pair[1].0) => {
+            OrderedRecordFields::Vec(fields.iter())
+        }
+        LoweredValue::RecordVec(fields) => {
+            let mut ordered: Vec<_> = fields.iter().collect();
+            ordered.sort_by_key(|(name, _)| *name);
+            OrderedRecordFields::Sorted(ordered.into_iter())
+        }
+        _ => unreachable!("field ordering requires a record"),
+    }
+}
+
 fn compare_lowered_record_keys(
     left: &LoweredValue, right: &LoweredValue, compare_fields: fn(&LoweredValue, &LoweredValue) -> Ordering,
 ) -> Ordering {
-    let left_fields = lowered_record_sort_fields(left);
-    let right_fields = lowered_record_sort_fields(right);
-    for (left_field, right_field) in left_fields.iter().zip(right_fields.iter()) {
-        match left_field.0.cmp(&right_field.0) {
-            Ordering::Equal => {}
-            ordering => return ordering,
-        }
-        match compare_fields(left_field.1, right_field.1) {
-            Ordering::Equal => {}
-            ordering => return ordering,
+    let mut left = ordered_record_fields(left);
+    let mut right = ordered_record_fields(right);
+    loop {
+        match (left.next(), right.next()) {
+            (Some((left_name, left_value)), Some((right_name, right_value))) => {
+                match left_name.compare(&right_name) {
+                    Ordering::Equal => {}
+                    ordering => return ordering,
+                }
+                match compare_fields(left_value, right_value) {
+                    Ordering::Equal => {}
+                    ordering => return ordering,
+                }
+            }
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
         }
     }
-    left_fields.len().cmp(&right_fields.len())
-}
-
-/// Deterministic field-name-ordered view of a record for key comparison.
-fn lowered_record_sort_fields(value: &LoweredValue) -> Vec<(Arc<str>, &LoweredValue)> {
-    let mut fields = match value {
-        LoweredValue::Record(fields) => fields
-            .iter()
-            .map(|(name, value)| (name.clone(), value))
-            .collect::<Vec<(Arc<str>, &LoweredValue)>>(),
-        LoweredValue::RecordVec(fields) => fields
-            .iter()
-            .map(|(name, value)| (Arc::<str>::from(name.as_str().as_str()), value))
-            .collect::<Vec<(Arc<str>, &LoweredValue)>>(),
-        _ => Vec::new(),
-    };
-    fields.sort_by(|(left, _), (right, _)| left.cmp(right));
-    fields
 }
 
 pub(super) fn lowered_find_text_bytes(text: &str, needle: &str, start: i64) -> i64 {
@@ -1845,10 +1878,9 @@ pub(super) fn lowered_str_method_value(
                 Some(value) => lowered_str_arg(value, "fields", span)?,
                 None => "",
             };
-            lowered_runtime_list(
-                crate::modules::text::fields_text(text_value, delimiter),
-                span,
-            )
+            Ok(LoweredValue::List(crate::modules::text::fields_text(
+                text_value, delimiter, |field| LoweredValue::Str(field.into()),
+            )))
         }
         "split" if args.len() == 1 || args.len() == 2 => {
             let separator = lowered_str_arg(&args[0], "split", span)?;
@@ -1862,10 +1894,9 @@ pub(super) fn lowered_str_method_value(
                 }
                 None => None,
             };
-            lowered_runtime_list(
-                crate::modules::text::split_text(text_value, separator, maxsplit),
-                span,
-            )
+            Ok(LoweredValue::List(crate::modules::text::split_text(
+                text_value, separator, maxsplit, |part| LoweredValue::Str(part.into()),
+            )))
         }
         "wrap" if args.len() == 1 => {
             let LoweredValue::Int(width) = args[0] else {
@@ -2227,6 +2258,39 @@ pub(super) fn lowered_digest_method_value(
     }
 }
 
+const MAX_CACHED_REGEX_CAPTURE_GROUPS: usize = 64;
+
+struct RegexCaptureScratch {
+    regex: std::sync::Weak<regex_lite::Regex>,
+    locations: regex_lite::CaptureLocations,
+}
+
+thread_local! {
+    static REGEX_CAPTURE_SCRATCH: RefCell<Option<RegexCaptureScratch>> = const { RefCell::new(None) };
+}
+
+fn lowered_regex_captures(regex: &Arc<regex_lite::Regex>, text: &str) -> Vec<LoweredValue> {
+    if regex.captures_len() > MAX_CACHED_REGEX_CAPTURE_GROUPS {
+        return regex.captures(text).map_or_else(Vec::new, |captures| captures.iter().map(|capture|
+            LoweredValue::Str(capture.map_or("", |matched| matched.as_str()).into())).collect());
+    }
+    REGEX_CAPTURE_SCRATCH.with(|scratch| {
+        let mut scratch = scratch.borrow_mut();
+        let entry = scratch.get_or_insert_with(|| RegexCaptureScratch {
+            regex: Arc::downgrade(regex), locations: regex.capture_locations(),
+        });
+        if !std::ptr::eq(entry.regex.as_ptr(), Arc::as_ptr(regex)) {
+            *entry = RegexCaptureScratch { regex: Arc::downgrade(regex), locations: regex.capture_locations() };
+        }
+        let locations = &mut entry.locations;
+        if regex.captures_read(locations, text).is_none() { return Vec::new(); }
+        (0..locations.len()).map(|index| {
+            let matched = locations.get(index).map_or("", |(start, end)| &text[start..end]);
+            LoweredValue::Str(matched.into())
+        }).collect()
+    })
+}
+
 pub(super) fn lowered_regex_method_value(
     regex: RegexValue,
     name: &str,
@@ -2256,16 +2320,7 @@ pub(super) fn lowered_regex_method_value(
         }
         "captures" if args.len() == 1 => {
             let text = lowered_str_arg(&args[0], "captures", span)?;
-            let captures = match regex.regex.captures(text) {
-                Some(captures) => captures
-                    .iter()
-                    .map(|capture| {
-                        LoweredValue::Str(capture.map_or("", |matched| matched.as_str()).into())
-                    })
-                    .collect(),
-                None => Vec::new(),
-            };
-            Ok(LoweredValue::List(captures))
+            Ok(LoweredValue::List(lowered_regex_captures(&regex.regex, text)))
         }
         "replace" if args.len() == 2 => {
             let text = lowered_str_arg(&args[0], "replace", span)?;
@@ -2749,20 +2804,36 @@ pub(super) fn lowered_slice_value(
     end: Option<LoweredValue>,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
+    fn index_argument(value: LoweredValue, span: Span) -> Result<i64, RuntimeError> {
+        match value {
+            LoweredValue::Int(index) => Ok(index),
+            value => Err(RuntimeError::new(
+                "type-error",
+                format!("slice index expected Int, found {}", value.type_name()),
+            )
+            .with_span(span)),
+        }
+    }
+
     fn to_index(
         value: Option<LoweredValue>,
         len: usize,
         span: Span,
     ) -> Result<Option<usize>, RuntimeError> {
-        match value {
-            None => Ok(None),
-            Some(LoweredValue::Int(index)) if index >= 0 => Ok(Some((index as usize).min(len))),
-            Some(LoweredValue::Int(index)) => Ok(Some((len as i64 + index).max(0) as usize)),
-            Some(value) => Err(RuntimeError::new(
-                "type-error",
-                format!("slice index expected Int, found {}", value.type_name()),
-            )
-            .with_span(span)),
+        let Some(value) = value else { return Ok(None); };
+        let index = index_argument(value, span)?;
+        let distance = usize::try_from(index.unsigned_abs()).unwrap_or(usize::MAX);
+        Ok(Some(if index >= 0 { distance.min(len) } else { len.saturating_sub(distance) }))
+    }
+
+    fn scalar_boundary(text: &str, index: i64) -> usize {
+        if index == 0 { return 0; }
+        let distance = index.unsigned_abs();
+        if distance >= text.len() as u64 { return if index > 0 { text.len() } else { 0 }; }
+        if index > 0 {
+            text.char_indices().nth(distance as usize).map_or(text.len(), |(byte, _)| byte)
+        } else {
+            text.char_indices().nth_back(distance as usize - 1).map_or(0, |(byte, _)| byte)
         }
     }
 
@@ -2783,21 +2854,15 @@ pub(super) fn lowered_slice_value(
             let (text, view_start, view_end) =
                 lowered_str_parts(&value).expect("text slice receiver");
             let slice = &text[view_start..view_end];
-            let len = slice.chars().count();
-            let start = to_index(start, len, span)?.unwrap_or(0);
-            let end = to_index(end, len, span)?.unwrap_or(len).max(start);
-            // Bounds count Unicode scalars; the backing view uses UTF-8 bytes.
-            let mut boundaries = slice
-                .char_indices()
-                .map(|(offset, _)| offset)
-                .chain(std::iter::once(slice.len()));
-            let byte_start = boundaries.nth(start).expect("normalized scalar start");
-            let byte_end = if start == end {
-                byte_start
-            } else {
-                boundaries
-                    .nth(end - start - 1)
-                    .expect("normalized scalar end")
+            let start = start.map(|value| index_argument(value, span)).transpose()?.unwrap_or(0);
+            let end = end.map(|value| index_argument(value, span)).transpose()?;
+            let byte_start = scalar_boundary(slice, start);
+            let byte_end = match end {
+                None => slice.len(),
+                Some(end) if start >= 0 && end >= 0 => {
+                    byte_start + scalar_boundary(&slice[byte_start..], (end - start).max(0))
+                }
+                Some(end) => scalar_boundary(slice, end).max(byte_start),
             };
             Ok(lowered_str_view_value(
                 text,
@@ -3267,6 +3332,52 @@ mod record_update_tests {
             right = LoweredValue::RecordVec(Arc::new(vec![(a, right), (c, LoweredValue::Int(3)), (b, LoweredValue::Int(2))]));
         }
         assert!(super::super::lowered_values_semantically_equal(&left, &right));
+    }
+
+    #[test]
+    fn record_order_handles_representations_duplicates_and_extrema() {
+        use std::cmp::Ordering;
+        use std::collections::BTreeMap;
+        use crate::runtime::value::FloatValue;
+
+        let symbols = crate::symbol::SymbolOwner::new();
+        let _symbols = symbols.enter();
+        let [a, b, z] = ["a", "b", "z"].map(Name::intern);
+        let map = LoweredValue::Record(Arc::new(BTreeMap::from([
+            (Arc::from("a"), LoweredValue::Int(1)),
+            (Arc::from("z"), LoweredValue::Int(2)),
+        ])));
+        let sorted = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(1)), (z, LoweredValue::Int(2))]));
+        let unsorted = LoweredValue::RecordVec(Arc::new(vec![(z, LoweredValue::Int(2)), (a, LoweredValue::Int(1))]));
+        let shorter = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(1))]));
+        let other_field = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(1)), (b, LoweredValue::Int(2))]));
+        let duplicate = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(1)), (a, LoweredValue::Int(3))]));
+        let duplicate_reverse = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(3)), (a, LoweredValue::Int(1))]));
+        for left in [&map, &sorted, &unsorted] {
+            for right in [&map, &sorted, &unsorted] {
+                assert_eq!(super::compare_lowered_sort_keys(left, right), Ordering::Equal);
+            }
+            assert_eq!(super::compare_lowered_sort_keys(&shorter, left), Ordering::Less);
+            assert_eq!(super::compare_lowered_sort_keys(&other_field, left), Ordering::Less);
+        }
+        assert_eq!(super::compare_lowered_sort_keys(&duplicate, &duplicate_reverse), Ordering::Less);
+        let dynamic_name = "temporary-ordered-record-λ";
+        let dynamic_map = LoweredValue::Record(Arc::new(BTreeMap::from([
+            (Arc::from(dynamic_name), LoweredValue::Int(1)),
+        ])));
+        let dynamic_vec = LoweredValue::RecordVec(Arc::new(vec![(Name::intern(dynamic_name), LoweredValue::Int(1))]));
+        assert_eq!(super::compare_lowered_sort_keys(&dynamic_map, &dynamic_vec), Ordering::Equal);
+        assert_eq!(super::compare_lowered_sort_keys(&dynamic_vec, &dynamic_map), Ordering::Equal);
+        let nested_a = LoweredValue::RecordVec(Arc::new(vec![(a, unsorted.clone())]));
+        let nested_b = LoweredValue::RecordVec(Arc::new(vec![(a, sorted.clone())]));
+        assert_eq!(super::compare_lowered_sort_keys(&nested_a, &nested_b), Ordering::Equal);
+        let span = Span::new(SourceId::new(0), 0, 1);
+        let nan = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Float(FloatValue::new(f64::NAN)))]));
+        assert!(super::validate_lowered_extrema_item(&nan, span).is_err());
+        let mismatch = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Bool(true))]));
+        assert!(super::validate_lowered_extrema_pair(&sorted, &mismatch, span).is_err());
+        assert!(super::validate_lowered_extrema_pair(&map, &unsorted, span).is_ok());
+        assert_eq!(super::compare_lowered_extrema(&nested_a, &nested_b), Ordering::Equal);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use std::io::{self, BufRead, Read, Write};
 
 pub const BUFFER_SIZE: usize = 64 * 1024;
 pub const DEFAULT_LEVEL: i64 = 6;
+const ZSTD_SHORT_BUFFER_LIMIT: usize = 8 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -189,7 +190,48 @@ enum EncoderInner<W: Write> {
     Bzip2(BzEncoder<W>),
     Xz(Box<XzWriter<W>>),
     Lzma(Box<LzmaWriter<W>>),
-    Zstd(zstd::stream::write::Encoder<'static, W>),
+    Zstd(ZstdWriter<W>),
+}
+
+struct ZstdWriter<W: Write> {
+    encoder: zstd::stream::write::Encoder<'static, W>,
+    buffered: Option<Vec<u8>>,
+    buffer_limit: usize,
+}
+
+impl<W: Write> ZstdWriter<W> {
+    fn new(sink: W, level: i32, size_hint: Option<u64>) -> io::Result<Self> {
+        let bounded_hint = size_hint.filter(|size| *size > 0 && *size <= ZSTD_SHORT_BUFFER_LIMIT as u64);
+        let encoder = zstd_encoder(sink, level)?;
+        let buffer_limit = bounded_hint.map_or(0, |size| size as usize);
+        let buffered = bounded_hint.map(|size| Vec::with_capacity(size as usize));
+        Ok(Self { encoder, buffered, buffer_limit })
+    }
+
+    fn stream_buffered(&mut self) -> io::Result<()> {
+        if let Some(bytes) = self.buffered.take() {
+            self.encoder.write_all(&bytes)?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> io::Result<W> {
+        if let Some(bytes) = self.buffered.take() {
+            self.encoder.set_pledged_src_size(Some(bytes.len() as u64))?;
+            self.encoder.include_contentsize(false)?;
+            self.encoder.write_all(&bytes)?;
+        }
+        self.encoder.finish()
+    }
+}
+
+fn zstd_encoder<W: Write>(
+    sink: W,
+    level: i32,
+) -> io::Result<zstd::stream::write::Encoder<'static, W>> {
+    let mut encoder = zstd::stream::write::Encoder::new(sink, level)?;
+    encoder.include_checksum(true)?;
+    Ok(encoder)
 }
 
 impl<W: Write> Encoder<W> {
@@ -223,10 +265,7 @@ impl<W: Write> Encoder<W> {
                 .map_err(|error| Error::from_host(&error))?,
             )),
             Codec::Zstd => {
-                let mut encoder = zstd::stream::write::Encoder::new(sink, level)
-                    .map_err(|error| Error::from_host(&error))?;
-                encoder
-                    .include_checksum(true)
+                let encoder = ZstdWriter::new(sink, level, encode.size_hint)
                     .map_err(|error| Error::from_host(&error))?;
                 EncoderInner::Zstd(encoder)
             }
@@ -255,7 +294,16 @@ impl<W: Write> Write for Encoder<W> {
             EncoderInner::Bzip2(writer) => writer.write(buffer),
             EncoderInner::Xz(writer) => writer.write(buffer),
             EncoderInner::Lzma(writer) => writer.write(buffer),
-            EncoderInner::Zstd(writer) => writer.write(buffer),
+            EncoderInner::Zstd(writer) => {
+                if let Some(bytes) = &mut writer.buffered {
+                    if buffer.len() <= writer.buffer_limit - bytes.len() {
+                        bytes.extend_from_slice(buffer);
+                        return Ok(buffer.len());
+                    }
+                    writer.stream_buffered()?;
+                }
+                writer.encoder.write(buffer)
+            }
         }
     }
 
@@ -266,7 +314,7 @@ impl<W: Write> Write for Encoder<W> {
             EncoderInner::Bzip2(writer) => writer.flush(),
             EncoderInner::Xz(writer) => writer.flush(),
             EncoderInner::Lzma(writer) => writer.flush(),
-            EncoderInner::Zstd(writer) => writer.flush(),
+            EncoderInner::Zstd(writer) => writer.stream_buffered().and_then(|()| writer.encoder.flush()),
         }
     }
 }
@@ -422,6 +470,118 @@ impl<R: BufRead> Read for XzWorkspaceDecoder<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+
+    fn zstd_with_hint(data: &[u8], hint: u64, chunk_size: usize) -> Vec<u8> {
+        let encode = Encode::new(Codec::Zstd, Some(3)).unwrap().with_size_hint(hint);
+        let mut encoder = Encoder::new(Some(&encode), Vec::new()).unwrap();
+        for chunk in data.chunks(chunk_size) {
+            encoder.write_all(chunk).unwrap();
+        }
+        encoder.finish().unwrap()
+    }
+
+    fn ordinary_zstd(data: &[u8], chunk_size: usize) -> Vec<u8> {
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+        encoder.include_checksum(true).unwrap();
+        for chunk in data.chunks(chunk_size) {
+            encoder.write_all(chunk).unwrap();
+        }
+        encoder.finish().unwrap()
+    }
+
+    fn frame_size(encoded: &[u8]) -> Option<u64> {
+        zstd::zstd_safe::get_frame_content_size(encoded).unwrap()
+    }
+
+    #[test]
+    fn zstd_short_buffer_pledges_actual_size_for_empty_and_stale_hints() {
+        let short: Vec<_> = (0..4093).map(|index| (index % 251) as u8).collect();
+        for (input, hint) in [(&[][..], 1), (&short, 1), (&short, 8192)] {
+            let packed = zstd_with_hint(input, hint, 127);
+            assert_eq!(frame_size(&packed), None);
+            assert_eq!(zstd::stream::decode_all(io::Cursor::new(packed)).unwrap(), input);
+        }
+
+        let at_limit = vec![b'x'; ZSTD_SHORT_BUFFER_LIMIT];
+        let packed = zstd_with_hint(&at_limit, ZSTD_SHORT_BUFFER_LIMIT as u64, 8192);
+        assert_eq!(frame_size(&packed), None);
+        assert_eq!(zstd::stream::decode_all(io::Cursor::new(packed)).unwrap(), at_limit);
+    }
+
+    #[test]
+    fn zstd_over_limit_and_unknown_hints_preserve_the_ordinary_stream() {
+        let data = vec![b'q'; ZSTD_SHORT_BUFFER_LIMIT + 1];
+        for chunk_size in [1, 127, 8192, 8193] {
+            let ordinary = ordinary_zstd(&data, chunk_size);
+            let over_limit = zstd_with_hint(&data, ZSTD_SHORT_BUFFER_LIMIT as u64, chunk_size);
+            assert_eq!(over_limit, ordinary, "chunk size {chunk_size}");
+            assert_eq!(frame_size(&over_limit), None);
+            assert_eq!(zstd_with_hint(&data, 0, chunk_size), ordinary);
+        }
+
+        let no_hint = Encode::new(Codec::Zstd, Some(3)).unwrap();
+        let mut encoder = Encoder::new(Some(&no_hint), Vec::new()).unwrap();
+        encoder.write_all(&data).unwrap();
+        assert_eq!(encoder.finish().unwrap(), ordinary_zstd(&data, data.len()));
+    }
+
+    #[test]
+    fn zstd_flush_switches_buffered_writes_to_unknown_length_streaming() {
+        #[derive(Clone)]
+        struct SharedSink(Arc<Mutex<Vec<u8>>>);
+        impl Write for SharedSink {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let sink = SharedSink(Arc::clone(&output));
+        let encode = Encode::new(Codec::Zstd, Some(3)).unwrap().with_size_hint(64);
+        let mut encoder = Encoder::new(Some(&encode), sink).unwrap();
+        encoder.write_all(b"first visible part").unwrap();
+        assert!(output.lock().unwrap().is_empty());
+        encoder.flush().unwrap();
+        assert!(!output.lock().unwrap().is_empty());
+        encoder.write_all(b" and the rest").unwrap();
+        let _ = encoder.finish().unwrap();
+        let packed = output.lock().unwrap().clone();
+        assert_eq!(frame_size(&packed), None);
+        assert_eq!(zstd::stream::decode_all(io::Cursor::new(packed)).unwrap(), b"first visible part and the rest");
+    }
+
+    #[test]
+    fn zstd_short_buffer_propagates_sink_errors_on_flush_overflow_and_finish() {
+        #[derive(Debug)]
+        struct FailingSink;
+        impl Write for FailingSink {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("sink failed"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("sink failed"))
+            }
+        }
+
+        let encode = Encode::new(Codec::Zstd, Some(3)).unwrap().with_size_hint(32);
+        let mut flushing = Encoder::new(Some(&encode), FailingSink).unwrap();
+        flushing.write_all(b"short").unwrap();
+        assert!(flushing.flush().is_err());
+
+        let mut overflowing = Encoder::new(Some(&encode), FailingSink).unwrap();
+        overflowing.write_all(b"short").unwrap();
+        overflowing.write_all(&vec![0; ZSTD_SHORT_BUFFER_LIMIT]).unwrap();
+        assert!(overflowing.flush().is_err());
+
+        let mut finishing = Encoder::new(Some(&encode), FailingSink).unwrap();
+        finishing.write_all(b"short").unwrap();
+        assert_eq!(finishing.finish().unwrap_err().kind(), crate::ErrorKind::Io);
+    }
 
     #[test]
     fn xz_source_errors_are_not_decoder_limits() {

@@ -956,7 +956,7 @@ fn verify_scheme_tables(
             }
             effects.push(effect.clone());
         }
-        for param in params {
+        for (slot, param) in params.iter().enumerate() {
             super::scheme_type_physical_kind(store, param.ty)?;
             if let Some(schema) = param.schema {
                 verify_schema_expectation(
@@ -964,7 +964,7 @@ fn verify_scheme_tables(
                     schema,
                     &mut schema_coverage,
                     &mut BTreeSet::new(),
-                    SchemaRootOwner::Header,
+                    SchemaRootOwner::SchemeParameter(scheme_index, u32::try_from(slot).map_err(|_| IrVerifyError::new("scheme parameter index overflows"))?),
                     0,
                 )?;
             }
@@ -976,7 +976,7 @@ fn verify_scheme_tables(
                 schema,
                 &mut schema_coverage,
                 &mut BTreeSet::new(),
-                SchemaRootOwner::Header,
+                SchemaRootOwner::SchemeResult(scheme_index),
                 0,
             )?;
         }
@@ -1016,6 +1016,53 @@ fn verify_scheme_tables(
         effects: effects::EffectScope::default(),
     }), guards: Default::default(), active_guard: None,
 };
+    let expected_requirement_indices = store.prepared_schemas.iter().enumerate().filter_map(|(index, schema)|
+        matches!(schema.as_ref(), crate::runtime::eval::require::PreparedSchema::Module(_)).then_some(index)).collect::<Vec<_>>();
+    if expected_requirement_indices.len() != store.requirement_schema_roots.len() {
+        return Err(IrVerifyError::new("requirement schema root inventory is incomplete"));
+    }
+    for (expected_index, (owner, root)) in expected_requirement_indices.iter().zip(&store.requirement_schema_roots) {
+        if *owner as usize != *expected_index { return Err(IrVerifyError::new("requirement schema root belongs to another owner")); }
+        let crate::runtime::eval::require::PreparedSchema::Module(schema) = store.prepared_schemas[*expected_index].as_ref() else { unreachable!() };
+        verify_schema_expectation(store, *root, &mut schema_coverage, &mut BTreeSet::new(), SchemaRootOwner::Requirement(*owner), 0)?;
+        for argument in schema_argument_types(store, *root, 0)? {
+            visit_scheme_type(store, scopes.len() + store.scheme_schema_definitions.len(), argument, &empty_scope,
+                &mut type_owners, &mut type_states, &mut field_coverage, &mut child_coverage,
+                &mut validation_coverage, &mut validation_references, &mut type_binder_uses, &mut row_binder_uses, effects, 0)?;
+        }
+        if schema.identities.iter().any(|(definition, identity)| store.schema_identities.get(definition) != Some(identity)) {
+            return Err(IrVerifyError::new("requirement schema identity differs from its owned declaration"));
+        }
+        let decoded = decode_scheme_schema(store, &empty_scope, *root, &mut application_budget, 0)?;
+        if decoded != schema.context.map(&mut |ty| SchemeType::Ground(ty.clone())) {
+            return Err(IrVerifyError::new("requirement schema differs from its owned graph"));
+        }
+    }
+    if store.function_parameter_schemas.len() != store.functions.len() {
+        return Err(IrVerifyError::new("ground parameter schema column is not aligned with functions"));
+    }
+    for (index, function) in store.functions.iter().enumerate() {
+        let schemas = &store.function_parameter_schemas[index];
+        match function.contract {
+            FullCallableContract::Ground(_) if !schemas.is_empty() && schemas.len() != function.params.len as usize =>
+                return Err(IrVerifyError::new("ground parameter schema count differs from the function")),
+            FullCallableContract::Scheme(_) if !schemas.is_empty() =>
+                return Err(IrVerifyError::new("generic function carries ground parameter schemas")),
+            _ => {}
+        }
+        let function = IrFunctionId::new(index).map_err(|_| IrVerifyError::new("ground parameter schema owner is out of bounds"))?;
+        for (slot, schema) in schemas.iter().enumerate() {
+            let Some(schema) = schema else { continue; };
+            let slot = u32::try_from(slot).map_err(|_| IrVerifyError::new("ground parameter schema slot overflows"))?;
+            verify_schema_expectation(store, *schema, &mut schema_coverage, &mut BTreeSet::new(), SchemaRootOwner::GroundParameter(function, slot), 0)?;
+            for root in schema_argument_types(store, *schema, 0)? {
+                visit_scheme_type(store, scopes.len() + store.scheme_schema_definitions.len(), root, &empty_scope,
+                    &mut type_owners, &mut type_states, &mut field_coverage, &mut child_coverage,
+                    &mut validation_coverage, &mut validation_references, &mut type_binder_uses, &mut row_binder_uses, effects, 0)?;
+            }
+            decode_scheme_schema(store, &empty_scope, *schema, &mut application_budget, 0)?;
+        }
+    }
     if store.function_return_schemas.len() != store.functions.len() { return Err(IrVerifyError::new("ground return schema column is not aligned with functions")); }
     for (index, function) in store.functions.iter().enumerate() {
         let Some(schema) = store.function_return_schemas[index] else { continue; };
@@ -1731,7 +1778,7 @@ fn record_constructor_roots(store: &FullStore, scopes: &[Option<SchemeScope>]) -
 }
 
 #[derive(Clone, Copy)]
-enum SchemaRootOwner { Header, Constructor(u32), GroundReturn(IrFunctionId) }
+enum SchemaRootOwner { Header, SchemeParameter(usize, u32), SchemeResult(usize), Constructor(u32), GroundReturn(IrFunctionId), GroundParameter(IrFunctionId, u32), Requirement(u32) }
 
 fn verify_schema_expectation(
     store: &FullStore,
@@ -1757,7 +1804,26 @@ fn verify_schema_expectation(
         .ok_or_else(|| IrVerifyError::new("scheme schema expectation id is out of bounds"))?;
     let constructor = match owner { SchemaRootOwner::Constructor(instruction) => Some(instruction), _ => None };
     let ground_return = match owner { SchemaRootOwner::GroundReturn(function) => Some(function), _ => None };
+    let (scheme_owner, scheme_parameter) = match owner {
+        SchemaRootOwner::SchemeParameter(scheme, slot) => (u32::try_from(scheme).map_err(|_| IrVerifyError::new("scheme schema owner overflows"))?, slot),
+        SchemaRootOwner::SchemeResult(scheme) => (u32::try_from(scheme).map_err(|_| IrVerifyError::new("scheme schema owner overflows"))?, IR_NONE),
+        _ => (IR_NONE, IR_NONE),
+    };
+    if expectation.scheme_owner != scheme_owner || expectation.scheme_parameter != scheme_parameter {
+        return Err(IrVerifyError::new("scheme schema belongs to another callable boundary"));
+    }
+    let requirement_owner = match owner { SchemaRootOwner::Requirement(index) => index, _ => IR_NONE };
+    if expectation.requirement_owner != requirement_owner {
+        return Err(IrVerifyError::new("schema belongs to another requirement boundary"));
+    }
     if expectation.ground_return_function != ground_return { return Err(IrVerifyError::new("ground return schema belongs to another function")); }
+    let (ground_parameter_function, ground_parameter_slot) = match owner {
+        SchemaRootOwner::GroundParameter(function, slot) => (Some(function), slot),
+        _ => (None, IR_NONE),
+    };
+    if expectation.ground_parameter_function != ground_parameter_function || expectation.ground_parameter_slot != ground_parameter_slot {
+        return Err(IrVerifyError::new("ground parameter schema belongs to another function or slot"));
+    }
     if expectation.constructor_instruction != constructor.unwrap_or(IR_NONE) { return Err(IrVerifyError::new("record constructor schema belongs to another instruction")); }
     match constructor {
         Some(_) => {
@@ -1807,7 +1873,7 @@ fn verify_schema_expectation(
             return Err(IrVerifyError::new("scheme schema child has reserved bits set"));
         }
         let name = match child.component {
-            super::schema::FullSchemeSchemaComponentTag::Field => {
+            super::schema::FullSchemeSchemaComponentTag::Field | super::schema::FullSchemeSchemaComponentTag::CallableParameter => {
                 let text = store.string(child.name)?;
                 if text.is_empty() {
                     return Err(IrVerifyError::new("scheme schema field is empty"));
@@ -4434,6 +4500,8 @@ fn decode_schema_with(
             FullSchemeSchemaComponentTag::Optional => SchemaComponent::Optional,
             FullSchemeSchemaComponentTag::Success => SchemaComponent::Success,
             FullSchemeSchemaComponentTag::Error => SchemaComponent::Error,
+            FullSchemeSchemaComponentTag::CallableParameter => SchemaComponent::CallableParameter(Name::intern(store.string(child.name)?)),
+            FullSchemeSchemaComponentTag::CallableReturn => SchemaComponent::CallableReturn,
         };
         let value = decode_schema_with(store, child.expectation, budget, depth + 1, argument)?;
         if children.insert(component, value).is_some() { return Err(IrVerifyError::new("scheme callable schema repeats a child")); }
@@ -6867,14 +6935,17 @@ impl<'a> ValidatedCallSubstitution<'a> {
 pub(super) fn verify_external_invocation(
     scopes: &VerifiedSchemeScopes, store: &FullStore, target: usize, instance: &super::schemes::FullInstantiation,
 ) -> Result<(CallSubstitution, crate::sema::types::TypedCallable), IrVerifyError> {
+    let (substitution, signature) = verify_external_invocation_signature(scopes, store, target, instance)?;
+    Ok((substitution, signature.into_erased()?))
+}
+
+pub(super) fn verify_external_invocation_signature(
+    scopes: &VerifiedSchemeScopes, store: &FullStore, target: usize, instance: &super::schemes::FullInstantiation,
+) -> Result<(CallSubstitution, VerifiedCallableSignature), IrVerifyError> {
     let function = store.functions.get(target).ok_or_else(|| IrVerifyError::new("external callable target is out of bounds"))?;
     let FullCallableContract::Scheme(id) = function.contract else { return Err(IrVerifyError::new("external callable target has no scheme")); };
     let scope = scopes.scopes.get(id.index()).and_then(Option::as_ref).ok_or_else(|| IrVerifyError::new("external callable has no verified scope"))?;
     let scheme = store.scheme(id)?;
-    let guards = bounded(scheme.guards, &store.scheme_guards, "external callable guards are invalid")?;
-    if scheme.guard_calls.len != 0 || guards.iter().any(|guard| guard.guard_calls.len != 0) || instance.guard_call_bindings.len != 0 {
-        return Err(IrVerifyError::new("external callable guard calls have no retained origin"));
-    }
     let mut type_coverage = vec![false; store.call_type_arguments.len()];
     let mut row_coverage = vec![false; store.call_row_arguments.len()];
     let types = mark_range(instance.type_arguments, &store.call_type_arguments, &mut type_coverage, "external type arguments are invalid")?;
@@ -6897,8 +6968,26 @@ pub(super) fn verify_external_invocation(
         bounded(instance.method_bindings, &store.call_method_bindings, "external method bindings are invalid")?, &mut budget)?;
     wrappers::verify_bindings(store, scheme, scope, binding, None, operations,
         bounded(instance.wrapper_bindings, &store.call_wrapper_bindings, "external wrapper bindings are invalid")?, &mut budget)?;
-    let actual = invocation_callable_type(store, target, &substitution)?;
-    let claimed = SchemeType::Ground(Type::Callable(crate::sema::types::Composite::new(actual.clone())));
+    let actual = invocation_callable_signature(store, target, &substitution)?;
+    let claimed = if actual.result.iter().chain(actual.parameters.iter().flatten()).all(|schema| schema.is_vacuous()) {
+        SchemeType::Ground(Type::Callable(crate::sema::types::Composite::new(actual.ty.clone())))
+    } else {
+        let parameters = actual.ty.sig.params.iter().zip(&actual.parameters).map(|(parameter, schema)|
+            crate::sema::schemes::SchemeParameter {
+                name: parameter.name,
+                ty: SchemeType::Ground(parameter.ty.clone()),
+                schema_expectation: schema.clone(),
+                defaulted: parameter.defaulted,
+                rest: parameter.rest,
+            }).collect();
+        let effects = actual.ty.sig.effects.contract().substitute(|_| Err(IrVerifyError::new("prepared callable effects remain unresolved")))?;
+        SchemeType::Callable {
+            kind: actual.ty.kind,
+            monotype: Arc::new(crate::sema::schemes::CallableMonotype::new(parameters,
+                SchemeType::Ground((*actual.ty.sig.return_ty).clone()), actual.result.clone())),
+            effects,
+        }
+    };
     references::verify(store, function, scheme, scope, binding, &claimed, &mut budget)?;
     Ok((substitution, actual))
 }
@@ -6929,24 +7018,121 @@ pub(super) fn invocation_parameter_types(
     }
 }
 
+pub(super) fn invocation_parameter_schemas(
+    store: &FullStore, target: usize, substitution: &CallSubstitution,
+) -> Result<Vec<Option<crate::sema::constants::SchemaExpectation>>, IrVerifyError> {
+    let mut schemas = Vec::new();
+    let count = visit_invocation_parameter_schemas(store, target, substitution, |slot, schema| {
+        schemas.resize_with(slot + 1, || None);
+        schemas[slot] = Some(schema);
+        Ok(())
+    })?;
+    schemas.resize_with(count, || None);
+    Ok(schemas)
+}
+
+pub(super) fn visit_invocation_parameter_schemas(
+    store: &FullStore, target: usize, substitution: &CallSubstitution,
+    mut visit: impl FnMut(usize, crate::sema::constants::SchemaExpectation) -> Result<(), IrVerifyError>,
+) -> Result<usize, IrVerifyError> {
+    let function = store.functions.get(target).ok_or_else(|| IrVerifyError::new("parameter schema owner is out of bounds"))?;
+    let mut budget = SchemeInstantiationBudget::new(store);
+    let mut decode = |slot, schema| {
+        let Some(schema) = schema else { return Ok(()); };
+        let decoded = decode_schema_with(store, schema, &mut budget, 0, &mut |ty, budget|
+            instantiate_bound_type(store, ty, substitution, budget, 0).map(SchemeType::Ground))?;
+        let schema = decoded.try_map(&mut |ty| ty.closed_ground_type().ok_or_else(|| IrVerifyError::new("parameter schema remains unresolved")))?;
+        if !schema.is_vacuous() { visit(slot, schema)?; }
+        Ok(())
+    };
+    match function.contract {
+        FullCallableContract::Ground(_) => {
+            let schemas = store.function_parameter_schemas.get(target)
+                .ok_or_else(|| IrVerifyError::new("ground parameter schema owner is absent"))?;
+            if schemas.is_empty() { return Ok(function.params.len as usize); }
+            for (slot, schema) in schemas.iter().enumerate() {
+                decode(slot, *schema)?;
+            }
+            Ok(schemas.len())
+        }
+        FullCallableContract::Scheme(id) => {
+            let scheme = store.scheme(id)?;
+            let params = scheme.params.bounds(store.scheme_params.len()).ok_or_else(|| IrVerifyError::new("scheme parameter range is invalid"))?;
+            for (slot, parameter) in store.scheme_params[params.clone()].iter().enumerate() {
+                decode(slot, parameter.schema)?;
+            }
+            Ok(params.len())
+        }
+    }
+}
+
+pub(super) fn invocation_return_schema(
+    store: &FullStore, target: usize, substitution: &CallSubstitution,
+) -> Result<Option<crate::sema::constants::SchemaExpectation>, IrVerifyError> {
+    let function = store.functions.get(target).ok_or_else(|| IrVerifyError::new("return schema owner is out of bounds"))?;
+    let schema = match function.contract {
+        FullCallableContract::Ground(_) => store.function_return_schemas.get(target).copied()
+            .ok_or_else(|| IrVerifyError::new("ground return schema owner is absent"))?,
+        FullCallableContract::Scheme(id) => store.scheme(id)?.return_schema,
+    };
+    let mut budget = SchemeInstantiationBudget::new(store);
+    schema.map(|schema| {
+        let decoded = decode_schema_with(store, schema, &mut budget, 0, &mut |ty, budget|
+            instantiate_bound_type(store, ty, substitution, budget, 0).map(SchemeType::Ground))?;
+        let schema = decoded.try_map(&mut |ty| ty.closed_ground_type().ok_or_else(|| IrVerifyError::new("return schema remains unresolved")))?;
+        Ok((!schema.is_vacuous()).then_some(schema))
+    }).transpose().map(|schema| schema.flatten())
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct VerifiedCallableSignature {
+    pub(super) ty: crate::sema::types::TypedCallable,
+    pub(super) parameters: Vec<Option<crate::sema::constants::SchemaExpectation<SchemeType>>>,
+    pub(super) result: Option<crate::sema::constants::SchemaExpectation<SchemeType>>,
+}
+
 pub(super) fn invocation_callable_type(
     store: &FullStore, target: usize, substitution: &CallSubstitution,
 ) -> Result<crate::sema::types::TypedCallable, IrVerifyError> {
+    invocation_callable_signature(store, target, substitution)?.into_erased()
+}
+
+impl VerifiedCallableSignature {
+    fn into_erased(self) -> Result<crate::sema::types::TypedCallable, IrVerifyError> {
+        if self.result.iter().chain(self.parameters.iter().flatten()).any(|schema| !schema.is_vacuous()) {
+            return Err(IrVerifyError::new("prepared callable has no complete runtime signature representation"));
+        }
+        Ok(self.ty)
+    }
+}
+
+pub(super) fn invocation_callable_signature(
+    store: &FullStore, target: usize, substitution: &CallSubstitution,
+) -> Result<VerifiedCallableSignature, IrVerifyError> {
     let function = store.functions.get(target).ok_or_else(|| IrVerifyError::new("prepared callable target is out of bounds"))?;
     let metadata = store.function_metadata.get(target).ok_or_else(|| IrVerifyError::new("prepared callable metadata is absent"))?;
     let kind = metadata.callable_kind;
     let mut budget = SchemeInstantiationBudget::new(store);
-    let mut sig = match function.contract {
+    let (mut sig, parameters, result) = match function.contract {
         super::schemes::FullCallableContract::Ground(signature) => {
-            store.semantic.to_signature_with_budget(signature, 0, &mut budget.semantic_types)?
+            let signature = store.semantic.to_signature_with_budget(signature, 0, &mut budget.semantic_types)?;
+            let parameters = vec![None; signature.params.len()];
+            (signature, parameters, None)
         }
         super::schemes::FullCallableContract::Scheme(id) => {
             let scheme = store.scheme(id)?;
             let parameters = bounded(scheme.params, &store.scheme_params, "prepared callable parameter range is invalid")?;
             let physical = bounded(function.params, &store.params, "prepared callable physical parameter range is invalid")?;
-            if parameters.len() != physical.len() || scheme.return_schema.is_some() || parameters.iter().any(|parameter| parameter.schema.is_some()) {
-                return Err(IrVerifyError::new("prepared callable has no complete runtime signature representation"));
+            if parameters.len() != physical.len() {
+                return Err(IrVerifyError::new("prepared callable parameter layout is inconsistent"));
             }
+            let mut instantiate_schema = |schema| decode_schema_with(store, schema, &mut budget, 0, &mut |ty, budget|
+                instantiate_bound_type(store, ty, substitution, budget, 0).map(SchemeType::Ground));
+            let parameter_schemas = parameters.iter().map(|parameter| parameter.schema.map(&mut instantiate_schema).transpose()
+                .map(|schema| schema.filter(|schema| !schema.is_vacuous())))
+                .collect::<Result<Vec<_>, IrVerifyError>>()?;
+            let result_schema = scheme.return_schema.map(&mut instantiate_schema).transpose()
+                .map(|schema| schema.filter(|schema| !schema.is_vacuous()))?;
             budget.charge(parameters.len())?;
             let params = parameters.iter().zip(physical).map(|(parameter, physical)| {
                 Ok(crate::sema::types::CallableParamType {
@@ -6958,11 +7144,11 @@ pub(super) fn invocation_callable_type(
             let return_ty = Box::new(instantiate_bound_type(store, scheme.return_type, substitution, &mut budget, 0)?);
             let effects = effects::instantiate_prepared_contract(store, scheme.effects, substitution, &mut budget)?
                 .for_invocation(scheme.callable_kind).concrete().map_err(|_| IrVerifyError::new("prepared callable effects remain unresolved"))?;
-            crate::sema::types::CallableType { params, return_ty, effects: crate::sema::types::CallableEffects::from_clause(effects) }
+            (crate::sema::types::CallableType { params, return_ty, effects: crate::sema::types::CallableEffects::from_clause(effects) }, parameter_schemas, result_schema)
         }
     };
     if kind == crate::sema::types::CallableKind::Pure { sig.effects = crate::sema::types::CallableEffects::finite([]); }
-    Ok(crate::sema::types::TypedCallable { kind, sig })
+    Ok(VerifiedCallableSignature { ty: crate::sema::types::TypedCallable { kind, sig }, parameters, result })
 }
 
 pub(super) fn instantiate_invocation(

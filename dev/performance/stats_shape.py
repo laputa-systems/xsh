@@ -68,18 +68,11 @@ def command(argv):
     return done.stdout, done.stderr, cpu
 
 
-def measure(xsh, script, use_perf):
-    argv = [xsh, str(script)]
-    if use_perf:
-        argv = ['/usr/bin/perf', 'stat', '-x,', '-e', 'cycles:u', '--'] + argv
-    stdout, stderr, cpu = command(argv)
-    cycles = None
-    if use_perf:
-        rows = [line.split(',') for line in stderr.splitlines() if ',cycles:u,' in line]
-        if len(rows) != 1 or not rows[0][0].isdigit():
-            raise RuntimeError(f'perf did not report cycles:u: {stderr}')
-        cycles = int(rows[0][0])
-    return Sample(stdout, cpu, cycles)
+def measure(xsh, script):
+    stdout, stderr, cpu = command([xsh, str(script)])
+    if stderr:
+        raise ValueError(f'{script}: unexpected stderr: {stderr}')
+    return Sample(stdout, cpu, None)
 
 
 def run(xsh, xsht, repeats):
@@ -97,7 +90,7 @@ def run(xsh, xsht, repeats):
                 raise ValueError(f'{name}: runtime-stats output mismatch or failure')
         for index in range(repeats):
             for name in (VARIANTS if index % 2 == 0 else reversed(VARIANTS)):
-                sample = measure(xsh, FIXTURES / f'{name}.xsh', Path('/usr/bin/perf').is_file())
+                sample = measure(xsh, FIXTURES / f'{name}.xsh')
                 if sample.stdout != oracle:
                     raise ValueError(f'{name}: output mismatch with runtime-stats')
                 samples[name].append(sample)

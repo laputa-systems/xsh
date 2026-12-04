@@ -503,6 +503,24 @@ cli main version() {
 - A command tree consumes one leading `--` before selecting its path. A single
   flat entry keeps ordinary `--` end-of-options parsing.
 
+An entry script can put `# xsh: selected-cli` in its leading comments to opt into
+selected-command preparation in `xsh`. All command signatures are checked and
+the same argument parser selects the entry. With an independently checkable
+interface, `xsh` then checks the selected body, its imports and their complete
+dependencies. Imports used solely by other command bodies are eligible for
+omission, including their load-time `let` initializers. Retained `use`
+statements keep their order. A shared dependency initializes when it is first
+reached through a retained import, so omitting an earlier import can move its
+initialization later. Put initialization required by several commands in a
+module those commands actually reference.
+
+Use `xsht check SCRIPT` to check the complete source, including the bodies
+and imports of all commands. Selected preparation requires a script with only
+`use`, `const`, `type`, `error`, and `cli main` declarations at the top level.
+It uses complete preparation when an interface declaration, including a
+parameter default, depends on an import, or when the arguments cannot select
+a command. The declared-help path still applies.
+
 An entry may attach literal metadata after its signature, effects and return
 annotation:
 
@@ -547,6 +565,16 @@ group, any of those words in the next path position prints its custom help and
 ignores later words. Help exits `0` before initializers and computed defaults.
 Missing or malformed leaf arguments keep strict usage and status `2`; errors
 raised by entry bodies keep their ordinary error family and exit status.
+
+An exact command path followed by a single custom-help word requests the
+declared interface. A declarative entry file containing only imports, local
+constants, type and error declarations, and CLI entries can answer from its
+local declarations. The runner parses the whole entry file and checks the
+local signatures, defaults and metadata before printing the declared text.
+Implementation diagnostics in CLI bodies and imported modules may then be
+deferred. An interface that needs an imported binding uses ordinary preparation.
+Running a command checks the entry and its static imports before any script
+effect. `xsht check` checks those sources eagerly.
 
 For dynamic schemas or other advanced policies, use `cli.parse`,
 `cli.parse_full`, and `cli.commands`. A `cli.parse` error propagated with `?`
@@ -1365,14 +1393,20 @@ not contract members. Loading the same file again returns the same exports
 while the module and its imports are unchanged on disk, and reloads it once
 they change. Previously returned exports keep the code and captured values of
 the version that produced them.
-Callable values nested in exported records, lists, or maps are checked against
-the full callable signature in the owning module. A generalized pure function
-can be instantiated for a concrete callable contract at `.require` when the
-owning module can verify the complete instance;
-its code and captured values remain owned by the generation that exported it.
-Dynamic specialization of qualified targets, generalized procedures, and
-callables with guard calls or retained parameter or return schemas is not supported. The owner can
-provide a checked instance before export, for example through a type annotation.
+At `.require`, the owning module checks callable values nested in exported
+records, lists, maps and either arm of a `Result` against the full callable
+signature. A generalized pure function or procedure can satisfy a concrete
+contract when its owner verifies the instantiation, including optional-value
+branches of helpers it calls. A procedure's declared or inferred effects must fit the contract.
+Imported and forwarded callables keep the code and captures of the generation
+that supplied them.
+
+A scalar annotation such as `Str` can appear on the parameters or return
+of a nested generalized callable. Its concrete callable signature carries
+the complete scalar type. A generalized pure or procedure callback may also
+use retained schemas in its parameters or return when its checked instance
+matches the contract's schema declarations and type arguments. Ordinary
+structural schemas remain assignable by their fields.
 
 A failed `.require(Contract)` on a module reports every violation in one
 error, not only the first. Its message names each missing required export
@@ -4905,8 +4939,10 @@ proc read_config(file: Path) [fs, error] -> Result[Config] {
 
 A clause, including `[]`, is a checked upper bound: the body and every callee
 must stay within it, or the checker reports `check.effect-violation` with the
-call chain. `print` and `eprint` need no effect. Pure functions satisfy any
-bound.
+call chain. When a callee declares an effect, its promise is sufficient to
+explain the requirement. For inferred local calls the chain can continue to
+the declaration that requires it. `print` and `eprint` need no effect. Pure
+functions satisfy any bound.
 
 The file-backed operations `bytes.resize`, `bytes.read_at`, `bytes.write_at`,
 `bytes.zero_at`, `bytes.copy`, and `bytes.copy_file` require `fs`. Operations
@@ -5442,10 +5478,11 @@ env ({LC_ALL: "C"}) {
   `env.get_or(name, fallback)`, `env.int`, `env.bool`, `env.path`, and
   `env.path_list` read computed names; the typed readers use their fallback
   only for an unset variable and fail on a present value they cannot convert.
-  `env.list()` returns every variable as `Str` pairs and fails on the first
-  value that is not UTF-8; `env.entries()` returns the same variables in name
-  order as `{name: Bytes, value: Bytes}` and never fails on encoding, for
-  programs that must pass such values through.
+  Both `env.list()` and `env.entries()` return variables in bytewise name
+  order, including any overrides in the current scope. `env.list()` returns
+  `{name: Str, value: Str}` records and fails at the first invalid UTF-8 name
+  or value, checking the name first. `env.entries()` preserves the original
+  bytes in `{name: Bytes, value: Bytes}` records.
   On macOS, XSH startup may add `__CF_USER_TEXT_ENCODING` even when it was
   absent from the environment passed to the process.
 - A `Str` lookup fails when the variable is missing (`env-missing`) or not

@@ -26,6 +26,7 @@ macro_rules! raw_full_rows {
                     $($field,)*
                     semantic,
                     in_place: std::sync::OnceLock::new(),
+                    scalar_calls: std::sync::OnceLock::new(),
                 };
                 (store, symbols)
             }
@@ -91,6 +92,7 @@ raw_full_rows! {
     function_instruction_starts: Vec<u32>,
     function_metadata: Vec<FullFunctionMetadata>,
     function_return_schemas: Vec<Option<schemes::FullSchemeSchemaExpectationId>>,
+    function_parameter_schemas: Vec<Vec<Option<schemes::FullSchemeSchemaExpectationId>>>,
     schemes: Vec<schemes::FullScheme>,
     scheme_types: Vec<FullSchemeTypeNode>,
     scheme_callable_monotypes: Vec<schemes::FullSchemeCallableMonotype>,
@@ -141,6 +143,8 @@ raw_full_rows! {
     scheme_application_returns: Vec<schemes::FullSchemeApplicationReturn>,
     call_effect_arguments: Vec<schemes::FullEffectArgument>,
     scheme_schema_expectations: Vec<schemes::FullSchemeSchemaExpectation>,
+    requirement_schema_roots: Vec<(u32, schemes::FullSchemeSchemaExpectationId)>,
+    schema_identities: BTreeMap<crate::syntax::arena::TypeDefId, crate::sema::check::SchemaIdentity>,
     scheme_schema_instances: Vec<schemes::FullSchemeSchemaInstance>,
     scheme_schema_definitions: Vec<schemes::FullSchemeSchemaDefinition>,
     scheme_schema_arguments: Vec<SchemeTypeId>,
@@ -233,6 +237,7 @@ struct RawFullProgram {
     rows: RawFullRows,
     sources: Arc<SourceMap>,
     binding_namespace: u64,
+    dynamic_module: bool,
     function_definition_spans: Vec<Span>,
 }
 
@@ -242,6 +247,7 @@ impl RawFullProgram {
             rows: RawFullRows::capture(program),
             sources: Arc::clone(&program.sources),
             binding_namespace: program.binding_namespace,
+            dynamic_module: program.dynamic_identities.is_some(),
             function_definition_spans: program.function_definition_spans.clone(),
         }
     }
@@ -249,12 +255,15 @@ impl RawFullProgram {
     fn into_program(self) -> FullProgram {
         let (store, symbols) = self.rows.into_store();
         let headers = (0..store.functions.len()).map(|_| std::sync::OnceLock::new()).collect();
+        let dynamic_identities = self.dynamic_module.then(|| (0..store.functions.len()).map(|_| std::sync::OnceLock::new()).collect());
         FullProgram {
             store,
+            statement_match_indexes: statement_matches::StatementMatchIndexes::default(),
             statement_spans: Arc::from([]),
             sources: self.sources,
             symbols,
             binding_namespace: self.binding_namespace,
+            dynamic_identities,
             external_scopes: ExternalScopes::default(),
             function_definition_spans: self.function_definition_spans,
             headers,

@@ -78,6 +78,21 @@ test test_error_headers_reject_missing_inputs_and_invalid_bindings { |ctx|
   }
 }
 
+test test_empty_block_pipes_require_a_name { |ctx|
+  for source in [
+    """let values = range(16) |> par-map(jobs: 16) { || i } |> collect()
+print (values |> sum())
+""",
+    """let f = { || 1 }
+print $f
+""",
+  ] {
+    let output = test.run_script(ctx, source)?
+    assert ! output.success, source
+    assert "parse.block-params" in output.stderr, output.stderr
+  }
+}
+
 test test_outside_error_headers_are_rejected_before_execution { |ctx|
   for source in [
     """print reached

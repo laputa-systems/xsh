@@ -3,9 +3,15 @@ use crate::map_key::MapKeyRef;
 use crate::runtime::value::FsEntryValue;
 use crate::sema::types::ModuleExportType;
 use crate::source::Span;
+use crate::sema::constants::SchemaComponent;
 use crate::sema::validated::{Validation, is_rel_path};
 use crate::symbol::Name;
+use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Contract path buffer stays inline for shallow nesting so borrowed
+/// checks never reach the heap; deeper paths spill transparently.
+pub(super) type ContractPath = SmallVec<[SchemaComponent; 8]>;
 
 /// Type checks borrow stored children and expose computed fields without
 /// materializing a record, cloning a value, or pulling a stream.
@@ -420,6 +426,22 @@ pub(super) fn value_matches_type_with_contracts(
     value: ValueView<'_>, ty: &Type,
     accepts_contract: &mut impl FnMut(ValueView<'_>, RetainedValueContract<'_>) -> bool,
 ) -> bool {
+    value_matches_type_with_contract_paths(value, ty, &mut ContractPath::new(), &mut |value, contract, _| accepts_contract(value, contract))
+}
+
+pub(super) fn value_matches_type_with_contract_paths(
+    value: ValueView<'_>, ty: &Type, path: &mut ContractPath,
+    accepts_contract: &mut impl FnMut(ValueView<'_>, RetainedValueContract<'_>, &[crate::sema::constants::SchemaComponent]) -> bool,
+) -> bool {
+    fn child(
+        value: ValueView<'_>, ty: &Type, path: &mut ContractPath, component: SchemaComponent,
+        accepts: &mut impl FnMut(ValueView<'_>, RetainedValueContract<'_>, &[SchemaComponent]) -> bool,
+    ) -> bool {
+        path.push(component);
+        let result = value_matches_type_with_contract_paths(value, ty, path, accepts);
+        path.pop();
+        result
+    }
     if matches!(value, ValueView::Key(_)) && !matches!(ty,
         Type::Str | Type::Int | Type::UInt | Type::Bool | Type::Bytes
         | Type::Path | Type::Duration | Type::Any | Type::Unknown | Type::Invalid)
@@ -434,19 +456,19 @@ pub(super) fn value_matches_type_with_contracts(
         | Type::Str | Type::Bytes | Type::Digest | Type::Regex | Type::Path
         | Type::Status | Type::ProcessError | Type::Function(_) | Type::Command | Type::ProcessHandle | Type::NetJob
         | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::Unit | Type::Tag(_) => value.scalar_type().as_ref() == Some(ty),
-        Type::EnvPathList => accepts_contract(value, RetainedValueContract::EnvironmentPathList),
-        Type::List(item) => value.all_list(|value| value_matches_type_with_contracts(value, item, accepts_contract)),
+        Type::EnvPathList => accepts_contract(value, RetainedValueContract::EnvironmentPathList, path),
+        Type::List(item) => value.all_list(|value| child(value, item, path, SchemaComponent::Item, accepts_contract)),
         Type::Map(key, item) => {
             if value.map_fields() {
-                key.as_ref() == &Type::Str && value.all_record_values(|value| value_matches_type_with_contracts(value, item, accepts_contract))
+                key.as_ref() == &Type::Str && value.all_record_values(|value| child(value, item, path, SchemaComponent::Value, accepts_contract))
             } else {
-                value.all_map(|found_key, value| value_matches_type_with_contracts(ValueView::Key(found_key), key, accepts_contract) && value_matches_type_with_contracts(value, item, accepts_contract))
+                value.all_map(|found_key, value| child(ValueView::Key(found_key), key, path, SchemaComponent::Key, accepts_contract) && child(value, item, path, SchemaComponent::Value, accepts_contract))
             }
         }
-        Type::Set(item) => value.set().is_some_and(|items| items.iter().all(|key| value_matches_type_with_contracts(ValueView::Key(key.as_ref()), item, accepts_contract))),
-        Type::Stream(item) => accepts_contract(value, RetainedValueContract::Stream(item)),
+        Type::Set(item) => value.set().is_some_and(|items| items.iter().all(|key| child(ValueView::Key(key.as_ref()), item, path, SchemaComponent::Item, accepts_contract))),
+        Type::Stream(item) => accepts_contract(value, RetainedValueContract::Stream(item), path),
         Type::ErasedRecord => value.is_record(true),
-        Type::Record(fields) => value.is_record(false) && fields.iter().all(|(name, ty)| value.field(*name).is_some_and(|field| value_matches_type_with_contracts(field, ty, accepts_contract))),
+        Type::Record(fields) => value.is_record(false) && fields.iter().all(|(name, ty)| value.field(*name).is_some_and(|field| child(field, ty, path, SchemaComponent::Field(*name), accepts_contract))),
         Type::Module(contract) => {
             let Some(len) = value.module_len() else { return false; };
             let mut present = 0;
@@ -454,25 +476,25 @@ pub(super) fn value_matches_type_with_contracts(
                 Some(field) => {
                     present += 1;
                     match export {
-                        ModuleExportType::Value { ty, .. } => value_matches_type_with_contracts(field, ty, accepts_contract),
-                        ModuleExportType::Callable { kind, sig, .. } => accepts_contract(field, RetainedValueContract::Callable(CallableContractView::Export { kind: *kind, sig })),
-                        ModuleExportType::GenericCallable { kind, .. } => accepts_contract(field, RetainedValueContract::GenericCallable(*kind)),
+                        ModuleExportType::Value { ty, .. } => child(field, ty, path, SchemaComponent::Field(*name), accepts_contract),
+                        ModuleExportType::Callable { kind, sig, .. } => accepts_contract(field, RetainedValueContract::Callable(CallableContractView::Export { kind: *kind, sig }), path),
+                        ModuleExportType::GenericCallable { kind, .. } => accepts_contract(field, RetainedValueContract::GenericCallable(*kind), path),
                     }
                 }
                 None => export.optional(),
             }) && (!contract.exact || present == len)
         }
         Type::DynamicModule => value.module_len().is_some(),
-        Type::Result(ok, error) => value.result().is_some_and(|(success, value)| value_matches_type_with_contracts(value, if success { ok } else { error }, accepts_contract)),
+        Type::Result(ok, error) => value.result().is_some_and(|(success, value)| child(value, if success { ok } else { error }, path, if success { SchemaComponent::Success } else { SchemaComponent::Error }, accepts_contract)),
         Type::Error => matches!(value.scalar_type(), Some(Type::Error | Type::ProcessError)),
         Type::ErrorFamily(family) => value.error().is_some_and(|error| crate::runtime::value::error_family_matches(error.family_identity(), *family)),
         Type::ErrorVariant { family, variant } => value.error().is_some_and(|error| crate::runtime::value::error_family_matches(error.family_identity(), *family) && error.variant_name() == *variant),
         Type::ErrorFacet(facet) => value.error().is_some_and(|error| facet.with_str(|facet| error.facets.iter().any(|value| value == facet))),
-        Type::SchemeCallable(id) => accepts_contract(value, RetainedValueContract::SchemeCallable(*id)),
-        Type::Callable(callable) => accepts_contract(value, RetainedValueContract::Callable(CallableContractView::Value(callable))),
-        Type::Optional(inner) => value.scalar_type() == Some(Type::Null) || value_matches_type_with_contracts(value, inner, accepts_contract),
-        Type::Union(members) => crate::sema::types::first_accepting_union_member(members, |ty| value_matches_type_with_contracts(value, ty, accepts_contract)).is_some(),
-        Type::Validated(validated) => value_matches_type_with_contracts(value, validated.base(), accepts_contract) && value.passes(validated.validation()),
+        Type::SchemeCallable(id) => accepts_contract(value, RetainedValueContract::SchemeCallable(*id), path),
+        Type::Callable(callable) => accepts_contract(value, RetainedValueContract::Callable(CallableContractView::Value(callable)), path),
+        Type::Optional(inner) => value.scalar_type() == Some(Type::Null) || child(value, inner, path, SchemaComponent::Optional, accepts_contract),
+        Type::Union(members) => crate::sema::types::first_accepting_union_member(members, |ty| value_matches_type_with_contract_paths(value, ty, path, accepts_contract)).is_some(),
+        Type::Validated(validated) => value_matches_type_with_contract_paths(value, validated.base(), path, accepts_contract) && value.passes(validated.validation()),
     }
 }
 

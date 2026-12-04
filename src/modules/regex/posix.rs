@@ -22,7 +22,11 @@ mod engine {
     pub use libc::{regex_t as Regex, regmatch_t as Match, regcomp, regexec, regfree, regerror,
         REG_EXTENDED as EXTENDED, REG_ICASE as ICASE, REG_NOTBOL as NOTBOL, REG_NOMATCH as NOMATCH};
 }
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
+
+fn byte_subject(text: &[u8]) -> Result<CString, String> {
+    CString::new(text).map_err(|_| "POSIX regular expressions do not support NUL input on this platform".to_owned())
+}
 
 pub(crate) struct PosixRegex { inner: engine::Regex }
 impl PosixRegex {
@@ -55,13 +59,34 @@ impl PosixRegex {
     }
     pub(crate) fn captures(&self, text: &[u8], start: usize) -> Result<Option<Vec<Option<(usize, usize)>>>, String> {
         let tail = text.get(start..).ok_or_else(|| "match offset outside input".to_owned())?;
-        let input = CString::new(tail).map_err(|_| "POSIX regular expressions do not support NUL input on this platform".to_owned())?;
+        let input = byte_subject(tail)?;
         let mut matches = [engine::Match { rm_so: -1, rm_eo: -1 }; 10];
+        if !self.execute(&input, start, &mut matches)? { return Ok(None); }
+        Ok(Some(matches.iter().map(|m| if m.rm_so < 0 { None } else { Some((start + m.rm_so as usize, start + m.rm_eo as usize)) }).collect()))
+    }
+
+    pub(super) fn for_each_match(&self, text: &[u8], mut visit: impl FnMut(usize, usize)) -> Result<(), String> {
+        let input = byte_subject(text)?;
+        let mut offset = 0;
+        let mut whole = [engine::Match { rm_so: -1, rm_eo: -1 }];
+        while self.execute(&input.as_c_str()[offset..], offset, &mut whole)? {
+            let start = offset + whole[0].rm_so as usize;
+            let end = offset + whole[0].rm_eo as usize;
+            visit(start, end);
+            if end == text.len() { break; }
+            offset = if start == end { end + 1 } else { end };
+        }
+        Ok(())
+    }
+
+    fn execute(&self, input: &CStr, start: usize, matches: &mut [engine::Match]) -> Result<bool, String> {
         let flags = if start == 0 { 0 } else { engine::NOTBOL };
         let code = unsafe { engine::regexec(&self.inner, input.as_ptr(), matches.len(), matches.as_mut_ptr(), flags) };
-        if code == engine::NOMATCH { return Ok(None); }
-        if code != 0 { return Err(regex_error(code, &self.inner)); }
-        Ok(Some(matches.iter().map(|m| if m.rm_so < 0 { None } else { Some((start + m.rm_so as usize, start + m.rm_eo as usize)) }).collect()))
+        match code {
+            0 => Ok(true),
+            engine::NOMATCH => Ok(false),
+            _ => Err(regex_error(code, &self.inner)),
+        }
     }
 }
 impl Drop for PosixRegex { fn drop(&mut self) { unsafe { engine::regfree(&mut self.inner) }; } }

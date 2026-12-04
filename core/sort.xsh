@@ -1205,7 +1205,7 @@ pure sort_record_plan(opts: SortOptions, has_key: Bool) -> SortRecordPlan {
 }
 
 pure sort_records(records: List[SortRecord], opts: SortOptions, plan: SortRecordPlan) -> List[SortRecord] {
-  let unique_input = if opts.unique { records |> unique-by . } else { records }
+  let unique_input = if opts.unique { records |> unique-by .bytes } else { records }
   return unique_input when opts.merge
   if plan.last_resort and ! opts.blank and ! opts.fold_case and ! opts.dictionary and ! opts.ignore_nonprinting and
     (opts.thousands_separator.len() != 1 or ! is_ascii_digit(opts.thousands_separator.byte_at(0) ?? 0)) {
@@ -1221,7 +1221,11 @@ pure sort_records(records: List[SortRecord], opts: SortOptions, plan: SortRecord
         for record in unique_input {
           guard let raw = record.text else { valid = false; break }
           let key = if field_numeric { raw.split(delimiter).get(field) ?? "" } else { raw }
-          if let number = leading_integer(key, opts.decimal_point, opts.thousands_separator) {
+          let whole: Int? = if key.byte_len() <= 18 {
+            if let Ok(n) = key.parse_int_decimal() { n } else { null }
+          } else { null }
+          let primary = if let n = whole { n } else { leading_integer(key, opts.decimal_point, opts.thousands_separator) }
+          if let number = primary {
             yield {record: record, key: {primary: number, raw: raw}}
           } else { valid = false; break }
         }
@@ -1284,6 +1288,7 @@ pure sort_records(records: List[SortRecord], opts: SortOptions, plan: SortRecord
 }
 
 pure same_sort_record_key(left: SortRecord, right: SortRecord, opts: SortOptions, plan: SortRecordPlan) -> Bool {
+  return left.bytes == right.bytes when plan.plain_whole_line
   sort_record_primary_keys(left, opts, plan) == sort_record_primary_keys(right, opts, plan)
 }
 

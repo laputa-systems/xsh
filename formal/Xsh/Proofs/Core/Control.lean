@@ -291,8 +291,8 @@ theorem annotate_refines {world : World Declaration Identity Source} (text : Str
   · subst out; exact Or.inl rfl
   · subst same; exact valued_refl _
 
-theorem withOverlay_refines {world : World Declaration Identity Source} (overlay : Overlay) {first second : Valued world}
-    (refined : Valued.Refines first second) : Valued.Refines (withOverlay overlay first) (withOverlay overlay second) := by
+theorem leaveEnvironment_refines {world : World Declaration Identity Source} {first second : Valued world}
+    (refined : Valued.Refines first second) : Valued.Refines (leaveEnvironment first) (leaveEnvironment second) := by
   rcases refined with out | same
   · subst out; exact Or.inl rfl
   · subst same; exact valued_refl _
@@ -847,7 +847,7 @@ local macro "close_refines" : tactic => `(tactic| repeat' (first
   | refine toExec_refines (selectorsOf_refines (fun _ _ => inner.expr _ _) _ _ _) fun _ _ => ?_
   | refine guardElse_refines ?_
   | refine annotate_refines _ ?_
-  | refine withOverlay_refines _ ?_
+  | refine leaveEnvironment_refines ?_
   | refine withDirectory_refines _ ?_
   | refine gathered_refines _ _ ?_
   | refine consumeProducer_refines _ ?_
@@ -1297,8 +1297,8 @@ theorem annotate_persists {world : World Declaration Identity Source} (text : St
   · exact fun scope present => by cases present; exact kept _ rfl
   · exact kept
 
-theorem withOverlay_persists {world : World Declaration Identity Source} (overlay : Overlay) {before : Store world}
-    {outcome : Valued world} (kept : VKeeps before outcome) : VKeeps before (withOverlay overlay outcome) := by
+theorem leaveEnvironment_persists {world : World Declaration Identity Source} {before : Store world}
+    {outcome : Valued world} (kept : VKeeps before outcome) : VKeeps before (leaveEnvironment outcome) := by
   cases outcome with
   | value value frame => exact kept
   | exec inner =>
@@ -2006,7 +2006,7 @@ local macro "close_persists" : tactic => `(tactic| repeat' (first
   | refine loopStep_persists (fun _ => inner.loopValues _ _) ?_
   | refine guardElse_persists ?_
   | refine annotate_persists _ ?_
-  | refine withOverlay_persists _ ?_
+  | refine leaveEnvironment_persists ?_
   | refine withDirectory_persists _ ?_
   | refine gathered_persists _ _ ?_
   | exact gather_persists _ _ _
@@ -2496,8 +2496,8 @@ theorem annotate_restores {world : World Declaration Identity Source} (text : St
   · exact fun scope present => by cases present; exact restored _ rfl
   · exact restored
 
-theorem withOverlay_restores {world : World Declaration Identity Source} (overlay : Overlay) {frame : Frame world}
-    {outcome : Valued world} (restored : VRestores frame outcome) : VRestores frame (withOverlay overlay outcome) := by
+theorem leaveEnvironment_restores {world : World Declaration Identity Source} {frame : Frame world}
+    {outcome : Valued world} (restored : VRestores frame outcome) : VRestores frame (leaveEnvironment outcome) := by
   cases outcome with
   | value value last => exact restored
   | exec inner =>
@@ -3188,7 +3188,7 @@ local macro "close_restores" : tactic => `(tactic| repeat' (first
   | refine thenValued_settled fun _ => ?_
   | (apply settled_exec; assumption)
   | refine annotate_restores _ ?_
-  | refine withOverlay_restores _ ?_
+  | refine leaveEnvironment_restores ?_
   | refine withDirectory_restores _ ?_
   | refine gathered_restores _ _ ?_
   | exact gather_restores _ _ _
@@ -3663,7 +3663,7 @@ theorem call_activation {world : World Declaration Identity Source} (machine : M
     (kind : ReturnKind) (environment : Environment) (declared : Xsh.Syntax.RawName) :
     callBlock machine (fuel + 1) caller scope defining parameters writable body kind =
       returnTo caller kind
-        (runBody machine fuel { Frame.ofScope defining caller.store parameters (some caller.store) scope with writable, overlay := caller.overlay, directory := caller.directory, consumers := caller.consumers, streams := caller.streams }
+        (runBody machine fuel { Frame.ofScope defining caller.store parameters (some caller.store) scope with writable, variables := caller.variables, directory := caller.directory, consumers := caller.consumers, streams := caller.streams }
           body) ∧
     (machine.namesAt scope.activation).declaration environment declared =
       (machine.resolution.declaration environment declared).map fun found =>
@@ -3739,14 +3739,14 @@ function fails the call. -/
 theorem return_cases {world : World Declaration Identity Source} (value error : Value Declaration Identity Source)
     (failure : Failure Declaration Identity Source) (caller callee : Frame world) :
     returnTo caller .result (.failed (.raised error) callee) =
-      .value (.err error) { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams } ∧
+      .value (.err error) { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams } ∧
     returnTo caller .plain (.failed failure callee) =
-      .exec (.failed failure { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams }) ∧
+      .exec (.failed failure { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams }) ∧
     returnTo caller .result (.returned value callee) =
-      .value (wrapOk value) { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams } ∧
-    returnTo caller .plain (.returned value callee) = .value value { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams } ∧
+      .value (wrapOk value) { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams } ∧
+    returnTo caller .plain (.returned value callee) = .value value { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams } ∧
     (∀ inner, returnTo caller .result (.failed (.runtime inner) callee) =
-      .exec (.failed (.runtime inner) { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams })) :=
+      .exec (.failed (.runtime inner) { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams })) :=
   ⟨rfl, by cases failure <;> rfl, rfl, rfl, fun _ => rfl⟩
 
 /-- One `retry` attempt: success is `Ok`; a raised failure the filter selects
@@ -3839,7 +3839,7 @@ theorem call_returns {world : World Declaration Identity Source} (machine : Mach
     (kind : ReturnKind) :
     callBlock machine (fuel + 1) caller scope defining parameters writable body kind =
       returnTo caller kind
-        (runBody machine fuel { Frame.ofScope defining caller.store parameters (some caller.store) scope with writable, overlay := caller.overlay, directory := caller.directory, consumers := caller.consumers, streams := caller.streams }
+        (runBody machine fuel { Frame.ofScope defining caller.store parameters (some caller.store) scope with writable, variables := caller.variables, directory := caller.directory, consumers := caller.consumers, streams := caller.streams }
           body) :=
   rfl
 
@@ -4270,7 +4270,7 @@ theorem deferred_cleanup {world : World Declaration Identity Source} [DecidableE
     (∀ fuel (caller : Frame world) scope defining parameters writable body kind environment declared,
       callBlock machine (fuel + 1) caller scope defining parameters writable body kind =
         returnTo caller kind
-          (runBody machine fuel { Frame.ofScope defining caller.store parameters (some caller.store) scope with writable, overlay := caller.overlay, directory := caller.directory, consumers := caller.consumers, streams := caller.streams }
+          (runBody machine fuel { Frame.ofScope defining caller.store parameters (some caller.store) scope with writable, variables := caller.variables, directory := caller.directory, consumers := caller.consumers, streams := caller.streams }
             body) ∧
       (machine.namesAt scope.activation).declaration environment declared =
         (machine.resolution.declaration environment declared).map fun found =>
@@ -4371,18 +4371,18 @@ theorem error_handling {world : World Declaration Identity Source} (machine : Ma
     (∀ fuel (caller : Frame world) scope defining parameters writable body kind,
       callBlock machine (fuel + 1) caller scope defining parameters writable body kind =
         returnTo caller kind
-          (runBody machine fuel { Frame.ofScope defining caller.store parameters (some caller.store) scope with writable, overlay := caller.overlay, directory := caller.directory, consumers := caller.consumers, streams := caller.streams }
+          (runBody machine fuel { Frame.ofScope defining caller.store parameters (some caller.store) scope with writable, variables := caller.variables, directory := caller.directory, consumers := caller.consumers, streams := caller.streams }
             body)) ∧
     (∀ (value error : Value Declaration Identity Source) failure (caller callee : Frame world),
       returnTo caller .result (.failed (.raised error) callee) =
-        .value (.err error) { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams } ∧
+        .value (.err error) { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams } ∧
       returnTo caller .plain (.failed failure callee) =
-        .exec (.failed failure { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams }) ∧
+        .exec (.failed failure { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams }) ∧
       returnTo caller .result (.returned value callee) =
-        .value (wrapOk value) { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams } ∧
-      returnTo caller .plain (.returned value callee) = .value value { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams } ∧
+        .value (wrapOk value) { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams } ∧
+      returnTo caller .plain (.returned value callee) = .value value { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams } ∧
       ∀ inner, returnTo caller .result (.failed (.runtime inner) callee) =
-        .exec (.failed (.runtime inner) { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams })) :=
+        .exec (.failed (.runtime inner) { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams })) :=
   ⟨propagate_cases,
     fun _ _ _ => rfl,
     fun fuel frame inner target body pattern delays => error_forms machine fuel frame inner target body pattern delays,
@@ -4516,7 +4516,7 @@ theorem resolution_and_captures {world : World Declaration Identity Source} (mac
     (∀ (caller callee : Frame world) kind value,
       returnTo caller kind (.returned value callee) =
         .value (match kind with | .result => wrapOk value | .plain => value)
-          { caller with store := keep caller.store callee.store, overlay := callee.overlay, streams := callee.streams }) :=
+          { caller with store := keep caller.store callee.store, variables := callee.variables, streams := callee.streams }) :=
   ⟨fun _ _ carried => represents_enter carried,
     fun _ _ _ carried name => represents_declare carried name,
     fun _ _ carried name => represents_lookup carried name,
@@ -4656,7 +4656,7 @@ def machine : Machine witnessWorld where
   retryClock := fun _ => 0
   streamReference := fun _ => ⟨()⟩
   streamIndex := fun _ => some 0
-  hostEnvironment := fun _ => none
+  hostVariables := []
   envMissing := fun name => .scalar (.string ("env-missing " ++ name))
   invalidUtf8 := fun name => .scalar (.string ("invalid-utf8 " ++ name))
   startDirectory := ⟨[47, 119], by decide⟩

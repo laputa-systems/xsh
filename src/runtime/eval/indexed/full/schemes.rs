@@ -445,6 +445,11 @@ pub(super) struct FullSchemeSchemaExpectation {
     pub(super) children: IrRange,
     pub(super) constructor_instruction: u32,
     pub(super) ground_return_function: Option<IrFunctionId>,
+    pub(super) ground_parameter_function: Option<IrFunctionId>,
+    pub(super) ground_parameter_slot: u32,
+    pub(super) scheme_owner: u32,
+    pub(super) scheme_parameter: u32,
+    pub(super) requirement_owner: u32,
     pub(super) constructor_template: u32,
     pub(super) constructor_defaults: Arc<[Name]>,
 }
@@ -889,6 +894,17 @@ impl FullBuilder {
         let guards = self.intern_guard_scopes(&scheme.callable().requirements().guards, &type_parameters, &row_parameters, &effect_parameters, [scheme.type_parameters().len(), scheme.row_parameters().len(), scheme.callable().requirements().effect_parameters.len()])?;
         let callable_kind = scheme.kind();
         let id = FullSchemeId::new(self.store.schemes.len())?;
+        let parameter_range = params.bounds(self.store.scheme_params.len()).ok_or_else(|| IrBuildError::format("scheme_parameter_range", None, 0, 0))?;
+        for (slot, parameter) in self.store.scheme_params[parameter_range].iter().enumerate() {
+            if let Some(schema) = parameter.schema {
+                let root = &mut self.store.scheme_schema_expectations[schema.index()];
+                root.scheme_owner = id.0;
+                root.scheme_parameter = u32::try_from(slot).map_err(|_| IrBuildError::format("scheme_parameter_overflow", None, 0, slot))?;
+            }
+        }
+        if let Some(schema) = return_schema {
+            self.store.scheme_schema_expectations[schema.index()].scheme_owner = id.0;
+        }
         self.store.schemes.push(FullScheme {
             type_parameters: type_parameters_range,
             row_parameters: row_parameters_range,
@@ -1739,6 +1755,11 @@ impl FullBuilder {
                 children: IrRange::default(),
                 constructor_instruction: IR_NONE,
                 ground_return_function: None,
+                ground_parameter_function: None,
+                ground_parameter_slot: IR_NONE,
+                scheme_owner: IR_NONE,
+                scheme_parameter: IR_NONE,
+                requirement_owner: IR_NONE,
                 constructor_template: IR_NONE,
                 constructor_defaults: Arc::from([]),
             });
@@ -1776,6 +1797,11 @@ impl FullBuilder {
                 SchemaComponent::Optional => (FullSchemeSchemaComponentTag::Optional, IR_NONE),
                 SchemaComponent::Success => (FullSchemeSchemaComponentTag::Success, IR_NONE),
                 SchemaComponent::Error => (FullSchemeSchemaComponentTag::Error, IR_NONE),
+                SchemaComponent::CallableParameter(name) => (
+                    FullSchemeSchemaComponentTag::CallableParameter,
+                    self.intern_string(name.as_str().as_str())?.raw(),
+                ),
+                SchemaComponent::CallableReturn => (FullSchemeSchemaComponentTag::CallableReturn, IR_NONE),
             };
             children.push(FullSchemeSchemaChild {
                 component,
@@ -1790,6 +1816,11 @@ impl FullBuilder {
             instances,
             constructor_instruction: IR_NONE,
                 ground_return_function: None,
+                ground_parameter_function: None,
+                ground_parameter_slot: IR_NONE,
+                scheme_owner: IR_NONE,
+                scheme_parameter: IR_NONE,
+                requirement_owner: IR_NONE,
                 constructor_template: IR_NONE,
                 constructor_defaults: Arc::from([]),
             children: super::table_range(

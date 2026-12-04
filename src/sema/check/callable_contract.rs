@@ -34,16 +34,33 @@ pub enum ContractComparisonError {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct SchemaIdentity {
-    pub(super) module: Option<Arc<str>>,
-    pub(super) name: crate::symbol::Name,
-    semantics: SchemaSemantics,
+pub(crate) struct SchemaIdentity {
+    pub(crate) module: Option<Arc<str>>,
+    pub(crate) name: crate::symbol::Name,
+    pub(crate) semantics: SchemaSemantics,
+}
+
+impl SchemaIdentity {
+    pub(crate) fn retained_heap_bytes(&self) -> usize {
+        self.module.as_ref().map_or(0, |module| module.len())
+            + match &self.semantics {
+                SchemaSemantics::Structural(ty) => ty.retained_bytes(),
+                SchemaSemantics::Retained => 0,
+            }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum SchemaSemantics {
+pub(crate) enum SchemaSemantics {
     Structural(Arc<Type>),
     Retained,
+}
+
+#[derive(Clone, Copy)]
+enum InstanceComparison {
+    Exact,
+    Generalized,
+    ModuleCallback,
 }
 
 pub(crate) struct CallableInstanceEvidence {
@@ -152,7 +169,7 @@ impl Checker {
     }
 }
 
-pub(super) fn schema_identities(program: &ArenaProgram, constructors: &crate::sema::constants::RecordConstructors,
+pub(crate) fn schema_identities(program: &ArenaProgram, constructors: &crate::sema::constants::RecordConstructors,
     wire_enums: &PreparedWireEnums,
     definitions: impl IntoIterator<Item = TypeDefId>) -> Arc<BTreeMap<TypeDefId, SchemaIdentity>>
 {
@@ -160,19 +177,26 @@ pub(super) fn schema_identities(program: &ArenaProgram, constructors: &crate::se
         let name = program.arena.type_def(definition).name;
         let namespace = constructors.namespace(definition);
         assert_eq!(constructors.definition(namespace, name), Some(definition), "checked schema identity matches its declaration");
-        let module = namespace.map(|namespace| {
-            Arc::from(program.modules.iter().find(|module| module.name == namespace)
-                .expect("checked schema belongs to a declared module").key.as_str())
-        });
+        let module = match namespace {
+            Some(namespace) => Some(Arc::from(program.modules.iter().find(|module| module.name == namespace)
+                .expect("checked schema belongs to a declared module").key.as_str())),
+            None => program.root_nominal_namespace.map(|namespace| Arc::from(namespace.as_str().as_str())),
+        };
         let declaration = program.arena.type_def(definition);
         let semantics = match &declaration.body {
+            ArenaTypeDefBody::Alias(_) if declaration.type_parameters.is_empty() => {
+                match constructors.instantiate_checked(&program.arena, definition, &[]) {
+                    Ok(ty) if structural_contract_type(&ty, wire_enums) => SchemaSemantics::Structural(Arc::new(ty)),
+                    _ => SchemaSemantics::Retained,
+                }
+            }
             ArenaTypeDefBody::RecordSchema(fields)
                 if !declaration.nominal && declaration.bounds.is_none() && declaration.type_parameters.is_empty()
                     && program.arena.schema_fields(*fields).iter().all(|field| field.default.is_none())
                     && constructors.defaults(definition).is_some_and(BTreeMap::is_empty) =>
             {
                 match constructors.instantiate_checked(&program.arena, definition, &[]) {
-                    Ok(ty) if structural_storage_type(&ty, wire_enums) => SchemaSemantics::Structural(Arc::new(ty)),
+                    Ok(ty) if structural_contract_type(&ty, wire_enums) => SchemaSemantics::Structural(Arc::new(ty)),
                     _ => SchemaSemantics::Retained,
                 }
             }
@@ -180,6 +204,16 @@ pub(super) fn schema_identities(program: &ArenaProgram, constructors: &crate::se
         };
         (definition, SchemaIdentity { module, name, semantics })
     }).collect())
+}
+
+fn structural_contract_type(ty: &Type, wire_enums: &PreparedWireEnums) -> bool {
+    match ty {
+        Type::Callable(_) => true,
+        Type::List(item) | Type::Optional(item) => structural_contract_type(item, wire_enums),
+        Type::Map(key, value) => structural_contract_type(key, wire_enums) && structural_contract_type(value, wire_enums),
+        Type::Record(fields) => fields.values().all(|field| structural_contract_type(field, wire_enums)),
+        _ => structural_storage_type(ty, wire_enums),
+    }
 }
 
 pub(super) fn structural_storage_type(ty: &Type, wire_enums: &PreparedWireEnums) -> bool {
@@ -205,6 +239,13 @@ fn project_structural_schema<T: Clone>(schema: &SchemaExpectation<T>, ty: &Type,
     let children = schema.children.iter().map(|(component, schema)| {
         let child = match (component, ty) {
             (SchemaComponent::Field(name), Type::Record(fields)) => fields.get(name),
+            (SchemaComponent::Field(name), Type::Module(exports)) => exports.get(name).and_then(|export| match export {
+                crate::sema::types::ModuleExportType::Value { ty, .. } => Some(ty),
+                _ => None,
+            }),
+            (SchemaComponent::CallableParameter(name), Type::Callable(callable)) =>
+                callable.sig.params.iter().find(|parameter| parameter.name == *name).map(|parameter| &parameter.ty),
+            (SchemaComponent::CallableReturn, Type::Callable(callable)) => Some(callable.sig.return_ty.as_ref()),
             (SchemaComponent::Item, Type::List(item)) | (SchemaComponent::Optional, Type::Optional(item))
             | (SchemaComponent::Success, Type::Result(item, _)) | (SchemaComponent::Error, Type::Result(_, item))
             | (SchemaComponent::Value, Type::Map(_, item)) | (SchemaComponent::Key, Type::Map(item, _)) => Some(item.as_ref()),
@@ -250,7 +291,122 @@ pub(super) fn same_bound_operand(
     equivalence.ty(left, right) && equivalence.types.len() == bound_types && equivalence.rows.len() == bound_rows
 }
 
+pub(crate) fn module_requirement_schema_identities(
+    program: &ArenaProgram, constructors: &crate::sema::constants::RecordConstructors,
+    wire_enums: &PreparedWireEnums, ty: &Type, context: &SchemaExpectation,
+) -> Option<Arc<BTreeMap<TypeDefId, SchemaIdentity>>> {
+    if !matches!(ty, Type::Module(exports) if exports.values().any(|export| matches!(export, crate::sema::types::ModuleExportType::Value { ty, .. } if ty.contains_typed_callable()))) {
+        return None;
+    }
+    let mut definitions = BTreeSet::new();
+    let mut contexts = vec![context];
+    while let Some(context) = contexts.pop() {
+        definitions.extend(context.instances.iter().map(|instance| instance.definition));
+        contexts.extend(context.children.values());
+    }
+    let identities = schema_identities(program, constructors, wire_enums, definitions);
+    (!module_requirement_contracts(ty, context, &identities, program.symbol_owner()).is_empty()).then_some(identities)
+}
+
+pub(crate) fn module_requirement_contracts(
+    ty: &Type,
+    context: &SchemaExpectation,
+    identities: &Arc<BTreeMap<TypeDefId, SchemaIdentity>>,
+    symbols: &SymbolOwner,
+) -> BTreeMap<Vec<SchemaComponent>, CheckedCallableContract> {
+    fn visit(
+        ty: &Type, context: Option<&SchemaExpectation>, path: &mut Vec<SchemaComponent>,
+        identities: &Arc<BTreeMap<TypeDefId, SchemaIdentity>>, symbols: &SymbolOwner,
+        result: &mut BTreeMap<Vec<SchemaComponent>, CheckedCallableContract>,
+    ) {
+        let child = |component| context.and_then(|context| context.children.get(&component));
+        match ty {
+            Type::Module(module) => for (name, entry) in module.iter() {
+                if let crate::sema::types::ModuleExportType::Value { ty, .. } = entry {
+                    let component = SchemaComponent::Field(*name);
+                    path.push(component);
+                    visit(ty, child(component), path, identities, symbols, result);
+                    path.pop();
+                }
+            },
+            Type::Record(fields) => for (name, ty) in fields.iter() {
+                let component = SchemaComponent::Field(*name);
+                path.push(component);
+                visit(ty, child(component), path, identities, symbols, result);
+                path.pop();
+            },
+            Type::List(item) | Type::Optional(item) => {
+                let component = if matches!(ty, Type::List(_)) { SchemaComponent::Item } else { SchemaComponent::Optional };
+                path.push(component);
+                visit(item, child(component), path, identities, symbols, result);
+                path.pop();
+            }
+            Type::Map(_, item) => {
+                let component = SchemaComponent::Value;
+                path.push(component);
+                visit(item, child(component), path, identities, symbols, result);
+                path.pop();
+            }
+            Type::Result(success, error) => {
+                for (component, item) in [(SchemaComponent::Success, success), (SchemaComponent::Error, error)] {
+                    path.push(component);
+                    visit(item, child(component), path, identities, symbols, result);
+                    path.pop();
+                }
+            }
+            Type::Callable(callable) if matches!(callable.kind, crate::sema::types::CallableKind::Pure | crate::sema::types::CallableKind::Proc) => {
+                if let Some(context) = context.filter(|context| context.children.iter().any(|(component, child)|
+                    matches!(component, SchemaComponent::CallableParameter(_) | SchemaComponent::CallableReturn) && !child.is_vacuous()))
+                    && let Some(contract) = CheckedCallableContract::module_requirement(callable, context, Arc::clone(identities), symbols.clone())
+                {
+                    result.insert(path.clone(), contract);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut result = BTreeMap::new();
+    visit(ty, Some(context), &mut Vec::new(), identities, symbols, &mut result);
+    result
+}
+
 impl CheckedCallableContract {
+    pub(crate) fn same_requirement(&self, other: &Self) -> bool {
+        self.scheme == other.scheme && self.schema_identities == other.schema_identities
+            && match (&self.scheme_callables, &other.scheme_callables) {
+                (None, None) => true,
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                _ => false,
+            }
+    }
+
+    pub(crate) fn module_requirement(
+        callable: &crate::sema::types::TypedCallable,
+        context: &SchemaExpectation,
+        schema_identities: Arc<BTreeMap<TypeDefId, SchemaIdentity>>,
+        symbol_owner: SymbolOwner,
+    ) -> Option<Self> {
+        let params = callable.sig.params.iter().map(|parameter| {
+            let schema = context.children.get(&SchemaComponent::CallableParameter(parameter.name));
+            crate::sema::schemes::SchemeParameter {
+                name: parameter.name,
+                ty: SchemeType::Ground(parameter.ty.clone()),
+                schema_expectation: schema.map(|schema| schema.map(&mut |ty| SchemeType::Ground(ty.clone()))),
+                defaulted: parameter.defaulted,
+                rest: parameter.rest,
+            }
+        }).collect();
+        let return_schema = context.children.get(&SchemaComponent::CallableReturn)
+            .map(|schema| schema.map(&mut |ty| SchemeType::Ground(ty.clone())));
+        let callable_scheme = crate::sema::schemes::CallableScheme::new(
+            Vec::new(), Vec::new(), params, SchemeType::Ground((*callable.sig.return_ty).clone()),
+            return_schema, true, crate::sema::schemes::CallableRequirements::default(),
+        ).ok()?;
+        let effects = crate::sema::effects::CheckedEffects::from_clause(callable.sig.effects.concrete().ok()?);
+        let scheme = TypeScheme::with_callable(callable.kind, Arc::new(callable_scheme), effects, false).ok()?;
+        Some(Self { scheme: Arc::new(scheme), symbol_owner, schema_identities, scheme_callables: None })
+    }
+
     pub(crate) fn with_rebased_scheme(&self, scheme: Arc<TypeScheme>) -> Self {
         Self { scheme, symbol_owner: self.symbol_owner.clone(), schema_identities: Arc::clone(&self.schema_identities), scheme_callables: None }
     }
@@ -355,7 +511,7 @@ impl CheckedCallableContract {
     pub(crate) fn instance_evidence(&self, generalized: &Self)
         -> Result<Option<CallableInstanceEvidence>, ContractComparisonError>
     {
-        self.instance_evidence_with(generalized, false)
+        self.instance_evidence_with(generalized, InstanceComparison::Exact)
     }
 
     /// Tests whether `candidate` infers a scheme at least as general as this
@@ -365,15 +521,54 @@ impl CheckedCallableContract {
     /// or nominal boundaries still require the candidate's matching
     /// expectation.
     pub fn generalized_by(&self, candidate: &Self) -> Result<bool, ContractComparisonError> {
-        self.instance_evidence_with(candidate, true).map(|evidence| evidence.is_some())
+        self.instance_evidence_with(candidate, InstanceComparison::Generalized).map(|evidence| evidence.is_some())
     }
 
-    fn instance_evidence_with(&self, generalized: &Self, allow_structural_schema_elision: bool)
+    /// Check the owner's instantiated schema against the independently decoded
+    /// signature before using declaration identities for a module callback.
+    pub(crate) fn requires_retained_schema(&self) -> bool {
+        self.scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(|schema| {
+            !schema.is_vacuous() && parameter.ty.closed_ground_type().is_none_or(|ty| !structural_schema_is_redundant(schema, &ty, &self.schema_identities))
+        })) || self.scheme.return_schema().is_some_and(|schema| {
+            !schema.is_vacuous() && self.scheme.return_type().closed_ground_type().is_none_or(|ty| !structural_schema_is_redundant(schema, &ty, &self.schema_identities))
+        })
+    }
+
+    pub(crate) fn schema_identities_match(&self, owned: &BTreeMap<TypeDefId, SchemaIdentity>) -> bool {
+        self.schema_identities.iter().all(|(id, identity)| owned.get(id) == Some(identity))
+    }
+
+    pub(crate) fn module_generalized_by(&self, candidate: &Self) -> Result<bool, ContractComparisonError> {
+        self.instance_evidence_with(candidate, InstanceComparison::ModuleCallback).map(|evidence| evidence.is_some())
+    }
+
+    pub(crate) fn verified_instance_schemas_match(
+        &self, owner: &Self,
+        parameters: &[Option<SchemaExpectation<SchemeType>>],
+        result: &Option<SchemaExpectation<SchemeType>>,
+    ) -> bool {
+        let Ok(Some(mut evidence)) = self.instance_evidence_with(owner, InstanceComparison::ModuleCallback) else { return false; };
+        if owner.scheme.params().len() != parameters.len() { return false; }
+        let mut instantiate = |schema: Option<&SchemaExpectation<SchemeType>>| {
+            schema.map(|schema| evidence.constraints.instantiate_schema(schema, &evidence.instance, evidence.origin)
+                .map(|schema| schema.map(&mut |ty| SchemeType::Ground(ty.clone())))).transpose()
+                .map(|schema| schema.filter(|schema| !schema.is_vacuous()))
+        };
+        if !matches!(instantiate(owner.scheme.return_schema()), Ok(ref schema) if schema == result) { return false; }
+        owner.scheme.params().iter().zip(parameters).all(|(parameter, verified)|
+            matches!(instantiate(parameter.schema_expectation.as_ref()), Ok(ref schema) if schema == verified))
+    }
+
+    fn instance_evidence_with(&self, generalized: &Self, comparison: InstanceComparison)
         -> Result<Option<CallableInstanceEvidence>, ContractComparisonError>
     {
         use crate::sema::constraints::TypeConstraints;
         use crate::source::{SourceId, Span};
 
+        let allow_structural_schema_elision = !matches!(comparison, InstanceComparison::Exact);
+        let module_callback = matches!(comparison, InstanceComparison::ModuleCallback);
+        let normalize_pure = module_callback
+            && self.kind() == crate::sema::types::CallableKind::Pure;
         if self.is_generic() { return Err(ContractComparisonError::NonConcreteOriginal); }
         if self.kind() != generalized.kind()
             || self.scheme.params().len() != generalized.scheme.params().len()
@@ -381,7 +576,8 @@ impl CheckedCallableContract {
             return Ok(None);
         }
         if !self.scheme.params().iter().zip(generalized.scheme.params()).all(|(old, new)|
-            old.name == new.name && old.defaulted == new.defaulted && old.rest == new.rest)
+            old.name == new.name && old.rest == new.rest
+                && (old.defaulted == new.defaulted || (module_callback && !old.defaulted && new.defaulted)))
         { return Ok(None); }
         let ground = self.scheme.params().iter().map(|parameter| &parameter.ty)
             .chain(std::iter::once(self.scheme.return_type()))
@@ -408,13 +604,25 @@ impl CheckedCallableContract {
         let expected_effects = constraints.instantiate_effect_contract(generalized.scheme.effects(), &instance)
             .map_err(|_| ContractComparisonError::UnresolvedInstance)?;
         let actual_effects = self.scheme.effects().contract().substitute(|_| Err(ContractComparisonError::NonConcreteOriginal))?;
-        match constraints.constrain_effect(crate::sema::effects::EffectPredicate::Equal(actual_effects.clone(), expected_effects.contract().clone())) {
+        let expected_effects = expected_effects.contract().clone();
+        let (actual_effects, expected_effects) = if normalize_pure {
+            (actual_effects.for_invocation(self.kind()), expected_effects.for_invocation(self.kind()))
+        } else { (actual_effects, expected_effects) };
+        let predicate = if module_callback {
+            crate::sema::effects::EffectPredicate::Covered(expected_effects.clone(), actual_effects.clone())
+        } else {
+            crate::sema::effects::EffectPredicate::Equal(actual_effects.clone(), expected_effects.clone())
+        };
+        match constraints.constrain_effect(predicate) {
             Ok(()) => {}
             Err(crate::sema::constraints::EffectConstraintError::Mismatch) => return Ok(None),
             Err(_) => return Err(ContractComparisonError::CannotEstablishConstraints),
         }
         constraints.finish_effect_constraints().map_err(|_| ContractComparisonError::UnresolvedInstance)?;
-        if constraints.resolve_effect(expected_effects.contract()).map_err(|_| ContractComparisonError::UnresolvedInstance)? != actual_effects { return Ok(None); }
+        let resolved_effects = constraints.resolve_effect(&expected_effects).map_err(|_| ContractComparisonError::UnresolvedInstance)?;
+        if module_callback {
+            if crate::sema::effects::EffectPredicate::Covered(resolved_effects, actual_effects).satisfaction() != Some(true) { return Ok(None); }
+        } else if resolved_effects != actual_effects { return Ok(None); }
         for (expected, actual) in instance.params.iter().zip(&ground) {
             let resolved = constraints.resolve(expected).map_err(|_| ContractComparisonError::UnresolvedInstance)?;
             if &resolved != actual { return Ok(None); }
@@ -1517,6 +1725,27 @@ mod tests {
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
         program.symbol_owner().with_current(|| checked.checked_declarations.functions.values()
             .find(|declaration| declaration.name.as_str() == "describe").unwrap().callable_contract().unwrap())
+    }
+
+    fn dynamic_root_schema_contract(key: &str) -> CheckedCallableContract {
+        let source = "type Entry[T] = {label: Str}\npure describe(value: Entry[Int]) -> Str { value.label }\n";
+        let mut parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        parsed.arena.root_nominal_namespace = Some(parsed.arena.symbol_owner().intern(key));
+        let checked = Checker::check_arena_with_options(&parsed.arena, source,
+            CheckOptions { embedded_bodies: true, ..CheckOptions::default() });
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        parsed.arena.symbol_owner().with_current(|| checked.checked_declarations.functions.values()
+            .find(|declaration| declaration.name.as_str() == "describe").unwrap().callable_contract().unwrap())
+    }
+
+    #[test]
+    fn checked_callable_contract_anchors_dynamic_root_schema_identity() {
+        let imported = imported_schema_contract("/library/first.xsh", "shared");
+        let dynamic = dynamic_root_schema_contract("/library/first.xsh");
+        let other = dynamic_root_schema_contract("/library/second.xsh");
+        assert_eq!(imported.is_instance_of(&dynamic), Ok(true));
+        assert_eq!(imported.is_instance_of(&other), Ok(false));
     }
 
     #[test]

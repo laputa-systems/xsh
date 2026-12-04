@@ -12,6 +12,7 @@ use super::{
     lowered_trim_str_predicate_value, lowered_value_from_runtime_any,
 };
 use crate::runtime::eval::indexed::full::schema::{BoolView, IntView};
+use smallvec::SmallVec;
 
 // Diagnostics retain only bounded scalar text; reporting never traverses or
 // materializes containers and never reevaluates an operand.
@@ -274,7 +275,8 @@ impl Evaluator {
         span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         if self.profile.is_some() && !self.trace_enabled {
-            self.profile_enter(crate::runtime::eval::SiteKind::Method, None, Some(span));
+            let kind = crate::runtime::eval::SiteKind::named_method(&plan.name);
+            self.profile_enter(kind, None, Some(span));
             let result = self.eval_indexed_registered_method_value(plan, receiver, values, span);
             self.profile_exit();
             let mut result = ControlFlow::Continue(result?);
@@ -329,7 +331,7 @@ impl Evaluator {
             );
         }
         if self.profile.is_some() && !self.trace_enabled {
-            self.profile_enter(crate::runtime::eval::SiteKind::Method, None, Some(span));
+            self.profile_enter(crate::runtime::eval::SiteKind::RegisteredMethod(method), None, Some(span));
             let result = super::super::super::lowered_ops::lowered_registered_method_identity_value(method, receiver, values, span);
             self.profile_exit();
             let mut result = ControlFlow::Continue(result?);
@@ -359,7 +361,8 @@ impl Evaluator {
         span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         if self.profile.is_some() && !self.trace_enabled {
-            self.profile_enter(crate::runtime::eval::SiteKind::Method, None, Some(span));
+            let kind = crate::runtime::eval::SiteKind::named_method(name);
+            self.profile_enter(kind, None, Some(span));
             let result = self.eval_lowered_method_dispatch(receiver, name, values, &span);
             self.profile_exit();
             let mut result = result?;
@@ -625,12 +628,13 @@ fn eval_indexed_typed_scalar(
     integer: bool,
     coverage: Option<&crate::runtime::eval::CoverageCounts>,
 ) -> Result<TypedScalarValue, RuntimeError> {
-    let mut work = vec![if integer {
+    let mut work = SmallVec::<[TypedScalarWork; 4]>::new();
+    work.push(if integer {
         TypedScalarWork::Int(instruction)
     } else {
         TypedScalarWork::Bool(instruction)
-    }];
-    let mut values = Vec::new();
+    });
+    let mut values = SmallVec::<[TypedScalarValue; 4]>::new();
     while let Some(task) = work.pop() {
         match task {
             TypedScalarWork::Int(instruction) => {

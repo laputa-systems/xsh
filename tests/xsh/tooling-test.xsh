@@ -298,3 +298,40 @@ test test_declaration_import_registers_without_execution_or_discovery { |ctx|
   assert "1 passed; 0 failed" in ran.stdout, ran.stdout
   assert "::imported" not in ran.stdout, ran.stdout
 }
+
+type InitializerCoverageFile = {file: Str, line_tests: Map[Str, List[Str]]}
+type InitializerCoverage = {source_coverage: List[InitializerCoverageFile], unobserved_children_possible: Bool, test_collection: Map[Str, Str]}
+
+test test_runner_covers_dynamic_module_initializer { |ctx|
+  let root = project(ctx, {
+    "plugin.xsh": "##! Computed module.\npure calculate() -> Int {\n  let value = 42\n  value\n}\n## Computed export.\nexport let value = calculate()\n",
+    "tests/main.xsh": "test observe [fs, error] {\n  let _ = module.load(p\"plugin.xsh\")?\n}\n",
+  })?
+  let report = fp"{root}/coverage.json"
+  let ran = xsht(root, ["test", "--exact-id", "tests/main.xsh::observe", "--cov-json", report.display(), "--jobs", "1"])?
+  assert ran.status.exited_with(0), ran.stdout + ran.stderr
+  let coverage = json.read(report)?.require(InitializerCoverage)?
+  assert coverage.unobserved_children_possible
+  assert coverage.test_collection["tests/main.xsh::observe"] == "complete"
+  let files = coverage.source_coverage |> where { |file| file.file == "plugin.xsh" } |> collect()
+  assert files.len() == 1
+  let hits = files[0].line_tests
+  assert "tests/main.xsh::observe" in hits["3"]
+  assert "tests/main.xsh::observe" in hits["7"]
+}
+
+test test_runner_covers_failed_dynamic_module_initializer { |ctx|
+  let root = project(ctx, {
+    "plugin.xsh": "##! Failing module.\npure calculate() -> Int {\n  let value = 42\n  value / 0\n}\n## Computed export.\nexport let value = calculate()\n",
+    "tests/main.xsh": "test observe [fs, error] {\n  match module.load(p\"plugin.xsh\") {\n    Ok(_) => test.fail(\"initializer should fail\")\n    Err(_) => {}\n  }\n}\n",
+  })?
+  let report = fp"{root}/coverage.json"
+  let ran = xsht(root, ["test", "--exact-id", "tests/main.xsh::observe", "--cov-json", report.display(), "--jobs", "1"])?
+  assert ran.status.exited_with(0), ran.stdout + ran.stderr
+  let coverage = json.read(report)?.require(InitializerCoverage)?
+  assert coverage.unobserved_children_possible
+  assert coverage.test_collection["tests/main.xsh::observe"] == "complete"
+  let files = coverage.source_coverage |> where { |file| file.file == "plugin.xsh" } |> collect()
+  assert files.len() == 1
+  assert "tests/main.xsh::observe" in files[0].line_tests["3"]
+}

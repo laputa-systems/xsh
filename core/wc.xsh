@@ -1,6 +1,6 @@
 #!/bin/xsh
 use lib.gnu
-use lib.textio_a1 as tio
+use lib.operand_io
 
 const USAGE = """Usage: wc [OPTION]... [FILE]...
   or:  wc [OPTION]... --files0-from=F
@@ -76,6 +76,7 @@ pure byte_text(count: ByteCount) -> Str {
 }
 
 type Counts = {lines: Int, words: Int, chars: Int, bytes: ByteCount, longest: Int}
+type ChunkCounts = {counts: Counts, failure: Error?}
 type InputResult = {counts: Counts, output: Str, diagnostic: Str?, name_failure: Error?, flush: Bool}
 type WcState = {total: Counts, output: Str, seen: Int, failed: Bool}
 
@@ -212,6 +213,9 @@ pure longest_line(text: Str) -> Int {
 # Single-byte locales count every byte as a character; GNU also treats the
 # nonbreaking-space byte as a word separator unless POSIX mode is requested.
 pure byte_words(data: Bytes, posix: Bool) -> Int {
+  if let Ok(text) = data.utf8() {
+    return text.count_words() unless rx"[^\x00-\x7f]".matches(text)
+  }
   var words = 0
   var in_word = false
   for at in range(data.len()) {
@@ -223,29 +227,36 @@ pure byte_words(data: Bytes, posix: Bool) -> Int {
   words
 }
 
+pure newline_count(data: Bytes) -> Int {
+  let trailing = if ! data.is_empty() and ! data.ends_with(b"\n") { 1 } else { 0 }
+  data.count_lines() - trailing
+}
+
 pure count_data(data: Bytes, shown: Shown, posix: Bool, utf8: Bool) -> Counts {
   var counts = {lines: 0, words: 0, chars: 0, bytes: byte_count(data.len()), longest: 0}
 
   if shown.lines {
-    let trailing = if ! data.is_empty() and ! data.ends_with(b"\n") { 1 } else { 0 }
-    counts = {...counts, lines: data.count_lines() - trailing}
+    counts = {...counts, lines: newline_count(data)}
   }
 
-  if shown.words or shown.chars or shown.longest {
+  if ! utf8 {
+    if shown.words { counts = {...counts, words: byte_words(data, posix)} }
+    if shown.chars { counts = {...counts, chars: data.len()} }
+  }
+
+  if shown.longest or (utf8 and (shown.words or shown.chars)) {
     let text = decode(data)
 
-    if shown.words {
-      let words = if ! utf8 { byte_words(data, posix) } else if posix {
-        rx"[^\t-\r \x{1680}\x{2000}-\x{2006}\x{2008}-\x{200a}\x{2028}\x{2029}\x{205f}\x{3000}]+".find(text.marked).len()
+    if utf8 and shown.words {
+      let words = if posix {
+        rx"[\x{85}\x{a0}\x{2007}\x{202f}]".replace(text.marked, with: "X").count_words()
       } else {
-        rx"[^\t-\r \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{2060}\x{3000}]+".find(text.marked).len()
+        text.marked.replace("\u{85}", with: "X").replace("\u{2060}", with: " ").count_words()
       }
       counts = {...counts, words: words}
     }
 
-    if shown.chars {
-      counts = {...counts, chars: if utf8 { text.clean.count_chars() } else { data.len() }}
-    }
+    if utf8 and shown.chars { counts = {...counts, chars: text.clean.count_chars()} }
 
     if shown.longest {
       counts = {...counts, longest: longest_line(if utf8 { text.clean } else { rx"[^\x00-\x7f]".replace(text.clean, with: "") })}
@@ -253,6 +264,60 @@ pure count_data(data: Bytes, shown: Shown, posix: Bool, utf8: Bool) -> Counts {
   }
 
   counts
+}
+
+# Only additive counts use chunks. Words, UTF-8 characters, and display
+# widths need context across chunk boundaries.
+proc count_chunks(shown: Shown, fd: Int?, chunk_size: Int) [fs, io, error] -> ChunkCounts {
+  var size = byte_count(0)
+  var lines = 0
+  var chars = 0
+  var failure = null
+
+  loop {
+    let result = if fd == null { io.stdin_read(chunk_size) } else { unix.read_fd(fd, chunk_size) }
+    match result {
+      Ok(chunk) => {
+        break when chunk.is_empty()
+        size = add_bytes(size, byte_count(chunk.len()))
+        if shown.lines { lines += newline_count(chunk) }
+        if shown.chars { chars += chunk.len() }
+      }
+      Err(read_failure) => {
+        failure = read_failure
+        break
+      }
+    }
+  }
+
+  {counts: {lines: lines, words: 0, chars: chars, bytes: size, longest: 0}, failure: failure}
+}
+
+proc open_count_input(source: Path) [fs, io, error] -> Result[Int] {
+  loop {
+    let opened = unix.open_fd(source, nonblock: false)
+    if let Err(failure) = opened { continue when gnu.errno(failure) == 4 }
+    return opened
+  }
+}
+
+proc count_named(source: Path, shown: Shown, posix: Bool, utf8: Bool, additive: Bool) [fs, io, error] -> Result[Counts] {
+  if additive {
+    if let Ok(entry) = fs.stat(source, follow_symlinks: true) {
+      # The raw descriptor opener prevents acquiring a controlling terminal.
+      # Preserve the existing Path read semantics for character devices.
+      if entry.kind != "char" {
+        let chunk_size = if entry.kind == "file" and entry.size >= 4 * MEBIBYTE { MEBIBYTE } else { operand_io.CHUNK }
+        let fd = open_count_input(source)?
+        defer { unix.close_fd(fd) }
+        let result = count_chunks(shown, fd, chunk_size)
+        if let failure = result.failure { return Err(failure) }
+        return Ok(result.counts)
+      }
+    }
+  }
+
+  Ok(count_data(source.read_bytes()?, shown, posix, utf8))
 }
 
 pure add_counts(left: Counts, right: Counts) -> Counts {
@@ -335,27 +400,6 @@ proc posix_mode() [env] -> Bool {
   }
 }
 
-# `read_bytes` returns nothing for files whose size the kernel reports as 0
-# (procfs); `read_text` reads them to the end, and a file that is not UTF-8 is
-# read line by line.
-proc read_file(file: Path) [fs, error] -> Result[Bytes, Error] {
-  let data = file.read_bytes()?
-
-  return Ok(data) when ! data.is_empty()
-
-  if let Ok(text) = file.read_text() {
-    return Ok(bytes.from_text(text))
-  }
-
-  let pieces: List[Bytes] = collect {
-    for line in file.bytes_lines()? {
-      yield @[line, b"\n"]
-    }
-  }
-
-  Ok(bytes.concat(pieces))
-}
-
 proc files0_input(name: Str, list: Str, index: Int, from_stdin: Bool) [env] -> Input {
   if name == "" {
     return {
@@ -397,24 +441,12 @@ proc count_input(
   var data = b""
   var read_error = null
   var counted: Counts? = null
+  let additive = ! shown.words and ! shown.longest and (! shown.chars or ! utf8)
 
-  if input.stdin and only_bytes {
-    var stdin_size = byte_count(0)
-
-    loop {
-      match io.stdin_read(65536) {
-        Ok(chunk) => {
-          break when chunk.is_empty()
-          stdin_size = add_bytes(stdin_size, byte_count(chunk.len()))
-        }
-        Err(failure) => {
-          read_error = gnu.strerror(failure)
-          break
-        }
-      }
-    }
-
-    counted = {lines: 0, words: 0, chars: 0, bytes: stdin_size, longest: 0}
+  if input.stdin and additive {
+    let result = count_chunks(shown, null, operand_io.CHUNK)
+    if let failure = result.failure { read_error = gnu.strerror(failure) }
+    counted = if read_error != null and ! only_bytes { zero } else { result.counts }
   } else if input.stdin {
     match io.stdin_bytes() {
       Ok(read) => data = read
@@ -430,8 +462,8 @@ proc count_input(
     }
 
     if counted == null {
-      match read_file(input.path) {
-        Ok(read) => data = read
+      match count_named(input.path, shown, posix, utf8, additive) {
+        Ok(counts) => counted = counts
         Err(failure) => {
           if gnu.errno(failure) == 21 {
             read_error = gnu.strerror(failure)
@@ -594,7 +626,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     }
 
     let from_stdin = list == "-"
-    streamed_list = from_stdin and tio.standard_file(0) == ""
+    streamed_list = from_stdin and operand_io.standard_file(0) == ""
 
     if ! streamed_list {
       var data = b""
@@ -673,7 +705,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     var index = 0
 
     loop {
-      guard let chunk = io.stdin_read(tio.CHUNK) else { |failure|
+      guard let chunk = io.stdin_read(operand_io.CHUNK) else { |failure|
         gnu.error(f"{gnu.quote_maybe("-")}: read error: {gnu.strerror(failure)}")
         exit 1
       }

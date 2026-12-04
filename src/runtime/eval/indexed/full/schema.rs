@@ -55,6 +55,8 @@ pub(super) enum FullSchemeSchemaComponentTag {
     Optional,
     Success,
     Error,
+    CallableParameter,
+    CallableReturn,
 }
 
 macro_rules! ignore_field {
@@ -953,7 +955,7 @@ instruction_schema! {
             left: BuildExprId,
             right: BuildExprId,
             span: Span,
-        } => ExprBinary = 33 [0; Scheduled; FrameControl];
+        } => ExprBinary = 33 [0; Operands; FrameControl];
         IfExpr {
             branches: Vec<(BuildExprId, BuildExprId)>,
             else_value: BuildExprId,
@@ -1649,6 +1651,7 @@ mod tests {
             ExprPreparedConstant
             ExprPath
             ExprParam
+            ExprBinary
             ExprComparisonChain
             ExprIf
             ExprMatch
@@ -1671,7 +1674,7 @@ mod tests {
             ExprTry
         "#;
         let names: Vec<_> = operands.split_whitespace().collect();
-        assert_eq!(names.len(), 53);
+        assert_eq!(names.len(), 54);
         for tag in INSTRUCTION_TAGS {
             let expected = if names.contains(&tag.name()) { InPlaceClass::Operands } else { InPlaceClass::Scheduled };
             assert_eq!(tag.in_place_class(), expected, "{}", tag.name());
@@ -1862,6 +1865,7 @@ mod tests {
         for (tag, capability) in [
             (FullTag::ExprList, RouteWitnessCapability::RecursiveApply),
             (FullTag::ExprEmptyMap, RouteWitnessCapability::ScheduledApply),
+            (FullTag::ExprBinary, RouteWitnessCapability::RecursiveControl),
             (FullTag::ExprIf, RouteWitnessCapability::RecursiveControl),
             (FullTag::ExprLoop, RouteWitnessCapability::ScheduledControl),
         ] {

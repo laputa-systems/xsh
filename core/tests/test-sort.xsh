@@ -834,6 +834,13 @@ test test_sort_numeric_uses_decimal_values_and_prefixes { |ctx|
   assert stdout.read_bytes()? == b"-8.90880\n-.05\n1.040000000\n1.444\n1.58590\n2x\n8.013\n10x\n"
   assert stderr.read_bytes()?.is_empty()
 
+  let fields = process.run(process.command_argv(ctx.xsh_bin,
+    [ctx.xsh_bin, "--", script, "-t", "|", "-k2,2n"], root, {LC_ALL: "C"},
+    b"z|2\na|2x\nb|999999999999999999\nc|1000000000000000000\nd|01\n", stdout, stderr))?
+  assert fields.exit_code()? == 0
+  assert stdout.read_bytes()? == b"d|01\na|2x\nz|2\nb|999999999999999999\nc|1000000000000000000\n"
+  assert stderr.read_bytes()?.is_empty()
+
   let debug = process.run(process.command_argv(ctx.xsh_bin,
     [ctx.xsh_bin, "--", script, "--debug", "-n"], root,
     {LC_ALL: "C"}, b"  2x\n  1x\n", stdout, stderr))?

@@ -30,7 +30,7 @@ use crate::runtime::value::{
     identified_structured_error_constructor,
 };
 use crate::sema::types::Type;
-use crate::source::Span;
+use crate::source::{SourceFile, Span};
 use crate::symbol::QualifiedName;
 use crate::syntax::arena::ArenaProgram;
 use crate::syntax::node::{
@@ -78,7 +78,7 @@ mod module_sqlite;
 #[cfg(feature = "native-tests")]
 mod module_test;
 mod module_unix;
-mod module_utils;
+pub(super) mod module_utils;
 pub(super) use module_utils::UtilsCacheKey;
 use module_linux::with_linux_call_rows;
 use module_unix::with_unix_call_rows;
@@ -1427,11 +1427,13 @@ fn module_load_failure(
 
 struct PreparedDynamicModule {
     module_roots: Arc<[PathBuf]>,
-    entry_bytes: Vec<u8>,
-    imported_files: Vec<(PathBuf, Vec<u8>)>,
+    entry_source: SourceFile,
+    imported_files: Vec<SourceFile>,
     export_callable_aliases: FxHashMap<Name, crate::sema::check::StaticCallableAlias>,
     local_schemes: FxHashMap<(Name, CallableKind), Arc<crate::sema::schemes::TypeScheme>>,
-    declarations: crate::sema::check::CompactDeclOutput,
+    checked_contracts: FxHashMap<(Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract>,
+    qualified_schemes: BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>>,
+    export_signatures: Vec<(Name, super::ModuleExportSignature)>,
     module_program: Arc<super::indexed::full::FullProgram>,
     exported_functions: Vec<(Name, CallableKind)>,
     exported_let_names: Vec<Name>,
@@ -1448,10 +1450,10 @@ struct ModuleTopLevelValues {
     exports: RecordMap,
     visible_bindings: Vec<(Name, super::Binding)>,
     lexical_bindings: Arc<FxHashMap<super::RuntimeBindingIdentity, super::Binding>>,
+    binding_graph_edges: Arc<FxHashMap<super::RuntimeBindingIdentity, Vec<u64>>>,
     dynamic_functions: Arc<FxHashMap<QualifiedName, super::DynamicFunction>>,
     export_signatures: Arc<FxHashMap<FunctionName, super::ModuleExportSignature>>,
     module_cache: Arc<FxHashMap<String, CachedModule>>,
-    sources: Arc<crate::source::SourceMap>,
 }
 
 type PreparedDynamicModules = std::sync::Mutex<FxHashMap<String, Arc<PreparedDynamicModule>>>;
@@ -1477,11 +1479,11 @@ fn lookup_prepared_dynamic_module(
         .get(key)
         .cloned()?;
     let unchanged = prepared.module_roots == *module_roots
-        && prepared.entry_bytes == entry_bytes
+        && prepared.entry_source.text().as_bytes() == entry_bytes
         && prepared
             .imported_files
             .iter()
-            .all(|(path, bytes)| std::fs::read(path).is_ok_and(|current| current == *bytes));
+            .all(|file| std::fs::read(file.name()).is_ok_and(|current| current == file.text().as_bytes()));
     unchanged.then_some(prepared)
 }
 
@@ -1510,7 +1512,6 @@ fn prepare_dynamic_module(
 ) -> Result<PreparedDynamicModule, RuntimeError> {
     use crate::loader::entry_source_from_bytes;
 
-    let entry_bytes = bytes.clone();
     let entry_source = entry_source_from_bytes(display_path, bytes.clone());
     if !entry_source.diagnostics.is_empty() {
         return Err(module_load_failure(
@@ -1556,15 +1557,13 @@ fn prepare_dynamic_module(
         validate_dynamic_module_top_level(&parsed.arena, display_path, span)?;
         let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
         let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
-        let module_text = module_sources
-            .get(module_source_id)
-            .map(|source| source.text().to_string())
-            .expect("loaded module source exists");
-        let file = crate::loader::CompactFileUnit::new(display_path, module_source_id, parsed);
-        let program = file.program();
+        let module_source = module_sources.get(module_source_id).expect("loaded module source exists");
+        let module_text = module_source.text();
+        let type_program = Arc::new(parsed.arena);
+        let program = type_program.as_ref();
 
         let doc_diagnostics =
-            crate::sema::check::Checker::check_public_module_docs(program, &module_text);
+            crate::sema::check::Checker::check_public_module_docs(program, module_text);
         if let Some(diagnostic) = doc_diagnostics.first() {
             return Err(RuntimeError::new(
                 "module-load",
@@ -1576,11 +1575,19 @@ fn prepare_dynamic_module(
             .with_span(span));
         }
 
-        let type_program = Arc::new(program.clone());
         let view = crate::sema::check::CheckBundleView::for_root(program, program.statements, Some(&module_sources), Some(module_source_id));
-        let declarations = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
-            let checked = records.check_root(&type_program, &module_sources, program.statements, module_source_id);
-            crate::sema::check::Checker::compact_declarations(program, checked)
+        let (mut declarations, checked_contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
+            let checked = records.check_compact_root(&type_program, &module_sources, program.statements, module_source_id);
+            let contracts = checked.declarations().functions.values().filter_map(|declaration| {
+                let kind = match declaration.kind {
+                    crate::sema::check::CheckedFunctionKind::Pure => CallableKind::Pure,
+                    crate::sema::check::CheckedFunctionKind::Proc => CallableKind::Proc,
+                    crate::sema::check::CheckedFunctionKind::Stream => CallableKind::Stream,
+                    crate::sema::check::CheckedFunctionKind::CliMain => return None,
+                };
+                Some(((declaration.namespace, declaration.name, kind), declaration.callable_contract()?))
+            }).collect();
+            (checked.into_compact(), contracts)
         });
         if !declarations.diagnostics.is_empty() {
             return Err(module_load_failure(
@@ -1591,16 +1598,16 @@ fn prepare_dynamic_module(
                 span,
             ));
         }
-        let module_graph = crate::loader::CompactModuleGraph::from_file_unit(&file, &declarations);
         let binding_namespace = super::indexed::full::FullProgram::fresh_binding_namespace();
         let mut module_program =
-            profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || super::indexed::full::FullBuilder::build_compact_external_stdlib_with_scope(
+            profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || super::indexed::full::FullBuilder::build_compact_with_scope(
                 program,
                 &declarations,
-                &module_graph,
-                &module_text,
+                module_text,
                 Arc::new(module_sources.clone()),
                 module_source_id,
+                false,
+                super::lower::StdlibLowerLinkage::External,
                 &super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources),
             ))
             .map_err(|error| {
@@ -1618,6 +1625,7 @@ fn prepare_dynamic_module(
                 .with_span(span)
             })?;
         module_program.set_binding_namespace(binding_namespace);
+        module_program.mark_dynamic_module();
         let module_program = Arc::new(module_program);
 
         let mut child = Evaluator::new_with_sources(Vec::new(), module_sources.clone());
@@ -1628,8 +1636,7 @@ fn prepare_dynamic_module(
 
         let imported_files = view.modules().filter(|module| !module.internal).filter_map(|module| {
             let file = module_sources.get(module.source_id)?;
-            let path = PathBuf::from(file.name());
-            path.is_file().then(|| (path, file.text().as_bytes().to_vec()))
+            Path::new(file.name()).is_file().then(|| file.clone())
         }).collect();
         let export_callable_aliases = exported_let_names.iter().filter_map(|&name| {
             program.statement_ids().find_map(|statement| {
@@ -1655,13 +1662,28 @@ fn prepare_dynamic_module(
             let body = program.arena.span(program.arena.block(definition.body).span);
             declarations.scheme_bodies.get(&body).map(|facts| ((definition.name, kind), Arc::clone(facts.scheme())))
         }).collect();
+        let export_signatures = exported_functions.iter().filter_map(|&(name, kind)| {
+            let signature = match kind {
+                CallableKind::Pure => declarations.pures.remove(&name),
+                CallableKind::Proc => declarations.procs.remove(&name),
+                CallableKind::Stream => declarations.streams.remove(&name),
+            }?;
+            let sig = super::CallableType {
+                params: signature.params,
+                return_ty: Box::new(signature.return_ty),
+                effects: crate::sema::types::CallableEffects::from_clause(signature.effects),
+            };
+            Some((name, super::ModuleExportSignature { kind, sig }))
+        }).collect();
         Ok(PreparedDynamicModule {
             local_schemes,
+            checked_contracts,
             module_roots: Arc::clone(module_roots),
-            entry_bytes,
+            entry_source: module_source.clone(),
             imported_files,
             export_callable_aliases,
-            declarations,
+            qualified_schemes: declarations.function_schemes,
+            export_signatures,
             module_program,
             exported_functions,
             exported_let_names,
@@ -4068,6 +4090,45 @@ fn validate_parameter_default(
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(super) struct CheckedRecordArguments {
+    slots: std::sync::OnceLock<Arc<[std::sync::Mutex<Option<CheckedRecord>>]>>,
+}
+
+#[derive(Debug)]
+enum CheckedRecord {
+    Named(std::sync::Weak<BTreeMap<Arc<str>, LoweredValue>>),
+    Indexed(std::sync::Weak<Vec<(Name, LoweredValue)>>),
+}
+
+impl CheckedRecordArguments {
+    fn accepts(&self, slot: usize, arity: usize, value: &LoweredValue, expected: &Type) -> bool {
+        let check = || value_matches_static_type(ValueView::Lowered(value), expected);
+        let shared = match value {
+            LoweredValue::Record(fields) => Arc::strong_count(fields) > 1,
+            LoweredValue::RecordVec(fields) => Arc::strong_count(fields) > 1,
+            _ => false,
+        };
+        if !shared || !matches!(expected, Type::Record(_)) { return check(); }
+        let slots = self.slots.get_or_init(|| (0..arity).map(|_| std::sync::Mutex::default()).collect());
+        let Ok(mut previous) = slots[slot].try_lock() else { return check(); };
+        match (previous.as_ref(), value) {
+            (Some(CheckedRecord::Named(prior)), LoweredValue::Record(fields))
+                if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
+            (Some(CheckedRecord::Indexed(prior)), LoweredValue::RecordVec(fields))
+                if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
+            _ => {}
+        }
+        if !check() { return false; }
+        *previous = match value {
+            LoweredValue::Record(fields) => Some(CheckedRecord::Named(Arc::downgrade(fields))),
+            LoweredValue::RecordVec(fields) => Some(CheckedRecord::Indexed(Arc::downgrade(fields))),
+            _ => unreachable!(),
+        };
+        true
+    }
+}
+
 fn lowered_value_matches_param(
     lowered: &FunctionHeader,
     index: usize,
@@ -4086,7 +4147,7 @@ fn lowered_value_matches_param(
     };
     physical_type_matches
         && lowered_param_check(lowered, index)
-            .is_none_or(|check| value_matches_static_type(ValueView::Lowered(value), &check.ty))
+            .is_none_or(|check| lowered.checked_records.accepts(index, lowered.params.len(), value, &check.ty))
 }
 
 fn lowered_param_type_name(
@@ -6434,7 +6495,7 @@ impl Evaluator {
                 lowered_result_ok(LoweredValue::Int(std::process::id() as i64))
             }
             callable; RuntimeOp::ProcessScriptPath if values.is_empty() => {
-                match process_module::script_path(span) {
+                match process_module::script_path(self.script_operand.as_deref(), span) {
                     Ok(path) => lowered_result_ok(LoweredValue::Path(path)),
                     Err(error) => lowered_result_err_value(error),
                 }
@@ -7205,6 +7266,23 @@ impl Evaluator {
         Ok(())
     }
 
+    fn validate_unused_scalar_captures(&self, header: &FunctionHeader, span: Span) -> Result<(), RuntimeError> {
+        if header.captures.is_empty() { return Ok(()); }
+        // The verified leaf reads only its integer parameters. An immutable
+        // argument list of the checked word type needs no lowered slot.
+        if let [capture] = header.captures.as_slice()
+            && capture.kind == LoweredType::List
+            && let Some(identity) = &capture.runtime_identity
+            && identity.is_script_args()
+            && let Some(checked) = &capture.checked_type
+            && matches!(checked, Type::List(item) if matches!(item.as_ref(), Type::Str | Type::Bytes))
+            && self.script_arguments.matches(checked)
+        {
+            return Ok(());
+        }
+        self.lowered_capture_values(header, span).map(drop)
+    }
+
     fn lowered_capture_values(
         &self,
         lowered: &FunctionHeader,
@@ -7224,7 +7302,11 @@ impl Evaluator {
                 )
                 .with_span(call_span));
             };
-            let value = lowered_value_from_runtime(&binding.value, capture.kind);
+            let value = if capture.kind == LoweredType::List && identity.is_script_args() {
+                self.script_arguments.lowered()
+            } else {
+                lowered_value_from_runtime(&binding.value, capture.kind)
+            };
             let Some(value) = value
             else {
                 let detail = if capture.kind == LoweredType::Module {
@@ -7250,9 +7332,7 @@ impl Evaluator {
                 .with_span(call_span));
             };
             if identity.is_script_args()
-                && capture.checked_type.as_ref().is_some_and(|ty| {
-                    !value_matches_static_type(ValueView::Runtime(&binding.value), ty)
-                })
+                && capture.checked_type.as_ref().is_some_and(|ty| !self.script_arguments.matches(ty))
             {
                 return Err(RuntimeError::new(
                     "type-error",
@@ -7621,6 +7701,7 @@ impl Evaluator {
                             qualified,
                             DynamicFunction {
                                 scheme: None,
+                                checked_contract: None,
                                 generation: None,
                                 program: Arc::clone(&program),
                                 function: key,
@@ -7700,15 +7781,13 @@ impl Evaluator {
         self.include_sources(&prepared.module_program.shared_sources());
         let PreparedDynamicModule {
             export_callable_aliases,
-            declarations,
+            export_signatures,
             module_program,
             exported_functions,
             exported_let_names,
             harvest,
             ..
         } = &*prepared;
-        let exported_functions = exported_functions.clone();
-        let exported_let_names = exported_let_names.clone();
         let dynamic_namespace = module_program.symbol_owner().with_current(||
             Name::intern(format!("dynamic:{}", module_program.binding_namespace())));
         let generation = Arc::new(super::ModuleGeneration {
@@ -7716,12 +7795,13 @@ impl Evaluator {
             _lease: self.retain_binding_namespace(module_program.binding_namespace()),
             revision: Arc::clone(&self.binding_namespace_leases.generation_revision),
         });
-        for (name, kind) in &exported_functions {
+        for (name, kind) in exported_functions {
             let qualified = QualifiedName::new(dynamic_namespace, *name);
             self.dynamic_functions_mut().insert(
                 qualified,
                 DynamicFunction {
                     scheme: prepared.local_schemes.get(&(*name, *kind)).cloned(),
+                    checked_contract: prepared.checked_contracts.get(&(None, *name, *kind)).cloned(),
                     generation: Some(Arc::downgrade(&generation)),
                     program: Arc::clone(module_program),
                     function: LoweredFunctionKey::Name(*name),
@@ -7729,27 +7809,23 @@ impl Evaluator {
                 },
             );
         }
-        for (name, kind) in &exported_functions {
-            let function = crate::runtime::value::FunctionName::qualified(QualifiedName::new(
-                dynamic_namespace,
-                *name,
-            ));
-            let sig = match kind {
-                CallableKind::Pure => declarations.pures.get(name),
-                CallableKind::Proc => declarations.procs.get(name),
-                CallableKind::Stream => declarations.streams.get(name),
-            };
-            if let Some(sig) = sig {
-                self.record_module_export_signature(function, *kind, sig);
+        if !export_signatures.is_empty() {
+            let signatures = Arc::make_mut(&mut self.module_export_signatures);
+            for (name, signature) in export_signatures {
+                let function = FunctionName::qualified(QualifiedName::new(dynamic_namespace, *name));
+                signatures.insert(function, signature.clone());
             }
         }
 
         self.active_modules.push(key.clone());
         let mut child = Evaluator::new_lowered_worker(harvest);
+        child.script_operand = self.script_operand.clone();
         child.cwd = self.cwd.clone();
         child.par_map_depth = self.par_map_depth.clone();
         child.env = self.env.clone();
+        child.script_arguments = Arc::clone(&self.script_arguments);
         child.binding_values = Arc::clone(&self.binding_values);
+        child.binding_graph_edges = Arc::clone(&self.binding_graph_edges);
         child.binding_namespace_leases = self.binding_namespace_leases.clone();
         child.indexed_dynamic_functions = Arc::clone(&self.indexed_dynamic_functions);
         child.module_export_signatures = Arc::clone(&self.module_export_signatures);
@@ -7759,17 +7835,29 @@ impl Evaluator {
         child.route_witness_sink = self.route_witness_sink.clone();
         child.route_witness_invocation = self.route_witness_invocation.clone();
         if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::ModuleInit, definition: None, call_site: Some(span), module, function_name: None }); }
-        let child_output = child.run_prepared_module_top_level(&exported_let_names, span);
+        child.profile = self.profile.take();
+        child.trace_enabled = self.trace_enabled;
+        child.trace_limit = self.trace_limit;
+        child.trace_events = std::mem::take(&mut self.trace_events);
+        child.trace_dropped_events = std::mem::take(&mut self.trace_dropped_events);
+        child.event_stack = std::mem::take(&mut self.event_stack);
+        child.coverage = self.coverage.clone();
+        let child_output = child.run_prepared_module_top_level(exported_let_names, span);
+        self.profile = child.profile.take();
+        self.trace_events = std::mem::take(&mut child.trace_events);
+        self.trace_dropped_events = child.trace_dropped_events;
+        self.event_stack = std::mem::take(&mut child.event_stack);
+        self.include_sources(&child.sources);
         self.profile_exit();
         self.active_modules.retain(|active| active != &key);
         let values = child_output.map_err(|error| error.with_span(span))?;
-        self.include_sources(&values.sources);
         self.indexed_dynamic_functions = values.dynamic_functions;
         self.dynamic_functions_revision = self.dynamic_functions_revision.wrapping_add(1);
         self.module_export_signatures = values.export_signatures;
         self.module_value_cache = values.module_cache;
         Arc::make_mut(&mut self.binding_values).extend(values.lexical_bindings.iter()
             .map(|(identity, binding)| (identity.clone(), binding.clone())));
+        self.binding_graph_edges = Arc::clone(&values.binding_graph_edges);
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         for (name, binding) in values.visible_bindings {
             if self
@@ -7788,7 +7876,7 @@ impl Evaluator {
                 .len()
                 .saturating_add(exported_functions.len()),
         );
-        for name in exported_let_names {
+        for &name in exported_let_names {
             if let Some(value) = child_exports.get_name(name) {
                 let alias = export_callable_aliases.get(&name);
                 let value = if let Some(alias) = alias {
@@ -7812,6 +7900,7 @@ impl Evaluator {
                         qualified,
                         DynamicFunction {
                             scheme: None,
+                            checked_contract: None,
                             generation: Some(Arc::downgrade(&generation)),
                             program: Arc::clone(module_program),
                             function: target,
@@ -7826,21 +7915,21 @@ impl Evaluator {
                             sig: alias.signature.clone(),
                         },
                     );
-                    Value::Callable(crate::runtime::value::CallableValue::module_export(alias.kind, function, Arc::clone(&generation)))
+                    Value::Callable(crate::runtime::value::CallableValue::module_export(alias.kind, function, original, Arc::clone(&generation)))
                 } else {
                     let mut value = value.clone();
-                    self.bind_module_collection_callables(&mut value, dynamic_namespace, module_program, &generation, &prepared.local_schemes);
+                    self.bind_module_collection_callables(&mut value, dynamic_namespace, module_program, &generation, &prepared.local_schemes, &prepared.qualified_schemes, &prepared.checked_contracts);
                     value
                 };
                 record_fields.push((name, value));
             }
         }
-        for (name, kind) in exported_functions {
+        for &(name, kind) in exported_functions {
             let function = crate::runtime::value::FunctionName::qualified(QualifiedName::new(
                 dynamic_namespace,
                 name,
             ));
-            let value = Value::Callable(crate::runtime::value::CallableValue::module_export(kind, function, Arc::clone(&generation)));
+            let value = Value::Callable(crate::runtime::value::CallableValue::module_export(kind, function, crate::runtime::value::FunctionName::name(name), Arc::clone(&generation)));
             record_fields.push((name, value));
         }
         let record = RecordMap::from_name_values(record_fields);
@@ -7866,7 +7955,7 @@ impl Evaluator {
                 if let Some(instance) = callable.instance() {
                     Arc::ptr_eq(&instance.program, program) && program.contains_function(instance.function, instance.kind)
                 } else {
-                    callable.identity().as_name().is_some_and(|name| program.contains_function(LoweredFunctionKey::Name(name), callable.kind()))
+                    callable.dispatch_identity().as_name().is_some_and(|name| program.contains_function(LoweredFunctionKey::Name(name), callable.kind()))
                 }
             }
             _ => false,
@@ -7880,24 +7969,26 @@ impl Evaluator {
         program: &Arc<super::indexed::full::FullProgram>,
         generation: &Arc<super::ModuleGeneration>,
         schemes: &FxHashMap<(Name, CallableKind), Arc<crate::sema::schemes::TypeScheme>>,
+        qualified_schemes: &std::collections::BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>>,
+        contracts: &FxHashMap<(Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract>,
     ) {
         if !Self::has_module_collection_callables(value, program) { return; }
         match value {
             Value::List(items) => {
-                for item in items { self.bind_module_collection_callables(item, namespace, program, generation, schemes); }
+                for item in items { self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts); }
             }
             Value::Record(fields) => {
-                fields.for_each_value_mut(|item| self.bind_module_collection_callables(item, namespace, program, generation, schemes));
+                fields.for_each_value_mut(|item| self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts));
             }
             Value::Map(items) => {
-                for item in items.values_mut() { self.bind_module_collection_callables(item, namespace, program, generation, schemes); }
+                for item in items.values_mut() { self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts); }
             }
             Value::Result(result) => {
                 let (ResultValue::Ok(item) | ResultValue::Err(item)) = result;
-                self.bind_module_collection_callables(item, namespace, program, generation, schemes);
+                self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts);
             }
             Value::Tag { fields, .. } => {
-                for item in fields { self.bind_module_collection_callables(item, namespace, program, generation, schemes); }
+                for item in fields { self.bind_module_collection_callables(item, namespace, program, generation, schemes, qualified_schemes, contracts); }
             }
             Value::Callable(callable) => {
                 if let Some(instance) = callable.instance() {
@@ -7905,32 +7996,44 @@ impl Evaluator {
                         if let LoweredFunctionKey::Name(name) = instance.function {
                             let qualified = QualifiedName::new(namespace, name);
                             self.dynamic_functions_mut().insert(qualified, DynamicFunction {
-                                scheme: schemes.get(&(name, instance.kind)).cloned(), generation: Some(Arc::downgrade(generation)),
+                                scheme: schemes.get(&(name, instance.kind)).cloned(), checked_contract: contracts.get(&(None, name, instance.kind)).cloned(), generation: Some(Arc::downgrade(generation)),
                                 program: Arc::clone(program), function: instance.function, kind: instance.kind,
                             });
                         }
                         let identity = match instance.function {
                             LoweredFunctionKey::Name(name) => Some(crate::runtime::value::FunctionName::qualified(QualifiedName::new(namespace, name))),
-                            LoweredFunctionKey::Qualified(_) => None,
+                            LoweredFunctionKey::Qualified(name) => Some(program.symbol_owner().with_current(|| {
+                                let imported_namespace = Name::intern(format!("{namespace}:{}", name.namespace));
+                                crate::runtime::value::FunctionName::qualified(QualifiedName::new(imported_namespace, name.member))
+                            })),
                         };
+                        if let (LoweredFunctionKey::Qualified(name), Some(identity)) = (instance.function, identity)
+                            && let Some(key) = identity.as_qualified()
+                        {
+                            self.dynamic_functions_mut().insert(key, DynamicFunction {
+                                scheme: qualified_schemes.get(&name).cloned(), checked_contract: contracts.get(&(Some(name.namespace), name.member, instance.kind)).cloned(), generation: Some(Arc::downgrade(generation)),
+                                program: Arc::clone(program), function: instance.function, kind: instance.kind,
+                            });
+                        }
                         callable.retain_module_generation(Arc::clone(generation), identity);
                     }
                     return;
                 }
-                let Some(name) = callable.identity().as_name() else { return; };
+                let Some(name) = callable.dispatch_identity().as_name() else { return; };
                 let kind = callable.kind();
                 let target = LoweredFunctionKey::Name(name);
                 if !program.contains_function(target, kind) { return; }
                 let qualified = QualifiedName::new(namespace, name);
                 self.dynamic_functions_mut().insert(qualified, DynamicFunction {
                     scheme: schemes.get(&(name, kind)).cloned(),
+                    checked_contract: contracts.get(&(None, name, kind)).cloned(),
                     generation: Some(Arc::downgrade(generation)),
                     program: Arc::clone(program),
                     function: target,
                     kind,
                 });
                 *callable = crate::runtime::value::CallableValue::module_export(
-                    kind, crate::runtime::value::FunctionName::qualified(qualified), Arc::clone(generation),
+                    kind, crate::runtime::value::FunctionName::qualified(qualified), crate::runtime::value::FunctionName::name(name), Arc::clone(generation),
                 );
             }
             _ => {}
@@ -8058,10 +8161,10 @@ impl Evaluator {
             exports: RecordMap::from_name_values(record_fields),
             visible_bindings,
             lexical_bindings: Arc::clone(&self.binding_values),
+            binding_graph_edges: Arc::clone(&self.binding_graph_edges),
             dynamic_functions: Arc::clone(&self.indexed_dynamic_functions),
             export_signatures: Arc::clone(&self.module_export_signatures),
             module_cache: Arc::clone(&self.module_value_cache),
-            sources: Arc::clone(&self.sources),
         })
     }
 
@@ -8444,6 +8547,25 @@ impl Evaluator {
 mod record_binding_tests {
     use super::*;
     use crate::runtime::eval::LoweredCompFields;
+
+    #[test]
+    fn record_parameter_rechecks_replacements_and_does_not_retain_values() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let name = Name::intern("count");
+            let positive = Type::Record(BTreeMap::from([(name, Type::UInt)]).into());
+            let cache = CheckedRecordArguments::default();
+            let mut fields = Arc::new(vec![(name, LoweredValue::Int(2))]);
+            let value = LoweredValue::RecordVec(Arc::clone(&fields));
+            let original = Arc::downgrade(&fields);
+            assert!(cache.accepts(0, 1, &value, &positive));
+            assert!(cache.accepts(0, 1, &value, &positive));
+            drop(value);
+            Arc::make_mut(&mut fields)[0].1 = LoweredValue::Int(-2);
+            assert!(original.upgrade().is_none());
+            let changed = LoweredValue::RecordVec(Arc::clone(&fields));
+            assert!(!cache.accepts(0, 1, &changed, &positive));
+        });
+    }
 
     #[test]
     fn record_binding_selects_all_fields_before_writing_any_slot() {

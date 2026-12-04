@@ -787,6 +787,86 @@ match {inner: {plugin: module.load(plugin_path)?}}.require(WrongOuter) {
   assert output.stdout == "nested 3\nfirst 7 6 14 1 old\nboth 8 5 16 1 9 4 18 2 new\nwrong rejected\nnested wrong rejected\n", output.stdout
 }
 
+test test_module_contract_specializes_qualified_callables_across_generations { |ctx|
+  let root = test.temp_dir(ctx, name: "qualified-generic-generations")?
+  let plugin = fp"{root}/plugin.xsh"
+  let shared = fp"{root}/shared.xsh"
+  shared.write(r"""##! First helper.
+## Returns its input.
+export pure preserve(value) { value }
+""")
+  fp"{root}/other.xsh".write(r"""##! Other helper.
+## Doubles its input.
+export pure preserve(value) { value + value }
+""")
+  plugin.write(r"""##! Qualified exports.
+use shared
+use other
+## Exposes both imported helpers.
+export let callbacks = {run: shared.preserve, double: other.preserve}
+""")
+  let output = test.expect(ctx, r"""type Callbacks = {run: pure(value: Int) -> Int, double: pure(value: Int) -> Int}
+type Plugin = module { export let callbacks: Callbacks }
+type WrongCallbacks = {run: pure(value: Int) -> Str, double: pure(value: Int) -> Int}
+type Wrong = module { export let callbacks: WrongCallbacks }
+let first = module.load(Path(args[0]))?.require(Plugin)?
+assert first.callbacks.run != first.callbacks.double
+print f"first {first.callbacks.run(7)} {first.callbacks.double(7)}"
+Path(args[1]).write(args[2])?
+let second = module.load(Path(args[0]))?.require(Plugin)?
+assert first.callbacks.run != second.callbacks.run
+print f"both {first.callbacks.run(8)} {first.callbacks.double(8)} {second.callbacks.run(9)} {second.callbacks.double(9)}"
+match module.load(Path(args[0]))?.require(Wrong) {
+  Ok(_) => print "unexpected acceptance"
+  Err(error) => { assert error is MismatchedExport; print "wrong rejected" }
+}
+""", status: 0, args: [plugin, shared, r"""##! Second helper.
+## Doubles its input.
+export pure preserve(value) { value + value }
+"""], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "first 7 14\nboth 8 16 18 18\nwrong rejected\n", output.stdout
+}
+
+test test_module_contract_checks_inferred_procedure_effects_before_invocation { |ctx|
+  let root = test.temp_dir(ctx, name: "module-procedure-effects")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(r"""##! Procedure callbacks.
+proc preserve(value) { let _ = time.now(); print "called"; return Ok(value) }
+proc declared(value) [net] { return Ok(value) }
+## Exposes the generalized procedure.
+export let callbacks = {run: preserve}
+## Retains the declared upper bound.
+export let network = {run: declared}
+""")
+  let output = test.expect(ctx, r"""type Allowed = {run: proc(value: Int) [time, fs] -> Result[Int, Error]}
+type Restricted = {run: proc(value: Int) [fs] -> Result[Int, Error]}
+type PureCallbacks = {run: pure(value: Int) -> Result[Int, Error]}
+type Network = {run: proc(value: Int) [net] -> Result[Int, Error]}
+type Plugin = module { export let callbacks: Allowed; export let network: Network }
+type NarrowNetwork = module { export let network: Restricted }
+type Quiet = module { export let callbacks: Restricted }
+type PurePlugin = module { export let callbacks: PureCallbacks }
+let raw = module.load(Path(args[0]))?
+match raw.require(Quiet) {
+  Ok(_) => print "unexpected effect"
+  Err(error) => { assert error is MismatchedExport; print "effect rejected" }
+}
+match raw.require(NarrowNetwork) {
+  Ok(_) => print "unexpected narrowing"
+  Err(error) => { assert error is MismatchedExport; print "declared bound retained" }
+}
+match raw.require(PurePlugin) {
+  Ok(_) => print "unexpected kind"
+  Err(error) => { assert error is MismatchedExport; print "kind rejected" }
+}
+let typed = raw.require(Plugin)?
+let value = typed.callbacks.run(7)?
+let declared = typed.network.run(9)?
+print f"returned {value} {declared}"
+""", status: 0, args: [plugin])?
+  assert output.stdout == "effect rejected\ndeclared bound retained\nkind rejected\ncalled\nreturned 7 9\n", output.stdout
+}
+
 test test_module_contract_specializes_guarded_optional_callable { |ctx|
   let root = test.temp_dir(ctx, name: "guarded-generic-contract")?
   let plugin = fp"{root}/plugin.xsh"
@@ -2503,4 +2583,515 @@ test test_module_load_symlinked_import_diagnostic_paths { |ctx|
   assert result.stdout == f"""module `{root}/a/first.xsh` failed to check: {root}/a/shared.xsh:2:13: check.unresolved-name: unresolved name `missing_shared` (unresolved name)
 module `{root}/b/second.xsh` failed to check: {root}/b/shared.xsh:2:13: check.unresolved-name: unresolved name `missing_shared` (unresolved name)
 """, result.stdout
+}
+
+test test_module_contract_prepares_forwarded_guard_calls { |ctx|
+  let root = test.temp_dir(ctx, name: "forwarded-guard-contract")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(r"""##! Recursive suffix formatter.
+pure render(name, suffix) { if suffix != null { f"{name}:{suffix}" } else { f"{name}" } }
+pure live(name, suffix, depth) {
+  if depth > 0 { return live(name, suffix, depth - 1) }
+  render(name, suffix)
+}
+## Exposes the formatter.
+export let callbacks = {run: live}
+""")
+  let output = test.expect(ctx, r"""type Callbacks = {run: pure(name: Str, suffix: Str?, depth: Int) -> Str}
+type Plugin = module { export let callbacks: Callbacks }
+let plugin = module.load(Path(args[0]))?.require(Plugin)?
+print $plugin.callbacks.run("a", "gz", 2)
+print $plugin.callbacks.run("b", null, 1)
+""", status: 0, args: [plugin])?
+  assert output.stdout == "a:gz\nb\n", output.stdout
+}
+
+test test_module_contract_accepts_scalar_annotations_on_generic_exports { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-scalar-contract")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(r"""##! Generic callbacks with scalar annotations.
+pure input(payload, name: Str) { let _ = payload; name }
+pure output(payload, name) -> Str { let _ = payload; name }
+type Phantom[T] = {value: Int}
+pure retained(payload, items: List[Phantom[Int]]) { let _ = items; payload }
+## Exposes the schema-bearing callback.
+export let guarded = {run: retained}
+## Exposes the callbacks.
+export let callbacks = {input: input, output: output}
+""")
+  let output = test.expect(ctx, r"""type Select = pure(payload: Int, name: Str) -> Str
+type Callbacks = {input: Select, output: Select}
+type Plugin = module { export let callbacks: Callbacks }
+type Phantom[T] = {value: Int}
+type Guarded = {run: pure(payload: Int, items: List[Phantom[Str]]) -> Int}
+type Incompatible = module { export let guarded: Guarded }
+let loaded = module.load(Path(args[0]))?
+match loaded.require(Incompatible) {
+  Err(failure) => assert failure is MismatchedExport
+  Ok(_) => assert false, "accepted different phantom schema arguments"
+}
+let plugin = loaded.require(Plugin)?
+print $plugin.callbacks.input(1, "input")
+print $plugin.callbacks.output(2, "output")
+""", status: 0, args: [plugin])?
+  assert output.stdout == "input\noutput\n", output.stdout
+}
+
+test test_module_contract_accepts_generalized_callback_with_shared_retained_schema { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-shared-schema-contract")?
+  fp"{root}/rows.xsh".write("##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Generic schema callback.
+use rows
+pure select(payload, items: List[rows.Row[Int]]) { let _ = items; payload }
+## The callback.
+export let callbacks = {run: select}
+""")
+  let output = test.expect(ctx, """use rows
+type Callbacks = {run: pure(payload: Str, items: List[rows.Row[Int]]) -> Str}
+type Plugin = module { export let callbacks: Callbacks }
+let plugin = module.load(Path(args[0]))?.require(Plugin)?
+let items: List[rows.Row[Int]] = [{value: 4}]
+print $plugin.callbacks.run("ok", items)
+""", status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "ok\n", output.stdout
+}
+
+test test_module_contract_rejects_generalized_callback_with_different_retained_schema { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-different-schema-contract")?
+  fp"{root}/rows.xsh".write("##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  fp"{root}/other.xsh".write("##! Other schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Generic schema callback.
+use rows
+pure select(payload, items: List[rows.Row[Int]]) { let _ = items; payload }
+## The callback.
+export let callbacks = {run: select}
+""")
+  let output = test.expect(ctx, """use rows
+use other
+type ArgumentCallbacks = {run: pure(payload: Str, items: List[rows.Row[Str]]) -> Str}
+type OwnerCallbacks = {run: pure(payload: Str, items: List[other.Row[Int]]) -> Str}
+type WrongArgument = module { export let callbacks: ArgumentCallbacks }
+type WrongOwner = module { export let callbacks: OwnerCallbacks }
+let plugin = module.load(Path(args[0]))?
+match plugin.require(WrongArgument) {
+  Err(failure) => assert failure is MismatchedExport
+  Ok(_) => assert false, "accepted a different phantom argument"
+}
+match plugin.require(WrongOwner) {
+  Err(failure) => assert failure is MismatchedExport
+  Ok(_) => assert false, "accepted a different schema owner"
+}
+""", status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "", output.stdout
+}
+
+test test_module_contract_accepts_generalized_callback_with_structural_schema { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-structural-schema-contract")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Generic structural callback.
+type Row = {value: Int}
+pure select(payload, items: List[Row]) { let _ = items; payload }
+## The callback.
+export let callbacks = {run: select}
+""")
+  let output = test.expect(ctx, """type OtherRow = {value: Int}
+type Callbacks = {run: pure(payload: Str, items: List[OtherRow]) -> Str}
+type Plugin = module { export let callbacks: Callbacks }
+let plugin = module.load(Path(args[0]))?.require(Plugin)?
+let items: List[OtherRow] = [{value: 4}]
+print $plugin.callbacks.run("ok", items)
+""", status: 0, args: [plugin])?
+  assert output.stdout == "ok\n", output.stdout
+}
+
+test test_module_contract_accepts_generalized_callback_with_shared_return_schema { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-return-schema-contract")?
+  fp"{root}/rows.xsh".write("##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Generic schema callback.
+use rows
+pure select(payload) -> rows.Row[Int] { let _ = payload; rows.Row(value: 4) }
+## The callback.
+export let callbacks = {run: select}
+""")
+  let output = test.expect(ctx, """use rows
+type Callbacks = {run: pure(payload: Str) -> rows.Row[Int]}
+type Plugin = module { export let callbacks: Callbacks }
+let plugin = module.load(Path(args[0]))?.require(Plugin)?
+print $plugin.callbacks.run("ok").value
+""", status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "4\n", output.stdout
+}
+
+test test_module_contract_rejects_generalized_callback_with_different_return_schema { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-different-return-schema")?
+  fp"{root}/rows.xsh".write("##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Generic schema callback.
+use rows
+pure select(payload) -> rows.Row[Int] { let _ = payload; rows.Row(value: 4) }
+## The callback.
+export let callbacks = {run: select}
+""")
+  let output = test.expect(ctx, """use rows
+type Callbacks = {run: pure(payload: Str) -> rows.Row[Str]}
+type Plugin = module { export let callbacks: Callbacks }
+let plugin = module.load(Path(args[0]))?
+match plugin.require(Plugin) {
+  Err(failure) => assert failure is MismatchedExport
+  Ok(_) => assert false, "accepted a different phantom return argument"
+}
+""", status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "", output.stdout
+}
+
+test test_module_contract_does_not_reuse_schema_incompatible_callback_instance { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-schema-cache")?
+  fp"{root}/rows.xsh".write("##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Generic schema callback.
+use rows
+pure select(payload, items: List[rows.Row[Int]]) { let _ = items; payload }
+## The callbacks.
+export let callbacks = {first: select, second: select}
+""")
+  let output = test.expect(ctx, """use rows
+type Mixed = {first: pure(payload: Str, items: List[rows.Row[Int]]) -> Str, second: pure(payload: Str, items: List[rows.Row[Str]]) -> Str}
+type Plugin = module { export let callbacks: Mixed }
+let loaded = module.load(Path(args[0]))?
+match loaded.require(Plugin) {
+  Err(failure) => assert failure is MismatchedExport
+  Ok(_) => assert false, "reused an instance for different phantom arguments"
+}
+""", status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "", output.stdout
+}
+
+test test_module_contract_rejects_generalized_callback_with_defaulted_schema { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-defaulted-schema-contract")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Generic callback with schema defaults.
+type Row = {value: Int = 4}
+pure select(payload, items: List[Row]) { let _ = items; payload }
+## The callback.
+export let callbacks = {run: select}
+""")
+  let output = test.expect(ctx, """type OtherRow = {value: Int}
+type Callbacks = {run: pure(payload: Str, items: List[OtherRow]) -> Str}
+type Plugin = module { export let callbacks: Callbacks }
+let loaded = module.load(Path(args[0]))?
+match loaded.require(Plugin) {
+  Err(failure) => assert failure is MismatchedExport
+  Ok(_) => assert false, "accepted a schema whose defaults are not represented"
+}
+""", status: 0, args: [plugin])?
+  assert output.stdout == "", output.stdout
+}
+
+test test_module_contract_rejects_same_named_local_phantom_schemas { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-local-schema-owners")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Generic callback with a local schema.
+type Row[T] = {value: Int}
+pure select(payload, items: List[Row[Int]]) { let _ = items; payload }
+## The callback.
+export let callbacks = {run: select}
+""")
+  let output = test.expect(ctx, """type Row[T] = {value: Int}
+type Callbacks = {run: pure(payload: Str, items: List[Row[Int]]) -> Str}
+type Plugin = module { export let callbacks: Callbacks }
+let loaded = module.load(Path(args[0]))?
+match loaded.require(Plugin) {
+  Err(failure) => assert failure is MismatchedExport
+  Ok(_) => assert false, "accepted a different local schema owner"
+}
+""", status: 0, args: [plugin])?
+  assert output.stdout == "", output.stdout
+}
+
+test test_module_contract_mixes_schema_and_plain_callbacks { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-mixed-schema-contract")?
+  fp"{root}/rows.xsh".write("##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Mixed callbacks.
+use rows
+pure select(payload, items: List[rows.Row[Int]]) { let _ = items; payload }
+pure plain(value: Int) -> Int { value + 1 }
+## The callbacks.
+export let callbacks = {run: select, plain: plain}
+""")
+  let output = test.expect(ctx, """use rows
+type Callbacks = {run: pure(payload: Str, items: List[rows.Row[Int]]) -> Str, plain: pure(value: Int) -> Int}
+type Plugin = module { export let callbacks: Callbacks }
+let plugin = module.load(Path(args[0]))?.require(Plugin)?
+let items: List[rows.Row[Int]] = [{value: 4}]
+print $plugin.callbacks.run("ok", items)
+print $plugin.callbacks.plain(4)
+""", status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "ok\n5\n", output.stdout
+}
+
+test test_module_contract_retained_schema_preserves_forwarded_guard_calls { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-schema-forwarded-guard")?
+  fp"{root}/rows.xsh".write("##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Guarded callback with a retained schema.
+use rows
+pure render(name, suffix) { if suffix != null { f"{name}:{suffix}" } else { f"{name}" } }
+pure live(name, suffix, depth, items: List[rows.Row[Int]]) {
+  if depth > 0 { return live(name, suffix, depth - 1, items) }
+  render(name, suffix)
+}
+## The callback.
+export let callbacks = {run: live}
+""")
+  let output = test.expect(ctx, """use rows
+type Callbacks = {run: pure(name: Str, suffix: Str?, depth: Int, items: List[rows.Row[Int]]) -> Str}
+type Plugin = module { export let callbacks: Callbacks }
+let plugin = module.load(Path(args[0]))?.require(Plugin)?
+let items: List[rows.Row[Int]] = [{value: 1}]
+print $plugin.callbacks.run("a", "z", 2, items)
+print $plugin.callbacks.run("b", null, 1, items)
+""", status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "a:z\nb\n", output.stdout
+}
+
+test test_module_contract_retained_schema_callback_crosses_programs { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-schema-cross-program")?
+  fp"{root}/rows.xsh".write("##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  let producer = fp"{root}/producer.xsh"
+  producer.write("""##! Callback producer.
+use rows
+pure select(payload, items: List[rows.Row[Int]]) { let _ = items; payload }
+## The callback.
+export let callbacks = {run: select}
+""")
+  let consumer = fp"{root}/consumer.xsh"
+  consumer.write("""##! Callback consumer.
+use rows
+type Callback = pure(payload: Str, items: List[rows.Row[Int]]) -> Str
+## Invokes a callback.
+export pure apply(callback: Callback, items: List[rows.Row[Int]]) -> Str { callback("ok", items) }
+""")
+  let output = test.expect(ctx, """use rows
+type Callback = pure(payload: Str, items: List[rows.Row[Int]]) -> Str
+type Callbacks = {run: Callback}
+type Producer = module { export let callbacks: Callbacks }
+type Consumer = module { export pure apply(callback: Callback, items: List[rows.Row[Int]]) -> Str }
+let producer = module.load(Path(args[0]))?.require(Producer)?
+let consumer = module.load(Path(args[1]))?.require(Consumer)?
+let items: List[rows.Row[Int]] = [{value: 1}]
+print $consumer.apply(producer.callbacks.run, items)
+""", status: 0, args: [producer, consumer], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "ok\n", output.stdout
+}
+
+test test_module_contract_retained_schema_callback_rejects_cross_program_mismatch { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-schema-cross-program-mismatch")?
+  fp"{root}/rows.xsh".write("##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  fp"{root}/other.xsh".write("##! Other schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  let producer = fp"{root}/producer.xsh"
+  producer.write("""##! Callback producer.
+use rows
+pure select(payload, items: List[rows.Row[Int]]) { let _ = items; payload }
+## The callback.
+export let callbacks = {run: select}
+""")
+  let consumer = fp"{root}/consumer.xsh"
+  consumer.write("""##! Callback consumer.
+use rows
+use other
+type WrongArgument = pure(payload: Str, items: List[rows.Row[Str]]) -> Str
+type WrongOwner = pure(payload: Str, items: List[other.Row[Int]]) -> Str
+## Invokes a callback with another argument.
+export pure argument(callback: WrongArgument, items: List[rows.Row[Str]]) -> Str { callback("bad", items) }
+## Invokes a callback with another owner.
+export pure owner(callback: WrongOwner, items: List[other.Row[Int]]) -> Str { callback("bad", items) }
+""")
+  for name in ["argument", "owner"] {
+    let item_type = if name == "argument" { "rows.Row[Str]" } else { "other.Row[Int]" }
+    let output = test.expect(ctx, f"""use rows
+use other
+type Callback = pure(payload: Str, items: List[rows.Row[Int]]) -> Str
+type Callbacks = {{run: Callback}}
+type Producer = module {{ export let callbacks: Callbacks }}
+type WrongArgument = pure(payload: Str, items: List[rows.Row[Str]]) -> Str
+type WrongOwner = pure(payload: Str, items: List[other.Row[Int]]) -> Str
+type Consumer = module {{ export pure argument(callback: WrongArgument, items: List[rows.Row[Str]]) -> Str; export pure owner(callback: WrongOwner, items: List[other.Row[Int]]) -> Str }}
+let producer = module.load(Path(args[0]))?.require(Producer)?
+let consumer = module.load(Path(args[1]))?.require(Consumer)?
+let items: List[{item_type}] = [{{value: 1}}]
+print \$consumer.{name}(producer.callbacks.run, items)
+""", status: 3, args: [producer, consumer], env: {XSH_MODULE_PATH: root})?
+    assert "type-error" in output.stderr, output.stderr
+  }
+}
+
+test test_module_contract_retained_schema_keeps_callable_alias_transparent { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-schema-transparent-callable-alias")?
+  fp"{root}/rows.xsh".write("##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Generic schema callback.
+use rows
+pure select(payload, items: List[rows.Row[Int]]) { let _ = items; payload }
+pure twice(value: Int) -> Int { value * 2 }
+## The callbacks.
+export let callbacks = {run: select, plain: twice}
+""")
+  let output = test.expect(ctx, """use rows
+type Callback[T] = pure(payload: Str, items: List[rows.Row[Int]]) -> Str
+type Plain[T] = pure(value: Int) -> Int
+type Callbacks = {run: Callback[Str], plain: Plain[Int]}
+type Plugin = module { export let callbacks: Callbacks }
+let plugin = module.load(Path(args[0]))?.require(Plugin)?
+let items: List[rows.Row[Int]] = [{value: 4}]
+print $plugin.callbacks.run("ok", items)
+print $plugin.callbacks.plain(4)
+""", status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "ok\n8\n", output.stdout
+}
+
+test test_module_contract_retained_schema_accepts_callback_extra_default { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-schema-extra-default")?
+  fp"{root}/rows.xsh".write("##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Callback with an extra default.
+use rows
+pure select(payload, items: List[rows.Row[Int]], suffix: Str = "!") { let _ = items; payload + suffix }
+## The callback.
+export let callbacks = {run: select}
+""")
+  let output = test.expect(ctx, """use rows
+type Callbacks = {run: pure(payload: Str, items: List[rows.Row[Int]], suffix: Str) -> Str}
+type Plugin = module { export let callbacks: Callbacks }
+let plugin = module.load(Path(args[0]))?.require(Plugin)?
+let items: List[rows.Row[Int]] = [{value: 4}]
+print $plugin.callbacks.run("ok", items, "!")
+""", status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "ok!\n", output.stdout
+}
+
+test test_module_contract_retained_schema_accepts_static_callback_owner { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-schema-static-owner")?
+  fp"{root}/rows.xsh".write("##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  fp"{root}/other.xsh".write("##! Other schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  let consumer = fp"{root}/consumer.xsh"
+  consumer.write("""##! Callback consumer.
+use rows
+type Callback = pure(payload: Str, items: List[rows.Row[Int]]) -> Str
+## Invokes the callback.
+export pure apply(callback: Callback, items: List[rows.Row[Int]]) -> Str { callback("ok", items) }
+""")
+  let accepted = test.expect(ctx, """use rows
+type Callback = pure(payload: Str, items: List[rows.Row[Int]]) -> Str
+type Consumer = module { export pure apply(callback: Callback, items: List[rows.Row[Int]]) -> Str }
+pure select(payload: Str, items: List[rows.Row[Int]]) -> Str { let _ = items; payload }
+pure generic(payload, items: List[rows.Row[Int]]) { let _ = items; payload }
+let consumer = module.load(Path(args[0]))?.require(Consumer)?
+let items: List[rows.Row[Int]] = [{value: 4}]
+print $consumer.apply(select, items)
+print $consumer.apply(generic, items)
+""", status: 0, args: [consumer], env: {XSH_MODULE_PATH: root})?
+  assert accepted.stdout == "ok\nok\n", accepted.stdout
+  for schema in ["rows.Row[Str]", "other.Row[Int]"] {
+    let rejected = test.expect(ctx, f"""use rows
+use other
+type Callback = pure(payload: Str, items: List[rows.Row[Int]]) -> Str
+type Consumer = module {{ export pure apply(callback: Callback, items: List[rows.Row[Int]]) -> Str }}
+pure select(payload, items: List[{schema}]) {{ let _ = items; payload }}
+let consumer = module.load(Path(args[0]))?.require(Consumer)?
+let items: List[rows.Row[Int]] = [{{value: 4}}]
+print \$consumer.apply(select, items)
+""", status: 3, args: [consumer], env: {XSH_MODULE_PATH: root})?
+    assert "type-error" in rejected.stderr, rejected.stderr
+  }
+}
+
+test test_module_contract_preserves_static_structural_callback { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-schema-static-structural")?
+  let consumer = fp"{root}/consumer.xsh"
+  consumer.write("""##! Structural callback consumer.
+type Plain = {value: Int}
+type Callback = pure(payload: Str, items: List[Plain]) -> Str
+## Invokes the callback.
+export pure apply(callback: Callback, items: List[Plain]) -> Str { callback("ok", items) }
+""")
+  let output = test.expect(ctx, """type Plain = {value: Int}
+type Other = {value: Int}
+type Callback = pure(payload: Str, items: List[Plain]) -> Str
+type Consumer = module { export pure apply(callback: Callback, items: List[Plain]) -> Str }
+pure select(payload: Str, items: List[Other]) -> Str { let _ = items; payload }
+let consumer = module.load(Path(args[0]))?.require(Consumer)?
+let items: List[Plain] = [{value: 4}]
+print $consumer.apply(select, items)
+""", status: 0, args: [consumer])?
+  assert output.stdout == "ok\n", output.stdout
+}
+
+test test_module_contract_accepts_monomorphic_callback_with_shared_retained_schema { |ctx|
+  let root = test.temp_dir(ctx, name: "monomorphic-shared-schema-contract")?
+  fp"{root}/rows.xsh".write("##! Shared schema.\n## Phantom row.\nexport type Row[T] = {value: Int}\n")
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Monomorphic schema callback.
+use rows
+pure select(payload: Str, items: List[rows.Row[Int]]) -> Str { let _ = items; payload }
+## The callback.
+export let callbacks = {run: select}
+""")
+  let output = test.expect(ctx, """use rows
+type Callbacks = {run: pure(payload: Str, items: List[rows.Row[Int]]) -> Str}
+type Plugin = module { export let callbacks: Callbacks }
+let plugin = module.load(Path(args[0]))?.require(Plugin)?
+let items: List[rows.Row[Int]] = [{value: 4}]
+print $plugin.callbacks.run("ok", items)
+""", status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "ok\n", output.stdout
+}
+
+test test_module_contract_specializes_a_callback_in_the_error_arm { |ctx|
+  let root = test.temp_dir(ctx, name: "result-error-callback")?
+  fp"{root}/rows.xsh".write("""##! Shared callback schema.
+## A phantom generic row.
+export type Row[T] = {value: Int}
+""")
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Callback producer.
+use rows
+pure select(payload, items: List[rows.Row[Int]]) { let _ = items; payload }
+## The callback in the error arm.
+export let outcome = Err(select)
+""")
+  let output = test.expect(ctx, """use rows
+type Callback = pure(payload: Str, items: List[rows.Row[Int]]) -> Str
+type Plugin = module { export let outcome: Result[Int, Callback] }
+let plugin = module.load(Path(args[0]))?.require(Plugin)?
+match plugin.outcome {
+  Err(callback) => print callback("ready", [{value: 7}])
+  Ok(_) => print "unexpected success"
+}
+""", status: 0, args: [plugin], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "ready\n", output.stdout
+}
+
+test test_module_contract_specializes_generic_method_for_distinct_receivers { |ctx|
+  let root = test.temp_dir(ctx, name: "generic-method-receivers")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(r"""##! Generic method callback.
+pure first(value) -> Int { value.byte_at(0) ?? -1 }
+## Exported callback.
+export let callbacks = {run: first}
+""")
+  let output = test.expect(ctx, r"""type TextCallbacks = {run: pure(value: Str) -> Int}
+type ByteCallbacks = {run: pure(value: Bytes) -> Int}
+type TextPlugin = module { export let callbacks: TextCallbacks }
+type BytePlugin = module { export let callbacks: ByteCallbacks }
+let loaded = module.load(Path(args[0]))?
+let text = loaded.require(TextPlugin)?
+let binary = loaded.require(BytePlugin)?
+print $text.callbacks.run("abc")
+print $binary.callbacks.run(b"\xff")
+""", status: 0, args: [plugin])?
+  assert output.stdout == "97\n255\n", output.stdout
 }
