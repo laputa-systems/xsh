@@ -1431,6 +1431,21 @@ proc main() [io, error] {
   assert "/run/sock" in output.stdout
 }
 
+test test_inferred_guard_can_read_an_optional_uint_as_int { |ctx|
+  test.expect(ctx, r"""type Row = {count: UInt?}
+pure read(row) {
+  if row.count != null {
+    let count: Int = row.count
+    count
+  } else { 0 }
+}
+let found: Row = {count: 1}
+let absent: Row = {count: null}
+assert read(found) == 1
+assert read(absent) == 0
+""", status: 0)?
+}
+
 test test_inferred_value_stored_in_optional_uint_keeps_the_range_check { |ctx|
   let declaration = r"""pure hold(value) {
   let stored: UInt? = value
