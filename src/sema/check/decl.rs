@@ -337,14 +337,23 @@ impl Checker {
         let shape = pending.provisional()?;
         let params = program.arena.params(def.params);
         let mut types = Vec::with_capacity(shape.params().len() + 1);
+        let mut unanchored_default = false;
         for (param, pending_param) in params.iter().zip(shape.params()) {
             let span = program.arena.span(param.span);
-            types.push(
-                self.parameter_types
-                    .get(&span)
-                    .cloned()
-                    .unwrap_or_else(|| pending_param.signature.ty.clone()),
-            );
+            let ty = self.parameter_types
+                .get(&span)
+                .cloned()
+                .unwrap_or_else(|| pending_param.signature.ty.clone());
+            if param.annotation.is_none()
+                && param.default.is_some()
+                && self.type_constraints.resolve(&ty).is_ok_and(|ty| !super::infer_param::parameter_type_is_concrete(&ty))
+            {
+                if !self.covered_by_specific_error(span) {
+                    self.error(span, super::infer_param::UNANCHORED_DEFAULT, DiagnosticCode::CheckInferParam);
+                }
+                unanchored_default = true;
+            }
+            types.push(ty);
         }
         let body_span = program.arena.span(program.arena.block(def.body).span);
         let rejected_annotation = |annotation| {
@@ -362,7 +371,7 @@ impl Checker {
             ty.contains_recovery() && parameter.annotation.is_some_and(rejected_annotation)
         }) || !def.return_ty_defaulted && shape.return_ty().contains_recovery() && rejected_annotation(def.return_ty)
             || matches!(self.function_return_types.get(&body_span), Some(Type::Invalid));
-        if rejected_interface {
+        if rejected_interface || unanchored_default {
             self.declaration_inference.pending_mut(declaration)
                 .expect("a provisional function retains its declaration")
                 .reject_generalization();

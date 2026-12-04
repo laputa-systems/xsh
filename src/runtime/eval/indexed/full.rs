@@ -12061,7 +12061,9 @@ impl<'a> FullDecoder<'a> {
     }
 
     fn checked_keyed_index_type(base_type: Type, key: Option<&str>) -> Result<Type, IrVerifyError> {
-        if base_type.unvalidated() == &Type::ErasedRecord {
+        if base_type.unvalidated() == &Type::ErasedRecord
+            || matches!(base_type.unvalidated(), Type::Record(_)) && key.is_none()
+        {
             return Ok(Type::Any);
         }
         if matches!(base_type.unvalidated(), Type::Record(_) | Type::Module(_)) {

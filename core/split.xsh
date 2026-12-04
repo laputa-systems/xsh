@@ -1,8 +1,8 @@
 #!/bin/xsh
 use lib.gnu
+use lib.operand_io
 use lib.text_a2 as text
 use lib.textio_a1 as tio
-use lib.operand_io
 
 const DIGITS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
 # Short waits let managed timeout signals interrupt a blocked filter pipeline.
