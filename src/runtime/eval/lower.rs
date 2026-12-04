@@ -4519,12 +4519,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return Some(value);
         }
         let (value, actual) = match (literal, expected) {
+            (LiteralConstant::Null, SchemeType::Optional(_)) => (push_build_row!(self, expr, BuildExprRow::Null), SchemeType::Ground(Type::Null)),
+            (_, SchemeType::Optional(inner)) => return self.lower_scheme_constructor_default(literal, inner, lowered_types),
             (LiteralConstant::List(items), SchemeType::List(item)) => {
                 let items = items.iter().map(|value| self.lower_scheme_constructor_default(value, item, lowered_types)).collect::<Option<Vec<_>>>()?;
                 (push_build_row!(self, expr, BuildExprRow::List(items)), expected.clone())
             }
             (LiteralConstant::EmptyMap, SchemeType::Map(_, _)) => (push_build_row!(self, expr, BuildExprRow::EmptyMap), expected.clone()),
-            (LiteralConstant::Null, SchemeType::Optional(_)) => (push_build_row!(self, expr, BuildExprRow::Null), SchemeType::Ground(Type::Null)),
             (LiteralConstant::Record(fields), SchemeType::Record { fields: expected_fields, tail: crate::sema::schemes::SchemeRowTail::Closed }) => {
                 let mut entries = Vec::new();
                 let mut actual = BTreeMap::new();
