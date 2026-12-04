@@ -78,3 +78,47 @@ test test_temp_root_close_removes_its_directory { |ctx|
   emptied.host_path()?.remove()
   emptied.close()
 }
+
+test test_temp_root_close_removes_a_directory_without_search_permission { |ctx|
+  let base = test.temp_dir(ctx, name: "temp-root-no-search")?
+  let temporary = fs.tempdir_in(base)?
+  let staging = temporary.host_path()?
+  fp"{staging}/tree/rg".mkdir(parents: true)?
+  fp"{staging}/tree/rg".chmod(420)?
+  temporary.close()?
+  assert ! staging.exists()?
+}
+
+test test_temp_root_close_removes_nested_directories_without_search_permission { |ctx|
+  let base = test.temp_dir(ctx, name: "temp-root-no-search-nested")?
+  let temporary = fs.tempdir_in(base)?
+  let staging = temporary.host_path()?
+  fp"{staging}/tree/readable/inner".mkdir(parents: true)?
+  fp"{staging}/tree/readable/file".write("content")
+  fp"{staging}/tree/readable/inner/deep".write("content")
+  fp"{staging}/tree/locked".mkdir(parents: true)?
+  fp"{staging}/tree/locked/inner".mkdir()?
+  fp"{staging}/tree/locked/inner/file".write("content")
+  fp"{staging}/tree/locked/inner".chmod(0)?
+  fp"{staging}/tree/locked".chmod(0)?
+  fp"{staging}/tree/readable/inner".chmod(420)?
+  fp"{staging}/tree/readable".chmod(420)?
+  temporary.close()?
+  assert ! staging.exists()?
+}
+
+test test_temp_root_close_leaves_a_linked_directory_outside_the_root_untouched { |ctx|
+  let base = test.temp_dir(ctx, name: "temp-root-linked-outside")?
+  let outside = fp"{base}/outside"
+  outside.mkdir()?
+  fp"{outside}/kept".write("content")
+  let temporary = fs.tempdir_in(base)?
+  let staging = temporary.host_path()?
+  fp"{staging}/tree".mkdir()?
+  fp"{staging}/tree/link".symlink(to: outside)
+  outside.chmod(0o755)?
+  temporary.close()?
+  assert ! staging.exists()?
+  assert fp"{outside}/kept".read_text()? == "content"
+  assert fs.stat(outside)?.mode.bit_and(0o7777) == 0o755
+}

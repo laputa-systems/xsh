@@ -74,15 +74,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-215 · P3 · Temporary roots fail to close on macOS when a subdirectory lacks search permission
-
-- **Area:** Runtime filesystem
-- **Where:** `src/modules/fs.rs` temporary-root removal (`empty_directory_tree`), reached through `FsRoot.close()` on `fs.tempdir_in`
-- **Problem:** On macOS arm64, closing a temporary root fails with `fs-root: could not remove temporary root: Permission denied (os error 13)` when the root contains an empty directory with mode 0644, and the `.tmpXXXXXX` directory is left behind; `rm -rf` and Python's `shutil.rmtree` remove the same tree. Reproduced at pin `66a1e397e` and master `1e8e74ac8`, both `--release` builds with nightly-2026-11-09 for aarch64-apple-darwin, with: `let parent = Path("rmt3"); parent.mkdir(parents: true)?; let temporary = fs.tempdir_in(parent)?; let staging = temporary.host_path()?; fp"{staging}/tree/rg".mkdir(parents: true)?; fp"{staging}/tree/rg".chmod(420)?; temporary.close()? (one statement per line)`. Expected the close to succeed and no `rmt3/.tmp*`. The buildlib XSH spike reaches this through an untrusted archive whose directory member has mode 0644 (its `publication-conflict` control): the install is correctly rejected but the staging root is not removed on macOS. The same control passed on the Linux VM at the pin. Darwin's directory listing re-opens `.` through the descriptor, which needs search permission; the listing fallback in `RootDirectoryEntries::open` does not cover this removal path.
-- **Recommendation:** Let temporary-root removal give the owner search and write permission on a subdirectory it cannot list or empty (fchmod through the opened descriptor, never following links) before descending. Add the reproducer to `tests/xsh/stdlib/fs_root_lifetime.xsh` and run it on macOS.
-- **Fix with:** os-boundaries
-- **Effort:** S
-
 ### XSH-216 · P3 · Concurrent callbacks cannot be dispatched as individual workers finish
 
 - **Area:** Runtime concurrency
