@@ -1719,7 +1719,7 @@ pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: Lis
 
 # Non-overlapping leftmost-longest matches as byte offsets into the original
 # text. Record splitting requests only the first nonempty match.
-pure rx_matches(pattern: Str, content: Str, ignore_case: Bool, first_nonempty: Bool = false) -> Result[List[Match]] {
+pure rx_matches(pattern: Str, content: Str, ignore_case: Bool, first_nonempty = false) -> Result[List[Match]] {
   let bounds = split_boundaries(pattern)
   var no_marks = [false for _ in range(128)]
   if is_ascii_text(content) and is_ascii_text(pattern) {
