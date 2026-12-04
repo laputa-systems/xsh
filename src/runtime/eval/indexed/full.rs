@@ -2821,11 +2821,12 @@ impl FullProgram {
         &self,
         key: LoweredFunctionKey,
         kind: CallableKind,
+        invocation: &PreparedInvocationBindings,
     ) -> Result<Option<Vec<Type>>, IrVerifyError> {
         let Some(view) = self.function_view(key, kind)? else {
             return Ok(None);
         };
-        verify_schemes::invocation_parameter_types(&self.store, view.index, &Default::default())
+        verify_schemes::invocation_parameter_types(&self.store, view.index, &invocation.substitution)
             .map(Some)
     }
 
