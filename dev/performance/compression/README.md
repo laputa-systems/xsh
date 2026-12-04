@@ -22,6 +22,8 @@ The report records executable and adapter hashes, fixture and compressed-stream 
 
 Render the per-file results table with `python3 -B -m dev.performance.compression.report "$RESULT"`. Absolute startup and throughput from different architectures require separate windows.
 
+An isolated `xsh-archive` experiment moved the existing 64 KiB buffer before the encoder. Five paired runs on three published trees showed no repeatable CPU-time improvement. The change altered the PM fingerprint fixture and increased its compressed output by one byte. Commit `20be2d0ed` preserves the rejected patch and all samples.
+
 ## Measure gzip levels 4 and 5
 
 Use the same binaries, core checkout and corpus to compare the explicit gzip levels 1, 4, 5, 6 and 9. Launch the driver with the host affinity available to readiness checks. Give `--cpu` the physical core for the benchmark children. This run uses the registered streaming cases to select a level for each product, then measures both selected levels and level 6 on the two holdouts.
