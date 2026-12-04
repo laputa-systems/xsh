@@ -24,18 +24,25 @@ COPY --from=tools /opt/laputa/gluon /opt/laputa/gluon
 ENV PATH="/opt/laputa/gluon:$PATH"
 ADD --checksum=sha256:5a5d5073070cc7e0c7a7a3c6ec2a0e1780850c8b47b3e3892226b93ffcb9cb54 https://www.kernel.org/pub/linux/utils/kernel/kmod/kmod-34.2.tar.xz /kmod.tar.xz
 WORKDIR /src/kmod
+COPY support/kmod /kmod-support
+COPY tests/kmod/signature-metadata.py /kmod-signature-test.py
 RUN tar xf /kmod.tar.xz --strip-components=1 \
-    && meson setup /build --prefix=/usr --bindir=/bin --sbindir=/sbin -Dmanpages=false -Dopenssl=enabled -Dc_link_args=-fuse-ld=mold \
+    && cp /kmod-support/signature-metadata.c /kmod-support/oid-table.inc libkmod/ \
+    && python3 /kmod-support/install-signature-metadata.py \
+    && meson setup /build --prefix=/usr --bindir=/bin --sbindir=/sbin -Dmanpages=false -Dopenssl=disabled -Dc_link_args=-fuse-ld=mold \
     && ninja -C /build -j2 \
     && install -Dm755 /build/kmod /stage/bin/kmod \
     && mkdir -p /stage/usr/lib /stage/sbin \
     && install -m755 /build/libkmod.so.2.5.1 /stage/usr/lib/ \
     && ln -s libkmod.so.2.5.1 /stage/usr/lib/libkmod.so.2 \
-    && for tool in depmod insmod lsmod modinfo modprobe rmmod; do ln -s /bin/kmod "/stage/sbin/$tool"; done
+    && for tool in depmod insmod lsmod modinfo modprobe rmmod; do ln -s /bin/kmod "/stage/sbin/$tool"; done \
+    && LD_LIBRARY_PATH=/build python3 /kmod-signature-test.py /build/modinfo /src/kmod /build/signature-fixtures /kmod-support/oid-table.inc /build/libkmod.so.2.5.1
 
 RUN install -Dm644 /src/tcpdump/LICENSE /stage/usr/share/licenses/tcpdump/LICENSE \
     && install -Dm644 /src/kmod/tools/COPYING /stage/usr/share/licenses/kmod/COPYING \
-    && install -Dm644 /src/kmod/libkmod/COPYING /stage/usr/share/licenses/libkmod/COPYING
+    && install -Dm644 /src/kmod/libkmod/COPYING /stage/usr/share/licenses/libkmod/COPYING \
+    && install -Dm644 /kmod-support/LICENSE-APACHE /stage/usr/share/licenses/libkmod-oid/LICENSE-APACHE \
+    && install -Dm644 /kmod-support/NOTICE /stage/usr/share/licenses/libkmod-oid/NOTICE
 
 FROM toolchain AS runtime
 WORKDIR /

@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
@@ -12,7 +12,7 @@ use xsh_root::transfer::{
     Action, Boundary, Cancellation, Progress, PublishRequest, Session, observe_entry, publish_tree,
 };
 
-use super::support::{Fixture, open_directory};
+use super::support::{Fixture, open_directory, wait_ready};
 
 const FILES: u32 = 64;
 const BYTES_PER_FILE: usize = 512 * 1024;
@@ -278,23 +278,6 @@ fn killing_publication_at_each_journal_step_leaves_a_complete_destination() {
                 "the prior destination was lost at {boundary:?}"
             );
         }
-    }
-}
-
-fn wait_ready(child: &mut Child, boundary: Boundary) {
-    let stdout = child.stdout.take().expect("child stdout");
-    let mut output = std::io::BufReader::new(stdout);
-    let mut line = String::new();
-    loop {
-        assert_ne!(
-            output.read_line(&mut line).expect("read child stdout"),
-            0,
-            "child ended before {boundary:?}"
-        );
-        if line.trim() == "ready" {
-            return;
-        }
-        line.clear();
     }
 }
 

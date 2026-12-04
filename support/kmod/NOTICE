@@ -1,0 +1,6 @@
+The OID display-name table is generated from the public OBJ_obj2txt mapping in
+AWS-LC 5.0.0-r3 as shipped in the released XSH test image. The corresponding
+AWS-LC object database, crypto/obj/obj_dat.h, carries Apache-2.0 licensing.
+
+Copyright (C) 1995-1997 Eric Young (eay@cryptsoft.com). All rights reserved.
+Copyright (c) 1998-2011 The OpenSSL Project. All rights reserved.

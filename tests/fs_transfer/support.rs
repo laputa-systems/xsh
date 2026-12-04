@@ -1,16 +1,17 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustix::fs::{self as rfs, XattrFlags};
 use rustix::io::Errno;
 use xsh_root::transfer::{
-    Action, Cancellation, EngineOptions, Observation, Progress, PublishRequest, TreeTransfer,
-    observe_entry, publish_tree, transfer_tree,
+    Action, Boundary, Cancellation, EngineOptions, Observation, Progress, PublishRequest,
+    TreeTransfer, observe_entry, publish_tree, transfer_tree,
 };
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -19,19 +20,23 @@ pub struct Fixture {
     root: PathBuf,
 }
 
+pub fn unique_fixture_directory(prefix: &str) -> PathBuf {
+    let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join(".work/tmp");
+    fs::create_dir_all(&parent).expect("create shared test scratch");
+    loop {
+        let index = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!("{prefix}-{}-{index}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("create fixture: {error}"),
+        }
+    }
+}
+
 impl Fixture {
     pub fn new() -> Self {
-        let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join(".work/tmp");
-        fs::create_dir_all(&parent).expect("create shared test scratch");
-        let root = loop {
-            let index = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!("fs-transfer-{}-{index}", std::process::id()));
-            match fs::create_dir(&path) {
-                Ok(()) => break path,
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("create fixture: {error}"),
-            }
-        };
+        let root = unique_fixture_directory("fs-transfer");
         let fixture = Self { root };
         fs::create_dir(fixture.path("work")).expect("create fixture work directory");
         fixture
@@ -279,5 +284,22 @@ pub fn try_set_user_xattr(fd: std::os::fd::BorrowedFd<'_>, name: &[u8], value: &
             false
         }
         Err(error) => panic!("set source xattr: {error}"),
+    }
+}
+
+pub fn wait_ready(child: &mut Child, boundary: Boundary) {
+    let stdout = child.stdout.take().expect("child stdout");
+    let mut output = BufReader::new(stdout);
+    let mut line = String::new();
+    loop {
+        assert_ne!(
+            output.read_line(&mut line).expect("read child stdout"),
+            0,
+            "child ended before {boundary:?}"
+        );
+        if line.split_whitespace().last() == Some("ready") {
+            return;
+        }
+        line.clear();
     }
 }
