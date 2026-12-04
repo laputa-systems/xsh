@@ -68,7 +68,7 @@ pub(crate) fn full_instruction_tag_names() -> &'static [&'static str] {
 mod lower;
 use indexed::full::{
     BuildBoolRow, BuildExprRow, BuildIntRow, BuildPatternRow, BuildStmtRow, FullBuilder,
-    FullProgram, LoweredPipelineStage,
+    FullProgram, LoweredPipelineStage, PreparedInvocationBindings,
 };
 mod lowered_ops;
 use lowered_ops::lowered_value_from_runtime;
@@ -297,6 +297,7 @@ pub(crate) struct CompactIndexedRunPlan {
     script_span: Span,
     auto_main_required: bool,
     compact_auto_main_args: Vec<Value>,
+    compact_auto_main_invocation: Result<PreparedInvocationBindings, RuntimeError>,
     signature_cli: Option<SignatureCliRunPlan>,
 }
 
@@ -5585,8 +5586,21 @@ impl Evaluator {
         let indexed = Arc::new(indexed);
         self.indexed_program = Some(Arc::clone(&indexed));
         self.prune_binding_values();
+        let compact_auto_main_invocation = if auto_main_required && signature_cli.is_none() {
+            let scheme = root.iter().find_map(|&statement| compact_root_proc_main_def(program, statement))
+                .and_then(|definition| {
+                    let body = program.arena.block(program.arena.function_def(definition).body);
+                    declarations.scheme_bodies.get(&program.arena.span(body.span))
+                });
+            match scheme {
+                Some(facts) => prepare_compact_main_invocation(&indexed, facts.scheme(), zero_span()),
+                None => Ok(PreparedInvocationBindings::default()),
+            }
+        } else {
+            Ok(PreparedInvocationBindings::default())
+        };
         let compact_auto_main_args = if auto_main_required && signature_cli.is_none() {
-            self.compact_auto_main_args().ok_or_else(|| {
+            self.compact_auto_main_args(compact_auto_main_invocation.as_ref().ok()).ok_or_else(|| {
                 compact_lowerability_diagnostic(
                     zero_span(),
                     "script arguments could not be converted for compact main dispatch",
@@ -5630,6 +5644,7 @@ impl Evaluator {
             statements,
             auto_main_required,
             compact_auto_main_args,
+            compact_auto_main_invocation,
             signature_cli,
         })
     }
@@ -6208,14 +6223,18 @@ impl Evaluator {
             && !self.signal_state.shutdown_complete
         {
             let zero = zero_span();
-            let call_result = self.call_indexed_direct_omitting(
-                LoweredFunctionKey::Name(main_function),
-                CallableKind::Proc,
-                &main_arguments,
-                &main_omitted,
-                main_cli_entry,
-                zero,
-            );
+            let call_result = match plan.compact_auto_main_invocation {
+                Ok(invocation) => self.call_indexed_direct_omitting(
+                    LoweredFunctionKey::Name(main_function),
+                    CallableKind::Proc,
+                    &main_arguments,
+                    &main_omitted,
+                    main_cli_entry,
+                    invocation,
+                    zero,
+                ),
+                Err(error) => Some(Err(error)),
+            };
             if let Some(call_result) = call_result {
                 match call_result {
                     Ok(Value::Result(ResultValue::Err(error))) => {
@@ -6462,18 +6481,20 @@ impl Evaluator {
         })
     }
 
-    fn compact_auto_main_args(&self) -> Option<Vec<Value>> {
+    fn compact_auto_main_args(&self, invocation: Option<&PreparedInvocationBindings>) -> Option<Vec<Value>> {
         let binding = self.lookup(Name::intern("args"))?;
         let Value::List(args) = &binding.value else {
             return None;
         };
         let mut args = args.clone();
         let main_name = Name::intern("main");
+        let default_invocation = PreparedInvocationBindings::default();
         let indexed_param_types = self.indexed_program.as_ref().and_then(|program| {
             program
                 .function_param_types(
                     LoweredFunctionKey::Name(main_name),
                     CallableKind::Proc,
+                    invocation.unwrap_or(&default_invocation),
                 )
                 .ok()
                 .flatten()
@@ -9392,15 +9413,58 @@ fn compact_binding_target_binds_name(
     }
 }
 
-fn compact_root_proc_main_exists(program: &ArenaProgram, id: StmtId) -> bool {
-    match program.arena.stmt(id).kind {
-        ArenaStmtKind::Export(inner) => compact_root_proc_main_exists(program, inner),
-        ArenaStmtKind::ProcDef(def) => {
-            !program.arena.function_def(def).test_declaration
-                && program.arena.function_def(def).name == Name::intern("main")
+fn prepare_compact_main_invocation(
+    indexed: &FullProgram, scheme: &TypeScheme, span: Span,
+) -> Result<PreparedInvocationBindings, RuntimeError> {
+    use crate::sema::constraints::{CallableApplicationScope, TypeConstraints};
+    use crate::sema::types::{CallableParamType, TypedCallable};
+
+    let callable = scheme.callable();
+    if !callable.is_quantified() { return Ok(PreparedInvocationBindings::default()); }
+    let invalid = || RuntimeError::new("type-error", "could not bind script argument types to proc main").with_span(span);
+    let view = indexed.function_view(LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc)
+        .map_err(|error| RuntimeError::new("indexed-ir", error.message.clone()).with_span(span))?
+        .ok_or_else(invalid)?;
+    let mut constraints = TypeConstraints::default();
+    let instance = constraints.instantiate_callable(callable, 1, span, CallableApplicationScope::Invocation)
+        .map_err(|_| invalid())?;
+    for (parameter, ty) in callable.params().iter().zip(&instance.params) {
+        if constraints.resolve(ty).map_err(|_| invalid())?.contains_inference() {
+            let domain = if parameter.rest { Type::List(Box::new(Type::Str)) } else { Type::Str };
+            constraints.constrain_annotation(ty, &domain, span).map_err(|_| invalid())?;
         }
-        _ => false,
     }
+    constraints.solve_callable_applications().map_err(|_| invalid())?;
+    constraints.solve_sealed_operations().map_err(|_| invalid())?;
+    constraints.solve_wrapper_operations().map_err(|_| invalid())?;
+    constraints.finish_effect_constraints().map_err(|_| invalid())?;
+    let expected = TypedCallable { kind: CallableKind::Proc, sig: CallableType {
+        params: callable.params().iter().zip(&instance.params).map(|(parameter, ty)| {
+            Ok(CallableParamType { name: parameter.name, ty: constraints.resolve(ty).map_err(|_| invalid())?,
+                rest: parameter.rest, defaulted: parameter.defaulted })
+        }).collect::<Result<_, RuntimeError>>()?,
+        return_ty: Box::new(constraints.resolve(&instance.return_type).map_err(|_| invalid())?),
+        effects: constraints.instantiate_effect_contract(scheme.effects(), &instance).map_err(|_| invalid())?,
+    } };
+    let evidence = constraints.resolve_call_instantiation(callable, &instance).map_err(|_| invalid())?;
+    indexed.external_invocation(view.index(), &evidence, &expected)
+        .map_err(|error| RuntimeError::new("indexed-ir", error.message.clone()).with_span(span))?
+        .ok_or_else(invalid)
+}
+
+fn compact_root_proc_main_def(program: &ArenaProgram, id: StmtId) -> Option<crate::syntax::arena::FunctionDefId> {
+    match program.arena.stmt(id).kind {
+        ArenaStmtKind::Export(inner) => compact_root_proc_main_def(program, inner),
+        ArenaStmtKind::ProcDef(def) => {
+            let definition = program.arena.function_def(def);
+            (!definition.test_declaration && definition.name == Name::intern("main")).then_some(def)
+        }
+        _ => None,
+    }
+}
+
+fn compact_root_proc_main_exists(program: &ArenaProgram, id: StmtId) -> bool {
+    compact_root_proc_main_def(program, id).is_some()
 }
 
 fn compact_root_proc_main_span(program: &ArenaProgram, id: StmtId) -> Option<Span> {

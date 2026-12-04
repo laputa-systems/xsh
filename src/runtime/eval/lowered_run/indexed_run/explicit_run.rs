@@ -2346,6 +2346,7 @@ impl Evaluator {
         kind: CallableKind,
         slots: Vec<LoweredValue>,
         cli_entry: Option<Box<crate::modules::cli::PreparedSignatureCli>>,
+        invocation: PreparedInvocationBindings,
         call_span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
         let _machine = self.enter_frame_machine(call_span)?;
@@ -2353,9 +2354,10 @@ impl Evaluator {
         frames.push_call_with_slots(function, kind, slots, call_span, None)?;
         let view = program.function_view(function, kind).map_err(|error| indexed_error(error, call_span))?
             .ok_or_else(|| RuntimeError::new("indexed-ir", "call target is absent").with_span(call_span))?;
-        frames.calls.last_mut().expect("a prepared call creates its frame").execution =
-            FullExecution::for_function(ProgramOwner::Shared(Arc::clone(program)), view.index())
+        let frame = frames.calls.last_mut().expect("a prepared call creates its frame");
+        frame.execution = FullExecution::for_function(ProgramOwner::Shared(Arc::clone(program)), view.index())
                 .map_err(|error| indexed_error(error, call_span))?;
+        frame.applications = invocation;
         frames.cli_entry = cli_entry;
         frames.run()
     }
