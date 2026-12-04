@@ -2493,16 +2493,18 @@ impl FullProgram {
 
     pub(in crate::runtime::eval) fn invocation_parameter_schema_contracts(
         &self, function: usize, invocation: &PreparedInvocationBindings, types: &[Type],
-    ) -> Result<Vec<BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>>, IrVerifyError> {
+    ) -> Result<BTreeMap<usize, BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>>, IrVerifyError> {
         self.symbols.with_current(|| {
-            let schemas = verify_schemes::invocation_parameter_schemas(&self.store, function, &invocation.substitution)?;
-            if schemas.len() != types.len() { return Err(IrVerifyError::new("parameter schema count differs from its instantiated signature")); }
-            if schemas.iter().all(|schema| schema.as_ref().is_none_or(|schema| schema.is_vacuous())) {
-                return Ok(types.iter().map(|_| BTreeMap::new()).collect());
-            }
-            let identities = Arc::new(self.store.schema_identities.clone());
-            Ok(types.iter().zip(schemas).map(|(ty, schema)| schema.map_or_else(BTreeMap::new, |schema|
-                crate::sema::check::module_requirement_contracts(ty, &schema, &identities, &self.symbols))).collect())
+            let mut contracts = BTreeMap::new();
+            let mut identities = None;
+            let count = verify_schemes::visit_invocation_parameter_schemas(&self.store, function, &invocation.substitution, |slot, schema| {
+                let ty = types.get(slot).ok_or_else(|| IrVerifyError::new("parameter schema count differs from its instantiated signature"))?;
+                let identities = identities.get_or_insert_with(|| Arc::new(self.store.schema_identities.clone()));
+                contracts.insert(slot, crate::sema::check::module_requirement_contracts(ty, &schema, identities, &self.symbols));
+                Ok(())
+            })?;
+            if count != types.len() { return Err(IrVerifyError::new("parameter schema count differs from its instantiated signature")); }
+            Ok(contracts)
         })
     }
 
