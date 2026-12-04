@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -24,8 +23,7 @@ def sweep(args: argparse.Namespace) -> None:
     ).strip()
     if revision != args.xsh_revision:
         raise ValueError('XSH source differs from product revision')
-    if os.sched_getaffinity(0) != {args.cpu}:
-        raise ValueError(f'use taskset -c {args.cpu}')
+    host_affinity = sorted(core_bench.available_cpus(args.cpu))
     args.out.mkdir()
     with core_bench.window(args.lock), TemporaryDirectory(dir=args.out) as temporary:
         args.ruzstd = None
@@ -42,6 +40,7 @@ def sweep(args: argparse.Namespace) -> None:
                 print(json.dumps(row), file=rows, flush=True)
 
             record(dict(kind='protocol', tools=tool_ids, revision=revision, cpu=args.cpu,
+                        host_affinity=host_affinity,
                         levels=levels, samples_per_case=args.pairs, fixture_manifest=suite.manifest,
                         size_budgets=budgets, reference_gzip_sha256=refs,
                         registration_sha256={
@@ -50,7 +49,7 @@ def sweep(args: argparse.Namespace) -> None:
                         }))
             def observe(name: str, level: int, product: str, *, measure: bool) -> dict:
                 case = shootout.Case(name, 'gzip', 'compress', 'stream', str(level))
-                _, report = suite.observe(product, case, False, measure=measure)
+                _, report = suite.observe(product, case, False, measure=measure, cpu=args.cpu)
                 header = report['header']
                 if header['flags'] != 0 or header['mtime'] != 0 or header['has_filename']:
                     raise ValueError(f'{product} changed the streaming gzip metadata')
@@ -108,7 +107,7 @@ def main() -> int:
         parser.add_argument('--' + name, type=lambda value: Path(value).resolve(), required=True)
     for name in ('bun-sha256', 'xsh-sha256', 'xsh-revision'):
         parser.add_argument('--' + name, required=True)
-    parser.add_argument('--cpu', type=int, required=True)
+    parser.add_argument('--cpu', type=int, required=True, help='physical CPU for the benchmark children')
     parser.add_argument('--pairs', type=int, default=7)
     parser.add_argument('--parity-only', action='store_true', help='validate all registered cases without timing')
     if len(sys.argv) == 1:

@@ -240,6 +240,28 @@ def run_comparators(xsh: str, cases: tuple[str, ...], repeats: int, source_root:
     return result
 
 
+def available_cpus(cpu: int) -> set[int]:
+    if not hasattr(os, 'sched_getaffinity'):
+        raise ValueError('the performance driver requires Linux CPU affinity')
+    available = os.sched_getaffinity(0)
+    if cpu not in available:
+        raise ValueError(f'CPU {cpu} is outside the available affinity mask')
+    return available
+
+
+@contextmanager
+def pin_cpu(cpu: int | None) -> Iterator[None]:
+    if cpu is None:
+        yield
+        return
+    previous = available_cpus(cpu)
+    try:
+        os.sched_setaffinity(0, {cpu})
+        yield
+    finally:
+        os.sched_setaffinity(0, previous)
+
+
 @contextmanager
 def window(path: Path | None) -> Iterator[None]:
     if path is None:
