@@ -257,17 +257,22 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             for (index, argument) in args.iter_mut().enumerate() {
                 if argument.splice { continue; }
                 if let crate::sema::arguments::ArgumentValueSource::Expression(expression) = argument.source
-                    && matches!(self.program.arena.expr_kind(expression), ArenaExprKind::List(_))
+                    && match self.program.arena.expr_kind(expression) {
+                        ArenaExprKind::List(_) => true,
+                        ArenaExprKind::Call { .. } => self.bodies.api_calls.get(&expression).is_some_and(|call| call.sig.op == RuntimeOp::MapEmpty),
+                        _ => false,
+                    }
                     && let Some(actual) = closed_argument_type(&argument.ty)
                         .filter(|ty| !ty.contains_inference() && !ty.contains_recovery())
                         .or_else(|| self.bodies.expr_types.get(&expression)
                             .filter(|ty| !ty.contains_inference() && !ty.contains_recovery()).cloned())
-                    && matches!(actual, Type::List(_))
+                    && matches!(actual, Type::List(_) | Type::Map(_, _))
                 {
                     let value = self.lower_call_argument(argument, slots, current_function, item_slot)?;
                     let actual = self.canonicalize_checked_type(actual);
                     let mut scratch = self.scratch.borrow_mut();
-                    if matches!(scratch.expressions[value.index()], BuildExprRow::List(_) | BuildExprRow::ListBuild(_))
+                    if matches!(scratch.expressions[value.index()], BuildExprRow::List(_) | BuildExprRow::ListBuild(_)
+                        | BuildExprRow::ModuleCall { op: RuntimeOp::MapEmpty, .. })
                         && !scratch.record_producer_context(value, actual)
                     { return None; }
                     argument.lowered = Some(value);

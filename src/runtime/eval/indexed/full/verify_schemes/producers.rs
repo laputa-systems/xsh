@@ -3354,8 +3354,16 @@ impl<'a> ProducerProof<'a> {
     }
 
     pub(super) fn literal_argument_type(&mut self, owner: u32, call: usize, instruction: usize) -> Result<Option<CheckedArgumentType>, IrVerifyError> {
-        if !matches!(self.store.tags.get(instruction), Some(FullTag::ExprParam | FullTag::ExprList | FullTag::ExprListBuild)) { return Ok(None); }
+        if !matches!(self.store.tags.get(instruction), Some(FullTag::ExprParam | FullTag::ExprList | FullTag::ExprListBuild | FullTag::ExprModuleCall)) { return Ok(None); }
         let decoder = self.owner(owner)?;
+        if self.store.tags[instruction] == FullTag::ExprModuleCall
+            && decoder.is_empty_map_module_call(instruction)?
+            && let Some(actual) = self.contextual_producer_type(&decoder, instruction)?
+        {
+            if !matches!(actual.as_ref(), Type::Map(_, _)) { return Err(IrVerifyError::new("empty map argument has a non-map producer contract")); }
+            self.budget.charge_clone(&actual)?;
+            return Ok(Some(CheckedArgumentType::Known((*actual).clone())));
+        }
         let literal = if let schema::ExprView::Param(slot) = decoder.expression_view(instruction)? {
             let binding = self.binding(owner, instruction, slot)?;
             let Some(pattern) = self.index.owners[&owner].pattern_sources.get(&binding) else { return Ok(None); };
