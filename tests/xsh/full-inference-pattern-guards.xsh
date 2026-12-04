@@ -854,3 +854,18 @@ print $relay(d)
 """, status: 0)?
   assert output.stdout == "97\n-2\n255\n-2\n", output.stdout
 }
+test test_inferred_null_comparison_can_put_the_literal_first { |ctx|
+  test.expect(
+    ctx,
+    r"""pure selected(value) -> Path? {
+  let checked: Path? = if null == value { null } else { value }
+  checked
+}
+let present: Path? = p"/"
+let absent: Path? = null
+assert selected(present) == present
+assert selected(absent) == null
+""",
+    status: 0,
+  )?
+}
