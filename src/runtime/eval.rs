@@ -300,6 +300,12 @@ pub(crate) struct CompactIndexedRunPlan {
     signature_cli: Option<SignatureCliRunPlan>,
 }
 
+impl CompactIndexedRunPlan {
+    pub(crate) fn has_explicit_help_request(&self, command: &str) -> bool {
+        self.signature_cli.as_ref().is_some_and(|cli| cli.commands.requests_declared_help(&cli.argv, command))
+    }
+}
+
 #[derive(Clone)]
 struct SignatureCliRunPlan {
     commands: crate::modules::cli::PreparedSignatureCommands,

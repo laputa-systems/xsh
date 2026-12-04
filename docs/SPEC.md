@@ -548,6 +548,16 @@ ignores later words. Help exits `0` before initializers and computed defaults.
 Missing or malformed leaf arguments keep strict usage and status `2`; errors
 raised by entry bodies keep their ordinary error family and exit status.
 
+An exact command path followed by a single custom-help word requests the
+declared interface. A declarative entry file containing only imports, local
+constants, type and error declarations, and CLI entries can answer from its
+local declarations. The runner parses the whole entry file and checks the
+local signatures, defaults and metadata before printing the declared text.
+Implementation diagnostics in CLI bodies and imported modules may then be
+deferred. An interface that needs an imported binding uses ordinary preparation.
+Running a command or invoking `xsht check` checks the complete implementation
+before any script effect.
+
 For dynamic schemas or other advanced policies, use `cli.parse`,
 `cli.parse_full`, and `cli.commands`. A `cli.parse` error propagated with `?`
 at the top level prints usage and exits `2` (or `0` for help) without a
