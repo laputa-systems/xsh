@@ -22,7 +22,7 @@ stdout are generated deterministically by `fixtures.py`; every file hash,
 mode, directory, and link target is checked against its manifest.
 The manifest itself must match its committed hash in `versions.lock.json`.
 
-All seven tools run the same contracts. Bash and dash share POSIX source.
+The seven pinned tools run the same contracts. An explicitly selected Bun executable adds an eighth comparator. Bash and dash share POSIX source.
 Their text workload uses the image's GNU awk; their JSON workload explicitly
 starts the shared Python implementation. POSIX directory enumeration and
 sorting use image `find` and `sort`, with checked intermediate files removed
@@ -66,6 +66,16 @@ python3 -B bench/consolidation/run.py --image xsh-comparative:consolidation \
   --source-commit FULL_SOURCE_COMMIT
 ```
 
+To include Bun, add `--bun /absolute/path/to/bun --bun-sha256 SHA256` to the
+runner command. The runner checks the digest before launch and inside the
+container, then records the Bun version and digest. Bun measurement requires
+parity for all five workloads before any timed sample.
+To select a smaller cohort, repeat `--tool`, such as `--tool xsh --tool bun`.
+When Bun is supplied, the cohort must include XSH and Bun. Without `--tool`,
+the runner retains all existing comparators.
+
+The quiet Linux x86_64 run in commit `af6f69593` retains all 1,620 timing and 45 RSS observations for the initial Bun and XSH comparison. The December 4 directory rerun covers UTF-8 ordering across Unicode planes. The commit titled `test(perf): qualify the corrected bun directory comparator` contains the exact command and full sample file for that run.
+
 The runner uses one unprivileged, read-only, network-disabled container.
 Inputs are read-only; output and per-tool scratch are writable. It requires
 exact stdout, empty stderr, status zero, no timeout, and unchanged scratch before
@@ -78,14 +88,16 @@ For measurement, require `perf-gate-ready` to exit 0, then add
 immediately afterward and discard results if it fails. A busy host defers the
 timing gate. Parity always runs first. One warmup
 per tool/workload precedes three rounds of 30 fresh process samples per tool,
-or 60 for startup. Filesystem caches are warm. Tools rotate cyclically within
-each sample, with alternating reversal and round offsets. Each workload runs
+or 60 for startup. Filesystem caches are warm. Tools rotate cyclically across forward and reversed sample pairs, with round offsets. Each workload runs
 serially; other test/build lanes must be idle during measurement.
 
 `perf_counter_ns` measures process creation through stdout and stderr capture.
 Fixture preparation and report writes are outside the interval. Reports retain
 raw samples and tool, script, helper, image, fixture, and source identities.
 Summaries report pooled medians, median absolute deviation, and round medians.
+Three separate fresh-process runs per tool and workload record peak RSS. The
+The image’s `/usr/bin/time` runs each workload as a child and reports its peak.
+The reported peak is not aggregate process-tree RSS.
 Keep complete reports with final measurements.
 
 The separate XSH performance cohort uses 4,096- and 8,192-row shapes from the

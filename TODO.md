@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 208
+Next: 212
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -47,6 +47,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
+### XSH-211 · P2 · Dynamic module callbacks lose their owner after par-map
+
+- **Area:** Parallel evaluation and dynamic module leases
+- **Where:** src/runtime/eval/lowered_run/indexed_run/pipeline.rs, ordered worker result collection; explicit_run.rs, resolve_active_call; docs/SPEC.md §§4.9, 13.4, and 13.5
+- **Problem:** Frozen dist b3f867c5d and shipping dist c1a6ed862 exit 3 with unresolved-lowered-call: dynamic:2.captured. In plugin.xsh put a module doc block, let label = "original", an export doc comment, and export pure captured() -> Str { label }, on separate lines. In main.xsh declare type Plugin = module { export pure captured() -> Str }, type Read = pure() -> Str, and type Entry = {reader: Read}. Inside an invoked proc, bind let exported = [1, 2] |> par-map(jobs: 2) { |_| let plugin = module.load(p"./plugin.xsh")?.require(Plugin)?; Entry(reader: plugin.captured) }. Assert exported[0].reader() == "original" and exported[1].reader() == "original". Run xsh main.xsh from the fixture directory. The first invocation after workers finish fails. Replacing par-map(jobs: 2) with map succeeds. The spec preserves callback result values and the code and captures of returned module exports.
+- **Recommendation:** Transfer the verified owner and captured storage that reachable result values need when workers return. Exercise a typed callable nested in a record, simultaneous callables from two module generations, and cleanup when the last result is dropped. Keep result order and current cancellation behavior.
+- **Fix with:** root-cause
+- **Effort:** M
+
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance
@@ -60,8 +69,35 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Dynamic module call dispatch and verified generic invocation
 - **Where:** src/runtime/eval/lowered_run/module_utils.rs, src/runtime/eval/indexed/full/verify_schemes.rs
-- **Problem:** Dynamic contracts can specialize nested generalized pure callables when the owner can verify their invocation evidence. Qualified targets, procedures, retained parameter or return schemas, and packets with guard calls remain unsupported; guard packets need broader qualification.
-- **Recommendation:** Extend owner-authenticated specialization to qualified targets, the remaining callable kinds and guard calls. Verify substitutions, signatures, operations, guards and layouts against the owning program, and retain the correct module generation.
+- **Problem:** Dynamic contracts can specialize nested generalized pure functions and procedures, including imported qualified targets. The owner verifies guard-call bindings and procedure effect bounds. Forwarded callbacks retain their supplying program. Generalized pure callbacks now specialize against retained parameter and return schemas. Generalized procedures still need owner-authenticated specialization for those schemas.
+- **Recommendation:** Extend owner-authenticated specialization to the remaining callable kinds and guard calls. Verify substitutions, signatures, operations, guards and layouts against the owning program, and retain the correct module generation.
 - **Fix with:** error-model, lifecycle-concurrency
+- **Effort:** M
+
+### XSH-208 · P3 · Accept assertions on dynamic procedure results
+
+- **Area:** Indexed IR producer verification
+- **Where:** src/runtime/eval/indexed/full/verify_schemes/producers.rs
+- **Problem:** At dc4372f6b, a valid script fails with compact.indexed-build: ground callable has no executable function target. The module exports `proc callback(value) [time] { let _ = time.now(); return Ok(value) }` inside `export let callbacks = {run: callback}`. The caller declares `type Callbacks = {run: proc(value: Str) -> Result[Str, Error]}` and `type Plugin = module { export let callbacks: Callbacks }`, loads and requires Plugin, binds `let result = plugin.callbacks.run("ok")?`, then runs `assert result == "ok"`. Replacing the assertion with `print $result` prints ok. This needs no retained schema.
+- **Recommendation:** Repair producer tracing for the valid assertion while retaining rejection of unauthenticated callable targets; add positive and negative regression coverage.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-209 · P3 · Accept null elements in compound list assignment
+
+- **Area:** Indexed IR producer verification
+- **Where:** src/runtime/eval/indexed/full/verify_schemes/producers.rs, compound storage writer operand check
+- **Problem:** Both the b3f867c5d distribution and the 2795fc5ab verification build reject this checked program with compact.indexed-build (compound storage writer has incompatible operands). Declare `enum Scalar { Empty, Number(Int) }`, `type Fields = {values: List[Scalar?]}` and `var fields: Fields = {values: []}` on separate lines. Append with `fields.values += [null for _ in range(3)]` and print the length. Binding the added list to an explicit List[Scalar?] first prints 3. The failure surfaced while reducing AWK record allocation.
+- **Recommendation:** Reconcile the compound writer's inferred element domain with the declared nullable element type. Exercise both the valid null list and an incompatible element at the same storage position.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-210 · P3 · Calling a checked dynamic module inside a top-level loop fails verification
+
+- **Area:** Indexed IR verification and dynamic modules
+- **Where:** src/runtime/eval/indexed/full.rs, verify_temporary_driver_slot_types; tests/xsh/dynamic-module-imports.xsh
+- **Problem:** Shipping b3f867c5d and verification 0ec743be8 reject an ordinary checked module call in a top-level loop with compact.indexed-build and “temporary driver slot has no structural initializer”. Define a documented module exporting pure read() -> Int { 3 }. In the script declare type Reader = module { export pure read() -> Int }. Inside for _ in range(2), bind let loaded = module.load(p"shared.xsh")?.require(Reader)? using the module’s absolute path and print (loaded.read()). Removing the loop prints 3. Loading inside the loop and printing a literal also succeeds. Shipping xsht check at c1a6ed862 reproduces the verification failure.
+- **Recommendation:** Trace the actual writer for the loop-local module binding. Authenticate its exact module type and preserve rejection of an incompatible initializer or a second writer. Cover two iterations on the ordinary and forced-frame routes.
+- **Fix with:** root-cause
 - **Effort:** M
 

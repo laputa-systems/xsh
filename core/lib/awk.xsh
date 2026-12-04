@@ -64,6 +64,7 @@ const SIMPLE_ESCAPES: Map[Int] = {a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11}
 # that does not fit them.
 const TABLE_SIZES = [13, 127, 1021, 8191, 131071, 1048573, 8388593, 16777213, 33554393, 67108859, 134217689, 268435399, 536870909, 1073741789, 2147483647]
 const MODULUS = 4294967296
+const MAX_FIELD_INDEX = 10000000
 
 pure syntax_error(message: Str) -> Error { AwkError.Syntax(message) }
 pure runtime(message: Str) -> Error { AwkError.Fatal(message: f"fatal: {message}", pending: "") }
@@ -1031,6 +1032,8 @@ pure parse(pieces: List[Piece], sandbox: Bool, mode: Int) -> Result[Program] {
 # comparison and truth semantics even when their spelling is a decimal number.
 # Positive and negative NaN print differently in GNU awk, so NaN carries its sign.
 enum Scalar { Empty, Numeric(Float), String(Str), Input(Str, Float?), Nan(Bool) }
+type RecordField = Union[Str, Scalar]
+const EMPTY_FIELD = Input("", null)
 
 pure decimal_end(content: Str) -> Int? {
   var at = 0
@@ -1072,13 +1075,7 @@ pure ieee_kind(plain: Str) -> Int {
 pure infinity() -> Float { let zero = 0.0; 1.0 / zero }
 pure not_a_number() -> Float { let zero = 0.0; zero / zero }
 pure input(content: Str) -> Result[Scalar] {
-  let plain = trimmed(content)
-  let end = decimal_end(plain)
-  return Ok(Input(content, plain as Float)) when end != null and end == plain.byte_len()
-  let kind = ieee_kind(plain)
-  return Ok(Input(content, infinity())) when kind == 1
-  return Ok(Input(content, -infinity())) when kind == 2
-  return Ok(Input(content, not_a_number())) when kind >= 3
+  return Ok(Input(content, content as Float)) when rx"^[ \t\n\r\x0b\x0c]*([+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?|[+-](?i:inf|nan))[ \t\n\r\x0b\x0c]*\z".matches(content)
   Ok(Input(content, null))
 }
 pure numeric_prefix(content: Str) -> Result[Float] {
@@ -1199,7 +1196,7 @@ pure parse_format(format: Str, start: Int, values: List[Scalar], argument: Int) 
   if code not in ["s", "c", "d", "i", "o", "u", "x", "X", "f", "F", "e", "E", "g", "G", "a", "A", "%"] {
     # A character that is not a conversion (UTF-8 aware) is taken whole.
     let tail = format.byte_slice(at)
-    let shown = tail.split("")[0]
+    let shown = tail[..1]
     return Ok({format: null, at: at + shown.byte_len(), argument: arg, literal: "%" + format.byte_slice(start, length: at - start) + shown})
   }
   if spec.width > 1000000 or (spec.precision ?? 0) > 1000000 { return Err(runtime("printf width or precision exceeds limit")) }
@@ -1220,13 +1217,13 @@ pure formatted(value: Scalar, spec: Format, conversion: Str) -> Result[Str] {
   var prefix = ""
   if code == "s" {
     result = scalar_text(value, conversion)?
-    if spec.precision != null and result.count_chars() > spec.precision { result = result.split("")[0..spec.precision].join("") }
+    if spec.precision != null { result = result[..spec.precision] }
   } else if code == "c" {
     if numeric(value) {
       result = utf8_char(integer(number(value)?)?)
     } else {
       let content = scalar_text(value, conversion)?
-      result = if content.is_empty() { "\0" } else { content.split("")[0] }
+      result = if content.is_empty() { "\0" } else { content[..1] }
     }
   } else {
     let n = number(value)?
@@ -1686,9 +1683,20 @@ pure boundaries_hold(subject: Bytes, start: Int, end: Int, lead: Str, trail: Str
 }
 # Matches of a translated pattern over a byte subject, keeping only those
 # whose boundary conditions hold.
-pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: List[Bool], ignore_case: Bool) -> Result[List[Match]] {
+pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: List[Bool], ignore_case: Bool, first_nonempty: Bool) -> Result[List[Match]] {
   if bounds.lead.is_empty() and bounds.trail.is_empty() {
+    if first_nonempty {
+      let captures = regex.captures_bytes(translated, subject, 0, extended: true, ignore_case:)?
+      if captures.is_empty() { return Ok([]) }
+      if let hit = captures[0] {
+        if hit.start < hit.end { return Ok([{start: hit.start, end: hit.end}]) }
+      }
+    }
     let hits = regex.find_bytes(translated, subject, extended: true, ignore_case:)?
+    if first_nonempty {
+      for hit in hits { return Ok([{start: hit.start, end: hit.end}]) when hit.start < hit.end }
+      return Ok([])
+    }
     return Ok([{start: hit.start, end: hit.end} for hit in hits])
   }
   var offset = 0
@@ -1698,7 +1706,10 @@ pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: Lis
       break when caps.is_empty()
       let span = caps[0] ?? {start: 0, end: 0}
       if boundaries_hold(subject, span.start, span.end, bounds.lead, bounds.trail, marked) {
-        yield {start: span.start, end: span.end}
+        if ! first_nonempty or span.start < span.end {
+          yield {start: span.start, end: span.end}
+          break when first_nonempty
+        }
         offset = if span.end > span.start { span.end } else { span.end + 1 }
       } else { offset = span.start + 1 }
     }
@@ -1706,14 +1717,14 @@ pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: Lis
   Ok(found)
 }
 
-# All non-overlapping leftmost-longest matches of an awk regular expression,
-# as byte offsets into content.
-pure rx_matches(pattern: Str, content: Str, ignore_case: Bool) -> Result[List[Match]] {
+# Non-overlapping leftmost-longest matches as byte offsets into the original
+# text. Record splitting requests only the first nonempty match.
+pure rx_matches(pattern: Str, content: Str, ignore_case: Bool, first_nonempty: Bool = false) -> Result[List[Match]] {
   let bounds = split_boundaries(pattern)
   var no_marks = [false for _ in range(128)]
   if is_ascii_text(content) and is_ascii_text(pattern) {
     let translated = rx_translate(bounds.body, NO_ALPHABET)?
-    return engine_matches(translated, bytes.from_text(content), bounds, no_marks, ignore_case)
+    return engine_matches(translated, bytes.from_text(content), bounds, no_marks, ignore_case, first_nonempty)
   }
   let alphabet = make_alphabet(pattern, content)
   let translated = rx_translate(bounds.body, alphabet)?
@@ -1734,7 +1745,7 @@ pure rx_matches(pattern: Str, content: Str, ignore_case: Bool) -> Result[List[Ma
   for shown in alphabet.chars.values() {
     if shown.byte_len() == 1 { no_marks[shown.byte_at(0) ?? 0] = true }
   }
-  let hits = engine_matches(translated, bytes.from_ints(mapped)?, bounds, no_marks, ignore_case)?
+  let hits = engine_matches(translated, bytes.from_ints(mapped)?, bounds, no_marks, ignore_case, first_nonempty)?
   Ok([{start: offsets[hit.start], end: offsets[hit.end]} for hit in hits])
 }
 # Parse-time validation of a regular expression literal.
@@ -1977,9 +1988,8 @@ pure scan_record(text: Str, position: Int, separator: Str, done: Bool, ignore_ca
     return Ok({kind: 1, content: text.byte_slice(position, length: at - position), next: at + separator.byte_len(), terminator: separator})
   }
   let rest = text.byte_slice(position)
-  let hits = rx_matches(separator, rest, ignore_case)?
-  for hit in hits {
-    continue when hit.end == hit.start
+  let hits = rx_matches(separator, rest, ignore_case, first_nonempty: true)?
+  if let Ok(hit) = hits.get(0) {
     # A match that reaches the end of the buffered text might extend with more input.
     if hit.end >= rest.byte_len() and ! done { return Ok({kind: 0, content: "", next: position, terminator: ""}) }
     return Ok({kind: 1, content: rest.byte_slice(0, length: hit.start), next: position + hit.end, terminator: rest.byte_slice(hit.start, length: hit.end - hit.start)})
@@ -1988,6 +1998,28 @@ pure scan_record(text: Str, position: Int, separator: Str, done: Bool, ignore_ca
   Ok({kind: 1, content: rest, next: size, terminator: ""})
 }
 type Read = {reader: Reader, record: Str?, terminator: Str}
+proc finish_literal_record(source: Reader, separator: Str) -> Result[Read] {
+  var r = source
+  var terminator = ""
+  let pieces: List[Str] = collect {
+    yield r.text.byte_slice(r.at)
+    loop {
+      r.text = ""
+      r.at = 0
+      r = fill(r)?
+      if let at = r.text.find(separator) {
+        yield r.text.byte_slice(0, length: at)
+        r.at = at + separator.byte_len()
+        terminator = separator
+        break
+      }
+      yield r.text
+      break when r.done
+    }
+  }
+  if terminator.is_empty() { r.at = r.text.byte_len() }
+  Ok({reader: r, record: pieces.join(""), terminator: terminator})
+}
 proc read_record(source: Reader, separator: Str, ignore_case: Bool) -> Result[Read] {
   var r = source
   loop {
@@ -1997,6 +2029,9 @@ proc read_record(source: Reader, separator: Str, ignore_case: Bool) -> Result[Re
       return Ok({reader: r, record: scanned.content, terminator: scanned.terminator})
     }
     return Ok({reader: r, record: null, terminator: ""}) when scanned.kind == 2
+    if r.at < r.text.byte_len() and ! ignore_case and separator.count_chars() == 1 {
+      return finish_literal_record(r, separator)
+    }
     r = fill(r)?
   }
 }
@@ -2183,19 +2218,34 @@ pure leaf_blocks(keys: List[Str]) -> List[Bool] {
   }
   stays
 }
-# The subscripts of a table in GNU awk's for-in order.
-pure array_order(table: Table) -> List[Str] {
-  return [] when table.cells.is_empty()
+type Subscripts = {keys: List[Str], seqs: List[Int]}
+
+# Growth events still refer to the original insertion numbers. Collect only
+# the live numbers when deletions have left most of that range empty.
+pure insertion_order(table: Table) -> Subscripts {
+  if table.next / table.cells.len() >= 8 {
+    let live = [{key: key, seq: table.cells[key].seq} for key in table.cells.keys()] |> sort-by .seq
+    return {keys: [item.key for item in live], seqs: [item.seq for item in live]}
+  }
   var slots: List[Str] = ["" for _ in range(table.next)]
   var present: List[Bool] = [false for _ in range(table.next)]
   for key in table.cells.keys() {
-    let seq = (table.cells.get(key) ?? Cell(Empty, 0)).seq
+    let seq = table.cells[key].seq
     slots[seq] = key
     present[seq] = true
   }
   var keys = []
   var seqs = []
   for at in range(table.next) { if present[at] { keys += [slots[at]]; seqs += [at] } }
+  {keys: keys, seqs: seqs}
+}
+
+# The subscripts of a table in GNU awk's for-in order.
+pure array_order(table: Table) -> List[Str] {
+  return [] when table.cells.is_empty()
+  let ordered = insertion_order(table)
+  let keys = ordered.keys
+  let seqs = ordered.seqs
   let events: List[Int]? = if table.size > 0 { table.growths } else { null }
   return string_order(keys, seqs, events) when table.kind == 3
   var strings = []
@@ -2291,7 +2341,7 @@ enum Arg { ArgValue, ArgGlobal(Str), ArgLocal(Int) }
 # be concatenated without patching.
 enum Op {
   OpPushNumber(Float), OpPushText(Str),
-  OpLoadGlobal(Str), OpLoadLocal(Int, Str), OpLoadField, OpLoadIndexGlobal(Str, Int), OpLoadIndexLocal(Int, Str, Int),
+  OpLoadGlobal(Str), OpLoadLocal(Int, Str), OpLoadField(Int?), OpLoadIndexGlobal(Str, Int), OpLoadIndexLocal(Int, Str, Int),
   OpMatchRecord(Str),
   OpStore(Spot), OpArith(Spot, Str), OpIncrement(Spot, Float, Bool),
   OpAdd, OpSubtract, OpMultiply, OpDivide, OpModulo, OpPower, OpConcat,
@@ -2373,7 +2423,14 @@ pure compile_expression(x: List[Expression], names: List[Str], id: Int) -> Resul
       let slot = slot_of(names, symbol)
       Ok([if slot >= 0 { OpLoadLocal(slot, symbol) } else { OpLoadGlobal(symbol) }])
     }
-    Field(child) => Ok(compile_expression(x, names, child)? + [OpLoadField])
+    Field(child) => {
+      if let Number(value) = x[child] {
+        if let Ok(index) = integer(value) {
+          return Ok([OpLoadField(index)]) when index >= 0 and index <= MAX_FIELD_INDEX
+        }
+      }
+      Ok(compile_expression(x, names, child)? + [OpLoadField(null)])
+    }
     Index(symbol, keys) => {
       let ops: List[Op] = collect {
         for key in keys { yield @compile_expression(x, names, key)? }
@@ -2948,7 +3005,7 @@ pure shown_name(variable_name: Str) -> Str { if variable_name.starts_with("\u{1}
 # The record separator; only its first character counts outside GNU awk's own dialect.
 pure record_separator(globals: Map[Scalar], mode: Int) -> Result[Str] {
   let text = plain_text(globals.get("RS") ?? Empty)?
-  return Ok(text.split("")[0]) when mode != 0 and text.count_chars() > 1
+  return Ok(text[..1]) when mode != 0
   Ok(text)
 }
 pure fold_case(globals: Map[Scalar]) -> Bool {
@@ -2959,20 +3016,23 @@ pure fold_case(globals: Map[Scalar]) -> Bool {
 # and newlines, "" is single characters, one other character is literal, and
 # anything longer is a regular expression (regex_mode forces that for regex
 # literals).
-pure split_fields(content: Str, separator: Str, regex_mode: Bool, ignore_case: Bool) -> Result[List[Scalar]] {
+pure split_fields(content: Str, separator: Str, regex_mode: Bool, ignore_case: Bool) -> Result[List[Str]] {
   return Ok([]) when content.is_empty()
-  if separator == " " and ! regex_mode { return Ok([input(piece)? for piece in content.replace("\n", with: " ").replace("\t", with: " ").split(" ") if ! piece.is_empty()]) }
-  if separator.is_empty() and ! regex_mode { return Ok([input(piece)? for piece in content]) }
-  if separator.count_chars() == 1 and ! regex_mode { return Ok([input(piece)? for piece in content.split(separator)]) }
+  if separator == " " and ! regex_mode {
+    return Ok(content.words()) unless rx"[\x0b-\x0d]|[^\x00-\x7f]".matches(content)
+    return Ok([piece for piece in content.replace("\n", with: " ").replace("\t", with: " ").split(" ") if ! piece.is_empty()])
+  }
+  if separator.is_empty() and ! regex_mode { return Ok([piece for piece in content]) }
+  if separator.count_chars() == 1 and ! regex_mode { return Ok(content.split(separator)) }
   var start = 0
-  let fields: List[Scalar] = collect {
+  let fields: List[Str] = collect {
     for hit in rx_matches(separator, content, ignore_case)? {
       continue when hit.start == hit.end
-      yield input(content.byte_slice(start, length: hit.start - start))?
+      yield content.byte_slice(start, length: hit.start - start)
       start = hit.end
     }
   }
-  Ok(fields + [input(content.byte_slice(start))?])
+  Ok(fields + [content.byte_slice(start)])
 }
 # How records are cut into fields: by FS (0), FIELDWIDTHS (1) or FPAT (2),
 # whichever of the three variables was assigned last.
@@ -3046,16 +3106,18 @@ pure parse_field_widths(spec: Str) -> Result[List[FieldWidth]] {
   Ok(widths)
 }
 # The fields of a record cut at fixed character positions.
-pure cut_fields(record: Str, widths: List[FieldWidth]) -> Result[List[Scalar]] {
-  let characters = record.split("")
+pure cut_fields(record: Str, widths: List[FieldWidth]) -> Result[List[Str]] {
+  let size = record.count_chars()
+  let bytewise = size == record.byte_len()
+  let characters = if bytewise { [] } else { record.split("") }
   var at = 0
-  let fields: List[Scalar] = collect {
+  let fields: List[Str] = collect {
     for designator in widths {
       at += designator.skip
-      break when at >= characters.len()
-      let available = characters.len() - at
+      break when at >= size
+      let available = size - at
       let take = if designator.width < 0 or designator.width > available { available } else { designator.width }
-      yield input(characters[at..at + take].join(""))?
+      yield if bytewise { record.byte_slice(at, length: take) } else { characters[at..at + take].join("") }
       at += take
     }
   }
@@ -3064,13 +3126,13 @@ pure cut_fields(record: Str, widths: List[FieldWidth]) -> Result[List[Scalar]] {
 # The fields of a record as the text its FPAT pattern matches; an empty match
 # is a field unless it directly follows the match before it.
 # FPAT is matched without case folding even when IGNORECASE is set.
-pure pattern_fields(record: Str, pattern: Str) -> Result[List[Scalar]] {
+pure pattern_fields(record: Str, pattern: Str) -> Result[List[Str]] {
   return Ok([]) when record.is_empty()
   var previous_end = -1
-  let fields: List[Scalar] = collect {
+  let fields: List[Str] = collect {
     for hit in dynamic_matches(pattern, record, false)? {
       continue when hit.start == hit.end and previous_end == hit.start
-      yield input(record.byte_slice(hit.start, length: hit.end - hit.start))?
+      yield record.byte_slice(hit.start, length: hit.end - hit.start)
       previous_end = hit.end
     }
   }
@@ -3107,8 +3169,16 @@ pure split_with_separators(content: Str, separator: Str, regex_mode: Bool, ignor
   Ok({fields: fields, separators: if leading.is_empty() { seps } else { [leading, @seps] }})
 }
 # Rebuilds $0 from the fields.
-pure joined_fields(fields: List[Scalar], separator: Str, conversion: Str) -> Result[Str] {
-  Ok([scalar_text(value, conversion)? for value in fields].join(separator))
+pure joined_fields(fields: List[RecordField], separator: Str, conversion: Str) -> Result[Str] {
+  let pieces = collect {
+    for field in fields {
+      match field {
+        text is Str => yield text
+        value is Scalar => yield scalar_text(value, conversion)?
+      }
+    }
+  }
+  Ok(pieces.join(separator))
 }
 
 
@@ -3561,14 +3631,27 @@ pure relation(op: Int, left: Scalar, right: Scalar, conversion: Str, fold: Bool)
   Ok(if op == 0 { order < 0 } else if op == 1 { order <= 0 } else if op == 2 { order == 0 } else if op == 3 { order != 0 } else if op == 4 { order > 0 } else { order >= 0 })
 }
 # The fields of a record under the current field-splitting variable.
-pure record_fields(record: Str, globals: Map[Scalar], mode: Int) -> Result[List[Scalar]] {
-  if mode == 1 { return cut_fields(record, parse_field_widths(plain_text(globals.get("FIELDWIDTHS") ?? Empty)?)?) }
-  return pattern_fields(record, plain_text(globals.get("FPAT") ?? Empty)?) when mode == 2
-  split_fields(record, field_separator(globals)?, false, fold_case(globals))
+pure record_fields(record: Str, globals: Map[Scalar], mode: Int, separator: Str, ignore_case: Bool) -> Result[List[RecordField]] {
+  let pieces = if mode == 1 {
+    cut_fields(record, parse_field_widths(plain_text(globals.get("FIELDWIDTHS") ?? Empty)?)?)?
+  } else if mode == 2 {
+    pattern_fields(record, plain_text(globals.get("FPAT") ?? Empty)?)?
+  } else {
+    split_fields(record, separator, false, ignore_case)?
+  }
+  Ok([@pieces])
 }
 # Subscripts on the stack joined with SUBSEP.
-pure subscript_key(stack: List[Scalar], top: Int, count: Int, separator: Str, conversion: Str) -> Result[Str] {
-  return scalar_text(stack[top - 1], conversion) when count == 1
+pure subscript_key(stack: List[Scalar], top: Int, count: Int, globals: Map[Scalar]) -> Result[Str] {
+  if count == 1 {
+    let value = stack[top - 1]
+    return match value {
+      String(content) | Input(content, _) => Ok(content)
+      else => scalar_text(value, plain_text(globals.get("CONVFMT") ?? Empty)?)
+    }
+  }
+  let separator = plain_text(globals.get("SUBSEP") ?? Empty)?
+  let conversion = plain_text(globals.get("CONVFMT") ?? Empty)?
   let pieces = collect {
     for at in range(top - count, top) { yield scalar_text(stack[at], conversion)? }
   }
@@ -3597,9 +3680,7 @@ pure array_target(array: Str, variable_name: Str, parameter: Bool, key: Str, use
   Ok({kind: 5, name: array, slot: 0, key: key, used: used, current: current})
 }
 # top is the stack height with any value to store already removed.
-pure resolve_target(spot: Spot, stack: List[Scalar], top: Int, globals: Map[Scalar], arrays: Map[Table], slots: List[Scalar], aliases: List[Str], fields: List[Scalar], record: Str) -> Result[Target] {
-  let separator = plain_text(globals.get("SUBSEP") ?? Empty)?
-  let conversion = plain_text(globals.get("CONVFMT") ?? Empty)?
+pure resolve_target(spot: Spot, stack: List[Scalar], top: Int, globals: Map[Scalar], arrays: Map[Table], slots: List[Scalar], aliases: List[Str], fields: List[RecordField], record: Str) -> Result[Target] {
   match spot {
     SpotGlobal(variable_name) => {
       if variable_name in arrays { return Err(fatal_error(f"attempt to use array `{variable_name}' in a scalar context")) }
@@ -3612,16 +3693,21 @@ pure resolve_target(spot: Spot, stack: List[Scalar], top: Int, globals: Map[Scal
     }
     SpotField => {
         let index = number(stack[top - 1])? |> integer(_)?
-      if index < 0 or index > 10000000 { return Err(fatal_error(f"attempt to access field {index}")) }
-      let current = if index == 0 { Input(record, null) } else { fields.get(index - 1) ?? Input("", null) }
+      if index < 0 or index > MAX_FIELD_INDEX { return Err(fatal_error(f"attempt to access field {index}")) }
+      let current = if index == 0 { Input(record, null) } else {
+        match fields.get(index - 1) ?? EMPTY_FIELD {
+          text is Str => input(text)?
+          value is Scalar => value
+        }
+      }
       Ok({kind: 4, name: "", slot: index, key: "", used: 1, current: current})
     }
     SpotRecord => Ok({kind: 6, name: "", slot: 0, key: "", used: 0, current: Input(record, null)})
-    SpotIndexGlobal(variable_name, count) => array_target(variable_name, variable_name, false, subscript_key(stack, top, count, separator, conversion)?, count, arrays, globals)
+    SpotIndexGlobal(variable_name, count) => array_target(variable_name, variable_name, false, subscript_key(stack, top, count, globals)?, count, arrays, globals)
     SpotIndexLocal(slot, variable_name, count) => {
       let array = aliases[slot]
       return Err(scalar_as_array(variable_name, true)) when array == "" or slots[slot] != Empty
-      array_target(array, variable_name, true, subscript_key(stack, top, count, separator, conversion)?, count, arrays, globals)
+      array_target(array, variable_name, true, subscript_key(stack, top, count, globals)?, count, arrays, globals)
     }
     SpotNone => Ok({kind: 7, name: "", slot: 0, key: "", used: 0, current: Empty})
   }
@@ -3652,6 +3738,17 @@ proc emit_stdout(text: Str, lossy: Bool) -> Result[Unit] {
     Ok(_) => Ok()
     Err(failure) => Err(fatal_error(f"print to \"standard output\" failed ({reason_of(failure)})"))
   }
+}
+
+const RECORD_VARIABLES = ["ARGC", "RS", "FS", "IGNORECASE", "FIELDWIDTHS", "FPAT"]
+
+pure invariant_record_setup(program: Program) -> Bool {
+  for seen in program.uses { return false when seen.name in RECORD_VARIABLES }
+  for statement in program.statements {
+    # A for-in key is assigned by the loop and is absent from program.uses.
+    if let Each(key, _, _) = statement { return false when key in RECORD_VARIABLES }
+  }
+  true
 }
 
 # Runs a linked program over ARGV-selected input and returns the exit status.
@@ -3691,7 +3788,7 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
     }
     globals[variable] = input(decoded.content)?
   }
-  var fields: List[Scalar] = []
+  var fields: List[RecordField] = []
   var record = ""
   var stack: List[Scalar] = [Empty for _ in range(512)]
   var sp = 0
@@ -3713,6 +3810,14 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
   var pc = 0
   var phase = 0
   var main = MainState(reader: no_reader(), active: false, index: 1, opened: false, stdin_used: false, finished: false)
+  let invariant_setup = invariant_record_setup(program)
+  var prepared_input = false
+  var prepared_split = false
+  var input_count = 0
+  var input_separator = ""
+  var input_ignore_case = false
+  var split_separator = ""
+  var split_ignore_case = false
   var ranges = [false for _ in range(linked.rules)]
   var rng = seed_generator(1)
   var seed_value = 1.0
@@ -3749,15 +3854,28 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
           if aliases[slot] != "" and slots[slot] == Empty and ! (aliases[slot] in globals) { globals[aliases[slot]] = Empty }
           produced = true
         }
-        OpLoadField => {
-            let index = number(stack[sp - 1])? |> integer(_)?
-          sp -= 1
-          if index < 0 or index > 10000000 { Err(fatal_error(f"attempt to access field {index}"))? }
-          result = if index == 0 { input(record)? } else { fields.get(index - 1) ?? Input("", null) }
+        OpLoadField(literal) => {
+          let index = if literal == null {
+            let computed = number(stack[sp - 1])? |> integer(_)?
+            sp -= 1
+            if computed < 0 or computed > MAX_FIELD_INDEX { Err(fatal_error(f"attempt to access field {computed}"))? }
+            computed
+          } else { literal }
+          if index == 0 {
+            result = input(record)?
+          } else {
+            match fields.get(index - 1) ?? EMPTY_FIELD {
+              text is Str => {
+                result = input(text)?
+                fields[index - 1] = result
+              }
+              value is Scalar => { result = value }
+            }
+          }
           produced = true
         }
         OpLoadIndexGlobal(variable_name, count) => {
-          let key = subscript_key(stack, sp, count, plain_text(globals.get("SUBSEP") ?? Empty)?, plain_text(globals.get("CONVFMT") ?? Empty)?)?
+          let key = subscript_key(stack, sp, count, globals)?
           sp -= count
           if variable_name in globals { Err(scalar_as_array(variable_name, false))? }
           if variable_name not in arrays { arrays[variable_name] = empty_table() }
@@ -3772,7 +3890,7 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
           produced = true
         }
         OpLoadIndexLocal(slot, variable_name, count) => {
-          let key = subscript_key(stack, sp, count, plain_text(globals.get("SUBSEP") ?? Empty)?, plain_text(globals.get("CONVFMT") ?? Empty)?)?
+          let key = subscript_key(stack, sp, count, globals)?
           sp -= count
           let array = aliases[slot]
           if array == "" or slots[slot] != Empty { Err(scalar_as_array(variable_name, true))? }
@@ -4123,7 +4241,13 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
         OpReadMain(offset) => {
           phase = 1
           let operands = arrays.get("ARGV") ?? empty_table()
-          let got = advance_main(main, stdin_reader, operands, integer(number(globals.get("ARGC") ?? Empty)?)?, record_separator(globals, mode)?, fold_case(globals))?
+          if ! prepared_input {
+            input_count = integer(number(globals.get("ARGC") ?? Empty)?)?
+            input_separator = record_separator(globals, mode)?
+            input_ignore_case = fold_case(globals)
+            prepared_input = invariant_setup
+          }
+          let got = advance_main(main, stdin_reader, operands, input_count, input_separator, input_ignore_case)?
           main = got.state
           stdin_reader = got.stdin
           if got.state.reader.lossy or got.stdin.lossy { lossy = true }
@@ -4133,6 +4257,8 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
             globals["FNR"] = Numeric(0.0)
           }
           for item in got.bindings {
+            prepared_input = false
+            prepared_split = false
             let equals = item.find("=") ?? 0
             let decoded = escaped(bytes.from_text(item.byte_slice(equals + 1)), 0, -1, mode != 2)?
             if holds_mapped_bytes(decoded.content) { lossy = true }
@@ -4269,6 +4395,8 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
             globals["FNR"] = Numeric(0.0)
           }
           for item in got.bindings {
+            prepared_input = false
+            prepared_split = false
             let equals = item.find("=") ?? 0
             let decoded = escaped(bytes.from_text(item.byte_slice(equals + 1)), 0, -1, mode != 2)?
             if holds_mapped_bytes(decoded.content) { lossy = true }
@@ -4382,9 +4510,8 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
           } else if builtin_name == "substr" {
             if count < 2 or count > 3 { Err(fatal_error("substr: wrong number of arguments"))? }
             let content = scalar_text(values[0], conversion)?
-            let pieces = content.split("")
             let given = number(values[1])? |> truncate(_)
-            let size = pieces.len()
+            let size = content.count_chars()
             let first = if is_nan(given) or given < 1.0 { 0 } else if given > size.float() { size } else { integer(given - 1.0)? }
             var length = size
             if count == 3 {
@@ -4392,7 +4519,8 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
               length = if is_nan(wanted) or wanted < 0.0 { 0 } else if wanted > size.float() { size } else { integer(wanted)? }
             }
             let end = if first + length > size { size } else { first + length }
-            result = String(pieces[first..end].join(""))
+            # An AWK array can keep this substring after the input record is gone.
+            result = String(if first == 0 and end == size { content } else { content[first..end].byte_slice(0) })
           } else if builtin_name == "index" {
             if count != 2 { Err(fatal_error("index: wrong number of arguments"))? }
             var content = scalar_text(values[0], conversion)?
@@ -4675,7 +4803,7 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
             } else {
               let pieces = split_fields(content, separator, regex_mode, ignore_case)?
               var cells: Map[Cell] = {}
-              for at in range(pieces.len()) { cells = cells.set(f"{at + 1}", Cell(pieces[at], at)) }
+              for at in range(pieces.len()) { cells = cells.set(f"{at + 1}", Cell(input(pieces[at])?, at)) }
               arrays[array] = grown_table(cells, "1")
               result = Numeric(pieces.len().float())
             }
@@ -4824,25 +4952,24 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
         } else if pending == 2 {
           let count = number(pending_value)? |> integer(_)?
           if count < 0 { Err(fatal_error("NF set to negative value"))? }
-          if count > 10000000 { Err(fatal_error(f"NF set to too large a value {count}"))? }
-          if count < fields.len() { fields = fields[..count] } else { while fields.len() < count { fields += [Input("", null)] } }
+          if count > MAX_FIELD_INDEX { Err(fatal_error(f"NF set to too large a value {count}"))? }
+          if count < fields.len() { fields = fields[..count] } else { while fields.len() < count { fields += [EMPTY_FIELD] } }
           record = joined_fields(fields, plain_text(globals.get("OFS") ?? Empty)?, plain_text(globals.get("CONVFMT") ?? Empty)?)?
           globals["NF"] = Numeric(count.float())
-        } else if pending == 4 {
-          if pending_slot < 0 or pending_slot > 10000000 { Err(fatal_error(f"attempt to access field {pending_slot}"))? }
-          if pending_slot == 0 {
-            record = scalar_text(pending_value, plain_text(globals.get("CONVFMT") ?? Empty)?)?
-            fields = record_fields(record, globals, field_mode)?
-            globals["NF"] = Numeric(fields.len().float())
-          } else {
-            while fields.len() < pending_slot { fields += [Input("", null)] }
-            fields[pending_slot - 1] = pending_value
-            record = joined_fields(fields, plain_text(globals.get("OFS") ?? Empty)?, plain_text(globals.get("CONVFMT") ?? Empty)?)?
-            globals["NF"] = Numeric(fields.len().float())
-          }
-        } else if pending == 6 {
+        } else if pending == 6 or (pending == 4 and pending_slot == 0) {
           record = scalar_text(pending_value, plain_text(globals.get("CONVFMT") ?? Empty)?)?
-          fields = record_fields(record, globals, field_mode)?
+          if field_mode == 0 and ! prepared_split {
+            split_separator = field_separator(globals)?
+            split_ignore_case = fold_case(globals)
+            prepared_split = invariant_setup
+          }
+          fields = record_fields(record, globals, field_mode, split_separator, ignore_case: split_ignore_case)?
+          globals["NF"] = Numeric(fields.len().float())
+        } else if pending == 4 {
+          if pending_slot < 0 or pending_slot > MAX_FIELD_INDEX { Err(fatal_error(f"attempt to access field {pending_slot}"))? }
+          while fields.len() < pending_slot { fields += [EMPTY_FIELD] }
+          fields[pending_slot - 1] = pending_value
+          record = joined_fields(fields, plain_text(globals.get("OFS") ?? Empty)?, plain_text(globals.get("CONVFMT") ?? Empty)?)?
           globals["NF"] = Numeric(fields.len().float())
         }
       }

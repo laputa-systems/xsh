@@ -823,8 +823,19 @@ fn indexed_frame_apply_prepares_operands(tag: FullTag) -> bool {
 pub(super) fn indexed_function_ref_value(
     function: FunctionName,
     kind: CallableKind,
-) -> LoweredValue {
-    LoweredValue::Callable(crate::runtime::value::CallableValue::named(kind, function))
+    program: &FullProgram,
+    span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    let key = function.as_name().map(LoweredFunctionKey::Name)
+        .or_else(|| function.as_qualified().map(LoweredFunctionKey::Qualified));
+    let owner = match key {
+        Some(key) => program.dynamic_callable_identity(key, kind).map_err(|error| indexed_error(error, span))?,
+        None => None,
+    };
+    Ok(LoweredValue::Callable(match owner {
+        Some(owner) => crate::runtime::value::CallableValue::named_with_owner(kind, function, Arc::clone(owner)),
+        None => crate::runtime::value::CallableValue::named(kind, function),
+    }))
 }
 
 pub(super) fn materialize_indexed_callable(
@@ -902,7 +913,7 @@ fn prepare_indexed_callable(
         }
     };
     let callable = callable.reprepare(Arc::new(crate::runtime::eval::PreparedCallable {
-        program, function, kind: actual_kind, state,
+        program, function, kind: actual_kind, state, binding_lease: None, declaration: None,
     }));
     Ok(LoweredValue::Callable(callable))
 }
@@ -925,6 +936,7 @@ pub(super) fn materialize_indexed_scheme_value(
     Ok(LoweredValue::Callable(callable.reprepare(Arc::new(crate::runtime::eval::PreparedCallable {
         program: Arc::clone(&prepared.program), function: prepared.function, kind: prepared.kind,
         state: crate::runtime::eval::PreparedCallableState::Instance(applications),
+        binding_lease: None, declaration: None,
     }))))
 }
 
@@ -1241,7 +1253,8 @@ pub(super) fn indexed_frame_apply_value(
                     FunctionName::qualified(name)
                 }
             };
-            materialize_indexed_callable(evaluator, execution, invocation, instruction, indexed_function_ref_value(function, kind), call_span)
+            let value = indexed_function_ref_value(function, kind, execution.program(), call_span)?;
+            materialize_indexed_callable(evaluator, execution, invocation, instruction, value, call_span)
         }
         ExprView::PathFrom { span, .. } => {
             let value = values.next().expect("path constructor operand");
@@ -1456,7 +1469,7 @@ impl Evaluator {
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let cli_descriptor = call_plan.and_then(ModuleCallPlan::cli_descriptor);
         if self.profile.is_some() && !self.trace_enabled && op != RuntimeOp::ModuleLoad {
-            self.profile_enter(crate::runtime::eval::SiteKind::Module, None, Some(span));
+            self.profile_enter(crate::runtime::eval::SiteKind::NativeOperation(op), None, Some(span));
             let result = self.eval_lowered_module_call_values(op, values, span, cli_descriptor);
             self.profile_exit();
             let mut result = result?;
@@ -1626,6 +1639,22 @@ impl Evaluator {
             return Err(unsupported());
         };
         let result = match view_kind {
+            ExprViewKind::Binary => {
+                let ExprView::Binary { op, left, right, span } = ExprView::decode(execution, tag, payload)
+                    .map_err(|error| indexed_error(error, call_span))?
+                else {
+                    unreachable!("binary tag has a binary view")
+                };
+                let left = match self.eval_indexed_expr(execution, left.raw(), slots, span)? {
+                    ControlFlow::Continue(value) => value,
+                    ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                };
+                let right = match self.eval_indexed_expr(execution, right.raw(), slots, span)? {
+                    ControlFlow::Continue(value) => value,
+                    ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                };
+                ControlFlow::Continue(lowered_binary_value(op, left, right, span)?)
+            }
             ExprViewKind::ResultFallback => {
                 let ExprView::ResultFallback { left, right } =
                     ExprView::decode(execution, tag, payload)
@@ -2008,7 +2037,6 @@ impl Evaluator {
             ExprViewKind::FunctionRef |
             ExprViewKind::PathFrom |
             ExprViewKind::Param |
-            ExprViewKind::Binary |
             ExprViewKind::IfExpr |
             ExprViewKind::PatternIf |
             ExprViewKind::MatchExpr |

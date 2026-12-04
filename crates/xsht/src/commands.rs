@@ -394,10 +394,11 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         summary: "Profile a script's calls and waits",
         quick_label: "Profile a script",
         args: "SCRIPT [-- ARGS...] | --compare BASE.json NEW.json [--threshold PCT]",
-        usage: &[&[UsagePart::Opt("--json"), UsagePart::Opt("--folded"), UsagePart::Opt("--compare"), UsagePart::Opt("--threshold"), UsagePart::Args]],
+        usage: &[&[UsagePart::Opt("--json"), UsagePart::Opt("--folded"), UsagePart::Opt("--quiet"), UsagePart::Opt("--compare"), UsagePart::Opt("--threshold"), UsagePart::Args]],
         options: &[
             OptionSpec { names: &["--json"], arg: OptionArg::value_or_equals("PATH"), repeatable: false, description: "Write a versioned JSON report to PATH" },
             OptionSpec { names: &["--folded"], arg: OptionArg::value_or_equals("PATH"), repeatable: false, description: "Write folded stacks to PATH" },
+            OptionSpec { names: &["--quiet"], arg: OptionArg::Flag, repeatable: false, description: "Suppress the profile summary in script mode" },
             OptionSpec { names: &["--compare"], arg: OptionArg::Flag, repeatable: false, description: "Compare two JSON profiles" },
             OptionSpec { names: &["--threshold"], arg: OptionArg::value_or_equals("PCT"), repeatable: false, description: "Regression threshold in percent (default 10)" },
         ],

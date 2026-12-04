@@ -3,14 +3,15 @@ use crate::diagnostic::{DiagnosticRenderer, Severity};
 use crate::execution::script::{RunOptions, ScriptOutput, XSH_COVERAGE_TRACE_DIR};
 use crate::loader::{
     EntrySource, entry_source_from_bytes, parse_load_check_entry_source_with_token_table,
-    parse_load_entry_source_arena_only,
+    EntryScope, load_entry_for_run,
 };
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
 use crate::runtime::eval::{CliLowering, Evaluator};
-use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes};
+use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes, ScriptProfile};
 use crate::runtime::process::{cancellation_requested_signal, path_bytes};
 use crate::sema::check::{CheckOptions, Checker, byte_argument_main};
 use crate::source::SourceMap;
+use crate::syntax::arena::CliEntryProjection;
 
 use crate::syntax::parser::Parser;
 use crate::trace::{TraceEvent, TracebackRenderer};
@@ -59,6 +60,14 @@ impl PreparedRun {
     }
 
     fn run_observed(self, execution: Option<PhaseDurationSlot<'_>>) -> RunAttempt {
+        self.run_observing_output(execution, |_| {})
+    }
+
+    fn run_observing_output(
+        self,
+        execution: Option<PhaseDurationSlot<'_>>,
+        observe: impl FnOnce(&mut crate::runtime::eval::EvalOutput),
+    ) -> RunAttempt {
         let route_witness = self.route_witness;
         let route_witness_sink = route_witness
             .as_ref()
@@ -66,7 +75,7 @@ impl PreparedRun {
         let evaluator = self.evaluator;
         let plan = self.plan;
         let output = observe_phase_time(execution, || evaluator.eval_installed_compact_indexed_only(plan));
-        let output = match output {
+        let mut output = match output {
             Ok(output) => output,
             Err(evaluator) => {
                 return diagnostic_attempt(
@@ -76,6 +85,7 @@ impl PreparedRun {
                 );
             }
         };
+        observe(&mut output);
         if let (Some(route_witness), Some(sink)) = (route_witness, route_witness_sink)
             && let Err(error) = route_witness.write_records(&sink.take_records())
         {
@@ -193,6 +203,32 @@ pub fn run_script(options: RunOptions) -> ScriptOutput {
     }
 }
 
+/// Profiles the same selected entry and module roots as a normal script run.
+/// A syntactically valid program rejected before execution has an empty profile.
+pub fn run_script_with_profile(options: RunOptions) -> (ScriptOutput, Option<ScriptProfile>) {
+    let mut parsed = false;
+    let mut profile = None;
+    let prepared = try_prepare_program_observed(&options, None, CliLowering::SelectedEntry, || parsed = true);
+    let attempt = match prepared {
+        Ok(Ok(mut prepared)) => {
+            prepared.evaluator = prepared.evaluator.with_profiling();
+            prepared.run_observing_output(None, |output| {
+                profile = output.profile.take().map(|state| ScriptProfile {
+                    state,
+                    sources: Arc::clone(&output.sources),
+                });
+            })
+        }
+        Ok(Err(attempt)) => attempt,
+        Err(error) => return (read_error_output(&options, error), None),
+    };
+    let output = finish_run_attempt(&options, attempt);
+    if parsed && profile.is_none() {
+        profile = Some(ScriptProfile { state: Default::default(), sources: Arc::new(SourceMap::new()) });
+    }
+    (output, profile)
+}
+
 /// Run one script as this process's program: buffered output is written to
 /// the process's stdout and stderr before any child that shares them runs, so
 /// script output and child output keep their order.
@@ -219,7 +255,7 @@ pub fn run_script_with_test_fakes(
 ) -> ScriptOutput {
     let replay = unix.clone();
     let network_replay = linux.clone();
-    let attempt = match try_prepare_program_observed(&options, None, CliLowering::EveryEntry) {
+    let attempt = match try_prepare_program_observed(&options, None, CliLowering::EveryEntry, || {}) {
         Ok(Ok(mut prepared)) => {
             let mut evaluator = prepared.evaluator.with_shared_stdio();
             if let Some(fake) = linux {
@@ -268,7 +304,7 @@ pub(crate) fn run_script_with_allocation_stats(
     crate::symbol::reserve_dynamic_symbols(MEASURED_RUN_SYMBOL_RESERVE);
     mem_track::begin_stage();
     let preparation_start = PhaseClockReading::now();
-    let prepared = try_prepare_program_observed(&options, Some(&mut phase_times), CliLowering::SelectedEntry);
+    let prepared = try_prepare_program_observed(&options, Some(&mut phase_times), CliLowering::SelectedEntry, || {});
     let preparation = preparation_start.elapsed(PhaseClockReading::now());
     phase_times.wall_time_ns.preparation_inclusive = preparation.wall_ns;
     phase_times.cpu_time_ns.preparation_inclusive = preparation.cpu_ns;
@@ -496,8 +532,8 @@ fn observe_phase_time_with_clock<T>(duration: Option<PhaseDurationSlot<'_>>, mut
             let start = clock();
             let result = operation();
             let elapsed = start.elapsed(clock());
-            *duration.wall_ns = Some(elapsed.wall_ns);
-            *duration.cpu_ns = Some(elapsed.cpu_ns);
+            *duration.wall_ns.get_or_insert(0) += elapsed.wall_ns;
+            *duration.cpu_ns.get_or_insert(0) += elapsed.cpu_ns;
             result
         }
         None => operation(),
@@ -507,13 +543,14 @@ fn observe_phase_time_with_clock<T>(duration: Option<PhaseDurationSlot<'_>>, mut
 fn try_prepare_program(
     options: &RunOptions,
 ) -> Result<Result<PreparedRun, RunAttempt>, std::io::Error> {
-    try_prepare_program_observed(options, None, CliLowering::SelectedEntry)
+    try_prepare_program_observed(options, None, CliLowering::SelectedEntry, || {})
 }
 
 fn try_prepare_program_observed(
     options: &RunOptions,
     phase_times: Option<&mut RuntimePhaseTimes>,
     cli_lowering: CliLowering,
+    parsed_entry: impl FnOnce(),
 ) -> Result<Result<PreparedRun, RunAttempt>, std::io::Error> {
     let route_witness_context =
         match crate::runtime::eval::route_witness::ChildCaptureContext::from_inherited_descriptor()
@@ -538,7 +575,13 @@ fn try_prepare_program_observed(
         }
     };
     let entry_source = entry_source_from_bytes(&options.script, bytes);
-    Ok(prepare_entry_source(options, entry_source, route_witness, phase_times, cli_lowering))
+    Ok(prepare_entry_source(options, entry_source, phase_times, cli_lowering, parsed_entry).map(|mut prepared| {
+        if let Some(capture) = &route_witness {
+            prepared.evaluator.install_route_witness_sink(capture.sink());
+        }
+        prepared.route_witness = route_witness;
+        prepared
+    }))
 }
 
 /// Reads the script, or returns `None` when SIGINT or SIGTERM arrives first.
@@ -594,9 +637,9 @@ fn diagnostic_attempt(
 fn prepare_entry_source(
     options: &RunOptions,
     entry_source: EntrySource,
-    route_witness: Option<crate::runtime::eval::route_witness::ChildCapture>,
     mut phase_times: Option<&mut RuntimePhaseTimes>,
     cli_lowering: CliLowering,
+    parsed_entry: impl FnOnce(),
 ) -> Result<PreparedRun, RunAttempt> {
     let source_id = entry_source.source_id;
     if !entry_source.diagnostics.is_empty() {
@@ -609,24 +652,74 @@ fn prepare_entry_source(
             ),
         }));
     }
-    let (sources, parsed, module_roots) = observe_phase_time(
+    let module_roots = observe_phase_time(
         phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
-        || {
-            let module_roots = crate::project::project_module_roots(Path::new(&options.script))
-                .map_err(|message| RunAttempt::Output(ScriptOutput {
-                    status: 2,
-                    stdout: Vec::new(),
-                    stderr: text_bytes(format!("xsh: {message}\n")),
-                }))?;
-            let (sources, parsed) = parse_load_entry_source_arena_only(
-                &options.script, entry_source, module_roots.clone(),
+        || crate::project::project_module_roots(Path::new(&options.script)),
+    ).map_err(|message| RunAttempt::Output(ScriptOutput {
+        status: 2,
+        stdout: Vec::new(),
+        stderr: text_bytes(format!("xsh: {message}\n")),
+    }))?;
+    let selected_cli = cli_lowering == CliLowering::SelectedEntry
+        && entry_source.sources.get(source_id).is_some_and(|source| {
+            source.text().lines().map(str::trim)
+                .take_while(|line| line.is_empty() || line.starts_with('#'))
+                .any(|line| line == "# xsh: selected-cli")
+        });
+    let requested = if selected_cli {
+        EntryScope::Cli(CliEntryProjection::Interface)
+    } else if options.args.last().and_then(|last| last.to_str()).is_some_and(crate::modules::cli::is_help_word) {
+        EntryScope::Cli(CliEntryProjection::DeclaredHelp)
+    } else {
+        EntryScope::Complete
+    };
+    let (sources, parsed, scope) = observe_phase_time(
+        phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
+        || load_entry_for_run(&options.script, entry_source, module_roots.clone(), requested),
+    );
+    let (sources, parsed) = match scope {
+        EntryScope::Complete | EntryScope::Cli(CliEntryProjection::Command(_)) => (sources, parsed),
+        EntryScope::Cli(CliEntryProjection::DeclaredHelp | CliEntryProjection::Interface) => {
+            let mut selected = None;
+            if let Ok(prepared) = prepare_parsed_entry(
+                options, sources.clone(), source_id, parsed, module_roots.clone(), phase_times.as_deref_mut(), cli_lowering,
+            ) {
+                if prepared.plan.has_explicit_help_request(&script_command_name(&options.script)) {
+                    parsed_entry();
+                    return Ok(prepared);
+                }
+                if selected_cli {
+                    selected = prepared.plan.selected_cli_statement();
+                }
+            }
+            let requested = selected.map_or(EntryScope::Complete, |statement| {
+                EntryScope::Cli(CliEntryProjection::Command(statement))
+            });
+            let (sources, parsed, _) = observe_phase_time(
+                phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
+                || load_entry_for_run(&options.script, EntrySource {
+                    sources, source_id, diagnostics: Vec::new(),
+                }, module_roots.clone(), requested),
             );
-            Ok::<_, RunAttempt>((sources, parsed, module_roots))
-        },
-    )?;
+            (sources, parsed)
+        }
+    };
     if !parsed.diagnostics.is_empty() {
         return Err(diagnostic_attempt(sources, source_id, module_roots));
     }
+    parsed_entry();
+    prepare_parsed_entry(options, sources, source_id, parsed, module_roots, phase_times, cli_lowering)
+}
+
+fn prepare_parsed_entry(
+    options: &RunOptions,
+    sources: SourceMap,
+    source_id: crate::source::SourceId,
+    parsed: crate::syntax::parser::ArenaParseOutput,
+    module_roots: Vec<PathBuf>,
+    mut phase_times: Option<&mut RuntimePhaseTimes>,
+    cli_lowering: CliLowering,
+) -> Result<PreparedRun, RunAttempt> {
     let crate::syntax::parser::ArenaParseOutput {
         arena,
         cst,
@@ -662,11 +755,9 @@ fn prepare_entry_source(
         &options.args, byte_arguments, sources, script_command_name(&options.script),
     )
     .map_err(RunAttempt::Output)?
+    .with_script_operand(&options.script)
     .with_module_roots(module_roots.clone())
     .without_harness_control_env();
-    if let Some(capture) = &route_witness {
-        evaluator.install_route_witness_sink(capture.sink());
-    }
     let coverage_trace_dir = options
         .coverage_trace_dir
         .clone()
@@ -712,7 +803,7 @@ fn prepare_entry_source(
         source_id,
         module_roots,
         coverage_trace_dir,
-        route_witness,
+        route_witness: None,
     })
 }
 

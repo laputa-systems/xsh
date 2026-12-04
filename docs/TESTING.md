@@ -14,6 +14,112 @@ the archive before relying on an updated `Cargo.lock`.
 
 ## Performance baseline
 
+Core text comparisons depend on the native tool implementation as well as the
+input size. Keep the native and Python comparator results beside XSH results
+when comparing these workloads; no single comparator represents every host.
+
+The profile portfolio compares ordinary and instrumented execution per case.
+Profile overhead varies with the workload, and contention can make individual
+pairs inconclusive. Use the same locale and product configuration for runs being
+compared. A complete
+report can have no user-call attribution when
+execution stays at top level, as with PM help and the spawn workload. Treat
+absent attribution separately from an incomplete or invalid profile report.
+Count a profile case only after its report and observable effects pass validation.
+Profile calibration is included in the instrumented execution cost.
+
+### Native shipping comparison, 2026-12-04
+
+The six-product window compared the fixed XSH release, source-only
+configuration, previous integrated build, prepared build, unrepaired joined
+call entry build, and final candidate across 17 workloads. All 92 ordered catalog names matched.
+World and stack-world both produced the frozen Laputa plan byte for byte.
+World used one PM entry for all builds. Stack-world used each build's paired
+PM entry with the same frozen package repository.
+
+The final candidate `a005e65f5` ran catalog in 348.906 ms, world in
+841.244 ms, and stack-world in 688.163 ms. Their median paired speedups
+from the fixed release were 1.169×, 1.203×, and 1.461×.
+
+The report gives wall and CPU medians and ranges from 101 timed repetitions
+for startup and help and seven for the other workloads. It includes the first
+observation separately and gives the median peak RSS across three separate
+processes per workload and product. One separate instrumented execution
+records managed allocation counts and bytes per workload and product.
+Host-wide readiness passed at both ends, with execution pinned to CPU 12 and
+its SMT sibling CPU 28 held out of cooperative leases.
+
+Restore the raw samples, product and fixture fingerprints, command, gate
+receipts, and rendered report from the evidence commit. The last two commands
+regenerate the report for comparison. The restored `REPLAY.md` describes
+a cold reconstruction of the worktrees, binaries, and fixtures.
+
+```sh
+rev=$(git log -1 --format=%H --fixed-strings \
+    --grep='docs(perf): record the six-product native shipping window' -- docs/TESTING.md)
+test -n "$rev" || exit 1
+evidence=$(mktemp -d)
+git show -s --format=%B "$rev" \
+    | awk '/^XSH-SHIPPING-SIX-PRODUCT-BEGIN$/{copy=1;next}
+           /^XSH-SHIPPING-SIX-PRODUCT-END$/{copy=0}
+           copy' \
+    | base64 -d > "$evidence/six-product-shipping.tar.gz"
+(
+    cd "$evidence" || exit 1
+    printf '%s  %s\n' 6b5c8f97b22e271f8faa1173da6640e812629f074068e140665900ca1c21bb55 six-product-shipping.tar.gz | sha256sum -c - \
+        && tar -xzf six-product-shipping.tar.gz \
+        && python3 -B render.py --archived-inputs rendered/verified-inputs.json \
+            --window window --coordinator coordinator --out regenerated \
+        && diff -r rendered regenerated
+)
+```
+
+## Frozen baseline 2026-12-03 (integrated closeout)
+
+XSH revision `dc8e5710b5938c30f22f5f6a28546a954242b711`
+(`settle/integrated-closeout`: `settle/schema` + `settle/observe` plus the
+retained-schema callback fix; tree clean) on AMD Ryzen 9 9950X, 32 cores,
+x86_64 Linux. `perf-gate-ready` passed before and after every timed window;
+no window was discarded. Core and startup rows use the `dist` profile (fat
+LTO, static musl) built in the pinned test image; harness rows use the
+`release` musl products the bench harness builds in the same image. Every
+run matched its exact oracle.
+
+This is the closeout measurement record, not a measurement of the final
+repaired master: closeout repair commits followed `dc8e5710b`. Reuse its
+commands, inputs and oracles, but establish current-master numbers before
+comparing performance candidates.
+
+| Family | Workload ID | Runner command | Median [range] | Oracle |
+|---|---|---|---|---|
+| text and filesystem processing | core-wc-small | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-wc-SMALL` ×7 | 0.0200 [0.0173, 0.0207] s | pass, every run |
+| text and filesystem processing | core-wc-medium | same, medium | 0.0204 [0.0183, 0.0211] s | pass, every run |
+| text and filesystem processing | core-wc-large | same, large | 0.0232 [0.0194, 0.0247] s | pass, every run |
+| text and filesystem processing | core-sort-small | same, small | 0.0677 [0.0637, 0.0707] s | pass, every run |
+| text and filesystem processing | core-sort-medium | same, medium | 0.0959 [0.0929, 0.0994] s | pass, every run |
+| text and filesystem processing | core-sort-large | same, large | 0.3082 [0.3058, 0.3231] s | pass, every run |
+| text and filesystem processing | core-awk-small | same, small | 0.2912 [0.2718, 0.2991] s | pass, every run |
+| text and filesystem processing | core-awk-medium | same, medium | 1.0700 [1.0033, 1.1501] s | pass, every run |
+| text and filesystem processing | core-awk-large | same, large | 7.0922 [6.9072, 7.3805] s | pass, every run |
+| text and filesystem processing | core-traversal-small | same, small | 0.0038 [0.0034, 0.0045] s | pass, every run |
+| text and filesystem processing | core-traversal-medium | same, medium | 0.0056 [0.0051, 0.0059] s | pass, every run |
+| text and filesystem processing | core-traversal-large | same, large | 0.0227 [0.0222, 0.0236] s | pass, every run |
+| structured data | core-json-small | same, small | 0.0048 [0.0042, 0.0049] s | pass, every run |
+| structured data | core-json-medium | same, medium | 0.0105 [0.0101, 0.0113] s | pass, every run |
+| structured data | core-json-large | same, large | 0.0632 [0.0610, 0.0648] s | pass, every run |
+| preparation and checking | tooling-check | `cargo dev bench --workload tooling-check` (21 samples) | 0.0285 [0.0276, 0.0333] s per corpus | pass, within budget |
+| text and filesystem processing | consolidation-directory | `cargo dev bench --workload consolidation-directory` (90 samples) | 11.807 ms (MAD 0.223) | pass, 7 parity checks |
+| structured data | consolidation-json | `cargo dev bench --workload consolidation-json` (90 samples) | 9.401 ms (MAD 0.147) | pass, 7 parity checks |
+| startup | trivial script, per process | 15 batches of 50 | 0.8 ms | pass |
+| preparation and checking | `xsht check core` | 5 runs, CPU time | 122.1 [116.1, 126.7] s | pass |
+
+The following rows have no measurement on this revision:
+
+- Comparative full, which needs the 7-interpreter image.
+- Laputa registry rows, which need the Laputa seed rebuilt from this revision.
+- Abstraction pairs, which were not re-run on this revision.
+- Memory views, which need profiler runs against this revision.
+- Self-profiling overhead, which has no accepted measurement on this revision.
 
 The B1 matrix below records XSH revision
 `5784eaec0fabf0f7ee7eba690dc73f7600bad652` on 2026-11-24, except where the
@@ -1199,6 +1305,10 @@ immediately after measurements; a busy host makes timing inconclusive. The
 short standard-library run uses the same product on both sides and establishes
 harness operation, not a regression verdict. Existing `--fast` allocation and
 `--syscalls` diagnostic aliases remain available.
+
+For the core text workloads, `python3 -B -m dev.performance.core_bench --comparators --xsh XSH --repeats 5 --json RESULTS` compares XSH, native commands and standard-library Python. `--source-root ROOT` selects the XSH script checkout. `--window-lock PATH` serializes measured child executions.
+
+For profile overhead, `python3 -B -m dev.performance.profile_bench --xsh XSH --xsht XSHT --repeats 5 --json RESULTS` runs the frozen registry and core cases. Add `--laputa ROOT` for the PM cases. Use a clean Laputa worktree so effect checks do not scan unrelated build outputs. `--list` lists cases, and repeat `--case NAME` to select them. Reports contain the first pair, measured pairs, medians, ranges and attribution status. Both commands validate output and working-directory effects for every run. Comparator reports record executable paths, Python version and locale. A native command whose output differs from the frozen oracle fails the run.
 
 ### Benchmark coverage and limitations
 

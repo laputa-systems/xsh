@@ -3276,6 +3276,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             self.declarations.function_signatures.get(&body_span).and_then(|signature| signature.return_schema.as_ref())
                 .map(|schema| schema.map(&mut |ty| self.canonicalize_checked_type(ty.clone())))
         } else { None };
+        let checked_parameter_schemas = if scheme.is_none() {
+            self.declarations.function_signatures.get(&body_span).map(|signature| signature.parameter_schemas.iter()
+                .map(|schema| schema.as_ref().map(|schema| schema.map(&mut |ty| self.canonicalize_checked_type(ty.clone()))))
+                .collect()).unwrap_or_default()
+        } else { Vec::new() };
         let return_check = checked_return_type
             .clone()
             .filter(Type::has_unsigned_constraint)
@@ -3296,6 +3301,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return_check,
             checked_return_type,
             checked_return_schema,
+            checked_parameter_schemas,
             defaulted_proc_return,
             checked_function_signature,
             slot_count: slots.count(),
@@ -4919,7 +4925,18 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
         };
         let prepared = match unknown_fields {
-            crate::syntax::arena::UnknownFields::Preserve => self.prepared_schema(ty.clone()),
+            crate::syntax::arena::UnknownFields::Preserve => {
+                let target = self.bodies.requirement_targets.get(&expression);
+                if let Some(target) = target
+                    && let Some(identities) = crate::sema::check::module_requirement_schema_identities(
+                        self.program, &self.declarations.record_constructors, &self.declarations.wire_enums, &ty, &target.context,
+                    )
+                {
+                    Arc::new(super::require::PreparedSchema::Module(Arc::new(super::require::PreparedModuleSchema {
+                        ty: ty.clone(), context: target.context.clone(), identities,
+                    })))
+                } else { self.prepared_schema(ty.clone()) }
+            }
             _ => super::require::PreparedSchema::compile_boundary(&ty, &self.declarations.wire_enums, unknown_fields),
         };
         Some(LoweredTypeCheck { schema: Some(prepared), ty, name })

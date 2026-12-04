@@ -2,6 +2,7 @@
 use lib.gnu
 use lib.proc_launch
 use lib.textio_a1 as tio
+use lib.operand_io
 use time
 use unix
 
@@ -173,7 +174,7 @@ proc last_lines_start(source: tio.Source, count: Int, zero: Bool) [fs, error, io
   var need = count
 
   while high > 0 {
-    let low = if high > tio.CHUNK { high - tio.CHUNK } else { 0 }
+    let low = if high > operand_io.CHUNK { high - operand_io.CHUNK } else { 0 }
     let ends = tio.line_ends(bytes.read_at(source.path, low, high - low)?, zero)
 
     return Ok(low + ends[ends.len() - need]) when ends.len() >= need
@@ -286,7 +287,7 @@ proc followed_fifo_data(fifo: Path, spec: Spec, zero: Bool, pid: Int, interval: 
   let fd = unix.open_fd(fifo, nonblock: true)?
   let chunks = collect {
     loop {
-      match unix.read_fd(fd, tio.CHUNK) {
+      match unix.read_fd(fd, operand_io.CHUNK) {
         Ok(chunk) => yield chunk unless chunk.is_empty()
         Err(failure) => {
           if gnu.errno(failure) not in [11, 35] {
@@ -406,7 +407,7 @@ proc follow_descriptors(files: List[FollowFile], waiting: List[Str], pid: Int, i
         file = {...file, offset: 0}
       }
 
-      match unix.read_fd(file.fd, tio.CHUNK) {
+      match unix.read_fd(file.fd, operand_io.CHUNK) {
         Ok(chunk) => {
           if chunk.is_empty() {
             next += [file]
@@ -914,7 +915,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io, time] {
     } else if following and follow_mode == "name" and source.kind == 8 {
       name_files += [{name: name, label: label, state: "tailing", symlink: is_link(name), dir_watched: ! parent_missing(name), dev: dev, ino: ino, offset: follow_offset}]
     } else if following and follow_mode == "descriptor" and name == "-" {
-      if tio.standard_file(0) != "" {
+      if operand_io.standard_file(0) != "" {
         follow_files += [{label: label, fd: 0, offset: tio.stdin_offset()?}]
       }
     }

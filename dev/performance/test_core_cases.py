@@ -43,6 +43,36 @@ class CoreCasesTests(unittest.TestCase):
     def prepare(self, name):
         return core_cases.prepare_case(name, fixtures=self.fixtures)
 
+    def test_text_comparators_match_the_shared_oracle(self):
+        for family in ('wc', 'sort', 'awk'):
+            case = self.prepare(f'core-{family}-small')
+            commands = core_bench.comparators(case, '/unused/xsh')
+            for name in ('native', 'python'):
+                with self.subTest(family=family, comparator=name):
+                    core_bench.measure('', commands[name], self.fixtures / case.name)
+            bad = core_bench.Command(case.name, b'wrong', commands['python'].arguments)
+            with self.assertRaisesRegex(ValueError, 'stdout differs'):
+                core_bench.measure('', bad, self.fixtures / case.name)
+
+    def test_direct_awk_comparator_uses_the_shared_input_and_oracle(self):
+        for shape in ('small', 'medium', 'large'):
+            with self.subTest(shape=shape):
+                case = self.prepare(f'core-awk-{shape}')
+                legacy_root = self.fixtures / 'legacy-source'
+                (legacy_root / 'core').mkdir(parents=True, exist_ok=True)
+                case = replace(case, script=legacy_root / 'core/awk.xsh')
+                commands = core_bench.comparators(case, '/unused/xsh')
+                command = commands['xsh_direct']
+                self.assertEqual(set(commands), {'xsh', 'native', 'python', 'xsh_direct'})
+                self.assertEqual(command.expected_stdout, case.expected_stdout)
+                self.assertEqual(Path(commands['xsh'].arguments[1]), legacy_root / 'core/awk.xsh')
+                self.assertEqual(command.arguments[0], '/unused/xsh')
+                self.assertEqual(command.arguments[2], '--')
+                self.assertEqual(command.arguments[3], case.arguments[-1])
+                direct_script = Path(command.arguments[1])
+                self.assertEqual(direct_script, core_bench.ROOT / 'dev/performance/fixtures/core-cases/direct-aggregate.xsh')
+                self.assertFalse((legacy_root / 'dev/performance/fixtures/core-cases/direct-aggregate.xsh').exists())
+
     def test_json_cases_count_and_validate_structured_records(self):
         for shape, count in (('small', 256), ('medium', 2048), ('large', 16384)):
             with self.subTest(shape=shape):
@@ -372,6 +402,38 @@ class CoreBenchTests(unittest.TestCase):
         binary.chmod(0o755)
         return str(binary)
 
+    def test_native_awk_identity_uses_the_applet_alias_and_accepts_busybox_error_banner(self):
+        busybox = self.root / 'busybox'
+        busybox.write_bytes(b'')
+        applet = self.root / 'awk'
+        applet.symlink_to(busybox)
+        output = SimpleNamespace(stdout=b'', stderr=b'awk: unrecognized option: --version\nBusyBox v1.38.0 test\n', returncode=2)
+
+        with patch.object(core_bench, 'execute', return_value=(core_bench.Sample(0, 0, None), output)) as execute:
+            identity = core_bench.native_identity(str(applet), 'awk')
+
+        self.assertEqual(identity, 'BusyBox v1.38.0 test awk applet')
+        self.assertEqual(execute.call_args.args[1].arguments, (str(applet), '--version'))
+
+    def test_native_awk_identity_recognizes_gnu_and_mawk(self):
+        for banner, expected, results in (
+            (b'GNU Awk 5.3.2, API 4.0\n', 'GNU Awk 5.3.2, API 4.0', [(0, b'')]),
+            (b'mawk 1.3.4 20200120\n', 'mawk 1.3.4 20200120', [(2, b'mawk: not an option: --version\n'), (0, b'')]),
+        ):
+            with self.subTest(expected=expected):
+                executable = self.root / 'awk'
+                calls = iter(results)
+
+                def execute(_xsh, command, _directory, *, timeout):
+                    self.assertEqual(command.arguments[0], str(executable))
+                    self.assertEqual(timeout, 5)
+                    status, stderr = next(calls)
+                    stdout = banner if status == 0 else b''
+                    return core_bench.Sample(0, 0, None), SimpleNamespace(stdout=stdout, stderr=stderr, returncode=status)
+
+                with patch.object(core_bench, 'execute', side_effect=execute):
+                    self.assertEqual(core_bench.native_identity(str(executable), 'awk'), expected)
+
     def test_summaries_report_median_and_range_per_metric(self):
         samples = {'core-wc-small': [core_bench.Sample(w, w / 2, int(w * 1000)) for w in (0.3, 0.1, 0.2)],
                    'core-json-small': [core_bench.Sample(w, w, int(w * 10)) for w in (1.0, 3.0, 2.0)]}
@@ -389,17 +451,34 @@ class CoreBenchTests(unittest.TestCase):
 
     def test_a_run_counts_only_when_stdout_matches_the_oracle(self):
         workload = core_cases.Workload('core-wc-small', 'byte-stream', 'small', self.root / 'script.xsh', (), b'ok\n', 0)
-        sample = core_bench.measure(self.fake_xsh('ok\\n'), workload, False)
+        sample = core_bench.measure(self.fake_xsh('ok\\n'), workload, self.root)
         self.assertIsNone(sample.cycles)
         self.assertGreater(sample.wall, 0)
         with self.assertRaisesRegex(ValueError, 'differs from the oracle'):
-            core_bench.measure(self.fake_xsh('no\\n'), workload, False)
+            core_bench.measure(self.fake_xsh('no\\n'), workload, self.root)
 
-    def test_perf_output_must_name_exactly_one_cycle_count(self):
-        self.assertEqual(core_bench.parse_cycles('ok\n1234,,cycles:u,1000,100.00,,\n'), 1234)
-        for stderr in ('', '<not counted>,,cycles:u,0,0.00,,\n'):
-            with self.subTest(stderr=stderr), self.assertRaisesRegex(RuntimeError, 'cycles:u'):
-                core_bench.parse_cycles(stderr)
+    def test_each_matrix_family_checks_the_timed_workload_output(self):
+        binary = self.root / 'xsh'
+        expected = self.root / 'expected'
+        binary.write_text('#!/bin/sh\ncat "$(dirname "$0")/expected"\n')
+        binary.chmod(0o755)
+        for family in core_bench.FAMILIES:
+            with self.subTest(family=family):
+                workload = core_cases.prepare_case(f'core-{family}-small', fixtures=self.root)
+                expected.write_bytes(workload.expected_stdout)
+                core_bench.measure(str(binary), workload, self.root / workload.name)
+                expected.write_bytes(workload.expected_stdout + b'wrong\n')
+                with self.assertRaisesRegex(ValueError, 'stdout differs'):
+                    core_bench.measure(str(binary), workload, self.root / workload.name)
+
+    def test_expected_stdout_with_stderr_effect_or_timeout_is_rejected(self):
+        workload = core_cases.Workload('core-wc-small', 'byte-stream', 'small', self.root / 'script.xsh', (), b'ok', 0)
+        for extra in ('printf warning >&2', 'touch unexpected', 'exec sleep 3'):
+            binary = Path(self.fake_xsh('ok'))
+            with binary.open('a') as stream:
+                stream.write(extra + '\n')
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, 'oracle'):
+                core_bench.measure(str(binary), workload, self.root, timeout=0.1)
 
 
 if __name__ == '__main__':

@@ -14,10 +14,56 @@ test test_awk_fields_begin_end_and_precedence { |ctx|
   assert output == "start\n1 one 14\n2 two 14\n5\n"
 }
 
+test test_awk_long_records_with_a_multibyte_separator { |ctx|
+  let separator = bytes.from_text("é")
+  let data = bytes.concat([bytes.zero(65535)?, separator, separator, bytes.zero(131073)?])
+  let input = test.temp_file(ctx, name: "records", contents: data)?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""BEGIN { RS="é"; FS=":" } { print NR, length($0), length(RT), NF }""" $input
+  assert output == "1 65535 1 1\n2 0 1 0\n3 131073 0 1\n", output
+}
+
+test test_awk_record_separators_skip_empty_and_keep_longest_match { |ctx|
+  let input = test.temp_file(ctx, name: "records", contents: b"abxxxcdxxe")?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""BEGIN { RS="(x|xx)*" } { print "[" $0 "]", "[" RT "]" }""" $input
+  assert output == "[ab] [xxx]\n[cd] [xx]\n[e] []\n", output
+}
+
+test test_awk_literal_and_computed_field_addresses { |ctx|
+  let input = test.temp_file(ctx, name: "fields", contents: b"42\nalpha beta\n")?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""{ i=2; printf "<%s>|<%s>|<%s>|<%s>|<%s>|<%s>|%d\n", $0, $1, $2.75, $(+2), $(-0.75), $(i++), i }""" $input
+  assert output == "<42>|<42>|<>|<>|<42>|<>|3\n<alpha beta>|<alpha>|<beta>|<beta>|<alpha beta>|<beta>|3\n"
+  let edge = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""BEGIN { if (0) print $10000001; print "[" $10000000.9 "]" }"""
+  assert edge == "[]\n"
+  let script = fp"{ctx.core_dir}/awk.xsh".read_text()?
+  for failure in [
+    {program: r"""BEGIN { print $10000001 }""", index: "10000001"},
+    {program: r"""BEGIN { print $(-1.25) }""", index: "-1"},
+    {program: r"""BEGIN { print $1e300 }""", index: "9223372036854775807"},
+  ] {
+    let result = test.expect(ctx, script, status: 2, args: [failure.program], env: {XSH_MODULE_PATH: ctx.core_dir})?
+    assert result.stdout == ""
+    assert result.stderr == f"awk: cmd. line:1: fatal: attempt to access field {failure.index}\n"
+  }
+}
+
 test test_awk_arrays_functions_and_loops { |ctx|
   let input = test.temp_file(ctx, name: "keys", contents: b"a\nb\na\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""function double(x) { return x*2 } { count[$1]++ } END { for (key in count) total += count[key]; for (i=0; i<3; i++) sum+=i; print double(total), sum, count["a"] }""" $input
   assert output == "6 3 2\n"
+}
+
+test test_awk_array_subscripts_preserve_field_spelling_and_live_formats { |ctx|
+  let input = test.temp_file(ctx, name: "keys", contents: b"001\n1\n001\n")?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""
+    function put(tbl,k) { tbl[k]++; tbl["r",k]++ }
+    { put(a,$1) }
+    END {
+      CONVFMT="%.2f"; SUBSEP=":"; put(a,1.376)
+      CONVFMT="%.1f"; SUBSEP="|"; put(a,1.376)
+      print a["001"],a["1"],a["1.38"],a["1.4"],a["r:1.38"],a["r|1.4"]
+    }
+  """ $input
+  assert output == "2 1 1 1 1 1\n"
 }
 
 test test_awk_regex_substitution_and_printf { |ctx|
@@ -30,6 +76,35 @@ test test_awk_record_and_field_mutation { |ctx|
   let input = test.temp_file(ctx, name: "csv", contents: b"a,b,c\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- -F , -v OFS=: r"""{ $2="B"; NF=2; print $0, NF; $0="x,y"; print $2, NF }""" $input
   assert output == "a:B:2\ny:2\n"
+}
+
+test test_awk_field_values_after_separator_and_record_changes { |ctx|
+  let input = test.temp_file(ctx, name: "fields", contents: b"001,keep,tail\n")?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- -F , -v "OFS=|" r"""
+    {
+      FS=":"
+      print typeof($1), $1+0, $1+0, NF
+      $2 += 7
+      print $0
+      NF=4
+      print "[" $0 "]"
+      $0="2:003"
+      print typeof($2), $1+$2, NF
+    }
+    END {
+      n=split("007,word", parts, ",")
+      print n, typeof(parts[1]), parts[1]+0, typeof(parts[2])
+    }
+  """ $input
+  assert output == "strnum|1|1|3\n001|7|tail\n[001|7|tail|]\nstrnum|5|2\n2|strnum|7|string\n"
+}
+
+test test_awk_space_fields_split_only_at_space_tab_and_newline { |ctx|
+  let input = test.temp_file(ctx, name: "spaces", contents: bytes.from_text(" x\ty\u{b}z\u{c}w\rA\u{a0}B \n  first  \t second   \n"))?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""
+    { count=split($0, parts, " "); printf "%d:%d|%s|%s|%s\n", NF, count, $1, $2, parts[2] }
+  """ $input
+  assert output == "2:2|x|y\u{b}z\u{c}w\rA\u{a0}B|y\u{b}z\u{c}w\rA\u{a0}B\n2:2|first|second|second\n"
 }
 
 test test_awk_range_next_and_file_counters { |ctx|
@@ -45,9 +120,36 @@ test test_awk_numeric_strings_and_short_circuit { |ctx|
   assert output == "1\n0 1\n"
 }
 
+test test_awk_input_numeric_classification { |ctx|
+  let input = test.temp_file(ctx, name: "numeric-fields", contents: b"x|0|y\nx|-0|y\nx|+.5|y\nx|1.|y\nx|1e+2|y\nx|1e+|y\nx|1.2.3|y\nx|0x10|y\nx|+Inf|y\nx| +nAn\x0b|y\nx|inf|y\nx|  2.5  |y\nx|\t-3\r|y\nx| |y\nx||y\nx|2\xc2\xa0|y\nx|\xc2\xa02\xc2\xa0|y\n")?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- -F "|" r"""{ print typeof($2), ($2 == 0), ($2 ? 1 : 0) }""" $input
+  assert output == "strnum 1 0\nstrnum 1 0\nstrnum 0 1\nstrnum 0 1\nstrnum 0 1\nstring 0 1\nstring 0 1\nstring 0 1\nstrnum 0 1\nstrnum 0 1\nstring 0 1\nstrnum 0 1\nstrnum 0 1\nstring 0 1\nstring 0 0\nstring 0 1\nstring 0 1\n"
+}
+
 test test_awk_getline_reads_stdin_in_begin { |ctx|
   let output = test.run_script(ctx, fp"{ctx.core_dir}/awk.xsh".read_text()?, args: [r"""BEGIN { getline x; print "got", x } { print "rest", $0 }"""], stdin: b"a\nb\n", env: {XSH_MODULE_PATH: ctx.core_dir})?
   assert output.stdout == "got a\nrest b\n"
+}
+
+test test_awk_record_setup_follows_delayed_assignments { |ctx|
+  let first = test.temp_file(ctx, name: "space-fields", contents: b"1 2\n3 4\n")?
+  let second = test.temp_file(ctx, name: "comma-fields", contents: b"5,6\n7,8\n")?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""
+    BEGIN { ARGV[2]="FS=," }
+    {
+      print NR, NF, $2
+      if (NR==2) { getline; print NR, NF, $2 }
+    }
+  """ $first ignored $second
+  assert output == "1 2 2\n2 2 4\n3 2 6\n4 2 8\n"
+
+  let loop_output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""
+    {
+      print NF, $2
+      if (NR==1) { a[","]=1; for (FS in a) {} }
+    }
+  """ $first $second
+  assert loop_output == "2 2\n1 \n2 6\n2 8\n"
 }
 
 test test_awk_array_function_arguments_and_field_increment { |ctx|
@@ -73,6 +175,42 @@ test test_awk_operand_assignments_run_between_files { |ctx|
 test test_awk_assignment_evaluates_array_index_once { |ctx|
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""BEGIN { i=1; a[i++]++; a[i++]+=4; print i, a[1], a[2] }"""
   assert output == "3 1 4\n"
+}
+
+test test_awk_sparse_array_order_after_deletions { |ctx|
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""
+    function key(i, kind) {
+      if (kind == 1) return "item-" i
+      if (kind == 2) return -i
+      return i
+    }
+    function probe(a, kind, i, k, sum) {
+      for (i=1; i<=160; i++) a[key(i,kind)]=i
+      for (i=1; i<=160; i++) if (i%39!=0) delete a[key(i,kind)]
+      for (i=161; i<=210; i++) {
+        a[key(i,kind)]=i
+        if (i%13!=0) delete a[key(i,kind)]
+      }
+      a[""]=400; a["01"]=500; a[0]=600; a["0"]=601
+      delete a[key(78,kind)]
+      a[key(78,kind)]=700
+      for (k in a) { printf "<%s> ", k; sum+=a[k] }
+      printf "|%d:%d\n", length(a),sum
+      delete a
+      a["reset"]=1
+      for(k in a) print k,a[k]
+    }
+    BEGIN { probe(s,1); probe(n,2); probe(p,3) }
+  """
+  assert output.split("\n") == [
+    "<> <item-208> <item-117> <0> <item-156> <item-195> <item-39> <01> <item-78> <item-182> <item-169> |11:3267",
+    "reset 1",
+    "<> <01> <0> <-39> <-117> <-208> <-195> <-156> <-169> <-182> <-78> |11:3267",
+    "reset 1",
+    "<> <01> <0> <39> <78> <117> <156> <169> <182> <195> <208> |11:3267",
+    "reset 1",
+    "",
+  ]
 }
 
 test test_awk_numeric_conversion_formats { |ctx|

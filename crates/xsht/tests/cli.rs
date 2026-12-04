@@ -1917,6 +1917,7 @@ fn coverage_reports_executed_lines_short_circuit_and_killed_child_gap() {
     assert_eq!(native_event_number(native_event_field(chosen, "else")), 1);
     let plain = Command::new(coverage_xsht_binary()).arg("test").current_dir(root.path()).output().unwrap();
     assert!(plain.status.success(), "{}", String::from_utf8_lossy(&plain.stderr));
+    assert_eq!(native_event_field(&parsed, "unobserved_children_possible").as_bool(), Some(true));
     let status = native_event_field(&parsed, "test_collection");
     assert_eq!(native_event_text(native_event_field(status, "tests/child_test.xsh::killed_child")), "complete");
     let killed = files.iter().find(|entry| native_event_text(native_event_field(entry, "file")) == "killed.xsh").unwrap();
@@ -2046,11 +2047,13 @@ fn coverage_line_sets(file: &xsh::host::json::Value) -> (Vec<u64>, Vec<u64>) {
 struct ProfileTestReport {
     format: String,
     complete: bool,
+    execution_status: u8,
     completeness: ProfileTestCompleteness,
     sites: Vec<ProfileTestSite>,
     edges: Vec<ProfileTestEdge>,
     stages: Vec<ProfileTestStage>,
     critical_path: Vec<ProfileTestCritical>,
+    critical_path_kind: String,
     unobserved: Vec<String>,
 }
 
@@ -2067,6 +2070,7 @@ struct ProfileTestCritical { kind: String }
 struct ProfileTestCompleteness {
     overhead_ns_per_hook: u64,
     dropped: u64,
+    omitted_path_calls: u64,
     blocked_time_rule: String,
     opaque_regions: Vec<ProfileTestOpaque>,
 }
@@ -2075,7 +2079,7 @@ struct ProfileTestCompleteness {
 struct ProfileTestOpaque { kind: String, overlapping: bool, wall_ns: u64, count: u64 }
 
 #[derive(deser::Deserialize)]
-struct ProfileTestSite { call_site_span: Option<ProfileTestLocation>, kind: String, name: String, calls: u64, inclusive_ns: u64, exclusive_ns: u64, blocked_ns: u64, alloc_count: u64, alloc_bytes: u64 }
+struct ProfileTestSite { call_site_span: Option<ProfileTestLocation>, kind: String, name: String, calls: u64, scalar_plan_calls: u64, inclusive_ns: u64, exclusive_ns: u64, blocked_ns: u64, alloc_count: u64, alloc_bytes: u64 }
 
 #[derive(deser::Deserialize)]
 struct ProfileTestEdge { caller: usize, callee: usize, calls: u64 }
@@ -2090,8 +2094,11 @@ fn run_profile_fixture(name: &str) -> ProfileTestReport {
     assert!(!fs::read_to_string(folded).expect("folded stacks").is_empty());
     let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).expect("read profile")).expect("parse profile");
     assert_eq!(report.format, "xsht-profile/1");
+    assert_eq!(report.critical_path_kind, "dominant-aggregate-stack");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("profile: dominant aggregate stack"));
     assert!(report.complete);
     assert_eq!(report.completeness.dropped, 0);
+    assert_eq!(report.completeness.omitted_path_calls, 0);
     assert!(report.completeness.overhead_ns_per_hook > 0);
     assert!(report.completeness.blocked_time_rule.contains("overlapping"));
     report
@@ -2122,6 +2129,7 @@ fn profile_dynamic_module_preparation_and_cache() {
             assert_eq!(initialized.calls, 1);
             assert!(prepared.inclusive_ns > 0 && prepared.alloc_bytes > 0);
             for child in [prepare, init] { assert!(report.edges.iter().any(|edge| edge.caller == load && edge.callee == child && edge.calls == 1)); }
+            assert!(report.edges.iter().any(|edge| edge.caller == init && report.sites[edge.callee].name == "calculate" && edge.calls == 1));
             for phase in ["parse", "check", "lower"] {
                 let (index, site) = report.sites.iter().enumerate().find(|(i, site)| site.kind == "prepare-phase" && site.name == phase && report.edges.iter().any(|edge| edge.caller == prepare && edge.callee == *i)).unwrap();
                 assert_eq!(site.calls, 1, "{index} {phase}");
@@ -2140,6 +2148,9 @@ fn profile_scalar_helper_allocations_do_not_scale_with_calls() {
     let (_, large_caller) = profile_site(&large, "caller");
     assert_eq!(profile_site(&small, "step").1.calls, 1000);
     assert_eq!(profile_site(&large, "step").1.calls, 10000);
+    assert_eq!(profile_site(&small, "step").1.scalar_plan_calls, 1000);
+    assert_eq!(profile_site(&large, "step").1.scalar_plan_calls, 10000);
+    assert_eq!(large_caller.scalar_plan_calls, 0);
     assert!(large_caller.alloc_count <= small_caller.alloc_count + 64,
         "{} allocations for 1000 calls, {} for 10000 calls", small_caller.alloc_count, large_caller.alloc_count);
 }
@@ -2195,6 +2206,8 @@ fn profile_synchronous_external_wait_is_blocked() {
 #[test]
 fn profile_parallel_parent_stage_timing() {
     let report = run_profile_fixture("parent-stages.xsh");
+    let (_, increment) = profile_site(&report, "increment");
+    assert_eq!((increment.calls, increment.scalar_plan_calls), (60, 60));
     assert_eq!(report.stages.len(), 2);
     assert!(!report.unobserved.iter().any(|item| item == "parent-side worker slot cloning"));
     for stage in &report.stages {
@@ -2258,9 +2271,106 @@ fn profile_parallel_rendezvous() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
     assert!(report.complete && report.completeness.dropped == 0);
-    let callback = report.sites.iter().position(|site| site.name == "fp" && site.calls == 2).unwrap_or_else(|| panic!("{:?}", report.sites.iter().map(|s| (&s.name, s.calls)).collect::<Vec<_>>()));
-    assert!(report.edges.iter().any(|edge| edge.callee == callback && edge.calls == 2));
+    let stage = report.sites.iter().position(|site| site.name == "par-map" && site.kind == "core").expect("parallel stage");
+    let callback = report.sites.iter().position(|site| site.name == "touch" && site.kind == "method" && site.calls == 2).unwrap_or_else(|| panic!("{:?}", report.sites.iter().map(|s| (&s.name, s.calls)).collect::<Vec<_>>()));
+    assert!(report.edges.iter().any(|edge| edge.caller == stage && edge.callee == callback && edge.calls == 2));
     assert!(report.completeness.opaque_regions.iter().any(|r| r.kind == "parallel-workers" && r.overlapping && r.count == 2 && r.wall_ns > 0));
+}
+
+#[test]
+fn profile_names_native_operations_at_the_dispatch_site() {
+    let root = cli_tempdir();
+    let script = root.path().join("names.xsh");
+    let report = root.path().join("profile.json");
+    fs::write(&script, r#"let payload = "mango"
+print payload.replace("ma", with: "ta")
+print json.encode(payload)?
+"#).unwrap();
+    let output = Command::new(test_bin!("xsht"))
+        .args(["profile", "--quiet", "--json"]).arg(&report).arg(&script).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"tango\n\"mango\"\n");
+    let observed: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
+    for (name, kind) in [("replace", "method"), ("json.encode", "module")] {
+        let (_, site) = profile_site(&observed, name);
+        assert_eq!((site.kind.as_str(), site.calls), (kind, 1));
+    }
+}
+
+#[test]
+fn profile_resolves_the_project_modules_used_by_the_script() {
+    let root = cli_tempdir();
+    let lib = root.path().join("lib");
+    fs::create_dir(&lib).unwrap();
+    fs::write(root.path().join("xsht-config.ini"), "module_path = lib\n").unwrap();
+    let exported = format!("profile_answer_{}", std::process::id());
+    fs::write(lib.join("choice.xsh"), format!("##! Project values.\n## Returns the configured answer.\nexport pure {exported}() -> Int {{ 42 }}\n")).unwrap();
+    let script = root.path().join("probe.xsh");
+    fs::write(&script, format!("use choice\nprint choice.{exported}()\n")).unwrap();
+    let report = root.path().join("profile.json");
+    let output = Command::new(test_bin!("xsht"))
+        .args(["profile", "--quiet", "--json"]).arg(&report).arg(&script)
+        .env_remove("XSH_MODULE_PATH").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"42\n");
+    let observed: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
+    assert!(observed.complete);
+    assert_eq!(profile_site(&observed, &exported).1.calls, 1);
+}
+
+#[test]
+fn profile_preserves_nonzero_workload_status() {
+    let temp = cli_tempdir();
+    let script = temp.path().join("failure.xsh");
+    let report_path = temp.path().join("profile.json");
+    fs::write(&script, "exit 4\n").unwrap();
+    let output = Command::new(test_bin!("xsht")).args(["profile", "--json"]).arg(&report_path).arg(script).output().unwrap();
+    assert!(!output.status.success());
+    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(report_path).unwrap()).unwrap();
+    assert_eq!(report.execution_status, 4);
+    assert_eq!(report.complete, report.completeness.dropped == 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn profile_reports_folded_flush_failure() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/nested.xsh");
+    let output = Command::new(test_bin!("xsht"))
+        .args(["profile", "--quiet", "--folded", "/dev/full"]).arg(fixture).output().unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("failed to write '/dev/full'"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn profile_reports_json_write_failure_and_preserves_output() {
+    let temp = cli_tempdir();
+    let script = temp.path().join("output.xsh");
+    fs::write(&script, "print 42\n").unwrap();
+    let output = Command::new(test_bin!("xsht"))
+        .args(["profile", "--quiet", "--json", "/dev/full"]).arg(script).output().unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(output.stdout, b"42\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("failed to write '/dev/full'"));
+}
+
+#[test]
+fn profile_quiet_preserves_workload_output_and_reports() {
+    let temp = cli_tempdir();
+    let script = temp.path().join("script.xsh");
+    let json = temp.path().join("profile.json");
+    let folded = temp.path().join("profile.folded");
+    fs::write(&script, "print \"hello\"\nexit 4\n").unwrap();
+    let output = Command::new(test_bin!("xsht")).args(["profile", "--quiet", "--json"]).arg(&json).arg("--folded").arg(&folded).arg(&script).output().unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(output.stdout, b"hello\n");
+    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
+    assert_eq!(report.execution_status, 4);
+    assert!(!fs::read_to_string(&folded).unwrap().is_empty());
+    let output = Command::new(test_bin!("xsht")).args(["profile", "--quiet", "--compare"]).arg(&json).arg(&json).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--quiet"));
 }
 
 #[test]
@@ -2281,7 +2391,128 @@ fn profile_compare_regression_and_self() {
     let output = Command::new(test_bin!("xsht")).args(["profile", "--compare"]).arg(&base).arg(&base).arg("--json").arg(&comparison).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(!String::from_utf8_lossy(&output.stdout).contains("REGRESSED"));
-    assert!(fs::read_to_string(comparison).unwrap().contains("xsht-profile-comparison/1"));
+    let result = xsh::host::json::parse(&fs::read_to_string(&comparison).unwrap()).unwrap();
+    assert_eq!(native_event_text(native_event_field(&result, "outcome")), "clean");
+    assert!(fs::read_to_string(&comparison).unwrap().contains("xsht-profile-comparison/1"));
+}
+
+fn compare_profile_documents(base: &str, new: &str) -> std::process::Output {
+    let temp = cli_tempdir();
+    let before = temp.path().join("base.json");
+    let after = temp.path().join("new.json");
+    fs::write(&before, base).unwrap();
+    fs::write(&after, new).unwrap();
+    Command::new(test_bin!("xsht")).args(["profile", "--compare"]).arg(before).arg(after).output().unwrap()
+}
+
+fn profile_document(metadata: &str, sites: &str) -> String {
+    format!(r#"{{"format":"xsht-profile/1","execution_status":0,{metadata},"sites":[{sites}]}}"#)
+}
+
+#[test]
+fn profile_compare_rejects_unusable_collection_metadata() {
+    let site = r#"{"kind":"pure","name":"f","file":"a.xsh","definition_span":{"start":10},"calls":1,"inclusive_ns":1000,"exclusive_ns":1000}"#;
+    let valid = profile_document(r#""complete":true,"completeness":{"mode":"attribution","dropped":0,"overhead_ns_per_hook":1}"#, site);
+    for metadata in [
+        r#""complete":false,"completeness":{"mode":"attribution","dropped":0,"overhead_ns_per_hook":1}"#,
+        r#""complete":true,"completeness":{"mode":"attribution","dropped":1,"overhead_ns_per_hook":1}"#,
+        r#""complete":true,"completeness":{"mode":"attribution","dropped":0,"omitted_path_calls":1,"overhead_ns_per_hook":1}"#,
+        r#""complete":true,"completeness":{"mode":"sampling","dropped":0,"overhead_ns_per_hook":1}"#,
+        r#""completeness":{"overhead_ns_per_hook":1}"#,
+    ] {
+        let output = compare_profile_documents(&valid, &profile_document(metadata, site));
+        assert_eq!(output.status.code(), Some(3), "{} {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("inconclusive"));
+    }
+    let unsupported = valid.replace("\"mode\":\"attribution\"", "\"mode\":\"sampling\"");
+    let output = compare_profile_documents(&unsupported, &unsupported);
+    assert_eq!(output.status.code(), Some(3), "{}", String::from_utf8_lossy(&output.stdout));
+    let temp = cli_tempdir();
+    let input = temp.path().join("missing.json");
+    let comparison = temp.path().join("comparison.json");
+    fs::write(&input, &unsupported).unwrap();
+    let output = Command::new(test_bin!("xsht")).args(["profile", "--compare"]).arg(&input).arg(&input).arg("--json").arg(&comparison).output().unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    let result = xsh::host::json::parse(&fs::read_to_string(&comparison).unwrap()).unwrap();
+    assert_eq!(native_event_text(native_event_field(&result, "outcome")), "inconclusive");
+    assert!(!native_event_field(&result, "reasons").as_seq().unwrap().is_empty());
+    let different_status = valid.replace("\"execution_status\":0", "\"execution_status\":1");
+    let output = compare_profile_documents(&valid, &different_status);
+    assert_eq!(output.status.code(), Some(3), "{}", String::from_utf8_lossy(&output.stdout));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("workload exit statuses differ"));
+    let missing_status = valid.replace("\"execution_status\":0,", "");
+    let output = compare_profile_documents(&valid, &missing_status);
+    assert_eq!(output.status.code(), Some(3), "{}", String::from_utf8_lossy(&output.stdout));
+    let missing_sites = r#"{"format":"xsht-profile/1","execution_status":0,"complete":true,"completeness":{"mode":"attribution","dropped":0,"overhead_ns_per_hook":1}}"#;
+    let output = compare_profile_documents(&valid, missing_sites);
+    assert_eq!(output.status.code(), Some(3), "{} {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("inconclusive"));
+}
+
+#[test]
+fn profile_compare_matches_unique_definitions_after_offset_shift() {
+    let metadata = r#""complete":true,"completeness":{"mode":"attribution","dropped":0,"overhead_ns_per_hook":1}"#;
+    let base = r#"{"kind":"pure","name":"f","file":"a.xsh","definition_span":{"start":10},"calls":1,"inclusive_ns":1000,"exclusive_ns":1000}"#;
+    let new = r#"{"kind":"pure","name":"f","file":"a.xsh","definition_span":{"start":90},"calls":1,"inclusive_ns":2000,"exclusive_ns":2000}"#;
+    let output = compare_profile_documents(&profile_document(metadata, base), &profile_document(metadata, new));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(text.contains("f a.xsh matched REGRESSED"), "{text}");
+}
+
+#[test]
+fn profile_compare_reports_ambiguous_and_material_unmatched_work() {
+    let metadata = r#""complete":true,"completeness":{"mode":"attribution","dropped":0,"overhead_ns_per_hook":1}"#;
+    let site = |name: &str, offset: u64, time: u64| format!(r#"{{"kind":"pure","name":"{name}","file":"a.xsh","definition_span":{{"start":{offset}}},"calls":1,"inclusive_ns":{time},"exclusive_ns":{time}}}"#);
+    let old = format!("{},{}", site("f", 10, 500), site("f", 20, 500));
+    let output = compare_profile_documents(&profile_document(metadata, &old), &profile_document(metadata, &old));
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stdout));
+    let new = format!("{},{}", site("f", 20, 500), site("f", 30, 500));
+    let output = compare_profile_documents(&profile_document(metadata, &old), &profile_document(metadata, &new));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(3), "{text}");
+    assert!(text.contains("ambiguous"), "{text}");
+    let old = format!("{},{}", site("same", 1, 900), site("removed", 2, 100));
+    let new = site("same", 1, 900);
+    let output = compare_profile_documents(&profile_document(metadata, &old), &profile_document(metadata, &new));
+    assert_eq!(output.status.code(), Some(3), "{}", String::from_utf8_lossy(&output.stdout));
+    let old = format!("{},{}", site("same", 1, 901), site("removed", 2, 99));
+    let new = site("same", 1, 901);
+    let output = compare_profile_documents(&profile_document(metadata, &old), &profile_document(metadata, &new));
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stdout));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("removed"));
+    let output = compare_profile_documents(&profile_document(metadata, ""), &profile_document(metadata, &new));
+    assert_eq!(output.status.code(), Some(3), "{}", String::from_utf8_lossy(&output.stdout));
+    let old = site("old", 10, 1000);
+    let new = site("new", 10, 1000);
+    let output = compare_profile_documents(&profile_document(metadata, &old), &profile_document(metadata, &new));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(3), "{text}");
+    assert!(text.contains("added") && text.contains("removed"), "{text}");
+}
+
+#[test]
+fn profile_path_limit_preserves_execution_and_marks_the_report_incomplete() {
+    let temp = cli_tempdir();
+    let script = temp.path().join("branch.xsh");
+    fs::write(&script, "pure branch(n: Int) -> Int {
+  if n == 0 { 1 } else { branch(n - 1) + branch(n - 1) }
+}
+print branch(15)
+").unwrap();
+    let json = temp.path().join("report.json");
+    let output = Command::new(test_bin!("xsht"))
+        .args(["profile", "--quiet", "--json"]).arg(&json).arg(&script).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"32768\n");
+    let report: ProfileTestReport = deser_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
+    assert!(!report.complete);
+    assert_eq!(report.completeness.omitted_path_calls, 32768);
+    assert_eq!(report.completeness.dropped, report.completeness.omitted_path_calls);
+    assert_eq!(report.sites.iter().map(|site| site.calls).sum::<u64>(), 65536);
+    let compared = Command::new(test_bin!("xsht"))
+        .args(["profile", "--compare"]).arg(&json).arg(&json).output().unwrap();
+    assert_eq!(compared.status.code(), Some(3));
 }
 
 #[test]

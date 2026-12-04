@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-from fixtures import digest, snapshot
+from fixtures import digest, matches_expected, snapshot
 
 HERE = Path(__file__).resolve().parent
 WORKLOADS = ("startup", "spawn", "pipeline", "directory", "json")
@@ -31,10 +31,11 @@ class ProcessCleanupUnresolved(RuntimeError):
         self.child_status = child_status
 
 
-def argv_for(tool, workload, fixtures, xsh):
-    folder, extension = {"xsh": ("xsh", "xsh"), "dash": ("posix", "sh"), "bash": ("posix", "sh"), "nushell": ("nushell", "nu"), "ysh": ("ysh", "ysh"), "elvish": ("elvish", "elv"), "python": ("python", "py")}[tool]
+def argv_for(tool, workload, fixtures, xsh, bun=None):
+    folder, extension = {"xsh": ("xsh", "xsh"), "dash": ("posix", "sh"), "bash": ("posix", "sh"), "nushell": ("nushell", "nu"), "ysh": ("ysh", "ysh"), "elvish": ("elvish", "elv"), "python": ("python", "py"), "bun": ("bun", "js")}[tool]
     options = {"bash": ["--noprofile", "--norc"], "nushell": ["--no-config-file"], "elvish": ["-norc"], "python": ["-I"]}.get(tool, [])
-    argv = [str(xsh) if tool == "xsh" else BINARIES[tool], *options, str(HERE / folder / f"{workload}.{extension}")]
+    executable = str(xsh) if tool == "xsh" else str(bun) if tool == "bun" else BINARIES[tool]
+    argv = [executable, *options, str(HERE / folder / f"{workload}.{extension}")]
     if workload != "startup":
         if tool == "xsh":
             argv.append("--")
@@ -46,7 +47,7 @@ def argv_for(tool, workload, fixtures, xsh):
 
 def order_for(round_index, sample_index, tools=TOOLS):
     # Cyclic rotations distribute position; reversals distribute adjacent pairs.
-    offset = (round_index + sample_index) % len(tools)
+    offset = (round_index + sample_index // 2) % len(tools)
     order = list(tools[offset:] + tools[:offset])
     return order[::-1] if (round_index + sample_index) % 2 else order
 
@@ -56,6 +57,26 @@ def summarize_samples(samples, tool, workload):
     median = statistics.median(values)
     rounds = [[row["wall_ns"] for row in samples if row["tool"] == tool and row["workload"] == workload and row["round"] == index] for index in sorted({row["round"] for row in samples})]
     return {"samples": len(values), "median_ns": median, "mad_ns": statistics.median(abs(value - median) for value in values), "round_medians_ns": [statistics.median(round_values) for round_values in rounds]}
+
+
+def collect_rss(tools, workloads, record, report, write_report):
+    for workload in workloads:
+        for sample_index in range(3):
+            for tool in order_for(0, sample_index, tools):
+                observation = record(tool, workload, rss=True)
+                observation["sample"] = sample_index
+                report["rss_samples"].append(observation)
+                if not observation["equal"] or observation["max_rss_bytes"] is None:
+                    write_report()
+                    raise ValueError(f"RSS parity failed: {tool}/{workload}")
+                del observation["stdout_base64"]
+            write_report()
+    report["method"]["rss"] = "three dedicated fresh processes per tool and workload; /usr/bin/time child wait4 peak; not aggregate process-tree RSS"
+    for workload in workloads:
+        for tool in tools:
+            values = [row["max_rss_bytes"] for row in report["rss_samples"] if row["tool"] == tool and row["workload"] == workload]
+            report["summary"][f"{tool}/{workload}"]["rss_median_bytes"] = statistics.median(values)
+            report["summary"][f"{tool}/{workload}"]["rss_range_bytes"] = [min(values), max(values)]
 
 
 def host_allowed_cpus():
@@ -250,7 +271,9 @@ def invoke(argv, cwd, environment, timeout, measured=False, useful_prefix=None, 
 
 
 def equivalent(observation, expected):
-    return observation["status"] == 0 and not observation["timed_out"] and base64.b64decode(observation["stdout_base64"]) == expected and observation["stderr_base64"] == "" and not observation["effects"]
+    return matches_expected(status=observation["status"], timed_out=observation["timed_out"],
+                            stdout=base64.b64decode(observation["stdout_base64"]), stderr=observation["stderr_base64"],
+                            effects=observation["effects"], expected=expected)
 
 
 def validate_fixtures(root):
@@ -265,15 +288,43 @@ def validate_fixtures(root):
     return digest(root / "manifest.json")
 
 
-def identities(xsh, lock, source_commit):
+def validate_measure_workloads(bun, measure, workloads):
+    if bun is not None and measure and workloads and set(workloads) != set(WORKLOADS):
+        raise ValueError("Bun measurement requires parity for all workloads")
+
+
+def selected_tools(bun, bun_sha256, requested=None):
+    if (bun is None) != (bun_sha256 is None):
+        raise ValueError("--bun and --bun-sha256 must be supplied together")
+    available = (*TOOLS, "bun") if bun is not None else TOOLS
+    if bun is not None:
+        if not re.fullmatch(r"[0-9a-f]{64}", bun_sha256) or not bun.is_file() or not os.access(bun, os.X_OK):
+            raise ValueError("Bun executable or digest is invalid")
+        if digest(bun) != bun_sha256:
+            raise ValueError("Bun executable digest differs from --bun-sha256")
+    if requested is None:
+        return available
+    if len(requested) != len(set(requested)):
+        raise ValueError("a comparator was repeated")
+    if any(tool not in available for tool in requested):
+        raise ValueError("selected comparator is unavailable")
+    if bun is not None and not {"xsh", "bun"}.issubset(requested):
+        raise ValueError("Bun comparison requires XSH and Bun")
+    return tuple(requested)
+
+
+def identities(xsh, lock, source_commit, tools=TOOLS, bun=None):
     queries = {"bash": [BINARIES["bash"], "--version"], "python": [BINARIES["python"], "--version"], "nushell": [BINARIES["nushell"], "--version"], "ysh": [BINARIES["ysh"], "--version"], "elvish": [BINARIES["elvish"], "-version"]}
     result = {}
-    for tool in TOOLS:
-        binary = xsh if tool == "xsh" else Path(BINARIES[tool])
+    if bun is not None:
+        queries["bun"] = [str(bun), "--version"]
+    for tool in tools:
+        binary = xsh if tool == "xsh" else bun if tool == "bun" else Path(BINARIES[tool])
         version = subprocess.check_output(queries[tool], text=True, timeout=15).strip() if tool in queries else None
-        if version and not re.search(r"(?<![\d.])" + re.escape(lock["versions"][tool]) + r"(?![\d.])", version):
+        if tool != "bun" and version and not re.search(r"(?<![\d.])" + re.escape(lock["versions"][tool]) + r"(?![\d.])", version):
             raise ValueError(f"{tool} version differs from lock: {version}")
-        result[tool] = {"executable": str(binary), "resolved_executable": str(binary.resolve()), "sha256": digest(binary), "version_output": version, "source_version": source_commit if tool == "xsh" else lock["versions"][tool]}
+        source_version = source_commit if tool == "xsh" else version if tool == "bun" else lock["versions"][tool]
+        result[tool] = {"executable": str(binary), "resolved_executable": str(binary.resolve()), "sha256": digest(binary), "version_output": version, "source_version": source_version}
     return result
 
 
@@ -281,6 +332,7 @@ def inside(args):
     if not Path("/.dockerenv").exists() or not args.image_id or not args.base_image:
         raise ValueError("workloads must run inside the explicitly identified test image overlay")
     global WORKLOADS
+    validate_measure_workloads(args.bun, args.measure, args.workload)
     WORKLOADS = tuple(args.workload or WORKLOADS)
     lock = json.loads((HERE / "versions.lock.json").read_text())
     architecture = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
@@ -294,7 +346,8 @@ def inside(args):
     container_resources = validate_container_resources(cpu_id, args.memory_bytes, sorted(os.sched_getaffinity(0)), cgroup_memory_limit(), cgroup_memory_swap_limit())
     fixture_hash = validate_fixtures(args.fixtures)
     args.scratch.mkdir(parents=True, exist_ok=True)
-    identities_record = identities(args.xsh, lock, args.source_commit)
+    tools = selected_tools(args.bun, args.bun_sha256, args.tool)
+    identities_record = identities(args.xsh, lock, args.source_commit, tools, args.bun)
     report = {
         "schema": 1,
         "mode": "measure" if args.measure else "parity",
@@ -316,20 +369,21 @@ def inside(args):
         "tools": identities_record,
         "scripts": {
             str(path.relative_to(HERE)): digest(path)
-            for folder in ("xsh", "posix", "nushell", "ysh", "elvish", "python")
+            for folder in ("xsh", "posix", "nushell", "ysh", "elvish", "python", "bun")
             for path in sorted((HERE / folder).glob("*")) if path.is_file()
         },
         "external_helpers": {
             path: digest(Path(path))
-            for path in ("/usr/bin/printf", "/usr/bin/awk", "/usr/bin/find", "/usr/bin/sort", "/usr/bin/python3", "/bin/rm")
+            for path in ("/usr/bin/printf", "/usr/bin/awk", "/usr/bin/find", "/usr/bin/sort", "/usr/bin/python3", "/usr/bin/time", "/bin/rm")
         },
         "parity": [],
         "samples": [],
+        "rss_samples": [],
         "summary": {},
     }
     environments = {}
     directories = {}
-    for tool in TOOLS:
+    for tool in tools:
         for workload in WORKLOADS:
             key = (tool, workload)
             directory = args.scratch / f"{tool}-{workload}"
@@ -341,11 +395,24 @@ def inside(args):
     report["environment"] = {f"{tool}/{workload}": value for (tool, workload), value in environments.items()}
     expected = {workload: (args.fixtures / "expected" / workload).read_bytes() for workload in WORKLOADS}
 
-    def record(tool, workload, measured=False):
+    def record(tool, workload, measured=False, rss=False):
         key = (tool, workload)
-        argv = argv_for(tool, workload, args.fixtures, args.xsh)
-        observation = invoke(argv, directories[key], environments[key], args.timeout, measured=measured, useful_prefix=expected[workload].splitlines(keepends=True)[0])
-        observation.update({"tool": tool, "workload": workload, "argv": argv, "equal": equivalent(observation, expected[workload])})
+        argv = argv_for(tool, workload, args.fixtures, args.xsh, args.bun)
+        peak = []
+        report_path = directories[key] / "tmp" / "rss-kib"
+        def collect_peak():
+            try:
+                peak.append(int(report_path.read_text().strip()) * 1024)
+            finally:
+                report_path.unlink(missing_ok=True)
+        command = ["/usr/bin/time", "-f", "%M", "-o", str(report_path), *argv] if rss else argv
+        observation = invoke(command, directories[key], environments[key], args.timeout, measured=measured,
+                             useful_prefix=expected[workload].splitlines(keepends=True)[0],
+                             on_cleanup_verified=collect_peak if rss else None)
+        if rss:
+            observation["max_rss_bytes"] = peak[0]
+            observation["resource_scope"] = "time_wait4_child_peak"
+        observation.update({"tool": tool, "workload": workload, "argv": command, "equal": equivalent(observation, expected[workload])})
         observation["failure_count"] = int(not observation["equal"])
         return observation
 
@@ -354,7 +421,7 @@ def inside(args):
 
     try:
         for workload in WORKLOADS:
-            for tool in TOOLS:
+            for tool in tools:
                 observation = record(tool, workload)
                 report["parity"].append(observation)
                 write_report()
@@ -363,12 +430,12 @@ def inside(args):
         report["method"] = {"rounds": args.rounds, "samples_per_tool_per_round": args.samples or 30, "startup_samples_per_tool_per_round": args.samples or 60, "filesystem": "warm", "process": "fresh", "timing": "serialized wall clock including process creation, script loading/checking, helpers, stdout/stderr capture", "first_useful_stdout": "first complete expected stdout line observed on the host pipe; not first byte", "order": "cyclic rotation with alternating reversal; offsets include round index", "warmups_per_tool_workload": 1}
         if args.measure:
             for workload in WORKLOADS:
-                for tool in TOOLS:
+                for tool in tools:
                     if not record(tool, workload)["equal"]:
                         raise ValueError(f"warmup parity failed: {tool}/{workload}")
                 for round_index in range(args.rounds):
                     for sample_index in range(args.samples or (60 if workload == "startup" else 30)):
-                        order = order_for(round_index, sample_index)
+                        order = order_for(round_index, sample_index, tools)
                         for position, tool in enumerate(order):
                             observation = record(tool, workload, measured=True)
                             observation.update({"round": round_index, "sample": sample_index, "position": position, "order": order})
@@ -381,8 +448,9 @@ def inside(args):
                                 write_report()
                                 raise ValueError(f"sample parity failed: {tool}/{workload}")
                         write_report()
-                for tool in TOOLS:
+                for tool in tools:
                     report["summary"][f"{tool}/{workload}"] = summarize_samples(report["samples"], tool, workload)
+            collect_rss(tools, WORKLOADS, record, report, write_report)
         if validate_fixtures(args.fixtures) != fixture_hash:
             raise ValueError("fixtures changed during the run")
         report["complete"] = True
@@ -399,6 +467,8 @@ def host(args):
     for path in (args.output, args.scratch):
         if Path("/tmp") == path.resolve() or Path("/tmp") in path.resolve().parents:
             raise ValueError("results and scratch must live on disk outside /tmp")
+    selected_tools(args.bun, args.bun_sha256, args.tool)
+    validate_measure_workloads(args.bun, args.measure, args.workload)
     args.source_dirty = "dirty" if subprocess.check_output(["git", "status", "--porcelain"], cwd=HERE, text=True).strip() else "clean"
     image_info = json.loads(subprocess.check_output(["docker", "image", "inspect", args.image]))[0]
     image_id = image_info["Id"]
@@ -412,8 +482,14 @@ def host(args):
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.scratch.mkdir(parents=True, exist_ok=False)
     command = ["docker", "run", "--rm", "--init", "--network", "none", "--read-only", "--platform", "linux/" + image_info["Architecture"], "--cpuset-cpus", str(cpu_id), "--memory", str(MEMORY_LIMIT_BYTES), "--memory-swap", str(MEMORY_LIMIT_BYTES), "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{HERE}:/suite:ro", "-v", f"{args.xsh.resolve()}:/bench/xsh:ro", "-v", f"{args.fixtures.resolve()}:/fixtures:ro", "-v", f"{args.output.parent.resolve()}:/results", "-v", f"{args.scratch.resolve()}:/scratch", "-w", "/suite"]
+    if args.bun is not None:
+        command += ["-v", f"{args.bun.resolve()}:/bench/bun:ro"]
     command += [image_id, "/usr/bin/python3", "-B", "/suite/run.py", "--inside", "--xsh", "/bench/xsh", "--fixtures", "/fixtures", "--output", "/results/" + args.output.name, "--scratch", "/scratch/run", "--image-id", image_id, "--base-image", base_image, "--source-commit", args.source_commit, "--timeout", str(args.timeout), "--cpuset-cpus", str(cpu_id), "--host-cpus-allowed", ",".join(str(cpu) for cpu in available_cpus), "--memory-bytes", str(MEMORY_LIMIT_BYTES)]
     command += ["--rounds", str(args.rounds), "--source-dirty", args.source_dirty]
+    if args.bun is not None:
+        command += ["--bun", "/bench/bun", "--bun-sha256", args.bun_sha256]
+    for tool in args.tool or []:
+        command += ["--tool", tool]
     if args.samples:
         command += ["--samples", str(args.samples)]
     for workload in args.workload or []:
@@ -430,6 +506,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image")
     parser.add_argument("--xsh", type=Path)
+    parser.add_argument("--bun", type=Path, help="include this Bun executable in the comparison")
+    parser.add_argument("--bun-sha256", help="expected SHA-256 of the selected Bun executable")
+    parser.add_argument("--tool", action="append", choices=(*TOOLS, "bun"), help="select a comparator; repeat to select more")
     parser.add_argument("--fixtures", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--scratch", type=Path)

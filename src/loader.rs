@@ -7,7 +7,7 @@ use crate::sema::check::{
 use crate::source::{SourceId, SourceMap, Span};
 use crate::symbol::{Name, QualifiedName};
 use crate::syntax::arena::{
-    ArenaBindingTargetKind, ArenaProgram, ArenaProgramBuilder, ArenaRange, ArenaStmtKind, StmtId, UseStmtId,
+    ArenaBindingTargetKind, ArenaProgram, ArenaProgramBuilder, ArenaRange, ArenaStmtKind, CliEntryProjection, StmtId, UseStmtId,
 };
 use crate::syntax::cst::{LazyCst, SyntaxTree};
 
@@ -84,6 +84,24 @@ pub struct CompactModuleGraph {
     exported_top_level_bindings: BTreeSet<Name>,
     diagnostics: Vec<Diagnostic>,
     source_order: Vec<(SourceId, String)>,
+}
+
+/// Either checked declarations or their published module graph can supply the
+/// immutable schemes that lowering uses for qualified calls.
+pub(crate) trait QualifiedFunctionSchemes {
+    fn qualified_schemes(&self) -> &BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>>;
+}
+
+impl QualifiedFunctionSchemes for CompactModuleGraph {
+    fn qualified_schemes(&self) -> &BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>> {
+        &self.qualified_schemes
+    }
+}
+
+impl QualifiedFunctionSchemes for CompactDeclOutput {
+    fn qualified_schemes(&self) -> &BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>> {
+        &self.function_schemes
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -247,12 +265,6 @@ impl CompactModuleGraph {
 
     pub fn qualified_streams(&self) -> &BTreeMap<QualifiedName, CompactFunctionSig> {
         &self.qualified_streams
-    }
-
-    pub(crate) fn qualified_schemes(
-        &self,
-    ) -> &BTreeMap<QualifiedName, Arc<crate::sema::schemes::TypeScheme>> {
-        &self.qualified_schemes
     }
 
     pub fn qualified_error_families(&self) -> &BTreeMap<QualifiedName, ErrorFamilyInfo> {
@@ -678,8 +690,34 @@ pub fn parse_load_entry_source_arena_only_with_overrides(
     module_roots: Vec<PathBuf>,
     linkage: StdlibLinkage,
     source_overrides: Vec<(String, Vec<u8>)>,
-    mut cancellation_requested: impl FnMut() -> bool,
+    cancellation_requested: impl FnMut() -> bool,
 ) -> Result<(SourceMap, ArenaParseOutput), LoadCancelled> {
+    load_entry_source(file, entry_source, module_roots, linkage, source_overrides, EntryScope::Complete, cancellation_requested)
+        .map(|(sources, parsed, _)| (sources, parsed))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum EntryScope {
+    Complete,
+    Cli(CliEntryProjection),
+}
+
+pub(crate) fn load_entry_for_run(
+    file: &str, entry_source: EntrySource, roots: Vec<PathBuf>, requested: EntryScope,
+) -> (SourceMap, ArenaParseOutput, EntryScope) {
+    load_entry_source(file, entry_source, roots, StdlibLinkage::Prepare, Vec::new(), requested, || false)
+        .expect("unconditional entry loading cannot be cancelled")
+}
+
+fn load_entry_source(
+    file: &str,
+    entry_source: EntrySource,
+    module_roots: Vec<PathBuf>,
+    linkage: StdlibLinkage,
+    source_overrides: Vec<(String, Vec<u8>)>,
+    requested: EntryScope,
+    mut cancellation_requested: impl FnMut() -> bool,
+) -> Result<(SourceMap, ArenaParseOutput, EntryScope), LoadCancelled> {
     check_load_cancellation(&mut cancellation_requested)?;
     let EntrySource {
         mut sources,
@@ -694,6 +732,7 @@ pub fn parse_load_entry_source_arena_only_with_overrides(
                 cst: LazyCst::empty(source_id),
                 diagnostics,
             },
+            EntryScope::Complete,
         ));
     }
     let text = sources
@@ -706,7 +745,23 @@ pub fn parse_load_entry_source_arena_only_with_overrides(
     check_load_cancellation(&mut cancellation_requested)?;
     let cst = root.cst;
     let mut diagnostics = root.diagnostics;
-    let root_statements = root.statements;
+    let mut root_statements = root.statements;
+    let mut scope = EntryScope::Complete;
+    if diagnostics.is_empty()
+        && let EntryScope::Cli(projection) = requested
+        && let Some(statements) = builder.project_cli_entry(root_statements, text, projection)
+    {
+        match projection {
+            CliEntryProjection::DeclaredHelp | CliEntryProjection::Interface => {
+                let arena = builder.finish_with_statements(statements);
+                return Ok((sources, ArenaParseOutput { arena, cst, diagnostics }, requested));
+            }
+            CliEntryProjection::Command(_) => {
+                root_statements = statements;
+                scope = requested;
+            }
+        }
+    }
     let mut loaded = FxHashSet::default();
     if diagnostics.is_empty() {
         let mut loader = ModuleLoader::new(&mut sources, &mut builder);
@@ -731,6 +786,7 @@ pub fn parse_load_entry_source_arena_only_with_overrides(
             cst,
             diagnostics,
         },
+        scope,
     ))
 }
 
@@ -758,18 +814,33 @@ pub(crate) struct WorkspaceStale;
 
 impl DynamicLoadWorkspace {
     pub(crate) fn load_entry(&mut self, file: &str, bytes: Vec<u8>, roots: &[PathBuf]) -> Result<WorkspaceLoad, WorkspaceStale> {
-        let (entry_id, mut diagnostics) = add_source_bytes(&mut self.sources, file, bytes);
-        let mut builder = ArenaProgramBuilder::resume(self.program.clone());
-        let text = self.sources.get(entry_id).expect("entry source exists").text();
-        let root = Parser::parse_source_into_arena_builder(entry_id, text, &mut builder);
+        let mut sources = self.sources.clone();
+        let (entry_id, mut diagnostics) = add_source_bytes(&mut sources, file, bytes);
+        let text = sources.get(entry_id).expect("entry source exists").text();
+        let symbols = self.program.symbol_owner().clone();
+        let (mut builder, root, needs_workspace) = symbols.with_current(|| {
+            let parser = Parser::from_source(entry_id, text, symbols.clone());
+            let needs_workspace = parser.may_import_modules();
+            let mut builder = if needs_workspace {
+                ArenaProgramBuilder::resume(self.program.clone())
+            } else {
+                ArenaProgramBuilder::with_token_capacity_and_symbols(0, symbols.clone())
+            };
+            let root = parser.parse_into_arena_builder(&mut builder);
+            (builder, root, needs_workspace)
+        });
         diagnostics.extend(root.diagnostics);
+        if !needs_workspace {
+            let arena = builder.finish_with_statements(root.statements);
+            return Ok(WorkspaceLoad { sources, parsed: ArenaParseOutput { arena, cst: root.cst, diagnostics }, entry_id, records: Default::default() });
+        }
         let mut loaded = FxHashSet::default();
         let mut stale = false;
         let mut selected = FxHashMap::default();
         let mut parsed_new_module = false;
         if diagnostics.is_empty() {
             let known_modules = self.modules.len();
-            let mut loader = ModuleLoader::new(&mut self.sources, &mut builder);
+            let mut loader = ModuleLoader::new(&mut sources, &mut builder);
             loader.workspace_modules = Some(std::mem::take(&mut self.modules));
             let imports = loader.load_imports(&entry_import_path(Path::new(file)), root.statements, roots);
             stale = loader.workspace_stale;
@@ -786,10 +857,12 @@ impl DynamicLoadWorkspace {
         if stale { return Err(WorkspaceStale); }
         let mut arena = builder.finish_with_statements(root.statements);
         if parsed_new_module {
+            self.records.retain_arena_prefix(&arena);
             self.program = arena.clone();
+            self.sources = sources.clone();
         }
         arena.modules.retain(|module| module.internal || selected.get(&module.key) == Some(&module.statements));
-        Ok(WorkspaceLoad { sources: self.sources.clone(), parsed: ArenaParseOutput { arena, cst: root.cst, diagnostics }, entry_id, records: self.records.clone() })
+        Ok(WorkspaceLoad { sources, parsed: ArenaParseOutput { arena, cst: root.cst, diagnostics }, entry_id, records: self.records.clone() })
     }
 }
 
@@ -1536,8 +1609,34 @@ mod tests {
         assert_eq!(range, b.parsed.arena.modules[0].statements);
         assert_eq!(original, b.parsed.arena.arena.stmt_ids(range).collect::<Vec<_>>());
         assert_eq!(a.parsed.arena.arena.stmt(original[0]), b.parsed.arena.arena.stmt(original[0]));
+        let c = workspace.load_entry("third.xsh", b"use shared\n".to_vec(), &[]).ok().unwrap();
+        assert!(c.sources.get(b.entry_id).is_none());
+        assert_eq!(b.sources.get(b.entry_id).unwrap().text(), "use shared\n");
+        assert!(std::ptr::eq(
+            a.sources.get(module.source_id).unwrap().text(),
+            c.sources.get(module.source_id).unwrap().text(),
+        ));
         fs::write(&shared, "export const value = 2\n").unwrap();
         assert!(workspace.load_entry(first.to_str().unwrap(), b"use shared\n".to_vec(), &[]).is_err());
+    }
+
+    #[test]
+    fn dynamic_entry_without_imports_has_only_its_own_arena_rows() {
+        let root = tempfile::TempDir::new().unwrap();
+        fs::write(root.path().join("common.xsh"), "export const n = [1, 2, 3]\n").unwrap();
+        let entry = root.path().join("entry.xsh");
+        let mut workspace = DynamicLoadWorkspace::default();
+        let first = workspace.load_entry(entry.to_str().unwrap(), b"use common\n".to_vec(), &[]).ok().unwrap();
+        assert!(!first.parsed.arena.modules.is_empty());
+        let standalone = workspace.load_entry(entry.to_str().unwrap(), b"# use common\nlet name = \"use common\"\n".to_vec(), &[]).ok().unwrap();
+        assert!(standalone.parsed.diagnostics.is_empty());
+        let arena = &standalone.parsed.arena.arena;
+        assert!(!arena.expr_tags.is_empty());
+        for index in 0..arena.expr_tags.len() {
+            assert_eq!(arena.expr_span(crate::syntax::arena::ExprId::from_index(index)).source_id, standalone.entry_id);
+        }
+        let again = workspace.load_entry(entry.to_str().unwrap(), b"use common\n".to_vec(), &[]).ok().unwrap();
+        assert_eq!(first.parsed.arena.modules[0].source_id, again.parsed.arena.modules[0].source_id);
     }
 
     #[test]

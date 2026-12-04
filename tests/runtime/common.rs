@@ -2,6 +2,7 @@
 
 pub(crate) use std::collections::BTreeMap;
 pub(crate) use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Seek;
 pub(crate) use std::os::unix::ffi::{OsStrExt, OsStringExt};
 pub(crate) use std::path::{Path, PathBuf};
 pub(crate) use std::process::{Child, Command, Stdio};
@@ -123,10 +124,14 @@ pub(crate) fn run_cancelable_temp_script<const N: usize>(
     signal: i32,
 ) -> std::process::Output {
     let path = write_temp_script(name, source);
+    // The child must be able to write its final trace while the parent
+    // still waits for cancellation. The trace can exceed a pipe buffer.
+    let mut stdout_file = tempfile::tempfile().expect("create stdout capture");
+    let mut stderr_file = tempfile::tempfile().expect("create stderr capture");
     let mut command = command_for_script_with_leading_args(&path, &leading_args);
     let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::from(stdout_file.try_clone().expect("share stdout capture")))
+        .stderr(Stdio::from(stderr_file.try_clone().expect("share stderr capture")))
         .spawn()
         .expect("spawn script");
 
@@ -138,18 +143,10 @@ pub(crate) fn run_cancelable_temp_script<const N: usize>(
 
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    child
-        .stdout
-        .take()
-        .expect("child stdout")
-        .read_to_end(&mut stdout)
-        .expect("read child stdout");
-    child
-        .stderr
-        .take()
-        .expect("child stderr")
-        .read_to_end(&mut stderr)
-        .expect("read child stderr");
+    stdout_file.rewind().expect("rewind stdout capture");
+    stderr_file.rewind().expect("rewind stderr capture");
+    stdout_file.read_to_end(&mut stdout).expect("read child stdout");
+    stderr_file.read_to_end(&mut stderr).expect("read child stderr");
 
     let _ = std::fs::remove_file(path);
     std::process::Output {

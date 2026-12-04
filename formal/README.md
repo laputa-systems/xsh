@@ -221,7 +221,111 @@ extraction, agreement with the Rust predicate decision, source effect
 instantiation, inference integration and execution correspondence remain open.
 `EFF-LATTICE` proves the finite effect-set lattice and exact `io` implication
 closure for the Lean model only; it does not prove Rust extraction, diagnostics
-or runtime effects. The other universal effect obligations remain planned.
+or runtime effects. The recursive summary solver is described below.
+
+[`Effects/InPlace.lean`](Xsh/Effects/InPlace.lean) initializes each declaration
+with its direct effects and propagates one call edge at a time into the current
+state. For any finite graph, complete passes reach the synchronous solver's
+least solution by its existing iteration bound. Each pass may visit
+declarations in a different order or revisit an edge. A complete pass that
+changes no fact already has the least solution. The facts include finite
+effects and the presence of an unknown dependency.
+
+[`Effects/DiagnosticChain.lean`](Xsh/Effects/DiagnosticChain.lean) tracks the
+names reported for an unknown dependency. Each internal summary edge prepends
+its callee's name. Given direct diagnostic chains, complete edge passes select
+the shortest reachable chain and break equal-length ties lexicographically.
+Every selected chain comes from a route in the graph. After at most one pass
+per declaration the answer is independent of visit order, and an earlier
+unchanged pass already has that answer. Chain presence agrees with the finite
+solver’s unknown bit when the direct seeds agree and contract-reading edges
+point to declarations with explicit contracts. Rust graph construction, external
+summaries, symbolic specialization and diagnostic rendering remain open.
+
+[`Effects/Specialization.lean`](Xsh/Effects/Specialization.lean) checks one
+call edge with symbolic effect arguments. Each nonempty parameter mask requires
+a successful lookup. An explicitly unknown argument contributes a diagnostic
+while the callee's direct effects and its other known arguments still
+contribute effects. Folding the arguments in any complete order gives the same
+known coefficients and diagnostic, including repeated visits. Error capture
+removes only the error effect. An internal call prepends the callee's name to
+the diagnostic, and an external call preserves its chain.
+
+[`Effects/RecursiveSymbolic.lean`](Xsh/Effects/RecursiveSymbolic.lean)
+propagates the known effects of recursive calls across declaration-specific
+parameter scopes. Its graph also accepts fixed external summaries and explicit
+declared contracts. A complete pass visits each call at least once. Any
+sequence of complete passes reaches the least closed set of direct effects
+and parameter masks by a finite bound, regardless of visit order. An earlier
+unchanged pass gives the same solution. The proof covers these known
+contributions even when a call has unknown arguments.
+
+[`Effects/JointSolver.lean`](Xsh/Effects/JointSolver.lean) closes `EFF-SOLVE`
+for the mathematical inference problem. Its inputs are a finite call graph,
+direct effects and unknown reasons, declaration-specific parameter scopes, and
+a checked substitution for each edge. The least solution satisfies independent
+rules for direct and inherited effects, parameter masks, captured errors, and
+inherited or newly introduced unknown reasons. Complete passes reach that
+solution by a finite bound. An earlier unchanged pass yields the same answer.
+The bound counts possible diagnostic chains and serves as a termination proof.
+The implementation stops on an unchanged pass. The selected unknown diagnostic
+has a finite derivation from a direct reason, an imported diagnostic or an
+active unknown argument. Local calls prepend the callee to that derivation.
+The solver returns the shortest such chain and breaks ties lexicographically.
+It returns no diagnostic exactly when there is no derivation. Source locations
+and known-effect clause violations remain outside this theorem.
+
+A checked example introduces an unknown reason on the second pass while
+retaining a time effect. Removing the forwarding edge changes both results.
+[`Effects/JointReindex.lean`](Xsh/Effects/JointReindex.lean) proves that a
+bijection on declaration identities transports the full solution, including
+diagnostic names, across any complete visit schedules. `EFF-ORDER` remains
+open for source declaration and import reordering: the frontend must establish
+that the resulting graphs preserve the same declarations, calls, and parameter
+bindings. Graph extraction, Rust refinement and runtime effect semantics have
+separate proof boundaries.
+
+[`Effects/CaptureRoutes.lean`](Xsh/Effects/CaptureRoutes.lean) characterizes
+each known effect bit in the solved graph by a finite route through direct,
+declared, imported, propagated and substituted contributions. Retagging call
+edges for error capture preserves every non-error bit when the direct seeds
+agree on that bit. If every outgoing call at a declaration captures errors,
+its solved error bits equal its direct error bits. A captured call keeps the
+same unknown reason while removing its known error contribution. These claims
+assume the graph and direct seeds already represent the source; they do not
+establish Rust graph extraction, diagnostic order, or source-level module
+reordering. They do not close EFF-ORDER.
+
+[`Effects/ModuleOrder.lean`](Xsh/Effects/ModuleOrder.lean) models the
+dependency-first publication of module summaries. Each module reads its named
+imports from previously published results. Permuting those imports or choosing
+another complete dependency-first traversal preserves every module's result.
+A file can construct its scoped effect graph from the imported summaries and
+publish exports from its least solution. This assumes resolved import keys
+and leaves source name resolution and graph construction open.
+
+[`Effects/SourceOrder.lean`](Xsh/Effects/SourceOrder.lean) derives local
+declarations, exported declarations and import aliases from top-level XSH
+statements. For an unambiguous bundle and fixed module search results,
+permuting those statements preserves the declaration and owning module of
+each static local or qualified call. Complete module publications that read
+these targets and their imported summaries consequently agree. The theorem
+starts with calls already classified as static. Body elaboration, lexical
+shadowing and Rust name-table correspondence remain open.
+
+[`Effects/Bounds.lean`](Xsh/Effects/Bounds.lean) proves `EFF-BOUNDS` for
+symbolic calls at classified lexical sites. A call is unconditionally
+permitted exactly when its declaration clause and every enclosing valid
+`without` region permit it under every parameter assignment. A generic call
+can satisfy a residual constraint after specialization. A restricted site
+rejects unknown and unrestricted calls. Nested regions accumulate exclusions
+for their body and reject `without error`.
+
+The proof checks a declared upper bound against the least recursive body
+summary and each specialized call contribution. Callers read the declared
+promise even when the body needs fewer effects. The theorem takes the lexical
+path and scoped graph as input. Building them from source, classifying native
+operations, and proving the provenance of delayed work have separate obligations.
 
 [`Core/EffectPredicates.lean`](Xsh/Core/EffectPredicates.lean) models the
 three-result decision for equality, inclusion, permission coverage and exclusion
@@ -323,11 +427,15 @@ Core record membership is wider than the connected check, so a connected
 rejection is not a Core rejection. The bridge is a fragment root, not a
 full-core obligation.
 
+[`Semantics/Connected/AuthenticatedCore.lean`](Xsh/Semantics/Connected/AuthenticatedCore.lean)
+uses the same structural embedding proof with a function-table-authenticated
+membership world. Every connected value with a connected type, a Core type
+image and the machine's callable invariant is a member of that image in the
+authenticated world. This includes nested records, results and nominal
+records, instantiated functions and ordinary builtin functions.
 [`Semantics/Connected/AuthenticatedMembership.lean`](Xsh/Semantics/Connected/AuthenticatedMembership.lean)
-also checks instantiated callable membership against the connected machine's
-function table. For every typed execution, an instantiated callable held in a
-final store cell is a member of its embedded signature in that authenticated
-world. Bindings, assignments and function entry now check each instantiated
+extends this to every representable typed store cell after every typed connected
+execution. Bindings, assignments and function entry check each instantiated
 callable carried in records, results and nominal values against the function
 table before committing to the store. User-defined function signatures are
 recomputed from their scheme and captured instantiation; builtin signatures
@@ -336,13 +444,82 @@ check for every stored value when the initial store satisfies it. A checked
 top-level user function is a member in the authenticated world when its
 captured substitution is well sorted and its signature has a Core image.
 The check does not authenticate scheme values or uninstantiated callables.
-A separate theorem combines
-an accepted scoped source certificate with membership when the loaded function's
-scheme and body are supplied equal to the certified ones. That association is a
-premise, not established by the theorem. The underlying generic store guard
+[`Semantics/Connected/AuthenticatedSourceMembership.lean`](Xsh/Semantics/Connected/AuthenticatedSourceMembership.lean)
+applies that result to an invocation derived from admitted source and a
+function built from its scoped checked facts. For every successful runtime
+instantiation, [`SourceEntryCertificate.lean`](Xsh/Semantics/Connected/SourceEntryCertificate.lean)
+derives sorted substitutions, parameter and result runtime types, typed nodes,
+unique parameter and local binders, compatible propagation, and grounding for
+typed reads of parameters in any unique scope containing them. A structural
+proof over node typing also shows that local binders are disjoint from the
+incoming parameter scope, including inside branches and value blocks. The
+resulting membership theorem requires grounding of the whole generated body
+under a well-sorted proof-only extension of the runtime substitution. An
+accepted function with a value block that always returns leaves the block's
+completion type unconstrained, so identity-only grounding fails even for a
+successful runtime instantiation. A canonical sorted proof-only extension closes
+every substituted monotype and every type of a typed node while preserving the
+built body's typing, parameter types and propagation checks. A structural proof
+through nested expressions, branches and statements constructs the whole-body
+machine certificate exactly when a finite scan finds ordinary binding kinds and
+closed storage types under the actual runtime substitution. The source
+membership theorem uses that scan for every successful instantiation; the
+scoped source fixture satisfies it for all of its instantiations. A further
+structural proof replaces that universal condition with one sufficient syntax
+check on the generated body: binding kinds are ordinary and binding initializers
+contain no function return. That check passes for the scoped source fixture.
+[`SourceInitializerSyntax.lean`](Xsh/Conformance/Connected/SourceInitializerSyntax.lean)
+proves a related syntax invariant for every function in an admitted source unit,
+including nested statement-level effect regions.
+[`SourceGeneratedMembership.lean`](Xsh/Semantics/Connected/SourceGeneratedMembership.lean)
+proves that the generator preserves this invariant and that every scoped entry
+built from an admitted source passes the generated-body check. The public
+membership theorem therefore needs no additional grounding, scan, or initializer
+check premise for such entries. The same source-built entry also supports an
+invocation with arbitrary runtime arguments that are typed and authenticated
+against its function table, including nested structured and callable values.
+A further theorem permits a whole function table when every user-function entry
+comes from a successful scoped build of the admitted unit; builtin entries may
+also be present. [`SourceTableConstruction.lean`](Xsh/Semantics/Connected/SourceTableConstruction.lean)
+constructs such a table from successful scoped builds and checks each entry's
+decoded declaration ID against the facts target and source name and body site.
+The general constructor permits partial or repeated plans. The
+[`CompleteSourceTable.lean`](Xsh/Semantics/Connected/CompleteSourceTable.lean)
+constructor instead requires exactly one plan for each exported body row, checks
+unique declaration IDs and rejects builtin collisions. It proves every such row
+has an entry with matching source and facts identity, and composes that table
+with execution membership. The checked producer exports generic body rows rather
+than every source function: its Rust-backed projection document has two
+functions and one generic body. [`MixedProjectionExecution.lean`](Xsh/Semantics/Connected/MixedProjectionExecution.lean)
+connects that admitted projection source and its decoded generic call facts to a
+checked monomorphic caller expression in a populated global scope. Its concrete
+connected-machine execution evaluates the record argument, calls the generic
+callee, returns `7`, and preserves stored instantiated-function contracts.
+[`SourceCallerExecution.lean`](Xsh/Semantics/Connected/SourceCallerExecution.lean)
+decodes the checker-produced caller signature and call-site evidence, validates
+the admitted caller body and declared result, and constructs the caller.
+[`SourceFieldTable.lean`](Xsh/Semantics/Connected/SourceFieldTable.lean) also
+generates the generic callee from its source and checks its field and qualified
+body facts. It constructs both table entries and the initial stored scheme,
+checks coverage of the two admitted functions, and executes the resulting
+machine while preserving stored instantiated-function contracts.
+[`SourceFieldMembership.lean`](Xsh/Semantics/Connected/SourceFieldMembership.lean)
+proves authenticated Core membership for every representable value in its
+initial and final stores. The stored generic scheme is authenticated against
+the constructed table; its Core embedding is the procedure class. The caller
+constructor supports a no-argument function with one literal-argument call;
+the field constructor takes a checked field body and derivation. Scoped entry
+construction does not yet accept the nested call or populated globals. General monomorphic body
+construction, whole-program table completeness and Rust loading remain open. The general membership theorems
+assume runtime argument values and do not derive them by evaluating source argument expressions. Scoped builds
+still use an empty global scope. Source acceptance is unchanged. Full Rust execution
+correspondence remains open.
+Scheme-function values embed as the procedure class, so
+Core membership at that class does not authenticate their scheme; the separate
+machine invariant carries that information. The underlying generic store guard
 still uses the original bridge world; the connected machine transitions apply
-the additional check. Membership for enclosing structures, streams and Rust
-correspondence remain open. TYPE-MEMBER remains planned.
+the additional check. Streams, full source grounding and Rust correspondence
+remain open. TYPE-MEMBER remains planned.
 
 The `environments_and_typed_stores` fragment root is in
 [`Proofs/Core/Env.lean`](Xsh/Proofs/Core/Env.lean). It quantifies over every
@@ -595,8 +772,6 @@ Expressions:
   error
 - equality of filesystem entries, commands and the owner-less streams
   `fs.ls` builds, which compare by their buffered items (P)
-- the private environment retained when a producer yields inside an `env`
-  scope (P)
 - methods other than the numeric, list, map, set, record and `Bytes`
   methods, the `Path` and `Digest` methods, and the text
   methods `byte_len`, `count_chars`, `is_empty`, `starts_with`, `ends_with`,
@@ -606,8 +781,10 @@ Expressions:
   `parse_float`, `lower` and `upper` (P)
 - `within` scopes (E), `tempdir` (E),
   `spawn`, `wait`, run forms, pipelines and stream stages and their callbacks
-  (E), `env.list` and `env.entries` (E),
-  `$?` (E)
+  (E).
+
+The frozen parser rejects `$?` with `parse.last-status`. Scripts bind the
+`Status` returned by `run.status` to inspect a command result.
 
 
 Writes and values: stream declarations, which need the stream model (E);
@@ -992,7 +1169,7 @@ The `environment_reads` fragment root, in
 [`Proofs/Core/EnvironmentReads.lean`](Xsh/Proofs/Core/EnvironmentReads.lean),
 adds `e"NAME"` (SPEC 10.5). A read takes the variable as the script's
 assignments leave it, else as the process started with it, which the machine
-takes as the input `hostEnvironment` and never writes; it is `Ok` of the text
+reads from its finite `hostVariables` input; it is `Ok` of the text
 when the bytes are UTF-8, `Err` of `invalid-utf8` when they are not, and `Err`
 of `env-missing` when the variable is unset. The environment is evaluator
 state, not a binding: a call now starts with its caller's assignments and its
@@ -1001,7 +1178,13 @@ where it was unsupported before. The witnesses follow the verification
 binary on a script that reads an unset variable, assigns it in a called
 `proc` and reads it back, assigns it at the top, and reads a preset and a
 non-UTF-8 variable (`true`, `set-in-proc`, `top preset`, `true`); a call with
-its own empty environment is rejected. `env.PATH` reads the `PATH` value the same way, empty when unset, and
+its own empty environment is rejected. An omitted argument evaluates in the
+declaration's lexical scope with the caller's environment, working directory,
+stream table and consumers. The default-argument witness checks a call with
+a constant default and another whose default reads a caller-set variable. In
+both cases, the modeled reads agree with the verification binary.
+
+`env.PATH` reads the `PATH` value the same way, empty when unset, and
 splits it at every `:` as Rust's `split_paths` does on Unix
 (`environmentPaths`): the binary finds `p"b"` and `p""` in it with
 `PATH=a::b`, and `p""` with `PATH` unset, and so do the witnesses.
@@ -1018,8 +1201,10 @@ ASCII-lowercased `1`, `true`, `yes` or `on` as `true` and other text as
 `env.path_list(name)` splits a variable as `env.PATH` does, and
 `env.path_entries(name)` gives `{empty, index, path, raw}` records, an empty
 entry's path being `.`; both are the unset `Err` for an unset variable.
-`env.list` and `env.entries` read the whole environment, which the host
-oracle, a lookup, does not enumerate. `env.PATH.prepend(path)`,
+The model derives named reads and enumeration from the same finite host
+environment and active overrides. The snapshot contains each visible byte
+name once, in ascending order. `env.entries()` preserves both byte fields.
+`env.list()` checks each name then its value for valid UTF-8. `env.PATH.prepend(path)`,
 `append(path)` and `pop()` rewrite `PATH` with the entries joined by `:` as
 Rust's `join_paths` does (`writePaths`), an entry holding `:` being the
 runtime `invalid-path` failure, as the binary prints `z:a:b`, `z:a:b:y`, `y`
@@ -1030,8 +1215,9 @@ The `environment_scopes` root, in the same module, adds `env (overlay) { ... }`
 (SPEC 10.4): the overlay's fields convert as argv items and are set in order,
 the body runs as a value block, and the scope gives `Ok` of its tail; a NUL
 value is the scope's own `Err`; and however the body ends, its frame returns
-with the environment the scope entered with, so the overrides and the
-body's own assignments are undone. The witnesses follow the verification
+to the enclosing environment. Assignments made in the scope end with it.
+Consumer writes made outside a suspended producer's scope survive. The
+witnesses follow the verification
 binary's `inner`, `true true` and `true`, and reject a scope that keeps its
 overrides. The root also adds `cd (target) { ... }`: a `Path`, or a `Str`'s
 UTF-8 bytes, joins onto the current directory as Rust's `PathBuf::join` does,
@@ -1081,9 +1267,13 @@ body runs in the loop's working directory and the producer resumes in its
 own, as the binary prints the loop's directory in the body of a loop over a
 producer that yields from inside `cd (p"sub")`, and `PROBE/sub` for each item
 it yields. A producer that yields from inside an `env` scope keeps that
-scope's overrides to itself in the binary, which the model, sharing the
-environment variables, does not. A
-body that completes or continues resumes it; one that breaks, returns or
+scope's overrides between pulls. The consuming loop sees its own environment
+and can update it while the producer is suspended. The next pull restores
+the producer's private scopes above the updated consumer environment. For
+arbitrary private scopes the theorem assumes the loop returns at its original
+scope depth. A two-yield witness checks the consumer's write during the
+first pause, the private value on the second yield and the updated value
+after the producer leaves its scope. A body that completes or continues resumes it; one that breaks, returns or
 fails stops it as the `consumed` outcome, which unwinds the producer's scopes
 running its `defer`s but not its `errdefer`s, passes its `try`s, and then
 leaves the loop as the body did. The verification binary prints `yield 0`,
@@ -1175,12 +1365,32 @@ workers.
 The clock is monotone. A non-overlapping opaque event advances the clock while
 its frame is on top, so its interval lies inside that frame and is disjoint from
 children. `Nat` addition models saturating additions without u64 saturation.
+The path accounting comparison applies to captures within the Rust evaluator's
+call-path limit. Rust tests exercise omitted paths and worker merges at the limit.
 The model omits per-site accumulators, allocation counters, stage timing, and a
 Rust refinement proof. Blocked path totals and active-work counters are ghost
 accounting state, as are each frame's recorded child durations. Worker merge
 inputs carry the worker's dropped count, open frame count, and nonempty paths.
 The model does not prove their provenance.
 
+[`ProfileCases.lean`](scripts/ProfileCases.lean) emits deterministic event
+traces and model results for a focused production comparison. The Rust test
+runs the profiler's enter, exit, opaque and worker-merge transitions using
+supplied timestamps, then compares site calls and inclusive, exclusive and
+blocked time, path calls and inclusive and exclusive time, dropped counts and
+open frames. The cases cover nested waits, overlapping regions, repeated worker
+merges, unfinished workers and parent frames, and time-counter saturation.
+The site totals are an observer computed from the model's frames and worker
+states; they are not a new invariant of `Profile.lean`. The boundary cases seed
+time totals near `u64::MAX` and project natural-number sums through `min`;
+other counters and clocks stay in range, and sites and paths fit their runtime
+identifiers. Allocation and stage data are outside this comparison. These finite
+checks are evidence about the selected traces, not a universal Rust refinement.
+
+```sh
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ProfileCases.lean > "$TMPDIR/profile-cases.txt"
+XSH_PROFILE_CASES="$TMPDIR/profile-cases.txt" cargo test --locked --profile verification -p xsh --lib -- --ignored --exact runtime::eval::profile::tests::production_matches_lean_profile_transitions
+```
 After building from the repository root, replay the module in a fresh kernel
 environment with:
 
@@ -1208,7 +1418,7 @@ The current runtime rejects an attempted captured write on both routes.
 worker bounds and order.
 
 `l1-producer-env` records the XSH-184 disagreement on the historical L1 binary.
-The model shares the environment and omits private `env` scopes. The producer
+The model's producer-environment witness exercises the current scope rule. The producer
 cases in `tests/xsh/context-scopes.xsh` exercise the current scope rule.
 
 Reproduce from the repository root, setting `XSH_L1_BINARY` to the supplied
@@ -2191,6 +2401,29 @@ duplicate row, an out-of-domain operand and a malformed row, exit 101 with
 `out-of-domain input` and `malformed row`. The native constants,
 typed-scalar route, operand-order, UInt, frame-span and Duration arithmetic
 tests pass through `cargo dev gate`.
+
+The execution-only scalar call plan derives from verified call, slot, statement,
+and signed arithmetic rows. It accepts a ground pure call with supplied Int
+operands and a single arithmetic value or return. It checks any implicit
+script argument capture at call entry. Each operation uses the same checked
+arithmetic decision and operator span. The raw instruction protocol
+and its certificates stay the same. The plan keeps the ordinary callee
+interruption checkpoint, trace and coverage events, and error unwinding.
+Focused force-frame comparisons exercise those observations. The certificate
+theorems describe the exported artifact. They provide no refinement theorem
+for the Rust call plan.
+
+A generic projection uses the same route when its call instruction belongs to
+a driver or ground caller, its verified invocation resolves to plain Int
+parameters and result, and the callee returns a single parameter or literal
+without any operator, guard, wrapper, schema validation or application
+requirement. The scheme's return keeps its conservative resource-transfer
+mark. A closed Int result has no resource to transfer. An invocation-dependent
+caller can reuse one instruction under
+different substitutions and therefore stays on the ordinary route. The
+prepared closed invocation is retained for the ordinary failure unwinder.
+The finite checks compare the registered generic helper and the polymorphic
+fallbacks, including their trace and statement coverage.
 
 ## Build and check
 

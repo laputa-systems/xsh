@@ -729,7 +729,7 @@ pub struct CallableValue {
 
 #[derive(Clone)]
 enum CallableRepresentation {
-    Named { kind: crate::sema::types::CallableKind, identity: FunctionName, _generation: Option<Arc<crate::runtime::eval::ModuleGeneration>> },
+    Named { kind: crate::sema::types::CallableKind, identity: FunctionName, owner: Option<Arc<CallableNameOwner>> },
     Prepared {
         identity: FunctionName,
         logical_identity: FunctionName,
@@ -738,13 +738,42 @@ enum CallableRepresentation {
     },
 }
 
+#[derive(Clone)]
+pub(in crate::runtime) struct CallableNameOwner {
+    logical_identity: FunctionName,
+    generation: Option<Arc<crate::runtime::eval::ModuleGeneration>>,
+    declaration: Option<(u64, FunctionName)>,
+}
+
+impl CallableNameOwner {
+    pub(in crate::runtime) fn dynamic(function: FunctionName, namespace: u64) -> Self { Self { logical_identity: function, generation: None, declaration: Some((namespace, function)) } }
+    pub(in crate::runtime) fn declaration(&self) -> Option<(u64, FunctionName)> { self.declaration }
+}
+
+impl fmt::Debug for CallableNameOwner {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("CallableNameOwner").field("logical_identity", &self.logical_identity).finish()
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::runtime) enum CallableBindingLease {
+    External(Arc<crate::runtime::eval::BindingNamespaceLease>),
+    Internal(u64),
+}
+
 impl CallableValue {
     pub fn named(kind: crate::sema::types::CallableKind, identity: FunctionName) -> Self {
-        Self { representation: CallableRepresentation::Named { kind, identity, _generation: None } }
+        Self { representation: CallableRepresentation::Named { kind, identity, owner: None } }
     }
 
-    pub(in crate::runtime) fn module_export(kind: crate::sema::types::CallableKind, identity: FunctionName, generation: Arc<crate::runtime::eval::ModuleGeneration>) -> Self {
-        Self { representation: CallableRepresentation::Named { kind, identity, _generation: Some(generation) } }
+    pub(in crate::runtime) fn named_with_owner(kind: crate::sema::types::CallableKind, identity: FunctionName, owner: Arc<CallableNameOwner>) -> Self {
+        Self { representation: CallableRepresentation::Named { kind, identity, owner: Some(owner) } }
+    }
+
+    pub(in crate::runtime) fn module_export(kind: crate::sema::types::CallableKind, identity: FunctionName, target: FunctionName, generation: Arc<crate::runtime::eval::ModuleGeneration>) -> Self {
+        let declaration = Some((generation.binding_namespace(), target));
+        Self { representation: CallableRepresentation::Named { kind, identity, owner: Some(Arc::new(CallableNameOwner { logical_identity: identity, generation: Some(generation), declaration })) } }
     }
 
     pub fn kind(&self) -> crate::sema::types::CallableKind {
@@ -769,42 +798,81 @@ impl CallableValue {
     }
 
     pub(in crate::runtime) fn reprepare(&self, instance: Arc<crate::runtime::eval::PreparedCallable>) -> Self {
-        let generation = match &self.representation {
-            CallableRepresentation::Named { _generation, .. } | CallableRepresentation::Prepared { _generation, .. } => _generation.clone(),
-        };
-        Self { representation: CallableRepresentation::Prepared { identity: self.dispatch_identity(), logical_identity: self.logical_identity(), instance, _generation: generation } }
+        self.reprepare_with_identity(self.dispatch_identity(), instance)
     }
 
     fn logical_identity(&self) -> FunctionName {
         match &self.representation {
-            CallableRepresentation::Named { identity, .. } => *identity,
+            CallableRepresentation::Named { identity, owner, .. } => owner.as_ref().map_or(*identity, |owner| owner.logical_identity),
             CallableRepresentation::Prepared { logical_identity, .. } => *logical_identity,
         }
     }
 
     pub(in crate::runtime) fn module_generation(&self) -> Option<&Arc<crate::runtime::eval::ModuleGeneration>> {
         match &self.representation {
-            CallableRepresentation::Named { _generation, .. } | CallableRepresentation::Prepared { _generation, .. } => _generation.as_ref(),
+            CallableRepresentation::Named { owner, .. } => owner.as_ref().and_then(|owner| owner.generation.as_ref()),
+            CallableRepresentation::Prepared { _generation, .. } => _generation.as_ref(),
         }
     }
 
-    pub(in crate::runtime) fn reprepare_with_identity(&self, identity: FunctionName, instance: Arc<crate::runtime::eval::PreparedCallable>) -> Self {
+    pub(in crate::runtime) fn reprepare_with_identity(&self, identity: FunctionName, mut instance: Arc<crate::runtime::eval::PreparedCallable>) -> Self {
         let generation = self.module_generation().cloned();
+        if let Some(lease) = self.binding_lease_state() { Arc::make_mut(&mut instance).binding_lease = Some(lease.clone()); }
+        if let Some(declaration) = self.declaration() { Arc::make_mut(&mut instance).declaration = Some(declaration); }
         Self { representation: CallableRepresentation::Prepared { identity, logical_identity: self.logical_identity(), instance, _generation: generation } }
     }
 
+    fn declaration(&self) -> Option<(u64, FunctionName)> {
+        match &self.representation {
+            CallableRepresentation::Named { owner, .. } => owner.as_ref().and_then(|owner| owner.declaration),
+            CallableRepresentation::Prepared { instance, .. } => instance.declaration,
+        }
+    }
+
+    pub(in crate::runtime) fn binding_lease(&self) -> Option<&Arc<crate::runtime::eval::BindingNamespaceLease>> {
+        match self.binding_lease_state() { Some(CallableBindingLease::External(lease)) => Some(lease), _ => None }
+    }
+
+    fn binding_lease_state(&self) -> Option<&CallableBindingLease> {
+        self.instance().and_then(|instance| instance.binding_lease.as_ref())
+    }
+
+    pub(in crate::runtime) fn has_binding_lease_state(&self) -> bool { self.binding_lease_state().is_some() }
+
+    pub(in crate::runtime) fn internal_binding_namespace(&self) -> Option<u64> {
+        match self.binding_lease_state() { Some(CallableBindingLease::Internal(namespace)) => Some(*namespace), _ => None }
+    }
+
+    pub(in crate::runtime) fn retain_binding_lease(&mut self, lease: Arc<crate::runtime::eval::BindingNamespaceLease>) {
+        if let CallableRepresentation::Prepared { instance, .. } = &mut self.representation {
+            Arc::make_mut(instance).binding_lease = Some(CallableBindingLease::External(lease));
+        }
+    }
+
+    pub(in crate::runtime) fn retain_declaration(&mut self, declaration: (u64, FunctionName)) {
+        if let CallableRepresentation::Prepared { instance, .. } = &mut self.representation {
+            Arc::make_mut(instance).declaration.get_or_insert(declaration);
+        }
+    }
+
+    pub(in crate::runtime) fn internalize_binding_lease(&mut self) -> Option<u64> {
+        let CallableRepresentation::Prepared { instance, .. } = &mut self.representation else { return None; };
+        let Some(lease) = &mut Arc::make_mut(instance).binding_lease else { return None; };
+        let namespace = match lease { CallableBindingLease::External(lease) => lease.namespace(), CallableBindingLease::Internal(namespace) => *namespace };
+        *lease = CallableBindingLease::Internal(namespace);
+        Some(namespace)
+    }
+
     pub(in crate::runtime) fn retain_module_generation(&mut self, generation: Arc<crate::runtime::eval::ModuleGeneration>, identity: Option<FunctionName>) {
-        if let CallableRepresentation::Prepared { _generation, logical_identity, .. } = &mut self.representation {
+        if let CallableRepresentation::Prepared { _generation, logical_identity, instance, identity: dispatch, .. } = &mut self.representation {
+            Arc::make_mut(instance).declaration = Some((generation.binding_namespace(), *dispatch));
             *_generation = Some(generation);
             if let Some(identity) = identity { *logical_identity = identity; }
         }
     }
 
     pub(in crate::runtime) fn instance(&self) -> Option<&Arc<crate::runtime::eval::PreparedCallable>> {
-        match &self.representation {
-            CallableRepresentation::Named { .. } => None,
-            CallableRepresentation::Prepared { instance, .. } => Some(instance),
-        }
+        match &self.representation { CallableRepresentation::Named { .. } => None, CallableRepresentation::Prepared { instance, .. } => Some(instance) }
     }
 }
 
@@ -815,7 +883,13 @@ impl fmt::Debug for CallableValue {
 }
 
 impl PartialEq for CallableValue {
-    fn eq(&self, other: &Self) -> bool { self.kind() == other.kind() && self.logical_identity() == other.logical_identity() }
+    fn eq(&self, other: &Self) -> bool {
+        self.kind() == other.kind() && match (self.declaration(), other.declaration()) {
+            (Some(left), Some(right)) => left == right,
+            (None, None) => self.logical_identity() == other.logical_identity(),
+            _ => false,
+        }
+    }
 }
 
 impl Eq for CallableValue {}

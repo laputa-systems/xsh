@@ -19,6 +19,10 @@ impl ErrorCause {
     pub fn as_value(&self) -> &Value {
         self.value.as_deref().expect("a live cause owns its value")
     }
+
+    pub(crate) fn as_value_mut(&mut self) -> &mut Value {
+        Arc::make_mut(self.value.as_mut().expect("a live cause owns its value"))
+    }
 }
 
 impl fmt::Debug for ErrorCause {

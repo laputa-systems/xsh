@@ -127,6 +127,10 @@ impl CoverageCollector {
         self.test_status.insert(id.to_string(), "missing".to_string());
     }
 
+    pub(crate) fn mark_test_incomplete(&mut self, id: &str) {
+        self.test_status.insert(id.to_string(), "incomplete".to_string());
+    }
+
     pub fn ingest_test(&mut self, id: &str, trace: Option<&str>) -> Result<(), String> {
         let Some(trace) = trace else {
             self.register_test(id);
@@ -138,6 +142,9 @@ impl CoverageCollector {
         }
         self.test_status.insert(id.to_string(), "incomplete".to_string());
         if !trace.ends_with('\n') {
+            if let Some((complete, _)) = trace.rsplit_once('\n') {
+                self.ingest_test_jsonl(id, complete)?;
+            }
             return Err("truncated coverage JSONL".to_string());
         }
         self.ingest_test_jsonl(id, trace)?;
@@ -156,15 +163,23 @@ impl CoverageCollector {
                 value.get("kind").and_then(|value| value.as_str()) == Some("coverage.statement")
             })
         });
+        let mut error = None;
         for (index, line) in jsonl.lines().enumerate() {
             if line.trim().is_empty() {
+                error.get_or_insert_with(|| format!("trace JSONL line {} is empty", index + 1));
                 continue;
             }
-            let value = xsh::host::json::parse(line)
-                .map_err(|err| format!("failed to parse trace JSONL line {}: {err}", index + 1))?;
-            let kind = value.get("kind")
-                .and_then(|value| value.as_str())
-                .unwrap_or("");
+            let value = match xsh::host::json::parse(line) {
+                Ok(value) => value,
+                Err(err) => {
+                    error.get_or_insert_with(|| format!("failed to parse trace JSONL line {}: {err}", index + 1));
+                    continue;
+                }
+            };
+            let Some(kind) = value.get("kind").and_then(|value| value.as_str()).filter(|kind| !kind.is_empty()) else {
+                error.get_or_insert_with(|| format!("trace JSONL line {} has no event kind", index + 1));
+                continue;
+            };
             if kind == "source.file" {
                 self.ingest_source_file(&value);
                 continue;
@@ -209,7 +224,7 @@ impl CoverageCollector {
                 );
             }
         }
-        Ok(())
+        match error { Some(error) => Err(error), None => Ok(()) }
     }
 
     pub fn render(&self) -> String {
@@ -259,6 +274,7 @@ impl CoverageCollector {
                 ]).into_iter().collect::<std::collections::BTreeMap<String, JsonValue>>().into_iter().collect::<JsonValue>(),
             ),
             ("test_collection".to_string(), self.test_status.iter().map(|(id, status)| (id.clone(), JsonValue::from(status.as_str()))).collect::<BTreeMap<String, JsonValue>>().into_iter().collect::<JsonValue>()),
+            ("unobserved_children_possible".to_string(), JsonValue::from(true)),
             ("source_totals_by_basis".to_string(), ["ast", "lines"].into_iter().map(|basis| {
                 let files: Vec<_> = source_files.iter().filter(|file| file.basis == basis).collect();
                 let counts = [
@@ -1420,7 +1436,22 @@ mod tests {
         assert_eq!(collector.source_hits["/missing.xsh"].line_tests[&3], BTreeSet::from(["one".to_string(), "two".to_string()]));
         assert_eq!(collector.test_status["missing"], "missing");
         assert_eq!(collector.test_status["truncated"], "incomplete");
+        assert!(collector.ingest_test("partial", Some(&format!("{trace}{{\"kind\":"))).is_err());
+        assert_eq!(collector.test_status["partial"], "incomplete");
+        assert!(collector.source_hits["/missing.xsh"].line_tests[&3].contains("partial"));
         assert_eq!(collector.test_status["one"], "complete");
+        let output = tempfile::tempdir().unwrap();
+        let report = output.path().join("coverage.json");
+        collector.write_json(report.to_str().unwrap()).unwrap();
+        let report = xsh::host::json::parse(&fs::read_to_string(report).unwrap()).unwrap();
+        assert_eq!(report.get("unobserved_children_possible").and_then(|value| value.as_bool()), Some(true));
+        let statuses = report.get("test_collection").unwrap();
+        assert_eq!(statuses.get("partial").and_then(|value| value.as_str()), Some("incomplete"));
+        assert_eq!(statuses.get("missing").and_then(|value| value.as_str()), Some("missing"));
+        let unavailable = report.get("unavailable_sources").unwrap().as_seq().unwrap();
+        let source = unavailable.iter().find(|source| source.get("file").and_then(|value| value.as_str()) == Some("/missing.xsh")).unwrap();
+        let tests = source.get("line_tests").unwrap().get("3").unwrap().as_seq().unwrap();
+        assert!(tests.iter().any(|test| test.as_str() == Some("partial")));
     }
 
     #[test]

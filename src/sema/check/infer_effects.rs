@@ -1990,6 +1990,48 @@ impl Checker {
         }
     }
 
+    pub(super) fn known_effect_chain(&self, site: Span, callee: &str, effect: &Effect) -> Option<String> {
+        let caller = self.effect_graph.nodes.get(&self.boundary.effect_owner?)?;
+        let direct_call = caller.edges.iter().find(|edge| edge.site == Some(site));
+        let mut chain = vec![caller.name.as_str()];
+        if let Some(call) = direct_call {
+            let mut pending = std::collections::VecDeque::from([call.target]);
+            let mut previous = BTreeMap::from([(call.target, None)]);
+            while let Some(target) = pending.pop_front() {
+                let node = &self.effect_graph.nodes[&target];
+                let supplies_effect = if let Some(declared) = &node.declared {
+                    declared.contains(effect)
+                } else {
+                    let direct = match &node.direct {
+                        EffectContributions::Checking(summary) => summary.known.direct(),
+                        EffectContributions::Checked(summary) => summary.known.direct(),
+                    };
+                    direct.contains(effect.clone())
+                };
+                if supplies_effect {
+                    let mut path = vec![node.name.as_str()];
+                    let mut current = target;
+                    while let Some(parent) = previous[&current] {
+                        path.push(self.effect_graph.nodes[&parent].name.as_str());
+                        current = parent;
+                    }
+                    chain.extend(path.into_iter().rev());
+                    return Some(chain.join(" -> "));
+                }
+                if node.declared.is_some() { continue; }
+                for edge in &node.edges {
+                    if edge.captures_error && *effect == Effect::Error { continue; }
+                    if let std::collections::btree_map::Entry::Vacant(slot) = previous.entry(edge.target) {
+                        slot.insert(Some(target));
+                        pending.push_back(edge.target);
+                    }
+                }
+            }
+        }
+        chain.push(callee);
+        Some(chain.join(" -> "))
+    }
+
     fn caller_effect_contract(&self, owner: Option<EffectDeclarationId>, fallback: &Option<Vec<Effect>>) -> Option<Vec<Effect>> {
         owner.and_then(|owner| self.effect_graph.nodes.get(&owner)).and_then(|node| node.declared.clone()).or_else(|| fallback.clone())
     }

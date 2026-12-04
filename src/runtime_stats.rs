@@ -8,6 +8,14 @@ use crate::execution::script::{RunOptions, ScriptOutput};
 use crate::mem_track::{self, AllocTraffic, WorkerAllocationScope, WorkerStageTraffic};
 use crate::runner::{RuntimeAllocationPhases, run_script_with_allocation_stats};
 
+pub use crate::runner::run_script_with_profile;
+
+/// Observed calls and the source map that resolves their spans.
+pub struct ScriptProfile {
+    pub state: crate::runtime::eval::profile::ProfileState,
+    pub sources: std::sync::Arc<crate::source::SourceMap>,
+}
+
 /// Aggregate allocation traffic from explicitly instrumented runtime workers.
 ///
 /// `peak_thread_bytes` is the sum of each worker's thread-local peak. It is an

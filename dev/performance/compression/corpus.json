@@ -1,0 +1,27 @@
+{
+  "tiny-recipe": {
+    "sha256": "b334202a7811be1781dab636be7850c6f6eca299e70abeeb612b9a2722ca5f2b",
+    "bytes": 828,
+    "held_out": false
+  },
+  "mixed-logs": {
+    "sha256": "5a53605b8030af21ffb636a590267316e2d8b2c5829fd784d57cd96422af69a5",
+    "bytes": 1048748,
+    "held_out": false
+  },
+  "mesa-tar-prefix": {
+    "sha256": "6fe5f79f4c12c9598c3e3a2c9fa8ecfc742ab0a715d9840c8f938803151e917d",
+    "bytes": 8388608,
+    "held_out": false
+  },
+  "source-package": {
+    "sha256": "e32d3df97b23b38a6001ad73157b7355cca00d455c97129425bdc152b4d971f8",
+    "bytes": 552960,
+    "held_out": true
+  },
+  "mesa-packed": {
+    "sha256": "213259fbfd304e5c92f478b3e649b26c9ae95bd920173e2f7a468643202eebf6",
+    "bytes": 1551984,
+    "held_out": true
+  }
+}

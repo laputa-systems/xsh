@@ -7,7 +7,7 @@ use crate::syntax::node::{
     UnaryOp,
 };
 use crate::syntax::token::{TokenTable, TokenTag};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::fmt;
 use std::mem::size_of;
 use std::num::NonZeroU32;
@@ -1503,7 +1503,85 @@ impl ArenaProgramBuilder<'static> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum CliEntryProjection {
+    DeclaredHelp,
+    Interface,
+    Command(Span),
+}
+
 impl<'a> ArenaProgramBuilder<'a> {
+    pub(crate) fn project_cli_entry(
+        &mut self,
+        statements: ArenaRange,
+        source: &str,
+        projection: CliEntryProjection,
+    ) -> Option<ArenaRange> {
+        let arena = &mut self.lowerer.arena;
+        let mut imports = Vec::new();
+        let mut declarations = Vec::new();
+        let mut cli_bodies = Vec::new();
+        let mut custom_help_possible = false;
+        let mut selected_body = None;
+        for statement in arena.stmt_ids(statements) {
+            let span = arena.stmt_span(statement);
+            let interface_end = match arena.stmt_kind(statement) {
+                ArenaStmtKind::Use(id) => {
+                    let import = arena.use_stmt(id);
+                    let name = import.alias.or_else(|| arena.names(import.path).last())?;
+                    if imports.iter().any(|&(_, previous)| previous == name) {
+                        return None;
+                    }
+                    imports.push((statement, name));
+                    continue;
+                }
+                ArenaStmtKind::CliMain(id) => {
+                    let entry = arena.function_def(id);
+                    custom_help_possible |= entry.cli_metadata.is_some();
+                    let body_span = arena.span(arena.block(entry.body).span);
+                    if matches!(projection, CliEntryProjection::Command(selected) if selected == span) {
+                        selected_body = Some(source.get(body_span.range())?);
+                    } else {
+                        cli_bodies.push(entry.body);
+                    }
+                    body_span.start()
+                }
+                ArenaStmtKind::Const { .. } | ArenaStmtKind::TypeDef(_) | ArenaStmtKind::ErrorDef(_) => span.end(),
+                _ => return None,
+            };
+            declarations.push(source.get(span.start()..interface_end)?);
+        }
+        match projection {
+            CliEntryProjection::DeclaredHelp if !custom_help_possible => return None,
+            CliEntryProjection::Command(_) if selected_body.is_none() => return None,
+            _ => {}
+        }
+
+        // Only local interfaces can be probed independently. Check spelling in
+        // source spans so names in interpolation and callable aliases count too.
+        let mut omitted = FxHashSet::default();
+        for (statement, import) in imports {
+            let name = import.as_str();
+            if declarations.iter().any(|declaration| declaration.contains(name.as_str())) {
+                return None;
+            }
+            if !selected_body.is_some_and(|body| body.contains(name.as_str())) {
+                omitted.insert(statement);
+            }
+        }
+        for body in cli_bodies {
+            arena.blocks[body.index()].statements = ArenaRange::new(0, 0);
+        }
+        let retained = arena.stmt_ids(statements)
+            .filter(|statement| !omitted.contains(statement))
+            .map(|id| raw_index(id.index()))
+            .collect::<Vec<_>>();
+        let start = arena.extra.len();
+        let len = retained.len();
+        arena.extra.extend(retained);
+        Some(ArenaRange::new(start, len))
+    }
+
     pub fn with_token_capacity(tokens: usize) -> Self {
         Self::with_token_capacity_and_symbols(tokens, crate::symbol::SymbolOwner::new())
     }

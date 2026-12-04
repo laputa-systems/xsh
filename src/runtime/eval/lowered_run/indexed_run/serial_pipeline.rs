@@ -16,6 +16,9 @@ use crate::runtime::eval::indexed::full::schema::ExprView;
 use crate::runtime::eval::indexed::full::{LoweredPipelineStage, StageView};
 use super::pipeline::IndexedItemPredicate;
 use crate::map_key::MapKey;
+use crate::runtime::eval::lowered_ops::lowered_scalar_key_ref;
+use crate::runtime::eval::lowered_values_semantically_equal;
+use std::hash::{BuildHasher, RandomState};
 
 fn compare_lowered_sort_direction(
     left: &LoweredValue,
@@ -335,6 +338,32 @@ pub(super) enum IndexedStageStep {
 
 type IndexedMaterializedStep = IndexedStageStep;
 
+#[derive(Default)]
+struct ScalarKeyIndex {
+    hasher: RandomState,
+    positions: rustc_hash::FxHashMap<u64, SmallVec<[usize; 1]>>,
+}
+
+impl ScalarKeyIndex {
+    fn find_or_record<'a>(
+        &mut self,
+        key: &LoweredValue,
+        count: usize,
+        key_at: impl Fn(usize) -> &'a LoweredValue,
+    ) -> Option<usize> {
+        let equal = |index: &usize| lowered_values_semantically_equal(key_at(*index), key);
+        let Some(scalar) = lowered_scalar_key_ref(key) else {
+            return (0..count).find(equal);
+        };
+        let positions = self.positions.entry(self.hasher.hash_one(scalar)).or_default();
+        let existing = positions.iter().copied().find(equal);
+        if existing.is_none() {
+            positions.push(count);
+        }
+        existing
+    }
+}
+
 enum IndexedKeyedStage {
     Sort {
         slot: usize,
@@ -346,6 +375,7 @@ enum IndexedKeyedStage {
         slot: usize,
         key: u32,
         groups: Vec<(LoweredValue, Vec<LoweredValue>)>,
+        index: ScalarKeyIndex,
     },
     Count {
         slot: usize,
@@ -356,6 +386,7 @@ enum IndexedKeyedStage {
         slot: usize,
         key: u32,
         seen: Vec<LoweredValue>,
+        index: ScalarKeyIndex,
         values: Vec<LoweredValue>,
     },
 }
@@ -410,11 +441,9 @@ impl IndexedKeyedStage {
     fn add(&mut self, key: LoweredValue, item: LoweredValue, span: Span) -> Result<(), RuntimeError> {
         match self {
             Self::Sort { values, .. } => values.push((key, item)),
-            Self::Group { groups, .. } => {
-                if let Some((_, values)) = groups.iter_mut().find(|(existing, _)| {
-                    crate::runtime::eval::lowered_values_semantically_equal(existing, &key)
-                }) {
-                    values.push(item);
+            Self::Group { groups, index, .. } => {
+                if let Some(position) = index.find_or_record(&key, groups.len(), |i| &groups[i].0) {
+                    groups[position].1.push(item);
                 } else {
                     groups.push((key, vec![item]));
                 }
@@ -423,10 +452,8 @@ impl IndexedKeyedStage {
                 let key = lowered_count_key(&key, span)?;
                 *counts.entry(key).or_default() += 1;
             }
-            Self::Unique { seen, values, .. } => {
-                if !seen.iter().any(|existing| {
-                    crate::runtime::eval::lowered_values_semantically_equal(existing, &key)
-                }) {
+            Self::Unique { seen, values, index, .. } => {
+                if index.find_or_record(&key, seen.len(), |i| &seen[i]).is_none() {
                     seen.push(key);
                     values.push(item);
                 }
@@ -625,6 +652,7 @@ impl IndexedMaterializedStage {
                     slot,
                     key: key.raw(),
                     groups: Vec::new(),
+                    index: ScalarKeyIndex::default(),
                 });
             }
             StageView::CountBy { slot, key } => {
@@ -639,6 +667,7 @@ impl IndexedMaterializedStage {
                     slot,
                     key: key.raw(),
                     seen: Vec::new(),
+                    index: ScalarKeyIndex::default(),
                     values: Vec::new(),
                 });
             }

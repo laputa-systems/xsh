@@ -22,6 +22,12 @@ test test_slice_existing_list_and_unicode_scalar_normalization {
   assert text[99..] == ""
   assert text[..-99] == ""
   assert ""[-1..99] == ""
+  assert text[-2..3] == ""
+  assert text[1..-2] == "é🦀e"
+  assert text[4294967296..] == ""
+  assert text[..4294967296] == text
+  assert values[4294967296..] == []
+  assert b"abc"[..4294967296] == b"abc"
 }
 
 test test_slice_bytes_normalization_and_nested_views { |ctx|

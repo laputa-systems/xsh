@@ -8,16 +8,12 @@ pub(crate) fn find_bytes(pattern: &str, input: &[u8], extended: bool, ignore_cas
     let fail = |message| RuntimeError::new("regex-match", message).with_span(span);
     let regex = posix::PosixRegex::compile(pattern, extended, ignore_case).map_err(fail)?;
     let mut matches = Vec::new();
-    let mut offset = 0;
-    while let Some(found) = regex.captures(input, offset).map_err(fail)? {
-        let Some((start, end)) = found[0] else { break; };
+    regex.for_each_match(input, |start, end| {
         let mut record = RecordMap::new();
         record.insert("start".into(), Value::Int(start as i64));
         record.insert("end".into(), Value::Int(end as i64));
         matches.push(Value::Record(record));
-        if end == input.len() { break; }
-        offset = if end > start { end } else { end + 1 };
-    }
+    }).map_err(fail)?;
     Ok(Value::List(matches))
 }
 

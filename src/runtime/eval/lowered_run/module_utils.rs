@@ -3,9 +3,10 @@ use super::{
     NativeArgumentValues, RuntimeError, RuntimeOp, Span, TraceKind, TracePayload,
     lowered_value_from_runtime_any, utils_cache_key,
 };
-use crate::runtime::eval::type_view::{RetainedValueContract, ValueView, value_matches_type_with_contracts};
+use crate::runtime::eval::type_view::{CallableContractView, ContractPath, RetainedValueContract, ValueView, value_matches_type_with_contract_paths};
 use crate::runtime::value::Value;
 use crate::sema::types::Type;
+use smallvec::smallvec;
 
 use crate::runtime::eval::indexed::full::{FullProgram, PreparedInvocationBindings};
 use std::sync::Arc;
@@ -61,19 +62,67 @@ pub(super) fn utils_cache_arguments(
     Ok((callee, args, key))
 }
 
-fn has_guard_calls(requirements: &crate::sema::schemes::CallableRequirements) -> bool {
-    let mut pending = vec![requirements];
-    while let Some(requirements) = pending.pop() {
-        if !requirements.guard_calls.is_empty() { return true; }
-        pending.extend(requirements.guards.iter().map(|guard| guard.requirements.as_ref()));
+pub(super) fn has_unowned_callable(value: &LoweredValue) -> bool {
+    match value {
+        LoweredValue::Callable(callable) => callable.module_generation().is_none(),
+        LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(has_unowned_callable),
+        LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| has_unowned_callable(value)),
+        LoweredValue::List(values) => values.iter().any(has_unowned_callable),
+        LoweredValue::SharedList(values) => values.iter().any(has_unowned_callable),
+        LoweredValue::Map(values) => values.values().any(has_unowned_callable),
+        LoweredValue::Stream(stream) => stream.items.iter().any(|item| runtime_has_unowned_callable(&item.value)),
+        LoweredValue::Tag(tag) => tag.fields.iter().any(has_unowned_callable),
+        LoweredValue::ResultOk(value) => has_unowned_callable(value),
+        LoweredValue::ResultErr(value) | LoweredValue::Error(value) => runtime_has_unowned_callable(value),
+        _ => false,
     }
-    false
+}
+
+fn runtime_has_unowned_callable(value: &Value) -> bool {
+    value.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if callable.module_generation().is_none()))
+}
+
+pub(super) fn error_has_unowned_callable(error: &RuntimeError) -> bool {
+    if error.payload.is_empty() && error.cause.is_none() { return false; }
+    error.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if callable.module_generation().is_none()))
+}
+
+pub(in crate::runtime::eval) fn internalize_binding_value(value: &mut Value, edges: &mut Vec<u64>) {
+    if !matches!(value, Value::Callable(_) | Value::List(_) | Value::Map(_) | Value::Stream(_)
+        | Value::Record(_) | Value::Module(_) | Value::Tag { .. } | Value::Result(_) | Value::Error(_) | Value::RunError(_)) { return; }
+    if !value.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if callable.has_binding_lease_state())) { return; }
+    match value {
+        Value::Callable(callable) => if let Some(namespace) = callable.internalize_binding_lease() { edges.push(namespace); },
+        Value::List(values) => for value in values { internalize_binding_value(value, edges); },
+        Value::Map(values) => for value in values.values_mut() { internalize_binding_value(value, edges); },
+        Value::Stream(stream) => for item in &mut stream.items { internalize_binding_value(&mut item.value, edges); },
+        Value::Record(fields) | Value::Module(fields) => fields.for_each_value_mut(|value| internalize_binding_value(value, edges)),
+        Value::Tag { fields, .. } => for value in fields { internalize_binding_value(value, edges); },
+        Value::Result(crate::runtime::value::ResultValue::Ok(value) | crate::runtime::value::ResultValue::Err(value)) => internalize_binding_value(value, edges),
+        Value::Error(_) | Value::RunError(_) => {
+            let mut current = value;
+            loop {
+                let cause = match current {
+                    Value::Error(error) => {
+                        error.payload.for_each_value_mut(|value| internalize_binding_value(value, edges));
+                        &mut error.cause
+                    }
+                    Value::RunError(error) => &mut error.cause,
+                    _ => { internalize_binding_value(current, edges); return; }
+                };
+                let Some(cause) = cause else { return; };
+                current = cause.as_value_mut();
+            }
+        }
+        _ => {}
+    }
 }
 
 struct ModuleCallableInstance {
     program: Arc<FullProgram>,
     function: LoweredFunctionKey,
     expected: crate::sema::types::TypedCallable,
+    requirement: Option<crate::sema::check::CheckedCallableContract>,
     bindings: PreparedInvocationBindings,
 }
 
@@ -84,6 +133,172 @@ struct ActualCallableTarget<'a> {
 }
 
 impl Evaluator {
+    pub(super) fn retain_runtime_error_callable_owners(&self, owner: &Arc<FullProgram>, error: &mut RuntimeError, span: Span) -> Result<(), RuntimeError> {
+        if !error_has_unowned_callable(error) { return Ok(()); }
+        self.retain_runtime_record_owners(owner, &mut error.payload, span)?;
+        if let Some(cause) = &mut error.cause && runtime_has_unowned_callable(cause.as_value()) {
+            self.retain_runtime_callable_owners(owner, cause.as_value_mut(), span)?;
+        }
+        Ok(())
+    }
+    pub(in crate::runtime::eval) fn promote_binding_value(&self, value: &mut Value) {
+        if !value.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if callable.internal_binding_namespace().is_some())) { return; }
+        match value {
+            Value::Callable(callable) => if let Some(namespace) = callable.internal_binding_namespace() {
+                assert!(callable.instance().is_some_and(|instance| instance.program.binding_namespace() == namespace));
+                callable.retain_binding_lease(Arc::new(self.retain_callback_namespace(namespace)));
+            },
+            Value::List(values) => for value in values { self.promote_binding_value(value); },
+            Value::Map(values) => for value in values.values_mut() { self.promote_binding_value(value); },
+            Value::Stream(stream) => for item in &mut stream.items { self.promote_binding_value(&mut item.value); },
+            Value::Record(fields) | Value::Module(fields) => fields.for_each_value_mut(|value| self.promote_binding_value(value)),
+            Value::Tag { fields, .. } => for value in fields { self.promote_binding_value(value); },
+            Value::Result(crate::runtime::value::ResultValue::Ok(value) | crate::runtime::value::ResultValue::Err(value)) => self.promote_binding_value(value),
+            Value::Error(_) | Value::RunError(_) => {
+                let mut current = value;
+                loop {
+                    let cause = match current {
+                        Value::Error(error) => {
+                            error.payload.for_each_value_mut(|value| self.promote_binding_value(value));
+                            &mut error.cause
+                        }
+                        Value::RunError(error) => &mut error.cause,
+                        _ => { self.promote_binding_value(current); return; }
+                    };
+                    let Some(cause) = cause else { return; };
+                    current = cause.as_value_mut();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn retain_cross_program_values(
+        &self, owner: &Arc<FullProgram>, target: &FullProgram, values: &mut [LoweredValue], span: Span,
+    ) -> Result<(), RuntimeError> {
+        if std::ptr::eq(owner.as_ref(), target) { return Ok(()); }
+        for value in values { self.retain_forwarded_callable_owners(owner, value, span)?; }
+        Ok(())
+    }
+
+    pub(super) fn retain_forwarded_callable_owners(
+        &self, owner: &Arc<FullProgram>, value: &mut LoweredValue, span: Span,
+    ) -> Result<(), RuntimeError> {
+        if !has_unowned_callable(value) { return Ok(()); }
+        match value {
+            LoweredValue::Callable(callable) => self.retain_forwarded_callable(owner, callable, span)?,
+            LoweredValue::Record(fields) | LoweredValue::Module(fields) => for value in Arc::make_mut(fields).values_mut() { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::RecordVec(fields) => for (_, value) in Arc::make_mut(fields) { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::List(values) => for value in values { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::SharedList(values) => for value in Arc::make_mut(values) { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::Map(values) => for value in Arc::make_mut(values).values_mut() { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::Stream(stream) => for item in &mut stream.items { self.retain_runtime_callable_owners(owner, &mut item.value, span)?; },
+            LoweredValue::Tag(tag) => for value in &mut tag.fields { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::ResultOk(value) => self.retain_forwarded_callable_owners(owner, value, span)?,
+            LoweredValue::ResultErr(value) | LoweredValue::Error(value) => self.retain_runtime_callable_owners(owner, value, span)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn retain_forwarded_callable(
+        &self, owner: &Arc<FullProgram>, callable: &mut crate::runtime::value::CallableValue, span: Span,
+    ) -> Result<(), RuntimeError> {
+        if callable.module_generation().is_some() { return Ok(()); }
+        if let Some(instance) = callable.instance() {
+            let program = Arc::clone(&instance.program);
+            let function = instance.function;
+            if callable.binding_lease().is_none() {
+                let lease = Arc::new(self.retain_callback_namespace(program.binding_namespace()));
+                callable.retain_binding_lease(lease);
+            }
+            self.retain_callable_logical_owner(callable, &program, function, span)?;
+            return Ok(());
+        }
+        let identity = callable.dispatch_identity();
+        let mut function = identity.as_name().map(LoweredFunctionKey::Name)
+            .or_else(|| identity.as_qualified().map(LoweredFunctionKey::Qualified))
+            .ok_or_else(|| RuntimeError::new("indexed-ir", "callable identity is not interned").with_span(span))?;
+        let kind = callable.kind();
+        let mut program = Arc::clone(owner);
+        if program.function_view(function, kind).map_err(|error| super::indexed_run::indexed_error(error, span))?.is_none()
+            && let LoweredFunctionKey::Qualified(name) = function
+            && let Some(dynamic) = self.indexed_dynamic_functions.get(&name)
+            && dynamic.kind == kind
+        {
+            program = Arc::clone(&dynamic.program);
+            function = dynamic.function;
+        }
+        let target = program.function_view(function, kind).map_err(|error| super::indexed_run::indexed_error(error, span))?
+            .ok_or_else(|| RuntimeError::new("indexed-ir", "forwarded callable owner is missing").with_span(span))?;
+        if program.function_requires_invocation(target.index()).map_err(|error| super::indexed_run::indexed_error(error, span))? {
+            return Err(RuntimeError::new("indexed-ir", "generic callable has no checked invocation instance").with_span(span));
+        }
+        let identity = match function {
+            LoweredFunctionKey::Name(name) => crate::runtime::value::FunctionName::name(name),
+            LoweredFunctionKey::Qualified(name) => crate::runtime::value::FunctionName::qualified(name),
+        };
+        let lease = Arc::new(self.retain_callback_namespace(program.binding_namespace()));
+        let owner = Arc::clone(&program);
+        let prepared = Arc::new(crate::runtime::eval::PreparedCallable {
+            program, function, kind,
+            state: crate::runtime::eval::PreparedCallableState::Instance(PreparedInvocationBindings::default()),
+            binding_lease: None, declaration: None,
+        });
+        *callable = callable.reprepare_with_identity(identity, prepared);
+        callable.retain_binding_lease(lease);
+        self.retain_callable_logical_owner(callable, &owner, function, span)?;
+        Ok(())
+    }
+
+    fn retain_callable_logical_owner(&self, callable: &mut crate::runtime::value::CallableValue, program: &Arc<FullProgram>, function: LoweredFunctionKey, span: Span) -> Result<(), RuntimeError> {
+        if let Some(identity) = program.dynamic_callable_identity(function, callable.kind()).map_err(|error| super::indexed_run::indexed_error(error, span))? {
+            if let Some(declaration) = identity.declaration() { callable.retain_declaration(declaration); }
+        }
+        Ok(())
+    }
+
+    fn retain_runtime_callable_owners(&self, owner: &Arc<FullProgram>, value: &mut Value, span: Span) -> Result<(), RuntimeError> {
+        if !runtime_has_unowned_callable(value) { return Ok(()); }
+        match value {
+            Value::Callable(callable) => self.retain_forwarded_callable(owner, callable, span)?,
+            Value::List(values) => for value in values { self.retain_runtime_callable_owners(owner, value, span)?; },
+            Value::Map(values) => for value in values.values_mut() { self.retain_runtime_callable_owners(owner, value, span)?; },
+            Value::Stream(stream) => for item in &mut stream.items { self.retain_runtime_callable_owners(owner, &mut item.value, span)?; },
+            Value::Record(fields) | Value::Module(fields) => self.retain_runtime_record_owners(owner, fields, span)?,
+            Value::Tag { fields, .. } => for value in fields { self.retain_runtime_callable_owners(owner, value, span)?; },
+            Value::Result(crate::runtime::value::ResultValue::Ok(value) | crate::runtime::value::ResultValue::Err(value)) => self.retain_runtime_callable_owners(owner, value, span)?,
+            Value::Error(_) | Value::RunError(_) => self.retain_error_chain_owners(owner, value, span)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn retain_error_chain_owners(&self, owner: &Arc<FullProgram>, value: &mut Value, span: Span) -> Result<(), RuntimeError> {
+        let mut current = value;
+        loop {
+            let cause = match current {
+                Value::Error(error) => {
+                    self.retain_runtime_record_owners(owner, &mut error.payload, span)?;
+                    &mut error.cause
+                }
+                Value::RunError(error) => &mut error.cause,
+                _ => return self.retain_runtime_callable_owners(owner, current, span),
+            };
+            let Some(cause) = cause else { return Ok(()); };
+            current = cause.as_value_mut();
+        }
+    }
+
+    fn retain_runtime_record_owners(&self, owner: &Arc<FullProgram>, fields: &mut crate::runtime::value::RecordMap, span: Span) -> Result<(), RuntimeError> {
+        if !fields.values().any(runtime_has_unowned_callable) { return Ok(()); }
+        let mut result = Ok(());
+        fields.for_each_value_mut(|value| {
+            if result.is_ok() { result = self.retain_runtime_callable_owners(owner, value, span); }
+        });
+        result
+    }
+
     fn actual_callable_target<'a>(
         &'a self, context: Option<&'a FullProgram>, value: super::ValueView<'a>, span: Span,
     ) -> Result<Option<ActualCallableTarget<'a>>, RuntimeError> {
@@ -135,11 +350,12 @@ impl Evaluator {
 
     fn specialize_module_callable(
         &self, callable: crate::runtime::value::CallableValue, expected: &crate::sema::types::TypedCallable,
+        requirement: Option<&crate::sema::check::CheckedCallableContract>,
         instances: &mut Vec<ModuleCallableInstance>, span: Span,
     ) -> Result<crate::runtime::value::CallableValue, RuntimeError> {
         use crate::sema::constraints::TypeConstraints;
         use crate::sema::types::CallableKind;
-        if callable.kind() != CallableKind::Pure || expected.kind != CallableKind::Pure { return Ok(callable); }
+        if callable.kind() != expected.kind || expected.kind == CallableKind::Stream { return Ok(callable); }
         let Some(generation) = callable.module_generation() else { return Ok(callable); };
         let (program, function, kind, relationship) = if let Some(prepared) = callable.instance() {
             let crate::runtime::eval::PreparedCallableState::SchemeValue(relationship) = prepared.state else { return Ok(callable); };
@@ -149,30 +365,45 @@ impl Evaluator {
             let Some(dynamic) = self.indexed_dynamic_functions.get(&qualified) else { return Ok(callable); };
             (Arc::clone(&dynamic.program), dynamic.function, dynamic.kind, None)
         };
-        let LoweredFunctionKey::Name(name) = function else { return Ok(callable); };
         let target = program.function_view(function, kind).map_err(|error| super::indexed_run::indexed_error(error, span))?
             .ok_or_else(|| RuntimeError::new("indexed-ir", "external callable target is absent").with_span(span))?.index();
         if let Some(relationship) = relationship {
             program.validate_scheme_callable_target(relationship, target, kind).map_err(|error| super::indexed_run::indexed_error(error, span))?;
         }
-        let qualified = crate::symbol::QualifiedName::new(generation.namespace, name);
+        let Some(qualified) = callable.identity().as_qualified() else { return Ok(callable); };
+        if let LoweredFunctionKey::Name(name) = function
+            && qualified != crate::symbol::QualifiedName::new(generation.namespace, name)
+        { return Ok(callable); }
         let Some(dynamic) = self.indexed_dynamic_functions.get(&qualified) else { return Ok(callable); };
         let Some(actual_generation) = dynamic.generation.as_ref().and_then(std::sync::Weak::upgrade) else { return Ok(callable); };
         if !Arc::ptr_eq(&actual_generation, generation) || !Arc::ptr_eq(&dynamic.program, &program)
             || dynamic.function != function || dynamic.kind != kind
         { return Ok(callable); }
+        let scheme = dynamic.scheme.as_ref();
+        let requirement = requirement.filter(|requirement| requirement.requires_retained_schema()
+            || scheme.is_some_and(|scheme| scheme.return_schema().is_some_and(|schema| !schema.is_vacuous())
+                || scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(|schema| !schema.is_vacuous()))));
+        let identity = match function {
+            LoweredFunctionKey::Name(name) => crate::runtime::value::FunctionName::name(name),
+            LoweredFunctionKey::Qualified(name) => crate::runtime::value::FunctionName::qualified(name),
+        };
         if let Some(instance) = instances.iter().find(|instance|
-            Arc::ptr_eq(&instance.program, &program) && instance.function == function && instance.expected == *expected)
+            Arc::ptr_eq(&instance.program, &program) && instance.function == function && instance.expected == *expected
+                && match (instance.requirement.as_ref(), requirement) {
+                    (Some(left), Some(right)) => left.same_requirement(right),
+                    (None, None) => true,
+                    _ => false,
+                })
         {
             let prepared = Arc::new(crate::runtime::eval::PreparedCallable {
-                program, function, kind, state: crate::runtime::eval::PreparedCallableState::Instance(instance.bindings.clone()),
+                program, function, kind, state: crate::runtime::eval::PreparedCallableState::Instance(instance.bindings.clone()), binding_lease: None, declaration: None,
             });
-            return Ok(callable.reprepare_with_identity(crate::runtime::value::FunctionName::name(name), prepared));
+            return Ok(callable.reprepare_with_identity(identity, prepared));
         }
-        let Some(scheme) = dynamic.scheme.as_ref() else { return Ok(callable); };
-        if scheme.kind() != CallableKind::Pure || scheme.params().len() != expected.sig.params.len()
-            || scheme.return_schema().is_some() || scheme.params().iter().any(|parameter| parameter.schema_expectation.is_some())
-            || has_guard_calls(scheme.callable().requirements())
+        let Some(scheme) = scheme else { return Ok(callable); };
+        if scheme.kind() != expected.kind || scheme.params().len() != expected.sig.params.len()
+            || (requirement.is_none() && (scheme.return_schema().is_some_and(|schema| !schema.is_vacuous())
+                || scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(|schema| !schema.is_vacuous()))))
         { return Ok(callable); }
         let mut constraints = TypeConstraints::default();
         let Ok(instance) = constraints.instantiate_callable(scheme.callable(), 1, span, crate::sema::constraints::CallableApplicationScope::Invocation) else { return Ok(callable); };
@@ -184,25 +415,36 @@ impl Evaluator {
             || constraints.solve_wrapper_operations().is_err() || constraints.finish_effect_constraints().is_err()
         { return Ok(callable); }
         let Ok(evidence) = constraints.resolve_call_instantiation(scheme.callable(), &instance) else { return Ok(callable); };
-        let Some(bindings) = program.external_invocation(target, &evidence, expected)
-            .map_err(|error| super::indexed_run::indexed_error(error, span))? else { return Ok(callable); };
-        instances.push(ModuleCallableInstance { program: Arc::clone(&program), function, expected: expected.clone(), bindings: bindings.clone() });
+        let bindings = if let Some(requirement) = requirement {
+            let Some(declaration) = dynamic.checked_contract.as_ref() else { return Ok(callable); };
+            program.external_schema_invocation(target, &evidence, expected, requirement, declaration)
+        } else {
+            program.external_invocation(target, &evidence, expected)
+        };
+        let Ok(Some(bindings)) = bindings.map_err(|error| super::indexed_run::indexed_error(error, span)) else { return Ok(callable); };
+        instances.push(ModuleCallableInstance { program: Arc::clone(&program), function, expected: expected.clone(), requirement: requirement.cloned(), bindings: bindings.clone() });
         let prepared = Arc::new(crate::runtime::eval::PreparedCallable {
             program, function, kind,
             state: crate::runtime::eval::PreparedCallableState::Instance(bindings),
+            binding_lease: None, declaration: None,
         });
-        Ok(callable.reprepare_with_identity(crate::runtime::value::FunctionName::name(name), prepared))
+        Ok(callable.reprepare_with_identity(identity, prepared))
     }
 
-    fn specialize_module_value(&self, value: LoweredValue, ty: &Type, instances: &mut Vec<ModuleCallableInstance>, span: Span) -> Result<LoweredValue, RuntimeError> {
+    fn specialize_module_value(&self, value: LoweredValue, ty: &Type, instances: &mut Vec<ModuleCallableInstance>,
+        contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>,
+        path: &mut ContractPath, span: Span) -> Result<LoweredValue, RuntimeError> {
+        use crate::sema::constants::SchemaComponent;
         if !ty.contains_typed_callable() { return Ok(value); }
         Ok(match (value, ty) {
-            (LoweredValue::Callable(callable), Type::Callable(expected)) => LoweredValue::Callable(self.specialize_module_callable(callable, expected, instances, span)?),
+            (LoweredValue::Callable(callable), Type::Callable(expected)) => LoweredValue::Callable(self.specialize_module_callable(callable, expected, contracts.get(path.as_slice()), instances, span)?),
             (LoweredValue::Record(fields), Type::Record(types)) => {
                 let mut fields = (*fields).clone();
                 for (name, ty) in types.iter() {
                     if let Some(value) = fields.get_mut::<str>(name.as_str().as_str()) {
-                        *value = self.specialize_module_value(value.clone(), ty, instances, span)?;
+                        path.push(SchemaComponent::Field(*name));
+                        *value = self.specialize_module_value(value.clone(), ty, instances, contracts, path, span)?;
+                        path.pop();
                     }
                 }
                 LoweredValue::Record(Arc::new(fields))
@@ -210,27 +452,55 @@ impl Evaluator {
             (LoweredValue::RecordVec(fields), Type::Record(types)) => {
                 let mut fields = (*fields).clone();
                 for (name, value) in &mut fields {
-                    if let Some(ty) = types.get(name) { *value = self.specialize_module_value(value.clone(), ty, instances, span)?; }
+                    if let Some(ty) = types.get(name) {
+                        path.push(SchemaComponent::Field(*name));
+                        *value = self.specialize_module_value(value.clone(), ty, instances, contracts, path, span)?;
+                        path.pop();
+                    }
                 }
                 LoweredValue::RecordVec(Arc::new(fields))
             }
-            (LoweredValue::List(values), Type::List(ty)) => LoweredValue::List(values.into_iter().map(|value| self.specialize_module_value(value, ty, instances, span)).collect::<Result<_, _>>()?),
-            (LoweredValue::SharedList(values), Type::List(ty)) => LoweredValue::SharedList(Arc::new(values.iter().cloned().map(|value| self.specialize_module_value(value, ty, instances, span)).collect::<Result<_, _>>()?)),
-            (LoweredValue::Map(values), Type::Map(_, ty)) => LoweredValue::Map(Arc::new(values.iter().map(|(key, value)| Ok((key.clone(), self.specialize_module_value(value.clone(), ty, instances, span)?))).collect::<Result<_, RuntimeError>>()?)),
-            (value, Type::Optional(ty)) if !matches!(value, LoweredValue::Null) => self.specialize_module_value(value, ty, instances, span)?,
-            (LoweredValue::ResultOk(value), Type::Result(ty, _)) => LoweredValue::ResultOk(Box::new(self.specialize_module_value(*value, ty, instances, span)?)),
+            (LoweredValue::List(values), Type::List(ty)) => {
+                path.push(SchemaComponent::Item);
+                let result = values.into_iter().map(|value| self.specialize_module_value(value, ty, instances, contracts, path, span)).collect::<Result<_, _>>()?;
+                path.pop(); LoweredValue::List(result)
+            }
+            (LoweredValue::SharedList(values), Type::List(ty)) => {
+                path.push(SchemaComponent::Item);
+                let result = values.iter().cloned().map(|value| self.specialize_module_value(value, ty, instances, contracts, path, span)).collect::<Result<_, _>>()?;
+                path.pop(); LoweredValue::SharedList(Arc::new(result))
+            }
+            (LoweredValue::Map(values), Type::Map(_, ty)) => {
+                path.push(SchemaComponent::Value);
+                let result = values.iter().map(|(key, value)| Ok((key.clone(), self.specialize_module_value(value.clone(), ty, instances, contracts, path, span)?))).collect::<Result<_, RuntimeError>>()?;
+                path.pop(); LoweredValue::Map(Arc::new(result))
+            }
+            (value, Type::Optional(ty)) if !matches!(value, LoweredValue::Null) => {
+                path.push(SchemaComponent::Optional); let result = self.specialize_module_value(value, ty, instances, contracts, path, span)?; path.pop(); result
+            }
+            (LoweredValue::ResultOk(value), Type::Result(ty, _)) => {
+                path.push(SchemaComponent::Success); let result = self.specialize_module_value(*value, ty, instances, contracts, path, span)?; path.pop(); LoweredValue::ResultOk(Box::new(result))
+            }
+            (LoweredValue::ResultErr(value), Type::Result(_, ty)) if ty.contains_typed_callable() => {
+                let payload = super::lowered_runtime_value(*value, span)?;
+                path.push(SchemaComponent::Error);
+                let result = self.specialize_module_value(payload, ty, instances, contracts, path, span)?;
+                path.pop();
+                LoweredValue::ResultErr(Box::new(result.into_value()))
+            }
             (value, _) => value,
         })
     }
 
-    pub(in crate::runtime::eval) fn specialize_module_contract(&self, value: LoweredValue, ty: &Type, span: Span) -> Result<LoweredValue, RuntimeError> {
+    pub(in crate::runtime::eval) fn specialize_module_contract(&self, value: LoweredValue, ty: &Type,
+        contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>, span: Span) -> Result<LoweredValue, RuntimeError> {
         let (LoweredValue::Module(module), Type::Module(contract)) = (&value, ty) else { return Ok(value); };
         let mut module = (**module).clone();
         let mut instances = Vec::new();
         for (name, expected) in contract.iter() {
             if let crate::sema::types::ModuleExportType::Value { ty, .. } = expected
                 && let Some(value) = module.get_mut::<str>(name.as_str().as_str())
-            { *value = self.specialize_module_value(value.clone(), ty, &mut instances, span)?; }
+            { *value = self.specialize_module_value(value.clone(), ty, &mut instances, contracts, &mut smallvec![crate::sema::constants::SchemaComponent::Field(*name)], span)?; }
         }
         Ok(LoweredValue::Module(Arc::new(module)))
     }
@@ -238,28 +508,19 @@ impl Evaluator {
     pub(in crate::runtime::eval) fn module_value_matches(
         &self, value: super::ValueView<'_>, ty: &Type, span: Span,
     ) -> Result<bool, RuntimeError> {
+        self.module_value_matches_with_contracts(value, ty, &std::collections::BTreeMap::new(), &mut ContractPath::new(), span)
+    }
+
+    pub(in crate::runtime::eval) fn module_value_matches_with_contracts(
+        &self, value: super::ValueView<'_>, ty: &Type,
+        contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>,
+        path: &mut ContractPath, span: Span,
+    ) -> Result<bool, RuntimeError> {
         let context = self.indexed_program.as_deref();
         let mut proof_error = None;
-        let matches = value_matches_type_with_contracts(value, ty, &mut |value, contract| {
+        let matches = value_matches_type_with_contract_paths(value, ty, path, &mut |value, contract, path| {
             let result = match contract {
-                RetainedValueContract::Callable(expected) => {
-                    match self.actual_callable_target(context, value, span) {
-                        Ok(Some(target)) => {
-                            match target.program.function_requires_invocation(target.function) {
-                                Ok(true) if target.invocation.is_none() => Ok(false),
-                                Ok(_) => {
-                                    let empty = PreparedInvocationBindings::default();
-                                    target.program.invocation_callable_type(target.function, target.invocation.unwrap_or(&empty))
-                                        .map(|actual| expected.accepts(&actual))
-                                        .map_err(|error| super::indexed_run::indexed_error(error, span))
-                                }
-                                Err(error) => Err(super::indexed_run::indexed_error(error, span)),
-                            }
-                        }
-                        Ok(None) => Ok(false),
-                        Err(error) => Err(error),
-                    }
-                }
+                RetainedValueContract::Callable(expected) => self.checked_callable_matches(context, value, expected, contracts.get(path), span),
                 RetainedValueContract::GenericCallable(kind) => self.retained_generic_callable_matches(context, value, kind, span),
                 RetainedValueContract::SchemeCallable(id) => match context {
                     Some(program) => self.prepared_scheme_callable_matches(program, value, id, span),
@@ -274,6 +535,53 @@ impl Evaluator {
             }
         });
         if matches { Ok(true) } else { proof_error.map_or(Ok(false), Err) }
+    }
+
+    fn checked_callable_matches(
+        &self, context: Option<&FullProgram>, value: ValueView<'_>, expected: CallableContractView<'_>,
+        requirement: Option<&crate::sema::check::CheckedCallableContract>, span: Span,
+    ) -> Result<bool, RuntimeError> {
+        match self.actual_callable_target(context, value, span) {
+            Ok(Some(target)) => {
+                match target.program.function_requires_invocation(target.function) {
+                    Ok(true) if target.invocation.is_none() => Ok(false),
+                    Ok(_) => {
+                        let empty = PreparedInvocationBindings::default();
+                        let invocation = target.invocation.unwrap_or(&empty);
+                        let schema = match (requirement, expected, value) {
+                            (Some(requirement), CallableContractView::Value(expected), ValueView::Runtime(Value::Callable(callable)) | ValueView::Lowered(LoweredValue::Callable(callable))) => {
+                                callable.identity().as_qualified().and_then(|name| self.indexed_dynamic_functions.get(&name))
+                                    .filter(|dynamic| std::ptr::eq(dynamic.program.as_ref(), target.program)
+                                        && dynamic.program.function_view(dynamic.function, dynamic.kind).ok().flatten().is_some_and(|function| function.index() == target.function)
+                                        && dynamic.generation.as_ref().and_then(std::sync::Weak::upgrade)
+                                            .zip(callable.module_generation()).is_some_and(|(actual, generation)| Arc::ptr_eq(&actual, generation)))
+                                    .and_then(|dynamic| dynamic.checked_contract.as_ref().map(|declaration| (requirement, declaration, expected)))
+                            }
+                            _ => None,
+                        };
+                        if let Some((requirement, declaration, expected)) = schema {
+                            target.program.schema_invocation_matches(target.function, invocation, expected, requirement, declaration)
+                                .map_err(|error| super::indexed_run::indexed_error(error, span))
+                        } else if let (Some(requirement), CallableContractView::Value(expected),
+                            ValueView::Runtime(Value::Callable(callable)) | ValueView::Lowered(LoweredValue::Callable(callable))) = (requirement, expected, value)
+                            && callable.module_generation().is_none()
+                        {
+                            target.program.schema_owned_invocation_matches(target.function, invocation, expected, requirement)
+                                .map_err(|error| super::indexed_run::indexed_error(error, span))
+                        } else if requirement.is_some_and(|requirement| requirement.requires_retained_schema()) {
+                            Ok(false)
+                        } else {
+                            target.program.invocation_callable_type(target.function, invocation)
+                                .map(|actual| expected.accepts(&actual))
+                                .map_err(|error| super::indexed_run::indexed_error(error, span))
+                        }
+                    }
+                    Err(error) => Err(super::indexed_run::indexed_error(error, span)),
+                }
+            }
+            Ok(None) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     pub(in crate::runtime::eval) fn retained_generic_callable_matches(
@@ -323,11 +631,20 @@ impl Evaluator {
     pub(in crate::runtime::eval) fn prepared_value_matches(
         &self, program: &FullProgram, value: ValueView<'_>, ty: &Type, span: Span,
     ) -> Result<bool, RuntimeError> {
+        self.prepared_value_matches_with_schemas(program, value, ty, &std::collections::BTreeMap::new(), span)
+    }
+
+    fn prepared_value_matches_with_schemas(
+        &self, program: &FullProgram, value: ValueView<'_>, ty: &Type,
+        contracts: &std::collections::BTreeMap<Vec<crate::sema::constants::SchemaComponent>, crate::sema::check::CheckedCallableContract>, span: Span,
+    ) -> Result<bool, RuntimeError> {
         let mut proof_error = None;
-        let accepted = value_matches_type_with_contracts(value, ty, &mut |value, contract| {
+        let accepted = value_matches_type_with_contract_paths(value, ty, &mut ContractPath::new(), &mut |value, contract, path| {
             let result = match contract {
                 RetainedValueContract::SchemeCallable(id) => self.prepared_scheme_callable_matches(program, value, id, span),
-                RetainedValueContract::Callable(callable) => self.prepared_callable_matches(program, value, callable, span),
+                RetainedValueContract::Callable(callable) => if let Some(requirement) = contracts.get(path) {
+                    self.checked_callable_matches(Some(program), value, callable, Some(requirement), span)
+                } else { self.prepared_callable_matches(program, value, callable, span) },
                 RetainedValueContract::GenericCallable(kind) => self.retained_generic_callable_matches(Some(program), value, kind, span),
                 RetainedValueContract::Stream(item) => self.prepared_stream_matches(program, value, item, span),
                 RetainedValueContract::EnvironmentPathList => Ok(value.environment_path_snapshot().is_some()),
@@ -366,22 +683,37 @@ impl Evaluator {
         &mut self, program: &FullProgram, target: usize, invocation: &PreparedInvocationBindings,
         values: &[LoweredValue], span: Span,
     ) -> Result<(), RuntimeError> {
+        let slots = self.bind_and_validate_prepared_arguments(program, target, invocation, values, span)?;
+        if let Some(slots) = slots { self.recycle_lowered_slots(slots); }
+        Ok(())
+    }
+
+    pub(super) fn bind_and_validate_prepared_arguments(
+        &mut self, program: &FullProgram, target: usize, invocation: &PreparedInvocationBindings,
+        values: &[LoweredValue], span: Span,
+    ) -> Result<Option<Vec<LoweredValue>>, RuntimeError> {
         let Some(types) = program.invocation_parameter_types(target, invocation)
-            .map_err(|error| super::indexed_run::indexed_error(error, span))? else { return Ok(()); };
+            .map_err(|error| super::indexed_run::indexed_error(error, span))? else { return Ok(None); };
         let header = program.function_view_at(target).ok_or_else(|| RuntimeError::new("indexed-ir", "prepared target is absent").with_span(span))?
             .header().map_err(|error| super::indexed_run::indexed_error(error, span))?;
+        let contracts = program.invocation_parameter_schema_contracts(target, invocation, &types)
+            .map_err(|error| super::indexed_run::indexed_error(error, span))?;
         let slots = self.bind_lowered_values(&header, values, span)?;
+        let empty = std::collections::BTreeMap::new();
         let result = types.iter().zip(&slots).enumerate().try_for_each(|(slot, (ty, value))| {
+            let contracts = contracts.get(&slot).unwrap_or(&empty);
             if matches!(value, LoweredValue::OmittedArgument)
-                || self.prepared_value_matches(program, ValueView::Lowered(value), ty, span)?
+                || self.prepared_value_matches_with_schemas(program, ValueView::Lowered(value), ty, contracts, span)?
             {
                 Ok(())
             } else {
                 Err(RuntimeError::new("type-error", format!("argument {} violates its prepared callable type", slot + 1)).with_span(span))
             }
         });
-        self.recycle_lowered_slots(slots);
-        result
+        match result {
+            Ok(()) => Ok(Some(slots)),
+            Err(error) => { self.recycle_lowered_slots(slots); Err(error) }
+        }
     }
 
     fn resolve_callable_invocation(
@@ -416,9 +748,10 @@ impl Evaluator {
     }
 
     pub(super) fn eval_lowered_callable_values(
-        &mut self, callee: &LoweredValue, args: Vec<LoweredValue>, span: Span,
+        &mut self, callee: &LoweredValue, mut args: Vec<LoweredValue>, span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
         let (program, function, kind, target, invocation) = self.resolve_callable_invocation(callee, span)?;
+        if let Some(owner) = self.indexed_program.as_ref() { self.retain_cross_program_values(owner, &program, &mut args, span)?; }
         self.validate_prepared_arguments(&program, target, &invocation, &args, span)?;
         self.eval_indexed_with_invocation(&program, function, kind, args, invocation, span)
     }
@@ -426,8 +759,9 @@ impl Evaluator {
     pub(super) fn eval_lowered_utils_cache_values(
         &mut self, values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
-        let (callee, args, encoded) = utils_cache_arguments(values, span)?;
+        let (callee, mut args, encoded) = utils_cache_arguments(values, span)?;
         let (program, function, kind, target, invocation) = self.resolve_callable_invocation(&callee, span)?;
+        if let Some(owner) = self.indexed_program.as_ref() { self.retain_cross_program_values(owner, &program, &mut args, span)?; }
         self.validate_prepared_arguments(&program, target, &invocation, &args, span)?;
         let key = UtilsCacheKey::new(Arc::clone(&program), target, invocation.clone(), encoded);
         if let Some(value) = self.utils_cache.get(&key) { return Self::lowered_utils_cache_value(value, span).map(ControlFlow::Continue); }
@@ -498,6 +832,228 @@ mod tests {
     use crate::symbol::Name;
     use crate::syntax::parser::Parser;
     use std::sync::Arc;
+
+    #[test]
+    fn error_cause_callback_keeps_namespace_only_while_error_lives() {
+        let source = "pure report(value: Str) -> Str { value }\n";
+        let mut sources = SourceMap::default();
+        let source_id = sources.add_file("callback-error-cause.xsh", source);
+        let parsed = Parser::parse_source_arena_only(source_id, source);
+        let declarations = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+        let mut program = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), source_id).unwrap();
+        let namespace = crate::runtime::eval::indexed::full::FullProgram::fresh_binding_namespace();
+        program.set_binding_namespace(namespace);
+        let program = Arc::new(program);
+        let (name, field) = program.symbol_owner().with_current(|| (Name::intern("report"), Name::intern("callback")));
+        let callback = Value::Callable(crate::runtime::value::CallableValue::named(
+            CallableKind::Pure, crate::runtime::value::FunctionName::name(name),
+        ));
+        let mut inner = crate::runtime::value::RuntimeError::new("inner", "callback");
+        inner.payload = program.symbol_owner().with_current(|| crate::runtime::value::RecordMap::from_name_values(vec![(field, callback)]));
+        let error = Value::Error(Box::new(crate::runtime::value::RuntimeError::new("outer", "failure")))
+            .with_error_cause(Value::Error(Box::new(inner))).unwrap();
+        let Value::Error(mut error) = error else { panic!("expected error"); };
+        let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+        let identity = crate::runtime::eval::RuntimeBindingIdentity {
+            namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
+        };
+        evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
+            value: Value::Int(1), mutable: false, identity: Some(identity),
+        });
+        evaluator.retain_runtime_error_callable_owners(&program, &mut error, Span::at(source_id, 0)).unwrap();
+        assert!(error.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if callable.has_binding_lease_state())));
+        evaluator.prune_binding_values();
+        assert!(evaluator.binding_values.keys().any(|identity| identity.namespace == namespace));
+        drop(error);
+        evaluator.prune_binding_values();
+        assert!(!evaluator.binding_values.keys().any(|identity| identity.namespace == namespace));
+    }
+
+    #[test]
+    fn callback_runtime_layouts() {
+        eprintln!("Value={} LoweredValue={} CallableValue={}",
+            std::mem::size_of::<Value>(), std::mem::size_of::<super::super::LoweredValue>(),
+            std::mem::size_of::<crate::runtime::value::CallableValue>());
+        #[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
+        {
+            assert_eq!(std::mem::size_of::<super::super::LoweredValue>(), 32);
+            assert_eq!(std::mem::size_of::<crate::runtime::value::CallableValue>(), 24);
+        }
+    }
+
+    #[test]
+    fn stored_callback_does_not_keep_its_own_namespace_alive() {
+        let source = "pure report(value: Str) -> Str { value }\n";
+        let mut sources = SourceMap::default();
+        let source_id = sources.add_file("callback-lease.xsh", source);
+        let parsed = Parser::parse_source_arena_only(source_id, source);
+        let declarations = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+        let mut program = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), source_id).unwrap();
+        let namespace = crate::runtime::eval::indexed::full::FullProgram::fresh_binding_namespace();
+        program.set_binding_namespace(namespace);
+        let program = Arc::new(program);
+        let name = program.symbol_owner().with_current(|| Name::intern("report"));
+        let mut value = crate::runtime::eval::LoweredValue::Callable(crate::runtime::value::CallableValue::named(
+            CallableKind::Pure, crate::runtime::value::FunctionName::name(name),
+        ));
+        let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+        evaluator.retain_forwarded_callable_owners(&program, &mut value, Span::at(source_id, 0)).unwrap();
+        let identity = crate::runtime::eval::RuntimeBindingIdentity {
+            namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
+        };
+        evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
+            value: value.into_value(), mutable: false, identity: Some(identity),
+        });
+        drop(program);
+        evaluator.prune_binding_values();
+        assert!(!evaluator.binding_values.keys().any(|identity| identity.namespace == namespace), "an internal callback must not retain its own namespace");
+    }
+
+    #[test]
+    fn cross_namespace_callbacks_live_only_while_externally_reachable() {
+        let source = "pure report(value: Str) -> Str { value }\n";
+        let mut sources = SourceMap::default();
+        let source_id = sources.add_file("callback-cycle.xsh", source);
+        let parsed = Parser::parse_source_arena_only(source_id, source);
+        let declarations = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+        let mut first = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), source_id).unwrap();
+        let mut second = first.clone();
+        let first_namespace = crate::runtime::eval::indexed::full::FullProgram::fresh_binding_namespace();
+        let second_namespace = crate::runtime::eval::indexed::full::FullProgram::fresh_binding_namespace();
+        first.set_binding_namespace(first_namespace);
+        second.set_binding_namespace(second_namespace);
+        let first = Arc::new(first);
+        let second = Arc::new(second);
+        let name = first.symbol_owner().with_current(|| Name::intern("report"));
+        let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+        let callback = || crate::runtime::eval::LoweredValue::Callable(crate::runtime::value::CallableValue::named(
+            CallableKind::Pure, crate::runtime::value::FunctionName::name(name),
+        ));
+        let mut a = callback();
+        let mut b = callback();
+        evaluator.retain_forwarded_callable_owners(&first, &mut a, Span::at(source_id, 0)).unwrap();
+        evaluator.retain_forwarded_callable_owners(&second, &mut b, Span::at(source_id, 0)).unwrap();
+        let external = a.clone();
+        for (namespace, value) in [(first_namespace, b), (second_namespace, a)] {
+            let identity = crate::runtime::eval::RuntimeBindingIdentity {
+                namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
+            };
+            evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
+                value: value.into_value(), mutable: false, identity: Some(identity),
+            });
+        }
+        evaluator.prune_binding_values();
+        assert!(evaluator.binding_values.keys().any(|identity| identity.namespace == first_namespace), "the external callback retains its namespace");
+        assert!(evaluator.binding_values.keys().any(|identity| identity.namespace == second_namespace), "the external callback retains the reachable namespace");
+        drop(external);
+        evaluator.prune_binding_values();
+        assert!(!evaluator.binding_values.keys().any(|identity| identity.namespace == first_namespace || identity.namespace == second_namespace), "an unreachable callback cycle must be released");
+    }
+
+    #[test]
+    fn shared_record_keeps_external_callback_lease() {
+        let source = "pure report(value: Str) -> Str { value }\n";
+        let mut sources = SourceMap::default();
+        let source_id = sources.add_file("callback-shared-record.xsh", source);
+        let parsed = Parser::parse_source_arena_only(source_id, source);
+        let declarations = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+        let mut program = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), source_id).unwrap();
+        let namespace = crate::runtime::eval::indexed::full::FullProgram::fresh_binding_namespace();
+        program.set_binding_namespace(namespace);
+        let program = Arc::new(program);
+        let (name, field) = program.symbol_owner().with_current(|| (Name::intern("report"), Name::intern("callback")));
+        let mut callback = crate::runtime::eval::LoweredValue::Callable(crate::runtime::value::CallableValue::named(
+            CallableKind::Pure, crate::runtime::value::FunctionName::name(name),
+        ));
+        let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+        evaluator.retain_forwarded_callable_owners(&program, &mut callback, Span::at(source_id, 0)).unwrap();
+        let external = program.symbol_owner().with_current(|| Value::Record(crate::runtime::value::RecordMap::from_name_values(vec![(field, callback.into_value())])));
+        let identity = crate::runtime::eval::RuntimeBindingIdentity {
+            namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
+        };
+        evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
+            value: external.clone(), mutable: false, identity: Some(identity),
+        });
+        evaluator.prune_binding_values();
+        assert!(evaluator.binding_values.keys().any(|identity| identity.namespace == namespace), "the external shared record retains its callback");
+        drop(external);
+        evaluator.prune_binding_values();
+        assert!(!evaluator.binding_values.keys().any(|identity| identity.namespace == namespace), "the internal copy does not retain the callback");
+    }
+
+    #[test]
+    fn buffered_stream_keeps_callback_until_external_handle_drops() {
+        let source = "pure report(value: Str) -> Str { value }\n";
+        let mut sources = SourceMap::default();
+        let source_id = sources.add_file("callback-buffered-stream.xsh", source);
+        let parsed = Parser::parse_source_arena_only(source_id, source);
+        let declarations = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+        let mut program = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), source_id).unwrap();
+        let namespace = crate::runtime::eval::indexed::full::FullProgram::fresh_binding_namespace();
+        program.set_binding_namespace(namespace);
+        let program = Arc::new(program);
+        let name = program.symbol_owner().with_current(|| Name::intern("report"));
+        let mut callback = crate::runtime::eval::LoweredValue::Callable(crate::runtime::value::CallableValue::named(
+            CallableKind::Pure, crate::runtime::value::FunctionName::name(name),
+        ));
+        let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+        evaluator.retain_forwarded_callable_owners(&program, &mut callback, Span::at(source_id, 0)).unwrap();
+        let external = Value::stream(crate::runtime::value::StreamValue::from_values(vec![callback.into_value()]));
+        let identity = crate::runtime::eval::RuntimeBindingIdentity {
+            namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
+        };
+        evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
+            value: external.clone(), mutable: false, identity: Some(identity),
+        });
+        evaluator.prune_binding_values();
+        assert!(evaluator.binding_values.keys().any(|identity| identity.namespace == namespace), "the external stream retains its buffered callback");
+        drop(external);
+        evaluator.prune_binding_values();
+        assert!(!evaluator.binding_values.keys().any(|identity| identity.namespace == namespace), "the internal stream does not retain its callback");
+    }
+
+    #[test]
+    fn live_stream_registry_roots_callbacks_until_scope_closes() {
+        let source = "pure report(value: Str) -> Str { value }\nstream callbacks(callback: Pure) -> Stream[Pure] { yield callback }\n";
+        let mut sources = SourceMap::default();
+        let source_id = sources.add_file("callback-live-stream.xsh", source);
+        let parsed = Parser::parse_source_arena_only(source_id, source);
+        let declarations = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+        let mut program = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), source_id).unwrap();
+        let namespace = crate::runtime::eval::indexed::full::FullProgram::fresh_binding_namespace();
+        program.set_binding_namespace(namespace);
+        let program = Arc::new(program);
+        let (report, callbacks) = program.symbol_owner().with_current(|| (Name::intern("report"), Name::intern("callbacks")));
+        let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
+        evaluator.indexed_program = Some(Arc::clone(&program));
+        let mut callback = crate::runtime::eval::LoweredValue::Callable(crate::runtime::value::CallableValue::named(
+            CallableKind::Pure, crate::runtime::value::FunctionName::name(report),
+        ));
+        let span = Span::at(source_id, 0);
+        evaluator.retain_forwarded_callable_owners(&program, &mut callback, span).unwrap();
+        let scope = evaluator.enter_owned_host_scope();
+        let stream = evaluator.call_indexed_direct(LoweredFunctionKey::Name(callbacks), CallableKind::Stream, &[callback.into_value()], span).unwrap().unwrap();
+        evaluator.indexed_program = None;
+        let identity = crate::runtime::eval::RuntimeBindingIdentity {
+            namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
+        };
+        evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
+            value: stream.clone(), mutable: false, identity: Some(identity),
+        });
+        drop(program);
+        evaluator.prune_binding_values();
+        assert!(evaluator.binding_values.keys().any(|identity| identity.namespace == namespace), "the live stream registry roots its producer");
+        evaluator.release_owned_host_resources(scope).unwrap();
+        evaluator.prune_binding_values();
+        assert!(!evaluator.binding_values.keys().any(|identity| identity.namespace == namespace), "scope cleanup releases the producer and its callback");
+        drop(stream);
+    }
 
     #[test]
     fn prepared_callable_host_adapters_preserve_dynamic_export_targets() {

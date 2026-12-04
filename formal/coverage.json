@@ -123,7 +123,7 @@
         "ExprFunctionRef=29|BuildExprRow:ExprView:Expr|FunctionRef(function:tokens:[\"FunctionName\"],kind:tokens:[\"CallableKind\"])|tokens:[\"0\"]|Scheduled|FrameApply",
         "ExprPathFrom=30|BuildExprRow:ExprView:Expr|PathFrom(value:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Scheduled|FrameApply",
         "ExprParam=31|BuildExprRow:ExprView:Expr|Param(slot:tokens:[\"usize\"])|tokens:[\"0\"]|Operands|FrameApply:EagerAtom",
-        "ExprBinary=33|BuildExprRow:ExprView:Expr|Binary(op:tokens:[\"BinaryOp\"],left:tokens:[\"BuildExprId\"],right:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Scheduled|FrameControl",
+        "ExprBinary=33|BuildExprRow:ExprView:Expr|Binary(op:tokens:[\"BinaryOp\"],left:tokens:[\"BuildExprId\"],right:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Operands|FrameControl",
         "ExprIf=34|BuildExprRow:ExprView:Expr|IfExpr(branches:tokens:[\"Vec\",\"<\",\"(\",\"BuildExprId\",\",\",\"BuildExprId\",\")\",\">\"],else_value:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Operands|FrameControl",
         "ExprPatternIf=35|BuildExprRow:ExprView:Expr|PatternIf(branches:tokens:[\"Vec\",\"<\",\"(\",\"BuildExprId\",\",\",\"BuildExprId\",\",\",\"Vec\",\"<\",\"usize\",\">\",\")\",\">\"],else_value:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Scheduled|FrameControl",
         "ExprMatch=36|BuildExprRow:ExprView:Expr|MatchExpr(value:tokens:[\"BuildExprId\"],arms:tokens:[\"Vec\",\"<\",\"(\",\"BuildPatternId\",\",\",\"Option\",\"<\",\"BuildExprId\",\">\",\",\",\"BuildExprId\",\")\",\">\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Operands|FrameControl",
@@ -2654,8 +2654,10 @@
       "id": "EFF-BOUNDS",
       "gate": "G3",
       "evidence_class": "SPEC_PROVED",
-      "status": "planned",
-      "proof_root_id": "full.EFF-BOUNDS"
+      "status": "closed",
+      "proof_root_id": "full.EFF-BOUNDS",
+      "module": "Xsh.Effects.Bounds",
+      "declaration": "Xsh.Effects.Bounds.checked_declaration_and_region_bounds"
     },
     {
       "id": "EFF-CAPTURE",
@@ -2698,8 +2700,10 @@
       "id": "EFF-SOLVE",
       "gate": "G3",
       "evidence_class": "SPEC_PROVED",
-      "status": "planned",
-      "proof_root_id": "full.EFF-SOLVE"
+      "status": "closed",
+      "proof_root_id": "full.EFF-SOLVE",
+      "module": "Xsh.Effects.JointSolver",
+      "declaration": "Xsh.Effects.JointSolver.recursive_summary_least_solution"
     },
     {
       "id": "EFF-WITNESS",
@@ -4170,6 +4174,150 @@
       "status": "fragment",
       "scope": "Finite effect-set order, closure, and lattice laws.",
       "boundary": "No Rust effect extraction, diagnostics, source-site classification, or runtime effect claim."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.JointSolver.renamed_orders_agree",
+      "module": "Xsh.Effects.JointReindex",
+      "declaration": "Xsh.Semantics.Effects.JointSolver.renamed_orders_agree",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Reindexing every declaration in the scoped symbolic call graph transports the full least solution, including external and local diagnostics, for arbitrary complete visit schedules.",
+      "boundary": "The identity bijection preserves names, scopes, substitutions, direct facts and call incidences. Establishing that source declaration and import reordering produces such graphs remains open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.CaptureRoutes.host_bit_preserved",
+      "module": "Xsh.Effects.CaptureRoutes",
+      "declaration": "Xsh.Semantics.Effects.CaptureRoutes.host_bit_preserved",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Retagging calls for error capture preserves solved non-error bits when the direct seeds agree on that bit.",
+      "boundary": "The finite scoped graph and corresponding direct seeds are supplied. Source graph extraction, Rust refinement, diagnostic ordering and module reordering remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.CaptureRoutes.locally_captured_error",
+      "module": "Xsh.Effects.CaptureRoutes",
+      "declaration": "Xsh.Semantics.Effects.CaptureRoutes.locally_captured_error",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "When every outgoing call captures errors, solved error bits at the declaration equal its direct error bits.",
+      "boundary": "The finite scoped graph and direct seeds are supplied; source and Rust correspondence are not proved."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.ModuleOrder.reordered_imports_and_publication_agree",
+      "module": "Xsh.Effects.ModuleOrder",
+      "declaration": "Xsh.Semantics.Effects.ModuleOrder.reordered_imports_and_publication_agree",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every complete publication of checked modules yields the same per-module results under independent permutations of resolved imports and any dependency-first module visitation.",
+      "boundary": "Each module reads only the results of named imports in its dependency list. Resolving source aliases, collecting declaration bodies and proving that Rust checks exactly those dependencies remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.SourceOrder.source_publication_agrees",
+      "module": "Xsh.Effects.SourceOrder",
+      "declaration": "Xsh.Semantics.Effects.SourceOrder.source_publication_agrees",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Permuting top-level source statements preserves unambiguous local and imported static procedure, pure and stream targets, their declarations, and complete module publications computed from these targets and named imports.",
+      "boundary": "Static identifier and qualified module calls use the same per-importer path resolution and source name identities. Lexical shadowing, dynamic callees, body elaboration and correspondence with Rust's arenas are separate."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.RecursiveSymbolic.recursive_known_least",
+      "module": "Xsh.Effects.RecursiveSymbolic",
+      "declaration": "Xsh.Semantics.Effects.RecursiveSymbolic.recursive_known_least",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Complete in-place passes on a finite recursive graph reach the least closed direct effects and parameter masks at a finite rank bound. An earlier unchanged pass has the same least solution.",
+      "boundary": "Known expressions in declaration-specific finite parameter scopes with supplied substitutions. Whole-summary diagnostic convergence with dynamically introduced unknowns, graph construction and Rust refinement remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.RecursiveSymbolic.recursive_known_order",
+      "module": "Xsh.Effects.RecursiveSymbolic",
+      "declaration": "Xsh.Semantics.Effects.RecursiveSymbolic.recursive_known_order",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For checked internal calls, fixed external summaries and explicit declared contracts, every complete call-edge ordering gives identical symbolic known effects at or after the bound.",
+      "boundary": "Known expressions in declaration-specific finite parameter scopes with supplied substitutions. Whole-summary diagnostic convergence with dynamically introduced unknowns, graph construction and Rust refinement remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Specialization.checked_call_transfer",
+      "module": "Xsh.Effects.Specialization",
+      "declaration": "Xsh.Semantics.Effects.Specialization.checked_call_transfer",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A scoped per-parameter fold over all active masks agrees with simultaneous substitution on known contributions and selected diagnostics, including internal and external naming and error capture.",
+      "boundary": "One call edge with supplied parameter lookup. Graph construction, recursive symbolic convergence, Rust scope validation and execution correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Specialization.checked_fold_succeeds",
+      "module": "Xsh.Effects.Specialization",
+      "declaration": "Xsh.Semantics.Effects.Specialization.checked_fold_succeeds",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Lookup succeeds exactly when each visited nonempty parameter mask has an argument, including an explicitly unknown argument.",
+      "boundary": "One call edge with supplied parameter lookup. Graph construction, recursive symbolic convergence, Rust scope validation and execution correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Specialization.specializes_unknown_iff",
+      "module": "Xsh.Effects.Specialization",
+      "declaration": "Xsh.Semantics.Effects.Specialization.specializes_unknown_iff",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A specialization proposes the caller as an unknown reason exactly when an active mask refers to an unknown argument.",
+      "boundary": "One call edge with supplied parameter lookup. Graph construction, recursive symbolic convergence, Rust scope validation and execution correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.JointSolver.diagnostic_iff_preferred_route",
+      "module": "Xsh.Effects.JointSolver",
+      "declaration": "Xsh.Semantics.Effects.JointSolver.diagnostic_iff_preferred_route",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The joint solver reports exactly the shortest derivable unknown chain, breaking ties lexicographically across local calls, imported reasons and active unknown arguments.",
+      "boundary": "The graph supplies resolved calls, names, imported summaries and direct reasons. Known-effect source blame and Rust extraction remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Solver.DiagnosticChain.best_chain_present_iff_unresolved",
+      "module": "Xsh.Effects.DiagnosticChain",
+      "declaration": "Xsh.Semantics.Effects.Solver.DiagnosticChain.best_chain_present_iff_unresolved",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A chain exists exactly when the finite solver marks the declaration unresolved, given matching direct seeds and declared contracts on contract-reading edges.",
+      "boundary": "Agreement between Lean models on internal calls. Rust extraction, imports and symbolic specialization remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Solver.DiagnosticChain.complete_sweeps_choose_best",
+      "module": "Xsh.Effects.DiagnosticChain",
+      "declaration": "Xsh.Semantics.Effects.Solver.DiagnosticChain.complete_sweeps_choose_best",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "On every finite seeded graph, complete edge passes yield an attained shortest diagnostic chain with lexicographic tie breaking, independent of visit order, by the node-count bound.",
+      "boundary": "Internal summary edges and supplied nonempty direct chains. Rust graph construction, symbolic specialization, external summaries and rendering remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Solver.DiagnosticChain.unchanged_sweep_chooses_best",
+      "module": "Xsh.Effects.DiagnosticChain",
+      "declaration": "Xsh.Semantics.Effects.Solver.DiagnosticChain.unchanged_sweep_chooses_best",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An unchanged complete pass returns the same diagnostic chains as the bounded solution.",
+      "boundary": "Internal summary edges and supplied nonempty direct chains. Rust graph construction, symbolic specialization, external summaries and rendering remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Solver.InPlace.complete_sweeps_solve",
+      "module": "Xsh.Effects.InPlace",
+      "declaration": "Xsh.Semantics.Effects.Solver.InPlace.complete_sweeps_solve",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every complete sequence of in-place edge passes on a finite graph reaches the least synchronous solution at the rank bound; any earlier unchanged pass already has that solution.",
+      "boundary": "Finite effect membership and the unknown bit only. Rust graph construction, external summaries and symbolic calls remain open. Diagnostic chains have a separate model."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Effects.Solver.InPlace.node_traversal_terminates",
+      "module": "Xsh.Effects.InPlace",
+      "declaration": "Xsh.Semantics.Effects.Solver.InPlace.node_traversal_terminates",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Walking every declaration and its outgoing call edges in any order gives an unchanged pass by one pass after the finite rank bound.",
+      "boundary": "Finite effect membership and the unknown bit only. Rust graph construction, external summaries and symbolic calls remain open. Diagnostic chains have a separate model."
     },
     {
       "id": "fragment.Xsh.Semantics.Effects.Solver.solve_least_closed",
@@ -15089,6 +15237,33 @@
       "boundary": "The check covers instantiated callable contracts, including nested values; it does not authenticate scheme values or uninstantiated callables and does not prove Rust correspondence."
     },
     {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.authenticated_has_type",
+      "module": "Xsh.Semantics.Connected.AuthenticatedCore",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.authenticated_has_type",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every connected value satisfying its runtime type and the callable invariant is a Core member of its representable type image in the function-table-authenticated world, including nested records, results, nominal records and builtin callables.",
+      "boundary": "Scheme-function values embed as procedure-class values and their scheme is not authenticated by class membership. The world and values are the connected Lean model, not Rust, and unsupported connected type images and streams remain outside scope."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.typed_execution_store_membership",
+      "module": "Xsh.Semantics.Connected.AuthenticatedMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.typed_execution_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For every typed connected execution, every final store cell whose runtime type has a Core image contains a member of that image in the final function-table-authenticated world.",
+      "boundary": "The initial connected machine must satisfy TypedMachine. Scheme-function membership is class-erased, the store guard retains its original bridge world, and the connected model omits streams and general Rust execution. TYPE-MEMBER stays planned."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.source_built_invocation_store_membership",
+      "module": "Xsh.Semantics.Connected.AuthenticatedSourceMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.source_built_invocation_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For any selected invocation derived from admitted source and a function built from its scoped validated facts, every representable typed store cell after every connected execution is a member in the final authenticated world.",
+      "boundary": "Requires the existing FunctionBodyCertified machine premise, a supported source invocation and function build, and type embedding. Scheme membership is class-erased; no complete source grounding or Rust correspondence is established."
+    },
+    {
       "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.execution_preserves_store_contracts",
       "module": "Xsh.Semantics.Connected.AuthenticatedMembership",
       "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.execution_preserves_store_contracts",
@@ -15113,7 +15288,7 @@
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "After every connected execution whose initial store passes the recursive check, a stored top-level instantiated user function is a member of its embedded signature in the authenticated function-table world, if its captured substitution is well sorted.",
-      "boundary": "The initial store check, the function-table target, well-sorted captured substitution and signature embedding are premises. It does not establish enclosing structural membership or Rust correspondence, and TYPE-MEMBER remains planned."
+      "boundary": "The initial store check, the function-table target, well-sorted captured substitution and signature embedding are premises. This theorem addresses a top-level user function; the separate typed-execution theorem covers representable nested structures. Rust correspondence remains open, and TYPE-MEMBER remains planned."
     },
     {
       "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.execution_preserves_stored_instantiated_member",
@@ -15122,7 +15297,7 @@
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "After every typed connected execution, each final store cell containing an instantiated callable belongs to its embedded signature in a world whose callable contracts require the function table and the existing callable authenticity invariant.",
-      "boundary": "Top-level instantiated callables only. The existing store guard still uses the original bridge world; nested structural membership, stream contracts and Rust correspondence remain open. TYPE-MEMBER stays planned."
+      "boundary": "This theorem addresses top-level instantiated callables; the separate typed-execution theorem covers representable nested structures. The existing store guard still uses the original bridge world; stream contracts and Rust correspondence remain open. TYPE-MEMBER stays planned."
     },
     {
       "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.source_certified_instantiation_member",
@@ -15356,7 +15531,7 @@
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
       "scope": "SPEC 10.5 e\"NAME\": a read takes the variable as the script's assignments leave it, else as the process started with it, giving Ok of its UTF-8 text, Err of invalid-utf8 for other bytes and Err of env-missing when unset; the environment is evaluator state, so a call starts with its caller's assignments and its caller continues with the call's.",
-      "boundary": "The starting environment is the machine's hostEnvironment input, an assumption about the process; env scopes, env.list and env.entries, which enumerate the environment the host oracle only looks up, and child-process inheritance are not modelled (env.PATH's prepend, append and pop rewrite PATH joined by colons, an entry holding a colon failing) (env.PATH reads the PATH value split at every colon, as Rust's split_paths does on Unix, env.get reads as e\"NAME\" does with a computed name, env.get_or, env.bool, env.int and env.path give their fallback only when the variable is unset, bool reading trimmed ASCII-lowercased 1, true, yes or on and int a trimmed Rust i64, and a name that is empty or holds NUL or = is the env-name Err), and the env-missing and invalid-utf8 error values are machine parameters. Witnesses follow the verification binary on a named script; it does not close BASE-ENV and claims no Rust conformance."
+      "boundary": "The finite hostVariables input supplies the starting process environment. The model proves that snapshot membership agrees with named lookup for arbitrary host and overlay bindings and that rows are strictly ordered by byte name. Child-process inheritance remains outside this proof (env.PATH's prepend, append and pop rewrite PATH joined by colons, an entry holding a colon failing) (env.PATH reads the PATH value split at every colon, as Rust's split_paths does on Unix, env.get reads as e\"NAME\" does with a computed name, env.get_or, env.bool, env.int and env.path give their fallback only when the variable is unset, bool reading trimmed ASCII-lowercased 1, true, yes or on and int a trimmed Rust i64, and a name that is empty or holds NUL or = is the env-name Err), and the env-missing and invalid-utf8 error values are machine parameters. Witnesses follow the verification binary on a named script; it does not close BASE-ENV and claims no Rust conformance."
     },
     {
       "id": "fragment.Xsh.Proofs.Core.EnvironmentReads.environment_scopes",
@@ -15391,8 +15566,8 @@
       "declaration": "Xsh.Proofs.Core.Producers.stream_producers",
       "evidence_class": "SPEC_PROVED",
       "status": "fragment",
-      "scope": "SPEC 9.5 stream producers consumed by a for loop: each yield, and each item of a yield @list in turn, runs the loop's body on the item in the loop's scope, sharing the store and environment, then resumes the producer; a body that completes or continues resumes it; one that breaks, returns or fails stops it as the consumed outcome, which runs the producer's defers but not its errdefers, passes its trys, and leaves the loop as the body did. A producer call elsewhere creates a pending stream value, its arguments evaluated at the call, which a for loop or yield @ consumes once; a consumed stream yields nothing again. .collect() on a pending stream runs its producer with a sink consumer that appends each yielded item, delegated list items and pulled child streams included, to the stream's entry, then gives the gathered list and closes the stream; on a consumed stream it gives the empty list. Inside a collect block a loop over a producer gathers into a stream table entry, each run of its body continuing the list the run before it left, and a comprehension over a pending stream pulls it through its remaining qualifiers in the same way.",
-      "boundary": "Pipelines and stages and streams from anything but a producer are not modelled; the body runs in the loop's working directory and the producer resumes in its own, but a producer's env scope overrides are shared with the body, where the runtime keeps them to the producer; the collect witnesses use one stream per run, as the witness world has one stream identity; stream identities come from the machine's streamReference and streamIndex. The expression_store_threading closure-call law needs a closure that is not a producer. Witnesses follow the verification binary's interleaving on named programs; it does not close BASE-STEP and claims no Rust conformance."
+      "scope": "SPEC 9.5 stream producers consumed by a for loop: each yield, and each item of a yield @list in turn, runs the loop's body on the item in the loop's scope with the shared store and the loop's visible environment, then resumes the producer; a body that completes or continues resumes it; one that breaks, returns or fails stops it as the consumed outcome, which runs the producer's defers but not its errdefers, passes its trys, and leaves the loop as the body did. A producer call elsewhere creates a pending stream value, its arguments evaluated at the call, which a for loop or yield @ consumes once; a consumed stream yields nothing again. .collect() on a pending stream runs its producer with a sink consumer that appends each yielded item, delegated list items and pulled child streams included, to the stream's entry, then gives the gathered list and closes the stream; on a consumed stream it gives the empty list. Inside a collect block a loop over a producer gathers into a stream table entry, each run of its body continuing the list the run before it left, and a comprehension over a pending stream pulls it through its remaining qualifiers in the same way.",
+      "boundary": "Pipelines and stages and streams from anything but a producer are not modelled; the body runs in the loop's working directory and the producer resumes in its own, and each environment resumes with its own scope layers. Restoring a producer's private layers above the consumer's writes assumes the loop body returns at its original scope depth; the collect witnesses use one stream per run, as the witness world has one stream identity; stream identities come from the machine's streamReference and streamIndex. The expression_store_threading closure-call law needs a closure that is not a producer. Witnesses follow the verification binary's interleaving on named programs; it does not close BASE-STEP and claims no Rust conformance."
     },
     {
       "id": "fragment.Xsh.Proofs.Core.Pipelines.structured_pipelines",
@@ -15798,6 +15973,303 @@
       "status": "fragment",
       "scope": "With the generated rawSchema, the entry budget is enough for every payload that fits with any fuel.",
       "boundary": "A theorem about the Lean raw-IR document model and its checker; it does not show that Rust's encoder, decoder or FullVerifier behaves this way."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.instantiated_scheme_solution_sorted",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.instantiated_scheme_solution_sorted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every successful function instantiation over a well-sorted captured substitution yields a well-sorted scheme instantiation substitution.",
+      "boundary": "The result applies to the connected instantiation check and does not ground function bodies."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.instantiated_scheme_solution_solves",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.instantiated_scheme_solution_solves",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every successful connected function instantiation solves the published scheme requirements under its captured instantiation substitution.",
+      "boundary": "The result does not establish Rust call correspondence."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.checked_function_structure",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.checked_function_structure",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Qualified function validation establishes valid parameter declarations, a sorted principal substitution, its published signature, unique declared binders and propagation compatibility.",
+      "boundary": "The validator consumes source and checker evidence and does not establish runtime grounding."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.valid_parameters_have_runtime_types",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.valid_parameters_have_runtime_types",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Valid parameter declarations and a closed substituted parameter list produce the machine parameter typing relation.",
+      "boundary": "Closure of the substituted parameter list remains a premise."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.propagation_matches_after_substitution",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.propagation_matches_after_substitution",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A checked propagation context remains compatible after any additional substitution.",
+      "boundary": "This is a connected typing property, independent of runtime execution."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_has_checked_function",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_has_checked_function",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A successfully built scoped entry exposes the actual source declaration, generated body, parameter bindings, published scheme and accepted qualified function validation.",
+      "boundary": "Build acceptance depends on supplied checker facts and derivation evidence."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_types_runtime_instances",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_types_runtime_instances",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every successful runtime instantiation of a built scoped entry has a node-typed generated body under its actual captured and scheme substitutions.",
+      "boundary": "Node typing alone does not establish runtime grounding."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_runtime_signature",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_runtime_signature",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every successful runtime instantiation of a built scoped entry has a sorted runtime substitution, typed runtime parameters, a closed runtime result, node typing, compatible propagation and grounded typed reads of its parameters; parameter and declared binders are each unique.",
+      "boundary": "Grounding of the whole generated body remains open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_certified_of_grounded",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_certified_of_grounded",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A source-built function has the machine body certificate when each successful instantiation admits a well-sorted proof-only extension grounding the generated body; checked typing derives local and parameter binder disjointness.",
+      "boundary": "General derivation of the whole-body grounding premise from generation is open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.grounded_source_built_invocation_store_membership",
+      "module": "Xsh.Semantics.Connected.AuthenticatedSourceMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.grounded_source_built_invocation_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For a supported invocation selected from admitted source and a scoped source-built function, each representable typed final store cell is a member of its Core type in the final authenticated world.",
+      "boundary": "Requires a well-sorted proof-only extension grounding each instantiated generated body. Scheme-function membership is class-erased; general source grounding, stream behavior and Rust execution correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.typed_block_binders_disjoint",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.typed_block_binders_disjoint",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every typed connected node block declares only binders disjoint from its incoming scope, including binders nested in expressions, branches and value blocks.",
+      "boundary": "The theorem uses the connected node typing judgment."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_binders_disjoint",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_binders_disjoint",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every accepted source-built scoped entry has local binders disjoint from its parameter binders, derived from the generated candidate typing and checked inhabitant.",
+      "boundary": "No new check or restriction on source entry acceptance is introduced."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.typed_parameter_binding_closed",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.typed_parameter_binding_closed",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Each binding in a runtime-typed parameter scope is immutable and monomorphic and its substituted type has a runtime image.",
+      "boundary": "Requires the machine parameter typing relation."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.typed_parameter_read_grounded",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.typed_parameter_read_grounded",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every typed read of a parameter from a unique scope containing the runtime-typed parameters is grounded under ordinary storage.",
+      "boundary": "This does not ground reads of local bindings or the entire body."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.source_built_identity_grounding_counterexample",
+      "module": "Xsh.Semantics.Connected.SourceGroundingObstacle",
+      "declaration": "Xsh.Semantics.Connected.source_built_identity_grounding_counterexample",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An admitted source function with an always-returning value block builds from checked scoped facts and has a successful runtime instantiation, but identity-only body grounding fails because its completion variable remains open; a well-sorted proof-only extension closes all substituted monotypes.",
+      "boundary": "This demonstrates why the proof-only extension is needed; it neither proves general grounding nor establishes Rust execution correspondence."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_closed_proof_solution",
+      "module": "Xsh.Semantics.Connected.SourceEntryCertificate",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_closed_proof_solution",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For every accepted source-built entry and successful sorted runtime instantiation, a canonical well-sorted proof extension closes every substituted monotype and the type of every typed node while preserving generated node typing, runtime parameter typing and propagation compatibility.",
+      "boundary": "Whole-body machine grounding and closure of storage types under the actual runtime substitution remain open; the proof extension does not change runtime storage."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.typed_block_grounding_iff_storage_ready",
+      "module": "Xsh.Semantics.Connected.SourceStorageGrounding",
+      "declaration": "Xsh.Semantics.Connected.typed_block_grounding_iff_storage_ready",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For any typed connected body with a closed proof solution extending its runtime solution and compatible propagation, whole-body grounding is equivalent to valid binding kinds and closed runtime storage tags throughout the nested body.",
+      "boundary": "The typing, sorted proof-extension construction and propagation facts must be supplied by a source builder or another caller."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_certified_iff_checked_storage",
+      "module": "Xsh.Semantics.Connected.SourceStorageGrounding",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_certified_iff_checked_storage",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For every accepted scoped source entry, the machine function-body certificate holds exactly when the finite generated-binding scan passes under each successful sorted runtime instantiation.",
+      "boundary": "For entries built from admitted source, the scan follows from the generator and typing proofs; arbitrary constructed units remain outside that implication."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.source_built_invocation_store_membership_of_checked_storage",
+      "module": "Xsh.Semantics.Connected.SourceStorageGrounding",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.source_built_invocation_store_membership_of_checked_storage",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A source-derived invocation of a checked scoped entry retains authenticated Core membership for each representable final stored value when the generated-binding scan passes for every successful sorted instantiation.",
+      "boundary": "The scan premise remains universal over successful instantiations. Scheme-function membership is class-erased; full source grounding, streams and Rust execution correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.return_free_node_runtime_closed",
+      "module": "Xsh.Semantics.Connected.SourceInitializerGrounding",
+      "declaration": "Xsh.Semantics.Connected.return_free_node_runtime_closed",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A typed return-free connected expression in a scope of runtime-closed monomorphic bindings has a runtime-closed result type. The structural proof includes nested blocks, calls, records, fields, results and compatible local storage.",
+      "boundary": "The scope-closure and return-free premises remain explicit; this does not claim all admitted expressions meet them."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.built_scoped_entry_certified_if_initializers_safe",
+      "module": "Xsh.Semantics.Connected.SourceInitializerGrounding",
+      "declaration": "Xsh.Semantics.Connected.built_scoped_entry_certified_if_initializers_safe",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An accepted scoped source entry has its full machine function-body certificate when its generated body passes one finite check for ordinary binding kinds and return-free binding initializers, uniformly for all successful runtime instantiations.",
+      "boundary": "Every scoped entry built from admitted source passes the check by the generator preservation theorem; source acceptance is unchanged."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.source_built_invocation_store_membership_of_safe_initializers",
+      "module": "Xsh.Semantics.Connected.SourceInitializerGrounding",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.source_built_invocation_store_membership_of_safe_initializers",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For a supported source-derived invocation and accepted scoped source-built entry, one finite syntax check on its generated body suffices for authenticated membership of every representable final stored value.",
+      "boundary": "The check is sufficient; it follows automatically for scoped entries built from admitted source. Scheme-function membership is class-erased; full Rust and stream correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Conformance.Connected.admitted_function_initializers_safe",
+      "module": "Xsh.Conformance.Connected.SourceInitializerSyntax",
+      "declaration": "Xsh.Conformance.Connected.admitted_function_initializers_safe",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every function in an admitted source unit satisfies the recursive source initializer syntax invariant, including statement-level effect regions.",
+      "boundary": "The invariant is connected to generated-body initializer safety by the generator preservation theorem; arbitrary constructed source units and full XSH remain outside this parser result."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.admitted_source_built_invocation_store_membership",
+      "module": "Xsh.Semantics.Connected.SourceGeneratedMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.admitted_source_built_invocation_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For every admitted source unit and successfully built scoped entry, a derived supported invocation preserves authenticated Core membership of every representable final stored value without a separate grounding or storage-scan premise.",
+      "boundary": "The theorem covers the connected admitted-source and scoped-entry model. Scheme-function membership is class-erased; full XSH, streams and Rust execution correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.admitted_source_entry_invocation_store_membership",
+      "module": "Xsh.Semantics.Connected.SourceGeneratedMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.admitted_source_entry_invocation_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Every admitted source-built scoped entry preserves authenticated final-store membership through an invocation with arbitrary runtime arguments typed and authenticated against the entry's function table.",
+      "boundary": "The runtime argument values and a successful instantiation are premises; a separate theorem covers a source-built multi-function table. Source evaluation of arbitrary argument expressions, streams and Rust execution correspondence remain open. Scheme-function membership is class-erased."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.admitted_source_table_invocation_store_membership",
+      "module": "Xsh.Semantics.Connected.SourceGeneratedMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.admitted_source_table_invocation_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For an admitted unit, a function table whose user entries are each successful scoped source builds, and typed authenticated invocation arguments, every representable final stored value has authenticated Core membership.",
+      "boundary": "The source builds use empty global scope, and the table premise does not link declaration IDs to source names. Source argument evaluation, arbitrary tables, streams and Rust correspondence remain open. Scheme-function membership is class-erased."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.admitted_constructed_table_invocation_store_membership",
+      "module": "Xsh.Semantics.Connected.SourceTableConstruction",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.admitted_constructed_table_invocation_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A table constructed from successful scoped builds is keyed by checked facts target IDs and source identities; invocation with typed authenticated arguments preserves authenticated Core membership of representable final stored values.",
+      "boundary": "Plans may select a subset or repeat entries; source table completeness, argument expression evaluation, globals, streams and Rust loading remain open. Scheme-function membership is class-erased."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.complete_table_exact_coverage",
+      "module": "Xsh.Semantics.Connected.CompleteSourceTable",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.complete_table_exact_coverage",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Successful complete-table construction covers every exported body row exactly once with a unique declaration ID, a matching facts target and source body identity, and no builtin collision.",
+      "boundary": "The exported rows cover generic scheme bodies; source functions lacking such rows, including monomorphic functions, are not shown represented. Rust loading remains open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.complete_table_invocation_store_membership",
+      "module": "Xsh.Semantics.Connected.CompleteSourceTable",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.complete_table_invocation_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A complete checked body-row table built from admitted source preserves authenticated Core membership of every representable final stored value for typed authenticated invocation arguments.",
+      "boundary": "Completeness is for exported body rows, not every source function; monomorphic body construction, source argument evaluation, globals, streams and Rust execution remain open. Scheme-function membership is class-erased."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.checked_mixed_projection_runs",
+      "module": "Xsh.Semantics.Connected.MixedProjectionExecution",
+      "declaration": "Xsh.Semantics.Connected.checked_mixed_projection_runs",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For the admitted projection source and decoded generic facts, a checked monomorphic caller in the populated global scope executes the nested generic call and returns 7 while preserving stored instantiated-function contracts.",
+      "boundary": "This concrete table is constructed directly; scoped entry construction does not accept this nested call or populated globals. General monomorphic construction, whole-program execution and Rust correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.checked_source_builds_executable_caller",
+      "module": "Xsh.Semantics.Connected.SourceCallerExecution",
+      "declaration": "Xsh.Semantics.Connected.checked_source_builds_executable_caller",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For the admitted mixed projection source and decoded producer evidence, a checked caller constructor produces the caller installed in a table whose connected execution returns 7.",
+      "boundary": "This constructor accepts a no-argument caller with one literal-argument call and an explicit result annotation. The generic callee is installed directly; general table construction, arbitrary source expressions and Rust execution correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.admitted_source_builds_and_executes_field_caller",
+      "module": "Xsh.Semantics.Connected.SourceFieldTable",
+      "declaration": "Xsh.Semantics.Connected.admitted_source_builds_and_executes_field_caller",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For the admitted mixed projection source and decoded checker facts, constructs and checks both source function entries and the initial stored callee, covers the two source function identities, and executes the constructed machine to return 7 while preserving stored instantiated-function contracts.",
+      "boundary": "The caller is a no-argument function with a single literal-argument call; the callee constructor requires field and qualified-body facts plus a derivation. General whole-program table construction, arbitrary source expressions, authenticated Core store membership for this machine, and Rust execution correspondence remain open."
+    },
+    {
+      "id": "fragment.Xsh.Semantics.Connected.AuthenticatedMembership.admitted_source_field_caller_store_membership",
+      "module": "Xsh.Semantics.Connected.SourceFieldMembership",
+      "declaration": "Xsh.Semantics.Connected.AuthenticatedMembership.admitted_source_field_caller_store_membership",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "For the constructed mixed field-caller source machine, every representable value in its initial and final stores has authenticated Core membership; the stored generic scheme is authenticated against the constructed function table and the bound argument is a scalar-field record.",
+      "boundary": "This is the connected mixed source execution with a single checked literal-argument caller and generic field callee, not every typed execution. Scheme-function Core membership is erased to the procedure class; scheme authenticity is carried separately by the store-callables invariant. Rust execution correspondence remains open."
     }
   ],
   "artifact_certificates": [
