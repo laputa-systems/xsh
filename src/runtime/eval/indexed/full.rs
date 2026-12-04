@@ -2796,13 +2796,13 @@ impl FullProgram {
         key: LoweredFunctionKey,
         kind: CallableKind,
     ) -> bool {
-        let _symbols = self.symbol_owner().enter();
         if let Some(identities) = self
             .identities
             .get_or_init(|| self.resolve_identities().ok())
         {
             return identities.contains_key(&(key, kind));
         }
+        let _symbols = self.symbol_owner().enter();
         (0..self.store.functions.len()).any(|function_index| {
             self.function_identity(function_index)
                 .is_ok_and(|identity| identity == (key, kind))
@@ -2826,7 +2826,6 @@ impl FullProgram {
         key: LoweredFunctionKey,
         kind: CallableKind,
     ) -> Result<Option<FullFunctionView<'_>>, IrVerifyError> {
-        let _symbols = self.symbol_owner().enter();
         let identities = self
             .identities
             .get_or_init(|| self.resolve_identities().ok());
@@ -2836,6 +2835,7 @@ impl FullProgram {
                 index: *index,
             }));
         }
+        let _symbols = self.symbol_owner().enter();
         for index in 0..self.store.functions.len() {
             if self.function_identity(index)? == (key, kind) {
                 return Ok(Some(FullFunctionView {
@@ -2851,6 +2851,7 @@ impl FullProgram {
     fn resolve_identities(
         &self,
     ) -> Result<FxHashMap<(LoweredFunctionKey, CallableKind), usize>, IrVerifyError> {
+        let _symbols = self.symbol_owner().enter();
         let mut identities = FxHashMap::default();
         identities.reserve(self.store.functions.len());
         for index in 0..self.store.functions.len() {
