@@ -51,7 +51,7 @@ use crate::runtime::eval::indexed::full::schema::StmtView;
 use crate::runtime::eval::indexed::full::statement_matches::{IndexedStatementMatch, StatementMatchArm};
 use crate::runtime::eval::indexed::full::decode::{
     AssignStepView, CallArgView, CompQualifierView, CompTargetView, FmtPartView, ListPosition,
-    ListView,
+    ListView, StatementListPosition,
     RecordEntryView, RunArgKindView, RunArgView, RunEnvView,
     RunOptionView, RunOperandsView, RunRedirectionView, RunTailOperandView,
     ScanBytesView, ScanConditionView,
@@ -90,52 +90,11 @@ fn frame_strategy_error(tag: FullTag, span: Span) -> RuntimeError {
     .with_span(span)
 }
 
-/// A statement block that has passed its eager list validation.
-#[derive(Clone, Copy)]
-pub(super) struct StatementBlock(IrBlockId);
-
-/// The next statement to run without owning copies of the block's rows.
+/// The next statement in a preflighted block, single statement, or empty body.
 pub(super) enum StatementCursor {
-    Block {
-        block: StatementBlock,
-        position: ListPosition<BuildStmtId>,
-    },
+    Block(StatementListPosition),
     Single(Option<u32>),
     Empty,
-}
-
-impl StatementBlock {
-    fn from_view(
-        mut statements: ListView<'_, BuildStmtId>,
-        span: Span,
-    ) -> Result<(Self, ListPosition<BuildStmtId>), RuntimeError> {
-        statements
-            .preflight()
-            .map_err(|error| indexed_error(error, span))?;
-        Ok((Self(statements.block_identity()), statements.position()))
-    }
-
-    fn open(
-        execution: &FullExecution<'_>,
-        raw: u32,
-        span: Span,
-    ) -> Result<(Self, ListPosition<BuildStmtId>), RuntimeError> {
-        let statements = execution
-            .statement_block_view(raw)
-            .map_err(|error| indexed_error(error, span))?;
-        Self::from_view(statements, span)
-    }
-
-    fn open_id(
-        execution: &FullExecution<'_>,
-        id: IrBlockId,
-        span: Span,
-    ) -> Result<(Self, ListPosition<BuildStmtId>), RuntimeError> {
-        let statements = execution
-            .statement_block_view_id(id)
-            .map_err(|error| indexed_error(error, span))?;
-        Self::from_view(statements, span)
-    }
 }
 
 impl StatementCursor {
@@ -144,8 +103,7 @@ impl StatementCursor {
         raw: u32,
         span: Span,
     ) -> Result<Self, RuntimeError> {
-        let (block, position) = StatementBlock::open(execution, raw, span)?;
-        Ok(Self::Block { block, position })
+        StatementListPosition::open(execution, raw).map(Self::Block).map_err(|error| indexed_error(error, span))
     }
 
     pub(super) fn function_body(
@@ -153,8 +111,7 @@ impl StatementCursor {
         id: IrBlockId,
         span: Span,
     ) -> Result<Self, RuntimeError> {
-        let (block, position) = StatementBlock::open_id(execution, id, span)?;
-        Ok(Self::Block { block, position })
+        StatementListPosition::open_id(execution, id).map(Self::Block).map_err(|error| indexed_error(error, span))
     }
 
     fn single(statement: u32) -> Self {
@@ -171,20 +128,7 @@ impl StatementCursor {
         span: Span,
     ) -> Result<Option<u32>, RuntimeError> {
         match self {
-            Self::Block { block, position } => {
-                let mut statements = execution
-                    .statement_block_view_id(block.0)
-                    .map_err(|error| indexed_error(error, span))?;
-                statements
-                    .resume(*position)
-                    .map_err(|error| indexed_error(error, span))?;
-                let statement = statements
-                    .next()
-                    .transpose()
-                    .map_err(|error| indexed_error(error, span))?;
-                *position = statements.position();
-                Ok(statement.map(|statement| statement.raw()))
-            }
+            Self::Block(position) => position.next(execution).map_err(|error| indexed_error(error, span)),
             Self::Single(statement) => Ok(statement.take()),
             Self::Empty => Ok(None),
         }
