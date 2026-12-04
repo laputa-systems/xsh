@@ -4,7 +4,7 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-**Optimization campaign active.** Compare shipping products against the fixed `b3f867c5d` baseline and the immediate predecessor. The checked local CLI interface at `c2413f88d` met the package-manager help latency target in a 31-pair distribution run. Decoder changes reduced instructions in typed JSON, sorting, helpers and the offline world plan. Sharing checked parameter schemas and reading the semantic type tag reduced allocation traffic across 200,000 typed callbacks by 70.40 MB. Current experiments target catalog preparation, plan construction and general frame execution. A second shipping window measured 4.25 ms median and 5.45 ms p95 for help over 101 fresh processes. The [December results](#december-optimization-results) give the workload oracles and numerical limits. The qualification results below predate the performance campaign.
+**Optimization campaign active.** The fixed distribution is `b3f867c5d`. On the quiet December 4 Linux x86_64 window, shipping `0ec743be8` ran a minimal script in 0.79 ms and PM help in 2.96 ms (101 fresh processes each). The complete world plan still falls short of 3×. Preparation of the selected operation, repeated argument checks and execution of ordinary loops remain priorities. The Bun comparison identified regex-heavy text processing and gzip compression as the next experiments. The [December results](#december-optimization-results) give the oracles, product identities and open targets. The qualification results below predate the performance campaign.
 
 - Master incorporates the six-trace Lean/Rust differential and capture-route proofs, initializer observation, profile comparability and benchmark acceptance. Both affected Lean modules passed fresh kernel replay. Inventory passed with 11 of 77 universal obligations closed. Three real warm M1 pairs checked both fetch phases with complete reports and zero workload failures. These runs qualify fidelity only.
 - The signal/net-job failures recorded at `92da0f072` do not reproduce in focused verification-profile integration controls on the integrated tree. The schema-procedure native control passes. XSH-208 remains an independent assertion rejection reproduced on frozen XSH `dc4372f6b`.
@@ -87,6 +87,20 @@ Run checkpoint timings in one serialized window on identified shipping products,
 On the quiet December 4 Linux x86_64 window, shipping XSH `0ec743be8` met the balanced eight-core hashing target. Sixteen 16 MiB artifacts took 115.70 ms with one worker and 18.41 ms with eight. The median paired speedup was 6.34× (6.02–6.77×, seven pairs); the small and straggler controls reached 1.15× and 1.07×. Eight independent XSH processes reached 6.25× on the balanced input. Every run checked all 16 digests in order and an empty working directory. CPUs 8–15 are eight physical cores on this host; both host-wide readiness checks passed.
 
 The matching offline world plan took 1.049 s on the fixed XSH and Laputa sources, 0.918 s with XSH `0ec743be8` and the original Laputa entry point, and 0.806 s with the same XSH product and Laputa `b392914c`. Seven rotating fresh-process samples retained identical stdout and the 91,410-byte JSON file (SHA-256 `18d64ffef25edbc8019bb5e2dff013d788fe33422aa39e43470d98964aeb732b`). This is a 1.30× cumulative speedup against the 3× target.
+
+#### Bun systems scripting comparison
+
+XSH `0ec743be8`, the [verified Bun distribution](bun-product-dec04.md) and the pinned Python comparator passed all 15 parity checks. All 1,620 fresh-process timing samples and 45 dedicated RSS measurements passed the same workload oracles. Both host-readiness checks passed. These are medians on Linux x86_64, with rotating product order.
+
+| Workload | Samples per product | XSH ms | Bun ms | Python ms | XSH / Bun peak RSS MiB |
+|---|---:|---:|---:|---:|---:|
+| Minimal startup | 180 | 0.765 | 1.830 | 6.314 | 14.61 / 28.80 |
+| 128 sequential children | 90 | 17.105 | 16.526 | 31.134 | 19.04 / 29.80 |
+| Capability-name pipeline | 90 | 221.757 | 18.235 | 57.507 | 28.28 / 62.01 |
+| Directory traversal | 90 | 8.347 | 8.123 | 22.403 | 24.84 / 39.08 |
+| JSON metadata edit | 90 | 7.094 | 7.246 | 15.746 | 28.88 / 40.53 |
+
+The pipeline processes 114,688 lines and checks 335,872 output bytes in order. The 12.16× gap warrants measuring stream iteration, capture matching and output construction individually on the same bytes. The full Laputa PM, catalog and planning rows retain their independent XSH oracles. The [comparative harness](../bench/consolidation/README.md) records the Bun selector and rotating protocol. Commit `af6f69593` contains the losslessly encoded samples, fixture hashes, executable identities and separate RSS runs.
 
 Baseline host: Ryzen 9 9950X, 16 physical cores, 32 logical CPUs, 60 GiB RAM, x86_64 Linux 7.2.9. Baseline XSH `b3f867c5d` was built with the repository's pinned Docker image and dist profile. The xsh SHA-256 is `1151ffe4289fe5b2188dec14b497dca4978f4e1ab3a524b67f1790ddc3f41806`. Laputa `3b6f0ea0` uses its own package-tools release seed. Its baseline xsh SHA-256 is `1ae5f9ddddab3030a614a3e402c4c465df75707b34861afd4e3430231e1aac8f`. Its seed rebuilt with the module change at `ad5d86798` has SHA-256 `e28afc1c0bcb867d34635c0293c609ea9a700d7ab0da01fd0574b04c6278c923`. Both manifests identify clean XSH source. Filesystem pages were warm and processes fresh. Host contention leaves absolute latency and wall-time release gates open.
 
@@ -225,7 +239,7 @@ At shipping revision `746e8638d`, the 200,000-call arithmetic helper used 41.2% 
 
 The pinned distribution at `455f0019a` used 53.4% of campaign-baseline CPU on the registered 16,384-record AWK command (five paired ratios, 43.7–65.9%). The 200,000-call arithmetic helper used 36.0% of baseline CPU and took 1.206× the equivalent inline wall time across seven pairs. The import and generic ratios were 0.972 and 0.954. On the same busy host, catalog validation took 0.853 s median, and the identical offline plan took 2.718 s. Fresh PM help took 434 ms median and 509 ms p95 over 101 pairs. The commit records all 15 core cases and both helper sizes.
 
-For the 16-file uniform hash workload on eight distinct physical cores, eight XSH workers achieved 2.72× median speedup, eight independent XSH processes achieved 3.14×, and eight native checksum processes achieved 4.89× on the busy host. In a separate complete XSH profile, parent setup and thread launch took 2.08 ms of a 92.21 ms parallel stage. The sixfold target remains open.
+For the 16-file uniform hash workload on eight distinct physical cores, eight XSH workers achieved 2.72× median speedup, eight independent XSH processes achieved 3.14×, and eight native checksum processes achieved 4.89× on the busy host. In a separate complete XSH profile, parent setup and thread launch took 2.08 ms of a 92.21 ms parallel stage. The later quiet December 4 window reached the sixfold target on cores 8–15.
 
 Combining two checker walks over function bodies saved 0.14% of user instructions on package-manager help, 1.02% on catalog and 0.33% on world planning. Help and catalog median CPU moved by less than 0.5%. We kept the existing checker traversal and shifted preparation work to the command interface. The experiment passed 197 native inference tests and 11 focused Rust tests.
 
