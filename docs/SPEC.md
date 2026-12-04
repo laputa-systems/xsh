@@ -6392,6 +6392,17 @@ emit UTF-8 bytes. Identifiers are fixed and case-sensitive: `json`, `yaml`,
 No filename detection or aliases apply. `codec.formats()` returns capabilities
 in that order. `yaml` and `toml` expose thin decode/encode/read/write entries.
 
+`toml.declared_keys(text, path: [])` returns `Result[List[Str], CodecError]`:
+the immediate keys of the table at `path` (the root when empty) in the order
+the document first defines them, which decoding into a key-ordered value
+discards. It decodes the whole document with the limits, syntax,
+duplicate-key and unsupported-value errors of `toml.decode`. A key created
+implicitly by a deeper header or dotted key counts where it first appears, so
+`[a.b]`, `[c]`, `[a.d]` gives `["a", "c"]` at the root and `["b", "d"]` at
+`["a"]`. A missing component, or one naming a non-table value or an array of
+tables, fails with `CodecError.Schema` whose `value_path` joins the components
+up to the failing one with `.`.
+
 `codec.read(format, path)` returns a normal result containing host or codec
 errors. Codec failures carry the input path. `codec.write(format, path, value,
 overwrite: false)` encodes completely before opening its destination. The

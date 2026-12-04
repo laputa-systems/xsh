@@ -152,9 +152,10 @@ pub(crate) enum DecodedAtom {
 }
 
 pub(crate) trait DecodeValue: Sized + Send {
+    const KEEPS_DECLARATION_ORDER: bool = false;
     fn atom(value: DecodedAtom) -> Self;
     fn list(values: Vec<Self>) -> Self;
-    fn record(fields: std::collections::BTreeMap<Arc<str>, Self>, state: &mut State) -> Self;
+    fn record(fields: std::collections::BTreeMap<Arc<str>, Self>, declared: Vec<Arc<str>>, state: &mut State) -> Self;
 }
 
 impl DecodeValue for Value {
@@ -169,7 +170,7 @@ impl DecodeValue for Value {
         }
     }
     fn list(values: Vec<Self>) -> Self { Self::List(values) }
-    fn record(fields: std::collections::BTreeMap<Arc<str>, Self>, state: &mut State) -> Self {
+    fn record(fields: std::collections::BTreeMap<Arc<str>, Self>, _: Vec<Arc<str>>, state: &mut State) -> Self {
         state.get_mut::<crate::symbol::SymbolOwner>().with_current(|| {
             Self::Record(RecordMap::from_name_values(
                 fields.into_iter().map(|(key, value)| (Name::intern(&key), value)).collect(),
@@ -180,10 +181,49 @@ impl DecodeValue for Value {
 
 pub(crate) struct Decoded<T: DecodeValue = Value>(pub(crate) T);
 
+enum DeclaredEntry {
+    Table(Vec<(Arc<str>, DeclaredEntry)>),
+    Other,
+}
+
+impl DecodeValue for DeclaredEntry {
+    const KEEPS_DECLARATION_ORDER: bool = true;
+    fn atom(_: DecodedAtom) -> Self { Self::Other }
+    fn list(_: Vec<Self>) -> Self { Self::Other }
+    fn record(mut fields: std::collections::BTreeMap<Arc<str>, Self>, declared: Vec<Arc<str>>, _: &mut State) -> Self {
+        Self::Table(declared.into_iter().map(|key| {
+            let entry = fields.remove(&key).expect("declared key has a decoded value");
+            (key, entry)
+        }).collect())
+    }
+}
+
+pub(crate) fn toml_declared_keys(text: &str, path: &[String], span: Span) -> Result<Vec<Arc<str>>, RuntimeError> {
+    let mut table = match decode_text_into::<DeclaredEntry>(Format::Toml, text, span)? {
+        DeclaredEntry::Table(entries) => entries,
+        DeclaredEntry::Other => unreachable!("a TOML document decodes to a table"),
+    };
+    for (depth, component) in path.iter().enumerate() {
+        let schema = |message: String| {
+            let mut error = failure("Schema", Format::Toml.identifier(), message, span);
+            error.payload.insert("value_path".into(), Value::Str(path[..=depth].join(".").into()));
+            error
+        };
+        let Some(index) = table.iter().position(|(key, _)| key.as_ref() == component.as_str()) else {
+            return Err(schema(format!("TOML table has no key `{component}`")));
+        };
+        table = match table.swap_remove(index).1 {
+            DeclaredEntry::Table(entries) => entries,
+            DeclaredEntry::Other => return Err(schema(format!("TOML key `{component}` is not a table"))),
+        };
+    }
+    Ok(table.into_iter().map(|(key, _)| key).collect())
+}
+
 enum DecodeContainer<T> {
     Atom(T),
     List(Vec<T>),
-    Record(std::collections::BTreeMap<Arc<str>, T>),
+    Record(std::collections::BTreeMap<Arc<str>, T>, Vec<Arc<str>>),
 }
 
 struct DecodeSink<'a, T: DecodeValue> {
@@ -218,13 +258,16 @@ impl<T: DecodeValue> DecodeSink<'_, T> {
         if let Some(Decoded(child)) = self.slot.take() {
             match self.value.as_mut() {
                 Some(DecodeContainer::List(items)) => items.push(child),
-                Some(DecodeContainer::Record(fields)) => {
+                Some(DecodeContainer::Record(fields, declared)) => {
                     let MapKey::Str(key) = self.key.take().expect("decoded object key") else { return Err(Error::new(ErrorKind::UnsupportedType, "textual object keys must be strings")); };
                     match fields.entry(key) {
                         std::collections::btree_map::Entry::Occupied(entry) => {
                             return Err(Error::new(ErrorKind::DuplicateKey, format!("duplicate key `{}`", entry.key())));
                         }
-                        std::collections::btree_map::Entry::Vacant(entry) => { entry.insert(child); }
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            if T::KEEPS_DECLARATION_ORDER { declared.push(entry.key().clone()); }
+                            entry.insert(child);
+                        }
                     }
                 }
                 _ => return Err(Error::new(ErrorKind::InvalidState, "decoded child without container")),
@@ -270,7 +313,7 @@ impl<'de, T: DecodeValue> Sink<'de> for DecodeSink<'_, T> {
     }
     fn seq(&mut self, _: &mut State) -> Result<(), Error> { self.value = Some(DecodeContainer::List(Vec::new())); Ok(()) }
     fn map(&mut self, _: &mut State) -> Result<(), Error> {
-        self.value = Some(DecodeContainer::Record(std::collections::BTreeMap::new()));
+        self.value = Some(DecodeContainer::Record(std::collections::BTreeMap::new(), Vec::new()));
         Ok(())
     }
     fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
@@ -286,7 +329,7 @@ impl<'de, T: DecodeValue> Sink<'de> for DecodeSink<'_, T> {
         let value = match self.value.take().expect("decoded value") {
             DecodeContainer::Atom(value) => value,
             DecodeContainer::List(values) => T::list(values),
-            DecodeContainer::Record(fields) => T::record(fields, state),
+            DecodeContainer::Record(fields, declared) => T::record(fields, declared, state),
         };
         *self.out = Some(Decoded(value));
         Ok(())

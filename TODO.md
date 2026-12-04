@@ -47,15 +47,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-217 · P2 · TOML decoding discards table declaration order that consumers need
-
-- **Area:** Stdlib codecs
-- **Where:** `src/modules/codec.rs` (`DecodeSink::flush` collects record fields into a `BTreeMap`); signature registry `crates/xsh-registry/src/signature/{modules,docs}.rs`; `docs/templates/SPEC.md`; `tests/xsh/stdlib/config-codecs.xsh`
-- **Problem:** XSH maps are key-ordered, and `toml.decode` builds records through `DecodeSink`, whose `DecodeContainer::Record` is a `BTreeMap`, so declaration order is lost inside the decoder. laputa-systems/deser's deser-toml already emits each table's entries in first-definition order (`document.rs` keeps `Table.entries` as a `Vec`). Consumers that need order must rescan the source: laputa-systems/buildlib's `xsh/toml_order.xsh` recovers `[checks]` order for its readiness config. After buildlib's one optimization pass, that scan still costs 36.9 ms of a 92.9 ms `check` on its 256-check closure fixture (untimed `xsht profile`, macOS arm64, pin 66a1e397e; buildlib `benchmarks/results/x4-toml-order-profile-macos`).
-- **Recommendation:** Owner-approved design (2026-12-04): add `toml.declared_keys(text: Str, path: List[Str] = default) -> Result[List[Str], CodecError]`. It decodes the whole document with the same limits, syntax and duplicate-key errors as `toml.decode`, and returns the immediate keys of the table at `path` (root when empty) in first-definition order. Keys created implicitly by a deeper header or dotted key count where they first appear. A missing component, or a component naming a non-table or an array of tables, is a `CodecError`. Keep order inside the sink: record insertion order alongside the BTreeMap duplicate check, or use a dedicated key-order sink, without slowing `toml.decode`. Follow a recent stdlib addition such as 719e85326 for the files to touch: registry signature and docs, runtime op, lowered_run dispatch, SPEC template and generated docs, `formal/coverage.json`, `tests/fixtures/modules/standard-api-surface.jsonl`, `crates/xsht/tests/api.rs`. Native tests: out-of-order tables (`[a.b]`, `[c]`, `[a.d]` gives root `[a, c]` and `a` gives `[b, d]`); headers, dotted keys, inline tables and quoted keys containing `.` `=` `]`; non-ASCII keys; and the error cases. Verify with `cargo dev gate` on the changed paths. buildlib then adopts it and retires `xsh/toml_order.xsh` (its roadmap Later entry).
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** M
-
 ### XSH-192 · P3 · Repeated par-map stages repeatedly create workers
 
 - **Area:** Runtime performance

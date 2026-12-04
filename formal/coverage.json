@@ -2088,6 +2088,7 @@
         "TomlEncode",
         "TomlRead",
         "TomlWrite",
+        "TomlDeclaredKeys",
         "IniDecode",
         "IniRead",
         "IniEncode",

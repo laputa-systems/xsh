@@ -292,6 +292,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Untyped INI fields remain strings.",
             &["codec", "text", "dynamic"],
         )),
+        ("toml", "declared_keys") => Some((
+            "List the keys of one TOML table in the order the document declares them.",
+            "Decodes the whole document with the limits, syntax and duplicate-key errors of toml.decode. path selects the table, the root when empty. A key created implicitly by a deeper header or dotted key counts where it first appears. A missing component, or one naming a non-table or an array of tables, fails with CodecError.Schema and value_path.",
+            &["toml", "text", "order"],
+        )),
         ("codec", "decode_bytes") => Some((
             "Decode bytes after strict UTF-8 validation.",
             "Trailing documents and values outside the XSH representation fail.",

@@ -608,6 +608,7 @@ Clock, sleep, command measurement, and duration display.
 
 TOML decoding, encoding, and files.
 
+- `toml.declared_keys(text: Str, path: List[Str] = default) -> Result[List[Str], CodecError]` — List the keys of one TOML table in the order the document declares them.
 - `toml.decode(text: Str) -> Result[Any, CodecError]` — Decode one bounded text document with strict duplicate-key rejection.
 - `toml.encode(value: Any) -> Result[Str, CodecError]` — Encode a value as one text document.
 - `toml.read(path: Path) -> Result[Any, Error]` — Read and decode one bounded document from a path.

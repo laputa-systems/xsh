@@ -27,7 +27,7 @@ impl crate::modules::codec::DecodeValue for LoweredValue {
         }
     }
     fn list(values: Vec<Self>) -> Self { Self::List(values) }
-    fn record(fields: BTreeMap<Arc<str>, Self>, _: &mut State) -> Self {
+    fn record(fields: BTreeMap<Arc<str>, Self>, _: Vec<Arc<str>>, _: &mut State) -> Self {
         if fields.len() <= super::lowered_ops::MAX_COMPACT_RECORD_FIELDS {
             let names = fields.keys().map(|key| Name::lookup_owned(key)).collect::<Option<Vec<_>>>();
             if let Some(names) = names {

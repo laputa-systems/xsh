@@ -172,7 +172,7 @@ pub(in crate::signature) fn build_api_spec() -> ApiSpec {
                 name: "time",
                 sig: time_module(),
             },
-            ModuleEntry { name: "toml", sig: text_codec_module([RuntimeOp::TomlDecode, RuntimeOp::TomlEncode, RuntimeOp::TomlRead, RuntimeOp::TomlWrite]) },
+            ModuleEntry { name: "toml", sig: toml_module() },
             ModuleEntry {
                 name: "tui",
                 sig: tui_module(),
@@ -5369,13 +5369,23 @@ fn codec_option(name: &'static str) -> super::ParamSig {
 }
 
 fn text_codec_module(ops: [RuntimeOp; 4]) -> ModuleSig {
+    module_sig(text_codec_entries(ops))
+}
+
+fn text_codec_entries(ops: [RuntimeOp; 4]) -> Vec<(&'static str, super::ModuleFnSig)> {
     let [decode, encode, read, write] = ops;
-    module_sig(vec![
+    vec![
         ("decode", sig(vec![param("text", Type::Str)], codec_result(Type::Any), true, decode)),
         ("encode", sig(vec![param("value", Type::Any)], codec_result(Type::Str), true, encode)),
         ("read", sig(vec![param("path", Type::Path)], result(Type::Any), false, read)),
         ("write", sig(vec![param("path", Type::Path), param("value", Type::Any), codec_option("overwrite")], result(Type::Unit), false, write)),
-    ])
+    ]
+}
+
+fn toml_module() -> ModuleSig {
+    let mut entries = text_codec_entries([RuntimeOp::TomlDecode, RuntimeOp::TomlEncode, RuntimeOp::TomlRead, RuntimeOp::TomlWrite]);
+    entries.push(("declared_keys", sig(vec![param("text", Type::Str), default_param("path", Type::List(Box::new(Type::Str)))], codec_result(Type::List(Box::new(Type::Str))), true, RuntimeOp::TomlDeclaredKeys)));
+    module_sig(entries)
 }
 
 fn codec_module() -> ModuleSig {

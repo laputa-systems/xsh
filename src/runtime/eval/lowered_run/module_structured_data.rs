@@ -1,6 +1,6 @@
 use super::{Evaluator, ControlFlow, LoweredValue, NativeArgumentValues, RuntimeError, RuntimeOp,
     Span, lowered_bool_arg_or, lowered_bytes_value, lowered_path_arg, lowered_result_err_value,
-    lowered_result_ok, lowered_runtime_value, lowered_str_value, lowered_unit_result};
+    lowered_result_ok, lowered_runtime_value, lowered_str_list_arg, lowered_str_value, lowered_unit_result};
 use crate::modules::{codec, fs};
 use codec::Format;
 
@@ -160,6 +160,16 @@ impl Evaluator {
             }
         })().map_err(|error| codec_input_error(error, input_path.as_ref()));
         Ok(ControlFlow::Continue(match result { Ok(value) => lowered_result_ok(value), Err(error) => lowered_result_err_value(error) }))
+    }
+
+    pub(super) fn eval_lowered_toml_declared_keys_values(&mut self, values: NativeArgumentValues, span: Span) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        let text = lowered_str_value(&values[0]).ok_or_else(|| RuntimeError::new("type-error", "toml.declared_keys expected Str").with_span(span))?;
+        let path = match values.get(1) {
+            Some(path) => lowered_str_list_arg(Some(path.clone()), "toml.declared_keys", span)?,
+            None => Vec::new(),
+        };
+        Ok(ControlFlow::Continue(decoded_result(codec::toml_declared_keys(text, &path, span)
+            .map(|keys| LoweredValue::List(keys.into_iter().map(LoweredValue::Str).collect())))))
     }
 
     pub(super) fn eval_lowered_codec_values(&mut self, op: RuntimeOp, mut values: NativeArgumentValues, span: Span) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {

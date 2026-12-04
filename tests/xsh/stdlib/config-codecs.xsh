@@ -97,6 +97,66 @@ port = 8081
   test.error_kind(toml.encode({values: [null]}), "CodecError.UnsupportedValue")
 }
 
+test test_toml_declared_keys_follow_first_definition_order {
+  let source = "[a.b]\nx = 1\n[c]\ny = 2\n[a.d]\nz = 3\n"
+  assert toml.declared_keys(source)? == ["a", "c"]
+  assert toml.declared_keys(source, ["a"])? == ["b", "d"]
+  assert toml.declared_keys(source, ["a", "b"])? == ["x"]
+  assert toml.declared_keys("")? == []
+  for text in [
+    "[checks.'z.first']\ncommand = ['true']\n[checks.a]\ncommand = ['true']\n",
+    "checks.'z.first'.command = ['true']\nchecks.a.command = ['true']\n",
+    "checks = {'z.first' = {command = ['true']}, a = {command = ['true']}}\n",
+    "checks = {'z.first'.command = ['true'], a.command = ['true']}\n",
+    "[checks]\n'z.first' = {command = ['true']}\na = {command = ['true']}\n",
+  ] {
+    assert toml.declared_keys(text, ["checks"])? == ["z.first", "a"]
+  }
+}
+
+test test_toml_declared_keys_ignore_header_text_inside_values {
+  let source = [
+    "[project]",
+    "note = \"escaped \\\" quote, [checks.fake] and \\\\\"",
+    "literal = 'C:\\path\\[checks.fake]'",
+    "block = \"\"\"",
+    "[checks.fake]",
+    "escaped \\\"\"\" still open",
+    "\"\"\"\"\"",
+    "raw = '''",
+    "[checks.fake]",
+    "''''",
+    "list = [",
+    "  \"true\", # [checks.fake]",
+    "]",
+    "[checks.\"b=c]d\"]",
+    "command = [\"true\"]",
+    "[checks . 'é.x']",
+    "command = [\"true\"]",
+    "[checks]",
+    "a . command = [\"true\"]",
+    "\"z=y\".command = [\"true\"]",
+  ].join("\n")
+  assert toml.declared_keys(source)? == ["project", "checks"]
+  assert toml.declared_keys(source, ["checks"])? == ["b=c]d", "é.x", "a", "z=y"]
+  assert toml.declared_keys(source, ["project"])? == ["note", "literal", "block", "raw", "list"]
+}
+
+test test_toml_declared_keys_reject_what_decode_rejects_and_non_tables {
+  test.error_kind(toml.declared_keys("[a]\nx = 1\n[a]\ny = 2\n"), "CodecError.DuplicateKey")
+  test.error_kind(toml.declared_keys("a = 1\na = 2\n"), "CodecError.DuplicateKey")
+  test.error_kind(toml.declared_keys("a = [\n"), "CodecError.Syntax")
+  test.error_kind(toml.declared_keys("when = 2026-10-26\n"), "CodecError.UnsupportedValue")
+  test.error_kind(toml.declared_keys("a = 18446744073709551616\n"), "CodecError.Overflow")
+  let source = "value = 1\nlist = [{x = 1}]\n[[rows]]\nname = \"one\"\n[table]\nkey = 1\n"
+  for table_path in [["missing"], ["value"], ["list"], ["rows"], ["table", "missing"], ["table", "key"]] {
+    match toml.declared_keys(source, table_path) {
+      Err(CodecError.Schema {value_path, ..}) => assert value_path == table_path.join(".")
+      other => assert false, "expected CodecError.Schema for {table_path}, got {other}"
+    }
+  }
+}
+
 test test_toml_encoding_roundtrips_and_preserves_failed_destinations { |ctx|
   let value = {title: "example", enabled: true, nested: {ports: [80, 443]}, services: [{name: "api"}, {name: "worker"}]}
   let encoded = toml.encode(value)?

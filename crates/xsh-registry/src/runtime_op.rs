@@ -400,6 +400,7 @@ pub enum RuntimeOp {
     TomlEncode,
     TomlRead,
     TomlWrite,
+    TomlDeclaredKeys,
     IniDecode,
     IniRead,
     IniEncode,
