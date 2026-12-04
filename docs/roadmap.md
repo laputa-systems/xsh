@@ -84,6 +84,10 @@ Run checkpoint timings in one serialized window on identified shipping products,
 
 ### December optimization results
 
+On the quiet December 4 Linux x86_64 window, shipping XSH `0ec743be8` met the balanced eight-core hashing target. Sixteen 16 MiB artifacts took 115.70 ms with one worker and 18.41 ms with eight. The median paired speedup was 6.34× (6.02–6.77×, seven pairs); the small and straggler controls reached 1.15× and 1.07×. Eight independent XSH processes reached 6.25× on the balanced input. Every run checked all 16 digests in order and an empty working directory. CPUs 8–15 are eight physical cores on this host; both host-wide readiness checks passed.
+
+The matching offline world plan took 1.049 s on the fixed XSH and Laputa sources, 0.918 s with XSH `0ec743be8` and the original Laputa entry point, and 0.806 s with the same XSH product and Laputa `b392914c`. Seven rotating fresh-process samples retained identical stdout and the 91,410-byte JSON file (SHA-256 `18d64ffef25edbc8019bb5e2dff013d788fe33422aa39e43470d98964aeb732b`). This is a 1.30× cumulative speedup against the 3× target.
+
 Baseline host: Ryzen 9 9950X, 16 physical cores, 32 logical CPUs, 60 GiB RAM, x86_64 Linux 7.2.9. Baseline XSH `b3f867c5d` was built with the repository's pinned Docker image and dist profile. The xsh SHA-256 is `1151ffe4289fe5b2188dec14b497dca4978f4e1ab3a524b67f1790ddc3f41806`. Laputa `3b6f0ea0` uses its own package-tools release seed. Its baseline xsh SHA-256 is `1ae5f9ddddab3030a614a3e402c4c465df75707b34861afd4e3430231e1aac8f`. Its seed rebuilt with the module change at `ad5d86798` has SHA-256 `e28afc1c0bcb867d34635c0293c609ea9a700d7ab0da01fd0574b04c6278c923`. Both manifests identify clean XSH source. Filesystem pages were warm and processes fresh. Host contention leaves absolute latency and wall-time release gates open.
 
 | Target | Measurement and current status |
