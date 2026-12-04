@@ -568,6 +568,43 @@ impl ListView<'_, BuildStmtId> {
     pub(in crate::runtime::eval) fn block_id(&self) -> u32 { self.block.raw() }
     pub(in crate::runtime::eval) fn block_identity(&self) -> IrBlockId { self.block }
 }
+/// Position among the preflighted statement IDs of one immutable executable owner.
+pub(in crate::runtime::eval) struct StatementListPosition {
+    store: usize,
+    owner: u32,
+    words: std::ops::Range<usize>,
+}
+
+impl StatementListPosition {
+    pub(in crate::runtime::eval) fn open(execution: &FullExecution<'_>, raw: u32) -> Result<Self, IrVerifyError> {
+        Self::from_view(execution.statement_block_view(raw)?)
+    }
+
+    pub(in crate::runtime::eval) fn open_id(execution: &FullExecution<'_>, id: IrBlockId) -> Result<Self, IrVerifyError> {
+        Self::from_view(execution.statement_block_view_id(id)?)
+    }
+
+    fn from_view(statements: ListView<'_, BuildStmtId>) -> Result<Self, IrVerifyError> {
+        let context = statements.context;
+        let block = context.store.blocks[statements.block.index()];
+        let count = statements.len();
+        for statement in statements {
+            statement?;
+        }
+        let begin = block.instructions.start as usize + 1;
+        let words = begin..begin + count;
+        Ok(Self { store: context.store as *const FullStore as usize, owner: context.owner, words })
+    }
+
+    pub(in crate::runtime::eval) fn next(&mut self, execution: &FullExecution<'_>) -> Result<Option<u32>, IrVerifyError> {
+        let store = execution.store();
+        if self.store != store as *const FullStore as usize || self.owner != execution.owner {
+            return Err(IrVerifyError::new("statement cursor belongs to another executable owner"));
+        }
+        Ok(self.words.next().map(|index| store.extra[index]))
+    }
+}
+
 impl<'a> ListView<'a, LoweredPipelineStage> {
     pub(in crate::runtime::eval) fn next_with_id(
         &mut self,
