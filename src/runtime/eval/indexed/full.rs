@@ -1106,6 +1106,26 @@ impl FullStore {
             .map_err(|_| IrVerifyError::new("full IR string is not UTF-8"))
     }
 
+    fn span(&self, raw: u32) -> Result<Span, IrVerifyError> {
+        let id = IrLocationId::from_raw(raw)
+            .ok_or_else(|| IrVerifyError::new("location id is invalid"))?;
+        let location = self
+            .locations
+            .get(id.index())
+            .copied()
+            .ok_or_else(|| IrVerifyError::new("location id is out of bounds"))?;
+        let source_id = self
+            .location_sources
+            .get(id.index())
+            .copied()
+            .ok_or_else(|| IrVerifyError::new("location source is out of bounds"))?;
+        Ok(Span::new(
+            source_id,
+            location.start as usize,
+            location.start as usize + location.len as usize,
+        ))
+    }
+
     fn bytes(&self, raw: u32) -> Result<&[u8], IrVerifyError> {
         let id = super::IrBytesId::from_raw(raw)
             .ok_or_else(|| IrVerifyError::new("full IR bytes id is invalid"))?;
@@ -7454,39 +7474,37 @@ impl<'p> FullExecution<'p> {
         &self,
         raw: u32,
     ) -> Result<(FullTag, FullPayload<'_>), IrVerifyError> {
-        let decoder = self.decoder();
-        if decoder.verified {
+        let store = self.store();
+        if self.verified {
             let index = raw as usize;
-            let tag = unsafe { *decoder.store.tags.get_unchecked(index) };
-            let data = unsafe { *decoder.store.data.get_unchecked(index) };
-            let words = unsafe { decoder.store.payload_unchecked(data.range()) };
+            let tag = unsafe { *store.tags.get_unchecked(index) };
+            let data = unsafe { *store.data.get_unchecked(index) };
+            let words = unsafe { store.payload_unchecked(data.range()) };
             return Ok((
                 tag,
                 FullPayload {
-                    store: decoder.store,
+                    store,
                     cursor: FullCursor::verified(words),
                 },
             ));
         }
         let index = raw as usize;
-        if !decoder.instruction_range.contains(&index) {
+        if !self.instruction_range.contains(&index) {
             return Err(IrVerifyError::new(
                 "full IR instruction belongs to another function",
             ));
         }
-        let tag = decoder
-            .store
+        let tag = store
             .tags
             .get(index)
             .copied()
             .ok_or_else(|| IrVerifyError::new("full IR instruction is out of bounds"))?;
-        let data = decoder.store.data[index];
+        let data = store.data[index];
         Ok((
             tag,
             FullPayload {
-                store: decoder.store,
-                cursor: decoder
-                    .cursor(decoder.store.payload(data.range())?),
+                store,
+                cursor: FullCursor::new(store.payload(data.range())?),
             },
         ))
     }
@@ -7495,34 +7513,32 @@ impl<'p> FullExecution<'p> {
         &self,
         raw: u32,
     ) -> Result<(FullPatternTag, FullPayload<'_>), IrVerifyError> {
-        let decoder = self.decoder();
+        let store = self.store();
         let index = raw as usize;
-        if decoder.verified {
-            let tag = unsafe { *decoder.store.patterns.get_unchecked(index) };
-            let data = unsafe { *decoder.store.pattern_data.get_unchecked(index) };
+        if self.verified {
+            let tag = unsafe { *store.patterns.get_unchecked(index) };
+            let data = unsafe { *store.pattern_data.get_unchecked(index) };
             return Ok((
                 tag,
                 FullPayload {
-                    store: decoder.store,
-                    cursor: decoder.cursor(unsafe {
-                        decoder.store.payload_unchecked(data.range())
+                    store,
+                    cursor: FullCursor::verified(unsafe {
+                        store.payload_unchecked(data.range())
                     }),
                 },
             ));
         }
-        let tag = decoder
-            .store
+        let tag = store
             .patterns
             .get(index)
             .copied()
             .ok_or_else(|| IrVerifyError::new("pattern id is out of bounds"))?;
-        let data = decoder.store.pattern_data[index];
+        let data = store.pattern_data[index];
         Ok((
             tag,
             FullPayload {
-                store: decoder.store,
-                cursor: decoder
-                    .cursor(decoder.store.payload(data.range())?),
+                store,
+                cursor: FullCursor::new(store.payload(data.range())?),
             },
         ))
     }
@@ -7556,13 +7572,13 @@ impl<'p> FullExecution<'p> {
         raw: u32,
         expected_flags: u8,
     ) -> Result<(IrBlockId, FullPayload<'_>), IrVerifyError> {
-        let decoder = self.decoder();
+        let store = self.store();
         let id = IrBlockId::from_raw(raw)
             .ok_or_else(|| IrVerifyError::new("full IR block id is invalid"))?;
-        if decoder.verified {
-            let block = unsafe { *decoder.store.blocks.get_unchecked(id.index()) };
+        if self.verified {
+            let block = unsafe { *store.blocks.get_unchecked(id.index()) };
             debug_assert!(
-                block.owner == IR_NONE || block.owner == decoder.owner,
+                block.owner == IR_NONE || block.owner == self.owner,
                 "verified block owner changed"
             );
             debug_assert_eq!(
@@ -7574,20 +7590,19 @@ impl<'p> FullExecution<'p> {
             return Ok((
                 id,
                 FullPayload {
-                    store: decoder.store,
-                    cursor: decoder.cursor(unsafe {
-                        decoder.store.payload_unchecked(block.instructions)
+                    store,
+                    cursor: FullCursor::verified(unsafe {
+                        store.payload_unchecked(block.instructions)
                     }),
                 },
             ));
         }
-        let block = decoder
-            .store
+        let block = store
             .blocks
             .get(id.index())
             .copied()
             .ok_or_else(|| IrVerifyError::new("full IR block id is out of bounds"))?;
-        if block.owner != IR_NONE && block.owner != decoder.owner {
+        if block.owner != IR_NONE && block.owner != self.owner {
             return Err(IrVerifyError::new(
                 "full IR block belongs to another executable owner",
             ));
@@ -7603,8 +7618,8 @@ impl<'p> FullExecution<'p> {
         Ok((
             id,
             FullPayload {
-                store: decoder.store,
-                cursor: decoder.cursor(decoder.store.payload(block.instructions)?),
+                store,
+                cursor: FullCursor::new(store.payload(block.instructions)?),
             },
         ))
     }
@@ -7617,6 +7632,14 @@ impl<'p> FullExecution<'p> {
     }
 }
 impl<'a> FullCursor<'a> {
+    fn slot(&mut self, slot_count: u32) -> Result<usize, IrVerifyError> {
+        let slot = self.raw()? as usize;
+        if slot >= slot_count as usize {
+            return Err(IrVerifyError::new("slot is out of bounds"));
+        }
+        Ok(slot)
+    }
+
     #[inline(always)]
     fn new(words: &'a [u32]) -> Self {
         Self {
@@ -21097,6 +21120,14 @@ macro_rules! impl_word_codec {
                 ($decode)(input.raw())
             }
         }
+
+        impl BorrowCodec for $ty {
+            type View<'a> = Self;
+
+            fn borrow<'a>(_context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self, IrVerifyError> {
+                ($decode)(input.raw())
+            }
+        }
     };
 }
 
@@ -21151,11 +21182,7 @@ impl FullCodec for usize {
         decoder: &FullDecoder<'_>,
         input: &mut FullCursor<'_>,
     ) -> Result<Self, IrVerifyError> {
-        let slot = input.raw()? as usize;
-        if slot >= decoder.slot_count as usize {
-            return Err(IrVerifyError::new("slot is out of bounds"));
-        }
-        Ok(slot)
+        input.slot(decoder.slot_count)
     }
 }
 impl_word_codec!(bool, |value: &bool| Ok(u32::from(*value)), |raw: Result<
@@ -21298,23 +21325,8 @@ impl FullCodec for DurationValue {
     }
 }
 
-impl FullCodec for Name {
-    fn encode(
-        &self,
-        _builder: &mut FullBuilder,
-        output: &mut Vec<u32>,
-    ) -> Result<(), IrBuildError> {
-        output.push(self.symbol().raw());
-        Ok(())
-    }
-
-    fn decode(
-        _decoder: &FullDecoder<'_>,
-        input: &mut FullCursor<'_>,
-    ) -> Result<Self, IrVerifyError> {
-        Ok(Name::from_symbol(Symbol::from_raw(input.raw()?)))
-    }
-}
+impl_word_codec!(Name, |name: &Name| Ok(name.symbol().raw()), |raw: Result<u32, IrVerifyError>|
+    raw.map(|raw| Name::from_symbol(Symbol::from_raw(raw))));
 
 impl FullCodec for QualifiedName {
     fn encode(&self, builder: &mut FullBuilder, output: &mut Vec<u32>) -> Result<(), IrBuildError> {
@@ -21403,25 +21415,7 @@ impl FullCodec for Span {
         decoder: &FullDecoder<'_>,
         input: &mut FullCursor<'_>,
     ) -> Result<Self, IrVerifyError> {
-        let id = IrLocationId::from_raw(input.raw()?)
-            .ok_or_else(|| IrVerifyError::new("location id is invalid"))?;
-        let location = decoder
-            .store
-            .locations
-            .get(id.index())
-            .copied()
-            .ok_or_else(|| IrVerifyError::new("location id is out of bounds"))?;
-        let source_id = decoder
-            .store
-            .location_sources
-            .get(id.index())
-            .copied()
-            .ok_or_else(|| IrVerifyError::new("location source is out of bounds"))?;
-        Ok(Span::new(
-            source_id,
-            location.start as usize,
-            location.start as usize + location.len as usize,
-        ))
+        decoder.store.span(input.raw()?)
     }
 }
 
