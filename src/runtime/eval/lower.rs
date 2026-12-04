@@ -3670,8 +3670,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             lowered_types.insert(value, actual);
             return Some(value);
         }
-        if facts.scheme().kind() == crate::sema::types::CallableKind::Proc
-            && let SchemeType::Result(ok, _) = facts.scheme().return_type()
+        if let SchemeType::Result(ok, _) = facts.scheme().return_type()
             && actual == ok.as_ref()
         {
             let value = push_build_row!(self, expr, BuildExprRow::Ok(value));
