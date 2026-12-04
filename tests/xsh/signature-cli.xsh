@@ -267,6 +267,80 @@ cli main(root: Path, jobs: marker.WorkerCount = 4) [error] { print ${marker.valu
   assert entry_marker.exists()?
 }
 
+test test_explicit_cli_help_checks_the_local_interface_before_loading_implementations { |ctx|
+  let root = test.temp_dir(ctx, name: "declared-help")?
+  let script = fp"{root}/tool.xsh"
+  let marker = fp"{root}/marker"
+  fp"{root}/broken.xsh".write("""##! A module with an invalid implementation.
+## The number supplied by the module.
+export pure number() -> Int { "wrong type" }
+""")
+  script.write(r"""use broken
+const HELP = "Plan documentation"
+cli main plan() with {help: HELP} { p"MARKER".write("ran")?; print (broken.number()) }
+""".replace("MARKER", with: marker.display()))
+  for spelling in ["--help", "-h", "help"] {
+    let output = run.capture --text ${ctx.xsh_bin} $script plan $spelling
+    assert output.status.exited_with(0), output.stderr
+    assert output.stdout == "Plan documentation\n", output.stdout
+    assert output.stderr == "", output.stderr
+  }
+  let checked = run.capture --text "xsht" check $script
+  assert checked.status.exited_with(2), checked.stderr
+  assert "[check.type-mismatch]" in checked.stderr, checked.stderr
+  for arguments in [["plan"], ["--help"], ["plan", "--help", "extra"]] {
+    let output = run.capture --text ${ctx.xsh_bin} $script @arguments
+    assert output.status.exited_with(2), output.stderr
+    assert "[check.type-mismatch]" in output.stderr, output.stderr
+    assert output.stdout == "", output.stdout
+  }
+  assert ! marker.exists()?
+}
+
+test test_explicit_cli_help_preserves_interface_errors { |ctx|
+  for source in [
+    """cli main() with {help: "doc"} {}
+proc main() {}
+""",
+    """cli main() with {help: "first"} {}
+cli main() with {help: "second"} {}
+""",
+    """cli main(rows: Record) with {help: "doc"} {}
+""",
+    """cli main() with {help: "doc", other: 1} {}
+""",
+  ] {
+    let result = test.run_script(ctx, source, ["--help"], {}, b"", "invalid-help.xsh")?
+    assert ! result.success, source
+    assert "[check.cli-entry]" in result.stderr, result.stderr
+    assert result.stdout == "", result.stdout
+  }
+}
+
+test test_declared_cli_help_resolves_imported_names_in_the_interface { |ctx|
+  let root = test.temp_dir(ctx, name: "imported-help-names")?
+  fp"{root}/settings.xsh".write("""##! CLI settings.
+## The number of jobs to run.
+export type Jobs = UInt
+""")
+  let script = fp"{root}/tool.xsh"
+  script.write("""use settings as defaults
+const defaults = {jobs: 4}
+cli main(jobs: Int = defaults.jobs) with {help: "usage"} { print $jobs }
+""")
+  let collision = run.capture --text ${ctx.xsh_bin} $script --help
+  assert collision.status.exited_with(2), collision.stderr
+  assert "[check.duplicate-name]" in collision.stderr, collision.stderr
+  assert collision.stdout == "", collision.stdout
+
+  script.write("""use settings as config
+cli main(jobs: config.Jobs = 4) with {help: "usage"} { print $jobs }
+""")
+  let imported = run.capture --text ${ctx.xsh_bin} $script --help
+  assert imported.status.exited_with(0), imported.stderr
+  assert imported.stdout == "usage\n", imported.stdout
+}
+
 test test_signature_cli_preserves_entry_exit_status_and_errors { |ctx|
   for {body, effects, status} in [
     {body: "exit 7", effects: "error, process", status: 7},
