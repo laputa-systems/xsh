@@ -56,15 +56,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-207 · P3 · Complete dynamic specialization of nested generalized callables
-
-- **Area:** Dynamic module call dispatch and verified generic invocation
-- **Where:** src/runtime/eval/lowered_run/module_utils.rs, src/runtime/eval/indexed/full/verify_schemes.rs
-- **Problem:** Dynamic contracts can specialize nested generalized pure functions and procedures, including imported qualified targets. The owner verifies guard-call bindings and procedure effect bounds. Forwarded callbacks retain their supplying program. Generalized pure callbacks now specialize against retained parameter and return schemas. Generalized procedures still need owner-authenticated specialization for those schemas.
-- **Recommendation:** Extend owner-authenticated specialization to the remaining callable kinds and guard calls. Verify substitutions, signatures, operations, guards and layouts against the owning program, and retain the correct module generation.
-- **Fix with:** error-model, lifecycle-concurrency
-- **Effort:** M
-
 ### XSH-209 · P3 · Accept null elements in compound list assignment
 
 - **Area:** Indexed IR producer verification
