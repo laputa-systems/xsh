@@ -29,7 +29,7 @@ requireArgument(repeat ? iterations !== undefined : iterations === undefined, 'i
 requireArgument(stream ? input === '-' && output === '-' : input !== '-' && output !== '-', 'invalid paths');
 const count = repeat && /^\d+$/.test(iterations) ? Number(iterations) : repeat ? 0 : 1;
 requireArgument(Number.isSafeInteger(count) && count >= 1 && count <= 10000, 'iterations must be 1..10000');
-const validLevels = format === 'gzip' ? ['1', '6', '9'] : ['1', '3', '6', '9'];
+const validLevels = format === 'gzip' ? ['1', '4', '5', '6', '9'] : ['1', '3', '6', '9'];
 requireArgument(requested === 'default' || requested === 'applet-default' || validLevels.includes(requested), 'unsupported level');
 const level = requested === 'default' ? undefined : requested === 'applet-default' ? (format === 'gzip' ? 6 : 3) : Number(requested);
 

@@ -7,7 +7,7 @@ XSH dev/performance/compression/xsh/adapter.xsh -- MODE ACTION CODEC LEVEL INPUT
 BUN dev/performance/compression/bun/adapter.mjs MODE ACTION CODEC LEVEL INPUT OUTPUT [ITERATIONS]
 ```
 
-Replace `XSH` and `BUN` with the pinned executables. Modes shared by both adapters are `stream`, `file`, and `repeat-file`. ACTION is `compress` or `decompress`; CODEC is `gzip` or `zstd`. Brotli is unsupported. LEVEL is `default`, `applet-default`, or a decimal level: 1, 6 or 9 for gzip, and 1, 3, 6 or 9 for zstd. LEVEL is validated for decoding, but does not select decompression behavior.
+Replace `XSH` and `BUN` with the pinned executables. Modes shared by both adapters are `stream`, `file`, and `repeat-file`. ACTION is `compress` or `decompress`; CODEC is `gzip` or `zstd`. Brotli is unsupported. LEVEL is `default`, `applet-default`, or a decimal level: 1, 4, 5, 6 or 9 for gzip, and 1, 3, 6 or 9 for zstd. LEVEL is validated for decoding, but does not select decompression behavior.
 
 `stream` requires `- -` and transforms standard input to standard output. It writes no measurement text to stdout. For `file`, supply input and output paths. Each call reads the input, creates a temporary file in the output directory, completes the transform, copies the source mode and timestamps, synchronizes the output file and atomically replaces the destination. An error must fail the process and leave the prior destination intact. The adapters reject an input and output that name the same file. Directory synchronization is not included. Bun passes timestamps as floating-point seconds, which may lose sub-microsecond precision; record that metadata difference when it matters. The external process timer includes startup and all setup, transform, finalization and publication work.
 
