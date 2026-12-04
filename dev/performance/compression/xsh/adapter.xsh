@@ -32,7 +32,7 @@ let times = collect {
     } else {
       compression.transform(source, destination, format, decode:, level:, metadata: false, overwrite: true)
     }
-    if mode == "repeat-file" { yield time.monotonic()? - start }
+    yield time.monotonic()? - start when mode == "repeat-file"
     i += 1
   }
 }
