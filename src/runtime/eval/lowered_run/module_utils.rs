@@ -690,7 +690,9 @@ impl Evaluator {
         let contracts = program.invocation_parameter_schema_contracts(target, invocation, &types)
             .map_err(|error| super::indexed_run::indexed_error(error, span))?;
         let slots = self.bind_lowered_values(&header, values, span)?;
-        let result = types.iter().zip(&slots).zip(&contracts).enumerate().try_for_each(|(slot, ((ty, value), contracts))| {
+        let empty = std::collections::BTreeMap::new();
+        let result = types.iter().zip(&slots).enumerate().try_for_each(|(slot, (ty, value))| {
+            let contracts = contracts.get(&slot).unwrap_or(&empty);
             if matches!(value, LoweredValue::OmittedArgument)
                 || self.prepared_value_matches_with_schemas(program, ValueView::Lowered(value), ty, contracts, span)?
             {
