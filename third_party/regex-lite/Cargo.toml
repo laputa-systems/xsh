@@ -1,6 +1,6 @@
-# regex-lite 0.1.9 with two local changes: nfa.rs uses BTreeMap for capture
+# regex-lite 0.1.9 with local changes: nfa.rs uses BTreeMap for capture
 # names so compiling a regex does not call getrandom; pikevm.rs uses
-# usize::MAX to avoid a deprecation warning in warning-deny builds.
+# usize::MAX in warning-deny builds and avoids restarting anchored searches.
 [package]
 name = "regex-lite"
 version = "0.1.9"

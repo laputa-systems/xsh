@@ -83,6 +83,22 @@ test test_wc_line_endings_and_binary_data { |ctx|
 test test_wc_byte_only_stdin_counts_across_read_chunks { |ctx|
   let input = bytes.zero(131073)?
   assert wc_text(ctx, ["-c"], input)? == "131073\n"
+  let split = bytes.concat([bytes.zero(65535)?, b"\n\n", bytes.zero(65536)?, b"\xff"])
+  assert wc_text(ctx, ["-lc"], split)? == "      2  131074\n"
+  let dir = test.temp_dir(ctx, name: "wc-byte-locale")?
+  let result = wc_in(ctx, dir, ["-lmc"], split, {LC_ALL: "C"})?
+  assert result.stdout == "      2  131074  131074\n", result.stdout
+}
+
+test test_wc_additive_named_counts_across_read_chunks { |ctx|
+  let dir = test.temp_dir(ctx, name: "wc-named-chunks")?
+  let data = bytes.concat([bytes.zero(65535)?, b"\n\n", bytes.zero(65536)?, b"\xff"])
+  fp"{dir}/named".write(data)
+
+  let counted = wc_in(ctx, dir, ["-lmc", "named"], vars: {LC_ALL: "C"})?
+  assert counted.status == 0, counted.stderr
+  assert counted.stdout == "     2 131074 131074 named\n", counted.stdout
+  assert counted.stderr == ""
 }
 
 test test_wc_characters_and_invalid_bytes { |ctx|
@@ -174,6 +190,36 @@ test test_wc_files0_from { |ctx|
   let missing = wc_in(ctx, dir, ["--files0-from=nope"])?
   assert missing.status == 1
   assert missing.stderr == "wc: cannot open 'nope' for reading: No such file or directory\n", missing.stderr
+}
+
+test test_wc_accepts_eof_from_a_named_pipe { |ctx|
+  let root = test.temp_dir(ctx, name: "wc-empty-fifo")?
+  fs.mkfifo(fp"{root}/input", mode: 384)
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let reader = process.command_argv(
+    "sh",
+    ["sh", "-c", r""": > input & exec "$1" "$2" -l input""", "sh", ctx.xsh_bin, fp"{ctx.core_dir}/wc.xsh"],
+    cwd: root, stdout: out, stderr: err, timeout: 5s,
+  )
+  assert process.run(reader)?.exited_with(0), err.read_text()?
+  assert out.read_text()? == "0 input\n"
+  assert err.read_text()? == ""
+}
+
+test test_wc_counts_one_named_pipe_writer { |ctx|
+  let root = test.temp_dir(ctx, name: "wc-named-fifo")?
+  fs.mkfifo(fp"{root}/input", mode: 384)
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let reader = process.command_argv(
+    "sh",
+    ["sh", "-c", r"""{ printf 'one\n'; printf 'two\nlast'; } > input & exec "$1" "$2" -l input""", "sh", ctx.xsh_bin, fp"{ctx.core_dir}/wc.xsh"],
+    cwd: root, stdout: out, stderr: err, timeout: 5s,
+  )
+  assert process.run(reader)?.exited_with(0), err.read_text()?
+  assert out.read_text()? == "2 input\n"
+  assert err.read_text()? == ""
 }
 
 test test_wc_files0_processes_each_name_before_list_eof { |ctx|
@@ -332,6 +378,10 @@ test test_wc_utf8_word_joiner_and_posix_whitespace { |ctx|
   let input = bytes.from_text("a\u{2060}b\u{2003}c")
   let result = wc_in(ctx, dir, ["-w"], input)?
   assert result.stdout == "3\n", result.stdout
+  let differing = bytes.from_text("a\u{85}b \u{a0} \u{2007} \u{202f} \u{2060} c")
+  assert wc_in(ctx, dir, ["-w"], differing)?.stdout == "2\n"
+  assert wc_in(ctx, dir, ["-w"], differing, {LC_ALL: "C.UTF-8", POSIXLY_CORRECT: "1"})?.stdout == "6\n"
+  assert wc_in(ctx, dir, ["-w"], b"a\x0bb\x0cc\x1cd", {LC_ALL: "C"})?.stdout == "3\n"
   assert wc_in(ctx, dir, ["-L"], bytes.from_text("a\u{2060}b"))?.stdout == "2\n"
   let strict = wc_in(ctx, dir, ["-w"], input, {LC_ALL: "C.UTF-8", POSIXLY_CORRECT: "1"})?
   assert strict.stdout == "2\n", strict.stdout

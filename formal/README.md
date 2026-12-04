@@ -221,7 +221,7 @@ extraction, agreement with the Rust predicate decision, source effect
 instantiation, inference integration and execution correspondence remain open.
 `EFF-LATTICE` proves the finite effect-set lattice and exact `io` implication
 closure for the Lean model only; it does not prove Rust extraction, diagnostics
-or runtime effects. The other universal effect obligations remain planned.
+or runtime effects. The recursive summary solver is described below.
 
 [`Effects/InPlace.lean`](Xsh/Effects/InPlace.lean) initializes each declaration
 with its direct effects and propagates one call edge at a time into the current
@@ -241,6 +241,91 @@ unchanged pass already has that answer. Chain presence agrees with the finite
 solver’s unknown bit when the direct seeds agree and contract-reading edges
 point to declarations with explicit contracts. Rust graph construction, external
 summaries, symbolic specialization and diagnostic rendering remain open.
+
+[`Effects/Specialization.lean`](Xsh/Effects/Specialization.lean) checks one
+call edge with symbolic effect arguments. Each nonempty parameter mask requires
+a successful lookup. An explicitly unknown argument contributes a diagnostic
+while the callee's direct effects and its other known arguments still
+contribute effects. Folding the arguments in any complete order gives the same
+known coefficients and diagnostic, including repeated visits. Error capture
+removes only the error effect. An internal call prepends the callee's name to
+the diagnostic, and an external call preserves its chain.
+
+[`Effects/RecursiveSymbolic.lean`](Xsh/Effects/RecursiveSymbolic.lean)
+propagates the known effects of recursive calls across declaration-specific
+parameter scopes. Its graph also accepts fixed external summaries and explicit
+declared contracts. A complete pass visits each call at least once. Any
+sequence of complete passes reaches the least closed set of direct effects
+and parameter masks by a finite bound, regardless of visit order. An earlier
+unchanged pass gives the same solution. The proof covers these known
+contributions even when a call has unknown arguments.
+
+[`Effects/JointSolver.lean`](Xsh/Effects/JointSolver.lean) closes `EFF-SOLVE`
+for the mathematical inference problem. Its inputs are a finite call graph,
+direct effects and unknown reasons, declaration-specific parameter scopes, and
+a checked substitution for each edge. The least solution satisfies independent
+rules for direct and inherited effects, parameter masks, captured errors, and
+inherited or newly introduced unknown reasons. Complete passes reach that
+solution by a finite bound. An earlier unchanged pass yields the same answer.
+The bound counts possible diagnostic chains and serves as a termination proof.
+The implementation stops on an unchanged pass. The selected unknown diagnostic
+has a finite derivation from a direct reason, an imported diagnostic or an
+active unknown argument. Local calls prepend the callee to that derivation.
+The solver returns the shortest such chain and breaks ties lexicographically.
+It returns no diagnostic exactly when there is no derivation. Source locations
+and known-effect clause violations remain outside this theorem.
+
+A checked example introduces an unknown reason on the second pass while
+retaining a time effect. Removing the forwarding edge changes both results.
+[`Effects/JointReindex.lean`](Xsh/Effects/JointReindex.lean) proves that a
+bijection on declaration identities transports the full solution, including
+diagnostic names, across any complete visit schedules. `EFF-ORDER` remains
+open for source declaration and import reordering: the frontend must establish
+that the resulting graphs preserve the same declarations, calls, and parameter
+bindings. Graph extraction, Rust refinement and runtime effect semantics have
+separate proof boundaries.
+
+[`Effects/CaptureRoutes.lean`](Xsh/Effects/CaptureRoutes.lean) characterizes
+each known effect bit in the solved graph by a finite route through direct,
+declared, imported, propagated and substituted contributions. Retagging call
+edges for error capture preserves every non-error bit when the direct seeds
+agree on that bit. If every outgoing call at a declaration captures errors,
+its solved error bits equal its direct error bits. A captured call keeps the
+same unknown reason while removing its known error contribution. These claims
+assume the graph and direct seeds already represent the source; they do not
+establish Rust graph extraction, diagnostic order, or source-level module
+reordering. They do not close EFF-ORDER.
+
+[`Effects/ModuleOrder.lean`](Xsh/Effects/ModuleOrder.lean) models the
+dependency-first publication of module summaries. Each module reads its named
+imports from previously published results. Permuting those imports or choosing
+another complete dependency-first traversal preserves every module's result.
+A file can construct its scoped effect graph from the imported summaries and
+publish exports from its least solution. This assumes resolved import keys
+and leaves source name resolution and graph construction open.
+
+[`Effects/SourceOrder.lean`](Xsh/Effects/SourceOrder.lean) derives local
+declarations, exported declarations and import aliases from top-level XSH
+statements. For an unambiguous bundle and fixed module search results,
+permuting those statements preserves the declaration and owning module of
+each static local or qualified call. Complete module publications that read
+these targets and their imported summaries consequently agree. The theorem
+starts with calls already classified as static. Body elaboration, lexical
+shadowing and Rust name-table correspondence remain open.
+
+[`Effects/Bounds.lean`](Xsh/Effects/Bounds.lean) proves `EFF-BOUNDS` for
+symbolic calls at classified lexical sites. A call is unconditionally
+permitted exactly when its declaration clause and every enclosing valid
+`without` region permit it under every parameter assignment. A generic call
+can satisfy a residual constraint after specialization. A restricted site
+rejects unknown and unrestricted calls. Nested regions accumulate exclusions
+for their body and reject `without error`.
+
+The proof checks a declared upper bound against the least recursive body
+summary and each specialized call contribution. Callers read the declared
+promise even when the body needs fewer effects. The theorem takes the lexical
+path and scoped graph as input. Building them from source, classifying native
+operations, and proving the provenance of delayed work have separate obligations.
 
 [`Core/EffectPredicates.lean`](Xsh/Core/EffectPredicates.lean) models the
 three-result decision for equality, inclusion, permission coverage and exclusion
@@ -409,12 +494,22 @@ functions and one generic body. [`MixedProjectionExecution.lean`](Xsh/Semantics/
 connects that admitted projection source and its decoded generic call facts to a
 checked monomorphic caller expression in a populated global scope. Its concrete
 connected-machine execution evaluates the record argument, calls the generic
-callee, returns `7`, and preserves stored instantiated-function contracts. This
-callee is still installed directly. [`SourceCallerExecution.lean`](Xsh/Semantics/Connected/SourceCallerExecution.lean)
+callee, returns `7`, and preserves stored instantiated-function contracts.
+[`SourceCallerExecution.lean`](Xsh/Semantics/Connected/SourceCallerExecution.lean)
 decodes the checker-produced caller signature and call-site evidence, validates
-the admitted caller body and declared result, constructs the caller, and runs
-that constructed caller in the populated table. Scoped entry construction does
-not yet accept the nested call or populated globals. General monomorphic body
+the admitted caller body and declared result, and constructs the caller.
+[`SourceFieldTable.lean`](Xsh/Semantics/Connected/SourceFieldTable.lean) also
+generates the generic callee from its source and checks its field and qualified
+body facts. It constructs both table entries and the initial stored scheme,
+checks coverage of the two admitted functions, and executes the resulting
+machine while preserving stored instantiated-function contracts.
+[`SourceFieldMembership.lean`](Xsh/Semantics/Connected/SourceFieldMembership.lean)
+proves authenticated Core membership for every representable value in its
+initial and final stores. The stored generic scheme is authenticated against
+the constructed table; its Core embedding is the procedure class. The caller
+constructor supports a no-argument function with one literal-argument call;
+the field constructor takes a checked field body and derivation. Scoped entry
+construction does not yet accept the nested call or populated globals. General monomorphic body
 construction, whole-program table completeness and Rust loading remain open. The general membership theorems
 assume runtime argument values and do not derive them by evaluating source argument expressions. Scoped builds
 still use an empty global scope. Source acceptance is unchanged. Full Rust execution
@@ -1270,12 +1365,32 @@ workers.
 The clock is monotone. A non-overlapping opaque event advances the clock while
 its frame is on top, so its interval lies inside that frame and is disjoint from
 children. `Nat` addition models saturating additions without u64 saturation.
+The path accounting comparison applies to captures within the Rust evaluator's
+call-path limit. Rust tests exercise omitted paths and worker merges at the limit.
 The model omits per-site accumulators, allocation counters, stage timing, and a
 Rust refinement proof. Blocked path totals and active-work counters are ghost
 accounting state, as are each frame's recorded child durations. Worker merge
 inputs carry the worker's dropped count, open frame count, and nonempty paths.
 The model does not prove their provenance.
 
+[`ProfileCases.lean`](scripts/ProfileCases.lean) emits deterministic event
+traces and model results for a focused production comparison. The Rust test
+runs the profiler's enter, exit, opaque and worker-merge transitions using
+supplied timestamps, then compares site calls and inclusive, exclusive and
+blocked time, path calls and inclusive and exclusive time, dropped counts and
+open frames. The cases cover nested waits, overlapping regions, repeated worker
+merges, unfinished workers and parent frames, and time-counter saturation.
+The site totals are an observer computed from the model's frames and worker
+states; they are not a new invariant of `Profile.lean`. The boundary cases seed
+time totals near `u64::MAX` and project natural-number sums through `min`;
+other counters and clocks stay in range, and sites and paths fit their runtime
+identifiers. Allocation and stage data are outside this comparison. These finite
+checks are evidence about the selected traces, not a universal Rust refinement.
+
+```sh
+LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/ProfileCases.lean > "$TMPDIR/profile-cases.txt"
+XSH_PROFILE_CASES="$TMPDIR/profile-cases.txt" cargo test --locked --profile verification -p xsh --lib -- --ignored --exact runtime::eval::profile::tests::production_matches_lean_profile_transitions
+```
 After building from the repository root, replay the module in a fresh kernel
 environment with:
 
@@ -2286,6 +2401,29 @@ duplicate row, an out-of-domain operand and a malformed row, exit 101 with
 `out-of-domain input` and `malformed row`. The native constants,
 typed-scalar route, operand-order, UInt, frame-span and Duration arithmetic
 tests pass through `cargo dev gate`.
+
+The execution-only scalar call plan derives from verified call, slot, statement,
+and signed arithmetic rows. It accepts a ground pure call with supplied Int
+operands and a single arithmetic value or return. It checks any implicit
+script argument capture at call entry. Each operation uses the same checked
+arithmetic decision and operator span. The raw instruction protocol
+and its certificates stay the same. The plan keeps the ordinary callee
+interruption checkpoint, trace and coverage events, and error unwinding.
+Focused force-frame comparisons exercise those observations. The certificate
+theorems describe the exported artifact. They provide no refinement theorem
+for the Rust call plan.
+
+A generic projection uses the same route when its call instruction belongs to
+a driver or ground caller, its verified invocation resolves to plain Int
+parameters and result, and the callee returns a single parameter or literal
+without any operator, guard, wrapper, schema validation or application
+requirement. The scheme's return keeps its conservative resource-transfer
+mark. A closed Int result has no resource to transfer. An invocation-dependent
+caller can reuse one instruction under
+different substitutions and therefore stays on the ordinary route. The
+prepared closed invocation is retained for the ordinary failure unwinder.
+The finite checks compare the registered generic helper and the polymorphic
+fallbacks, including their trace and statement coverage.
 
 ## Build and check
 

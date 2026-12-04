@@ -1843,7 +1843,7 @@ pub(crate) fn schema_expectation_retained_bytes<T>(
             expectation.children.len() * size_of::<(SchemaComponent, SchemaExpectation<T>)>(),
         );
         for (component, child) in expectation.children.iter() {
-            if let SchemaComponent::Field(name) = component {
+            if let SchemaComponent::Field(name) | SchemaComponent::CallableParameter(name) = component {
                 bytes = bytes.saturating_add(name.as_str().len());
             }
             bytes = bytes.saturating_add(schema_expectation_retained_bytes(
@@ -2875,6 +2875,21 @@ mod tests {
                 &[], &[], &[], &[], &BTreeMap::new()),
                 Err(SchemeBuildError::RowLacksMismatch),
             );
+        });
+    }
+
+    #[test]
+    fn schema_retained_bytes_include_callable_parameter_names() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let name = Name::intern("callback_parameter");
+            let expectation = |component| SchemaExpectation::<SchemeType> {
+                instances: Vec::new(),
+                children: Arc::new(BTreeMap::from([(component, SchemaExpectation::default())])),
+            };
+            let field = expectation(SchemaComponent::Field(name));
+            let parameter = expectation(SchemaComponent::CallableParameter(name));
+            let retained = |schema| super::schema_expectation_retained_bytes(schema, &mut BTreeSet::new(), |_| std::mem::size_of::<SchemeType>());
+            assert_eq!(retained(&field), retained(&parameter));
         });
     }
 

@@ -300,6 +300,16 @@ pub(crate) struct CompactIndexedRunPlan {
     signature_cli: Option<SignatureCliRunPlan>,
 }
 
+impl CompactIndexedRunPlan {
+    pub(crate) fn selected_cli_statement(&self) -> Option<Span> {
+        self.signature_cli.as_ref()?.selected_statement
+    }
+
+    pub(crate) fn has_explicit_help_request(&self, command: &str) -> bool {
+        self.signature_cli.as_ref().is_some_and(|cli| cli.commands.requests_declared_help(&cli.argv, command))
+    }
+}
+
 #[derive(Clone)]
 struct SignatureCliRunPlan {
     commands: crate::modules::cli::PreparedSignatureCommands,
@@ -307,6 +317,7 @@ struct SignatureCliRunPlan {
     functions: Vec<Name>,
     argv: Vec<String>,
     preparation: CliPreparationScope,
+    selected_statement: Option<Span>,
 }
 
 /// Whether preparation lowers every signature CLI entry or only the one argv selects.
@@ -600,6 +611,46 @@ struct Binding {
     identity: Option<RuntimeBindingIdentity>,
 }
 
+#[derive(Debug)]
+struct ScriptArguments {
+    binding: Binding,
+    lowered: std::sync::OnceLock<Option<LoweredValue>>,
+    all_text: std::sync::OnceLock<bool>,
+    all_bytes: std::sync::OnceLock<bool>,
+}
+
+impl ScriptArguments {
+    fn new(words: Vec<Value>) -> Self {
+        Self {
+            binding: Binding { value: Value::List(words), mutable: false, identity: None },
+            lowered: std::sync::OnceLock::new(),
+            all_text: std::sync::OnceLock::new(),
+            all_bytes: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn matches(&self, ty: &Type) -> bool {
+        let validate = || value_matches_static_type(ValueView::Runtime(&self.binding.value), ty);
+        if let Type::List(item) = ty {
+            match item.as_ref() {
+                Type::Str => return *self.all_text.get_or_init(validate),
+                Type::Bytes => return *self.all_bytes.get_or_init(validate),
+                _ => {}
+            }
+        }
+        validate()
+    }
+
+    fn lowered(&self) -> Option<LoweredValue> {
+        self.lowered.get_or_init(|| {
+            lowered_value_from_runtime(&self.binding.value, LoweredType::List).map(|value| match value {
+                LoweredValue::List(ref words) if words.is_empty() => value,
+                value => Evaluator::share_indexed_root_value(value),
+            })
+        }).clone()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct RuntimeBindingIdentity {
     namespace: u64,
@@ -746,6 +797,7 @@ struct RegisteredSignalHook {
     indexed_body: RegisteredIndexedSignalBody,
     lowered_slots: Vec<LoweredTopLevelSlot>,
     scope: FxHashMap<Name, Binding>,
+    script_arguments: Arc<ScriptArguments>,
     binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
     binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     span: Span,
@@ -779,6 +831,7 @@ impl Drop for ModuleGeneration {
 #[derive(Clone)]
 struct DynamicFunction {
     scheme: Option<Arc<crate::sema::schemes::TypeScheme>>,
+    checked_contract: Option<crate::sema::check::CheckedCallableContract>,
     generation: Option<std::sync::Weak<ModuleGeneration>>,
     program: Arc<FullProgram>,
     function: LoweredFunctionKey,
@@ -1345,6 +1398,7 @@ struct FunctionBuild {
     /// Exact checker return type used to verify calls through produced values.
     checked_return_type: Option<Type>,
     checked_return_schema: Option<crate::sema::constants::SchemaExpectation>,
+    checked_parameter_schemas: Vec<Option<crate::sema::constants::SchemaExpectation>>,
     defaulted_proc_return: bool,
     /// Full checker signature used to correlate function-reference values with their targets.
     checked_function_signature: Option<crate::sema::types::CallableType>,
@@ -1362,6 +1416,7 @@ struct FunctionBuild {
 
 #[derive(Clone, Debug)]
 struct FunctionHeader {
+    checked_records: lowered_run::CheckedRecordArguments,
     params: LoweredParamNames,
     param_kinds: LoweredParamKinds,
     param_checks: LoweredParamChecks,
@@ -3397,8 +3452,10 @@ pub(super) struct ModuleExportSignature {
 pub struct Evaluator {
     sources: Arc<SourceMap>,
     command_name: String,
+    script_operand: Option<Arc<str>>,
     exe_path: String,
     scopes: Vec<FxHashMap<Name, Binding>>,
+    script_arguments: Arc<ScriptArguments>,
     binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
     binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     binding_keys_revision: u64,
@@ -3643,8 +3700,10 @@ struct LoweredSharedState {
     sources: Arc<SourceMap>,
     coverage: Option<CoverageCounts>,
     command_name: String,
+    script_operand: Option<Arc<str>>,
     exe_path: String,
     scopes: Vec<FxHashMap<Name, Binding>>,
+    script_arguments: Arc<ScriptArguments>,
     binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
     binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
     binding_namespace_leases: BindingNamespaceLeases,
@@ -3889,15 +3948,17 @@ impl Evaluator {
             PROCESS_CWD.get_or_init(|| cwd.clone());
             cwd
         });
-        let mut evaluator = Self {
+        Self {
             sources,
             command_name,
+            script_operand: None,
             // The invocation name is available without reading process metadata.
             exe_path: std::env::args_os()
                 .next()
                 .and_then(|arg| arg.into_string().ok())
                 .unwrap_or_default(),
             scopes: vec![FxHashMap::default()],
+            script_arguments: Arc::new(ScriptArguments::new(argv)),
             binding_values: Arc::new(FxHashMap::default()),
             binding_graph_edges: Arc::new(FxHashMap::default()),
             binding_keys_revision: 0,
@@ -3998,17 +4059,7 @@ impl Evaluator {
             test_cancellation: None,
             #[cfg(feature = "native-tests")]
             test_temp_counter: 0,
-        };
-        let argv = Value::List(argv);
-        evaluator.define(
-            "args",
-            Binding {
-                value: argv,
-                mutable: false,
-                identity: Some(RuntimeBindingIdentity::script_args()),
-            },
-        );
-        evaluator
+        }
     }
 
     /// Construct a byte entry's argument binding without decoding OS words.
@@ -4063,10 +4114,15 @@ impl Evaluator {
         let key = SiteKey { kind: SiteKind::Proc, definition: None, call_site: None, module: None, function_name: None };
         state.enter(key.clone());
         state.exit();
-        let start = Instant::now();
-        for _ in 0..10_000 { state.enter(key.clone()); state.exit(); }
-        std::hint::black_box(&state);
-        profile::nanos(start) / 20_000
+        let mut samples = [0; 5];
+        for sample in &mut samples {
+            let start = Instant::now();
+            for _ in 0..128 { state.enter(key.clone()); state.exit(); }
+            std::hint::black_box(&state);
+            *sample = profile::nanos(start) / 256;
+        }
+        samples.sort_unstable();
+        samples[2]
     }
 
     pub fn with_profiling(mut self) -> Self {
@@ -4158,6 +4214,12 @@ impl Evaluator {
         }
     }
 
+    /// Supplies the script operand exactly as passed to the execution frontend.
+    pub fn with_script_operand(mut self, operand: &str) -> Self {
+        self.script_operand = Some(Arc::from(operand));
+        self
+    }
+
     pub fn with_module_roots(mut self, roots: Vec<PathBuf>) -> Self {
         self.module_roots = Arc::from(roots);
         self
@@ -4211,6 +4273,7 @@ impl Evaluator {
                 },
                 lowered_slots: hook_slots,
                 scope: self.scopes.first().cloned().unwrap_or_default(),
+                script_arguments: Arc::clone(&self.script_arguments),
                 binding_values: Arc::clone(&self.binding_values),
                 binding_graph_edges: Arc::clone(&self.binding_graph_edges),
                 span,
@@ -4228,8 +4291,10 @@ impl Evaluator {
             sources: self.sources.clone(),
             coverage: self.coverage.clone(),
             command_name: self.command_name.clone(),
+            script_operand: self.script_operand.clone(),
             exe_path: self.exe_path.clone(),
             scopes: self.scopes.clone(),
+            script_arguments: Arc::clone(&self.script_arguments),
             binding_values: self.binding_values.clone(),
             binding_graph_edges: self.binding_graph_edges.clone(),
             binding_namespace_leases: self.binding_namespace_leases.clone(),
@@ -4261,8 +4326,10 @@ impl Evaluator {
         Self {
             sources: shared.sources.clone(),
             command_name: shared.command_name.clone(),
+            script_operand: shared.script_operand.clone(),
             exe_path: shared.exe_path.clone(),
             scopes: shared.scopes.clone(),
+            script_arguments: Arc::clone(&shared.script_arguments),
             binding_values: shared.binding_values.clone(),
             binding_graph_edges: shared.binding_graph_edges.clone(),
             binding_keys_revision: 0,
@@ -4717,12 +4784,14 @@ impl Evaluator {
     fn execute_signal_hook(&mut self, hook: &RegisteredSignalHook) -> Result<Flow, RuntimeError> {
         let saved_scopes = std::mem::replace(&mut self.scopes, vec![hook.scope.clone()]);
         let saved_root_slots = self.indexed_root_slots.take();
+        let saved_arguments = std::mem::replace(&mut self.script_arguments, Arc::clone(&hook.script_arguments));
         let saved_binding_values =
             std::mem::replace(&mut self.binding_values, Arc::clone(&hook.binding_values));
         let saved_binding_graph_edges =
             std::mem::replace(&mut self.binding_graph_edges, Arc::clone(&hook.binding_graph_edges));
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         let result = self.execute_signal_hook_body(hook);
+        self.script_arguments = saved_arguments;
         self.binding_values = saved_binding_values;
         self.binding_graph_edges = saved_binding_graph_edges;
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
@@ -4751,9 +4820,7 @@ impl Evaluator {
                 .with_span(call_span));
             };
             if identity.is_script_args()
-                && slot_info.checked_type.as_ref().is_some_and(|ty| {
-                    !value_matches_static_type(ValueView::Runtime(&binding.value), ty)
-                })
+                && slot_info.checked_type.as_ref().is_some_and(|ty| !self.script_arguments.matches(ty))
             {
                 return Err(RuntimeError::new(
                     "type-error",
@@ -5417,11 +5484,7 @@ impl Evaluator {
             }).collect::<Option<Vec<_>>>().ok_or_else(|| compact_lowerability_diagnostic(
                 zero_span(), "byte script arguments must be bytes or UTF-8 words",
                 DiagnosticCode::CompactMainArgs))?;
-            self.define("args", Binding {
-                value: Value::List(words),
-                mutable: false,
-                identity: Some(RuntimeBindingIdentity::script_args()),
-            });
+            self.script_arguments = Arc::new(ScriptArguments::new(words));
         }
         self.install_compact_runtime_declarations(&declarations);
         let entry_source_id = source_id;
@@ -5441,6 +5504,7 @@ impl Evaluator {
         if let Some(cli) = signature_cli.as_mut() {
             let selected = cli.commands.parse(&cli.argv, &self.command_name).ok().map(|(command, _)| command);
             cli.preparation = CliPreparationScope::Selected(selected);
+            cli.selected_statement = selected.map(|index| program.arena.stmt_span(declarations.cli_entries[index].statement));
             let definition = selected.map(|index| declarations.cli_entries[index].definition);
             selected_scope = Some(scope.clone().reachable_from_entry(program, &declarations.bodies, &self.sources, definition));
         }
@@ -5686,6 +5750,7 @@ impl Evaluator {
                 functions,
                 argv,
                 preparation: CliPreparationScope::Eager,
+                selected_statement: None,
             })
         }
         )
@@ -7093,11 +7158,7 @@ impl Evaluator {
             .iter()
             .rev()
             .find_map(|scope| scope.get(&name))
-            .or_else(|| {
-                (name == Name::intern("args"))
-                    .then(|| self.binding_values.get(&RuntimeBindingIdentity::script_args()))
-                    .flatten()
-            }).map(|binding| {
+            .or_else(|| (name == Name::intern("args")).then_some(&self.script_arguments.binding)).map(|binding| {
                 if binding.identity.as_ref().is_none_or(|identity| !self.binding_graph_edges.contains_key(identity)) {
                     return std::borrow::Cow::Borrowed(binding);
                 }
@@ -7108,18 +7169,6 @@ impl Evaluator {
     }
 
     fn define<N: Into<Name>>(&mut self, name: N, mut binding: Binding) {
-        if let Some(identity) = binding
-            .identity
-            .as_ref()
-            .filter(|identity| identity.is_script_args())
-            .cloned()
-        {
-            let mut binding = binding;
-            binding.identity = None;
-            Arc::make_mut(&mut self.binding_values).insert(identity, binding);
-            self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
-            return;
-        }
         self.publish_binding_identity(&binding);
         if let Some(identity) = &binding.identity && self.binding_graph_edges.contains_key(identity)
             && let Some(stored) = self.binding_values.get(identity)
@@ -7164,6 +7213,7 @@ impl Evaluator {
         &self,
         identity: &RuntimeBindingIdentity,
     ) -> Option<std::borrow::Cow<'_, Binding>> {
+        if identity.is_script_args() { return Some(std::borrow::Cow::Borrowed(&self.script_arguments.binding)); }
         let binding = self.binding_values.get(identity)?;
         if !self.binding_graph_edges.contains_key(identity) { return Some(std::borrow::Cow::Borrowed(binding)); }
         let mut binding = binding.clone();
@@ -7298,7 +7348,20 @@ impl Evaluator {
         value: Value,
         span: Span,
     ) -> Result<(), RuntimeError> {
-        let Some(binding) = self.binding_values.get(identity) else {
+        // An Int carries no resources or binding edges. An exclusive map can
+        // validate and replace its entry through the same lookup.
+        if matches!(value, Value::Int(_))
+            && self.binding_graph_edges.is_empty()
+            && let Some(binding) = Arc::get_mut(&mut self.binding_values)
+                .and_then(|bindings| bindings.get_mut(identity))
+            && binding.mutable
+        {
+            binding.value = value;
+            Self::mirror_binding_value(&mut self.scopes, identity, &binding.value);
+            self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
+            return Ok(());
+        }
+        let Some(binding) = self.binding_values.get(identity).or_else(|| identity.is_script_args().then_some(&self.script_arguments.binding)) else {
             return Err(RuntimeError::new(
                 "unknown-name",
                 format!("unknown captured binding `{}`", identity.name),
@@ -7319,15 +7382,23 @@ impl Evaluator {
             .get_mut(identity)
             .expect("binding existence checked");
         binding.value = stored;
-        for scope in &mut self.scopes {
+        Self::mirror_binding_value(&mut self.scopes, identity, &binding.value);
+        self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
+        Ok(())
+    }
+
+    fn mirror_binding_value(
+        scopes: &mut [FxHashMap<Name, Binding>],
+        identity: &RuntimeBindingIdentity,
+        value: &Value,
+    ) {
+        for scope in scopes {
             for scoped in scope.values_mut() {
                 if scoped.identity.as_ref() == Some(identity) {
-                    scoped.value = binding.value.clone();
+                    scoped.value = value.clone();
                 }
             }
         }
-        self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
-        Ok(())
     }
 
     fn current_scope_id(&self) -> u64 {
@@ -8355,23 +8426,6 @@ impl Evaluator {
         function: crate::runtime::value::FunctionName,
     ) -> Option<&ModuleExportSignature> {
         self.module_export_signatures.get(&function)
-    }
-
-    /// Record a module export's signature (from the compact declaration probe)
-    /// so contract validation can compare against it later.
-    pub(super) fn record_module_export_signature(
-        &mut self,
-        function: crate::runtime::value::FunctionName,
-        kind: CallableKind,
-        sig: &crate::sema::check::CompactFunctionSig,
-    ) {
-        let sig = CallableType {
-            params: sig.params.clone(),
-            return_ty: Box::new(sig.return_ty.clone()),
-            effects: crate::sema::types::CallableEffects::from_clause(sig.effects.clone()),
-        };
-        Arc::make_mut(&mut self.module_export_signatures)
-            .insert(function, ModuleExportSignature { kind, sig });
     }
 
     /// Resolve a `PathValue` to the path handed to the kernel. A relative

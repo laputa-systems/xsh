@@ -232,7 +232,7 @@ expression, or the compound assignment statement with its line ending.
 |---|---|---|
 | `let result = left OP right` over `Int` parameters | `IntBinary` under `StmtLetInt` | in place, `ApplyIntBinary` then `lowered_ops::checked_int_binary`; in frames, `BinaryRight` then `lowered_binary_value` |
 | `if left OP right < k` over `Int` parameters | `IntBinary` under `BoolIntCompare` in `StmtIfBool` | the same |
-| `let result: T = ...`, a returned `left OP right`, literal operands, and Duration `let result = ...` | `ExprBinary` | `lowered_binary_value` |
+| `let result: T = ...`, a returned `left OP right`, literal operands, and Duration `let result = ...` | `ExprBinary` | in place for verified arithmetic with in-place operands, `eval_indexed_expr_inner` then `lowered_binary_value`; in frames, `BinaryRight` then `lowered_binary_value` |
 | `value OP= right` in a function | `StmtAssign` carrying the `AssignOp` | `apply_indexed_assignment`, `lowered_assign_value`, `lowered_binary_value` |
 | `value OP= right` at top level | a driver `Assign` step | `compound_assignment_value` in `src/runtime/eval.rs`, then `lowered_ops::checked_int_binary` or `lowered_ops::checked_duration_binary` |
 | `const C = left OP right` | none: the operation is folded | `fold_constant_binary` |

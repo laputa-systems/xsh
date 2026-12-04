@@ -158,10 +158,17 @@ impl SymbolOwner {
     }
 
     pub fn intern(&self, text: &str) -> Name {
+        if let Some(symbol) = preloaded_symbol(text) {
+            return Name(symbol);
+        }
+        self.intern_dynamic(text)
+    }
+
+    fn intern_dynamic(&self, text: &str) -> Name {
         let mut symbols = self.0.symbols.write().expect("symbol owner poisoned");
         let mut interner = interner().write().expect("symbol interner poisoned");
-        let symbol = interner.intern(text);
-        if !symbol_is_preloaded(symbol) && symbols.insert(symbol, ()).is_none() {
+        let symbol = interner.intern_dynamic(text);
+        if symbols.insert(symbol, ()).is_none() {
             interner.retain(symbol, self.identity());
         }
         Name(symbol)
@@ -181,7 +188,7 @@ impl SymbolOwner {
         {
             return Name(symbol);
         }
-        self.intern(text)
+        self.intern_dynamic(text)
     }
 
     pub fn with_current<R>(&self, work: impl FnOnce() -> R) -> R {
@@ -329,29 +336,24 @@ impl Name {
                 .map(|symbol| (symbol, interner.sole_owner(symbol)))
         };
         if let Some((symbol, sole_owner)) = existing {
-            if !symbol_is_preloaded(symbol) {
-                let current_owner = current_symbol_owner_identity();
-                if current_owner == 0 {
-                    panic!("dynamic symbol `{text}` was interned without a symbol owner");
-                }
-                if sole_owner == Some(current_owner) {
-                    return Self(symbol);
-                }
-                return with_current_symbol_owner(|owner| {
-                    let owner = owner.unwrap_or_else(|| {
-                        panic!("dynamic symbol `{text}` was interned without a symbol owner")
-                    });
-                    owner.intern_existing(text, symbol)
-                });
+            let current_owner = current_symbol_owner_identity();
+            if current_owner == 0 {
+                panic!("dynamic symbol `{text}` was interned without a symbol owner");
             }
-            return Self(symbol);
+            if sole_owner == Some(current_owner) {
+                return Self(symbol);
+            }
+            return with_current_symbol_owner(|owner| {
+                owner.unwrap_or_else(|| panic!("dynamic symbol `{text}` was interned without a symbol owner"))
+                    .intern_existing(text, symbol)
+            });
         }
         with_current_symbol_owner(|owner| {
             owner
                 .unwrap_or_else(|| {
                     panic!("dynamic symbol `{text}` was interned without a symbol owner")
                 })
-                .intern(text)
+                .intern_dynamic(text)
         })
     }
 
@@ -560,9 +562,9 @@ impl fmt::Display for QualifiedName {
     }
 }
 
+#[derive(Default)]
 struct Interner {
-    by_text: FxHashMap<NameText, Symbol>,
-    preloaded_by_text_capacity: usize,
+    by_text: FxHashMap<std::sync::Arc<str>, Symbol>,
     dynamic: Vec<Option<DynamicSymbol>>,
     free_dynamic: Vec<u32>,
 }
@@ -574,30 +576,11 @@ struct DynamicSymbol {
 }
 
 impl Interner {
-    fn with_preloaded() -> Self {
-        let mut interner = Self {
-            by_text: FxHashMap::with_capacity_and_hasher(
-                PRELOADED_SYMBOL_COUNT as usize,
-                Default::default(),
-            ),
-            preloaded_by_text_capacity: 0,
-            dynamic: Vec::new(),
-            free_dynamic: Vec::new(),
-        };
-        for index in 0..PRELOADED_SYMBOL_COUNT {
-            let symbol = Symbol::from_raw(index);
-            let name = preloaded_text(symbol).expect("preloaded symbol exists");
-            interner.by_text.insert(NameText::Preloaded(name), symbol);
-        }
-        interner.preloaded_by_text_capacity = interner.by_text.capacity();
-        interner
-    }
-
     fn get(&self, text: &str) -> Option<Symbol> {
         self.by_text.get(text).copied()
     }
 
-    fn intern(&mut self, text: &str) -> Symbol {
+    fn intern_dynamic(&mut self, text: &str) -> Symbol {
         if let Some(symbol) = self.get(text) {
             return symbol;
         }
@@ -622,7 +605,7 @@ impl Interner {
             debug_assert_eq!(index as usize, self.dynamic.len());
             self.dynamic.push(Some(entry));
         }
-        self.by_text.insert(NameText::Dynamic(text), symbol);
+        self.by_text.insert(text, symbol);
         symbol
     }
 
@@ -888,7 +871,7 @@ pub fn reserve_dynamic_symbols(additional: usize) {
 
 fn interner() -> &'static RwLock<Interner> {
     static INTERNER: OnceLock<RwLock<Interner>> = OnceLock::new();
-    INTERNER.get_or_init(|| RwLock::new(Interner::with_preloaded()))
+    INTERNER.get_or_init(|| RwLock::new(Interner::default()))
 }
 
 /// Count and retained backing bytes for live dynamic symbols.
@@ -902,11 +885,7 @@ pub fn dynamic_symbol_stats() -> (usize, usize) {
         .map(|entry| entry.text.len())
         .sum::<usize>()
         + interner.dynamic.capacity() * std::mem::size_of::<Option<DynamicSymbol>>()
-        + interner
-            .by_text
-            .capacity()
-            .saturating_sub(interner.preloaded_by_text_capacity)
-            * std::mem::size_of::<(NameText, Symbol)>()
+        + interner.by_text.capacity() * std::mem::size_of::<(std::sync::Arc<str>, Symbol)>()
         + interner.free_dynamic.capacity() * std::mem::size_of::<u32>();
     (count, bytes)
 }
@@ -985,17 +964,22 @@ mod tests {
 
     #[test]
     fn preloaded_lookup_finds_exactly_the_preloaded_spellings() {
+        let owner = SymbolOwner::new();
+        let mut spellings = std::collections::BTreeSet::new();
         for raw in 0..PRELOADED_SYMBOL_COUNT {
             let symbol = Symbol::from_raw(raw);
             let text = Name::from_symbol(symbol).as_str();
             assert_eq!(preloaded_symbol(text.as_str()), Some(symbol), "{text}");
+            assert_eq!(owner.intern(text.as_str()).symbol(), symbol);
+            spellings.insert(text);
         }
+        assert_eq!(owner.dynamic_stats(), (0, 0));
         for raw in (0..PRELOADED_SYMBOL_COUNT).step_by(7) {
             let text = Name::from_symbol(Symbol::from_raw(raw)).as_str();
             for probe in [format!("{text}_"), format!("_{text}"), text.chars().skip(1).collect()] {
                 assert_eq!(
                     preloaded_symbol(&probe).is_some(),
-                    interner().read().unwrap().get(&probe).is_some_and(|symbol| symbol.raw() < PRELOADED_SYMBOL_COUNT),
+                    spellings.contains(probe.as_str()),
                     "{probe}"
                 );
             }
@@ -1035,11 +1019,11 @@ mod tests {
 
     #[test]
     fn reserved_dynamic_names_never_regrow_the_text_table() {
-        let mut interner = Interner::with_preloaded();
+        let mut interner = Interner::default();
         interner.by_text.reserve(2048);
         let capacity = interner.by_text.capacity();
         for index in 0..2048 {
-            interner.intern(&format!("reserve_probe_{index}"));
+            interner.intern_dynamic(&format!("reserve_probe_{index}"));
         }
         assert_eq!(interner.by_text.capacity(), capacity);
     }
@@ -1134,10 +1118,10 @@ mod tests {
 
     #[test]
     fn dynamic_symbols_return_to_a_stable_plateau_after_owner_drop() {
-        let mut local = Interner::with_preloaded();
+        let mut local = Interner::default();
         for index in 0..8 {
             let text = format!("session_symbol_{index}");
-            let symbol = local.intern(&text);
+            let symbol = local.intern_dynamic(&text);
             local.retain(symbol, 0);
             local.release(symbol);
             assert!(local.get(&text).is_none());

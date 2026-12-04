@@ -744,6 +744,8 @@ fn render_schema_component(component: SchemaComponent) -> String {
         SchemaComponent::Optional => "optional".to_owned(),
         SchemaComponent::Success => "success".to_owned(),
         SchemaComponent::Error => "error".to_owned(),
+        SchemaComponent::CallableParameter(name) => format!("parameter({name})"),
+        SchemaComponent::CallableReturn => "return".to_owned(),
     }
 }
 

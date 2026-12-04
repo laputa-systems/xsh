@@ -341,6 +341,9 @@ pub use body_contract::{BodyContractError, BodyContractOwner};
 pub(crate) use body_contract::{BodyContractSite, CanonicalBodyContractSite, PendingBodyContracts, SemanticBodyContract};
 mod cli_contract;
 pub use cli_contract::{CheckedCliEntryContract, CliContractError};
+pub(crate) use callable_contract::{SchemaIdentity, module_requirement_contracts, module_requirement_schema_identities, schema_identities};
+#[cfg(test)]
+pub(crate) use callable_contract::SchemaSemantics;
 pub use checked_declarations::{CheckedDeclarations, CheckedErrorDeclaration, CheckedFunctionDeclaration,
     CheckedFunctionKind, CheckedTypeDeclaration, InstantiatedTypeExpressions, ResolvedTypeExpressions};
 pub(crate) use checked_declarations::CheckedFunctionTarget;
@@ -513,28 +516,48 @@ pub struct CheckedControlFlowFacts {
     pub(crate) key_validation_boundaries: BTreeMap<Span, GroundKeyValidationBoundary>,
 }
 
+/// Publish selected facts straight from an immutable module record. When the
+/// destination is empty, cloning the ordered tree preserves its node layout.
+trait PublishFacts {
+    fn publish(&self, destination: &mut Self);
+}
+
+impl<K: Ord + Clone, V: Clone> PublishFacts for BTreeMap<K, V> {
+    fn publish(&self, destination: &mut Self) {
+        if destination.is_empty() {
+            destination.clone_from(self);
+        } else {
+            destination.extend(self.iter().map(|(key, value)| (key.clone(), value.clone())));
+        }
+    }
+}
+
+impl<K: Ord + Clone> PublishFacts for BTreeSet<K> {
+    fn publish(&self, destination: &mut Self) {
+        if destination.is_empty() {
+            destination.clone_from(self);
+        } else {
+            destination.extend(self.iter().cloned());
+        }
+    }
+}
+
 impl CheckedControlFlowFacts {
     pub(crate) fn is_complete(&self) -> bool {
         self.complete
     }
 
-    fn merge_from(&mut self, mut other: Self) {
+    fn merge_from(&mut self, other: &Self) {
         self.complete &= other.complete;
-        self.builtin_calls.append(&mut other.builtin_calls);
-        self.result_constructors.append(&mut other.result_constructors);
-        self.cardinality_preserving_collection_calls
-            .append(&mut other.cardinality_preserving_collection_calls);
-        self.propagating_error_spans
-            .append(&mut other.propagating_error_spans);
-        self.latent_stream_error_spans
-            .append(&mut other.latent_stream_error_spans);
-        self.fallible_pipeline_stage_spans
-            .append(&mut other.fallible_pipeline_stage_spans);
-        self.propagating_stage_callback_spans
-            .append(&mut other.propagating_stage_callback_spans);
-        self.exhaustive_match_spans
-            .append(&mut other.exhaustive_match_spans);
-        self.key_validation_boundaries.append(&mut other.key_validation_boundaries);
+        other.builtin_calls.publish(&mut self.builtin_calls);
+        other.result_constructors.publish(&mut self.result_constructors);
+        other.cardinality_preserving_collection_calls.publish(&mut self.cardinality_preserving_collection_calls);
+        other.propagating_error_spans.publish(&mut self.propagating_error_spans);
+        other.latent_stream_error_spans.publish(&mut self.latent_stream_error_spans);
+        other.fallible_pipeline_stage_spans.publish(&mut self.fallible_pipeline_stage_spans);
+        other.propagating_stage_callback_spans.publish(&mut self.propagating_stage_callback_spans);
+        other.exhaustive_match_spans.publish(&mut self.exhaustive_match_spans);
+        other.key_validation_boundaries.publish(&mut self.key_validation_boundaries);
     }
 }
 
@@ -743,131 +766,98 @@ impl CheckOutput {
         );
     }
 
-    pub(super) fn merge_module_facts(&mut self, mut module: Self) {
+    pub(super) fn merge_module_facts(&mut self, module: &Self) {
+        self.merge_module_compact_inputs(module);
+        self.resolved_type_expressions
+            .instantiations
+            .extend(module.resolved_type_expressions.instantiations.iter().map(|(key, value)| (*key, value.clone())));
+        module.selected_function_calls.publish(&mut self.selected_function_calls);
+        module.call_instantiations.publish(&mut self.call_instantiations);
+        module.scheme_callable_calls.publish(&mut self.scheme_callable_calls);
+        module.proven_nonnull_fallback_receivers.publish(&mut self.proven_nonnull_fallback_receivers);
+        module.requirement_targets.publish(&mut self.requirement_targets);
+        module.expr_types.publish(&mut self.expr_types);
+        module.projections.publish(&mut self.projections);
+        module.propagating_conditions.publish(&mut self.propagating_conditions);
+        module.statically_resolved_call_spans.publish(&mut self.statically_resolved_call_spans);
+        module.api_calls.publish(&mut self.api_calls);
+        module.inferred_variants.publish(&mut self.inferred_variants);
+        module.path_literals.publish(&mut self.path_literals);
+        module.record_constructor_fields.publish(&mut self.record_constructor_fields);
+        module.error_constructors.publish(&mut self.error_constructors);
+        module.typed_callable_calls.publish(&mut self.typed_callable_calls);
+        module.from_end_indexes.publish(&mut self.from_end_indexes);
+        module.conversions.publish(&mut self.conversions);
+        module.resource_scopes.publish(&mut self.resource_scopes);
+        module.selected_function_value_references.publish(&mut self.selected_function_value_references);
+        module.record_constructor_instances.publish(&mut self.record_constructor_instances);
+        module.requirement_expected_targets.publish(&mut self.requirement_expected_targets);
+        module.binary_operators.publish(&mut self.binary_operators);
+        module.assertion_effect_spans.publish(&mut self.assertion_effect_spans);
+        module.statement_expression_spans.publish(&mut self.statement_expression_spans);
+        module.propagating_statements.publish(&mut self.propagating_statements);
+        module.discardable_bindings.publish(&mut self.discardable_bindings);
+        module.redundant_condition_propagations.publish(&mut self.redundant_condition_propagations);
+        module.unvalidated_command_vectors.publish(&mut self.unvalidated_command_vectors);
+        module.membership_migration_spans.publish(&mut self.membership_migration_spans);
+        module.standard_call_spans.publish(&mut self.standard_call_spans);
+        module.stream_origin_summaries.publish(&mut self.stream_origin_summaries);
+        module.definitely_exiting_block_spans.publish(&mut self.definitely_exiting_block_spans);
+        module.redundant_variant_qualifiers.publish(&mut self.redundant_variant_qualifiers);
+        module.message_payload_constructors.publish(&mut self.message_payload_constructors);
+        module.record_require_migrations.publish(&mut self.record_require_migrations);
+        self.annotation_facts.extend_from_slice(&module.annotation_facts);
+        self.same_scope_resource_assignments.extend(&module.same_scope_resource_assignments);
+    }
+
+    /// Publish facts read across the bundle and check agreement between owners.
+    /// Compact lowering can project the remaining expression facts directly
+    /// from each checked input, after its callable relationships are rebased.
+    pub(super) fn merge_module_compact_inputs(&mut self, module: &Self) {
         // Each checked module owns command-word bindings resolved from its body.
         // The entry record already owns aggregate constructor facts; module records
         // also carry dependency views that would publish their instances repeatedly.
         self.prepared_constants
             .merge_cli_plan_facts(&module.prepared_constants);
-        self.merge_module_bindings(&module);
+        self.merge_module_bindings(module);
         self.assignment_facts.merge(&module.assignment_facts);
-        self.checked_declarations
-            .types
-            .extend(module.checked_declarations.types);
-        self.checked_declarations
-            .errors
-            .extend(module.checked_declarations.errors);
-        self.checked_declarations
-            .functions
-            .extend(module.checked_declarations.functions);
-        self.resolved_type_expressions
-            .annotations
-            .extend(module.resolved_type_expressions.annotations);
-        self.resolved_type_expressions
-            .templates
-            .extend(module.resolved_type_expressions.templates);
-        self.resolved_type_expressions
-            .instantiations
-            .extend(module.resolved_type_expressions.instantiations);
-        self.static_callable_aliases
-            .append(&mut module.static_callable_aliases);
-        self.selected_function_calls
-            .append(&mut module.selected_function_calls);
-        self.selected_function_value_references
-            .append(&mut module.selected_function_value_references);
-        self.call_instantiations
-            .append(&mut module.call_instantiations);
-        self.scheme_callable_calls.append(&mut module.scheme_callable_calls);
-        self.local_binding_types
-            .append(&mut module.local_binding_types);
         self.function_body_check_entries = self
             .function_body_check_entries
             .checked_add(module.function_body_check_entries)
             .expect("function body check entry count overflowed");
-        self.proven_nonnull_fallback_receivers
-            .append(&mut module.proven_nonnull_fallback_receivers);
-        self.diagnostics.append(&mut module.diagnostics);
-        self.annotation_facts.append(&mut module.annotation_facts);
-        self.function_return_types
-            .append(&mut module.function_return_types);
-        self.record_constructor_instances
-            .append(&mut module.record_constructor_instances);
-        self.parameter_types.append(&mut module.parameter_types);
-        self.requirement_targets
-            .append(&mut module.requirement_targets);
-        self.requirement_expected_targets
-            .append(&mut module.requirement_expected_targets);
-        self.reveal_types.append(&mut module.reveal_types);
-        self.expr_types.append(&mut module.expr_types);
-        self.binary_operators.append(&mut module.binary_operators);
-        self.stream_stage_types
-            .append(&mut module.stream_stage_types);
-        self.projections.append(&mut module.projections);
-        self.statement_positions
-            .append(&mut module.statement_positions);
-        for (identity, fact) in module.function_effect_facts {
-            if let Some(existing) = self.function_effect_facts.get(&identity) {
+        module.checked_declarations.types.publish(&mut self.checked_declarations.types);
+        module.checked_declarations.errors.publish(&mut self.checked_declarations.errors);
+        module.checked_declarations.functions.publish(&mut self.checked_declarations.functions);
+        self.resolved_type_expressions
+            .annotations
+            .extend(module.resolved_type_expressions.annotations.iter().map(|(key, value)| (*key, value.clone())));
+        self.resolved_type_expressions
+            .templates
+            .extend(module.resolved_type_expressions.templates.iter().map(|(key, value)| (*key, value.clone())));
+        module.static_callable_aliases.publish(&mut self.static_callable_aliases);
+        module.local_binding_types.publish(&mut self.local_binding_types);
+        module.function_return_types.publish(&mut self.function_return_types);
+        module.parameter_types.publish(&mut self.parameter_types);
+        module.stream_stage_types.publish(&mut self.stream_stage_types);
+        module.statement_positions.publish(&mut self.statement_positions);
+        for (identity, fact) in &module.function_effect_facts {
+            if let Some(existing) = self.function_effect_facts.get(identity) {
                 assert_eq!(
-                    existing, &fact,
+                    existing, fact,
                     "function effect fact {identity:?} has conflicting module records"
                 );
             } else {
-                self.function_effect_facts.insert(identity, fact);
+                self.function_effect_facts.insert(*identity, fact.clone());
             }
         }
-        self.assertion_effect_spans
-            .append(&mut module.assertion_effect_spans);
-        self.statement_expression_spans
-            .append(&mut module.statement_expression_spans);
-        self.propagating_statements
-            .append(&mut module.propagating_statements);
-        self.discardable_bindings
-            .append(&mut module.discardable_bindings);
-        self.propagating_conditions
-            .append(&mut module.propagating_conditions);
-        self.redundant_condition_propagations
-            .append(&mut module.redundant_condition_propagations);
-        self.unvalidated_command_vectors
-            .append(&mut module.unvalidated_command_vectors);
-        self.membership_migration_spans
-            .append(&mut module.membership_migration_spans);
-        self.standard_call_spans
-            .append(&mut module.standard_call_spans);
-        self.statically_resolved_call_spans
-            .append(&mut module.statically_resolved_call_spans);
-        self.api_calls.append(&mut module.api_calls);
-        self.argument_bindings.append(&mut module.argument_bindings);
-        self.stream_origin_summaries.append(&mut module.stream_origin_summaries);
-        self.definitely_exiting_block_spans
-            .append(&mut module.definitely_exiting_block_spans);
-        self.handler_input_types
-            .append(&mut module.handler_input_types);
-        self.inferred_variants.append(&mut module.inferred_variants);
-        self.path_literals.append(&mut module.path_literals);
-        self.redundant_variant_qualifiers
-            .append(&mut module.redundant_variant_qualifiers);
-        self.record_constructor_fields
-            .append(&mut module.record_constructor_fields);
-        self.message_payload_constructors
-            .append(&mut module.message_payload_constructors);
-        self.record_require_migrations
-            .append(&mut module.record_require_migrations);
-        self.error_constructors
-            .append(&mut module.error_constructors);
-        self.checked_control_flow.merge_from(module.checked_control_flow);
-        self.optional_binding_spans
-            .append(&mut module.optional_binding_spans);
-        self.collect_yields.append(&mut module.collect_yields);
-        self.typed_callable_calls
-            .append(&mut module.typed_callable_calls);
-        self.from_end_indexes.append(&mut module.from_end_indexes);
-        self.conversions.append(&mut module.conversions);
-        self.resource_scopes.append(&mut module.resource_scopes);
-        self.resource_transfers.extend(module.resource_transfers);
-        self.same_scope_resource_assignments.extend(module.same_scope_resource_assignments);
-        self.text_patterns.append(&mut module.text_patterns);
-        self.inferred_variant_patterns
-            .append(&mut module.inferred_variant_patterns);
+        module.argument_bindings.publish(&mut self.argument_bindings);
+        module.handler_input_types.publish(&mut self.handler_input_types);
+        self.checked_control_flow.merge_from(&module.checked_control_flow);
+        module.optional_binding_spans.publish(&mut self.optional_binding_spans);
+        module.collect_yields.publish(&mut self.collect_yields);
+        self.resource_transfers.extend(&module.resource_transfers);
+        module.text_patterns.publish(&mut self.text_patterns);
+        module.inferred_variant_patterns.publish(&mut self.inferred_variant_patterns);
     }
 }
 
@@ -2865,6 +2855,7 @@ impl Checker {
                         continue;
                     }
                     if !Self::effects_covers(caller_effs, eff) {
+                        let before = self.diagnostics.len();
                         self.error(
                             span,
                             &format!(
@@ -2873,6 +2864,9 @@ impl Checker {
                             ),
                             DiagnosticCode::CheckEffectViolation,
                         );
+                        if self.diagnostics.len() > before && let Some(chain) = self.known_effect_chain(span, callee_name, eff) {
+                            self.diagnostics.last_mut().expect("effect violation").notes.push(format!("call chain: {chain}"));
+                        }
                     }
                 }
             }

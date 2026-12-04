@@ -163,6 +163,14 @@ import Xsh.Effects.BoundFailureWitnesses
 import Xsh.Effects.SolverEdgeOrder
 import Xsh.Effects.InPlace
 import Xsh.Effects.DiagnosticChain
+import Xsh.Effects.Specialization
+import Xsh.Effects.RecursiveSymbolic
+import Xsh.Effects.JointSolver
+import Xsh.Effects.JointReindex
+import Xsh.Effects.ModuleOrder
+import Xsh.Effects.SourceOrder
+import Xsh.Effects.Bounds
+import Xsh.Effects.CaptureRoutes
 import Xsh.IR.Raw.Witnesses
 import Xsh.Conformance.Transport.Codecs
 import Xsh.Conformance.Transport.Laws
@@ -233,6 +241,8 @@ import Xsh.Semantics.Connected.SourceTableConstruction
 import Xsh.Semantics.Connected.CompleteSourceTable
 import Xsh.Semantics.Connected.MixedProjectionExecution
 import Xsh.Semantics.Connected.SourceCallerExecution
+import Xsh.Semantics.Connected.SourceFieldTable
+import Xsh.Semantics.Connected.SourceFieldMembership
 import Xsh.Semantics.Connected.SafetyDerivedInvocationFixture
 import Xsh.Typing.Connected.ExpectedConstructors
 import Xsh.Conformance.Connected.RawResult

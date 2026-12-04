@@ -7,12 +7,10 @@
 ##! other non-seekable file operands are read whole.
 
 use gnu
+use operand_io
 
 ## The largest count GNU `head` and `tail` clamp an overflowing number to.
 export const MAX_COUNT = 9223372036854775807
-
-## The size of one chunked read.
-export const CHUNK = 65536
 
 # Bound reads from unbounded device operands so consumers that must retain a
 # whole input, such as tac, do not accumulate data indefinitely.
@@ -70,7 +68,7 @@ proc size_is_reached(target: Path, size: Int) [fs, error] -> Result[Bool, Error]
 
 ## The bytes of `source` from `offset`, at most `count` for chunked sources
 ## and everything for the others. An empty result is the end of the input.
-export proc read_chunk(source: Source, offset: Int, count = CHUNK) [fs, error, io] -> Result[Bytes, Error] {
+export proc read_chunk(source: Source, offset: Int, count = operand_io.CHUNK) [fs, error, io] -> Result[Bytes, Error] {
   return io.stdin_read(count) when source.mode == "stdin"
 
   if source.mode == "whole" {
@@ -114,19 +112,6 @@ proc fd_info(fd: Int) [fs, error, process] -> Result[Fd] {
   let info = unix.fd_info(fd)?
   let pos = unix.seek_fd(fd, 0, whence: "current")?
   Ok({pos: pos, append: "append" in info.flags, ino: info.ino, dev: info.dev})
-}
-
-## The descriptor path of standard input (0) or output (1) when it is a regular
-## file, else "".
-export proc standard_file(fd: Int) [fs, error] -> Str {
-  let target = fp"/dev/fd/{fd}"
-  guard let entry = fs.stat(target, follow_symlinks: true) else {
-    return ""
-  }
-
-  return "" when entry.kind != "file"
-
-  target.display()
 }
 
 ## The byte offset of standard input, which each read advances. It is only

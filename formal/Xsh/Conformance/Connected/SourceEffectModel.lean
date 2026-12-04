@@ -1,4 +1,5 @@
 import Xsh.Conformance.Connected.EffectFacts
+import Xsh.Effects.ExpressionBridge
 
 namespace Xsh.Conformance.Connected
 
@@ -56,8 +57,13 @@ end
 abbrev EffectOccurrences := List (SourceSite × Expr)
 
 def excludesEffect (excluded : List Effect) (required : Effect) : Bool :=
-  excluded.contains required ||
-    (excluded.contains .io && [.fs, .net, .process, .env].contains required)
+  Xsh.Semantics.Effects.blockedByBool excluded required
+
+theorem source_exclusion_matches_lexical_bound (excluded : List Effect) (required : Effect) :
+    excludesEffect excluded required = true ↔ Xsh.Semantics.Effects.blockedBy excluded required :=
+  Xsh.Semantics.Effects.blockedByBool_correct excluded required
+
+example : excludesEffect [.fs] .io = true ∧ excludesEffect [.io] .fs = false := by decide +kernel
 
 def sameEffectExpressionHead (left right : Expr) : Bool :=
   match left, right with
@@ -185,8 +191,7 @@ theorem lexical_effect_bounds_control_classification : regionEffectsControl = tr
 def sameEffects (first second : List Effect) : Bool := decide (first.Perm second)
 
 def clausePermits (clause : List Effect) (required : Effect) : Bool :=
-  clause.contains required ||
-    (clause.contains .io && [.fs, .net, .process, .env].contains required)
+  Xsh.Semantics.Effects.clauseCoversBool clause required
 
 structure DerivedDeclarationEffect where
   identity : EffectIdentity

@@ -2,6 +2,7 @@
 
 import argparse
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 import resource
@@ -9,6 +10,8 @@ import statistics
 import subprocess
 import tempfile
 import time
+
+from dev.performance import core_bench, workloads
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -107,14 +110,52 @@ def run(xsh, xsht, repeats):
     return rows
 
 
+def artifact_hashes(xsh: Path, repeats: int, shape: str):
+    blocks = {'small': [1] * 16, 'uniform': [256] * 16, 'skewed': [1024] + [4] * 15}[shape]
+    scratch = ROOT / '.work/tmp'
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=scratch, prefix='artifact-hashes-') as temp:
+        root = Path(temp)
+        execution = root / 'execution'
+        execution.mkdir()
+        files = []
+        digests = []
+        for index, count in enumerate(blocks):
+            path = root / f'package-{index}'
+            block = bytes([index]) * 65536
+            digest = hashlib.sha256()
+            with path.open('wb') as output:
+                for _ in range(count):
+                    output.write(block)
+                    digest.update(block)
+            files.append(str(path))
+            digests.append(digest.hexdigest())
+        expected = ('\n'.join(digests) + '\n').encode()
+        samples = {1: [], 8: []}
+        for index in range(repeats + 1):
+            for jobs in ((1, 8) if index % 2 == 0 else (8, 1)):
+                case = workloads.Workload('artifact-hashes', 'parallel work', shape,
+                                          FIXTURES / 'artifact-hashes.xsh', (str(jobs), *files), expected, 0)
+                sample = core_bench.measure(xsh, case, execution)
+                if index:
+                    samples[jobs].append(sample)
+        return {'shape': shape, 'bytes': 65536 * sum(blocks), 'files': len(files),
+                'samples': {jobs: [{'wall': s.wall, 'cpu': s.cpu} for s in rows] for jobs, rows in samples.items()},
+                'wall_speedup': core_bench.describe([one.wall / eight.wall for one, eight in zip(samples[1], samples[8])])}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--xsh', default=str(MAIN / 'target/verification/xsh'))
     parser.add_argument('--xsht', default=str(MAIN / 'target/verification/xsht'))
     parser.add_argument('--repeats', type=int, default=5)
+    parser.add_argument('--artifact-hashes', choices=('small', 'uniform', 'skewed'))
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error('--repeats must be positive')
+    if args.artifact_hashes:
+        print(json.dumps(artifact_hashes(Path(args.xsh).resolve(), args.repeats, args.artifact_hashes)))
+        return 0
     for row in run(args.xsh, args.xsht, args.repeats):
         print(f"{row['name']}: {row['verdict']}; output {row['output']}")
         print(f"  profile medians: {row['a']} -> {row['b']}")

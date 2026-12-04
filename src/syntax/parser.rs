@@ -142,12 +142,7 @@ impl<'a> Parser<'a> {
     pub fn parse_source_arena_only(source_id: SourceId, source: &'a str) -> ArenaParseOutput {
         let symbols = crate::symbol::SymbolOwner::new();
         symbols.clone().with_current(|| {
-            let lexed = Lexer::new_with_symbols(source_id, source, symbols.clone()).lex_compact();
-            let mut parser = Self::new_with_token_table(source_id, source, lexed.token_table);
-            parser.tokens_match_source = true;
-            parser.quoted = lexed.quoted;
-            parser.token_ends = lexed.token_ends;
-            parser.diagnostics.extend(lexed.diagnostics);
+            let mut parser = Self::from_source(source_id, source, symbols.clone());
             let cst = LazyCst::new(parser.source_id, parser.source, parser.token_table.clone());
             let mut arena = ArenaProgramBuilder::with_source_and_token_capacity_and_symbols(
                 parser.source,
@@ -178,14 +173,22 @@ impl<'a> Parser<'a> {
     ) -> ArenaParseFragment {
         let symbols = arena.symbol_owner().clone();
         symbols.with_current(|| {
-            let lexed = Lexer::new_with_symbols(source_id, source, symbols.clone()).lex_compact();
-            let mut parser = Self::new_with_token_table(source_id, source, lexed.token_table);
-            parser.tokens_match_source = true;
-            parser.quoted = lexed.quoted;
-            parser.token_ends = lexed.token_ends;
-            parser.diagnostics.extend(lexed.diagnostics);
-            parser.parse_into_arena_builder(arena)
+            Self::from_source(source_id, source, symbols.clone()).parse_into_arena_builder(arena)
         })
+    }
+
+    pub(crate) fn from_source(source_id: SourceId, source: &'a str, symbols: crate::symbol::SymbolOwner) -> Self {
+        let lexed = Lexer::new_with_symbols(source_id, source, symbols).lex_compact();
+        let mut parser = Self::new_with_token_table(source_id, source, lexed.token_table);
+        parser.tokens_match_source = true;
+        parser.quoted = lexed.quoted;
+        parser.token_ends = lexed.token_ends;
+        parser.diagnostics.extend(lexed.diagnostics);
+        parser
+    }
+
+    pub(crate) fn may_import_modules(&self) -> bool {
+        (0..self.token_table.len()).any(|index| self.token_table.keyword_at(index) == Some(Keyword::Use))
     }
 
     pub fn new_with_token_table(

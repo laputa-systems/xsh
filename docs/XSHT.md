@@ -7,7 +7,9 @@ Use `xsht --help` for the complete command reference and examples, or
 `xsht help COMMAND` for one command; the
 registry in `crates/xsht/src/commands.rs` owns that interface. The plain `xsh`
 runner rejects tracing flags. Script stdout and stderr stay undecorated;
-diagnostics go to stderr.
+diagnostics go to stderr. Scripts run by `xsht profile`, `xsht trace`, or
+`xsht runtime-stats` see their original script operand through
+`process.script_path()`, including a relative path or symlink alias.
 
 ## Configuration
 
@@ -293,9 +295,15 @@ count possible and taken outcomes for the file. `source_totals_by_basis` keeps t
 denominators separate. Source `category` is `root` or `outside_root`;
 `unavailable_sources` lists unreadable observed sources and their known hits.
 `test_collection` maps selected IDs to `complete`, `incomplete`, or `missing`;
-these statuses describe the traces the harness can observe. Totals are lower
-bounds when a selected trace is incomplete or missing. A nested child
-killed before it writes its trace cannot currently be detected.
+these statuses describe the traces the harness can observe. Dynamically loaded module
+initializers contribute observed statements, branches, and API calls; an unchanged
+module reused from the evaluator cache is not initialized again. Totals are lower
+bounds when a selected trace is incomplete or missing. The JSON field
+`unobserved_children_possible` is always true: observed test and child traces
+contribute evidence, but an untraced child or a child killed before writing its
+trace cannot be ruled out. A truncated observed child trace or malformed trace
+row marks its test incomplete. Complete records from other observed traces still
+contribute; the status does not certify that every child was observed.
 
 Fused scanner loops report their entire source span as executed once per fused node run.
 Branch points within that span are reported as `fused`, neither taken nor not
@@ -378,20 +386,35 @@ files. It does not format; run `xsht fmt` afterwards. See
 ## Profile a script
 
 Run `xsht profile --json profile.json --folded profile.folded script.xsh -- arg`
-to collect call attribution. The command prints sites ordered by exclusive time
-and preserves the script's output. `--json` writes a report in the
-`xsht-profile/1` format. `--folded` writes stack paths and exclusive nanoseconds. The JSON also includes `critical_path`, a largest-inclusive-child walk of the main-thread stack paths, ending at the critical worker when it reaches a parallel stage. Worker frame paths are not separated by worker, so the walk stops there.
+to collect call attribution. The profiler uses the script's configured module roots
+and the CLI entry selected by its arguments. It preserves script output and
+prints sites ordered by exclusive time. Method and module sites name the called
+operation, and the call graph retains the names of functions in dynamic modules. `--json` writes a report in the
+`xsht-profile/1` format. `--quiet` suppresses the human profile summary while preserving script output and requested reports; it cannot be used with `--compare`. `--folded` writes stack paths and exclusive nanoseconds. The report labels its largest-inclusive-child walk as a dominant aggregate stack. It is not a causal critical path. At a parallel stage, the walk ends at the worker with the largest start-delay-plus-wall-time; worker frame paths are not separated by worker. JSON retains the `critical_path` array for existing consumers and adds `critical_path_kind: "dominant-aggregate-stack"`.
 
 `stages` reports each observed parallel stage's executions, items, workers, per-worker item counts and timings, critical time, busy-time imbalance, parent setup, spawn and wait, and buffered result count. Parent setup runs from after the input-size pass to scope entry; spawn runs through the last worker spawn; wait covers the rest of the scope. Times are nanoseconds. Repeated executions sum counts and worker timings; critical time is the maximum. Worker setup starts at thread entry; per-worker slot cloning is included in parent spawn. `buffered_bytes` and `input_bytes` sum per-item structural retained-size estimates, and `buffered_item_max_bytes` is the largest result estimate. Repeated executions sum the totals and take the maximum item size. Each item walk counts shared Arc payloads once, but sharing across items is counted separately. Strings and byte views count their entire backing payload; vectors count capacity, maps and sets count entry storage and nested values, and scalars count zero. The estimate excludes allocator metadata, B-tree node overhead, Arc headers, and opaque resource internals; it is not allocator-exact or RSS. `worker_alloc_peak_bytes` is the maximum thread-local allocation pressure for each worker slot across executions, not RSS or a concurrent live total. Cross-thread frees debit the freeing thread, not the allocating site. `unobserved` lists remaining gaps. Parallel worker timings overlap and must not be added to parent time.
-The report's `complete` field is false when attribution was dropped. Parallel
+Each site's `scalar_plan_calls` counts calls that entered the verified integer
+execution plan. These calls are included in `calls`. Counts include merged
+worker observations. Reports written before this counter was added omit it.
+
+A dynamic module initializer retains its call stack beneath its `module-init` site,
+including work observed before a failed load. Cached reuse does not rerun it.
+Each evaluator retains up to 32,768 distinct call paths. After reaching this
+limit it continues counting and timing every site and updating paths it already
+knows. Calls on omitted paths still run. The report counts those calls in
+`completeness.omitted_path_calls` and marks the capture incomplete. Folded
+stacks, call edges and the dominant stack cover the retained paths.
+The report's `complete` field is false when attribution was dropped. The `execution_status` field records the script's exit status separately. Parallel
 worker wall times are overlapping regions; the parent records its wait as blocked.
 
 Run `xsht profile --compare base.json new.json --threshold 10` to compare sites.
-The default threshold is 10 percent. A matched site's exclusive time is marked
-regressed only when its increase exceeds both the threshold and ten times the
-larger calibration cost times the larger call count. Added and removed sites are
-listed. The command exits 1 for regressions and 0 otherwise; `--json PATH` also
-writes the comparison.
+The default regression threshold is 10 percent. A matched site's exclusive time is marked regressed only when its increase exceeds both that threshold and ten times the larger calibration cost times the larger call count.
+
+The comparison groups sites by kind, name, and file. It matches identical location sets directly. Across offset shifts, it matches only when each report has one distinct definition or call site of the same kind. Differing sets with multiple locations and missing locations are ambiguous. Added, removed, and ambiguous sites remain visible. This name-based match is a heuristic, not proof that a function is unchanged.
+
+The comparison is inconclusive if either report is incomplete, has dropped or missing attribution, lacks calibration, sites, or an execution status, or uses a missing or unsupported collection mode. Different execution statuses are also inconclusive. It is also inconclusive if there are no unambiguous matches, either side has zero attributed exclusive time, or unmatched sites account for at least 10 percent of either side's attributed exclusive time. The fixed 10 percent comparability bound is independent of the regression threshold. Overlapping worker times are attribution, not elapsed workload time.
+
+The command exits 0 for a clean comparison, 1 for a detected regression, 3 for an inconclusive comparison, and 2 for an invalid input or write error. Inconclusive takes precedence over regression, while individual regression rows remain visible. `--json PATH` writes `xsht-profile-comparison/1` with the existing `sites` rows plus `outcome`, `reasons`, and per-row matching metadata. Consumers must check `outcome` or the exit status before treating the rows as comparable. The format tags and existing fields remain; readers that reject unknown JSON fields must accept the added fields. Older profiles without `execution_status` remain readable but compare as inconclusive. Profile comparison is diagnostic; an ordinary execution with a workload oracle remains the speed gate.
 
 A site identifies a function definition and call span, or a host call span.
 The report records calls, inclusive and exclusive wall nanoseconds, blocked
@@ -410,7 +433,8 @@ network waits, and process-stream reads. A streamed process lifetime is an
 overlapping opaque region: the evaluator may run consumer code while the
 process exists. The lifetime is never subtracted from exclusive time.
 
-Parallel worker attribution is not collected in this version. Each parallel
-stage increments `completeness.dropped`; treat a nonzero value as incomplete.
+Ordinary `par-map` merges worker profiles into the parent report. The fused
+`par-map`/`reduce` route omits worker attribution and increments `completeness.dropped`.
+A nonzero dropped count marks the capture incomplete.
 Spawned-child opaque intervals end when the evaluator takes the handle for a
 wait or cleanup, so they describe observed overlap rather than exact exit time.

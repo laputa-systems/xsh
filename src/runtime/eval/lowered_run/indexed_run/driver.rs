@@ -94,9 +94,7 @@ impl Evaluator {
                 .with_span(call_span)
             })?;
             if identity.is_script_args()
-                && slot.checked_type.as_ref().is_some_and(|ty| {
-                    !value_matches_static_type(ValueView::Runtime(&binding.value), ty)
-                })
+                && slot.checked_type.as_ref().is_some_and(|ty| !self.script_arguments.matches(ty))
             {
                 return Err(RuntimeError::new(
                     "type-error",
@@ -602,6 +600,8 @@ impl Evaluator {
                         .with_span(span)
                     })?;
                     *slot = Self::share_indexed_root_value(value);
+                } else if matches!(slot, LoweredValue::Path(_)) {
+                    continue;
                 }
                 *previous = slot.clone();
             }

@@ -19,6 +19,7 @@ pub struct CompactDeclOutput {
     pub static_callable_aliases: BTreeMap<crate::source::Span, super::StaticCallableAlias>,
     pub local_binding_types: BTreeMap<crate::source::Span, Type>,
     pub record_constructors: super::RecordConstructors,
+    pub(crate) callable_schema_identities: BTreeMap<crate::syntax::arena::TypeDefId, super::SchemaIdentity>,
     pub bodies: CompactBodyFacts,
     pub prepared_constants: crate::sema::constants::PreparedConstants,
     pub wire_enums: crate::sema::wire_enums::PreparedWireEnums,
@@ -263,8 +264,12 @@ impl CompactBodyFacts {
     fn collect(
         program: &ArenaProgram,
         checked: &super::CheckOutput,
+        imports: &[super::module_record::CompactImport],
     ) -> Self {
         let arena = &program.arena;
+        // The entry is published first. A later checked import wins when
+        // several owners publish a fact for the same span.
+        let outputs = || std::iter::once(checked).chain(imports.iter().map(super::module_record::CompactImport::output));
         let mut facts = Self {
             resolved_type_expressions: super::ResolvedTypeExpressions {
                 annotations: checked.resolved_type_expressions.annotations.clone(),
@@ -280,8 +285,20 @@ impl CompactBodyFacts {
         };
         let mut selected_function_expr_spans = FxHashSet::default();
         let mut record_field_types = BTreeMap::new();
-        facts.expr_types.reserve(checked.expr_types.len());
-        let expression_sources = expression_fact_sources(checked);
+        facts.expr_types.reserve(outputs().map(|output| output.expr_types.len()).sum());
+        let mut expression_sources = expression_fact_sources(checked);
+        let mut imports_by_source = FxHashMap::<_, Vec<&super::CheckOutput>>::default();
+        for import in imports {
+            for source in expression_fact_sources(import.output()) {
+                expression_sources.insert(source);
+                imports_by_source.entry(source).or_default().push(import.output());
+            }
+        }
+        let type_at = |span: &Span| {
+            imports_by_source.get(&span.source_id).into_iter().flatten().rev()
+                .find_map(|output| output.expr_types.get(span))
+                .or_else(|| checked.expr_types.get(span))
+        };
         let mut expressions = Vec::new();
         for (index, source) in row_sources(arena.expr_tags.len(), &arena.expr_span_source_overrides, arena.span_source_id) {
             if !source.is_some_and(|source| expression_sources.contains(&source)) {
@@ -301,10 +318,13 @@ impl CompactBodyFacts {
                         continue;
                     };
                     let field_span = arena.span(*field_span);
-                    if !checked.selected_function_calls.contains_key(&field_span) {
+                    if !checked.selected_function_calls.contains_key(&field_span)
+                        && !imports_by_source.get(&field_span.source_id).into_iter().flatten()
+                            .any(|output| output.selected_function_calls.contains_key(&field_span))
+                    {
                         continue;
                     }
-                    let value_type = checked.expr_types.get(&field_span).cloned().or_else(|| match checked.expr_types.get(&span) {
+                    let value_type = type_at(&field_span).cloned().or_else(|| match type_at(&span) {
                         Some(Type::Record(fields)) => fields.get(name).cloned(),
                         Some(Type::Map(_, value) | Type::Set(value)) => Some((**value).clone()),
                         _ => None,
@@ -316,125 +336,8 @@ impl CompactBodyFacts {
             }
         }
         expressions.sort_unstable_by_key(|&(span, _)| span);
-        let mut expr_index = 0;
-        for (&span, ty) in &checked.expr_types {
-            while expr_index < expressions.len() && expressions[expr_index].0 < span {
-                expr_index += 1;
-            }
-            while expr_index < expressions.len() && expressions[expr_index].0 == span {
-                facts.expr_types.insert(expressions[expr_index].1, ty.clone());
-                expr_index += 1;
-            }
-        }
-        macro_rules! matching_ids {
-            ($span:expr) => {{
-                let span = $span;
-                let first = expressions.partition_point(|&(candidate, _)| candidate < span);
-                expressions[first..].iter().take_while(move |&&(candidate, _)| candidate == span).map(|&(_, id)| id)
-            }};
-        }
-        for (span, value) in &checked.requirement_targets {
-            for id in matching_ids!(*span) {
-                facts.requirement_targets.insert(id, value.clone());
-            }
-        }
-        for span in checked.projections.keys() {
-            for id in matching_ids!(*span) {
-                facts.projections.insert(id);
-            }
-        }
-        for &span in &checked.proven_nonnull_fallback_receivers {
-            for id in matching_ids!(span) {
-                facts.proven_nonnull_fallback_receivers.insert(id);
-            }
-        }
-        for &span in &checked.propagating_conditions {
-            for id in matching_ids!(span) {
-                facts.propagating_conditions.insert(id);
-            }
-        }
-        for (span, value) in &checked.api_calls {
-            for id in matching_ids!(*span) {
-                facts.api_calls.insert(id, value.clone());
-            }
-        }
-        for (span, value) in &checked.selected_function_calls {
-            for id in matching_ids!(*span) {
-                facts.selected_function_calls.insert(id, *value);
-                selected_function_expr_spans.insert(*span);
-            }
-        }
-        for &span in &checked.statically_resolved_call_spans {
-            for id in matching_ids!(span) {
-                facts.statically_resolved_calls.insert(id);
-            }
-        }
-        for (span, value) in &checked.resolved_type_expressions.instantiations {
-            for id in matching_ids!(*span) {
-                if !matches!(arena.expr_kind(id), ArenaExprKind::Call { .. }) { continue; }
-                facts.resolved_type_expressions.instantiations.insert(id, value.clone());
-            }
-        }
-        for (site, value) in &checked.scheme_callable_calls {
-            for id in matching_ids!(site.source) {
-                facts.scheme_callable_calls.insert(crate::sema::schemes::InstantiationSite { source: id, role: site.role }, *value);
-            }
-        }
-        for (site, value) in &checked.call_instantiations {
-            for id in matching_ids!(site.source) {
-                facts.call_instantiations.insert(crate::sema::schemes::InstantiationSite { source: id, role: site.role }, value.clone());
-            }
-        }
-        for (span, value) in &checked.typed_callable_calls {
-            for id in matching_ids!(*span) {
-                if !matches!(arena.expr_kind(id), ArenaExprKind::Call { .. }) { continue; }
-                facts.typed_callable_calls.insert(id, value.clone());
-            }
-        }
-        for (span, value) in &checked.inferred_variants {
-            for id in matching_ids!(*span) {
-                facts.inferred_variants.insert(id, value.clone());
-            }
-        }
-        for &span in &checked.path_literals {
-            for id in matching_ids!(span) {
-                if !matches!(arena.expr_kind(id), ArenaExprKind::Str(_)) { continue; }
-                facts.path_literals.insert(id);
-            }
-        }
-        for (span, value) in &checked.record_constructor_fields {
-            for id in matching_ids!(*span) {
-                facts.record_constructor_fields.insert(id, value.clone());
-            }
-        }
-        for (span, value) in &checked.error_constructors {
-            for id in matching_ids!(*span) {
-                facts.error_constructors.insert(id, value.clone());
-            }
-        }
-        for &span in &checked.optional_binding_spans {
-            for id in matching_ids!(span) {
-                if !matches!(arena.expr_kind(id), ArenaExprKind::PatternCondition { .. }) { continue; }
-                facts.optional_binding_conditions.insert(id);
-            }
-        }
-        for (span, value) in &checked.from_end_indexes {
-            for id in matching_ids!(*span) {
-                if !matches!(arena.expr_kind(id), ArenaExprKind::Index { .. }) { continue; }
-                facts.from_end_indexes.insert(id, *value);
-            }
-        }
-        for (span, value) in &checked.conversions {
-            for id in matching_ids!(*span) {
-                if !matches!(arena.expr_kind(id), ArenaExprKind::Convert { .. }) { continue; }
-                facts.conversions.insert(id, *value);
-            }
-        }
-        for (span, value) in &checked.resource_scopes {
-            for id in matching_ids!(*span) {
-                if !matches!(arena.expr_kind(id), ArenaExprKind::ResourceScope { .. }) { continue; }
-                facts.resource_scopes.insert(id, value.clone());
-            }
+        for output in outputs() {
+            facts.project_expressions(arena, output, &expressions, &mut selected_function_expr_spans);
         }
         if !checked.inferred_variant_patterns.is_empty() {
             for (index, pattern) in arena.patterns.iter().enumerate() {
@@ -512,22 +415,153 @@ impl CompactBodyFacts {
                 }
             }
         }
-        for (&span, &target) in &checked.selected_function_calls {
-            if !selected_function_expr_spans.contains(&span) || record_field_types.contains_key(&span) {
-                facts.selected_function_references.insert(
-                    span,
-                    (
-                        target,
-                        checked
-                            .expr_types
-                            .get(&span)
-                            .cloned()
-                            .or_else(|| record_field_types.get(&span).cloned()),
-                    ),
-                );
+        for output in outputs() {
+            for (&span, &target) in &output.selected_function_calls {
+                if !selected_function_expr_spans.contains(&span) || record_field_types.contains_key(&span) {
+                    facts.selected_function_references.insert(
+                        span,
+                        (
+                            target,
+                            type_at(&span)
+                                .cloned()
+                                .or_else(|| record_field_types.get(&span).cloned()),
+                        ),
+                    );
+                }
             }
         }
         facts
+    }
+
+    fn project_expressions(
+        &mut self,
+        arena: &crate::syntax::arena::AstArena,
+        checked: &super::CheckOutput,
+        expressions: &[(Span, ExprId)],
+        selected_function_expr_spans: &mut FxHashSet<Span>,
+    ) {
+        let mut expr_index = checked.expr_types.first_key_value().map_or(0, |(span, _)| {
+            expressions.partition_point(|(candidate, _)| candidate < span)
+        });
+        for (&span, ty) in &checked.expr_types {
+            while expr_index < expressions.len() && expressions[expr_index].0 < span {
+                expr_index += 1;
+            }
+            while expr_index < expressions.len() && expressions[expr_index].0 == span {
+                self.expr_types.insert(expressions[expr_index].1, ty.clone());
+                expr_index += 1;
+            }
+        }
+        macro_rules! matching_ids {
+            ($span:expr) => {{
+                let span = $span;
+                let first = expressions.partition_point(|&(candidate, _)| candidate < span);
+                expressions[first..].iter().take_while(move |&&(candidate, _)| candidate == span).map(|&(_, id)| id)
+            }};
+        }
+        for (span, value) in &checked.requirement_targets {
+            for id in matching_ids!(*span) {
+                self.requirement_targets.insert(id, value.clone());
+            }
+        }
+        for span in checked.projections.keys() {
+            for id in matching_ids!(*span) {
+                self.projections.insert(id);
+            }
+        }
+        for &span in &checked.proven_nonnull_fallback_receivers {
+            for id in matching_ids!(span) {
+                self.proven_nonnull_fallback_receivers.insert(id);
+            }
+        }
+        for &span in &checked.propagating_conditions {
+            for id in matching_ids!(span) {
+                self.propagating_conditions.insert(id);
+            }
+        }
+        for (span, value) in &checked.api_calls {
+            for id in matching_ids!(*span) {
+                self.api_calls.insert(id, value.clone());
+            }
+        }
+        for (span, value) in &checked.selected_function_calls {
+            for id in matching_ids!(*span) {
+                self.selected_function_calls.insert(id, *value);
+                selected_function_expr_spans.insert(*span);
+            }
+        }
+        for &span in &checked.statically_resolved_call_spans {
+            for id in matching_ids!(span) {
+                self.statically_resolved_calls.insert(id);
+            }
+        }
+        for (span, value) in &checked.resolved_type_expressions.instantiations {
+            for id in matching_ids!(*span) {
+                if !matches!(arena.expr_kind(id), ArenaExprKind::Call { .. }) { continue; }
+                self.resolved_type_expressions.instantiations.insert(id, value.clone());
+            }
+        }
+        for (site, value) in &checked.scheme_callable_calls {
+            for id in matching_ids!(site.source) {
+                self.scheme_callable_calls.insert(crate::sema::schemes::InstantiationSite { source: id, role: site.role }, *value);
+            }
+        }
+        for (site, value) in &checked.call_instantiations {
+            for id in matching_ids!(site.source) {
+                self.call_instantiations.insert(crate::sema::schemes::InstantiationSite { source: id, role: site.role }, value.clone());
+            }
+        }
+        for (span, value) in &checked.typed_callable_calls {
+            for id in matching_ids!(*span) {
+                if !matches!(arena.expr_kind(id), ArenaExprKind::Call { .. }) { continue; }
+                self.typed_callable_calls.insert(id, value.clone());
+            }
+        }
+        for (span, value) in &checked.inferred_variants {
+            for id in matching_ids!(*span) {
+                self.inferred_variants.insert(id, value.clone());
+            }
+        }
+        for &span in &checked.path_literals {
+            for id in matching_ids!(span) {
+                if !matches!(arena.expr_kind(id), ArenaExprKind::Str(_)) { continue; }
+                self.path_literals.insert(id);
+            }
+        }
+        for (span, value) in &checked.record_constructor_fields {
+            for id in matching_ids!(*span) {
+                self.record_constructor_fields.insert(id, value.clone());
+            }
+        }
+        for (span, value) in &checked.error_constructors {
+            for id in matching_ids!(*span) {
+                self.error_constructors.insert(id, value.clone());
+            }
+        }
+        for &span in &checked.optional_binding_spans {
+            for id in matching_ids!(span) {
+                if !matches!(arena.expr_kind(id), ArenaExprKind::PatternCondition { .. }) { continue; }
+                self.optional_binding_conditions.insert(id);
+            }
+        }
+        for (span, value) in &checked.from_end_indexes {
+            for id in matching_ids!(*span) {
+                if !matches!(arena.expr_kind(id), ArenaExprKind::Index { .. }) { continue; }
+                self.from_end_indexes.insert(id, *value);
+            }
+        }
+        for (span, value) in &checked.conversions {
+            for id in matching_ids!(*span) {
+                if !matches!(arena.expr_kind(id), ArenaExprKind::Convert { .. }) { continue; }
+                self.conversions.insert(id, *value);
+            }
+        }
+        for (span, value) in &checked.resource_scopes {
+            for id in matching_ids!(*span) {
+                if !matches!(arena.expr_kind(id), ArenaExprKind::ResourceScope { .. }) { continue; }
+                self.resource_scopes.insert(id, value.clone());
+            }
+        }
     }
 }
 
@@ -559,12 +593,20 @@ impl Checker {
         program: &ArenaProgram,
         checked: super::CheckOutput,
     ) -> CompactDeclOutput {
+        Self::compact_declarations_with_imports(program, checked, &[])
+    }
+
+    pub(super) fn compact_declarations_with_imports(
+        program: &ArenaProgram,
+        checked: super::CheckOutput,
+        imports: &[super::module_record::CompactImport],
+    ) -> CompactDeclOutput {
         assert!(
             checked.embedded_bodies_checked,
             "lowering needs facts for embedded implementation bodies"
         );
         program.symbol_owner().with_current(|| {
-            let bodies = CompactBodyFacts::collect(program, &checked);
+            let bodies = CompactBodyFacts::collect(program, &checked, imports);
             let mut output = checked.checked_declarations.into_compact();
             output.bodies = bodies;
             output.scheme_callables = checked.scheme_callables;
@@ -592,6 +634,44 @@ mod tests {
     use crate::syntax::parser::Parser;
 
     #[test]
+    fn ordered_inputs_project_shared_spans_onto_all_current_rows() {
+        let mut builder = ArenaProgramBuilder::with_token_capacity(8);
+        let span = Span::new(SourceId::new(1), 2, 3);
+        let other_span = Span::new(SourceId::new(2), 2, 3);
+        let a = builder.push_bool_expr(true, span);
+        let b = builder.push_null_expr(span);
+        let other = builder.push_bool_expr(false, other_span);
+        let program = builder.finish_with_statements(Default::default());
+        let mut root = super::super::CheckOutput::default();
+        root.expr_types.insert(span, Type::Bool);
+        let mut first = super::super::CheckOutput::default();
+        first.expr_types.insert(span, Type::Str);
+        first.expr_types.insert(other_span, Type::Bool);
+        let selected_span = Span::new(span.source_id, 5, 6);
+        let target = super::super::CheckedFunctionTarget {
+            definition: crate::syntax::arena::FunctionDefId::from_index(0),
+            namespace: None,
+            name: program.symbol_owner().intern("selected"),
+        };
+        first.selected_function_calls.insert(selected_span, target);
+        let mut last = super::super::CheckOutput::default();
+        last.expr_types.insert(span, Type::Int);
+        last.expr_types.insert(selected_span, Type::UInt);
+        let mut full = root.clone();
+        full.merge_module_facts(&first);
+        full.merge_module_facts(&last);
+        let imports = [first, last].map(|output| super::super::module_record::CompactImport::Rebased(Box::new(output)));
+        let actual = CompactBodyFacts::collect(&program, &root, &imports);
+        let expected = CompactBodyFacts::collect(&program, &full, &[]);
+        assert_eq!(actual.expr_types, expected.expr_types);
+        assert_eq!(actual.expr_types[&a], Type::Int);
+        assert_eq!(actual.expr_types[&b], Type::Int);
+        assert_eq!(actual.expr_types[&other], Type::Bool);
+        assert_eq!(actual.selected_function_references, expected.selected_function_references);
+        assert_eq!(actual.selected_function_references[&selected_span], (target, Some(Type::UInt)));
+    }
+
+    #[test]
     fn shared_expression_spans_preserve_checked_facts() {
         let source = "let value: Int = match Ok(3) { Ok(count) => count, Err(_) => 0 }\n";
         let source_id = SourceId::new(0);
@@ -607,7 +687,7 @@ mod tests {
             CheckOptions { embedded_bodies: true, ..CheckOptions::default() });
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
         let arena = &program.arena;
-        let facts = CompactBodyFacts::collect(&program, &checked);
+        let facts = CompactBodyFacts::collect(&program, &checked, &[]);
         let mut typed_spans = BTreeMap::new();
         for index in 0..arena.expr_tags.len() {
             let id = ExprId::from_index(index);

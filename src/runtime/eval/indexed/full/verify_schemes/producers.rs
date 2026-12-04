@@ -136,13 +136,21 @@ fn same_type(left: &Arc<Type>, right: &Arc<Type>) -> bool {
 }
 
 struct InstructionTable<T> {
+    instruction_count: usize,
     dense: Vec<Option<(u32, T)>>,
     displaced: rustc_hash::FxHashMap<(u32, usize), T>,
 }
 
 impl<T> InstructionTable<T> {
     fn new(instructions: usize) -> Self {
-        Self { dense: std::iter::repeat_with(|| None).take(instructions).collect(), displaced: rustc_hash::FxHashMap::default() }
+        Self { instruction_count: instructions, dense: Vec::new(), displaced: rustc_hash::FxHashMap::default() }
+    }
+
+    // A proof can finish without observing this kind of evidence.
+    fn prepare_slot(&mut self, instruction: usize) {
+        if self.dense.is_empty() && instruction < self.instruction_count {
+            self.dense.resize_with(self.instruction_count, || None);
+        }
     }
 
     fn get(&self, owner: u32, instruction: usize) -> Option<&T> {
@@ -158,6 +166,7 @@ impl<T> InstructionTable<T> {
     }
 
     fn insert(&mut self, owner: u32, instruction: usize, value: T) {
+        self.prepare_slot(instruction);
         match self.dense.get_mut(instruction) {
             Some(slot @ None) => *slot = Some((owner, value)),
             Some(Some((resident, resident_value))) if *resident == owner => *resident_value = value,
@@ -166,6 +175,7 @@ impl<T> InstructionTable<T> {
     }
 
     fn insert_new(&mut self, owner: u32, instruction: usize, value: T) -> bool {
+        self.prepare_slot(instruction);
         match self.dense.get_mut(instruction) {
             Some(slot @ None) => { *slot = Some((owner, value)); true }
             Some(Some((resident, _))) if *resident == owner => false,
@@ -177,6 +187,7 @@ impl<T> InstructionTable<T> {
     }
 
     fn get_or_default(&mut self, owner: u32, instruction: usize) -> &mut T where T: Default {
+        self.prepare_slot(instruction);
         match self.dense.get_mut(instruction) {
             Some(slot @ None) => &mut slot.insert((owner, T::default())).1,
             Some(Some((resident, value))) if *resident == owner => value,
