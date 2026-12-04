@@ -1431,6 +1431,18 @@ proc main() [io, error] {
   assert "/run/sock" in output.stdout
 }
 
+test test_nested_generic_parent_preserves_path_and_relpath { |ctx|
+  let declaration = r"""pure parent(value) { value.parent() }
+pure nested(value) { parent(parent(value)) }
+"""
+  test.expect(ctx, declaration, status: 0)?
+  test.expect(ctx, declaration + r"""let relative: RelPath = p"one/two/three"
+let resolved: RelPath = nested(relative)
+assert resolved == p"one"
+assert nested(p"/one/two/three") == p"/one"
+""", status: 0)?
+}
+
 test test_inferred_guard_can_read_an_optional_uint_as_int { |ctx|
   test.expect(ctx, r"""type Row = {count: UInt?}
 pure read(row) {
