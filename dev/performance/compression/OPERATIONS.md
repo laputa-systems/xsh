@@ -37,7 +37,7 @@ Use the same frozen compressed input for each decompression comparison. Validate
 
 ## Qualification controls
 
-For the comparable file table, use input files with integral-second access and modification timestamps. The adapters preserve these exactly in the pinned-binary controls; higher precision is a separate case because of the Bun timestamp conversion. Record each input's mode and timestamps with its result.
+For the comparable file table, inputs have fixed integral-second access and modification timestamps. The access time is later than the modification and creation-change times so repeated reads on the measured Linux relatime filesystem preserve it. Before reading the published output, the oracle checks its mode and both timestamps exactly. A filesystem that updates the access time and prevents exact publication parity fails this gate. The adapters preserve these exactly in the pinned-binary controls; higher precision is a separate case because of the Bun timestamp conversion. Record each input's mode and timestamps with its result.
 
 In initial pinned-binary header checks, gzip used mtime zero and no filename in both implementations, but XSH emitted OS byte 255 and Bun emitted OS byte 3. XSH zstd and Bun zstd streaming at explicit or applet-default levels emitted checksum-enabled frames; Bun's unmodified streaming default did not. These describe the checked fixtures and binaries, not a substitute for recording every benchmark frame.
 

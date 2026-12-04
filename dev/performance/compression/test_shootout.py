@@ -1,10 +1,11 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import gzip
+import os
 import unittest
 
 from dev.performance.compression import reference
-from dev.performance.compression.shootout import LEVELS, Shootout
+from dev.performance.compression.shootout import LEVELS, Shootout, check_publication, timestamp_file
 
 
 class CodecContracts(unittest.TestCase):
@@ -19,6 +20,15 @@ class CodecContracts(unittest.TestCase):
             damaged[-8] ^= 1
             with self.assertRaises(gzip.BadGzipFile):
                 reference.validate('gzip', damaged, plain, None, Path(tmp))
+
+    def test_publication_rejects_changed_access_time(self):
+        with TemporaryDirectory() as tmp:
+            published = Path(tmp) / 'output'
+            timestamp_file(published, b'data')
+            original = check_publication(published)
+            os.utime(published, ns=(original['atime_ns'] - 1, original['mtime_ns']))
+            with self.assertRaisesRegex(ValueError, 'published mode, atime or mtime'):
+                check_publication(published)
 
     def test_fast_level_must_fit_every_tuning_file(self):
         run = Shootout.__new__(Shootout)
