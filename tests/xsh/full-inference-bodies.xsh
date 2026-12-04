@@ -1431,6 +1431,20 @@ proc main() [io, error] {
   assert "/run/sock" in output.stdout
 }
 
+test test_inferred_value_stored_in_optional_uint_keeps_the_range_check { |ctx|
+  let declaration = r"""pure hold(value) {
+  let stored: UInt? = value
+  stored
+}
+"""
+  test.expect(ctx, declaration + r"""let unsigned: UInt = 4
+assert hold(7) == 7
+assert hold(unsigned) == 4
+assert hold(null) == null
+""", status: 0)?
+  test.expect(ctx, declaration + "let _ = hold(-1)\n", status: 3, stderr: ["value violates UInt constraint in UInt?"])?
+}
+
 test test_generic_pure_result_wraps_the_success_value_after_an_early_error { |ctx|
   let output = test.run_xsh(
     ctx,

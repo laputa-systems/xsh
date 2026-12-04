@@ -3261,6 +3261,8 @@ fn verify_body_expression(
                 let materialized = store.scheme_callable_calls.binary_search_by_key(&(instruction as u32), |site| site.instruction).is_ok();
                 let source_matches = if materialized {
                     matches!(actual, SchemeType::SchemeCallable(_) | SchemeType::Ground(Type::SchemeCallable(_))) && matches!(expected, Type::Callable(_))
+                } else if matches!(expected, Type::Optional(_)) && expected.has_unsigned_constraint() {
+                    applications::known_argument_assignment_matches_ground(store, decoder.owner, scheme_scope, &actual, &expected, budget)?
                 } else { body_type_matches_ground(&actual, &expected) };
                 let checked_accumulator = !source_matches && matches!(&expected, Type::List(_)) && expected.has_unsigned_constraint()
                     && actual.closed_ground_type().is_some_and(|actual| matches!(actual, Type::List(_)) && !actual.contains_any() && !actual.contains_recovery());
