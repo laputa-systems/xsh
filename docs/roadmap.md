@@ -106,6 +106,18 @@ XSH `0ec743be8`, the [verified Bun distribution](bun-product-dec04.md) and the p
 
 The pipeline processes 114,688 lines and checks 335,872 output bytes in order. The 12.16× gap warrants measuring stream iteration, capture matching and output construction individually on the same bytes. The full Laputa PM, catalog and planning rows retain their independent XSH oracles. The [comparative harness](../bench/consolidation/README.md) records the Bun selector and rotating protocol. Commit `af6f69593` contains the losslessly encoded samples, fixture hashes, executable identities and separate RSS runs.
 
+A busy-host native diagnostic found a 5.61× paired median scan ratio between
+separately built `regex-lite` and canonical `regex` 1.13.0 binaries on the
+capability fixture (range 5.23–6.07, seven pairs). An earlier combined-binary
+probe measured 3.98× with different capture materialization. Treat the result
+as a four-to-six-times engine difference. Release binaries were 729,408 and
+2,936,192 bytes. Both engines matched 413 harvested `rx` literals across a
+12-string UTF-8 smoke set. Compatibility controls exposed Unicode `\w`,
+case-folding and `\p{Greek}` differences. These busy-host microbenchmarks do
+not attribute time in the quiet Bun comparison to regex matching. The
+diagnostic compared the capture and feature paths in `src/modules/regex.rs`
+using the pipeline source and oracle in `bench/consolidation`.
+
 Baseline host: Ryzen 9 9950X, 16 physical cores, 32 logical CPUs, 60 GiB RAM, x86_64 Linux 7.2.9. Baseline XSH `b3f867c5d` was built with the repository's pinned Docker image and dist profile. The xsh SHA-256 is `1151ffe4289fe5b2188dec14b497dca4978f4e1ab3a524b67f1790ddc3f41806`. Laputa `3b6f0ea0` uses its own package-tools release seed. Its baseline xsh SHA-256 is `1ae5f9ddddab3030a614a3e402c4c465df75707b34861afd4e3430231e1aac8f`. Its seed rebuilt with the module change at `ad5d86798` has SHA-256 `e28afc1c0bcb867d34635c0293c609ea9a700d7ab0da01fd0574b04c6278c923`. Both manifests identify clean XSH source. Filesystem pages were warm and processes fresh. Host contention leaves absolute latency and wall-time release gates open.
 
 | Target | Measurement and current status |
