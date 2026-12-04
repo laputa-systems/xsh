@@ -28,9 +28,9 @@ var i = 0
 while i < count {
   let start = if mode == "repeat-file" { time.monotonic()? } else { 0 }
   if requested == "default" {
-    compression.transform(source, destination, format, decode: decode, metadata: false, overwrite: true)?
+    compression.transform(source, destination, format, decode: decode, metadata: false, overwrite: true)
   } else {
-    compression.transform(source, destination, format, decode: decode, level: level, metadata: false, overwrite: true)?
+    compression.transform(source, destination, format, decode: decode, level: level, metadata: false, overwrite: true)
   }
   if mode == "repeat-file" { times += [time.monotonic()? - start] }
   i += 1
