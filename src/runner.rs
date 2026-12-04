@@ -3,7 +3,7 @@ use crate::diagnostic::{DiagnosticRenderer, Severity};
 use crate::execution::script::{RunOptions, ScriptOutput, XSH_COVERAGE_TRACE_DIR};
 use crate::loader::{
     EntrySource, entry_source_from_bytes, parse_load_check_entry_source_with_token_table,
-    EntryScope, load_entry_for_run, parse_load_entry_source_arena_only,
+    EntryScope, load_entry_for_run,
 };
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
 use crate::runtime::eval::{CliLowering, Evaluator};
@@ -11,6 +11,7 @@ use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes, ScriptProfile};
 use crate::runtime::process::{cancellation_requested_signal, path_bytes};
 use crate::sema::check::{CheckOptions, Checker, byte_argument_main};
 use crate::source::SourceMap;
+use crate::syntax::arena::CliEntryProjection;
 
 use crate::syntax::parser::Parser;
 use crate::trace::{TraceEvent, TracebackRenderer};
@@ -659,8 +660,16 @@ fn prepare_entry_source(
         stdout: Vec::new(),
         stderr: text_bytes(format!("xsh: {message}\n")),
     }))?;
-    let requested = if options.args.last().and_then(|last| last.to_str()).is_some_and(crate::modules::cli::is_help_word) {
-        EntryScope::LocalCli
+    let selected_cli = cli_lowering == CliLowering::SelectedEntry
+        && entry_source.sources.get(source_id).is_some_and(|source| {
+            source.text().lines().map(str::trim)
+                .take_while(|line| line.is_empty() || line.starts_with('#'))
+                .any(|line| line == "# xsh: selected-cli")
+        });
+    let requested = if selected_cli {
+        EntryScope::Cli(CliEntryProjection::Interface)
+    } else if options.args.last().and_then(|last| last.to_str()).is_some_and(crate::modules::cli::is_help_word) {
+        EntryScope::Cli(CliEntryProjection::DeclaredHelp)
     } else {
         EntryScope::Complete
     };
@@ -669,20 +678,30 @@ fn prepare_entry_source(
         || load_entry_for_run(&options.script, entry_source, module_roots.clone(), requested),
     );
     let (sources, parsed) = match scope {
-        EntryScope::Complete => (sources, parsed),
-        EntryScope::LocalCli => {
+        EntryScope::Complete | EntryScope::Cli(CliEntryProjection::Command(_)) => (sources, parsed),
+        EntryScope::Cli(CliEntryProjection::DeclaredHelp | CliEntryProjection::Interface) => {
+            let mut selected = None;
             if let Ok(prepared) = prepare_parsed_entry(
                 options, sources.clone(), source_id, parsed, module_roots.clone(), phase_times.as_deref_mut(), cli_lowering,
-            ) && prepared.plan.has_explicit_help_request(&script_command_name(&options.script)) {
-                parsed_entry();
-                return Ok(prepared);
+            ) {
+                if prepared.plan.has_explicit_help_request(&script_command_name(&options.script)) {
+                    parsed_entry();
+                    return Ok(prepared);
+                }
+                if selected_cli {
+                    selected = prepared.plan.selected_cli_statement();
+                }
             }
-            observe_phase_time(
+            let requested = selected.map_or(EntryScope::Complete, |statement| {
+                EntryScope::Cli(CliEntryProjection::Command(statement))
+            });
+            let (sources, parsed, _) = observe_phase_time(
                 phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
-                || parse_load_entry_source_arena_only(&options.script, EntrySource {
+                || load_entry_for_run(&options.script, EntrySource {
                     sources, source_id, diagnostics: Vec::new(),
-                }, module_roots.clone()),
-            )
+                }, module_roots.clone(), requested),
+            );
+            (sources, parsed)
         }
     };
     if !parsed.diagnostics.is_empty() {

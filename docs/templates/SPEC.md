@@ -459,6 +459,24 @@ subcommand path after `main`:
 - A command tree consumes one leading `--` before selecting its path. A single
   flat entry keeps ordinary `--` end-of-options parsing.
 
+An entry script can put `# xsh: selected-cli` in its leading comments to opt into
+selected-command preparation in `xsh`. All command signatures are checked and
+the same argument parser selects the entry. With an independently checkable
+interface, `xsh` then checks the selected body, its imports and their complete
+dependencies. Imports used solely by other command bodies are eligible for
+omission, including their load-time `let` initializers. Retained `use`
+statements keep their order. A shared dependency initializes when it is first
+reached through a retained import, so omitting an earlier import can move its
+initialization later. Put initialization required by several commands in a
+module those commands actually reference.
+
+Use `xsht check SCRIPT` to check the complete source, including the bodies
+and imports of all commands. Selected preparation requires a script with only
+`use`, `const`, `type`, `error`, and `cli main` declarations at the top level.
+It uses complete preparation when an interface declaration, including a
+parameter default, depends on an import, or when the arguments cannot select
+a command. The declared-help path still applies.
+
 An entry may attach literal metadata after its signature, effects and return
 annotation:
 
