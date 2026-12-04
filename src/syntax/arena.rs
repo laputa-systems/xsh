@@ -1079,6 +1079,55 @@ pub struct ArenaProgram {
 }
 
 impl ArenaProgram {
+    pub(crate) fn retain_local_cli_declarations(&mut self, source: &str) -> bool {
+        let mut imports = Vec::new();
+        let mut declarations = Vec::new();
+        let mut cli_bodies = Vec::new();
+        let mut custom_help_possible = false;
+        for statement in self.statement_ids() {
+            let span = self.arena.stmt_span(statement);
+            let interface_end = match self.arena.stmt_kind(statement) {
+                ArenaStmtKind::Use(id) => {
+                    let import = self.arena.use_stmt(id);
+                    let name = import.alias.or_else(|| self.arena.names(import.path).last());
+                    let Some(name) = name else { return false };
+                    if imports.contains(&name) {
+                        return false;
+                    }
+                    imports.push(name);
+                    continue;
+                }
+                ArenaStmtKind::CliMain(id) => {
+                    let entry = self.arena.function_def(id);
+                    custom_help_possible |= entry.cli_metadata.is_some();
+                    cli_bodies.push(entry.body);
+                    self.arena.span(self.arena.block(entry.body).span).start()
+                }
+                ArenaStmtKind::Const { .. } | ArenaStmtKind::TypeDef(_) | ArenaStmtKind::ErrorDef(_) => span.end(),
+                _ => return false,
+            };
+            declarations.push((statement, span.start()..interface_end));
+        }
+        if !custom_help_possible {
+            return false;
+        }
+        // An import can bind an existing name. Its spelling anywhere in a retained
+        // declaration requires ordinary resolution, including inside interpolations.
+        for import in imports {
+            let name = import.as_str();
+            if declarations.iter().any(|(_, range)| source[range.clone()].contains(name.as_str())) {
+                return false;
+            }
+        }
+        for body in cli_bodies {
+            self.arena.blocks[body.index()].statements = ArenaRange::new(0, 0);
+        }
+        let start = self.arena.extra.len();
+        self.arena.extra.extend(declarations.iter().map(|(id, _)| raw_index(id.index())));
+        self.statements = ArenaRange::new(start, declarations.len());
+        true
+    }
+
     /// Whether `name` is the reserved namespace of an embedded implementation
     /// module.
     ///
