@@ -310,7 +310,8 @@ impl ServerCertVerifier for PolicyVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Async, DisabledVerifier, Duration, Executor, Instant, Ipv4Addr, NetAgent, NetBody, NetRequest, RedirectLimit, Write, default_provider, h12_client, run_request, runtime, thread, tls_config_for_key, validate_root_bundle};
+    use std::net::Ipv4Addr;
+    use crate::{Async, DisabledVerifier, Duration, Executor, Instant, NetAgent, NetBody, NetRequest, RedirectLimit, Write, default_provider, h12_client, run_request, runtime, thread, tls_config_for_key, validate_root_bundle};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -509,6 +510,7 @@ mod tests {
     }
 
     fn fixture_stream(socket: std::net::TcpStream) -> rustls::StreamOwned<rustls::ServerConnection, std::net::TcpStream> {
+        socket.set_nonblocking(false).unwrap();
         socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
         let config = rustls::ServerConfig::builder_with_provider(Arc::new(default_provider()))
