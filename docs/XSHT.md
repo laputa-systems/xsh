@@ -433,7 +433,8 @@ network waits, and process-stream reads. A streamed process lifetime is an
 overlapping opaque region: the evaluator may run consumer code while the
 process exists. The lifetime is never subtracted from exclusive time.
 
-Parallel worker attribution is not collected in this version. Each parallel
-stage increments `completeness.dropped`; treat a nonzero value as incomplete.
+Ordinary `par-map` merges worker profiles into the parent report. The fused
+`par-map`/`reduce` route omits worker attribution and increments `completeness.dropped`.
+A nonzero dropped count marks the capture incomplete.
 Spawned-child opaque intervals end when the evaluator takes the handle for a
 wait or cleanup, so they describe observed overlap rather than exact exit time.
