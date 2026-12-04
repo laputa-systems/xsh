@@ -1,5 +1,7 @@
 ##! Indexed AWK syntax and evaluation implemented in XSH.
 
+const RECORD_VARIABLES = ["ARGC", "RS", "FS", "IGNORECASE", "FIELDWIDTHS", "FPAT"]
+
 # Messages are complete diagnostics without the leading "awk: ". Syntax errors
 # exit 1 after parsing (as gawk does); runtime failures and refused features exit 2.
 ## The failure kinds of the awk interpreter: syntax errors exit 1, the rest 2.
@@ -3738,8 +3740,6 @@ proc emit_stdout(text: Str, lossy: Bool) -> Result[Unit] {
     Err(failure) => Err(fatal_error(f"print to \"standard output\" failed ({reason_of(failure)})"))
   }
 }
-
-const RECORD_VARIABLES = ["ARGC", "RS", "FS", "IGNORECASE", "FIELDWIDTHS", "FPAT"]
 
 pure invariant_record_setup(program: Program) -> Bool {
   for seen in program.uses { return false when seen.name in RECORD_VARIABLES }
