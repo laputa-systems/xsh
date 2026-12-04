@@ -24,10 +24,10 @@ Render the per-file results table with `python3 -B -m dev.performance.compressio
 
 ## Measure gzip levels 4 and 5
 
-Use the same binaries, core checkout and corpus to compare the explicit gzip levels 1, 4, 5, 6 and 9. This run uses the registered streaming cases to select a level for each product, then measures both selected levels and level 6 on the two holdouts.
+Use the same binaries, core checkout and corpus to compare the explicit gzip levels 1, 4, 5, 6 and 9. Launch the driver with the host affinity available to readiness checks. Give `--cpu` the physical core for the benchmark children. This run uses the registered streaming cases to select a level for each product, then measures both selected levels and level 6 on the two holdouts.
 
 ```sh
-taskset -c "$CPU" python3 -B -m dev.performance.compression.gzip_levels \
+python3 -B -m dev.performance.compression.gzip_levels \
   --xsh "$XSH" --xsh-source "$XSH_SOURCE" --xsh-revision "$XSH_REV" --xsh-sha256 "$XSH_SHA" \
   --bun "$BUN" --bun-sha256 "$BUN_SHA" --laputa "$LAPUTA" --cpu "$CPU" \
   --out "$RESULT" --lock "$WINDOW_LOCK"

@@ -4,7 +4,6 @@ from contextlib import nullcontext
 import gzip
 import hashlib
 import json
-import os
 from pathlib import Path
 from subprocess import CompletedProcess
 import sys
@@ -23,15 +22,18 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def capture(arguments: tuple[Path | str, ...], cwd: Path, timeout: int) -> CompletedProcess[bytes]:
+def capture(arguments: tuple[Path | str, ...], cwd: Path, timeout: int, *,
+            cpu: int | None = None) -> CompletedProcess[bytes]:
     command = core_bench.Command(Path(arguments[0]).name, b'', tuple(map(str, arguments)))
-    _, process = core_bench.execute('', command, cwd, timeout)
+    with core_bench.pin_cpu(cpu):
+        _, process = core_bench.execute('', command, cwd, timeout)
     return process
 
 
 def invoke(probe: Path, codec: str, op: str, mode: str, level: int,
-           src: Path, plain: Path, dest: Path, count: int) -> dict[str, object]:
-    process = capture((probe, codec, op, mode, str(level), src, plain, dest, str(count)), dest.parent, 180)
+           src: Path, plain: Path, dest: Path, count: int, *, cpu: int) -> dict[str, object]:
+    process = capture((probe, codec, op, mode, str(level), src, plain, dest, str(count)),
+                      dest.parent, 180, cpu=cpu)
     if process.returncode or process.stderr:
         raise ValueError(f'{codec} {op} {mode} at level {level} failed: {process.stderr[:200]!r}')
     row = json.loads(process.stdout)
@@ -58,7 +60,7 @@ def validate_encoded(codec: str, packed: Path, plaintext: bytes, reference: Path
 
 
 def reject_incomplete_or_corrupt(probe: Path, codec: str, level: int,
-                                 plain: Path, packed: Path, directory: Path) -> None:
+                                 plain: Path, packed: Path, directory: Path, *, cpu: int) -> None:
     good = packed.read_bytes()
     cut = good[:-1]
     damaged = bytearray(good)
@@ -73,7 +75,7 @@ def reject_incomplete_or_corrupt(probe: Path, codec: str, level: int,
             if codec == 'gzip' and mode == 'raw-reused':
                 continue
             process = capture((probe, codec, 'decode', mode, str(level), source, plain, dest, '1'),
-                              directory, 30)
+                              directory, 30, cpu=cpu)
             if process.returncode == 0 or dest.exists():
                 raise ValueError(f'{codec} {mode} failed to reject a malformed trailer')
 
@@ -85,10 +87,7 @@ def readiness(path: Path) -> int:
 
 
 def run(args: argparse.Namespace) -> None:
-    if not hasattr(os, 'sched_getaffinity'):
-        raise ValueError('the performance driver requires Linux CPU affinity')
-    if os.sched_getaffinity(0) != {args.cpu}:
-        raise ValueError(f'use taskset -c {args.cpu}')
+    host_affinity = sorted(core_bench.available_cpus(args.cpu))
     args.out.mkdir()
     window = nullcontext() if args.smoke else core_bench.window(args.lock)
     with TemporaryDirectory(dir=args.out) as temporary, window:
@@ -97,7 +96,7 @@ def run(args: argparse.Namespace) -> None:
                               probe_sha256=digest(args.probe.read_bytes()),
                               independent_decoder=str(args.ruzstd.resolve()),
                               independent_decoder_sha256=digest(args.ruzstd.read_bytes()),
-                              preflight=preflight)), flush=True)
+                              preflight=preflight, cpu=args.cpu, host_affinity=host_affinity)), flush=True)
         temporary = Path(temporary)
         directory = temporary / 'inputs'
         manifest = corpus.materialize(directory, args.xsh, args.laputa)
@@ -111,11 +110,11 @@ def run(args: argparse.Namespace) -> None:
             for codec, values in levels.items():
                 for level in values:
                     packed = temporary / 'packed'
-                    invoke(args.probe, codec, 'encode', 'archive', level, plain, plain, packed, 1)
+                    invoke(args.probe, codec, 'encode', 'archive', level, plain, plain, packed, 1, cpu=args.cpu)
                     validate_encoded(codec, packed, plaintext, args.ruzstd)
                     packed_data = packed.read_bytes()
                     if name == 'tiny-recipe' and level == values[0]:
-                        reject_incomplete_or_corrupt(args.probe, codec, level, plain, packed, temporary)
+                        reject_incomplete_or_corrupt(args.probe, codec, level, plain, packed, temporary, cpu=args.cpu)
                     for pass_number in range(1 if args.smoke else 3):
                         for direction, source in [('encode', plain), ('decode', packed)]:
                             sequence = modes if pass_number % 2 == 0 else modes[::-1]
@@ -123,7 +122,7 @@ def run(args: argparse.Namespace) -> None:
                                 if codec == 'gzip' and direction == 'decode' and mode == 'raw-reused':
                                     continue
                                 count = 3 if args.smoke else repetitions[name]
-                                row = invoke(args.probe, codec, direction, mode, level, source, plain, dest, count)
+                                row = invoke(args.probe, codec, direction, mode, level, source, plain, dest, count, cpu=args.cpu)
                                 if direction == 'encode':
                                     validate_encoded(codec, dest, plaintext, args.ruzstd)
                                 elif dest.read_bytes() != plaintext:
@@ -148,7 +147,7 @@ def main() -> int:
     parser.add_argument('--laputa', type=absolute_path, required=True, help='Laputa Git checkout')
     parser.add_argument('--probe', type=absolute_path, required=True, help='archive_codec_probe executable')
     parser.add_argument('--ruzstd', type=absolute_path, required=True, help='independent ruzstd-cli executable')
-    parser.add_argument('--cpu', type=int, required=True, help='physical CPU selected by taskset')
+    parser.add_argument('--cpu', type=int, required=True, help='physical CPU for the archive probe')
     parser.add_argument('--out', type=absolute_path, required=True, help='new directory for readiness logs')
     parser.add_argument('--lock', type=absolute_path, help='common performance window lock')
     parser.add_argument('--smoke', action='store_true', help='run functional controls on two fixtures')
