@@ -485,3 +485,7 @@ print (join(false, "s"))
   )?
   assert output.stdout == "2\n41\n3\n6\n2\n", output.stdout
 }
+
+test record_lookup_accepts_a_computed_string_key {
+  assert {a: 1}["a" + ""] == 1
+}
