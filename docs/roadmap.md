@@ -119,6 +119,16 @@ Three pinned Linux musl distributions ran in rotating order on CPU 12 with warm 
 
 Startup and PM help had 101 measured runs each. Their candidate wall p95 values were 2.38 and 5.45 ms. The other rows had seven measured runs per product. The ordinary arithmetic helper took 1.14× its inline equivalent. Catalog and world plan improved 1.04× and 1.08× over the fixed baseline. Their managed execution peaks fell from 109.51 to 25.12 MB and from 110.17 to 25.37 MB, respectively. Candidate cumulative execution allocations were 501.94 and 737.77 MB. The benchmark commit records first runs, per-repetition wall and CPU times, three RSS samples per product and workload, managed memory and preparation timings.
 
+The companion aggregation run used the same shipping product, seven measured repetitions and identical input bytes for all four implementations. Each output passed the independent aggregate oracle.
+
+| Records | Direct XSH | Direct Python | XSH-hosted AWK | BusyBox 1.38.0 awk applet |
+|---:|---:|---:|---:|---:|
+| 256 | 9.66 ms | 25.33 ms | 677.95 ms | 1.54 ms |
+| 2,048 | 20.66 ms | 18.71 ms | 1,206.40 ms | 3.17 ms |
+| 16,384 | 134.58 ms | 26.74 ms | 7,202.72 ms | 20.78 ms |
+
+On 16,384 records, direct XSH allocated 29.26 MB cumulatively and peaked at 16,990 managed execution bytes. Its profile counted 16,384 field splits and integer parses. The ordinary direct loop is the next attribution target for this row. Seven paired SHA-256 runs on physical cores 8–15 gave 2.27× balanced speedup (range 1.34–3.79×), 1.00× for small files and 1.02× for skewed files. Every ordered digest passed. Balanced scaling remains open.
+
 Running `xsht profile` through the ordinary script entry also reduced the
 cost of profiling PM help. On the pinned distribution at `b5a7266a8`, median
 CPU was 424 ms versus 589 ms at `4ee8a47dd`. Seven paired ratios ranged from
