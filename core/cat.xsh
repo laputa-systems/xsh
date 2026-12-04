@@ -1,7 +1,7 @@
 #!/bin/xsh
 use lib.gnu
-use lib.textio_a1 as tio
 use lib.operand_io
+use lib.textio_a1 as tio
 use unix
 
 const CARET = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_"

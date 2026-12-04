@@ -306,7 +306,7 @@ proc count_named(source: Path, shown: Shown, posix: Bool, utf8: Bool, additive: 
     if let Ok(entry) = fs.stat(source, follow_symlinks: true) {
       # The raw descriptor opener prevents acquiring a controlling terminal.
       # Preserve the existing Path read semantics for character devices.
-      if entry.kind != "char" {
+      guard entry.kind == "char" else {
         let chunk_size = if entry.kind == "file" and entry.size >= 4 * MEBIBYTE { MEBIBYTE } else { operand_io.CHUNK }
         let fd = open_count_input(source)?
         defer { unix.close_fd(fd) }

@@ -1,8 +1,8 @@
 #!/bin/xsh
 use lib.gnu
+use lib.operand_io
 use lib.proc_launch
 use lib.textio_a1 as tio
-use lib.operand_io
 use time
 use unix
 
