@@ -108,6 +108,8 @@ The stabilized product is within measurement spread of its immediate predecessor
 
 Candidate median peak RSS was 15.9 MiB for startup, 20.4 MiB for help, 99.9 MiB for catalog, and 121.3 MiB for world. One instrumented candidate execution attributed preparation/execution wall time as 0.7/0.1 ms for startup, 2.4/0.1 ms for help, 32.0/329.3 ms for catalog, and 141.6/792.1 ms for world. Execution allocation traffic was 6.4 KiB, 9.5 KiB, 484.8 MiB, and 708.1 MiB respectively.
 
+Raw per-repetition samples, product/input identities, readiness receipts, runtime-stat reports, the measurement harness, and warm-rebuild evidence are in the commit-message archive of `docs(perf): retain the post-stabilization evidence`. Restore them with the same `git show` extraction pattern documented above; the archive SHA-256 is `3cd7764a1e2bed81ffc955ed33dd516a0c056840504bd8d5a6777380a1a1d58c`.
+
 ## Frozen baseline 2026-12-03 (integrated closeout)
 
 XSH revision `74bedc79e95720d59a89af7f93aed35d95ab07ca`
