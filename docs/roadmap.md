@@ -139,6 +139,8 @@ A shared immutable representation for lowered regex values removed 229,378 alloc
 
 The combined regex, selected CLI and runtime changes at `86b37e60a` passed all 23 selected Linux verification gates; the qualification commit retains product identities, case counts and the earlier bridge failure context.
 
+The joined guarded-frame, regex and short-zstd source at `d21da0675` passed all 33 selected Linux gate cases and the archive library tests; its qualification commit records identities, case counts, native module results and evidence locations.
+
 #### Matched shipping products, December 4
 
 Three pinned Linux musl distributions ran in rotating order on CPU 12 with warm filesystem pages, fresh processes and no persistent prepared-program cache. The fixed baseline was `b3f867c5d`, the preceding distribution `34d3415f9`, and the candidate `c2413f88d`. Laputa was `caabb670`. All 13 ordinary workload oracles passed on every repetition, including the complete plan digest. All 39 paired-product/workload memory reports passed. The host was busy. Small differences between adjacent releases remain inconclusive.
