@@ -163,3 +163,95 @@ fn xz_unknown_integrity_check_is_rejected() {
     let error = decompress_to_memory(&path, Compression::Auto, &budget()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Io);
 }
+
+#[test]
+fn zstd_recovers_after_partial_sink_writes_and_flush_failures() {
+    use std::io::{self, Cursor, Write};
+    use std::sync::{Arc, Mutex};
+    use xsh_archive::{Encode, Encoder};
+
+    #[derive(Default)]
+    struct State {
+        bytes: Vec<u8>,
+        phase: u8,
+        fail_flush: bool,
+    }
+    struct Sink(Arc<Mutex<State>>);
+    impl Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let mut state = self.0.lock().unwrap();
+            if state.phase == 0 {
+                let count = bytes.len().min(3);
+                state.bytes.extend_from_slice(&bytes[..count]);
+                state.phase = 1;
+                return Ok(count);
+            }
+            if state.phase == 1 {
+                state.phase = 2;
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            state.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            let mut state = self.0.lock().unwrap();
+            if state.fail_flush {
+                state.fail_flush = false;
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(())
+        }
+    }
+
+    for size in [1, 32, 4096, 8192] {
+        for fail_flush in [false, true] {
+            let state = Arc::new(Mutex::new(State { fail_flush, ..State::default() }));
+            let encode = Encode::new(Codec::Zstd, Some(3)).unwrap().with_size_hint(size);
+            let mut writer = Encoder::new(Some(&encode), Sink(Arc::clone(&state))).unwrap();
+            let mut expected = vec![b'a'; size as usize];
+            writer.write_all(&expected).unwrap();
+            assert_eq!(writer.flush().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            if fail_flush {
+                assert_eq!(writer.flush().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            }
+            writer.flush().unwrap();
+            writer.write_all(b"tail").unwrap();
+            expected.extend_from_slice(b"tail");
+            writer.finish().unwrap();
+            assert_eq!(zstd::stream::decode_all(Cursor::new(&state.lock().unwrap().bytes)).unwrap(), expected);
+        }
+    }
+
+    for hint in [1, 4096, 8192] {
+        let mut random = 0x93a4_5678_u32;
+        let tail: Vec<u8> = (0..524_288).map(|_| {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            random as u8
+        }).collect();
+        let state = Arc::new(Mutex::new(State::default()));
+        let encode = Encode::new(Codec::Zstd, Some(3)).unwrap().with_size_hint(hint);
+        let mut writer = Encoder::new(Some(&encode), Sink(Arc::clone(&state))).unwrap();
+        let mut expected = vec![b'a'; hint as usize];
+        writer.write_all(&expected).unwrap();
+        let mut offset = 0;
+        let mut failures = 0;
+        while offset < tail.len() {
+            match writer.write(&tail[offset..]) {
+                Ok(0) => panic!("unexpected write zero"),
+                Ok(count) => offset += count,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    failures += 1;
+                    assert!(failures <= 1, "the sink must recover after one write error");
+                }
+                Err(error) => panic!("unexpected write error: {error}"),
+            }
+        }
+        assert_eq!(failures, 1, "the injected error must occur during write");
+        writer.flush().unwrap();
+        writer.finish().unwrap();
+        expected.extend_from_slice(&tail);
+        assert_eq!(zstd::stream::decode_all(Cursor::new(&state.lock().unwrap().bytes)).unwrap(), expected);
+    }
+}
