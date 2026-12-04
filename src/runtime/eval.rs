@@ -1113,9 +1113,22 @@ impl ProducerDemand {
         program: &'a crate::syntax::arena::ArenaProgram,
         declarations: &'a crate::sema::check::CompactDeclOutput,
     ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.api_calls.iter()
-            .filter(|(_, call)| crate::modules::signature::native_call_requires_producer_proof(call.receiver, call.sig))
-            .map(move |(expression, _)| program.arena.expr(*expression).span)
+        use crate::syntax::arena::ArenaExprKind;
+        declarations.bodies.api_calls.iter().filter_map(move |(expression, call)| {
+            let expression = program.arena.expr(*expression);
+            if crate::modules::signature::native_call_requires_producer_proof(call.receiver, call.sig) {
+                return Some(expression.span);
+            }
+            if call.receiver.is_some()
+                && matches!(call.sig.binding, crate::modules::signature::ImplBinding::Native)
+                && let ArenaExprKind::Call { callee, .. } = expression.kind
+                && let ArenaExprKind::Field { base, .. } = program.arena.expr(callee).kind
+                && matches!(program.arena.expr(base).kind, ArenaExprKind::Collect { .. } | ArenaExprKind::Index { .. })
+            {
+                return Some(expression.span);
+            }
+            None
+        })
     }
 
     fn erased_callable_calls<'a>(
