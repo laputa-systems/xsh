@@ -2019,7 +2019,7 @@ fn install_image_program(
     evaluator.indexed_program = Some(Arc::clone(&program));
     evaluator.prune_binding_values();
     let compact_auto_main_args = if auto_main_required && signature_cli.is_none() {
-        evaluator.compact_auto_main_args().map_or_else(|| malformed("script arguments could not be converted for main"), Ok)?
+        evaluator.compact_auto_main_args(None).map_or_else(|| malformed("script arguments could not be converted for main"), Ok)?
     } else {
         Vec::new()
     };
@@ -2037,6 +2037,7 @@ fn install_image_program(
         statements,
         auto_main_required,
         compact_auto_main_args,
+        compact_auto_main_invocation: Ok(Default::default()),
         signature_cli,
     })
 }
