@@ -5560,6 +5560,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
             }
             ArenaExprKind::Binary { op, left, right } if lowered_binary_op(op) => {
+                let (left, right) = if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && matches!(self.program.arena.expr_kind(left), ArenaExprKind::Null)
+                    && facts.guard_scopes().sites.get(&expression).is_some_and(|sites| {
+                        sites.iter().any(|site| matches!(site, crate::sema::guarded_requirements::GuardBodySite::Comparison(_)))
+                    })
+                {
+                    (right, left)
+                } else {
+                    (left, right)
+                };
                 let left_type = facts.expression_types().get(&left).and_then(SchemeType::closed_ground_type);
                 let right_type = facts.expression_types().get(&right).and_then(SchemeType::closed_ground_type);
                 let mut container = facts.expression_types().get(&right)?;
