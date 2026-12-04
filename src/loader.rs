@@ -7,7 +7,7 @@ use crate::sema::check::{
 use crate::source::{SourceId, SourceMap, Span};
 use crate::symbol::{Name, QualifiedName};
 use crate::syntax::arena::{
-    ArenaBindingTargetKind, ArenaProgram, ArenaProgramBuilder, ArenaRange, ArenaStmtKind, StmtId, UseStmtId,
+    ArenaBindingTargetKind, ArenaProgram, ArenaProgramBuilder, ArenaRange, ArenaStmtKind, CliEntryProjection, StmtId, UseStmtId,
 };
 use crate::syntax::cst::{LazyCst, SyntaxTree};
 
@@ -696,8 +696,11 @@ pub fn parse_load_entry_source_arena_only_with_overrides(
         .map(|(sources, parsed, _)| (sources, parsed))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EntryScope { Complete, LocalCli }
+#[derive(Clone, Copy)]
+pub(crate) enum EntryScope {
+    Complete,
+    Cli(CliEntryProjection),
+}
 
 pub(crate) fn load_entry_for_run(
     file: &str, entry_source: EntrySource, roots: Vec<PathBuf>, requested: EntryScope,
@@ -742,12 +745,22 @@ fn load_entry_source(
     check_load_cancellation(&mut cancellation_requested)?;
     let cst = root.cst;
     let mut diagnostics = root.diagnostics;
-    let root_statements = root.statements;
-    if requested == EntryScope::LocalCli && diagnostics.is_empty()
-        && let Some(statements) = builder.local_cli_declarations(root_statements, text)
+    let mut root_statements = root.statements;
+    let mut scope = EntryScope::Complete;
+    if diagnostics.is_empty()
+        && let EntryScope::Cli(projection) = requested
+        && let Some(statements) = builder.project_cli_entry(root_statements, text, projection)
     {
-        let arena = builder.finish_with_statements(statements);
-        return Ok((sources, ArenaParseOutput { arena, cst, diagnostics }, EntryScope::LocalCli));
+        match projection {
+            CliEntryProjection::DeclaredHelp | CliEntryProjection::Interface => {
+                let arena = builder.finish_with_statements(statements);
+                return Ok((sources, ArenaParseOutput { arena, cst, diagnostics }, requested));
+            }
+            CliEntryProjection::Command(_) => {
+                root_statements = statements;
+                scope = requested;
+            }
+        }
     }
     let mut loaded = FxHashSet::default();
     if diagnostics.is_empty() {
@@ -773,7 +786,7 @@ fn load_entry_source(
             cst,
             diagnostics,
         },
-        EntryScope::Complete,
+        scope,
     ))
 }
 

@@ -341,6 +341,173 @@ cli main(jobs: config.Jobs = 4) with {help: "usage"} { print $jobs }
   assert imported.stdout == "usage\n", imported.stdout
 }
 
+test test_selected_cli_retains_references_and_import_order { |ctx|
+  let root = test.temp_dir(ctx, name: "selected-command")?
+  fp"{root}/support.xsh".write(
+    r"""##! Support for the selected command.
+proc announce() [io] -> Int { print "support"; 4 }
+let initialized = announce()
+## A body-derived return type, also reached through a callable alias.
+export pure answer() { initialized }
+""",
+  )
+  let marker = fp"{root}/omitted-init"
+  fp"{root}/other.xsh".write(
+    r"""##! Support for the other command.
+proc announce() [fs, io, error] -> Int {
+  p"MARKER".write("initializer")?
+  print "other"
+  7
+}
+let initialized = announce()
+## The other command's answer.
+export pure answer() { initialized }
+""".replace("MARKER", with: marker.display()),
+  )
+  let script = fp"{root}/tool.xsh"
+  let source = r"""# xsh: selected-cli
+use other as secondary
+use support
+cli main selected(offset: Int = 3) {
+  let callback = support.answer
+  let result: Int = callback() + offset
+  print $result
+}
+cli main omitted() {
+  print ${secondary.answer()}
+}
+cli main both() {
+  print ${support.answer()} ${secondary.answer()}
+}
+"""
+  script.write(source)
+  let selected = run.capture --text ${ctx.xsh_bin} $script -- selected --offset=2
+  assert selected.status.exited_with(0), selected.stderr
+  assert selected.stdout == "support\n6\n", selected.stdout
+  assert ! marker.exists()?
+  let both = run.capture --text ${ctx.xsh_bin} $script both
+  assert both.status.exited_with(0), both.stderr
+  assert both.stdout == "other\nsupport\n4 7\n", both.stdout
+  assert marker.read_text()? == "initializer"
+  let checked = run.capture --text "xsht" check $script
+  assert checked.status.exited_with(0), checked.stderr
+
+  script.write(source.replace("# xsh: selected-cli", with: "# ordinary preparation"))
+  let eager = run.capture --text ${ctx.xsh_bin} $script -- selected --offset=2
+  assert eager.status.exited_with(0), eager.stderr
+  assert eager.stdout == "other\nsupport\n6\n", eager.stdout
+
+  script.write(source.replace("offset: Int = 3", with: "offset: Int = support.answer()"))
+  let defaulted = run.capture --text ${ctx.xsh_bin} $script -- selected
+  assert defaulted.status.exited_with(0), defaulted.stderr
+  assert defaulted.stdout == "other\nsupport\n8\n", defaulted.stdout
+}
+
+test test_selected_cli_initializes_shared_modules_from_retained_imports { |ctx|
+  let root = test.temp_dir(ctx, name: "selected-shared-init")?
+  fp"{root}/shared.xsh".write(
+    r"""##! A dependency shared by two commands.
+proc initialize() [io] -> Int { print "shared"; 4 }
+let initialized = initialize()
+## Value from the shared initializer.
+export pure value() { initialized }
+""",
+  )
+  fp"{root}/independent.xsh".write(
+    r"""##! An independent dependency.
+proc initialize() [io] -> Int { print "independent"; 6 }
+let initialized = initialize()
+## Value from the independent initializer.
+export pure value() { initialized }
+""",
+  )
+  let transitively_shared = r"""##! A dependency of one command.
+use shared
+## Value from a shared dependency.
+export pure value() { shared.value() }
+"""
+  fp"{root}/early.xsh".write(transitively_shared)
+  fp"{root}/late.xsh".write(transitively_shared)
+  let source = r"""# xsh: selected-cli
+use early
+use independent
+use late
+cli main selected() { print ${independent.value() + late.value()} }
+cli main omitted() { print ${early.value()} }
+"""
+  let script = fp"{root}/tool.xsh"
+  script.write(source)
+  let opted = run.capture --text ${ctx.xsh_bin} $script selected
+  assert opted.status.exited_with(0), opted.stderr
+  assert opted.stdout == "independent\nshared\n10\n", opted.stdout
+
+  script.write(source.replace("# xsh: selected-cli", with: "# ordinary preparation"))
+  let eager = run.capture --text ${ctx.xsh_bin} $script selected
+  assert eager.status.exited_with(0), eager.stderr
+  assert eager.stdout == "shared\nindependent\n10\n", eager.stdout
+}
+
+test test_selected_cli_checks_selected_and_eager_checks_all_bodies { |ctx|
+  let root = test.temp_dir(ctx, name: "selected-command-errors")?
+  let marker = fp"{root}/erroneous-init"
+  fp"{root}/support.xsh".write(
+    r"""##! Support for the selected command.
+proc initialize() [fs, error] -> Int { p"MARKER".write("ran")?; 9 }
+let initialized = initialize()
+## An inferred filesystem effect.
+export proc read_value() { p"missing".read_text()? }
+## An inferred return type.
+export pure answer() { initialized }
+""".replace("MARKER", with: marker.display()),
+  )
+  let script = fp"{root}/tool.xsh"
+  let source = r"""# xsh: selected-cli
+use support
+cli main selected() with {help: "selected help"} { print "selected" }
+cli main effects() [] { let value = support.read_value()? }
+cli main cross() { selected() }
+cli main returns() { let wrong: Str = support.answer() }
+"""
+  script.write(source)
+  let selected = run.capture --text ${ctx.xsh_bin} $script selected
+  assert selected.status.exited_with(0), selected.stderr
+  assert selected.stdout == "selected\n", selected.stdout
+  let help = run.capture --text ${ctx.xsh_bin} $script selected --help
+  assert help.status.exited_with(0), help.stderr
+  assert help.stdout == "selected help\n", help.stdout
+
+  let effects = run.capture --text ${ctx.xsh_bin} $script effects
+  assert effects.status.exited_with(2), effects.stderr
+  assert "[check.effect-violation]" in effects.stderr, effects.stderr
+  assert "tool.xsh:4:" in effects.stderr, effects.stderr
+  assert effects.stdout == "", effects.stdout
+  let cross = run.capture --text ${ctx.xsh_bin} $script cross
+  assert cross.status.exited_with(2), cross.stderr
+  assert "[check.unresolved-call]" in cross.stderr, cross.stderr
+  assert "tool.xsh:5:" in cross.stderr, cross.stderr
+  assert cross.stdout == "", cross.stdout
+
+  let returns = run.capture --text ${ctx.xsh_bin} $script returns
+  assert returns.status.exited_with(2), returns.stderr
+  assert "[check.type-mismatch]" in returns.stderr, returns.stderr
+  assert "tool.xsh:6:" in returns.stderr, returns.stderr
+  assert returns.stdout == "", returns.stdout
+
+  let checked = run.capture --text "xsht" check $script
+  assert checked.status.exited_with(2), checked.stderr
+  assert "[check.effect-violation]" in checked.stderr, checked.stderr
+  assert "[check.unresolved-call]" in checked.stderr, checked.stderr
+  assert "[check.type-mismatch]" in checked.stderr, checked.stderr
+  assert ! marker.exists()?
+
+  script.write(source + "cli main broken() { let = }\n")
+  let syntax = run.capture --text ${ctx.xsh_bin} $script selected
+  assert syntax.status.exited_with(2), syntax.stderr
+  assert "[parse." in syntax.stderr, syntax.stderr
+  assert "tool.xsh:7:" in syntax.stderr, syntax.stderr
+  assert syntax.stdout == "", syntax.stdout
+}
+
 test test_signature_cli_preserves_entry_exit_status_and_errors { |ctx|
   for {body, effects, status} in [
     {body: "exit 7", effects: "error, process", status: 7},
