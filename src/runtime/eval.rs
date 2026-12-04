@@ -301,6 +301,10 @@ pub(crate) struct CompactIndexedRunPlan {
 }
 
 impl CompactIndexedRunPlan {
+    pub(crate) fn selected_cli_statement(&self) -> Option<Span> {
+        self.signature_cli.as_ref()?.selected_statement
+    }
+
     pub(crate) fn has_explicit_help_request(&self, command: &str) -> bool {
         self.signature_cli.as_ref().is_some_and(|cli| cli.commands.requests_declared_help(&cli.argv, command))
     }
@@ -313,6 +317,7 @@ struct SignatureCliRunPlan {
     functions: Vec<Name>,
     argv: Vec<String>,
     preparation: CliPreparationScope,
+    selected_statement: Option<Span>,
 }
 
 /// Whether preparation lowers every signature CLI entry or only the one argv selects.
@@ -5498,6 +5503,7 @@ impl Evaluator {
         if let Some(cli) = signature_cli.as_mut() {
             let selected = cli.commands.parse(&cli.argv, &self.command_name).ok().map(|(command, _)| command);
             cli.preparation = CliPreparationScope::Selected(selected);
+            cli.selected_statement = selected.map(|index| program.arena.stmt_span(declarations.cli_entries[index].statement));
             let definition = selected.map(|index| declarations.cli_entries[index].definition);
             selected_scope = Some(scope.clone().reachable_from_entry(program, &declarations.bodies, &self.sources, definition));
         }
@@ -5743,6 +5749,7 @@ impl Evaluator {
                 functions,
                 argv,
                 preparation: CliPreparationScope::Eager,
+                selected_statement: None,
             })
         }
         )
