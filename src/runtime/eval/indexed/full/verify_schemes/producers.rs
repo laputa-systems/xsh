@@ -3442,7 +3442,8 @@ impl<'a> ProducerProof<'a> {
                     let parameters = bounded(function.params, &self.store.params, "defaulted argument parameter range is invalid")?;
                     if parameters.get(parameter).is_none_or(|parameter| parameter.flags & 2 == 0) { return Ok(None); }
                 }
-                ProducerBinding::HeaderCapture(_) | ProducerBinding::DriverBinding(_) => return Ok(None),
+                ProducerBinding::HeaderCapture(_) => return Ok(None),
+                ProducerBinding::DriverBinding(_) => {}
             }
             let Some(source) = self.slot_context_type_for_binding(&decoder, instruction, slot, binding)? else { return Ok(None) };
             self.binding_slot(owner, binding, slot, source)?;
