@@ -11,9 +11,9 @@ import unittest
 
 ROOT = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
 ADAPTER = ROOT / "dev/performance/corpus/check_views.sh"
-XSH_REVISION = "ddc17d3d53c819c343f9ecaa738ac67d59e9033a"
+XSH_REVISION = "bda41cd5d339053a7c2cc5a833d134c5b7b3cf77"
 LAPUTA_REVISION = "ca658ce1da9d89c55209c25268dfdf687ff4fdc6"
-CHECKPOINT = "15243e97f6fd751016ab28690ada2cadb6fc973a"
+CHECKPOINT = "93617191c26012d89e6cfdc2a2fc0588ee69b865"
 SELECTOR = "core/tests/test-wc.xsh::test_wc_characters_and_invalid_bytes"
 LAPUTA_SOURCE_VALUE = os.environ.get("XSH_LAPUTA_CORPUS")
 if not LAPUTA_SOURCE_VALUE:

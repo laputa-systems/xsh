@@ -233,7 +233,7 @@ frozen_main() {
   git -C "$xsh_source" archive "$xsh_revision" | tar --no-same-permissions -x -C "$scratch/archive/original/xsh"
   git -C "$laputa_source" archive "$laputa_revision" | tar --no-same-permissions -x -C "$scratch/archive/original/laputa"
   local frozen_retained=$scratch/retained-1040.tsv
-  git -C "$repo" show 15243e97f6fd751016ab28690ada2cadb6fc973a:dev/""consolidation/typing-corpus/retained.tsv >"$frozen_retained"
+  git -C "$repo" show 93617191c26012d89e6cfdc2a2fc0588ee69b865:dev/""consolidation/typing-corpus/retained.tsv >"$frozen_retained"
   if ! python3 "$repo/dev/performance/corpus/typing/cohort.py" \
     "$scratch/archive/original" --reduced "$scratch/archive/reduced-1040" \
     --retain "$frozen_retained" >"$scratch/accepted-cohort.log" 2>&1; then

@@ -9,7 +9,7 @@ import lzma
 import subprocess
 import tarfile
 
-XSH_REVISION = 'b3f867c5d1bee4fd56599150f6a4164b7f6e62e4'
+XSH_REVISION = 'bc6a40dacc7a9ca18523b772dd78852bafa3109f'
 LAPUTA_REVISION = 'caabb6706ebb6b4e6646dcb9de126de28f4865ca'
 
 

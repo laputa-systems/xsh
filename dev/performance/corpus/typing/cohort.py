@@ -5,7 +5,7 @@ import csv
 import pathlib
 import shutil
 
-XSH_PIN = 'ddc17d3d53c819c343f9ecaa738ac67d59e9033a'
+XSH_PIN = 'bda41cd5d339053a7c2cc5a833d134c5b7b3cf77'
 LAPUTA_PIN = 'ca658ce1da9d89c55209c25268dfdf687ff4fdc6'
 ROOTS = ('core/wc.xsh', 'core/cut.xsh', 'core/tr.xsh', 'core/date.xsh',
          'core/lib/date_parse.xsh', 'core/system-report.xsh', 'dev/gates.xsh',

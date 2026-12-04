@@ -165,7 +165,7 @@ remains a separate retained-typing measure.
 ### Fixture qualification scope
 
 The 2026-10-18 check used the immutable `laputa-xsh-seed-1` products from clean
-source `429f6ff080efac12e5706ab45ec05539a24e57e6`, with the seed manifest's
+source `892a6de064aed78ae3c9f5285cd84b1547dcf0b9`, with the seed manifest's
 `release, lto=false, incremental` profile and declared net, tools, and native-test
 features. All fifteen frozen cases passed exact stdout, zero status, empty
 stderr, useful-line observation, and unchanged working-directory checks.

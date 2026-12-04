@@ -7,7 +7,7 @@ import sys
 repo = pathlib.Path(__file__).resolve().parents[4]
 relative = 'dev/tests/test-lifecycle.xsh'
 original = subprocess.check_output(
-    ['git', 'show', 'ddc17d3d53c819c343f9ecaa738ac67d59e9033a:' + relative],
+    ['git', 'show', 'bda41cd5d339053a7c2cc5a833d134c5b7b3cf77:' + relative],
     cwd=repo,
 )
 helper = b'''proc write_fake_flock(tools: Path) [fs, error] {

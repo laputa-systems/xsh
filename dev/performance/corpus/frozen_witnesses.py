@@ -14,7 +14,7 @@ from compare_tree import entries
 
 
 ROOT = Path(__file__).resolve().parents[3]
-CHECKPOINT = "15243e97f6fd751016ab28690ada2cadb6fc973a"
+CHECKPOINT = "93617191c26012d89e6cfdc2a2fc0588ee69b865"
 ELIGIBILITY_PATH = "dev/" "consolidation/typing-corpus/eligibility.tsv"
 RETAINED_PATH = "dev/" "consolidation/typing-corpus/retained.tsv"
 INVENTORY_PATH = "dev/" "consolidation/evidence/typing-cohort-inventory.tsv"

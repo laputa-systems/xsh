@@ -37,9 +37,13 @@ World and stack-world both produced the frozen Laputa plan byte for byte.
 World used one PM entry for all builds. Stack-world used each build's paired
 PM entry with the same frozen package repository.
 
-The final candidate `a005e65f5` ran catalog in 348.906 ms, world in
+The final candidate `f6f7eb167` ran catalog in 348.906 ms, world in
 841.244 ms, and stack-world in 688.163 ms. Their median paired speedups
 from the fixed release were 1.169×, 1.203×, and 1.461×.
+
+The archived reports retain the pre-rewrite XSH commit IDs. Their fixed
+baseline `b3f867c5d` and candidate `a005e65f5` correspond to `bc6a40dacc`
+and `f6f7eb167b` in the current history. Their source trees are unchanged.
 
 The report gives wall and CPU medians and ranges from 101 timed repetitions
 for startup and help and seven for the other workloads. It includes the first
@@ -76,7 +80,7 @@ git show -s --format=%B "$rev" \
 
 ## Frozen baseline 2026-12-03 (integrated closeout)
 
-XSH revision `dc8e5710b5938c30f22f5f6a28546a954242b711`
+XSH revision `74bedc79e95720d59a89af7f93aed35d95ab07ca`
 (`settle/integrated-closeout`: `settle/schema` + `settle/observe` plus the
 retained-schema callback fix; tree clean) on AMD Ryzen 9 9950X, 32 cores,
 x86_64 Linux. `perf-gate-ready` passed before and after every timed window;
@@ -86,7 +90,7 @@ LTO, static musl) built in the pinned test image; harness rows use the
 run matched its exact oracle.
 
 This is the closeout measurement record, not a measurement of the final
-repaired master: closeout repair commits followed `dc8e5710b`. Reuse its
+repaired master: closeout repair commits followed `74bedc79e`. Reuse its
 commands, inputs and oracles, but establish current-master numbers before
 comparing performance candidates.
 
@@ -122,8 +126,8 @@ The following rows have no measurement on this revision:
 - Self-profiling overhead, which has no accepted measurement on this revision.
 
 The B1 matrix below records XSH revision
-`5784eaec0fabf0f7ee7eba690dc73f7600bad652` on 2026-11-24, except where the
-Revision column names `e99cfcb8` (`e99cfcb8cf6787da585de70766eb821bfc34b2c5`,
+`706a9c4bf968e72bb26835a668619c261f8d85e7` on 2026-11-24, except where the
+Revision column names `2ad1567d` (`2ad1567db74726c5df18d05e6eb6089c2c088163`,
 an earlier busy-host run). A dash means no timing or host observation was
 collected. Ranges are minimum–maximum wall times. The measured products are the
 `dist` profile (fat LTO, static musl) built in the pinned test image
@@ -145,8 +149,8 @@ workloads and has no timing distribution. The Laputa registry rows (B1b) ran on
 2026-11-24 at Laputa revision `f9b1245f52ba043219b8a06d331edc0561152d18` during
 the openorange cutover, so every timing is a busy-host observation. The
 scenario workloads run the Laputa seed's `xsh`, built from XSH
-`748dc69e5ebd8a46be9303e1614eb8e5a830b6cd`, inside the pinned package-tools
-image; `make-graph` runs the verification `xsht` at `b950a4c68`. Scenario
+`c8b46f548651e2456dda50fc13901427598ab3e9`, inside the pinned package-tools
+image; `make-graph` runs the verification `xsht` at `bd8448290`. Scenario
 ranges cover five measured rounds, every round passed its oracle, and every
 scenario median is within its 2026-11-20 anchor tolerance. The native Kbuild
 and pyramid tests used Laputa revision
@@ -157,30 +161,30 @@ performance distribution.
 reports a regression. The cause is not the checker's work: five interleaved
 `perf stat` rounds of verification-profile `xsht check` over the six files,
 each binary on its own revision's tree, counted 208.5M instructions at the
-anchor `1b7402ff` and 209.1M at `5784eaec`. Their `cycles:u` ranges overlap
+anchor `ccd5f05c` and 209.1M at `706a9c4b`. Their `cycles:u` ranges overlap
 (150.6M–156.3M and 148.2M–155.7M). The anchor stays unchanged until the wall
 gap has an explanation.
 
 | Family | Workload ID | Runner command | Revision | Median [range] | Oracle | Host | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| preparation and checking | frontend-inference | `python3 -B -m dev.performance.frontend_scenario --xsh XSH --xsht XSHT --scratch SCRATCH` | e99cfcb8 | — | pass, two selected workloads | busy host | inconclusive: 52-case timing not available |
-| preparation and checking | tooling-check | `cargo dev bench --workload tooling-check` | 5784eaec | 0.0699 [0.0588, 0.0814] s per six-file corpus | pass | quiet before; busy after (2.85 cores) | baseline; the anchor flags a wall-time regression that source does not explain (below) |
-| text and filesystem processing | core-wc-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-wc-SIZE` | 5784eaec | small 0.0533 [0.0518, 0.1680] s; medium 0.2302 [0.2216, 0.2344] s; large 2.9821 [2.9266, 3.0915] s | pass, every run | quiet host | baseline |
-| text and filesystem processing | core-sort-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-sort-SIZE` | 5784eaec | small 0.2715 [0.2664, 0.2864] s; medium 1.1492 [1.1266, 1.2342] s; large 8.5448 [8.5055, 8.7754] s | pass, every run | quiet host | baseline |
-| text and filesystem processing | core-awk-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-awk-SIZE` | 5784eaec | small 0.4791 [0.4686, 0.5229] s; medium 1.1628 [1.1513, 1.2195] s; large 6.8082 [6.6792, 6.9884] s | pass, every run | quiet host | baseline |
-| text and filesystem processing | core-traversal-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-traversal-SIZE` | 5784eaec | small 0.0161 [0.0152, 0.0210] s; medium 0.0186 [0.0163, 0.0196] s; large 0.0338 [0.0321, 0.0361] s | pass, every run | quiet host | baseline |
-| text and filesystem processing | consolidation-directory | `cargo dev bench --workload consolidation-directory` | 5784eaec | 9.305 ms (MAD 0.329) | pass, 7 parity checks | quiet host | baseline |
-| structured data | core-json-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-json-SIZE` | 5784eaec | small 0.0164 [0.0146, 0.0184] s; medium 0.0226 [0.0208, 0.0252] s; large 0.0729 [0.0693, 0.0761] s | pass, every run | quiet host | baseline |
-| structured data | consolidation-json | `cargo dev bench --workload consolidation-json` | 5784eaec | 7.522 ms (MAD 0.173) | pass, 7 parity checks | quiet host | baseline |
-| build orchestration | warm-rebuild | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=warm-rebuild` | seed 748dc69e | 1.51 [0.65, 2.43] s | pass, 5 rounds | busy host (21–32 cores) | inconclusive: host busy |
-| build orchestration | make-graph (registry) | Laputa `make bench XSH_ROOT=XSH TIER=change WORKLOADS=make-graph` | b950a4c6 | 2.02 s, one run | pass | busy host | inconclusive: host busy, one sample |
-| parallel work | kbuild-parallel-archive-analysis | `cargo dev gate --case laputa/kbuild/graph-cache --laputa-root LAPUTA` | e99cfcb8 | — | pass | busy host | inconclusive: correctness runner does not measure timing |
-| parallel work | make-graph (native) | `xsht test --jobs 1 --exact-id packages/linux/tests/pyramid.xsh::test_pyramid_kernel_graph_small --exact-id packages/linux/tests/pyramid.xsh::test_pyramid_kernel_graph_medium` | e99cfcb8 | — | pass | busy host | inconclusive: no repeated timing samples |
-| long-running services | xinit-service-start | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=xinit-service-start` | seed 748dc69e | 0.288 [0.218, 0.655] s | pass, 5 rounds | quiet before; busy after (32 cores) | inconclusive: host busy |
-| deployment boundaries | world-plan | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=world-plan` | seed 748dc69e | 4.22 [4.16, 4.71] s | pass, 5 rounds | quiet before; busy after (13 cores) | inconclusive: host busy |
-| deployment boundaries | mirror-publish | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=mirror-publish` | seed 748dc69e | 0.616 [0.575, 0.660] s | pass, 5 rounds | quiet host | inconclusive: spread exceeds the anchor tolerance |
-| deployment boundaries | root-compose | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=root-compose` | seed 748dc69e | 1.97 [1.79, 2.26] s | pass, 5 rounds | busy before (7–8.5 cores); quiet after | inconclusive: host busy |
-| deployment boundaries | profile-ready | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=profile-ready` | seed 748dc69e | 26.39 [23.69, 33.41] s | pass, 5 rounds | quiet before; busy after (2.8 cores) | inconclusive: host busy |
+| preparation and checking | frontend-inference | `python3 -B -m dev.performance.frontend_scenario --xsh XSH --xsht XSHT --scratch SCRATCH` | 2ad1567d | — | pass, two selected workloads | busy host | inconclusive: 52-case timing not available |
+| preparation and checking | tooling-check | `cargo dev bench --workload tooling-check` | 706a9c4b | 0.0699 [0.0588, 0.0814] s per six-file corpus | pass | quiet before; busy after (2.85 cores) | baseline; the anchor flags a wall-time regression that source does not explain (below) |
+| text and filesystem processing | core-wc-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-wc-SIZE` | 706a9c4b | small 0.0533 [0.0518, 0.1680] s; medium 0.2302 [0.2216, 0.2344] s; large 2.9821 [2.9266, 3.0915] s | pass, every run | quiet host | baseline |
+| text and filesystem processing | core-sort-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-sort-SIZE` | 706a9c4b | small 0.2715 [0.2664, 0.2864] s; medium 1.1492 [1.1266, 1.2342] s; large 8.5448 [8.5055, 8.7754] s | pass, every run | quiet host | baseline |
+| text and filesystem processing | core-awk-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-awk-SIZE` | 706a9c4b | small 0.4791 [0.4686, 0.5229] s; medium 1.1628 [1.1513, 1.2195] s; large 6.8082 [6.6792, 6.9884] s | pass, every run | quiet host | baseline |
+| text and filesystem processing | core-traversal-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-traversal-SIZE` | 706a9c4b | small 0.0161 [0.0152, 0.0210] s; medium 0.0186 [0.0163, 0.0196] s; large 0.0338 [0.0321, 0.0361] s | pass, every run | quiet host | baseline |
+| text and filesystem processing | consolidation-directory | `cargo dev bench --workload consolidation-directory` | 706a9c4b | 9.305 ms (MAD 0.329) | pass, 7 parity checks | quiet host | baseline |
+| structured data | core-json-{small,medium,large} | `python3 -B -m dev.performance.core_bench --xsh XSH --case core-json-SIZE` | 706a9c4b | small 0.0164 [0.0146, 0.0184] s; medium 0.0226 [0.0208, 0.0252] s; large 0.0729 [0.0693, 0.0761] s | pass, every run | quiet host | baseline |
+| structured data | consolidation-json | `cargo dev bench --workload consolidation-json` | 706a9c4b | 7.522 ms (MAD 0.173) | pass, 7 parity checks | quiet host | baseline |
+| build orchestration | warm-rebuild | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=warm-rebuild` | seed c8b46f54 | 1.51 [0.65, 2.43] s | pass, 5 rounds | busy host (21–32 cores) | inconclusive: host busy |
+| build orchestration | make-graph (registry) | Laputa `make bench XSH_ROOT=XSH TIER=change WORKLOADS=make-graph` | bd844829 | 2.02 s, one run | pass | busy host | inconclusive: host busy, one sample |
+| parallel work | kbuild-parallel-archive-analysis | `cargo dev gate --case laputa/kbuild/graph-cache --laputa-root LAPUTA` | 2ad1567d | — | pass | busy host | inconclusive: correctness runner does not measure timing |
+| parallel work | make-graph (native) | `xsht test --jobs 1 --exact-id packages/linux/tests/pyramid.xsh::test_pyramid_kernel_graph_small --exact-id packages/linux/tests/pyramid.xsh::test_pyramid_kernel_graph_medium` | 2ad1567d | — | pass | busy host | inconclusive: no repeated timing samples |
+| long-running services | xinit-service-start | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=xinit-service-start` | seed c8b46f54 | 0.288 [0.218, 0.655] s | pass, 5 rounds | quiet before; busy after (32 cores) | inconclusive: host busy |
+| deployment boundaries | world-plan | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=world-plan` | seed c8b46f54 | 4.22 [4.16, 4.71] s | pass, 5 rounds | quiet before; busy after (13 cores) | inconclusive: host busy |
+| deployment boundaries | mirror-publish | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=mirror-publish` | seed c8b46f54 | 0.616 [0.575, 0.660] s | pass, 5 rounds | quiet host | inconclusive: spread exceeds the anchor tolerance |
+| deployment boundaries | root-compose | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=root-compose` | seed c8b46f54 | 1.97 [1.79, 2.26] s | pass, 5 rounds | busy before (7–8.5 cores); quiet after | inconclusive: host busy |
+| deployment boundaries | profile-ready | Laputa `make bench XSH_ROOT=XSH TIER=scenario WORKLOADS=profile-ready` | seed c8b46f54 | 26.39 [23.69, 33.41] s | pass, 5 rounds | quiet before; busy after (2.8 cores) | inconclusive: host busy |
 
 `SIZE` is `small`, `medium`, or `large`. `XSH`, `XSHT`, `SCRATCH`, and
 `LAPUTA` are absolute paths to the relevant products or directories. The
@@ -189,7 +193,7 @@ read-only and a writable scratch directory.
 
 On 2026-11-24, the [abstraction suite](../dev/performance/README.md#abstraction-costs)
 ran seven interleaved pairs on an AMD Ryzen 9 9950X x86_64 host with 32 logical
-CPUs, using this checkout's host verification binaries at base `db2bbf063`.
+CPUs, using this checkout's host verification binaries at base `e6228e79f`.
 This is a **busy-host indication**: a separate QEMU process was active.
 The table ranks B/A ratios of median instrumented execution wall time. Ranges
 are minimum and maximum over seven samples in seconds. Runtime statistics add
@@ -220,9 +224,9 @@ receipts, baselines or source pins: the [structural ratchets](#structural-ratche
 and the [util-linux runtime products](../dev/util-linux/README.md#parity) use
 current inputs, and the campaign records are in Git history.
 
-The canonical replay at `9ed42ed4af9a9367ff5be65699cb05302dd39cc0` passed
+The canonical replay at `e68b9d7e8e0a044632535daf3922ee2ff7a549a2` passed
 with 15,503 passed, 0 failed and 174 skipped. The diff from that commit to the
-measured base `12827bb0be864a42747ec82f60560fda1b8578cd` changes tests and
+measured base `be22386e71a77d309b36d579b9f2a491a3b64220` changes tests and
 documentation only, with no `src/` or `core/` changes.
 
 On the 32-core x86_64 host, the pinned Linux image built the base source with
@@ -287,7 +291,7 @@ when its regression exceeds the recorded spread. Repeat rejected windows until
 there are at least 15 startup batches and five core checks. Binary sizes are in
 [Release engineering](RELENG.md#size-record).
 
-Util-linux `resources --check` passed on `a51ad81f3` against a release
+Util-linux `resources --check` passed on `ad9bb05a4` against a release
 baseline prepared from the base commit. Existing commands stayed within
 1.4 MiB of the baseline product's peak RSS. New cohort commands peaked at
 33–100 MiB against 11–16 MiB for the C reference under the same fixtures;
@@ -296,7 +300,7 @@ these are reported, not limited. See
 
 ## Historical P0 loop measurements
 
-On `fcdae517e`, the scoped-verification P0 measured verification products in
+On `3d5817974`, the scoped-verification P0 measured verification products in
 its pinned Linux image on a 32-core x86_64 host. These products used O3; current
 verification products use O2. Establish an O2 baseline before comparing current
 work. The short-loop batches include shell spawn cost. Peak RSS is the largest
@@ -411,17 +415,17 @@ name, through `core/tests/support/requires.xsh` or the
 `system.uname()?.sysname != "Linux"` idiom. Linux runs every such test.
 
 SQLite's native gate passed all 20 cases with zero skips on macOS arm64 at
-`1c7184014`. Run it with
+`78c02dd01`. Run it with
 `cargo dev gate --case native-tests/xsh/stdlib/sqlite.xsh`. The
 [settings example](../examples/sqlite-settings.xsh) exercises commit and
 rollback against a database opened by the bundled engine.
 
-The latest complete run on m1-max (2026-11-19, `4704619ba`) ran 15,805
+The latest complete run on m1-max (2026-11-19, `9b52f44ee`) ran 15,805
 tests: 14,479 passed, 1,320 skipped with named limitations, and 6 failed. The
 host was shared, with a load average above 20 throughout. The tty, sparse-copy,
 numfmt and sort cases were fixed or pass when rerun alone; rerun alone, the dhcp-client renewal
 and gates selection cases pass, since they timed out only under that load. The
-earlier run (`1278debe8`) had 105 failures. Their causes, and the fixes that
+earlier run (`c8d6250a3`) had 105 failures. Their causes, and the fixes that
 removed them, were:
 
 - Darwin FIFOs live on socket buffers. `poll` and `kqueue` miss EOF after the
@@ -937,7 +941,7 @@ docker run --rm --init --privileged --network none --cpus=2 --memory=2g \
 
 ## Archive and compression
 
-The XSH-57 implementation was tested on Linux through `56f5fa9f8` and a later
+The XSH-57 implementation was tested on Linux through `018abadc7` and a later
 list-budget follow-up. The `test-archive-*` and `test-root-mutation` cases
 covered malformed and truncated inputs, limits, path confinement, publication,
 cancellation, non-UTF-8 paths and streaming. Native coverage is in
@@ -1413,7 +1417,7 @@ to pass before and after the run; the script does not check readiness itself.
 It fails when a run's p95 frame time exceeds 250 ms or the 1k-to-2k
 process-join median ratio exceeds 3.0.
 
-On 2026-11-14, release `1598ef041` in pinned Linux image `3564b3d70fac`
+On 2026-11-14, release `8f47aa773` in pinned Linux image `3564b3d70fac`
 passed five runs of twenty preloaded 1,000-process frames at 120 by 40, seed
 424242. Per-run p95 ranged from 117.17 to 126.18 ms (median 123.75 ms);
 the profile now enforces 250 ms. Every pre- and post-readiness check passed.
@@ -1486,9 +1490,9 @@ accepting a regression, and note the host load: rankings stay useful under
 load, absolute times do not.
 
 **Current record.** `bench/test-suite-health-2026-11-17.json` measured
-`c716265d1` on the 32-thread x86_64 host with warm build caches. The full
+`c3789a0a0` on the 32-thread x86_64 host with warm build caches. The full
 contract passed in 1,374 s, against 3,158 s for the serial contract at
-`4f9874c4f` with a cold build. The `xsht` integration stage fell from 1,875 s to
+`00ae86faa` with a cold build. The `xsht` integration stage fell from 1,875 s to
 354 s, mostly from deleting the desugared-corpus test and bounding the
 lint-format corpus work; the privileged stage from 183 s to 3 s by running its
 root-only tests from the ordinary build; the native suite ran 15,480 passed and

@@ -1,4 +1,4 @@
-source-pin	xsh	ddc17d3d53c819c343f9ecaa738ac67d59e9033a
+source-pin	xsh	bda41cd5d339053a7c2cc5a833d134c5b7b3cf77
 source-pin	laputa-read-only	ca658ce1da9d89c55209c25268dfdf687ff4fdc6
 compiler-identity	not-qualified-by-the-program-source-pin
 cohort-root	xsh	core/wc.xsh

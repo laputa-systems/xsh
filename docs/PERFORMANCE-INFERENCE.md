@@ -175,7 +175,7 @@ does not close the corpus or mutation obligations.
 
 ## Campaign close
 
-The general-inference campaign closed on `73b59f11d`. Later repairs closed XSH-61, XSH-62, XSH-63, XSH-64, XSH-65 and XSH-67;
+The general-inference campaign closed on `8ee863b50`. Later repairs closed XSH-61, XSH-62, XSH-63, XSH-64, XSH-65 and XSH-67;
 XSH-66 is resolved by the qualified measurement and profile below.
 
 **Integrated acceptance.** Native suite 4,729 passed, 0 failed, 34 skipped
@@ -304,7 +304,7 @@ argument temporaries without a unique path, incomplete storage contracts,
 condition control roles, and stream return provenance. Two `check.conversion`
 cases were also recorded. Their current status requires reproduction.
 
-A fresh source-qualified scan uses XSH source `1d306d486` and the accepted
+A fresh source-qualified scan uses XSH source `a13e7a226` and the accepted
 key-boundary compiler. Of 4,680 private core parameter sites excluding Btop,
 4,587 pass individually. Several per-file joint views still fail. The omitted
 Btop file has 39 private sites. The scan is correctness evidence and contains
@@ -351,7 +351,7 @@ the annotation fixes. That site passed before the diagnostic and is now a
 retained contract. Empty lists whose item type no operation constrains stay
 accepted.
 
-On `51084cb9a` sources three more core sites erase alone (4,654 of 4,677): `unshare`
+On `d8fd7ff5b` sources three more core sites erase alone (4,654 of 4,677): `unshare`
 `persistent_file.opts`, `env` `print_environment.environment` and `lsipc`
 `make_sysv_entry.record`. Two joint views keep one annotation as a source
 contract. In `env`, `byte_prefix.arg` and `main.raw` erase alone, but together
@@ -375,10 +375,10 @@ denominator or retained table, and do not mix it with practical-cohort results.
 | Eligible | 693 local annotations and 2,190 private parameter, return, and effect annotations |
 | Accepted view | 499 locals and 541 internal annotations removed; 149 `Map[...] = {}` annotations and all 202 private effect clauses retained |
 | Historical goals | 95% of locals and 85% of internal annotations, both unmet and unchanged |
-| Retained table and recipe | `15243e97f6fd751016ab28690ada2cadb6fc973a` (the retained table at that commit). The current `retained.tsv` and `witnesses.tsv` belong to a later 877-removal checkpoint and are not 1,040 evidence |
-| Sources | XSH `ddc17d3d53c819c343f9ecaa738ac67d59e9033a`, Laputa `ca658ce1da9d89c55209c25268dfdf687ff4fdc6` |
+| Retained table and recipe | `93617191c26012d89e6cfdc2a2fc0588ee69b865` (the retained table at that commit). The current `retained.tsv` and `witnesses.tsv` belong to a later 877-removal checkpoint and are not 1,040 evidence |
+| Sources | XSH `bda41cd5d339053a7c2cc5a833d134c5b7b3cf77`, Laputa `ca658ce1da9d89c55209c25268dfdf687ff4fdc6` |
 | View digests | Original `e3429dcf2abe9524754a28458651443bc56523b50130268a1c1ff44c03e36899`, reduced `b67b498467a1dfe613573690288a8c514b9c03d0f895a4a3b20e4fd3b55968f9`, each 14,287 entries |
-| Accepting compiler | `0fe1469d1808b5f963bd841165af6c10f2c3e93b`, tree `79fdb956ee01e3bf4cced9b85ff109bcb8b7d662`. Products: `xsh` `38b848c828591d6aa46a902d0404dfe42298e36cc2a6c6512eb2af9c1f460736`, `xsht` `23ca0dd9ccb8b9723f41d199ab41d4a242c90c96277ce83e13b002e67b23a2b2` |
+| Accepting compiler | `fe3b9249c77892024ebaa3af1fe6dde717f8aa59`, tree `79fdb956ee01e3bf4cced9b85ff109bcb8b7d662`. Products: `xsh` `38b848c828591d6aa46a902d0404dfe42298e36cc2a6c6512eb2af9c1f460736`, `xsht` `23ca0dd9ccb8b9723f41d199ab41d4a242c90c96277ce83e13b002e67b23a2b2` |
 | Behavior witnesses | One paired truncated-source witness in the 1,038 checkpoint. The 1,040 checkpoint adds `tests/xsh/system-report.xsh::test_system_report_memory_reports_malformed_and_oversized_meminfo_fields`, which covers both removed `meminfo_issue` parameters |
 
 **Status.** Both views reconstruct with matching digests. Rebuilt with the
@@ -390,12 +390,20 @@ adapter requires. The frozen sources are not migrated.
 
 Reconstruct the views from the exact recorded sources:
 
+The checkpoint and accepting compiler are retained by the `typing-inference-1040`
+and `typing-inference-1040-compiler` tags. If a single-branch or shallow clone
+does not contain them, fetch both tags before reconstructing the views:
+
+```sh
+git fetch origin tag typing-inference-1040 tag typing-inference-1040-compiler
+```
+
 ```sh
 scratch="$PWD/.work/tmp/performance-inference-audit"
 mkdir -p "$scratch/original/xsh" "$scratch/original/laputa"
-git archive ddc17d3d53c819c343f9ecaa738ac67d59e9033a | tar -x -C "$scratch/original/xsh"
+git archive bda41cd5d339053a7c2cc5a833d134c5b7b3cf77 | tar -x -C "$scratch/original/xsh"
 git -C "$LAPUTA_ROOT" archive ca658ce1da9d89c55209c25268dfdf687ff4fdc6 | tar -x -C "$scratch/original/laputa"
-git show 15243e97:dev/""consolidation/typing-corpus/retained.tsv > "$scratch/retained-1040.tsv"
+git show 93617191:dev/""consolidation/typing-corpus/retained.tsv > "$scratch/retained-1040.tsv"
 python3 dev/performance/corpus/typing/cohort.py \
   "$scratch/original" --reduced "$scratch/reduced-1040" --retain "$scratch/retained-1040.tsv"
 python3 dev/performance/corpus/typing/apply_witness_fixture.py \
@@ -411,7 +419,7 @@ Check them with the frozen adapter and an explicit compiler product pair:
 ```sh
 bash dev/performance/corpus/check_views.sh --frozen \
   "$COMPILER_ROOT" "$COMPILER_REV" \
-  "$XSH_ROOT" ddc17d3d53c819c343f9ecaa738ac67d59e9033a \
+  "$XSH_ROOT" bda41cd5d339053a7c2cc5a833d134c5b7b3cf77 \
   "$LAPUTA_ROOT" ca658ce1da9d89c55209c25268dfdf687ff4fdc6 \
   "$XSH_PRODUCT" "$XSHT_PRODUCT" "$XSH_SHA256" "$XSHT_SHA256" \
   "$RETAINED" "$VIEWS" \
@@ -439,13 +447,13 @@ trees are rechecked before and after execution.
 ## Retained annotations
 
 The 1,843 retained eligible rows of the frozen inventory partition into these
-classes. The exact rows are `retained.tsv` at `15243e97`.
+classes. The exact rows are `retained.tsv` at `93617191`.
 
 | Class | Rows | Reason | Status |
 |---|---:|---|---|
 | Local Map selector | 150 | 149 annotations select a Map for an empty literal, because `{}` is a Record. Site 3598 selects a Map for a nonempty literal | Purposeful. Source meaning |
 | Cross-type overload | 2 `replace` controls | A `Str` receiver distinguishes string replacement from Regex replacement | Purposeful. Negative controls |
-| Historical Proc inference frontier | 758 (549 parameter types, 209 explicit non-Unit returns) | The checker at `15243e97` retained them | Open. Reclassify under the current system, separating intentional contracts from missing inference. Not a permanent floor |
+| Historical Proc inference frontier | 758 (549 parameter types, 209 explicit non-Unit returns) | The checker at `93617191` retained them | Open. Reclassify under the current system, separating intentional contracts from missing inference. Not a permanent floor |
 | Joint effect proof pending | 202 | All clauses remain in the source. Individual lint suggestions do not prove joint removal | Open. Compare each dependency component jointly |
 | Interpolation observation | 1 (site 2850) | The body only interpolates the parameter. A generalized display relationship may suffice | Open |
 | Source-context observations | 17 | Ten nullable branch joins, and one each for an empty-list accumulator, later-produced nullable record state, schema projection with a typed call, a single visible variant spelling, and a shared variant spelling, plus two enum-membership operands | Open. Cause review pending |
@@ -587,7 +595,7 @@ frozen views and edits neither view.
 
 ## Qualified sort and scalar-read measurements
 
-On 2026-11-16 at `ed32b9e7dfb97b62af1ac499ba3483f1dd538864`, a native
+On 2026-11-16 at `cd2642117b72160154adafd94979bb6feea9313c`, a native
 `cargo build --release -p xsh -p xsht` built into `.work/tmp/perf-qual/target`.
 The host had 32 logical CPUs. Seven rotated rounds measured process user plus
 system CPU using `wait4`, including startup and checking. Each round ran
@@ -692,7 +700,7 @@ classification does not establish runtime equivalence.
 
 ## AWK startup scope snapshots
 
-On 2026-11-16, a pinned `xsh-test` image built base `86eb5be6c` and the
+On 2026-11-16, a pinned `xsh-test` image built base `e0597c9e6` and the
 candidate with release O2, thin LTO and `x86_64-unknown-linux-musl`. Five
 interleaved runs of `xsh core/awk.xsh -- 'BEGIN{print 1}'` each printed `1`.
 Median user-mode instructions fell from 9,250,487,864 to 8,790,692,380
@@ -727,7 +735,7 @@ callers, recursive components, and loop headers when their summaries change.
 
 ## Stream origin transfer closure
 
-On 2026-11-17, the pinned `xsh-test` image built base `6c6c6eb4b` and the
+On 2026-11-17, the pinned `xsh-test` image built base `61cff6503` and the
 candidate with release O2, thin LTO and `x86_64-unknown-linux-musl`. Five
 interleaved runs per side of `xsh core/awk.xsh -- 'BEGIN{print 1}'` ran under
 `perf stat -e instructions:u` in the image. Every run printed `1` and exited
@@ -738,7 +746,7 @@ ranges were 8,779,701,587–8,779,745,724 and 4,341,460,277–4,341,617,745.
 Debugger counters on `xsht check core/lib/awk.xsh` observed six program checks
 and 2,310 function-check entries at base, versus two and 770 for the candidate.
 The transfer closure advances stream origins between probes. Since
-`8d613d1a7` the checked pass closes the transfers itself whenever effects are
+`58d320f12` the checked pass closes the transfers itself whenever effects are
 settled, including when a widened loop header read no other declaration's
 provisional summary, and on a fixpoint resolves every expression and
 statement origin against the closed summaries in one sweep, so no confirming

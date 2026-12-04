@@ -2,7 +2,7 @@
 
 Run this family on a single native host using the shipping XSH and Bun products. It shares the performance window lock with the core suite. Use the paired public scripting operations for product comparisons. The archive example measures the underlying Rust library separately.
 
-The corpus uses immutable Git objects from XSH `b3f867c5d1bee4fd56599150f6a4164b7f6e62e4` and Laputa `caabb6706ebb6b4e6646dcb9de126de28f4865ca`. [The manifest](corpus.json) pins each uncompressed length and SHA-256. The three tuning files cover a tiny real recipe, approximately one MiB of generated JSON and log lines, and the first eight MiB of the unpacked Mesa Venus generated tar. Two held-out files cover a tar containing XSH and Laputa source, metadata, PNG and PDF entries, and an already-compressed Mesa source bundle. All files are local during a measurement.
+The corpus uses immutable Git objects from XSH `bc6a40dacc7a9ca18523b772dd78852bafa3109f` and Laputa `caabb6706ebb6b4e6646dcb9de126de28f4865ca`. [The manifest](corpus.json) pins each uncompressed length and SHA-256. The three tuning files cover a tiny real recipe, approximately one MiB of generated JSON and log lines, and the first eight MiB of the unpacked Mesa Venus generated tar. Two held-out files cover a tar containing XSH and Laputa source, metadata, PNG and PDF entries, and an already-compressed Mesa source bundle. All files are local during a measurement.
 
 For each codec and product, select one explicit level using the **sum of fresh stdin/stdout median wall times over the three tuning files**. Each file must fit within 105% of its reference compressed size, rounded up, plus 32 bytes. Reference sizes come from Python gzip at level 6, mtime zero, and the system zstd CLI at level 3 with checksum and one compression thread. If no measured level meets every budget, report that outcome. Freeze the choice before evaluating the two held-out files. Report bytes and budget failures per file. This selection rule applies to this corpus.
 
@@ -24,7 +24,7 @@ The report records executable and adapter hashes, fixture and compressed-stream 
 
 Render the per-file results table with `python3 -B -m dev.performance.compression.report "$RESULT"`. Absolute startup and throughput from different architectures require separate windows.
 
-An isolated `xsh-archive` experiment moved the existing 64 KiB buffer before the encoder. Five paired runs on three published trees showed no repeatable CPU-time improvement. The change altered the PM fingerprint fixture and increased its compressed output by one byte. Commit `20be2d0ed` preserves the rejected patch and all samples.
+An isolated `xsh-archive` experiment moved the existing 64 KiB buffer before the encoder. Five paired runs on three published trees showed no repeatable CPU-time improvement. The change altered the PM fingerprint fixture and increased its compressed output by one byte. Commit `9a4c67e4c` preserves the rejected patch and all samples.
 
 ## Measure gzip levels 4 and 5
 
@@ -80,15 +80,15 @@ git show -s --format=%B "$REV" \
     | sha256sum -c - && tar -xzf gzip-level-confirmation.tar.gz
 )
 ```
-The busy-host short-input zstd pledge diagnostic, including its probe and raw paired ledgers, is preserved in commit `57ada169b`. Restore it with `git show -s --format=%B 57ada169b | awk '/^BEGIN_ZSTD_SHORT_PLEDGE_TAR_GZ_BASE64$/{copy=1;next} /^END_ZSTD_SHORT_PLEDGE_TAR_GZ_BASE64$/{copy=0} copy' | base64 -d | tar -xz` (the archive excludes duplicate fixture files).
+The busy-host short-input zstd pledge diagnostic, including its probe and raw paired ledgers, is preserved in commit `3d2db5e96`. Restore it with `git show -s --format=%B 3d2db5e96 | awk '/^BEGIN_ZSTD_SHORT_PLEDGE_TAR_GZ_BASE64$/{copy=1;next} /^END_ZSTD_SHORT_PLEDGE_TAR_GZ_BASE64$/{copy=0} copy' | base64 -d | tar -xz` (the archive excludes duplicate fixture files).
 
 ## Restore the full shipping comparisons
 
-The December 4 native Linux x86_64 comparisons include the Bun executable from the pinned release, verified XSH distribution binaries, immutable inputs and independent decode results. Restore the original compression baseline from `f7667fc78`. Restore the final integrated comparison by its commit subject. The final archive also contains every glue sample and a separate shared-backend diagnostic. The public scripting rows report wall time through process exit and output draining.
+The December 4 native Linux x86_64 comparisons include the Bun executable from the pinned release, verified XSH distribution binaries, immutable inputs and independent decode results. Restore the original compression baseline from `4666f7415`. Restore the final integrated comparison by its commit subject. The final archive also contains every glue sample and a separate shared-backend diagnostic. The public scripting rows report wall time through process exit and output draining.
 
 ```sh
 mkdir -p .work/tmp/bun-shootout/baseline .work/tmp/bun-shootout/integrated
-git show -s --format=%B f7667fc78 |
+git show -s --format=%B 4666f7415 |
   awk '/^COMPRESSION_EVIDENCE_BEGIN$/{p=1;next}/^COMPRESSION_EVIDENCE_END$/{p=0}p' |
   base64 -d | tar -xz -C .work/tmp/bun-shootout/baseline
 result=$(git log -1 --fixed-strings --format=%H --grep='test(perf): qualify the integrated bun and compression comparisons')
