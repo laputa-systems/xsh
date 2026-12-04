@@ -1687,9 +1687,9 @@ pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: Lis
   if bounds.lead.is_empty() and bounds.trail.is_empty() {
     if first_nonempty {
       let captures = regex.captures_bytes(translated, subject, 0, extended: true, ignore_case:)?
-      if captures.is_empty() { return Ok([]) }
+      return Ok([]) when captures.is_empty()
       if let hit = captures[0] {
-        if hit.start < hit.end { return Ok([{start: hit.start, end: hit.end}]) }
+        return Ok([{start: hit.start, end: hit.end}]) when hit.start < hit.end
       }
     }
     let hits = regex.find_bytes(translated, subject, extended: true, ignore_case:)?
@@ -3022,8 +3022,8 @@ pure split_fields(content: Str, separator: Str, regex_mode: Bool, ignore_case: B
     return Ok(content.words()) unless rx"[\x0b-\x0d]|[^\x00-\x7f]".matches(content)
     return Ok([piece for piece in content.replace("\n", with: " ").replace("\t", with: " ").split(" ") if ! piece.is_empty()])
   }
-  if separator.is_empty() and ! regex_mode { return Ok([piece for piece in content]) }
-  if separator.count_chars() == 1 and ! regex_mode { return Ok(content.split(separator)) }
+  return Ok([piece for piece in content]) when separator.is_empty() and ! regex_mode
+  return Ok(content.split(separator)) when separator.count_chars() == 1 and ! regex_mode
   var start = 0
   let fields: List[Str] = collect {
     for hit in rx_matches(separator, content, ignore_case)? {
