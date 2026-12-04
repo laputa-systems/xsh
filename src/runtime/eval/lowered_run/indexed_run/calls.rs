@@ -83,7 +83,7 @@ impl Evaluator {
         args: &[Value],
         call_span: Span,
     ) -> Option<Result<Value, RuntimeError>> {
-        self.call_indexed_direct_omitting(function, kind, args, &[], None, call_span)
+        self.call_indexed_direct_omitting(function, kind, args, &[], None, PreparedInvocationBindings::default(), call_span)
     }
 
     /// A direct call in which the arguments at the `omitted` positions were
@@ -96,11 +96,12 @@ impl Evaluator {
         args: &[Value],
         omitted: &[usize],
         cli_entry: Option<Box<crate::modules::cli::PreparedSignatureCli>>,
+        invocation: PreparedInvocationBindings,
         call_span: Span,
     ) -> Option<Result<Value, RuntimeError>> {
         let program = Arc::clone(self.indexed_program.as_ref()?);
         let _symbols = program.symbol_owner().enter();
-        self.call_indexed_direct_in_program(program, function, kind, args, omitted, cli_entry, call_span)
+        self.call_indexed_direct_in_program(program, function, kind, args, omitted, cli_entry, invocation, call_span)
             .map(|result| {
                 result.and_then(|mut value| {
                     self.register_returned_runtime_streams(&mut value, call_span)?;
@@ -117,6 +118,7 @@ impl Evaluator {
         args: &[Value],
         omitted: &[usize],
         cli_entry: Option<Box<crate::modules::cli::PreparedSignatureCli>>,
+        invocation: PreparedInvocationBindings,
         call_span: Span,
     ) -> Option<Result<Value, RuntimeError>> {
         let view = match program.function_view(function, kind) {
@@ -136,6 +138,7 @@ impl Evaluator {
                     args,
                     omitted,
                     cli_entry,
+                    invocation,
                     call_span,
                 );
             }
@@ -150,7 +153,7 @@ impl Evaluator {
             return Some(Err(error));
         }
         let slots = self.try_bind_lowered_runtime_args(&header, args, omitted)?;
-        if let Err(error) = self.validate_scheme_callable_slots(&program, view.index(), &PreparedInvocationBindings::default(), &slots, call_span) { self.recycle_lowered_slots(slots); return Some(Err(error)); }
+        if let Err(error) = self.validate_scheme_callable_slots(&program, view.index(), &invocation, &slots, call_span) { self.recycle_lowered_slots(slots); return Some(Err(error)); }
         let frame_support = match self.indexed_frames_supported(view, call_span) {
             Ok(supported) => supported,
             Err(error) => return Some(Err(error)),
@@ -163,13 +166,13 @@ impl Evaluator {
                     kind,
                     slots,
                     cli_entry,
+                    invocation,
                     call_span,
                 )
                 .map(LoweredValue::into_value),
             );
         }
         let mut slots = slots;
-        let invocation = PreparedInvocationBindings::default();
         let normalize_error_payload = match program.normalizes_result_error_payload(view.index(), &invocation) {
             Ok(normalize) => normalize,
             Err(error) => return Some(Err(indexed_error(error, call_span))),
@@ -179,7 +182,7 @@ impl Evaluator {
             view,
             &header,
             &mut slots,
-            invocation,
+            invocation.clone(),
             call_span,
         );
         let result = result
@@ -192,7 +195,7 @@ impl Evaluator {
                     normalize_error_payload,
                 )
             }).and_then(|value| {
-                self.validate_scheme_callable_return(&program, view.index(), &PreparedInvocationBindings::default(), &value, call_span)?;
+                self.validate_scheme_callable_return(&program, view.index(), &invocation, &value, call_span)?;
                 Ok(value)
             })
             .map(LoweredValue::into_value);
