@@ -21,6 +21,16 @@ const stream = mode === 'stream' || mode === 'buffer-stream';
 const buffer = mode?.includes('buffer');
 function requireArgument(condition, message) { if (!condition) throw new UsageError(message); }
 function checkCancelled() { if (cancellation.signal.aborted) throw new Error('interrupted'); }
+async function interruptible(operation) {
+  let onAbort;
+  const interrupted = new Promise((_, reject) => {
+    onAbort = () => reject(new Error('interrupted'));
+    if (cancellation.signal.aborted) onAbort();
+    else cancellation.signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try { return await Promise.race([operation, interrupted]); }
+  finally { cancellation.signal.removeEventListener('abort', onAbort); }
+}
 requireArgument(modes.includes(mode), 'unsupported mode');
 requireArgument(action === 'compress' || action === 'decompress', 'unsupported action');
 requireArgument(format === 'gzip' || format === 'zstd', 'unsupported codec');
@@ -56,9 +66,12 @@ function writeAll(fd, bytes) {
   }
 }
 let serial = 0;
-function closeIfOpen(fd) {
-  try { fs.closeSync(fd); } catch (error) { if (error.code !== 'EBADF') throw error; }
-}
+const streamFs = {
+  read: fs.read,
+  write: fs.write,
+  writev: fs.writev,
+  close: (_fd, callback) => queueMicrotask(() => callback(null)),
+};
 async function fileOperation() {
   let source = fs.openSync(input, 'r');
   let target;
@@ -76,9 +89,9 @@ async function fileOperation() {
     if (buffer) {
       writeAll(target, convert(fs.readFileSync(source)));
     } else {
-      const reader = fs.createReadStream(input, { fd: source, autoClose: false });
-      const writer = fs.createWriteStream(temp, { fd: target, autoClose: false });
-      await pipeline(reader, encoder(), writer, { signal: cancellation.signal });
+      const reader = fs.createReadStream(input, { fd: source, autoClose: false, fs: streamFs });
+      const writer = fs.createWriteStream(temp, { fd: target, autoClose: false, fs: streamFs });
+      await interruptible(pipeline(reader, encoder(), writer, { signal: cancellation.signal }));
     }
     await new Promise(resolve => setImmediate(resolve));
     checkCancelled();
@@ -93,8 +106,10 @@ async function fileOperation() {
     throw error;
   } finally {
     const errors = [];
-    try { if (target !== undefined) closeIfOpen(target); } catch (error) { errors.push(error); }
-    try { if (source !== undefined) closeIfOpen(source); } catch (error) { errors.push(error); }
+    if (!cancellation.signal.aborted) {
+      try { if (target !== undefined) fs.closeSync(target); } catch (error) { errors.push(error); }
+      try { if (source !== undefined) fs.closeSync(source); } catch (error) { errors.push(error); }
+    }
     try { if (temp !== undefined) fs.unlinkSync(temp); } catch (error) { if (error.code !== 'ENOENT') errors.push(error); }
     if (errors.length) {
       if (primary) for (const error of errors) console.error(`cleanup failure: ${error.message}`);
