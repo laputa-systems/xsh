@@ -485,3 +485,17 @@ print (join(false, "s"))
   )?
   assert output.stdout == "2\n41\n3\n6\n2\n", output.stdout
 }
+
+test record_lookup_accepts_a_computed_string_key {
+  assert {a: 1}["a" + ""] == 1
+}
+
+test list_method_accepts_an_empty_nested_list_with_a_typed_sibling { |ctx|
+  let output = test.expect(ctx, "print \${[[], [1]][0].len()}\n", status: 0)?
+  assert output.stdout == "0\n"
+}
+
+test list_method_keeps_the_collected_item_type { |ctx|
+  let output = test.expect(ctx, "print \${collect { yield 1 }.len()}\n", status: 0)?
+  assert output.stdout == "1\n"
+}
