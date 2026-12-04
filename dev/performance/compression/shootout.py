@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import stat
 import statistics
 import subprocess
 import tempfile
@@ -21,6 +22,9 @@ HERE = Path(__file__).resolve().parent
 LEVELS = {'gzip': (1, 4, 5, 6, 9), 'zstd': (1, 3, 6, 9)}
 REFERENCE_LEVEL = {'gzip': 6, 'zstd': 3}
 ITERATIONS = 6
+PUBLICATION_MODE = 0o640
+PUBLICATION_ATIME_NS = 2_140_000_000_000_000_000
+PUBLICATION_MTIME_NS = 1_700_000_000_000_000_000
 
 
 @dataclass(frozen=True)
@@ -44,8 +48,17 @@ def identity(binary):
 
 def timestamp_file(path, contents):
     path.write_bytes(contents)
-    path.chmod(0o640)
-    os.utime(path, (1700000000, 1700000000))
+    path.chmod(PUBLICATION_MODE)
+    os.utime(path, ns=(PUBLICATION_ATIME_NS, PUBLICATION_MTIME_NS))
+
+
+def check_publication(path):
+    published = path.stat()
+    actual = (stat.S_IMODE(published.st_mode), published.st_atime_ns, published.st_mtime_ns)
+    expected = (PUBLICATION_MODE, PUBLICATION_ATIME_NS, PUBLICATION_MTIME_NS)
+    if actual != expected:
+        raise ValueError(f'published mode, atime or mtime differs: expected {expected}, got {actual}')
+    return dict(mode=actual[0], atime_ns=actual[1], mtime_ns=actual[2])
 
 
 class Shootout:
@@ -106,6 +119,7 @@ class Shootout:
                 elapsed = None if start is None else time.monotonic_ns() - start
             if done.returncode or done.stderr:
                 raise ValueError(f'{product} {case}: exit {done.returncode}, stderr {done.stderr[:500]!r}')
+            publication = None
             if stream:
                 result = done.stdout
                 if list(wd.iterdir()):
@@ -113,12 +127,11 @@ class Shootout:
             else:
                 if {p.name for p in wd.iterdir()} != {'input', 'output'} or inp.read_bytes() != data:
                     raise ValueError('file operation modified input or left temporary files')
+                if case.mode != 'repeat-buffer':
+                    publication = check_publication(out)
                 result = out.read_bytes()
                 if not repeats and done.stdout:
                     raise ValueError('unexpected file operation stdout')
-                if case.mode != 'repeat-buffer' and (
-                        out.stat().st_mode & 0o777 != 0o640 or out.stat().st_mtime_ns != 1700000000000000000):
-                    raise ValueError('published file mode or mtime differs')
             phases = []
             if repeats:
                 for i, line in enumerate(done.stdout.splitlines()):
@@ -129,6 +142,8 @@ class Shootout:
                 if len(phases) != ITERATIONS:
                     raise ValueError('missing completed operations')
             row = {'output_bytes': len(result), 'output_sha256': reference.digest(result)}
+            if publication is not None:
+                row['publication'] = publication
             if case.action == 'decompress':
                 if result != plain:
                     raise ValueError('decompression differs from original bytes')
@@ -238,7 +253,9 @@ def campaign(args):
     metadata = dict(tools=tools, xsh_revision=revision, core_git_tree=core_id,
                     system=host.system, kernel=host.release, machine=host.machine, lscpu=cpu_data,
                     os_release=Path('/etc/os-release').read_text(), host_libc=(libc.stdout + libc.stderr).strip(),
-                    publication_input={'mode': '0640', 'atime': 1700000000, 'mtime': 1700000000},
+                    publication_input={'mode': format(PUBLICATION_MODE, '04o'),
+                                       'atime': PUBLICATION_ATIME_NS // 1_000_000_000,
+                                       'mtime': PUBLICATION_MTIME_NS // 1_000_000_000},
                     affinity=sorted(os.sched_getaffinity(0)), cpu=args.cpu, pairs=args.pairs,
                     python=platform.python_version(), python_zlib=zlib.ZLIB_RUNTIME_VERSION,
                     scripts={str(path.relative_to(HERE)): file_digest(path) for path in
