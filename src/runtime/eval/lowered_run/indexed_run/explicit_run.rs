@@ -2985,6 +2985,15 @@ impl ProducerFrameState {
 }
 
 impl<'p> CallFrame<'p> {
+    fn function_view(&self, span: Span) -> Result<FullFunctionView<'_>, RuntimeError> {
+        self.execution.owner_function().map_err(|error| indexed_error(error, span))?
+            .ok_or_else(|| RuntimeError::new("indexed-ir", "function frame has no function owner").with_span(span))
+    }
+
+    fn function_header(&self, span: Span) -> Result<Arc<FunctionHeader>, RuntimeError> {
+        self.function_view(span)?.header().map_err(|error| indexed_error(error, span))
+    }
+
     pub(super) fn resume_context(&mut self, evaluator: &mut Evaluator) {
         ScopeRestores::outermost(&mut self.work).swap(evaluator);
     }
@@ -3801,13 +3810,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     fn discard_calls(&mut self) {
         while let Some(mut call) = self.calls.pop() {
-            if let FrameOwner::Function(function, kind) = call.owner
-                && let Ok(header) = Self::function_header(
-                    call.execution.program(),
-                    function,
-                    kind,
-                    call.call_span,
-                )
+            if matches!(call.owner, FrameOwner::Function(..))
+                && let Ok(header) = call.function_header(call.call_span)
             {
                 let _ = self.evaluator.write_back_lowered_captures(
                     &header,
@@ -4104,11 +4108,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.evaluator
                     .sync_indexed_root_slots(&mut call.slots, span)
             }
-            FrameOwner::Function(function, kind) => {
-                let header = {
-                    let call = &self.calls[index];
-                    Self::function_header(call.execution.program(), function, kind, span)?
-                };
+            FrameOwner::Function(..) => {
+                let header = self.calls[index].function_header(span)?;
                 self.evaluator
                     .write_back_lowered_captures(&header, &self.calls[index].slots, span)
             }
@@ -4126,11 +4127,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.evaluator
                     .sync_indexed_root_slots(&mut call.slots, span)
             }
-            FrameOwner::Function(function, kind) => {
-                let header = {
-                    let call = &self.calls[index];
-                    Self::function_header(call.execution.program(), function, kind, span)?
-                };
+            FrameOwner::Function(..) => {
+                let header = self.calls[index].function_header(span)?;
                 let call = &mut self.calls[index];
                 self.evaluator
                     .hydrate_lowered_captures(&header, &mut call.slots, span)
@@ -10752,19 +10750,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         debug_assert_eq!(index, self.calls.len() - 1);
         let active = &self.calls[index];
         let header = match active.owner {
-            FrameOwner::Function(function, kind) => Some(Self::function_header(
-                active.execution.program(), function, kind, active.call_span,
-            )?),
+            FrameOwner::Function(..) => Some(active.function_header(active.call_span)?),
             _ => None,
         };
         let mut returns_bound_result = false;
-        if let FrameOwner::Function(function, CallableKind::Proc) = active.owner
+        if let FrameOwner::Function(_, CallableKind::Proc) = active.owner
             && header.as_ref().is_some_and(|header| header.return_kind == LoweredReturnKind::Erased)
         {
             let program = active.execution.program();
-            let owner = program.function_view(function, CallableKind::Proc)
-                .map_err(|error| indexed_error(error, active.call_span))?
-                .ok_or_else(|| RuntimeError::new("indexed-ir", "erased return owner is missing").with_span(active.call_span))?;
+            let owner = active.function_view(active.call_span)?;
             returns_bound_result = program.invocation_returns_result(owner.index(), &active.applications)
                 .map_err(|error| indexed_error(error, active.call_span))?;
         }
@@ -10867,10 +10861,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         // been taken out of `slots`.
         self.evaluator.frame_scratch.recycle(&mut call);
         let program = call.execution.program();
-        let view = program
-            .function_view(function, kind)
-            .map_err(|error| indexed_error(error, call.call_span))?
-            .ok_or_else(|| RuntimeError::new("indexed-ir", "return owner is missing").with_span(call.call_span))?;
+        let view = call.function_view(call.call_span)?;
         let normalize_error_payload = program
             .normalizes_result_error_payload(view.index(), &call.applications)
             .map_err(|error| indexed_error(error, call.call_span))?;
@@ -11021,23 +11012,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if let FrameSlots::Owned(slots) = slots {
             self.evaluator.recycle_lowered_slots(slots);
         }
-    }
-
-    fn function_header(
-        program: &FullProgram,
-        function: LoweredFunctionKey,
-        kind: CallableKind,
-        span: Span,
-    ) -> Result<Arc<FunctionHeader>, RuntimeError> {
-        program
-            .function_view(function, kind)
-            .map_err(|error| indexed_error(error, span))?
-            .ok_or_else(|| {
-                RuntimeError::new("unresolved-lowered-call", function.display_name())
-                    .with_span(span)
-            })?
-            .header()
-            .map_err(|error| indexed_error(error, span))
     }
 
     fn finish_block(&mut self, index: usize, flow: StmtFlow) -> Result<(), RuntimeError> {
@@ -13316,13 +13290,7 @@ proc parent() {
                         None,
                     )
                     .expect("child frame starts");
-                let child_header = ExplicitFrames::function_header(
-                    &program,
-                    LoweredFunctionKey::Name(child),
-                    CallableKind::Proc,
-                    span,
-                )
-                .unwrap();
+                let child_header = frames.calls[1].function_header(span).unwrap();
                 let child_capture = child_header
                     .captures
                     .iter()

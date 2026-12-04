@@ -7344,17 +7344,18 @@ impl<'p> FullExecution<'p> {
         self.program.program()
     }
 
-    pub(in crate::runtime::eval) fn function_return_kind(
-        &self,
-    ) -> Result<Option<LoweredReturnKind>, IrVerifyError> {
+    pub(in crate::runtime::eval) fn owner_function(&self) -> Result<Option<FullFunctionView<'_>>, IrVerifyError> {
         let ExecutableOwner::Function(function) = ExecutableOwner::from_raw(self.owner)? else {
             return Ok(None);
         };
-        let view = self
-            .program()
-            .function_view_at(function.index())
-            .ok_or_else(|| IrVerifyError::new("execution function owner is out of bounds"))?;
-        Ok(Some(view.header()?.return_kind))
+        self.program().function_view_at(function.index()).map(Some)
+            .ok_or_else(|| IrVerifyError::new("execution function owner is out of bounds"))
+    }
+
+    pub(in crate::runtime::eval) fn function_return_kind(
+        &self,
+    ) -> Result<Option<LoweredReturnKind>, IrVerifyError> {
+        self.owner_function()?.map(|view| view.header().map(|header| header.return_kind)).transpose()
     }
 
     fn store(&self) -> &FullStore {
