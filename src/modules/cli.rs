@@ -192,7 +192,7 @@ impl PreparedSignatureCli {
         command: &str,
     ) -> Result<Vec<Option<Value>>, RuntimeError> {
         let command = self.name.as_deref().unwrap_or(command);
-        if argv.len() == 1 && matches!(argv[0].as_str(), "help" | "--help" | "-h")
+        if argv.len() == 1 && is_help_word(&argv[0])
             && let Some(help) = &self.help
         {
             return Err(cli_help_error(help.clone(), self.span));
@@ -256,14 +256,33 @@ pub(crate) struct PreparedSignatureCommands {
     pub span: Span,
 }
 
+pub(crate) fn is_help_word(word: &str) -> bool {
+    matches!(word, "help" | "-h" | "--help")
+}
+
 impl PreparedSignatureCommands {
+    fn command_words<'a>(&self, argv: &'a [String]) -> &'a [String] {
+        let tree = self.commands.iter().any(|entry| !entry.path.is_empty());
+        if tree && argv.first().is_some_and(|word| word == "--") { &argv[1..] } else { argv }
+    }
+
+    pub(crate) fn requests_declared_help(&self, argv: &[String], command: &str) -> bool {
+        let Some((word, path)) = self.command_words(argv).split_last() else { return false };
+        if !is_help_word(word) {
+            return false;
+        }
+        let help = self.commands.iter().find(|entry| entry.path == path)
+            .and_then(|entry| entry.parser.help.as_deref());
+        help.is_some_and(|help| self.parse(argv, command)
+            .is_err_and(|error| error.kind == "cli-help" && error.message == help))
+    }
+
     pub(crate) fn parse(
         &self,
         argv: &[String],
         command: &str,
     ) -> Result<(usize, Vec<Option<Value>>), RuntimeError> {
-        let tree = self.commands.iter().any(|entry| !entry.path.is_empty());
-        let argv = if tree && argv.first().is_some_and(|word| word == "--") { &argv[1..] } else { argv };
+        let argv = self.command_words(argv);
         let mut taken = 0;
         let mut fallback = None;
         loop {
@@ -276,7 +295,7 @@ impl PreparedSignatureCommands {
             }
             if let Some(index) = exact { fallback = Some(index); }
             let word = argv.get(taken);
-            if word.is_some_and(|word| matches!(word.as_str(), "-h" | "--help" | "help"))
+            if word.is_some_and(|word| is_help_word(word))
                 && let Some(help) = exact.and_then(|index| self.commands[index].parser.help.as_ref())
             {
                 return Err(cli_help_error(help.clone(), self.span));
