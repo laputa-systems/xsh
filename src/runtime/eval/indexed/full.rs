@@ -4212,6 +4212,7 @@ impl<'a> FullFunctionView<'a> {
             }
         };
         Ok(FunctionHeader {
+            checked_records: Default::default(),
             params: param_names,
             param_kinds,
             param_checks,
