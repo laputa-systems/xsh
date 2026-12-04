@@ -78,7 +78,7 @@ class StreamingCleanupTest(unittest.TestCase):
                     time.sleep(0.01)
                 process.send_signal(signal.SIGINT)
                 stdout, stderr = process.communicate(timeout=5)
-                self.assertEqual(process.returncode, 130, stderr)
+                self.assertEqual(process.returncode, -signal.SIGINT, stderr)
                 self.assertEqual(stdout, b'')
                 self.assertEqual(destination.read_bytes(), b'preserve this')
                 self.assertEqual(set(root.iterdir()), {source, destination})
