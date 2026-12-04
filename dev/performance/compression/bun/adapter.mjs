@@ -10,7 +10,7 @@ const onInterrupt = () => cancellation.abort();
 process.once('SIGINT', onInterrupt);
 async function main() {
 if (process.argv.length === 3 && ['-h', '--help'].includes(process.argv[2])) {
-  process.stdout.write(`${usage}\nModes: stream, file, repeat-file, buffer-stream, buffer-file, repeat-buffer-file, repeat-buffer.\n`);
+  process.stdout.write(`${usage}\nModes: stream, file, repeat-file, buffer-stream, buffer-file, repeat-buffer-file, repeat-buffer.\nCtrl-C aborts the active operation, cleans temporary files, and terminates by SIGINT (shell status 130); a second Ctrl-C forces termination.\n`);
   return;
 }
 const [mode, action, format, requested, input, output, iterations, ...extra] = process.argv.slice(2);
@@ -138,6 +138,10 @@ await execute();
 }
 main().catch(error => {
   if (error instanceof UsageError) { console.error(`${error.message}\n${usage}`); process.exitCode = 2; }
-  else if (cancellation.signal.aborted) { console.error('interrupted'); process.exitCode = 130; }
+  else if (cancellation.signal.aborted &&
+           (error.name === 'AbortError' || error.message === 'interrupted')) { console.error('interrupted'); }
   else { console.error(error.stack || error); process.exitCode = 1; }
-}).finally(() => process.removeListener('SIGINT', onInterrupt));
+}).finally(() => {
+  process.removeListener('SIGINT', onInterrupt);
+  if (cancellation.signal.aborted) process.kill(process.pid, 'SIGINT');
+});
