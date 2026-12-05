@@ -161,18 +161,38 @@ pub struct BindingReadSites {
 impl BindingReadSites {
     fn collect(program: &ArenaProgram, bindings: &super::ResolvedBindings) -> Self {
         let arena = &program.arena;
-        let mut by_span = Vec::with_capacity(
-            bindings.value_sites.len() + bindings.expressions.len() + bindings.tails.len(),
-        );
+        let total = bindings.value_sites.len() + bindings.expressions.len() + bindings.tails.len();
+        let mut sites = Vec::<(Span, super::BindingId)>::with_capacity(total);
+        let mut keys = Vec::<u128>::with_capacity(total);
         let mut expressions_by_binding = FxHashMap::<_, Vec<_>>::default();
-        by_span.extend(bindings.value_sites.iter().map(|(&(span, _), &binding)| (span, binding)));
+        let mut push = |span: Span, binding| {
+            let position = ((span.source_id.raw() as u128) << 32) | span.start() as u128;
+            let length = (span.end() - span.start()) as u128;
+            keys.push((position << 64) | (length << 32) | sites.len() as u128);
+            sites.push((span, binding));
+        };
+        for (&(span, _), &binding) in &bindings.value_sites {
+            push(span, binding);
+        }
         for (&expression, &binding) in &bindings.expressions {
             let span = arena.expr_span(expression);
-            by_span.push((span, binding));
+            push(span, binding);
             expressions_by_binding.entry(binding).or_default().push((span, expression));
         }
-        by_span.extend(bindings.tails.iter().map(|(&statement, &binding)| (arena.stmt_span(statement), binding)));
-        by_span.sort_unstable_by_key(|&(span, binding)| (super::fact_slots::span_order_key(span), binding));
+        for (&statement, &binding) in &bindings.tails {
+            push(arena.stmt_span(statement), binding);
+        }
+        keys.sort_unstable();
+        let mut start = 0;
+        while start < keys.len() {
+            let span_key = keys[start] >> 32;
+            let end = start + keys[start..].iter().take_while(|key| **key >> 32 == span_key).count();
+            if end - start > 1 {
+                keys[start..end].sort_unstable_by_key(|&key| sites[key as u32 as usize].1);
+            }
+            start = end;
+        }
+        let by_span = keys.iter().map(|&key| sites[key as u32 as usize]).collect();
         for expressions in expressions_by_binding.values_mut() {
             expressions.sort_unstable();
         }
@@ -747,5 +767,29 @@ mod tests {
             compare!(facts.resource_scopes.get(&id), checked.resource_scopes.get(&span).filter(|_| matches!(kind, ArenaExprKind::ResourceScope { .. })));
         }
         assert!(typed_spans.values().any(|&count| count > 1), "fixture must have a shared checked span");
+    }
+
+    #[test]
+    fn binding_read_sites_match_the_reference_span_and_binding_order() {
+        let first = "let a = 1\nlet b = a + a\nlet c = b * a\nproc f(x) {\n let y = x + a\n return y + b\n}\nlet d = f(c)\n";
+        let mut builder = ArenaProgramBuilder::with_token_capacity(512);
+        let parsed = Parser::parse_source_into_arena_builder(SourceId::new(0), first, &mut builder);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let program = builder.finish_with_statements(parsed.statements);
+        let mut bindings = super::super::ResolvedBindings::collect(&program);
+        let distinct = bindings.expressions.values().copied().collect::<std::collections::BTreeSet<_>>();
+        assert!(distinct.len() >= 4, "fixture must read several bindings");
+        let shared = Span::new(SourceId::new(0), 4, 9);
+        let owner = program.symbol_owner();
+        for (index, binding) in distinct.iter().rev().enumerate() {
+            bindings.value_sites.insert((shared, owner.intern(&format!("tie{index}"))), *binding);
+        }
+        let mut expected = bindings.value_sites.iter().map(|(&(span, _), &binding)| (span, binding)).collect::<Vec<_>>();
+        expected.extend(bindings.expressions.iter().map(|(&id, &binding)| (program.arena.expr_span(id), binding)));
+        expected.extend(bindings.tails.iter().map(|(&id, &binding)| (program.arena.stmt_span(id), binding)));
+        expected.sort_unstable_by_key(|&(span, binding)| (super::super::fact_slots::span_order_key(span), binding));
+        let actual = BindingReadSites::collect(&program, &bindings);
+        assert_eq!(actual.by_span, expected);
+        assert!(expected.windows(2).any(|pair| pair[0].0 == pair[1].0 && pair[0].1 != pair[1].1));
     }
 }
