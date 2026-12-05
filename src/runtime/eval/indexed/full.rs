@@ -7969,8 +7969,8 @@ impl GuardedRecordSource<'_> {
 struct InstructionParentContext<'a> {
     owner: u32,
     range: std::ops::Range<usize>,
-    parents: &'a [Option<usize>],
-    statements: &'a [Option<usize>],
+    parents: &'a [u32],
+    statements: &'a [u32],
     children: &'a [u32],
     siblings: &'a [u32],
 }
@@ -7981,19 +7981,19 @@ impl InstructionParentContext<'_> {
             return Err(IrVerifyError::new("instruction parent context disagrees with its owner range"));
         }
         let parent = self.parents[instruction - range.start];
-        if parent.is_some_and(|parent| !range.contains(&parent)) {
+        if parent != IR_NONE && parent as usize >= range.len() {
             return Err(IrVerifyError::new("instruction parent context escapes its owner range"));
         }
-        Ok(parent)
+        Ok(in_place::instruction_from_offset(range.start, parent))
     }
 
     fn statement_of(&self, owner: u32, range: &std::ops::Range<usize>, instruction: usize) -> Result<Option<usize>, IrVerifyError> {
         self.parent_of(owner, range, instruction)?;
         let statement = self.statements[instruction - range.start];
-        if statement.is_some_and(|statement| !range.contains(&statement)) {
+        if statement != IR_NONE && statement as usize >= range.len() {
             return Err(IrVerifyError::new("instruction statement context escapes its owner range"));
         }
-        Ok(statement)
+        Ok(in_place::instruction_from_offset(range.start, statement))
     }
 
 }
@@ -52279,21 +52279,21 @@ pure values_in_loop(value: Values?) -> List[Int] {
 
     #[test]
     fn instruction_parent_context_rejects_owner_range_and_parent_substitution() {
-        let parents = [None, Some(10)];
-        let context = InstructionParentContext { owner: 7, range: 10..12, parents: &parents, statements: &[Some(10); 2], children: &[11, IR_NONE], siblings: &[IR_NONE; 2] };
+        let parents = [IR_NONE, 0];
+        let context = InstructionParentContext { owner: 7, range: 10..12, parents: &parents, statements: &[0; 2], children: &[11, IR_NONE], siblings: &[IR_NONE; 2] };
         assert_eq!(context.parent_of(7, &(10..12), 11).unwrap(), Some(10));
         assert_eq!(context.statement_of(7, &(10..12), 11).unwrap(), Some(10));
         assert!(context.parent_of(8, &(10..12), 11).is_err());
         assert!(context.parent_of(7, &(9..12), 11).is_err());
         assert!(context.parent_of(7, &(10..12), 12).is_err());
-        let truncated = InstructionParentContext { owner: 7, range: 10..12, parents: &parents[..1], statements: &[Some(10); 2], children: &[11, IR_NONE], siblings: &[IR_NONE; 2] };
+        let truncated = InstructionParentContext { owner: 7, range: 10..12, parents: &parents[..1], statements: &[0; 2], children: &[11, IR_NONE], siblings: &[IR_NONE; 2] };
         assert!(truncated.parent_of(7, &(10..12), 11).is_err());
-        let escaping = [None, Some(9)];
-        let escaped = InstructionParentContext { owner: 7, range: 10..12, parents: &escaping, statements: &[Some(10); 2], children: &[11, IR_NONE], siblings: &[IR_NONE; 2] };
+        let escaping = [IR_NONE, 2];
+        let escaped = InstructionParentContext { owner: 7, range: 10..12, parents: &escaping, statements: &[0; 2], children: &[11, IR_NONE], siblings: &[IR_NONE; 2] };
         assert!(escaped.parent_of(7, &(10..12), 11).is_err());
-        let truncated_statements = InstructionParentContext { range: 10..12, statements: &[Some(10)], ..context };
+        let truncated_statements = InstructionParentContext { range: 10..12, statements: &[0], ..context };
         assert!(truncated_statements.statement_of(7, &(10..12), 11).is_err());
-        let escaped_statement = InstructionParentContext { range: 10..12, statements: &[Some(10), Some(9)], ..context };
+        let escaped_statement = InstructionParentContext { range: 10..12, statements: &[0, 2], ..context };
         assert!(escaped_statement.statement_of(7, &(10..12), 11).is_err());
     }
 

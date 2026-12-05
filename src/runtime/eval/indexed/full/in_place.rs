@@ -1,9 +1,14 @@
 use super::schema::{InPlaceClass, InstructionKind};
+use super::IR_NONE;
 use std::ops::Range;
 
 pub(super) const HEIGHT_LIMIT: u16 = 128;
 const UNMARKED: u16 = 0;
 const TOO_DEEP: u16 = HEIGHT_LIMIT + 1;
+
+pub(super) fn instruction_from_offset(start: usize, offset: u32) -> Option<usize> {
+    (offset != IR_NONE).then(|| start + offset as usize)
+}
 
 pub(super) struct InstructionProof {
     range: Range<usize>,
@@ -19,8 +24,8 @@ impl InstructionProof {
         Self {
             range,
             marks: vec![false; len],
-            parents: vec![u32::MAX; len],
-            statements: vec![u32::MAX; len],
+            parents: vec![IR_NONE; len],
+            statements: vec![IR_NONE; len],
             open: Vec::new(),
         }
     }
@@ -35,7 +40,7 @@ impl InstructionProof {
         self.statements[instruction - self.range.start] = if kind == InstructionKind::Stmt {
             (instruction - self.range.start) as u32
         } else {
-            self.open.last().map_or(u32::MAX, |(parent, _)| self.statements[*parent])
+            self.open.last().map_or(IR_NONE, |(parent, _)| self.statements[*parent])
         };
         let height = match class {
             InPlaceClass::Operands => 1,
@@ -78,17 +83,19 @@ impl InstructionProof {
         true
     }
 
+    pub(super) fn ancestry(&self, range: &Range<usize>) -> Option<(&[u32], &[u32])> {
+        self.complete_for(range).then_some((self.parents.as_slice(), self.statements.as_slice()))
+    }
+
     pub(super) fn parent_of(&self, instruction: usize) -> Option<usize> {
         if !self.range.contains(&instruction) {
             return None;
         }
-        let parent = self.parents[instruction - self.range.start];
-        (parent != u32::MAX).then(|| self.range.start + parent as usize)
+        instruction_from_offset(self.range.start, self.parents[instruction - self.range.start])
     }
 
     pub(super) fn statement_of(&self, instruction: usize) -> Option<usize> {
         if !self.range.contains(&instruction) { return None; }
-        let statement = self.statements[instruction - self.range.start];
-        (statement != u32::MAX).then(|| self.range.start + statement as usize)
+        instruction_from_offset(self.range.start, self.statements[instruction - self.range.start])
     }
 }

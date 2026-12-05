@@ -272,8 +272,8 @@ struct ProducerOwner {
     siblings: Vec<u32>,
     writers: BTreeMap<ProducerBinding, Vec<usize>>,
     storage_bindings: rustc_hash::FxHashMap<ProducerBinding, StorageBinding>,
-    parents: Vec<Option<usize>>,
-    statements: Vec<Option<usize>>,
+    parents: Vec<u32>,
+    statements: Vec<u32>,
     statement_positions: StatementPositions,
     block_declarations: rustc_hash::FxHashMap<(usize, usize), Vec<(usize, ProducerBinding)>>,
     lexical_slots: rustc_hash::FxHashMap<usize, LexicalSlotIdentity>,
@@ -815,7 +815,8 @@ impl ProducerPrefixContext<'_> {
         if !self.evidence.binding_path_is_snapshot(decoder, protected, target.0, charge)? {
             charge(3)?;
             let Some(&(block, declaration_position)) = self.evidence.statement_positions.get(&declaration) else { return Ok(None) };
-            let Some(anchor) = self.evidence.statements.get(condition - self.evidence.range.start).copied().flatten() else { return Ok(None) };
+            let Some(anchor) = self.evidence.statements.get(condition - self.evidence.range.start).copied()
+                .and_then(|statement| super::super::in_place::instruction_from_offset(self.evidence.range.start, statement)) else { return Ok(None) };
             let Some(&(read_block, read_position)) = self.evidence.statement_positions.get(&anchor) else { return Ok(None) };
             if block != read_block || declaration_position >= read_position { return Ok(None); }
             let roots = &self.evidence.block_statements[&block][declaration_position + 1..read_position];
@@ -1459,6 +1460,14 @@ enum BindingReadGuard<'a> {
 }
 
 impl ProducerOwner {
+    fn parent(&self, local: usize) -> Option<usize> {
+        super::super::in_place::instruction_from_offset(self.range.start, self.parents[local])
+    }
+
+    fn statement(&self, local: usize) -> Option<usize> {
+        super::super::in_place::instruction_from_offset(self.range.start, self.statements[local])
+    }
+
     fn optional_binding_read_is_narrowed(&self, decoder: &FullDecoder<'_>, instruction: usize, slot: usize, binding: ProducerBinding,
         charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>) -> Result<bool, IrVerifyError> {
         let local_declaration = if let ProducerBinding::ScopedDeclaration(declaration, declared_slot) = binding {
@@ -1727,7 +1736,7 @@ impl ProducerOwner {
                     }
                 }
             }
-            let Some(parent) = self.parents[at - self.range.start] else { return Ok(false) };
+            let Some(parent) = self.parent(at - self.range.start) else { return Ok(false) };
             if let Some(active) = active.as_mut() {
                 if active(parent, at, charge)? { return Ok(true); }
             } else if let Some((conditions, _)) = decoder.checked_branch_conditions_for_child_with(parent, at,
@@ -1783,7 +1792,7 @@ impl ProducerOwner {
                 if self.region_bindings.is_empty() {
                     let local = root.checked_sub(self.range.start).filter(|&local| local < self.range.len())
                         .ok_or_else(|| IrVerifyError::new("producer lexical query belongs to another owner"))?;
-                    let Some(statement) = self.statements[local] else { break 'resolve self.header_binding(store, owner, slot)? };
+                    let Some(statement) = self.statement(local) else { break 'resolve self.header_binding(store, owner, slot)? };
                     if !self.statement_positions.contains_key(&statement) { return Err(IrVerifyError::new("producer lexical anchor is not an owned statement")); }
                     root = statement;
                 }
@@ -1800,7 +1809,7 @@ impl ProducerOwner {
                         }
                         if let Some(previous) = end.checked_sub(1) { break 'resolve Some(declarations[previous].1); }
                     }
-                    let Some(parent) = self.parents[root - self.range.start] else { break 'resolve self.header_binding(store, owner, slot)? };
+                    let Some(parent) = self.parent(root - self.range.start) else { break 'resolve self.header_binding(store, owner, slot)? };
                     if store.tags[parent] != FullTag::StmtGuard
                         && self.declarations.get(&parent).is_some_and(|slots| slots.contains(&slot)) {
                         break 'resolve Some(ProducerBinding::ScopedDeclaration(parent, slot));
@@ -1815,12 +1824,12 @@ impl ProducerOwner {
                     }
                     break;
                 }
-                match self.parents[root - self.range.start] {
+                match self.parent(root - self.range.start) {
                     Some(parent) => root = parent,
                     None => break,
                 }
             }
-            let Some(parent) = self.parents[root - self.range.start] else { break 'resolve self.header_binding(store, owner, slot)? };
+            let Some(parent) = self.parent(root - self.range.start) else { break 'resolve self.header_binding(store, owner, slot)? };
             if self.statement_positions.contains_key(&root)
                 && store.tags[parent] != FullTag::StmtGuard
                 && self.declarations.get(&parent).is_some_and(|slots| slots.contains(&slot))
@@ -2148,7 +2157,16 @@ impl GroundProducerIndex {
         let range = decoder.instruction_range.clone();
         let return_analysis = decoder.share_return_analysis()?;
         work.borrow_mut().charge(range.len() + return_analysis.uncaught_try_roots.len() + return_analysis.loop_transfers.len() + return_analysis.loop_values.as_ref().map_or(0, |values| values.len() + values.values().map(Vec::len).sum::<usize>()) + return_analysis.loop_unit_exits.as_ref().map_or(0, |exits| exits.len()))?;
-        let mut owner = ProducerOwner { prepared_constant_work: decoder.prepared_constant_work.get(), work: Rc::clone(&work), children: vec![IR_NONE; range.len()], siblings: vec![IR_NONE; range.len()], writers: BTreeMap::new(), storage_bindings: rustc_hash::FxHashMap::default(), parents: vec![None; range.len()], statements: vec![None; range.len()], statement_positions: StatementPositions::new(&range), block_declarations: rustc_hash::FxHashMap::default(), lexical_slots: rustc_hash::FxHashMap::default(), inherited_bindings: RefCell::default(), bindings: RefCell::default(), #[cfg(test)] binding_work: Cell::new((0, 0, 0)), #[cfg(test)] census_instruction_visits: 0, block_statements: BTreeMap::new(), block_guards: BTreeMap::new(), block_can_complete: rustc_hash::FxHashMap::default(), typed_calls: Vec::new(), completed_optional_reads: RefCell::default(), completed_union_reads: RefCell::default(), snapshot_predicates: RefCell::default(), immutable_initializers: RefCell::default(), guard_scope_conditions: RefCell::default(), declarations: BTreeMap::new(), following_declarations: BTreeMap::new(), region_bindings: rustc_hash::FxHashMap::default(), pattern_sources: BTreeMap::new(), comprehension_sources: BTreeMap::new(), pipeline_sources: BTreeMap::new(), callback_returns: BTreeMap::new(), pipeline_groups: rustc_hash::FxHashMap::default(), pipeline_stages: BTreeMap::new(), unreachable_roots: BTreeSet::new(), returns: Vec::new(), yield_sites: Vec::new(), return_analysis, range: range.clone() };
+        let proof = decoder.instruction_proof.as_ref()
+            .filter(|_| decoder.borrowed_instruction_parents.is_none()).map(RefCell::borrow);
+        let ancestry = proof.as_deref().and_then(|proof| proof.ancestry(&range));
+        let (parents, statements) = ancestry.map_or_else(
+            || (vec![IR_NONE; range.len()], vec![IR_NONE; range.len()]),
+            |(parents, statements)| (parents.to_vec(), statements.to_vec()),
+        );
+        let reused_ancestry = ancestry.is_some();
+        drop(proof);
+        let mut owner = ProducerOwner { prepared_constant_work: decoder.prepared_constant_work.get(), work: Rc::clone(&work), children: vec![IR_NONE; range.len()], siblings: vec![IR_NONE; range.len()], writers: BTreeMap::new(), storage_bindings: rustc_hash::FxHashMap::default(), parents, statements, statement_positions: StatementPositions::new(&range), block_declarations: rustc_hash::FxHashMap::default(), lexical_slots: rustc_hash::FxHashMap::default(), inherited_bindings: RefCell::default(), bindings: RefCell::default(), #[cfg(test)] binding_work: Cell::new((0, 0, 0)), #[cfg(test)] census_instruction_visits: 0, block_statements: BTreeMap::new(), block_guards: BTreeMap::new(), block_can_complete: rustc_hash::FxHashMap::default(), typed_calls: Vec::new(), completed_optional_reads: RefCell::default(), completed_union_reads: RefCell::default(), snapshot_predicates: RefCell::default(), immutable_initializers: RefCell::default(), guard_scope_conditions: RefCell::default(), declarations: BTreeMap::new(), following_declarations: BTreeMap::new(), region_bindings: rustc_hash::FxHashMap::default(), pattern_sources: BTreeMap::new(), comprehension_sources: BTreeMap::new(), pipeline_sources: BTreeMap::new(), callback_returns: BTreeMap::new(), pipeline_groups: rustc_hash::FxHashMap::default(), pipeline_stages: BTreeMap::new(), unreachable_roots: BTreeSet::new(), returns: Vec::new(), yield_sites: Vec::new(), return_analysis, range: range.clone() };
         let mut roots = Vec::new();
         let mut slot_reads = Vec::new();
         let mut pattern_instructions = Vec::new();
@@ -2181,13 +2199,32 @@ impl GroundProducerIndex {
                 let schema::ExprView::Param(slot) = *decoder.expression_view_ref(instruction)? else { unreachable!() };
                 slot_reads.push((instruction, slot));
             }
-            owner.parents[instruction - range.start] = decoder.instruction_parent_of(instruction)?;
-            owner.statements[instruction - range.start] = decoder.instruction_statement_of(instruction)?;
-            if let Some(parent) = owner.parents[instruction - range.start] {
-                let parent = parent.checked_sub(range.start).filter(|index| *index < range.len()).ok_or_else(|| IrVerifyError::new("ground producer parent belongs to another owner"))?;
-                owner.siblings[instruction - range.start] = owner.children[parent];
+            let local = instruction - range.start;
+            if !reused_ancestry {
+                let parent = decoder.instruction_parent_of(instruction)?;
+                let statement = decoder.instruction_statement_of(instruction)?;
+                if let Some(parent) = parent {
+                    let offset = parent.checked_sub(range.start).filter(|offset| *offset < range.len())
+                        .ok_or_else(|| IrVerifyError::new("ground producer parent belongs to another owner"))?;
+                    owner.parents[local] = offset as u32;
+                }
+                if let Some(statement) = statement {
+                    let offset = statement.checked_sub(range.start).filter(|offset| *offset < range.len())
+                        .ok_or_else(|| IrVerifyError::new("instruction statement context escapes its owner range"))?;
+                    owner.statements[local] = offset as u32;
+                }
+            } else if cfg!(any(test, debug_assertions)) {
+                assert_eq!(decoder.instruction_parent_of(instruction), Ok(owner.parent(local)));
+                assert_eq!(decoder.instruction_statement_of(instruction), Ok(owner.statement(local)));
+            }
+            let parent = owner.parents[local];
+            if parent == IR_NONE {
+                roots.push(instruction);
+            } else {
+                let parent = parent as usize;
+                owner.siblings[local] = owner.children[parent];
                 owner.children[parent] = instruction as u32;
-            } else { roots.push(instruction); }
+            }
             if kind == schema::InstructionKind::Stmt
                 && !matches!(tag, FullTag::StmtAssign | FullTag::StmtAssignInt | FullTag::StmtAssignBool | FullTag::StmtAssignField | FullTag::StmtAssignFieldInt | FullTag::StmtAssignPath | FullTag::StmtDefaultParameter | FullTag::StmtScanBytes)
             {
@@ -2580,7 +2617,7 @@ impl GroundProducerIndex {
     pub(in crate::runtime::eval::indexed::full) fn census_matches_depth_first(&self, decoder: &FullDecoder<'_>) -> Result<bool, IrVerifyError> {
         let owner = &self.owners[&decoder.owner];
         assert!(owner.unreachable_roots.is_empty() && owner.pipeline_sources.is_empty());
-        let mut pending = owner.range.clone().filter(|&instruction| owner.parents[instruction - owner.range.start].is_none()).collect::<Vec<_>>();
+        let mut pending = owner.range.clone().filter(|&instruction| owner.parents[instruction - owner.range.start] == IR_NONE).collect::<Vec<_>>();
         let mut statements = BTreeSet::new();
         let mut writers = BTreeMap::<ProducerBinding, BTreeSet<usize>>::new();
         let mut returns = BTreeSet::new();
@@ -2637,7 +2674,7 @@ impl GroundProducerIndex {
                 size_of::<(u32, ProducerOwner)>()
                     + owner.storage_bindings.len() * size_of::<(ProducerBinding, StorageBinding)>()
                     + owner.children.capacity() * size_of::<u32>() + owner.siblings.capacity() * size_of::<u32>()
-                    + owner.parents.capacity() * size_of::<Option<usize>>() + owner.statements.capacity() * size_of::<Option<usize>>() + owner.returns.capacity() * size_of::<usize>()
+                    + (owner.parents.capacity() + owner.statements.capacity()) * size_of::<u32>() + owner.returns.capacity() * size_of::<usize>()
                     + owner.statement_positions.dense.capacity() * size_of::<Option<(usize, usize)>>() + owner.statement_positions.foreign.len() * size_of::<(usize, (usize, usize))>()
                     + owner.snapshot_predicates.borrow().values().map(|paths| size_of::<((usize, usize, usize, usize, bool, bool, ProducerBinding), Vec<Vec<Name>>)>() + paths.capacity() * size_of::<Vec<Name>>() + paths.iter().map(|path| path.capacity() * size_of::<Name>()).sum::<usize>()).sum::<usize>()
                     + owner.immutable_initializers.borrow().values().map(|values| size_of::<(ImmutableInitializerQuery, Vec<(Vec<Name>, (usize, bool))>)>() + values.capacity() * size_of::<(Vec<Name>, (usize, bool))>() + values.iter().map(|(path, _)| path.capacity() * size_of::<Name>()).sum::<usize>()).sum::<usize>()
@@ -3481,7 +3518,9 @@ impl<'a> ProducerProof<'a> {
         super::super::verify_effects::require_callable(decoder, index.scheme_scopes(self.store)?, &mut self.budget, instruction, effects, pure, |at| {
             let owner = index.owners.get(&decoder.owner).ok_or_else(|| IrVerifyError::new("callable effect proof has no executable owner"))?;
             let offset = at.checked_sub(owner.range.start).ok_or_else(|| IrVerifyError::new("callable effect proof leaves its owner"))?;
-            owner.parents.get(offset).copied().ok_or_else(|| IrVerifyError::new("callable effect proof parent is out of bounds"))
+            owner.parents.get(offset).copied()
+                .map(|parent| super::super::in_place::instruction_from_offset(owner.range.start, parent))
+                .ok_or_else(|| IrVerifyError::new("callable effect proof parent is out of bounds"))
         })
     }
 
@@ -7143,8 +7182,8 @@ impl<'a> ProducerProof<'a> {
             let source = owner.pattern_sources.get(&identity)
                 .ok_or_else(|| IrVerifyError::new("error transfer binding has no authenticated pattern source"))?;
             if source.source != binding.source || source.pattern != binding.pattern || !source.preceding.is_empty()
-                || owner.parents[binding.source - owner.range.start] != Some(binding.instruction)
-                || owner.parents[binding.result - owner.range.start] != Some(binding.instruction)
+                || owner.parent(binding.source - owner.range.start) != Some(binding.instruction)
+                || owner.parent(binding.result - owner.range.start) != Some(binding.instruction)
                 || owner.region_bindings.get(&(binding.result, binding.slot)) != Some(&identity)
                 || owner.writers.get(&identity).is_some_and(|writers| !writers.is_empty())
                 || owner.storage_bindings.contains_key(&identity)
@@ -7160,7 +7199,7 @@ impl<'a> ProducerProof<'a> {
         self.expression(decoder.owner, value, Arc::clone(&error), false);
         if let Some(cause) = cause { self.expression(decoder.owner, cause, Arc::new(Type::Error), false); }
         let mut child = instruction;
-        while let Some(parent) = self.index.owners[&decoder.owner].parents[child - decoder.instruction_range.start] {
+        while let Some(parent) = self.index.owners[&decoder.owner].parent(child - decoder.instruction_range.start) {
             self.budget.charge(1)?;
             if super::super::verify_effects::captures_child_error(decoder, parent, child)? { return Ok(Some(error)); }
             child = parent;
@@ -7617,7 +7656,7 @@ impl<'a> ProducerProof<'a> {
         let owner = &self.index.owners[&decoder.owner];
         let Some(source) = owner.pattern_sources.get(&binding) else { return Ok(None) };
         if source.source != value.raw() as usize || source.pattern != pattern.raw() || !source.preceding.is_empty()
-            || owner.parents[body.raw() as usize - owner.range.start] != Some(instruction)
+            || owner.parent(body.raw() as usize - owner.range.start) != Some(instruction)
             || owner.writers.get(&binding).is_some_and(|writers| !writers.is_empty())
             || matches!(owner.header_binding(self.store, decoder.owner, slot)?, Some(ProducerBinding::HeaderParameter(_) | ProducerBinding::HeaderCapture(_)))
         { return Ok(None); }
@@ -7650,7 +7689,7 @@ impl<'a> ProducerProof<'a> {
                 match binding {
                     ProducerBinding::ScopedDeclaration(result, _) => {
                         let owner = &self.index.owners[&decoder.owner];
-                        match owner.parents[result - owner.range.start] {
+                        match owner.parent(result - owner.range.start) {
                             Some(parent) => self.contextual_match_binding(decoder, parent)?.filter(|(actual, _)| *actual == binding).map(|(_, source)| source),
                             None => None,
                         }
@@ -7898,7 +7937,7 @@ impl<'a> ProducerProof<'a> {
                 argument = value.raw() as usize;
                 continue;
             }
-            let Some(parent) = owner.parents[result - owner.range.start] else { return Ok(false); };
+            let Some(parent) = owner.parent(result - owner.range.start) else { return Ok(false); };
             let Some((source_binding, source)) = self.checked_match_binding(decoder, parent)? else { return Ok(false); };
             if source_binding != binding { return Ok(false); }
             argument = source;
@@ -8258,7 +8297,7 @@ impl<'a> ProducerProof<'a> {
         let binding = self.binding(decoder.owner, argument, slot)?;
         let ProducerBinding::ScopedDeclaration(result, _) = binding else { return Ok(None) };
         let owner = &self.index.owners[&decoder.owner];
-        let Some(parent) = owner.parents[result - owner.range.start] else { return Ok(None) };
+        let Some(parent) = owner.parent(result - owner.range.start) else { return Ok(None) };
         if self.store.tags[parent] != FullTag::ExprMatch { return Ok(None); }
         let schema::ExprView::MatchExpr { value, .. } = decoder.expression_view(parent)? else { return Ok(None) };
         if !decoder.is_empty_map_module_call(value.raw() as usize)? { return Ok(None); }
