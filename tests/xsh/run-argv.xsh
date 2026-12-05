@@ -39,17 +39,29 @@ test test_spliced_target_matches_a_written_command {
   assert spliced == written
 }
 
-# A shell given no operands after its script reports its own argv[0] as $0.
+# Busybox, Alpine's /bin/sh, selects its applet from argv[0], so the probe is xsh reading its own argv[0] from the process table.
+proc argv0_probe(ctx: TestContext) [fs, error] -> Result[Path] {
+  test.temp_file(ctx, name: "argv0-probe.xsh", contents: bytes.from_text(r"""proc main(...argv: List[Str]) [fs, io, process, error] {
+  if argv.len() > 0 and argv[0] == "--stdin" { io.write_stdout(io.stdin_text()?) }
+  io.write_stdout((process.threads(process.current_pid()?)? |> collect())[0].argv0)
+  if argv.len() > 0 and argv[0] != "--stdin" {
+    io.flush_stdout()?
+    Path(argv[0]).write("")?
+  }
+}
+"""))
+}
+
 test test_run_forms_give_the_child_the_written_target_as_argv0 { |ctx|
   let bin = test.temp_dir(ctx, name: "run-argv0")?
-  fp"{bin}/argv0-probe".symlink(to: p"/bin/sh")
-  let show = "printf %s \"$0\""
-  let argv = ["argv0-probe", "-c", show]
+  fp"{bin}/argv0-probe".symlink(to: ctx.xsh_bin)
+  let probe = argv0_probe(ctx)?
+  let argv = ["argv0-probe"]
   env ({PATH: f"{bin}:/usr/bin:/bin"}) {
-    let written = run.text argv0-probe -c $show
-    let spliced = run.text @argv
-    let captured = run.capture --text argv0-probe -c $show
-    let piped = run.text argv0-probe -c $show | run cat
+    let written = run.text argv0-probe $probe
+    let spliced = run.text @argv $probe
+    let captured = run.capture --text argv0-probe $probe
+    let piped = run.text argv0-probe $probe | run cat
     assert written == "argv0-probe"
     assert spliced == "argv0-probe"
     assert captured.stdout == "argv0-probe"
