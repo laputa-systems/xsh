@@ -625,7 +625,7 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     Type::Stream(Box::new(Type::BuiltinParameter(
                         BuiltinTypeParameter::Element,
                     ))),
-                    false,
+                    true,
                     RuntimeOp::ListToQueue,
                 ),
                 method(
@@ -689,7 +689,7 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                         Type::BuiltinParameter(BuiltinTypeParameter::Element),
                     )],
                     Type::Unit,
-                    false,
+                    true,
                     RuntimeOp::StreamPush,
                 ),
             ]),
