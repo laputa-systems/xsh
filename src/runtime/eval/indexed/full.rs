@@ -23675,6 +23675,12 @@ fn stage_view_decoder(store: &FullStore) -> FullDecoder<'_> {
 }
 
 #[cfg(test)]
+fn owned_field_symbol(program: &FullProgram, spelling: &str) -> u32 {
+    program.symbol_owner().with_current(|| Name::lookup_owned(spelling))
+        .expect("the program owns the field spelling").symbol().raw()
+}
+
+#[cfg(test)]
 fn function_view_decoder(store: &FullStore, function: usize) -> FullDecoder<'_> {
     let mut decoder = stage_view_decoder(store);
     decoder.owner = IrFunctionId::new(function).unwrap().raw();
@@ -28810,11 +28816,13 @@ assert whole_label == "whole"
             let mut forged_proc = without_contexts.clone();
             forged_proc.store.data[value.raw() as usize] = program.store.data[wrong_kind];
             FullVerifier::verify(&forged_proc).expect_err("a replacement Proc cannot enter Pure callable storage");
-            let label = scheme_fixture_string(&program, "label");
+            let label = owned_field_symbol(&program, "label");
             let mut forged_path = without_contexts.clone();
             let words = forged_path.store.data[assignment].range().bounds(forged_path.store.extra.len()).unwrap();
             forged_path.store.extra[words.start + 1] = label;
-            FullVerifier::verify(&forged_path).expect_err("partial writers must project their target from the actual storage root");
+            assert!(matches!(function_view_decoder(&forged_path.store, writer).statement_view(assignment).unwrap(),
+                schema::StmtView::AssignField { field, .. } if field == "label"));
+            assert_eq!(FullVerifier::verify(&forged_path).unwrap_err().message, "ground producer value disagrees with its checked contract");
             let read = scheme_fixture_root_function(&program, "read_scale");
             let decoder = function_view_decoder(&program.store, read);
             let call = program.store.function_instruction_range(read).unwrap().find(|&instruction| program.store.tags[instruction] == FullTag::ExprTypedCall).unwrap();
@@ -28823,7 +28831,9 @@ assert whole_label == "whole"
             let mut forged_callee = without_contexts.clone();
             let words = forged_callee.store.data[callee.raw() as usize].range().bounds(forged_callee.store.extra.len()).unwrap();
             forged_callee.store.extra[words.start + 1] = label;
-            FullVerifier::verify(&forged_callee).expect_err("call sites must authenticate the actual projected callable");
+            assert!(matches!(function_view_decoder(&forged_callee.store, read).expression_view(callee.raw() as usize).unwrap(),
+                schema::ExprView::Field { name, .. } if name == "label"));
+            assert_eq!(FullVerifier::verify(&forged_callee).unwrap_err().message, "checked field fact disagrees with its structural receiver");
         });
     }
 
@@ -35628,10 +35638,12 @@ assert nullable_name == null
             .find(|instruction| program.store.tags[*instruction] == FullTag::ExprField)
             .expect("name_of body contains its required projection");
         let mut missing_projection = program.clone();
-        let field_name = scheme_fixture_string(&program, "version");
+        let field_name = owned_field_symbol(&program, "version");
         let payload_start = missing_projection.store.data[projection_instruction].lhs as usize;
         missing_projection.store.extra[payload_start + 1] = field_name;
-        assert!(FullVerifier::verify(&missing_projection).is_err());
+        assert!(matches!(function_view_decoder(&missing_projection.store, name_of).expression_view(projection_instruction).unwrap(),
+            schema::ExprView::Field { name, .. } if name == "version"));
+        assert_eq!(FullVerifier::verify(&missing_projection).unwrap_err().message, "generic field site disagrees with its sealed operation");
 
         let name_of_scheme = match program.store.functions[name_of].contract {
             FullCallableContract::Scheme(scheme_id) => scheme_id,

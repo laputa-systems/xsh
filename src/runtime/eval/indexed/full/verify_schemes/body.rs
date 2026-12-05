@@ -3845,9 +3845,10 @@ test imported_declarations {
             let schema::ExprView::Field { base, .. } = decoder.expression_view(field).unwrap() else { unreachable!() };
             let field_words = program.store.data[field].range().bounds(program.store.extra.len()).unwrap();
             let mut wrong_export = program.clone();
-            let pair = (1..=program.store.strings.len() as u32).find(|id| program.store.string(*id).unwrap() == "pair").unwrap();
-            wrong_export.store.extra[field_words.start + 1] = pair;
-            assert!(FullVerifier::verify(&wrong_export).is_err());
+            wrong_export.store.extra[field_words.start + 1] = super::super::super::owned_field_symbol(&program, "pair");
+            assert!(matches!(super::super::decoder_for_function(&wrong_export.store, owner).unwrap().expression_view(field).unwrap(),
+                schema::ExprView::Field { name, .. } if name == "pair"));
+            assert_eq!(FullVerifier::verify(&wrong_export).unwrap_err().message, "scheme callable relationship disagrees with its exact physical producers");
             let base_words = program.store.data[base.raw() as usize].range().bounds(program.store.extra.len()).unwrap();
             let mut wrong_receiver = program.clone();
             wrong_receiver.store.extra[base_words.start] = 0;

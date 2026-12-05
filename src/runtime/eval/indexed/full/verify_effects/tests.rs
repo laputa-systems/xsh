@@ -2455,11 +2455,13 @@ proc apply(plugin: Calculator, value: Int, wrong: Str) [] -> Int { let _ = wrong
         let error = FullVerifier::verify(&nonmodule).unwrap_err();
         assert!(error.message.contains("unknown effect contract"), "{error:?}");
         let words = program.store.data[callee].range().bounds(program.store.extra.len()).unwrap();
-        let name = program.store.strings.iter().position(|range| program.store.string_bytes[range.bounds(program.store.string_bytes.len()).unwrap()] == *b"wrong").unwrap();
+        assert!(matches!(decoder.expression_view(callee).unwrap(), schema::ExprView::Field { name, .. } if name == "add"));
         let mut wrong_result = program.clone();
-        wrong_result.store.extra[words.start + 1] = IrStringId::new(name).unwrap().raw();
+        wrong_result.store.extra[words.start + 1] = owned_field_symbol(&program, "wrong");
+        assert!(matches!(function_view_decoder(&wrong_result.store, owner).expression_view(callee).unwrap(),
+            schema::ExprView::Field { name, .. } if name == "wrong"));
         let error = FullVerifier::verify(&wrong_result).unwrap_err();
-        assert!(error.message.contains("ground producer value disagrees"), "{error:?}");
+        assert_eq!(error.message, "ground producer value disagrees with its checked contract");
     });
 }
 
@@ -4375,10 +4377,12 @@ proc wait_ready(plugin: Service, value: Int, plain: Str) [env, error] -> Result[
             let mut wrong_receiver = program.clone();
             wrong_receiver.store.extra[program.store.data[base.raw() as usize].range().start as usize] = 2;
             assert!(FullVerifier::verify(&wrong_receiver).is_err());
-            let wrong_name = program.store.strings.iter().position(|range| program.store.string_bytes[range.bounds(program.store.string_bytes.len()).unwrap()] == *b"wrong").unwrap();
+            assert!(matches!(decoder.expression_view(callee).unwrap(), schema::ExprView::Field { name, .. } if name == "ready"));
             let mut wrong_target = program.clone();
-            wrong_target.store.extra[program.store.data[callee].range().start as usize + 1] = IrStringId::new(wrong_name).unwrap().raw();
-            assert!(FullVerifier::verify(&wrong_target).is_err());
+            wrong_target.store.extra[program.store.data[callee].range().start as usize + 1] = owned_field_symbol(&program, "wrong");
+            assert!(matches!(function_view_decoder(&wrong_target.store, owner).expression_view(callee).unwrap(),
+                schema::ExprView::Field { name, .. } if name == "wrong"));
+            assert_eq!(FullVerifier::verify(&wrong_target).unwrap_err().message, "condition producer disagrees with its control role");
             let error = FullVerifier::verify(&without_effect(&program, owner, Effect::Env)).unwrap_err();
             assert!(error.message.contains("requires effect env"), "{error:?}");
         }

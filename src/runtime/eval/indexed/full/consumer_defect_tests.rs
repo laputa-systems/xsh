@@ -89,13 +89,14 @@ fn narrowed_enum_field_read_needs_its_dominating_null_test() {
     let owner = function_index(&program, "classify");
     let tested = instruction_with_tag(&program, owner, FullTag::ExprField, 0);
     let words = program.store.data[tested].range().bounds(program.store.extra.len()).unwrap();
-    let ordering = program.store.extra[words.start + 1];
-    let previous = (0..program.store.extra.len() as u32)
-        .find(|&id| program.store.string(id).ok() == Some("previous"))
-        .expect("the fixture reads the previous field elsewhere");
-    assert_eq!(program.store.string(ordering).unwrap(), "ordering");
+    assert!(matches!(function_view_decoder(&program.store, owner).expression_view(tested).unwrap(),
+        schema::ExprView::Field { name, .. } if name == "ordering"));
+    let previous = owned_field_symbol(&program, "previous");
+    assert_ne!(program.store.extra[words.start + 1], previous);
     let mut forged = program.clone();
     forged.store.extra[words.start + 1] = previous;
+    assert!(matches!(function_view_decoder(&forged.store, owner).expression_view(tested).unwrap(),
+        schema::ExprView::Field { name, .. } if name == "previous"));
     assert_eq!(
         FullVerifier::verify(&forged).unwrap_err().message,
         "ground producer value disagrees with its checked contract",

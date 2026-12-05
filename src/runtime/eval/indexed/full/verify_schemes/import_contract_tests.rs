@@ -2,6 +2,10 @@ use crate::sema::types::Composite;
 use super::super::*;
 use crate::sema::check::Checker;
 
+fn field_view(program: &FullProgram, instruction: usize) -> schema::ExprView<'_> {
+    stage_view_decoder(&program.store).expression_view(instruction).unwrap()
+}
+
 fn module_fixture(entry_source: &str, module_source: &str) -> FullProgram {
     module_graph_fixture(entry_source, &[("model", module_source)])
 }
@@ -54,17 +58,16 @@ fn imported_generic_callable_storage_authenticates_selected_export() {
     program.store.in_place.take();
     FullVerifier::verify(&program).unwrap();
     execute_both_routes(program.clone());
-    let identity = (1..=program.store.strings.len() as u32)
-        .find(|&raw| program.store.string(raw).unwrap() == "identity").unwrap();
-    let invert = (1..=program.store.strings.len() as u32)
-        .find(|&raw| program.store.string(raw).unwrap() == "invert").unwrap();
-    let field = program.store.tags.iter().enumerate().find_map(|(instruction, tag)| {
+    let identity = owned_field_symbol(&program, "identity");
+    let invert = owned_field_symbol(&program, "invert");
+    let (instruction, field) = program.store.tags.iter().enumerate().find_map(|(instruction, tag)| {
         if *tag != FullTag::ExprField { return None; }
         let words = program.store.data[instruction].range().bounds(program.store.extra.len()).unwrap();
-        (program.store.extra[words.start + 1] == identity).then_some(words.start + 1)
+        (program.store.extra[words.start + 1] == identity).then_some((instruction, words.start + 1))
     }).unwrap();
     program.store.extra[field] = invert;
-    assert!(FullVerifier::verify(&program).is_err());
+    assert!(matches!(field_view(&program, instruction), schema::ExprView::Field { name, .. } if name == "invert"));
+    assert_eq!(FullVerifier::verify(&program).unwrap_err().message, "materialized callable has no immutable function reference source");
 }
 
 #[test]
@@ -187,14 +190,15 @@ fn imported_module_storage_rejects_forged_member_context() {
         "##! Module storage fixture.\n## The count.\nexport let marker: Int = 7\n## The text.\nexport let text: Str = \"wrong\"\n",
     );
     FullVerifier::verify(&program).unwrap();
-    let marker = (1..=program.store.strings.len() as u32).find(|raw| program.store.string(*raw).unwrap() == "marker").unwrap();
-    let text = (1..=program.store.strings.len() as u32).find(|raw| program.store.string(*raw).unwrap() == "text").unwrap();
+    let marker = owned_field_symbol(&program, "marker");
+    let text = owned_field_symbol(&program, "text");
     let (instruction, field) = program.store.tags.iter().enumerate().find_map(|(instruction, tag)| {
         if *tag != FullTag::ExprField { return None; }
         let words = program.store.data[instruction].range().bounds(program.store.extra.len()).unwrap();
         (program.store.extra[words.start + 1] == marker).then_some((instruction, words.start + 1))
     }).unwrap();
     program.store.extra[field] = text;
+    assert!(matches!(field_view(&program, instruction), schema::ExprView::Field { name, .. } if name == "text"));
     let owner = (0..program.store.functions.len()).find(|index| program.store.function_instruction_range(*index).unwrap().contains(&instruction)).unwrap();
     let int = SemanticPoolBuilder::default().intern_type(&mut program.store.semantic, &Type::Int).unwrap();
     program.store.checked_expr_types.retain(|fact| fact.instruction != instruction as u32);
