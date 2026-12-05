@@ -104,11 +104,11 @@ test test_integer_callback_failures_keep_their_diagnostics { |ctx|
   assert ! reduce_overflow.success, reduce_overflow.stdout
   assert "integer-overflow" in reduce_overflow.stderr
 
-  let reduce_total = test.run_script(
+  let reduce_total = test.expect(
     ctx,
     "let total = range(1000) |> reduce(0) { |acc, i| acc + i * 2 }\nprint $total\n",
+    status: 0,
   )?
-  assert reduce_total.success, reduce_total.stderr
   assert reduce_total.stdout == "999000\n", reduce_total.stdout
 }
 
