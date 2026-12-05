@@ -1,4 +1,4 @@
-type ExecutionStats = {alloc_bytes: Int}
+type ExecutionStats = {alloc_bytes: Int, peak_bytes: Int}
 type RuntimeReport = {execution: ExecutionStats}
 type LoopBody = {name: Str, body: Str}
 type LoopCost = {bytes: Int, output: Str}
@@ -281,4 +281,34 @@ var xs: List[Int] = []
 for i in range(SIZE) { xs += [i] }
 print ${xs.len()}
 """)
+}
+
+proc check_small_published_views(ctx: TestContext, kind: Str, chunk: Str, selection: Str) [fs, process, error] {
+  let dir = test.temp_dir(ctx, name: "slice-retention")?
+  let script = fp"{dir}/headers.xsh"
+  script.write(r"""var headers: List[KIND] = []
+for i in range(300) {
+  let chunk = CHUNK
+  headers += [SELECTION]
+}
+assert headers.len() == 300
+for header in headers { assert header == EXPECTED }
+""".replace("KIND", with: kind).replace("CHUNK", with: chunk).replace("SELECTION", with: selection).replace("EXPECTED", with: chunk.replace("1048576", with: "16")))
+  let report = fp"{dir}/stats.json"
+  let result = run.capture --text "xsht" "runtime-stats" "--json" $report $script
+  assert result.status.exited_with(0), result.stderr
+  let peak = json.decode(report.read_text()?)?.require(RuntimeReport)?.execution.peak_bytes
+  assert peak < 8 * 1048576, f"300 sixteen-byte selections kept {peak} bytes live"
+}
+
+test test_published_byte_method_headers_release_backing { |ctx|
+  check_small_published_views(ctx, "Bytes", "bytes.zero(1048576)?", "chunk.slice(0, 16)")
+}
+
+test test_published_byte_bracket_headers_release_backing { |ctx|
+  check_small_published_views(ctx, "Bytes", "bytes.zero(1048576)?", "chunk[0..16]")
+}
+
+test test_published_text_headers_release_backing { |ctx|
+  check_small_published_views(ctx, "Str", "bytes.zero(1048576)?.utf8()?", "chunk[0..16]")
 }

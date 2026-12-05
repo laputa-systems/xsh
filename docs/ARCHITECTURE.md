@@ -1549,6 +1549,10 @@ copy-on-write. The prefix already belongs to the binding's scope. Only the
 suffix needs a resource transfer. When callbacks require an external lease in
 the frame and an internal namespace edge in the store, the two lists each
 receive their own suffix. Only incoming callbacks add namespace edges.
+Publication detaches a byte or string view when its backing is at least
+64 KiB and its selected bytes occupy at most one eighth of the backing.
+Each byte copied can then release at least seven bytes of unused storage.
+Nested values follow the same rule. Reads share the published value.
 Contexts, hooks, tracing and concurrent worker restrictions retain their
 ordinary assignment checks.
 
@@ -1562,9 +1566,8 @@ A persistent failure for the same slot is reported once. A later successful
 refresh clears its failure state. Root assignments update slot and store together.
 
 Publication converts compact statistics records in place, including those
-nested inside containers. Byte and string slices keep their backing storage
-and offsets when the range fits the lowered view. Larger offsets use the
-ordinary owned value. Converting one field preserves its siblings. A record crossing
+nested inside containers. Views that exceed the lowered offset range also
+use the ordinary owned value. Converting one field preserves its siblings. A record crossing
 between executable programs owns its dynamic field spellings so releasing the
 source module cannot rename a field in a retained value.
 

@@ -1349,22 +1349,36 @@ pub(super) fn lowered_value_from_runtime_any(value: &Value) -> Option<LoweredVal
     }
 }
 
-fn contains_compact_stats(value: &LoweredValue) -> bool {
+fn detach_published_view(backing: usize, selected: usize) -> bool {
+    const MIN_BACKING: usize = 64 * 1024;
+    const MIN_RATIO: usize = 8;
+    backing >= MIN_BACKING && selected <= backing / MIN_RATIO
+}
+
+fn needs_binding_normalization(value: &LoweredValue) -> bool {
     match value {
+        LoweredValue::StrView(view) => detach_published_view(view.text.len(), view.end() - view.start()),
+        LoweredValue::BytesView(view) => detach_published_view(view.bytes.len(), view.end() - view.start()),
         LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_) => true,
-        LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(contains_compact_stats),
-        LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| contains_compact_stats(value)),
-        LoweredValue::Map(fields) => fields.values().any(contains_compact_stats),
-        LoweredValue::List(items) => items.iter().any(contains_compact_stats),
-        LoweredValue::SharedList(items) => items.iter().any(contains_compact_stats),
-        LoweredValue::Tag(tag) => tag.fields.iter().any(contains_compact_stats),
-        LoweredValue::ResultOk(item) => contains_compact_stats(item),
+        LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(needs_binding_normalization),
+        LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| needs_binding_normalization(value)),
+        LoweredValue::Map(fields) => fields.values().any(needs_binding_normalization),
+        LoweredValue::List(items) => items.iter().any(needs_binding_normalization),
+        LoweredValue::SharedList(items) => items.iter().any(needs_binding_normalization),
+        LoweredValue::Tag(tag) => tag.fields.iter().any(needs_binding_normalization),
+        LoweredValue::ResultOk(item) => needs_binding_normalization(item),
         _ => false,
     }
 }
 
 pub(super) fn normalize_binding_item(value: &mut LoweredValue) {
     match value {
+        LoweredValue::StrView(view) if detach_published_view(view.text.len(), view.end() - view.start()) => {
+            *value = LoweredValue::Str(Arc::from(view.as_str()));
+        }
+        LoweredValue::BytesView(view) if detach_published_view(view.bytes.len(), view.end() - view.start()) => {
+            *value = LoweredValue::Bytes(Arc::from(view.as_slice()));
+        }
         LoweredValue::Stats { blanks, code, comments } => {
             *value = LoweredValue::RecordVec(Arc::new(
                 super::lowered_inline_stats_to_record_vec(*blanks, *code, *comments),
@@ -1376,7 +1390,7 @@ pub(super) fn normalize_binding_item(value: &mut LoweredValue) {
                 stats.blanks, std::mem::take(&mut stats.blobs), stats.code, stats.comments,
             )));
         }
-        value if contains_compact_stats(value) => {
+        value if needs_binding_normalization(value) => {
             value.visit_children_mut(&mut normalize_binding_item, &mut |_| {});
         }
         _ => {}
