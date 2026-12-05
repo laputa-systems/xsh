@@ -162,3 +162,82 @@ test test_list_append_reads_a_large_right_side_before_replacing_the_list {
   assert items[20] == 0
   assert items[79] == 19
 }
+
+test test_list_append_that_escapes_a_context_scope_keeps_the_local_list { |ctx|
+  for append in [
+    "items = items.push(live)",
+    "items = items.extend([live])",
+    "items = items + [live]",
+    "items += [live]",
+    "groups = groups.push(\"live\", live)",
+  ] {
+    let output = test.expect(
+      ctx,
+      r"""stream rows() [] -> Stream[Int] { yield 1 }
+proc local() [env, error, io] {
+  var items: List[Any] = []
+  var groups: Map[List[Any]] = {}
+  defer { print f"defer {items.len()} {groups.keys().len()}" }
+  var index = 0
+  while index < 40 {
+    items = items.push(index)
+    groups = groups.push(f"{index}", index)
+    index += 1
+  }
+  let ignored = env ({XSH_LIST_APPEND_SCOPE: "inner"}) {
+    let live: Any = rows()
+    """ + append + r"""
+    7
+  }
+}
+local()
+""",
+      status: 3,
+      stderr: ["context-scope-escape"],
+    )?
+    assert output.stdout == "defer 40 40\n", f"{append}: {output.stdout}"
+  }
+}
+
+test test_list_append_inside_a_context_scope_keeps_appending_to_its_own_list {
+  let counts = env ({XSH_LIST_APPEND_SCOPE: "inner"}) {
+    var inner: List[Int] = []
+    var index = 0
+    while index < 40 {
+      inner = inner.push(index)
+      inner = inner + [index]
+      index += 1
+    }
+    [inner.len(), inner.get(79)?]
+  }?
+  assert counts == [80, 39]
+}
+
+test test_list_append_rejected_in_a_par_map_callback_keeps_the_captured_list { |ctx|
+  for append in [
+    "items = items.push(value)",
+    "items = items.extend([value])",
+    "items = items + [value]",
+    "items += [value]",
+  ] {
+    let output = test.expect(
+      ctx,
+      r"""var items: List[Int] = []
+defer { print f"defer {items.len()}" }
+var index = 0
+while index < 40 {
+  items = items.push(index)
+  index += 1
+}
+proc add(value: Int) -> Int {
+  """ + append + r"""
+  return value
+}
+let ignored = [1] |> par-map(jobs: 1) { |item| add(item) }
+""",
+      status: 3,
+      stderr: ["par-map-captured-write"],
+    )?
+    assert output.stdout == "defer 40\n", f"{append}: {output.stdout}"
+  }
+}

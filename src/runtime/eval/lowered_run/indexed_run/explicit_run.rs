@@ -6925,8 +6925,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             && self.evaluator.call_stack.len() < MAX_CALL_DEPTH
     }
 
-    fn root_slot_take_blocked(&self, index: usize, slot: usize) -> bool {
-        self.evaluator.indexed_root_binds(&self.calls[index].slots, slot) && self.root_slot_take_unsafe(index)
+    fn slot_take_blocked(&self, index: usize, slot: usize, span: Span) -> bool {
+        if self.evaluator.indexed_root_binds(&self.calls[index].slots, slot) {
+            self.root_slot_take_unsafe(index)
+        } else {
+            self.slot_store_may_fail(index, slot, span)
+        }
+    }
+
+    fn slot_store_may_fail(&self, index: usize, slot: usize, span: Span) -> bool {
+        Self::check_par_map_assignment(self.evaluator, &self.calls[index].execution, slot, span).is_err()
+            || self.slot_outlives_context_scope(index, slot)
     }
 
     fn root_slot_take_unsafe(&self, index: usize) -> bool {
@@ -6948,8 +6957,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if !matches!(
             self.calls[index].slots.get(slot),
             Some(LoweredValue::List(_) | LoweredValue::SharedList(_))
-        ) || self.root_slot_take_blocked(index, slot)
-        {
+        ) {
             return Ok(None);
         }
         let (tag, payload) = indexed_value(execution.instruction_id(value), span)?;
@@ -6961,7 +6969,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         else {
             return Ok(None);
         };
-        if op != BinaryOp::Add || indexed_slot_read(execution, left.raw(), span)? != Some(slot) {
+        if op != BinaryOp::Add
+            || indexed_slot_read(execution, left.raw(), span)? != Some(slot)
+            || self.slot_take_blocked(index, slot, span)
+        {
             return Ok(None);
         }
         super::lowered_freeze_large_slot_list(&mut self.calls[index].slots[slot]);
@@ -7611,9 +7622,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     FrameContinuation::Assign(state) if op == BinaryOp::Add
                         && state.op == AssignOp::Set
                         && state.check.is_none()
-                        && !self.root_slot_take_blocked(index, state.slot)
                         && indexed_slot_read(execution, left.raw(), value_span)?
-                            == Some(state.slot) =>
+                            == Some(state.slot)
+                        && !self.slot_take_blocked(index, state.slot, value_span) =>
                     {
                         Some(state.slot)
                     }
@@ -8098,15 +8109,21 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let consume = match &next {
                     FrameContinuation::Assign(state) if state.op == AssignOp::Set
                         && state.check.is_none()
-                        && (!self
-                            .evaluator
-                            .indexed_root_binds(&self.calls[index].slots, state.slot)
-                            || (matches!(name, "push" | "extend") && !self.root_slot_take_unsafe(index)))
                         && indexed_slot_read(
                             execution,
                             receiver,
                             value_span,
-                        )? == Some(state.slot) =>
+                        )? == Some(state.slot)
+                        && (if self.evaluator.indexed_root_binds(&self.calls[index].slots, state.slot) {
+                            matches!(name, "push" | "extend")
+                                && matches!(
+                                    self.calls[index].slots.get(state.slot),
+                                    Some(LoweredValue::List(_) | LoweredValue::SharedList(_))
+                                )
+                                && !self.root_slot_take_unsafe(index)
+                        } else {
+                            !self.slot_store_may_fail(index, state.slot, value_span)
+                        }) =>
                     {
                         Some(state.slot)
                     }
@@ -10904,21 +10921,22 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         ) {
             return Ok(());
         }
-        let call = &self.calls[index];
-        let Some(boundary) = call.work.iter().rposition(FrameWork::is_context_scope) else {
-            return Ok(());
-        };
-        let owner = call.slot_scope(slot);
-        if call.work[boundary + 1..].iter().any(|work| {
-            matches!(work,
-            FrameWork::Statements { scope_id: Some(scope), .. } if *scope == owner)
-        }) {
-            return Ok(());
-        }
-        if !Evaluator::context_scope_value_escapes(value) {
+        if !self.slot_outlives_context_scope(index, slot) || !Evaluator::context_scope_value_escapes(value) {
             return Ok(());
         }
         Err(context_assignment_escape(span))
+    }
+
+    fn slot_outlives_context_scope(&self, index: usize, slot: usize) -> bool {
+        let call = &self.calls[index];
+        let Some(boundary) = call.work.iter().rposition(FrameWork::is_context_scope) else {
+            return false;
+        };
+        let owner = call.slot_scope(slot);
+        !call.work[boundary + 1..].iter().any(|work| {
+            matches!(work,
+            FrameWork::Statements { scope_id: Some(scope), .. } if *scope == owner)
+        })
     }
 
     /// Records a slot declared in the current scope.
