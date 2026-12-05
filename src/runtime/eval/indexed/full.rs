@@ -7260,6 +7260,7 @@ impl ProgramOwner<'_> {
         }
     }
 
+    #[inline]
     fn store(&self) -> &FullStore {
         match self {
             Self::Borrowed(program) => &program.store,
@@ -7272,6 +7273,7 @@ impl ProgramOwner<'_> {
 
 /// A frame keeps executable ownership and the verified range it may read.
 /// Decoders borrow the owner only while a payload or view is being read.
+#[inline]
 fn stream_factory_tag(tag: Option<FullTag>) -> bool {
     matches!(tag, Some(FullTag::ExprModuleCall | FullTag::ExprMethod | FullTag::ExprPipeline | FullTag::ExprFsWalk | FullTag::ExprRunPipeline | FullTag::ExprRange))
 }
@@ -7303,12 +7305,20 @@ impl<'p> FullExecution<'p> {
         self.program().expression_has_generic_error_result(self.owner, instruction, invocation)
     }
 
+    #[inline]
     pub(in crate::runtime::eval) fn stream_factory_contract(
         &self, instruction: u32, invocation: &PreparedInvocationBindings, root: Option<&Arc<FullProgram>>,
     ) -> Result<Option<Arc<crate::runtime::eval::PreparedStreamContract>>, IrVerifyError> {
         if !stream_factory_tag(self.store().tags.get(instruction as usize).copied()) { return Ok(None); }
         let marks = self.plain_factory_marks(instruction);
         if marks.is_some_and(|marks| marks.is_plain_factory(instruction)) { return Ok(None); }
+        self.resolve_stream_factory_contract(instruction, invocation, root, marks)
+    }
+
+    #[inline(never)]
+    fn resolve_stream_factory_contract(
+        &self, instruction: u32, invocation: &PreparedInvocationBindings, root: Option<&Arc<FullProgram>>, marks: Option<&InstructionMarks>,
+    ) -> Result<Option<Arc<crate::runtime::eval::PreparedStreamContract>>, IrVerifyError> {
         let Some(mut ty) = self.program().expression_return_type(self.owner, instruction, invocation)? else {
             self.learn_plain_factory(marks, instruction);
             return Ok(None);
@@ -7329,6 +7339,7 @@ impl<'p> FullExecution<'p> {
         })))
     }
 
+    #[inline]
     fn plain_factory_marks(&self, instruction: u32) -> Option<&InstructionMarks> {
         if !self.verified || !self.instruction_range.contains(&(instruction as usize)) { return None; }
         self.store().in_place.get()
@@ -7537,6 +7548,7 @@ impl<'p> FullExecution<'p> {
         self.owner_function()?.map(|view| view.header().map(|header| header.return_kind)).transpose()
     }
 
+    #[inline]
     fn store(&self) -> &FullStore {
         self.program.store()
     }
