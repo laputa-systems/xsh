@@ -30,7 +30,7 @@ pub(crate) fn parse<T: FastRecords>(text: &str) -> Option<T> {
     parser.skip_whitespace();
     let value = parser.value(0)?;
     parser.skip_whitespace();
-    (parser.pos == parser.bytes.len() && parser.events <= MAX_EVENTS).then_some(value)
+    (parser.pos == parser.bytes.len()).then_some(value)
 }
 
 struct Parser<'a, T: FastRecords> {
@@ -58,8 +58,14 @@ impl<'a, T: FastRecords> Parser<'a, T> {
         while matches!(self.bytes.get(self.pos), Some(b' ' | b'\t' | b'\n' | b'\r')) { self.pos += 1; }
     }
 
+    #[inline]
+    fn count_events(&mut self, count: usize) -> Option<()> {
+        self.events += count;
+        (self.events <= MAX_EVENTS).then_some(())
+    }
+
     fn value(&mut self, depth: usize) -> Option<T> {
-        self.events += 1;
+        self.count_events(1)?;
         match *self.bytes.get(self.pos)? {
             b'"' => Some(T::atom(DecodedAtom::Str(Arc::from(&*self.string()?)))),
             b'{' => self.object(depth),
@@ -188,7 +194,7 @@ impl<'a, T: FastRecords> Parser<'a, T> {
     fn array(&mut self, depth: usize) -> Option<T> {
         if depth >= MAX_NESTING { return None; }
         self.pos += 1;
-        self.events += 1;
+        self.count_events(1)?;
         let start = self.items.len();
         self.skip_whitespace();
         if self.bytes.get(self.pos) == Some(&b']') {
@@ -198,6 +204,7 @@ impl<'a, T: FastRecords> Parser<'a, T> {
         loop {
             let item = self.value(depth + 1)?;
             self.items.push(item);
+            if self.items.len() - start > MAX_ITEMS { return None; }
             self.skip_whitespace();
             let byte = *self.bytes.get(self.pos)?;
             self.pos += 1;
@@ -207,14 +214,13 @@ impl<'a, T: FastRecords> Parser<'a, T> {
                 _ => return None,
             }
         }
-        if self.items.len() - start > MAX_ITEMS { return None; }
         Some(T::list(self.items.drain(start..).collect()))
     }
 
     fn object(&mut self, depth: usize) -> Option<T> {
         if depth >= MAX_NESTING { return None; }
         self.pos += 1;
-        self.events += 1;
+        self.count_events(1)?;
         let start = self.entries.len();
         self.skip_whitespace();
         if self.bytes.get(self.pos) == Some(&b'}') {
@@ -223,7 +229,7 @@ impl<'a, T: FastRecords> Parser<'a, T> {
         }
         loop {
             if self.bytes.get(self.pos) != Some(&b'"') { return None; }
-            self.events += 1;
+            self.count_events(1)?;
             let key = self.string()?;
             self.skip_whitespace();
             if self.bytes.get(self.pos) != Some(&b':') { return None; }
@@ -231,6 +237,7 @@ impl<'a, T: FastRecords> Parser<'a, T> {
             self.skip_whitespace();
             let value = self.value(depth + 1)?;
             self.entries.push((key, value));
+            if self.entries.len() - start > MAX_ITEMS { return None; }
             self.skip_whitespace();
             let byte = *self.bytes.get(self.pos)?;
             self.pos += 1;
@@ -240,7 +247,6 @@ impl<'a, T: FastRecords> Parser<'a, T> {
                 _ => return None,
             }
         }
-        if self.entries.len() - start > MAX_ITEMS { return None; }
         T::record_fields(&mut self.entries, start, &mut self.shapes)
     }
 }
@@ -252,4 +258,59 @@ pub(crate) fn distinct<T>(fields: &[(Cow<'_, str>, T)]) -> bool {
     let mut keys = fields.iter().map(|(key, _)| key.as_ref()).collect::<Vec<_>>();
     keys.sort_unstable();
     keys.windows(2).all(|pair| pair[0] != pair[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deser::State;
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+
+    thread_local! { static BUILT: Cell<usize> = const { Cell::new(0) }; }
+
+    struct Counted;
+
+    impl DecodeValue for Counted {
+        fn atom(_: DecodedAtom) -> Self { BUILT.with(|built| built.set(built.get() + 1)); Counted }
+        fn list(_: Vec<Self>) -> Self { Counted }
+        fn record(_: BTreeMap<Arc<str>, Self>, _: Vec<Arc<str>>, _: &mut State) -> Self { Counted }
+    }
+
+    impl FastRecords for Counted {
+        type Shapes = ();
+        fn record_fields(entries: &mut Vec<(Cow<'_, str>, Self)>, start: usize, _: &mut ()) -> Option<Self> {
+            BUILT.with(|built| built.set(built.get() + 1));
+            entries.truncate(start);
+            Some(Counted)
+        }
+    }
+
+    fn built_before_decline(text: &str) -> (bool, usize) {
+        BUILT.with(|built| built.set(0));
+        let accepted = parse::<Counted>(text).is_some();
+        (accepted, BUILT.with(Cell::get))
+    }
+
+    #[test]
+    fn oversize_documents_decline_before_building_past_the_limits() {
+        let items = format!("[{}0]", "0,".repeat(3 * MAX_ITEMS));
+        let (accepted, built) = built_before_decline(&items);
+        assert!(!accepted);
+        assert!(built <= MAX_ITEMS + 1, "built {built} values for a list over the item limit");
+
+        let records = format!("[{}{{}}]", "{},".repeat(3 * MAX_ITEMS));
+        let (accepted, built) = built_before_decline(&records);
+        assert!(!accepted);
+        assert!(built <= MAX_ITEMS + 1, "built {built} records for a list over the item limit");
+
+        let row = format!("[{}0]", "0,".repeat(MAX_ITEMS - 2));
+        let rows = format!("[{}]", vec![row.as_str(); 6].join(","));
+        let (accepted, built) = built_before_decline(&rows);
+        assert!(!accepted);
+        assert!(built <= MAX_EVENTS, "built {built} values past the event limit");
+
+        let within = format!("[{}0]", "0,".repeat(MAX_ITEMS - 1));
+        assert!(built_before_decline(&within).0, "exactly the item limit is accepted");
+    }
 }
