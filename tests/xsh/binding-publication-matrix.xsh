@@ -94,6 +94,31 @@ UPDATE
 let result = archive.list(s, .Tar)
 assert result is Ok(_)
 }"""},
+  {name: "digest-stream", source: r"""stream chunks() [io] -> Stream[Bytes] {
+  let label = read_items()
+  items += [40]
+  print $label
+  yield bytes.from_text(label)
+}
+if true {
+let input = chunks()
+UPDATE
+let digest = hash.digest_stream(input, "sha256")?
+assert digest.hex() == hash.sha256(b"3:30").hex()
+assert items == [10, 20, 30, 40]
+}"""},
+  {name: "root-read-chunks", source: r"""pure filename() -> Path { fp"row-{items.len()}-{items[items.len() - 1]}" }
+let root = fs.tempdir()?
+root.write(p"row-3-30", b"3:30")?
+if true {
+UPDATE
+let input = root.read_chunks(filename().require(RelPath)?)?
+for chunk in input {
+  let label = read_items()
+  assert chunk == bytes.from_text(label)
+  print $label
+}
+}"""},
   {name: "extract", source: r"""stream chunks() [io, error] -> Stream[Bytes] {
   show()
   yield bytes.from_ints([0 for _ in range(1024)])? }
