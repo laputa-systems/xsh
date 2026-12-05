@@ -2241,3 +2241,113 @@ test test_sort_large_runs_merge_and_check_like_the_ordinary_routes { |ctx|
     assert stdout.read_bytes()?.is_empty(), kind.args.join(" ")
   }
 }
+
+test test_sort_bulk_helper_matches_the_ordinary_routes { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-bulk-helper")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let helper = fp"{ctx.core_dir}/lib/sort_bulk.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let long_a = ["a" for _ in range(20000)].join("")
+  let long_b = ["b" for _ in range(20000)].join("")
+  let cases = [
+    {args: ["-c"], files: [b""]},
+    {args: ["-c"], files: [b"a\n"]},
+    {args: ["-c"], files: [b"a"]},
+    {args: ["-c"], files: [b"b\na"]},
+    {args: ["-c"], files: [b"a\nb"]},
+    {args: ["-c"], files: [b"\n\n"]},
+    {args: ["-c"], files: [b"a\n\xff\n"]},
+    {args: ["-c"], files: [b"b\r\na\r\n"]},
+    {args: ["-C"], files: [b"b\na\n"]},
+    {args: ["-c", "-u"], files: [b"a\na\n"]},
+    {args: ["-c", "-u"], files: [b"a\nb\n"]},
+    {args: ["-c", "-s"], files: [b"a\na\nb\n"]},
+    {args: ["-c", "-s"], files: [b"b\na\n"]},
+    {args: ["-c", "-s", "-u"], files: [b"a\na\n"]},
+    {args: ["-c", "-r", "-u"], files: [b"b\nb\na\n"]},
+    {args: ["-c", "-n"], files: [b"1\n01\n"]},
+    {args: ["-c", "-n"], files: [b"2\n10\n9"]},
+    {args: ["-c", "-n", "-u"], files: [b"1\n1\n"]},
+    {args: ["-c", "-t,", "-k2,2n"], files: [b"b,1\na,1\n"]},
+    {args: ["-c", "-t,", "-k2,2"], files: [b"a,b\nc\n"]},
+    {args: ["-c", "-t,", "-k2,2", "-u"], files: [b"x,a\ny,a\n"]},
+    {args: ["-c"], files: [bytes.from_text(f"{long_a}\n{long_b}\n")]},
+    {args: ["-c"], files: [bytes.from_text(f"{long_b}\n{long_a}\n")]},
+    {args: ["-m"], files: [b"", b""]},
+    {args: ["-m"], files: [b"a", b""]},
+    {args: ["-m"], files: [b"a\nc", b"b"]},
+    {args: ["-m"], files: [b"b\na\n", b"c\n"]},
+    {args: ["-m"], files: [b"a\n\xff\n", b"b\n"]},
+    {args: ["-m", "-u"], files: [b"a\nb\n", b"a\nb\n"]},
+    {args: ["-m", "-u", "-r"], files: [b"b\na\n", b"b\na\n"]},
+    {args: ["-m", "-s"], files: [b"a\nb\n", b"a\n"]},
+    {args: ["-m", "-n"], files: [b"3\n1\n", b"2\n"]},
+    {args: ["-m", "-n"], files: [b"-1\n5\n", b"0\n7"]},
+    {args: ["-m", "-t,", "-k2,2n"], files: [b"a,2\nb,1\n", b"c,1\n"]},
+    {args: ["-m", "-t,", "-k2,2"], files: [b"a,b\nb,a\n", b"c,a\n"]},
+    {args: ["-m", "-t,", "-k2,2"], files: [b"a,a\nb,b\n", b"c,a\n"]},
+    {args: ["-m"], files: [bytes.from_text(f"{long_a}\n{long_b}\n"), bytes.from_text(f"{long_a}\n")]},
+  ]
+  let handled = collect {
+    for position in range(cases.len()) {
+      let case = cases[position]
+      let operands = collect {
+        for index in range(case.files.len()) {
+          fp"{root}/input-{index}".write(case.files[index])
+          yield f"input-{index}"
+        }
+      }
+      let label = f"case {position}: {case.args.join(" ")}"
+      let ordinary = process.run(process.command_argv(ctx.xsh_bin,
+        [ctx.xsh_bin, "--", script, @case.args, @operands], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+      let expected = {code: ordinary.exit_code()?, stdout: stdout.read_bytes()?, stderr: stderr.read_bytes()?}
+      let bulk = process.run(process.command_argv(ctx.xsh_bin,
+        [ctx.xsh_bin, "--", helper, "sort", @case.args, @operands], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+      let code = bulk.exit_code()?
+      if code != 99 {
+        assert {code: code, stdout: stdout.read_bytes()?, stderr: stderr.read_bytes()?} == expected, label
+        yield position
+      }
+    }
+  }
+  assert handled == [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 21, 22, 23, 24, 25, 28, 29, 30, 32, 35, 36]
+}
+
+test test_sort_large_check_and_merge_edges_keep_the_ordinary_results { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-large-edges")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let rows = [f"w{index:05}" for index in range(2000)].join("\n") + "\n"
+  let doubled = [f"w{index / 2:05}" for index in range(4000)].join("\n") + "\n"
+  let cases = [
+    {args: ["-m"], files: [rows, "z\ny\n"], code: 0, stdout: rows + "z\ny\n", stderr: ""},
+    {args: ["-m", "-u", "-s"], files: [doubled, rows], code: 0, stdout: rows, stderr: ""},
+    {args: ["-c"], files: [rows + "a"], code: 1, stdout: "", stderr: "sort: input-0:2001: disorder: a\n"},
+    {args: ["-c", "-s"], files: [doubled], code: 0, stdout: "", stderr: ""},
+    {args: ["-c", "-u"], files: [doubled], code: 1, stdout: "", stderr: "sort: input-0:2: disorder: w00000\n"},
+    {args: ["-c"], files: [""], code: 0, stdout: "", stderr: ""},
+  ]
+  for position in range(cases.len()) {
+    let case = cases[position]
+    let operands = collect {
+      for index in range(case.files.len()) {
+        fp"{root}/input-{index}".write(bytes.from_text(case.files[index]))
+        yield f"input-{index}"
+      }
+    }
+    let label = f"case {position}: {case.args.join(" ")}"
+    let result = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, @case.args, @operands], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+    assert result.exit_code()? == case.code, label
+    assert stdout.read_text()? == case.stdout, label
+    assert stderr.read_text()? == case.stderr, label
+  }
+
+  fp"{root}/input-0".write(bytes.concat([bytes.from_text(rows), b"\xff\na\n"]))
+  let invalid = process.run(process.command_argv(ctx.xsh_bin,
+    [ctx.xsh_bin, "--", script, "-c", "input-0"], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+  assert invalid.exit_code()? == 1
+  assert stderr.read_text()? == "sort: input-0:2002: disorder: a\n"
+}
