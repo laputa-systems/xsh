@@ -1423,6 +1423,7 @@ fn module_load_failure(
 
 struct PreparedDynamicModule {
     module_roots: Arc<[PathBuf]>,
+    byte_script_arguments: bool,
     entry_source: SourceFile,
     import_resolutions: Vec<crate::loader::ImportResolutionSnapshot>,
     export_callable_aliases: FxHashMap<Name, crate::sema::check::StaticCallableAlias>,
@@ -1467,6 +1468,7 @@ fn dynamic_workspaces() -> &'static std::sync::Mutex<FxHashMap<Arc<[PathBuf]>, c
 fn lookup_prepared_dynamic_module(
     key: &str,
     module_roots: &Arc<[PathBuf]>,
+    byte_script_arguments: bool,
     entry_bytes: &[u8],
     reads: &crate::loader::ModuleSourceReads,
 ) -> Option<Arc<PreparedDynamicModule>> {
@@ -1476,6 +1478,7 @@ fn lookup_prepared_dynamic_module(
         .get(key)
         .cloned()?;
     let unchanged = prepared.module_roots == *module_roots
+        && prepared.byte_script_arguments == byte_script_arguments
         && prepared.entry_source.text().as_bytes() == entry_bytes
         && prepared
             .import_resolutions
@@ -1503,6 +1506,7 @@ fn prepare_dynamic_module(
     display_path: &str,
     bytes: Vec<u8>,
     module_roots: &Arc<[PathBuf]>,
+    byte_script_arguments: bool,
     span: Span,
     profile: &mut Option<Box<ProfileState>>,
     module: Option<Arc<str>>,
@@ -1577,7 +1581,7 @@ fn prepare_dynamic_module(
 
         let view = crate::sema::check::CheckBundleView::for_root(program, program.statements, Some(&module_sources), Some(module_source_id));
         let (mut declarations, checked_contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
-            let checked = records.check_compact_root(&type_program, &module_sources, program.statements, module_source_id);
+            let checked = records.check_compact_root(&type_program, &module_sources, program.statements, module_source_id, byte_script_arguments);
             let contracts = checked.declarations().functions.values().filter_map(|declaration| {
                 let kind = match declaration.kind {
                     crate::sema::check::CheckedFunctionKind::Pure => CallableKind::Pure,
@@ -1602,7 +1606,7 @@ fn prepare_dynamic_module(
         let shared_sources = Arc::new(module_sources.clone());
         let mut module_program =
             profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
-                let image = cache.and_then(|cache| cache.module_entry(key, module_roots, &shared_sources, module_source_id, program));
+                let image = cache.and_then(|cache| cache.module_entry(key, module_roots, byte_script_arguments, &shared_sources, module_source_id, program));
                 if let Some(cached) = image.as_ref().and_then(|image| cached_module_program(image, &shared_sources, &owner)) {
                     return Ok(cached);
                 }
@@ -1688,6 +1692,7 @@ fn prepare_dynamic_module(
             local_schemes,
             checked_contracts,
             module_roots: Arc::clone(module_roots),
+            byte_script_arguments,
             entry_source: module_source.clone(),
             import_resolutions,
             export_callable_aliases,
@@ -7786,7 +7791,8 @@ impl Evaluator {
                 .with_span(span)
         })?;
         let reads = crate::loader::ModuleSourceReads::default();
-        let current = lookup_prepared_dynamic_module(&key, &self.module_roots, &bytes, &reads);
+        let byte_script_arguments = self.script_arguments.byte_entry;
+        let current = lookup_prepared_dynamic_module(&key, &self.module_roots, byte_script_arguments, &bytes, &reads);
         // Loading an unchanged module again returns the same exports without
         // rerunning its initializers; a module whose files changed reloads.
         if let (Some(cached), Some(current)) = (self.module_value_cache.get(&key), &current)
@@ -7807,7 +7813,7 @@ impl Evaluator {
             None => {
                 if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::ModulePrepare, definition: None, call_site: Some(span), module: module.clone(), function_name: None }); }
                 let prepared = prepare_dynamic_module(
-                    &key, &display_path, bytes, &self.module_roots, span, &mut self.profile, module.clone(), &reads, self.module_cache.as_deref(),
+                    &key, &display_path, bytes, &self.module_roots, byte_script_arguments, span, &mut self.profile, module.clone(), &reads, self.module_cache.as_deref(),
                 );
                 self.profile_exit();
                 let prepared = Arc::new(prepared?);
@@ -8898,7 +8904,7 @@ mod module_image_cache_tests {
         let bytes = std::fs::read(path).expect("read the module");
         let span = Span::new(crate::source::SourceId::new(0), 0, 0);
         let reads = crate::loader::ModuleSourceReads::default();
-        prepare_dynamic_module(&crate::loader::module_key(path), &display_path, bytes, roots, span, &mut None, None, &reads, Some(cache))
+        prepare_dynamic_module(&crate::loader::module_key(path), &display_path, bytes, roots, false, span, &mut None, None, &reads, Some(cache))
             .unwrap_or_else(|error| panic!("prepare {display_path}: {error:?}"))
     }
 

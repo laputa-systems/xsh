@@ -622,6 +622,7 @@ struct ScriptArguments {
     binding: Binding,
     all_text: std::sync::OnceLock<bool>,
     all_bytes: std::sync::OnceLock<bool>,
+    byte_entry: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -653,7 +654,7 @@ impl ScriptArgumentWord {
 }
 
 impl ScriptArguments {
-    fn new(words: Vec<Value>) -> Self {
+    fn new(words: Vec<Value>, byte_entry: bool) -> Self {
         let words = words.iter()
             .map(|word| lowered_value_from_runtime_any(word).expect("script argument words are lowerable"))
             .collect::<Vec<_>>();
@@ -663,6 +664,7 @@ impl ScriptArguments {
             LoweredValue::SharedList(Arc::new(words))
         };
         Self {
+            byte_entry,
             binding: Binding { revision: 0, value, mutable: false },
             all_text: std::sync::OnceLock::new(),
             all_bytes: std::sync::OnceLock::new(),
@@ -4149,7 +4151,7 @@ impl Evaluator {
                 .and_then(|arg| arg.into_string().ok())
                 .unwrap_or_default(),
             scopes: vec![FxHashMap::default()],
-            script_arguments: Arc::new(ScriptArguments::new(argv)),
+            script_arguments: Arc::new(ScriptArguments::new(argv, false)),
             binding_values: Arc::new(BindingStore::default()),
             binding_graph_edges: Arc::new(FxHashMap::default()),
             binding_keys_revision: 0,
@@ -7112,7 +7114,7 @@ impl Evaluator {
         }).collect::<Option<Vec<_>>>().ok_or_else(|| compact_lowerability_diagnostic(
             zero_span(), "byte script arguments must be bytes or UTF-8 words",
             DiagnosticCode::CompactMainArgs))?;
-        self.script_arguments = Arc::new(ScriptArguments::new(words));
+        self.script_arguments = Arc::new(ScriptArguments::new(words, true));
         Ok(())
     }
 

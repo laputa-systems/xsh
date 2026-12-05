@@ -93,6 +93,7 @@ impl PreparedCache {
         &self,
         module_key: &str,
         module_roots: &[PathBuf],
+        byte_script_arguments: bool,
         sources: &SourceMap,
         entry: SourceId,
         program: &ArenaProgram,
@@ -106,6 +107,7 @@ impl PreparedCache {
         for root in module_roots {
             hash_bytes(&mut hasher, root.as_os_str().as_bytes());
         }
+        hasher.update(&[u8::from(byte_script_arguments)]);
         hasher.update(&source_ordinal(sources, entry)?.to_le_bytes());
         hash_closure(&mut hasher, &digests, sources, program)?;
         Some(PreparedCacheEntry { cache: self, key: *hasher.finalize().as_bytes(), digests })

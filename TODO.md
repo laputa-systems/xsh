@@ -83,14 +83,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Add `Bytes.find(needle, start:)` and `Bytes.split(separator)` with the semantics of their `Str` counterparts, then use them in the core commands that scan bytes. A standard-library addition: update the SPEC template and generated references. Decide after the in-place evaluation of pure builtins lands, which lowers the per-byte loop cost and may make this smaller.
 - **Effort:** S
 
-### XSH-250 · P3 · A loaded module that reads `args` fails under a byte-argument entry point
-
-- **Area:** Runtime, modules, script arguments
-- **Where:** the `args` type check for a `module.load` program; SPEC says imported modules see `List[Bytes]` when the entry is `proc main(...argv: List[Bytes])`
-- **Problem:** A module loaded with `module.load` whose export reads `args` fails with `runtime.error: script arguments do not match their checked type` when the loader declares `proc main(...argv: List[Bytes])`. The same module works under a text entry point. Found by the differential probe of the module image cache (2026-12-05); it fails the same way with the cache off and on base `bcd270924`. Reproducer kept in `.work/evidence/module-ice/bytes-args/` (`bytes.xsh` and `mods/m.xsh`), to be turned into a native test by the fix.
-- **Recommendation:** Give a loaded module the entry point's argument representation, as the SPEC states for imports, and add a native test that loads one module from a byte entry and a text entry and reads `args` in each.
-- **Effort:** S
-
 ### XSH-249 · P2 · A callable that crosses a module boundary as a value fails IR verification
 
 - **Area:** Lowering, full IR verifier, modules

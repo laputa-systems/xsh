@@ -132,7 +132,7 @@ impl Checker {
         sources: Option<&SourceMap>,
         records: &mut ModuleRecordCache,
     ) -> CheckOutput {
-        Self::check_bundle_for_publication(view, source, options, type_program, sources, records, None)
+        Self::check_bundle_for_publication(view, source, options, type_program, sources, records, None, None)
     }
 
     pub(super) fn check_bundle_for_publication(
@@ -143,10 +143,11 @@ impl Checker {
         sources: Option<&SourceMap>,
         records: &mut ModuleRecordCache,
         mut imports: Option<&mut Vec<super::module_record::CompactImport>>,
+        loader_args_domain: Option<ArgsDomain>,
     ) -> CheckOutput {
         let program = view.program;
         program.symbol_owner().with_current(|| {
-            let args_domain = records.checked_entry_domain(view).unwrap_or_else(|| {
+            let args_domain = loader_args_domain.or_else(|| records.checked_entry_domain(view)).unwrap_or_else(|| {
                 if !Self::entry_declares_main(view) {
                     return ArgsDomain::Str;
                 }

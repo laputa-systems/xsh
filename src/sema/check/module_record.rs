@@ -447,7 +447,7 @@ impl SharedModuleRecords {
         root: crate::syntax::arena::ArenaRange,
         entry_id: SourceId,
     ) -> CheckOutput {
-        self.check_workspace_root(program, sources, root, entry_id, None)
+        self.check_workspace_root(program, sources, root, entry_id, None, None)
     }
 
     pub(crate) fn check_compact_root(
@@ -456,9 +456,11 @@ impl SharedModuleRecords {
         sources: &crate::source::SourceMap,
         root: crate::syntax::arena::ArenaRange,
         entry_id: SourceId,
+        byte_script_arguments: bool,
     ) -> CheckedDynamicRoot {
         let mut imports = Vec::new();
-        let checked = self.check_workspace_root(program, sources, root, entry_id, Some(&mut imports));
+        let args_domain = if byte_script_arguments { ArgsDomain::Bytes } else { ArgsDomain::Str };
+        let checked = self.check_workspace_root(program, sources, root, entry_id, Some(&mut imports), Some(args_domain));
         CheckedDynamicRoot { program: Arc::clone(program), checked, imports }
     }
 
@@ -469,6 +471,7 @@ impl SharedModuleRecords {
         root: crate::syntax::arena::ArenaRange,
         entry_id: SourceId,
         imports: Option<&mut Vec<CompactImport>>,
+        args_domain: Option<ArgsDomain>,
     ) -> CheckOutput {
         let view = CheckBundleView::for_root(program, root, Some(sources), Some(entry_id));
         if let Some(prefix) = &self.prefix {
@@ -477,7 +480,7 @@ impl SharedModuleRecords {
         let source = sources.get(entry_id).expect("entry source exists").text();
         let mut cache = ModuleRecordCache::with_shared(Arc::clone(&self.records), CacheTrace::shared());
         let output = Checker::check_bundle_for_publication(
-            &view, source, super::CheckOptions::for_execution(), Arc::clone(program), Some(sources), &mut cache, imports,
+            &view, source, super::CheckOptions::for_execution(), Arc::clone(program), Some(sources), &mut cache, imports, args_domain,
         );
         self.records.lock().expect("module record cache poisoned").retain(|key, _| {
             key.role != ModuleRecordRole::Entry || key.source_id != entry_id
@@ -1139,7 +1142,7 @@ mod tests {
         for (workspace, succeeds) in [(valid, true), (invalid, false)] {
             let (full, records) = check_workspace(&workspace);
             let expected = Checker::compact_declarations(&workspace.program, full);
-            let direct = records.check_compact_root(&workspace.program, &workspace.sources, workspace.root, workspace.root_source);
+            let direct = records.check_compact_root(&workspace.program, &workspace.sources, workspace.root, workspace.root_source, false);
             assert!(!direct.imports.is_empty());
             if succeeds {
                 assert!(direct.imports.iter().any(|import| matches!(import, CompactImport::Published(_))));
@@ -1245,7 +1248,7 @@ mod tests {
         let records = SharedModuleRecords::default();
         let mut matched = None;
         for &(root, entry) in &entries {
-            let direct = records.check_compact_root(&program, &sources, root, entry);
+            let direct = records.check_compact_root(&program, &sources, root, entry, false);
             assert!(direct.imports.iter().all(|import| matches!(import, CompactImport::Published(_))));
             let actual = direct.into_compact();
             assert!(actual.diagnostics.is_empty(), "{:?}", actual.diagnostics);
@@ -1275,7 +1278,7 @@ mod tests {
         ], "use bridge\nassert bridge.actions.apply(7) == 7\n");
         let records = SharedModuleRecords::default();
         let prepare = || {
-            let checked = records.check_compact_root(&workspace.program, &workspace.sources, workspace.root, workspace.root_source);
+            let checked = records.check_compact_root(&workspace.program, &workspace.sources, workspace.root, workspace.root_source, false);
             assert!(checked.imports.iter().any(|import| matches!(import, CompactImport::Rebased(_))));
             let compact = checked.into_compact();
             assert!(compact.diagnostics.is_empty(), "{:?}", compact.diagnostics);
