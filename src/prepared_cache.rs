@@ -270,10 +270,10 @@ fn hash_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
-fn entry_manifest(
+pub(crate) fn entry_manifest(
     sources: &SourceMap, program: &ArenaProgram, probes: &EntryProbes, scope: EntryScope,
 ) -> Option<Vec<u8>> {
-    if probes.non_regular_source {
+    if probes.uncacheable {
         return None;
     }
     let mut layout = blake3::Hasher::new();
@@ -285,10 +285,17 @@ fn entry_manifest(
         put_path(&mut bytes, path);
     }
     let mut files = std::collections::BTreeMap::new();
-    for (path, canonical) in &probes.found {
-        let name = crate::loader::workspace_source_name(path);
-        if files.insert(name, (path, canonical)).is_some() {
+    let mut repeated = Vec::new();
+    for observation in &probes.found {
+        if probes.missing.contains(&observation.path) {
             return None;
+        }
+        let name = crate::loader::workspace_source_name(&observation.path);
+        if let Some(previous) = files.insert(name, observation) {
+            if previous != observation {
+                return None;
+            }
+            repeated.push(observation);
         }
     }
     let modules = program.modules.iter().map(|module| (module.source_id, module)).collect::<rustc_hash::FxHashMap<_, _>>();
@@ -299,19 +306,19 @@ fn entry_manifest(
             bytes.push(b's');
             put_path(&mut bytes, Path::new(source.name()));
         } else {
-            let (path, canonical) = files.remove(source.name())?;
-            if canonical.to_string_lossy() != module.key {
+            let winner = files.remove(source.name())?;
+            if winner.canonical.to_string_lossy() != module.key {
                 return None;
             }
             bytes.push(b'f');
-            put_path(&mut bytes, path);
-            put_path(&mut bytes, canonical);
+            put_path(&mut bytes, &winner.path);
+            put_path(&mut bytes, &winner.canonical);
         }
     }
-    for (path, canonical) in files.into_values() {
+    for winner in files.into_values().chain(repeated) {
         bytes.push(b'a');
-        put_path(&mut bytes, path);
-        put_path(&mut bytes, canonical);
+        put_path(&mut bytes, &winner.path);
+        put_path(&mut bytes, &winner.canonical);
     }
     Some(bytes)
 }
