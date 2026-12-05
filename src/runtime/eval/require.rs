@@ -8,6 +8,38 @@ use crate::sema::wire_enums::{PreparedWireEnums, WireEnumMapping};
 use std::sync::Arc;
 use crate::syntax::arena::UnknownFields;
 
+#[derive(Clone, Copy)]
+enum SchemaPath<'a> {
+    Text(&'a str),
+    Field(&'a SchemaPath<'a>, Name),
+    Index(&'a SchemaPath<'a>, usize),
+    MapKey(&'a SchemaPath<'a>, &'a crate::map_key::MapKey),
+}
+
+impl SchemaPath<'_> {
+    fn is_root(&self) -> bool {
+        matches!(self, Self::Text("$"))
+    }
+}
+
+impl std::fmt::Display for SchemaPath<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(text) => f.write_str(text),
+            Self::Field(parent, field) if parent.is_root() => write!(f, "{field}"),
+            Self::Field(parent, field) => write!(f, "{parent}.{field}"),
+            Self::Index(parent, index) => write!(f, "{parent}[{index}]"),
+            Self::MapKey(parent, key) => match key {
+                crate::map_key::MapKey::Str(text) => write!(f, "{parent}[{text:?}]"),
+                crate::map_key::MapKey::Int(value) => write!(f, "{parent}[{value}]"),
+                crate::map_key::MapKey::Bool(value) => write!(f, "{parent}[{value}]"),
+                crate::map_key::MapKey::Duration(millis) => write!(f, "{parent}[{millis}ms]"),
+                _ => write!(f, "{parent}[{key:?}]"),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct PreparedModuleSchema {
     pub(super) ty: Type,
@@ -225,20 +257,24 @@ impl PreparedSchema {
     }
 
     fn decode_policy(&self, evaluator: &Evaluator, value: LoweredValue, path: &str, span: Span, policy: UnknownFields, lexical: bool) -> Result<LoweredValue, RuntimeError> {
+        self.decode_at(evaluator, value, &SchemaPath::Text(path), span, policy, lexical)
+    }
+
+    fn decode_at(&self, evaluator: &Evaluator, value: LoweredValue, path: &SchemaPath<'_>, span: Span, policy: UnknownFields, lexical: bool) -> Result<LoweredValue, RuntimeError> {
         let failure = |message: String| {
             let mut error = RuntimeError::new("schema", format!("schema check failed at {path}: {message}")).with_span(span);
-            if lexical { error.payload.insert("value_path".into(), super::Value::Str(path.into())); }
+            if lexical { error.payload.insert("value_path".into(), super::Value::Str(path.to_string().into())); }
             error
         };
         let value = if lexical {
             match value { LoweredValue::Str(text) => self.lexical_atom(&text).unwrap_or(LoweredValue::Str(text)), other => other }
         } else { value };
         match self {
-            Self::UnknownFields(policy, schema) => schema.decode_policy(evaluator, value, path, span, *policy, lexical),
-            Self::Module(schema) => require_module_value(evaluator, value, &schema.ty, Some(schema), path, span),
+            Self::UnknownFields(policy, schema) => schema.decode_at(evaluator, value, path, span, *policy, lexical),
+            Self::Module(schema) => require_module_value(evaluator, value, &schema.ty, Some(schema), &path.to_string(), span),
             Self::Validate(ty) => {
                 if matches!((&value, ty), (LoweredValue::Module(_), Type::Module(_))) {
-                    require_module_value(evaluator, value, ty, None, path, span)
+                    require_module_value(evaluator, value, ty, None, &path.to_string(), span)
                 } else if super::type_view::value_matches_runtime_type(ValueView::Lowered(&value), ty) {
                     Ok(value)
                 } else {
@@ -286,11 +322,11 @@ impl PreparedSchema {
                 if matches!(value, LoweredValue::Null) {
                     Ok(value)
                 } else {
-                    schema.decode_policy(evaluator, value, path, span, policy, lexical)
+                    schema.decode_at(evaluator, value, path, span, policy, lexical)
                 }
             }
             Self::Validated(ty, schema) => {
-                let decoded = schema.decode_policy(evaluator, value, path, span, policy, lexical)?;
+                let decoded = schema.decode_at(evaluator, value, path, span, policy, lexical)?;
                 match ty {
                     Type::Validated(validated)
                         if !super::validated::lowered_value_passes(
@@ -312,7 +348,7 @@ impl PreparedSchema {
                 for schema in members {
                     let primitive = schema.lexical_atom(text).unwrap_or_else(|| value.clone());
                     if accepted.as_ref().is_some_and(|(previous, _)| previous == &primitive) { continue; }
-                    if let Ok(candidate) = schema.decode_policy(evaluator, primitive.clone(), path, span, policy, true) {
+                    if let Ok(candidate) = schema.decode_at(evaluator, primitive.clone(), path, span, policy, true) {
                         if accepted.is_some() { return Err(failure("ambiguous lexical union interpretations".into())); }
                         accepted = Some((primitive, candidate));
                     }
@@ -322,7 +358,7 @@ impl PreparedSchema {
             Self::Union(ty, members) => {
                 let mut decoded = None;
                 crate::sema::types::first_accepting_union_member(members, |schema| {
-                    decoded = schema.decode_policy(evaluator, value.clone(), path, span, policy, lexical && !matches!(value, LoweredValue::Str(_))).ok();
+                    decoded = schema.decode_at(evaluator, value.clone(), path, span, policy, lexical && !matches!(value, LoweredValue::Str(_))).ok();
                     decoded.is_some()
                 });
                 decoded
@@ -357,25 +393,29 @@ impl PreparedSchema {
                         _ => None,
                     };
                     if let Some(field) = unexpected {
-                        let field_path = if path == "$" { field.to_string() } else { format!("{path}.{field}") };
+                        let field_path = if path.is_root() { field.to_string() } else { format!("{path}.{field}") };
                         return Err(RuntimeError::new("schema", format!("schema check failed at {field_path}: unexpected field {field}")).with_span(span));
                     }
                 }
                 let mut projected = if policy == UnknownFields::Strip { Vec::with_capacity(fields.len()) } else { Vec::new() };
                 for (field, schema) in fields {
-                    let field_path = if path == "$" {
-                        field.to_string()
-                    } else {
-                        format!("{path}.{field}")
-                    };
-                    let selected =
-                        super::lowered_run::lowered_record_field_value(&value, &field.as_str())
-                            .ok_or_else(|| failure(format!("missing required field {field}")))?;
+                    if policy == UnknownFields::Preserve && !lexical
+                        && let PreparedSchema::Validate(ty) = &**schema
+                        && let Some(stored) = record_vec_field(&value, *field)
+                        && scalar_matches(stored, ty)
+                    {
+                        continue;
+                    }
+                    let field_path = SchemaPath::Field(path, *field);
+                    let selected = record_vec_field(&value, *field)
+                        .cloned()
+                        .or_else(|| super::lowered_run::lowered_record_field_value(&value, &field.as_str()))
+                        .ok_or_else(|| failure(format!("missing required field {field}")))?;
                     let storage = match &selected {
                         LoweredValue::Module(_) | LoweredValue::Record(_) | LoweredValue::RecordVec(_) => Some(selected.clone()),
                         _ => None,
                     };
-                    let converted = schema.decode_policy(evaluator, selected, &field_path, span, policy, lexical)?;
+                    let converted = schema.decode_at(evaluator, selected, &field_path, span, policy, lexical)?;
                     let changed_storage = match (&storage, &converted) {
                         (Some(LoweredValue::Module(before)), LoweredValue::Module(after)) => !Arc::ptr_eq(before, after),
                         (Some(LoweredValue::Record(before)), LoweredValue::Record(after)) => !Arc::ptr_eq(before, after),
@@ -403,18 +443,19 @@ impl PreparedSchema {
                         )));
                     }
                 };
-                let mut converted = Vec::with_capacity(items.len());
-                for (index, item) in items.into_iter().enumerate() {
-                    converted.push(schema.decode_policy(
+                let mut items = items;
+                for (index, slot) in items.iter_mut().enumerate() {
+                    let item = std::mem::replace(slot, LoweredValue::Unit);
+                    *slot = schema.decode_at(
                         evaluator,
                         item,
-                        &format!("{path}[{index}]"),
+                        &SchemaPath::Index(path, index),
                         span,
                         policy,
                         lexical,
-                    )?);
+                    )?;
                 }
-                Ok(LoweredValue::List(converted))
+                Ok(LoweredValue::List(items))
             }
             Self::Set(element_type) => {
                 let items = match value {
@@ -490,22 +531,34 @@ impl PreparedSchema {
                 };
                 let mut converted = std::collections::BTreeMap::new();
                 for (key, item) in items {
-                    let item_path = match &key {
-                        crate::map_key::MapKey::Str(text) => format!("{path}[{text:?}]"),
-                        crate::map_key::MapKey::Int(value) => format!("{path}[{value}]"),
-                        crate::map_key::MapKey::Bool(value) => format!("{path}[{value}]"),
-                        crate::map_key::MapKey::Duration(millis) => format!("{path}[{millis}ms]"),
-                        _ => format!("{path}[{key:?}]"),
-                    };
+                    let item_path = SchemaPath::MapKey(path, &key);
                     if !super::map_key_matches_type(&key, key_type) {
                         return Err(failure(format!("expected {key_type} key at {item_path}")));
                     }
-                    converted.insert(key, schema.decode_policy(evaluator, item, &item_path, span, policy, lexical)?);
+                    let decoded = schema.decode_at(evaluator, item, &item_path, span, policy, lexical)?;
+                    converted.insert(key, decoded);
                 }
                 Ok(LoweredValue::Map(Arc::new(converted)))
             }
         }
     }
+}
+
+fn record_vec_field(value: &LoweredValue, field: Name) -> Option<&LoweredValue> {
+    match value {
+        LoweredValue::RecordVec(entries) => entries.iter().find_map(|(name, stored)| (*name == field).then_some(stored)),
+        _ => None,
+    }
+}
+
+fn scalar_matches(value: &LoweredValue, ty: &Type) -> bool {
+    matches!(
+        (value, ty),
+        (LoweredValue::Int(_), Type::Int)
+            | (LoweredValue::Str(_), Type::Str)
+            | (LoweredValue::Bool(_), Type::Bool)
+            | (LoweredValue::Float(_), Type::Float)
+    )
 }
 
 /// The contract check for a module value required as a module contract, or
@@ -688,6 +741,48 @@ mod tests {
                 assert!(rejected_empty.message.contains("blanks: unexpected field blanks"), "{}", rejected_empty.message);
                 assert_eq!(raw, original);
             }
+        });
+    }
+
+    #[test]
+    fn schema_paths_render_lazily_like_eager_text() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let root = SchemaPath::Text("$");
+            let field = SchemaPath::Field(&root, Name::intern("rows"));
+            let item = SchemaPath::Index(&field, 3);
+            let nested = SchemaPath::Field(&item, Name::intern("label"));
+            let key = crate::map_key::MapKey::Str("a\"b".into());
+            let keyed = SchemaPath::MapKey(&nested, &key);
+            let number = crate::map_key::MapKey::Int(7);
+            let flag = crate::map_key::MapKey::Bool(true);
+            let wait = crate::map_key::MapKey::Duration(1500);
+            assert_eq!(SchemaPath::Index(&root, 0).to_string(), "$[0]");
+            assert_eq!(field.to_string(), "rows");
+            assert_eq!(nested.to_string(), "rows[3].label");
+            assert_eq!(keyed.to_string(), "rows[3].label[\"a\\\"b\"]");
+            assert_eq!(SchemaPath::MapKey(&root, &number).to_string(), "$[7]");
+            assert_eq!(SchemaPath::MapKey(&root, &flag).to_string(), "$[true]");
+            assert_eq!(SchemaPath::MapKey(&root, &wait).to_string(), "$[1500ms]");
+        });
+    }
+
+    #[test]
+    fn list_of_scalar_records_keeps_rows_and_reports_indexed_field_paths() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let span = Span::new(crate::source::SourceId::new(0), 0, 1);
+            let evaluator = Evaluator::new(Vec::new());
+            let (index, label) = (Name::intern("index"), Name::intern("label"));
+            let target = Type::List(Box::new(Type::Record(BTreeMap::from([(index, Type::Int), (label, Type::Str)]).into())));
+            let schema = PreparedSchema::compile(&target, &PreparedWireEnums::default());
+            let row = |position: i64, text: &str| LoweredValue::RecordVec(Arc::new(vec![(index, LoweredValue::Int(position)), (label, LoweredValue::Str(text.into()))]));
+            let good = LoweredValue::List(vec![row(0, "a"), row(1, "b")]);
+            assert_eq!(schema.decode(&evaluator, good.clone(), "$", span).unwrap(), good);
+            let bad = LoweredValue::List(vec![row(0, "a"), LoweredValue::RecordVec(Arc::new(vec![(index, LoweredValue::Str("x".into())), (label, LoweredValue::Str("b".into()))]))]);
+            let error = schema.decode(&evaluator, bad, "$", span).unwrap_err();
+            assert_eq!(error.message, "schema check failed at $[1].index: expected Int, found Str");
+            let short = LoweredValue::List(vec![LoweredValue::RecordVec(Arc::new(vec![(label, LoweredValue::Str("a".into()))]))]);
+            let error = schema.decode(&evaluator, short, "$", span).unwrap_err();
+            assert_eq!(error.message, "schema check failed at $[0]: missing required field index");
         });
     }
 }
