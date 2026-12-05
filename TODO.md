@@ -35,14 +35,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** One capacity constant shared by the compiler's admission and both evaluators' buffers, with a test at the limit and one past it.
 - **Effort:** S
 
-### XSH-259 · P1 · The scalar call route reads the wrong argument when a function has two string or two callable parameters
-
-- **Area:** Runtime, evaluator, correctness
-- **Where:** scalar input preparation in `src/runtime/eval/indexed/full/scalar_calls.rs`: one `str_arg` and one `callable_target` per call, overwritten by each argument of that kind
-- **Problem:** `pure label(first: Str, _other: Str) -> Str { first.trim() }` called as `label(" first ", " second ")` returns `second`. `pure apply_first(f: F, _g: F, n: Int) -> Int { f(n) }` called as `apply_first(inc, dec, 8)` returns 7. Forced frames return `first` and 9. A silent wrong value in checked, fully typed code. Reproduced 2026-12-05 on `bcd270924`; reproducer `.work/evidence/scalar-route/wrong-argument.xsh`. Found by the review of the XSH-255 fix.
-- **Recommendation:** Prepared inputs must be addressed by parameter slot, not by kind: the plan already records the slot. Add a generated differential test over scalar plan shapes (parameter kinds, counts, permutations, unused parameters, forwarded calls) that compares the default route with forced frames.
-- **Effort:** S
-
 ### XSH-258 · P3 · A generalized module export fails `require` against a concrete callable contract
 
 - **Area:** Checker, modules, callables

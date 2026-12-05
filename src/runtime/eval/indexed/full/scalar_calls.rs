@@ -645,8 +645,8 @@ pub(in crate::runtime::eval) struct ScalarCall {
 pub(in crate::runtime::eval) enum ScalarCallInput {
     IntLocals {
         locals: [i64; MAX_LOCALS],
-        str_arg: Option<LoweredValue>,
-        callable_target: Option<ScalarCallTarget>,
+        trim_receiver: Option<LoweredValue>,
+        forward_target: Option<ScalarCallTarget>,
     },
 }
 
@@ -1839,6 +1839,11 @@ impl ScalarCall {
             scheme.is_some(),
         )?;
 
+        let operand_param = match compiled.kind {
+            ScalarBodyKind::StrTrim { param_slot } => Some(param_slot),
+            ScalarBodyKind::ForwardPureCall { callee_param, .. } => Some(callee_param),
+            ScalarBodyKind::IntBool { .. } | ScalarBodyKind::RecordReturn { .. } => None,
+        };
         let mut arg_sources = Vec::new();
         for (param_idx, (argument, &layout)) in args.zip(param_layouts.iter()).enumerate() {
             let CallArgView::Single(argument) = argument.ok()? else { return None; };
@@ -1870,7 +1875,8 @@ impl ScalarCall {
                         ExprView::Param(slot) => ScalarArgSource::StrSlot(slot),
                         _ => return None,
                     };
-                    arg_sources.push(ArgBinding { target_local: None, source });
+                    let target_local = operand_param.filter(|&slot| slot as usize == param_idx);
+                    arg_sources.push(ArgBinding { target_local, source });
                 }
                 ScalarParamLayout::PureCallable => {
                     let (atag, apayload) = execution.instruction_id(arg_raw).ok()?;
@@ -1890,7 +1896,8 @@ impl ScalarCall {
                         ExprView::Param(slot) => ScalarArgSource::CallableSlot(slot),
                         _ => return None,
                     };
-                    arg_sources.push(ArgBinding { target_local: None, source });
+                    let target_local = operand_param.filter(|&slot| slot as usize == param_idx);
+                    arg_sources.push(ArgBinding { target_local, source });
                 }
                 ScalarParamLayout::Record => {
                     let needed: Vec<&RecordFieldSlot> = compiled.record_fields.iter()
@@ -2069,7 +2076,7 @@ impl ScalarCall {
             {
                 let mut locals = [0i64; 8];
                 let locals = &mut locals[..*local_count as usize];
-                let mut callable_target = None;
+                let mut forward_target = None;
                 for binding in self.arg_sources.iter() {
                     match &binding.source {
                         ScalarArgSource::IntConst(v) => {
@@ -2080,16 +2087,21 @@ impl ScalarCall {
                             if let Some(dst) = binding.target_local { locals[dst as usize] = *v; }
                         }
                         ScalarArgSource::StaticPureFunction(target) => {
-                            callable_target = Some(*target);
+                            if binding.target_local.is_some() {
+                                forward_target = Some(*target);
+                            }
                         }
                         ScalarArgSource::CallableSlot(slot) => {
                             let Some(LoweredValue::Callable(callable)) = slots.get(*slot) else { return Ok(None); };
-                            callable_target = resolve_same_program_pure_target(program, callable);
+                            let Some(target) = resolve_same_program_pure_target(program, callable) else { return Ok(None); };
+                            if binding.target_local.is_some() {
+                                forward_target = Some(target);
+                            }
                         }
                         _ => return Ok(None),
                     }
                 }
-                let Some(target) = callable_target else { return Ok(None); };
+                let Some(target) = forward_target else { return Ok(None); };
                 let Some(target_plan) = program.scalar_function_plan(target.index()) else { return Ok(None); };
                 let mut int_args = [0i64; 8];
                 for (i, op_seq) in arg_ops.iter().enumerate() {
@@ -2114,8 +2126,8 @@ impl ScalarCall {
         slots: &[LoweredValue],
     ) -> Result<Option<ScalarCallInput>, RuntimeError> {
         let mut locals = [0i64; MAX_LOCALS];
-        let mut str_arg = None;
-        let mut callable_target = None;
+        let mut trim_receiver = None;
+        let mut forward_target = None;
         for binding in self.arg_sources.iter() {
             match &binding.source {
                 ScalarArgSource::IntConst(value) => {
@@ -2160,28 +2172,36 @@ impl ScalarCall {
                     }
                 }
                 ScalarArgSource::StrConst(text) => {
-                    str_arg = Some(LoweredValue::Str(Arc::clone(text)));
+                    if binding.target_local.is_some() {
+                        trim_receiver = Some(LoweredValue::Str(Arc::clone(text)));
+                    }
                 }
                 ScalarArgSource::StrSlot(slot) => {
                     let Some(value) = slots.get(*slot) else { return Ok(None); };
                     if lowered_str_value(value).is_none() {
                         return Ok(None);
                     }
-                    str_arg = Some(value.clone());
+                    if binding.target_local.is_some() {
+                        trim_receiver = Some(value.clone());
+                    }
                 }
                 ScalarArgSource::StaticPureFunction(target) => {
-                    callable_target = Some(*target);
+                    if binding.target_local.is_some() {
+                        forward_target = Some(*target);
+                    }
                 }
                 ScalarArgSource::CallableSlot(slot) => {
                     let Some(LoweredValue::Callable(callable)) = slots.get(*slot) else { return Ok(None); };
                     let Some(target) = resolve_same_program_pure_target(program, callable) else {
                         return Ok(None);
                     };
-                    callable_target = Some(target);
+                    if binding.target_local.is_some() {
+                        forward_target = Some(target);
+                    }
                 }
             }
         }
-        Ok(Some(ScalarCallInput::IntLocals { locals, str_arg, callable_target }))
+        Ok(Some(ScalarCallInput::IntLocals { locals, trim_receiver, forward_target }))
     }
 
     #[inline(always)]
@@ -2199,7 +2219,7 @@ impl ScalarCall {
         input: ScalarCallInput,
         observer: &mut O,
     ) -> Result<Option<LoweredValue>, RuntimeError> {
-        let ScalarCallInput::IntLocals { mut locals, str_arg, callable_target } = input;
+        let ScalarCallInput::IntLocals { mut locals, trim_receiver, forward_target } = input;
         let view = BodyView::select::<O>(&self.body, self.observed.as_deref());
         match view.kind {
             ScalarBodyKind::IntBool { ops, local_count, return_bool } => {
@@ -2214,7 +2234,7 @@ impl ScalarCall {
                 eval_record_return(prefix_ops, fields, sorted_order, &mut locals[..*local_count as usize], view.sites, observer).map(Some)
             }
             ScalarBodyKind::StrTrim { .. } => {
-                let Some(value) = str_arg else { return Ok(None); };
+                let Some(value) = trim_receiver else { return Ok(None); };
                 let Some(text) = lowered_str_value(&value) else { return Ok(None); };
                 let trimmed = text.trim();
                 if trimmed.len() == text.len()
@@ -2225,7 +2245,7 @@ impl ScalarCall {
                 Ok(Some(LoweredValue::Str(Arc::from(trimmed))))
             }
             ScalarBodyKind::ForwardPureCall { prefix_ops, arg_ops, local_count, .. } => {
-                let Some(target) = callable_target else { return Ok(None); };
+                let Some(target) = forward_target else { return Ok(None); };
                 let Some(target_plan) = program.scalar_function_plan(target.index()) else {
                     return Ok(None);
                 };
