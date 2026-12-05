@@ -5574,7 +5574,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if let FrameOwner::Block { .. } = self.calls[index].owner {
             let call = &mut self.calls[index];
             let (tag, _) = indexed_value(call.execution.instruction_id(statement), call.call_span)?;
-            if !statement_reads_only_slots(tag) || self.evaluator.indexed_root_publication_pending() {
+            if !(statement_reads_only_slots(tag)
+                || self.evaluator.indexed_root_statement_reads_only_slots(&call.execution, statement, &call.slots, call.call_span)?)
+                || self.evaluator.indexed_root_publication_pending()
+            {
                 self.evaluator
                     .sync_indexed_root_slots(&mut call.slots, call.call_span)?;
             }
@@ -6922,8 +6925,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             && self.evaluator.call_stack.len() < MAX_CALL_DEPTH
     }
 
+    fn root_slot_take_blocked(&self, index: usize, slot: usize) -> bool {
+        self.evaluator.indexed_root_binds(&self.calls[index].slots, slot) && self.root_slot_take_unsafe(index)
+    }
+
+    fn root_slot_take_unsafe(&self, index: usize) -> bool {
+        self.evaluator.indexed_root_publication_pending()
+            || self.evaluator.par_map_depth() > 0
+            || self.calls[index].work.iter().any(FrameWork::is_context_scope)
+    }
+
     /// The right operand and span of `value` when it is `slot + rhs` over a list
-    /// held in `slot` that no published root binding shares.
+    /// held in `slot`.
     fn list_sum_overwrites_left(
         &mut self,
         index: usize,
@@ -6935,9 +6948,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if !matches!(
             self.calls[index].slots.get(slot),
             Some(LoweredValue::List(_) | LoweredValue::SharedList(_))
-        ) || self
-            .evaluator
-            .indexed_root_binds(&self.calls[index].slots, slot)
+        ) || self.root_slot_take_blocked(index, slot)
         {
             return Ok(None);
         }
@@ -7600,9 +7611,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     FrameContinuation::Assign(state) if op == BinaryOp::Add
                         && state.op == AssignOp::Set
                         && state.check.is_none()
-                        && !self
-                            .evaluator
-                            .indexed_root_binds(&self.calls[index].slots, state.slot)
+                        && !self.root_slot_take_blocked(index, state.slot)
                         && indexed_slot_read(execution, left.raw(), value_span)?
                             == Some(state.slot) =>
                     {
@@ -8089,9 +8098,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let consume = match &next {
                     FrameContinuation::Assign(state) if state.op == AssignOp::Set
                         && state.check.is_none()
-                        && !self
+                        && (!self
                             .evaluator
                             .indexed_root_binds(&self.calls[index].slots, state.slot)
+                            || (matches!(name, "push" | "extend") && !self.root_slot_take_unsafe(index)))
                         && indexed_slot_read(
                             execution,
                             receiver,

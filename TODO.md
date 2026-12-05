@@ -67,12 +67,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Route errors raised while pulling a stream through the same propagation as `?` at the pull site, so they return from the enclosing `Result` proc (and stay fatal only where the contract has no error boundary). Add regression tests for `collect()` and `for` over a failing `archive.list` stream inside a `Result` proc, asserting the caller receives `Err` with the archive error kind.
 - **Effort:** M
 
-### XSH-225 · P2 · Appending to a top-level list variable copies the whole list
+### XSH-225 · P3 · A top-level loop that publishes a list on every iteration copies it
 
 - **Area:** Runtime, performance
-- **Where:** `src/runtime/eval/lowered_run/indexed_run/driver.rs` (`sync_indexed_root_slots`) and the `indexed_root_binds` guard on the in-place list paths in `explicit_run.rs`
-- **Problem:** Inside procedures, `items = items.push(x)`, `.extend`, `items = items + rhs` and `items += [x]` now append in place (8,000 appends: -90% to -98% instructions). At top level, an assignment to a published root binding converts the whole list to a runtime value on every root sync, and the root guard blocks the in-place take, so building a top-level list in a loop is still quadratic: 8,000 appends cost 11.0 G instructions for `push` and 24.3 G for `+`, and `items += [x]` takes about 3.6 s.
-- **Recommendation:** Publish root lists as shared handles, or convert a root slot only when a reader observes it, so a top-level append can reuse the vector; then let the in-place list paths run for root slots. Keep aliasing semantics for copies taken before the loop, closures and functions reading the global. Extend `tests/runtime/collections.rs` scaling checks to top-level forms.
+- **Where:** `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`step_statements` publication before a statement) and `assign_binding_identity` in `src/runtime/eval.rs`
+- **Problem:** Appends to a list variable are linear inside procedures and at top level when the loop body's statements read only slots (`items = items.push(i)`, `.extend`, `+`, `+=`: -99% instructions at 8,000 and 16,000 appends). A top-level loop statement that may read published bindings (a call such as `items.push(line.trim())` or `x = x + f(i)`, a method other than `push`/`extend`, `print`, `run`, a pipeline or a `match`) still publishes the changed list first, and publishing converts and copies the whole list, so such loops stay quadratic (8,000 appends with a `match` in the body: 11.0 G instructions).
+- **Recommendation:** Publish only the bindings a reader can observe, or publish lists as shared handles so a publication does not copy the vector. Keep the existing top-level aliasing tests (`tests/xsh/list-append-top-level-aliasing.xsh`) passing and add a scaling case with a call in the loop body.
 - **Effort:** M
 
 ### XSH-224 · P3 · A body limit hides a failing HTTP status

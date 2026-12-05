@@ -1,14 +1,14 @@
 use super::{
-    Arc, AssignOp, Binding, ControlFlow, Evaluator, Flow, FullDriverTag,
-    LoweredFunctionKey, LoweredTopLevelSlot, LoweredType, LoweredTypeCheck, LoweredValue, RecordMap,
-    RuntimeError, Span, StmtFlow, Type, Value,
-    bind_lowered_comp_target, compound_assignment_value, indexed_error,
+    Arc, AssignOp, Binding, ControlFlow, Evaluator, ExprView, Flow, FullDriverTag, FullExecution,
+    FullTag, LoweredFunctionKey, LoweredTopLevelSlot, LoweredType, LoweredTypeCheck, LoweredValue,
+    RecordMap, RuntimeError, Span, StmtFlow, Type, Value,
+    bind_lowered_comp_target, compound_assignment_value, indexed_error, indexed_value,
     lowered_stmt_flow_to_flow, lowered_type_name,
     lowered_value_from_runtime, runtime_error_from_value,
     ValueView, value_matches_static_type,
 };
 use crate::symbol::QualifiedName;
-use crate::runtime::eval::indexed::full::schema::DriverPayloadView;
+use crate::runtime::eval::indexed::full::schema::{DriverPayloadView, StmtView};
 
 impl Evaluator {
     // Expression transport retains the statement target separately from its payload.
@@ -536,6 +536,78 @@ impl Evaluator {
                 .indexed_root_slots
                 .as_ref()
                 .is_some_and(|root| root.scope_revision != self.scope_write_revision)
+    }
+
+    pub(super) fn indexed_root_statement_reads_only_slots(
+        &self,
+        execution: &FullExecution<'_>,
+        statement: u32,
+        slots: &[LoweredValue],
+        span: Span,
+    ) -> Result<bool, RuntimeError> {
+        if self.force_frames {
+            return Ok(false);
+        }
+        let (tag, payload) = indexed_value(execution.instruction_id(statement), span)?;
+        if !matches!(tag, FullTag::StmtAssign | FullTag::StmtLet | FullTag::StmtIf | FullTag::StmtIfBool) {
+            return Ok(false);
+        }
+        let value = match StmtView::decode(execution, tag, payload)
+            .map_err(|error| indexed_error(error, span))?
+        {
+            StmtView::Assign { value, .. } => value.raw(),
+            StmtView::Let { value, .. } => return Ok(execution.is_in_place(value.raw())),
+            StmtView::If { branches, .. } => {
+                for branch in branches {
+                    let (condition, _) = branch.map_err(|error| indexed_error(error, span))?;
+                    if !execution.is_in_place(condition.raw()) {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+            StmtView::IfBool { branches, .. } => {
+                for branch in branches {
+                    let (condition, _) = branch.map_err(|error| indexed_error(error, span))?;
+                    if !execution.is_in_place(condition.raw()) {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+            _ => unreachable!("statement tag has its typed view"),
+        };
+        if execution.is_in_place(value) {
+            return Ok(true);
+        }
+        let (tag, payload) = indexed_value(execution.instruction_id(value), span)?;
+        if tag != FullTag::ExprMethod || execution.registered_call_plan(value).is_some() {
+            return Ok(false);
+        }
+        let ExprView::Method { receiver, name, args, .. } = ExprView::decode(execution, tag, payload)
+            .map_err(|error| indexed_error(error, span))?
+        else {
+            unreachable!("method tag has a method view")
+        };
+        if !matches!(&*name, "push" | "extend") || !execution.is_in_place(receiver.raw()) {
+            return Ok(false);
+        }
+        let (tag, payload) = indexed_value(execution.instruction_id(receiver.raw()), span)?;
+        let ExprView::Param(slot) = ExprView::decode(execution, tag, payload)
+            .map_err(|error| indexed_error(error, span))?
+        else {
+            return Ok(false);
+        };
+        if !matches!(slots.get(slot), Some(LoweredValue::List(_) | LoweredValue::SharedList(_))) {
+            return Ok(false);
+        }
+        for arg in args {
+            let arg = arg.map_err(|error| indexed_error(error, span))?;
+            if !execution.is_in_place(arg.raw()) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether `slot` holds a script binding that is also visible through scopes.

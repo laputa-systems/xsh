@@ -1,0 +1,197 @@
+test test_top_level_list_appends_reach_every_reader_and_keep_copies { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""var items: List[Int] = []
+pure count() -> Int { items.len() }
+proc grow(value: Int) { items = items.push(value) }
+defer { print f"defer {items.len()} {count()}" }
+let reader = count
+let empty = items
+var index = 0
+while index < 20 {
+  items = items.push(index)
+  index += 1
+}
+let copy = items
+print f"push {items.len()} {count()} {reader()} {copy.len()} {empty.len()}"
+while index < 40 {
+  items = items.extend([index])
+  items = items + [index]
+  items += [index]
+  index += 1
+}
+print f"forms {items.len()} {count()} {copy.len()} {copy[19]} {items[79]}"
+let piped = [1, 2] |> map { |n| items.len() + n } |> collect()
+let comprehended = [items.len() + n for n in [1, 2]]
+print f"readers {piped[0]} {piped[1]} {comprehended[0]} {comprehended[1]}"
+while index < 50 {
+  items = items.push(index)
+  grow(index)
+  items += [count()]
+  index += 1
+}
+print f"interleaved {items.len()} {count()} {items[items.len() - 1]}"
+run echo ${items.len()}
+""",
+    status: 0,
+  )?
+  assert output.stdout == """push 20 20 20 20 0
+forms 80 80 20 19 39
+readers 81 82 81 82
+interleaved 110 110 109
+110
+defer 110 110
+""", output.stdout
+}
+
+test test_top_level_list_appends_keep_a_sibling_copy_taken_mid_loop { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""var items: List[Int] = []
+var sibling: List[Int] = []
+var index = 0
+while index < 40 {
+  items = items.push(index)
+  if index == 30 {
+    sibling = items
+  }
+  index += 1
+}
+sibling = sibling + [99]
+items += [100]
+print f"{items.len()} {sibling.len()} {sibling[30]} {sibling[31]} {items[40]}"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "41 32 30 99 100\n", output.stdout
+}
+
+test test_top_level_list_appends_are_visible_to_loop_conditions_and_stream_pulls { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""var items: List[Int] = []
+pure count() -> Int { items.len() }
+while count() < 30 {
+  items = items.push(count())
+}
+stream sizes() [] -> Stream[Int] {
+  var pulled = 0
+  while pulled < 5 {
+    yield items.len()
+    pulled += 1
+  }
+}
+for size in sizes() {
+  items = items.push(size)
+}
+print f"{items.len()} {items[29]} {items[30]} {items[34]}"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "35 29 30 34\n", output.stdout
+}
+
+test test_top_level_list_append_failure_publishes_the_appends_before_it { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""var items: List[Int] = []
+defer { print f"defer {items.len()} {items[items.len() - 1]}" }
+var index = 0
+while index < 40 {
+  items = items.push(index)
+  index += 1
+}
+while index < 60 {
+  items = items + [index]
+  items += [index / (50 - index)]
+  index += 1
+}
+""",
+    status: 3,
+    stderr: ["division-by-zero"],
+  )?
+  assert output.stdout == "defer 61 50\n", output.stdout
+}
+
+test test_top_level_list_appends_are_published_before_a_signal_hook_registers { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""var items: List[Int] = []
+var index = 0
+while index < 40 {
+  items = items.push(index)
+  items += [index]
+  index += 1
+}
+on USR1 [process] {
+  print f"hook {items.len()}"
+  exit 0
+}
+while index < 60 {
+  items = items.push(index)
+  if index == 50 {
+    run sh -c r"kill -USR1 $PPID; sleep 5"
+  }
+  index += 1
+}
+print "unreachable"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "hook 80\n", output.stdout
+}
+
+test test_top_level_list_append_that_escapes_a_context_scope_keeps_the_list { |ctx|
+  for append in ["items = items.push(live)", "items = items + [live]", "items += [live]"] {
+    let output = test.expect(
+      ctx,
+      r"""stream rows() [] -> Stream[Int] { yield 1 }
+var items: List[Any] = []
+defer { print f"defer {items.len()}" }
+var index = 0
+while index < 40 {
+  items = items.push(index)
+  index += 1
+}
+let ignored = env ({XSH_LIST_APPEND_SCOPE: "inner"}) {
+  let live: Any = rows()
+  """ + append + r"""
+  7
+}
+""",
+      status: 3,
+      stderr: ["context-scope-escape"],
+    )?
+    assert output.stdout == "defer 40\n", f"{append}: {output.stdout}"
+  }
+}
+
+test test_top_level_list_appends_under_conditions_reach_readers { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""var evens: List[Int] = []
+pure count() -> Int { evens.len() }
+let snapshot = evens
+var index = 0
+while index < 40 {
+  let doubled = index * 2
+  let label = f"{doubled}"
+  if index % 2 == 0 {
+    evens = evens.push(index)
+  } else if index % 3 == 0 {
+    evens += [label.byte_len()]
+  }
+  if index == 30 {
+    print f"mid {evens.len()} {count()} {evens[evens.len() - 1]}"
+  }
+  if count() > 25 {
+    evens = evens + [count()]
+  }
+  index += 1
+}
+print f"end {evens.len()} {count()} {evens[evens.len() - 1]} {snapshot.len()}"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "mid 21 21 30\nend 29 29 28 0\n", output.stdout
+}

@@ -405,3 +405,58 @@ local_copies()
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "40 44\n40 44\n");
 }
+
+fn top_level_append_form_cost(form: usize, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/list-append-forms-top-level-scaling.xsh");
+    let report =
+        temp_path(&format!("list-append-top-level-form-{form}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_LIST_APPEND_SIZE", size.to_string())
+        .env("XSH_LIST_APPEND_FORM", form.to_string())
+        .output()
+        .expect("run top-level list append form fixture");
+    assert!(
+        output.status.success(),
+        "form={form} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let bytes = json_u64(json_field(json_field(&report_json, "execution"), "alloc_bytes"));
+    let cpu = json_u64(json_field(
+        json_field(&report_json, "cpu_time_ns"),
+        "execution_exclusive",
+    ));
+    let _ = std::fs::remove_file(&report);
+    (
+        bytes,
+        cpu,
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+#[test]
+fn top_level_list_append_forms_scale_linearly_in_allocation_and_time() {
+    for (form, name) in [(0, "push"), (1, "extend"), (2, "plus"), (3, "compound")] {
+        let small = top_level_append_form_cost(form, 2000);
+        let large = top_level_append_form_cost(form, 32000);
+        assert_eq!(small.2, "2000 1999\n", "{name}");
+        assert_eq!(large.2, "32000 31999\n", "{name}");
+        let bytes_ratio = large.0 as f64 / small.0 as f64;
+        let cpu_ratio = large.1 as f64 / small.1.max(1) as f64;
+        assert!(
+            bytes_ratio < 40.0,
+            "top-level {name} appends grew allocation bytes {bytes_ratio:.1}x for 16x the appends"
+        );
+        assert!(
+            cpu_ratio < 35.0,
+            "top-level {name} appends grew execution time {cpu_ratio:.1}x for 16x the appends"
+        );
+    }
+}
