@@ -91,13 +91,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Give a dynamic export call a producer proof for its checked result type (the contract the `require` established), so a returned callable or a record holding one is a proven producer, and give an export read used as a value its source type. Reduce case (3) first. Do not weaken the verifier: the proof comes from the `require` contract. Add native tests for each shape, including generic and effectful callables.
 - **Effort:** M
 
-### XSH-248 · P2 · `match` on a `require` result fails IR verification
-
-- **Area:** Lowering, full IR verifier, modules
-- **Where:** `temporary module slot has no unique local initializer` in `src/lowered/indexed/full.rs`; lowering of `match raw.require(M) { Ok(m) => …, Err(e) => … }`
-- **Problem:** Binding a module from a `Result` arm, `match raw.require(M) { Ok(m) => print f"{m.v()}"  Err(e) => … }`, is rejected at build time with `compact.indexed-build` (exit 2). `raw.require(M)?` and `if let` forms work. The verifier requires one local initializer for a temporary module slot and the match lowering does not present the arm binding that way. XSH-231 fixed the same class for optional-chained module calls by teaching the verifier the bind arm of a `MatchExpr`. Found by the differential probe of the module image cache (2026-12-05); it fails the same way with the cache off, on base `bcd270924` and after the XSH-231 fix. Reproducers kept in `.work/evidence/module-ice/` (`ice1_match_require.xsh`, `nested_match_require.xsh`, `toplevel_match_require.xsh`), to be turned into native tests by the fix.
-- **Recommendation:** Extend the module-slot initializer proof to a `Result` payload bound by a match arm, on the same footing as the optional payload rule from XSH-231, and add native tests for top-level, nested and in-function matches.
-- **Effort:** S
 
 ### XSH-246 · P3 · Prepared-cache tests claim more than they check
 

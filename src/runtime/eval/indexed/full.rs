@@ -500,6 +500,14 @@ struct TemporarySlotWriters {
     /// names the slot, proven or not. It only rules out a second writer of a
     /// structurally initialized slot; it never counts as a writer's proof.
     other: usize,
+    /// The `MatchExpr` or match statement of each `other` write that is an
+    /// arm pattern capture, one entry per counted write.
+    pattern_matches: Vec<usize>,
+    /// The `other` writes that are the capture list of a pattern condition.
+    condition_declarations: usize,
+    /// The condition `MatchExpr` of each branch whose capture list names the
+    /// slot.
+    declaring_conditions: Vec<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -10638,6 +10646,24 @@ impl<'a> FullDecoder<'a> {
                     }
                     *initializer
                 }
+                [] if matches!(expected, Type::Module(_))
+                    && writes.is_some_and(|writes| {
+                        !writes.pattern_matches.is_empty()
+                            && writes.other == writes.pattern_matches.len() + writes.condition_declarations
+                    }) =>
+                {
+                    let writes = writes.expect("guard proved the module slot writers");
+                    let matches = writes.pattern_matches.iter().copied().collect::<BTreeSet<_>>();
+                    if writes.declaring_conditions.iter().any(|condition| !matches.contains(condition)) {
+                        return Err(IrVerifyError::new(
+                            "temporary module slot is declared by a condition that does not capture it",
+                        ));
+                    }
+                    for instruction in matches {
+                        self.verify_module_pattern_captures(instruction, slot.slot as usize, &expected)?;
+                    }
+                    continue;
+                }
                 [] if matches!(expected, Type::Module(_)) && writes.is_some_and(|writes| writes.other == 1) => {
                     self.local_immutable_let_initializer(slot.slot as usize)?.1.ok_or_else(|| {
                         IrVerifyError::new("temporary module slot has no unique local initializer")
@@ -10680,6 +10706,54 @@ impl<'a> FullDecoder<'a> {
         Ok(())
     }
 
+    /// Prove that every arm of the match `instruction` that captures `slot`
+    /// binds a value whose checked type is exactly the module `expected`.
+    ///
+    /// The subject's type comes from its checked fact or its structural
+    /// producer, the same source the direct-bind rule compares, and each arm
+    /// pattern projects it the way the runtime match destructures the value.
+    fn verify_module_pattern_captures(&self, instruction: usize, slot: usize, expected: &Type) -> Result<(), IrVerifyError> {
+        let (value, arms) = match self.store.tags[instruction] {
+            FullTag::ExprMatch => {
+                let schema::ExprView::MatchExpr { value, arms, .. } = self.expression_view(instruction)? else {
+                    unreachable!("expression tag and generated view disagree")
+                };
+                (value.raw() as usize, arms.map(|arm| arm.map(|(pattern, guard, _)| (pattern.raw(), guard.is_some()))).collect::<Result<Vec<_>, _>>()?)
+            }
+            FullTag::StmtMatch => {
+                let schema::StmtView::Match { value, arms, .. } = self.statement_view(instruction)? else {
+                    unreachable!("statement tag and generated view disagree")
+                };
+                (value.raw() as usize, arms.map(|arm| arm.map(|(pattern, guard, _)| (pattern.raw(), guard.is_some()))).collect::<Result<Vec<_>, _>>()?)
+            }
+            _ => return Err(IrVerifyError::new("temporary module pattern writer is not a match")),
+        };
+        let mut subject = match self.expression_checked_type_id(value)? {
+            Some(type_id) => Some(self.semantic_type(type_id)?),
+            None => self.derive_checked_expression_type(value)?,
+        };
+        let mut captured = false;
+        for (pattern, guarded) in arms {
+            self.visit_pattern_writer_types(pattern, subject.as_ref(), (), |_, _| (), |bound, ty, _| {
+                if bound != slot {
+                    return Ok(());
+                }
+                captured = true;
+                if ty == Some(expected) {
+                    Ok(())
+                } else {
+                    Err(IrVerifyError::new("temporary module pattern capture differs from its exact source type"))
+                }
+            }, |_| Ok(()))?;
+            subject = self.subject_after_arm(pattern, guarded, subject)?;
+        }
+        if captured {
+            Ok(())
+        } else {
+            Err(IrVerifyError::new("temporary module pattern writer does not capture its slot"))
+        }
+    }
+
     /// Group the writers of `temporaries` in one pass over the step.
     ///
     /// The `MatchExpr` that tests a pattern condition (`if let`, `while let`)
@@ -10708,6 +10782,8 @@ impl<'a> FullDecoder<'a> {
     ) -> Result<BTreeMap<usize, TemporarySlotWriters>, IrVerifyError> {
         let mut writers: BTreeMap<usize, TemporarySlotWriters> = BTreeMap::new();
         let mut written = Vec::new();
+        let mut pattern_written = Vec::new();
+        let mut declared = Vec::new();
         let mut condition_roots = BTreeSet::new();
         // (MatchExpr, bound slot, matched value) for each unguarded direct bind.
         let mut direct_binds = Vec::new();
@@ -10716,10 +10792,16 @@ impl<'a> FullDecoder<'a> {
             if excluded.contains(&instruction) { continue; }
             let tag = self.store.tags[instruction];
             written.clear();
+            pattern_written.clear();
+            declared.clear();
             if tag.kind() == schema::InstructionKind::Stmt {
                 let statement_writes = self.statement_written_slots(instruction)?.0;
                 charge(statement_writes.len())?;
-                written.extend(statement_writes);
+                match tag {
+                    FullTag::StmtMatch => pattern_written.extend(statement_writes),
+                    FullTag::StmtPatternIf | FullTag::StmtPatternWhile => declared.extend(statement_writes),
+                    _ => written.extend(statement_writes),
+                }
                 match tag {
                     FullTag::StmtPatternIf => {
                         let schema::StmtView::PatternIf { mut branches, .. } =
@@ -10729,16 +10811,33 @@ impl<'a> FullDecoder<'a> {
                         };
                         for branch in &mut branches {
                             charge(1)?;
-                            condition_roots.insert(branch?.0.raw() as usize);
+                            let (condition, _, captures) = branch?;
+                            let condition = condition.raw() as usize;
+                            condition_roots.insert(condition);
+                            for capture in captures {
+                                charge(1)?;
+                                let capture = capture?;
+                                if temporaries.contains(&capture) {
+                                    writers.entry(capture).or_default().declaring_conditions.push(condition);
+                                }
+                            }
                         }
                     }
                     FullTag::StmtPatternWhile => {
-                        let schema::StmtView::PatternWhile { condition, .. } =
+                        let schema::StmtView::PatternWhile { condition, captures, .. } =
                             self.statement_view(instruction)?
                         else {
                             unreachable!("statement tag and generated view disagree")
                         };
-                        condition_roots.insert(condition.raw() as usize);
+                        let condition = condition.raw() as usize;
+                        condition_roots.insert(condition);
+                        for capture in captures {
+                            charge(1)?;
+                            let capture = capture?;
+                            if temporaries.contains(&capture) {
+                                writers.entry(capture).or_default().declaring_conditions.push(condition);
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -10769,7 +10868,7 @@ impl<'a> FullDecoder<'a> {
                     }
                     let capture_slots = self.pattern_capture_slots(pattern_id as usize)?;
                     charge(capture_slots.len())?;
-                    written.extend(capture_slots);
+                    pattern_written.extend(capture_slots);
                 }
             } else if tag == FullTag::ExprPipeline {
                 let schema::ExprView::ListPipeline { mut stages, .. } =
@@ -10792,10 +10891,15 @@ impl<'a> FullDecoder<'a> {
                 for branch in &mut branches {
                     charge(1)?;
                     let (condition, _, captures) = branch?;
-                    condition_roots.insert(condition.raw() as usize);
+                    let condition = condition.raw() as usize;
+                    condition_roots.insert(condition);
                     for capture in captures {
                         charge(1)?;
-                        written.push(capture?);
+                        let capture = capture?;
+                        if temporaries.contains(&capture) {
+                            writers.entry(capture).or_default().declaring_conditions.push(condition);
+                        }
+                        declared.push(capture);
                     }
                 }
             } else if matches!(tag, FullTag::ExprListComp | FullTag::ExprMapComp) {
@@ -10820,12 +10924,29 @@ impl<'a> FullDecoder<'a> {
                     writers.entry(slot).or_default().other += 1;
                 }
             }
+            for slot in pattern_written.drain(..) {
+                charge(1)?;
+                if temporaries.contains(&slot) {
+                    let entry = writers.entry(slot).or_default();
+                    entry.other += 1;
+                    entry.pattern_matches.push(instruction);
+                }
+            }
+            for slot in declared.drain(..) {
+                charge(1)?;
+                if temporaries.contains(&slot) {
+                    let entry = writers.entry(slot).or_default();
+                    entry.other += 1;
+                    entry.condition_declarations += 1;
+                }
+            }
         }
         for (instruction, slot, value, optional_payload) in direct_binds {
             charge(1)?;
             let entry = writers.entry(slot).or_default();
             if condition_roots.contains(&instruction) {
                 entry.other += 1;
+                entry.pattern_matches.push(instruction);
             } else {
                 entry.initializers.push(value);
                 if optional_payload {
@@ -55728,6 +55849,46 @@ pure apply() -> Int {
 
         let error = FullVerifier::verify(&malformed).unwrap_err();
         assert!(error.message.contains("cycle"), "{}", error.message);
+    }
+
+    #[test]
+    fn match_on_require_binds_only_the_required_module_contract() {
+        let program = fixture(
+            "match-require-module-capture.xsh",
+            r#"type M = module { export pure v() -> Int }
+type N = module {
+  export pure v() -> Int
+  export pure w() -> Int
+}
+let raw = module.load(p"m.xsh")?
+match raw.require(M) {
+  Ok(m) => print f"{m.v()}"
+  Err(e) => print f"err {e.message}"
+}
+match raw.require(N) {
+  Ok(n) => print f"{n.w()}"
+  Err(e) => print f"err {e.message}"
+}
+"#,
+        );
+        FullVerifier::verify(&program).unwrap();
+        let module_rows = (0..program.store.driver_steps.len())
+            .flat_map(|step| temporary_rows(&program, step))
+            .filter(|row| matches!(program.store.semantic.to_type(program.store.driver_slots[*row].type_id), Ok(Type::Module(_))))
+            .collect::<Vec<_>>();
+        let [narrow, wide] = module_rows.as_slice() else {
+            panic!("each match binds one temporary module slot: {module_rows:?}");
+        };
+        let wide_type = program.store.driver_slots[*wide].type_id;
+        assert_ne!(program.store.driver_slots[*narrow].type_id, wide_type);
+        let mut forged = program.clone();
+        forged.store.driver_slots[*narrow].type_id = wide_type;
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(
+            error.message.contains("temporary module pattern capture differs from its exact source type"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
