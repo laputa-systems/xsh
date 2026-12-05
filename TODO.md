@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 264
+Next: 265
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,14 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-264 · P2 · A small slice kept in a top-level binding retains its whole backing buffer
+
+- **Area:** Runtime, memory
+- **Where:** `LoweredValue::StrView` and `BytesView` stored through binding publication (`normalize_binding_item` in `src/runtime/eval/lowered_ops.rs`); `Bytes.slice` in the same file
+- **Problem:** `headers += [chunk[0..16]]` over 300 distinct 1 MiB buffers peaks at 338 MB on master before the binding repair, for `Bytes` and `Str` alike: the list holds 300 views and each pins its megabyte. `chunk.slice(0, 16)` copied (34 MB); since the binding repair it returns a view too and peaks at 340 MB. Probes: `.work/tmp/probe/r41/retain.xsh`, `retain-bracket.xsh`, `retain-str.xsh`; found by the review in `.work/evidence/review-lane41r4-gemini.md`, finding 3.
+- **Recommendation:** One retention rule at publication: a view whose selection is a small fraction of a large backing buffer is copied once when it enters a binding (it is then owned and never copied again, so appends stay linear); large views keep sharing. Test by allocation or peak memory for both slice forms and both types, next to the existing sharing tests in `tests/xsh/top-level-binding-publication-scaling.xsh`.
+- **Effort:** S
 
 ### XSH-263 · P2 · A deadline or signal waits for a whole materialized stage or expression to finish
 
