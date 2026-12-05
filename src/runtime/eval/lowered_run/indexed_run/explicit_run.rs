@@ -861,8 +861,10 @@ impl ProcessInvocationBuilder {
     fn finish(self, evaluator: &mut Evaluator) -> crate::runtime::process::ProcessInvocation {
         let mut env = evaluator.env.snapshot_clone();
         env.extend(self.env_overlay.clone());
+        let target = self.target.expect("run target is converted before invocation");
         crate::runtime::process::ProcessInvocation {
-            target: self.target.expect("run target is converted before invocation"),
+            argv0: target.clone(),
+            target,
             argv: self.argv,
             cwd: evaluator.cwd.clone(),
             env,

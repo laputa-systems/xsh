@@ -266,7 +266,7 @@ pub(crate) fn spawn_process_group_with_stdio_native(
     Ok(SpawnedChild {
         pid: child.id() as i64,
         command: String::from_utf8_lossy(&invocation.target).into_owned(),
-        argv: spawn_argv(&invocation.target, &invocation.argv),
+        argv: spawn_argv(&invocation.argv0, &invocation.argv),
         detach: true,
         new_session: false,
         ignore_hup: true,
@@ -326,7 +326,7 @@ pub(crate) fn spawn_logged_process_group_native(
         pid,
         log_pid: logger_child.id() as i64,
         command: String::from_utf8_lossy(&invocation.target).into_owned(),
-        argv: spawn_argv(&invocation.target, &invocation.argv),
+        argv: spawn_argv(&invocation.argv0, &invocation.argv),
         detach: true,
         new_session: false,
         ignore_hup: true,
@@ -496,7 +496,6 @@ pub(crate) fn exec(
     if let Err(error) = exec_redirections(&mut command, invocation, span) {
         return Ok(Value::err(Value::Error(Box::new(error))));
     }
-    command.arg0(OsStr::from_bytes(&invocation.target));
     keep_script_sigpipe_disposition(&mut command);
     let error = command.exec();
     Ok(io_error("unix-exec", error, span))
@@ -1128,7 +1127,7 @@ fn spawn_child(
     Ok(SpawnedChild {
         pid: child.id() as i64,
         command: String::from_utf8_lossy(&invocation.target).into_owned(),
-        argv: spawn_argv(&invocation.target, &invocation.argv),
+        argv: spawn_argv(&invocation.argv0, &invocation.argv),
         detach: true,
         new_session,
         ignore_hup: true,
@@ -1159,12 +1158,8 @@ fn command_from_invocation_cwd(
         })?;
     let mut command = Command::new(executable);
     command
-        .args(
-            invocation
-                .argv
-                .iter()
-                .map(|arg| OsString::from_vec(arg.clone())),
-        );
+        .arg0(OsStr::from_bytes(&invocation.argv0))
+        .args(invocation.argv.iter().map(|arg| OsStr::from_bytes(arg)));
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
@@ -1428,8 +1423,8 @@ fn tty_path_for(id: &str, invocation: &ProcessInvocation, test_host: bool) -> Pa
     PathBuf::from("/dev").join(id)
 }
 
-fn spawn_argv(target: &[u8], argv: &[Vec<u8>]) -> Vec<String> {
-    std::iter::once(target)
+fn spawn_argv(argv0: &[u8], argv: &[Vec<u8>]) -> Vec<String> {
+    std::iter::once(argv0)
         .chain(argv.iter().map(Vec::as_slice))
         .map(|item| String::from_utf8_lossy(item).into_owned())
         .collect()
@@ -2119,6 +2114,7 @@ mod tests {
     fn tty_invocation(variable: &[u8], directory: &str) -> ProcessInvocation {
         ProcessInvocation {
             target: Vec::new(),
+            argv0: Vec::new(),
             argv: Vec::new(),
             cwd: PathBuf::from("/"),
             env: BTreeMap::from([(variable.to_vec(), directory.as_bytes().to_vec())]),

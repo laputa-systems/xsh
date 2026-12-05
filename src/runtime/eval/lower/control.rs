@@ -479,6 +479,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         current_function: Option<Name>,
         item_slot: Option<usize>,
     ) -> Option<BuildExprId> {
+        if slots.postfix_receivers.contains_key(&base) {
+            slots.guarded_postfixes.insert(id);
+            let selected = self.lower_expr(id, slots, current_function, item_slot);
+            slots.guarded_postfixes.remove(&id);
+            return selected;
+        }
         let span = self.program.arena.expr_span(id);
         let receiver = self.lower_expr(base, slots, current_function, item_slot)?;
         let slot = slots.reserve("optional receiver");

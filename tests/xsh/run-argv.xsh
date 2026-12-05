@@ -39,6 +39,24 @@ test test_spliced_target_matches_a_written_command {
   assert spliced == written
 }
 
+# A shell given no operands after its script reports its own argv[0] as $0.
+test test_run_forms_give_the_child_the_written_target_as_argv0 { |ctx|
+  let bin = test.temp_dir(ctx, name: "run-argv0")?
+  fp"{bin}/argv0-probe".symlink(to: p"/bin/sh")
+  let show = "printf %s \"$0\""
+  let argv = ["argv0-probe", "-c", show]
+  env ({PATH: f"{bin}:/usr/bin:/bin"}) {
+    let written = run.text argv0-probe -c $show
+    let spliced = run.text @argv
+    let captured = run.capture --text argv0-probe -c $show
+    let piped = run.text argv0-probe -c $show | run cat
+    assert written == "argv0-probe"
+    assert spliced == "argv0-probe"
+    assert captured.stdout == "argv0-probe"
+    assert piped == "argv0-probe"
+  }
+}
+
 test test_empty_spliced_command_is_an_invalid_target {
   let argv: List[Str] = []
   let outcome = try {

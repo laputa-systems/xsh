@@ -54,6 +54,36 @@ test test_process_command_argv_requires_argv0 { |ctx|
   )?
 }
 
+# A shell given no operands after its script reports its own argv[0] as $0.
+test test_process_run_gives_the_child_the_plan_argv0 { |ctx|
+  let inherited = test.expect(ctx, r"""let _ = process.run(process.command_argv(p"/bin/sh", ["argv0-probe", "-c", "printf %s \"$0\""]))?
+""", status: 0)?
+  assert inherited.stdout == "argv0-probe"
+
+  let root = test.temp_dir(ctx, name: "run-argv0")?
+  let captured = fp"{root}/captured"
+  let plan = process.command_argv(p"/bin/sh", ["argv0-probe", "-c", "cat; printf %s \"$0\""], stdin: b"input:", stdout: captured)
+  assert process.run(plan)?.ok
+  assert captured.read_text()? == "input:argv0-probe"
+}
+
+test test_spawned_plans_give_the_child_the_plan_argv0 { |ctx|
+  let root = test.temp_dir(ctx, name: "spawn-argv0")?
+  let owned = fp"{root}/owned"
+  let handle = spawn process.command_argv(p"/bin/sh", ["argv0-probe", "-c", "printf %s \"$0\""], stdout: owned) ?
+  assert handle.argv == ["argv0-probe", "-c", "printf %s \"$0\""]
+  assert wait handle ?.ok
+  assert owned.read_text()? == "argv0-probe"
+
+  let released = fp"{root}/released"
+  let done = fp"{root}/done"
+  let detached = process.command_argv(p"/bin/sh", ["argv0-probe", "-c", "printf %s \"$0\"; : > \"$DONE\""], env: {DONE: done}, stdout: released, detach: true, new_session: true)
+  let spawned = process.spawn(detached)?
+  assert spawned.argv.starts_with("argv0-probe -c ")
+  assert appears(done)
+  assert released.read_text()? == "argv0-probe"
+}
+
 test test_process_command_builder_block_is_rejected_before_execution { |ctx|
   for entries in ["", "run true", "timeout = 1s\nrun true", "run true | run true"] {
     for source in [

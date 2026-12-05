@@ -1065,7 +1065,11 @@ impl DurationValue {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommandPlan {
+    /// The program to execute, by name or path.
     pub target: Vec<u8>,
+    /// The child's `argv[0]`, which need not name `target`.
+    pub argv0: Vec<u8>,
+    /// The child's arguments after `argv[0]`.
     pub argv: Vec<Vec<u8>>,
     pub cwd: Option<PathValue>,
     /// Overrides by name. A value is the bytes the child receives: text as

@@ -2802,6 +2802,7 @@ fn external_invocation(
     env.extend(env_overlay.clone());
     Ok(ProcessInvocation {
         target: target.as_bytes().to_vec(),
+        argv0: target.as_bytes().to_vec(),
         argv: argv
             .iter()
             .skip(1)

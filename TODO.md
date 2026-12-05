@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 242
+Next: 253
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,86 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-252 · P3 · SIGTERM and SIGINT do not cancel `fs.copy_file` while it is blocked reading a FIFO
+
+- **Area:** Runtime, signals, filesystem
+- **Where:** cancellation of blocking host filesystem reads, observed in `fs.copy_file`
+- **Problem:** On macOS arm64 at `4c98de932`, a script running `fs.copy_file(p"in.fifo", p"out.bin", reflink: "never")` whose writer has written some bytes and then stalls ignores SIGTERM and SIGINT until the writer closes, then exits 3. SIGHUP kills it at once. The same signals cancel a stalled `net.download` promptly (`canceled: process work was canceled by signal 15`, exit 3). A parent that sends TERM to stop an XSH child cannot stop one blocked on a pipe or slow device. Found by usr's sync library-acquisition interruption tests (usr `tools/sync/test_xsh_acquire.py`), which now stall an HTTPS loopback download instead. Reproduce: `mkfifo in.fifo`, start the script, open the FIFO for writing, write `abc`, send SIGTERM to the xsh process, and observe that it stays alive until the writer closes.
+- **Recommendation:** Let a pending cancellation interrupt a blocking read in host filesystem operations, for example by reading in bounded slices that check cancellation or by polling a non-regular source, and add a native test that cancels a copy from a stalled FIFO with SIGTERM and SIGINT.
+- **Effort:** M
+
+### XSH-250 · P3 · A loaded module that reads `args` fails under a byte-argument entry point
+
+- **Area:** Runtime, modules, script arguments
+- **Where:** the `args` type check for a `module.load` program; SPEC says imported modules see `List[Bytes]` when the entry is `proc main(...argv: List[Bytes])`
+- **Problem:** A module loaded with `module.load` whose export reads `args` fails with `runtime.error: script arguments do not match their checked type` when the loader declares `proc main(...argv: List[Bytes])`. The same module works under a text entry point. Found by the differential probe of the module image cache (2026-12-05); it fails the same way with the cache off and on base `bcd270924`. Reproducer kept in `.work/evidence/module-ice/bytes-args/` (`bytes.xsh` and `mods/m.xsh`), to be turned into a native test by the fix.
+- **Recommendation:** Give a loaded module the entry point's argument representation, as the SPEC states for imports, and add a native test that loads one module from a byte entry and a text entry and reads `args` in each.
+- **Effort:** S
+
+### XSH-249 · P2 · A callable that crosses a module boundary as a value fails IR verification
+
+- **Area:** Lowering, full IR verifier, modules
+- **Where:** `checked callable expression has no structural producer proof` and `checked field receiver has no source type` in `src/lowered/indexed/full.rs`; the lowering of calls and field reads on values produced by `require`d module exports
+- **Problem:** Three valid programs are rejected at build time with `compact.indexed-build` (exit 2). (1) Calling a callable that a module export returned: `let add5 = m.adder(5)` then `add5(10)` reports "no structural producer proof: ExprDynamicCall … with contract pure(v: Int) [] -> Int". (2) Calling an export that returns a record with a callable field, `let o = m.ops()`, reports the same with "contract Record". (3) Passing a module export as a callback to another module's export, `b.classify(a.fail, 3)`, reports "checked field receiver has no source type" (a reduced version did not reproduce, so the trigger is narrower than the description). The type checker accepts all three, so the lowering emits IR the verifier has no proof rule for. Found by the differential probe of the module image cache (2026-12-05); all fail the same way with the cache off, on base `bcd270924` and after the XSH-231 fix. Reproducers kept in `.work/evidence/module-ice/` (`ice4_returned_callable_call.xsh`, `ice5_record_with_callable.xsh`, `module_export_as_callback.xsh` with `XSH_MODULE_PATH` at the probe's `id/mods`), to be turned into native tests by the fix.
+- **Recommendation:** Give a dynamic export call a producer proof for its checked result type (the contract the `require` established), so a returned callable or a record holding one is a proven producer, and give an export read used as a value its source type. Reduce case (3) first. Do not weaken the verifier: the proof comes from the `require` contract. Add native tests for each shape, including generic and effectful callables.
+- **Effort:** M
+
+### XSH-248 · P2 · `match` on a `require` result fails IR verification
+
+- **Area:** Lowering, full IR verifier, modules
+- **Where:** `temporary module slot has no unique local initializer` in `src/lowered/indexed/full.rs`; lowering of `match raw.require(M) { Ok(m) => …, Err(e) => … }`
+- **Problem:** Binding a module from a `Result` arm, `match raw.require(M) { Ok(m) => print f"{m.v()}"  Err(e) => … }`, is rejected at build time with `compact.indexed-build` (exit 2). `raw.require(M)?` and `if let` forms work. The verifier requires one local initializer for a temporary module slot and the match lowering does not present the arm binding that way. XSH-231 fixed the same class for optional-chained module calls by teaching the verifier the bind arm of a `MatchExpr`. Found by the differential probe of the module image cache (2026-12-05); it fails the same way with the cache off, on base `bcd270924` and after the XSH-231 fix. Reproducers kept in `.work/evidence/module-ice/` (`ice1_match_require.xsh`, `nested_match_require.xsh`, `toplevel_match_require.xsh`), to be turned into native tests by the fix.
+- **Recommendation:** Extend the module-slot initializer proof to a `Result` payload bound by a match arm, on the same footing as the optional payload rule from XSH-231, and add native tests for top-level, nested and in-function matches.
+- **Effort:** S
+
+### XSH-247 · P1 · A hooked signal that arrives during a pipeline with callbacks panics the evaluator
+
+- **Area:** Runtime, signals, pipelines
+- **Where:** `expect("indexed frame work")` in the frame stepper of `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`; signal-hook delivery from `service_pending_signal` while a serial pipeline stage callback is on the frame stack
+- **Problem:** With `on USR1 [io] { print "hook" }` registered, a `USR1` sent by another process while `range(3000000) |> map { |i| i * 2 + 1 } |> count()` runs panics with `indexed frame work`. Sending the signal from inside the callback does not panic, so it depends on where delivery interrupts the pipeline's frame work. Found while measuring XSH-240 (2026-12-05) on base `bcd270924`; present before and after that change. A script that installs a signal hook and runs a pipeline can crash on an ordinary signal.
+- **Recommendation:** Reproduce deterministically (deliver at each pipeline poll point, not by timing), find which frame is stepped with empty work after the hook returns, and fix the delivery point so the hook runs between complete work items of the interrupted frame. Add a native test that delivers the signal at every poll point of a map, where, fold and count pipeline, with and without a callback, and checks the hook ran and the result is exact. Check the same for a deadline expiring at those points.
+- **Effort:** M
+
+### XSH-246 · P3 · Prepared-cache tests claim more than they check
+
+- **Area:** Runner, tests
+- **Where:** `tests/runtime/prepared_cache.rs`; the memo unit test in `src/prepared_cache.rs`
+- **Problem:** From an independent review (2026-12-05), each read against the code but not yet run as a counterexample. The "declared help" and "selected" cases use a fixture with top-level statements and no CLI metadata, so `project_cli_entry` returns `None` and every case runs `EntryScope::Complete`; the shared-directory case asserts only that the directory is non-empty, which is already true after the first command. The group-writable-directory case removes the path before running, so it never tests a read. Every resealed-damage case fails inside `decode_image`; none reaches the verifier, `install_prepared_image`, the CLI index or eviction. The relative-setting case does not set the working directory it then inspects. The memo test changes the file's length, never a same-size replacement.
+- **Recommendation:** Give the CLI cases a fixture that really projects, and assert the entry kind each run stored and reused (XSH-238's receipt makes that direct). Add a resealed image that decodes and then fails verification, one that verifies and then fails installation, a damaged CLI index, an eviction past the limit, a read through an existing group-writable directory, and a same-size executable replacement. Fold these into the transition journey of the roadmap's operational supplement.
+- **Effort:** S
+
+### XSH-245 · P2 · Shipped Linux products carry no ELF build ID, so their cache identity is a stat-keyed memo
+
+- **Area:** Release engineering, runner
+- **Where:** `runtime_identity` and `memoized_executable_digest` in `src/prepared_cache.rs`; link flags for the `dist` profile (docs/RELENG.md)
+- **Problem:** `target/x86_64-unknown-linux-musl/dist/xsh` has no `NT_GNU_BUILD_ID` note (the verification build has one), so every shipped Linux run takes the fallback: a digest of the executable memoized under device, inode, size, mtime and ctime. A same-size replacement within one timestamp tick, a coarse-timestamp filesystem, or a clock step back can reuse a stale digest and load images written by a different build. The first run after each install also hashes the whole executable. Likelihood of a stale reuse is low and unmeasured; the weaker identity on the shipping path is certain.
+- **Recommendation:** Emit a content-derived build ID in every Linux link (for example `--build-id=sha256`) and assert in the release checks that each product has one. Then decide whether the memo fallback still has a consumer; if it stays, add a same-size-replacement test.
+- **Effort:** S
+
+### XSH-244 · P3 · A sealed image can demand unbounded work before the verifier runs
+
+- **Area:** Runner, image decoding
+- **Where:** `PayloadScan` and `extra_symbol_positions` in `src/runtime/eval/indexed/full/program_image/shapes.rs`; `Vec<T>::take` and `ImageReader::len` in `program_image.rs`; prepared regex compilation in the same file
+- **Problem:** From an independent review (2026-12-05), read against the code, not reproduced. The seal is an unkeyed BLAKE3 checksum, so it stops damage but not a writer with access to the directory. Before `FullVerifier` runs: `PayloadScan` follows shared blocks with no visited set or step budget, so a small image whose rows all name the same nested blocks costs the product of their lengths; `Vec::take` reserves `len` elements when `len` is bounded only by the remaining byte count, so a 64 MiB entry can request gigabytes and abort; every prepared regex is compiled with no aggregate cap. Reaching this needs write access to the private directory (see XSH-242), so it is defense in depth for the claim that a cached image is untrusted.
+- **Recommendation:** Give the scan a visited set or a budget proportional to the image size, bound each reservation by the bytes that remain divided by the element's minimum encoded size, and cap total regex compilation. Each rejection falls back to preparation. Test with resealed images built to hit each bound.
+- **Effort:** S
+
+### XSH-243 · P2 · A cached image's run state and CLI plan are used without verification
+
+- **Area:** Runner, verified execution boundary
+- **Where:** `decode_image` and `ImageRunState` in `src/runtime/eval/indexed/full/program_image.rs`; `PreparedCliIndex::decode`, `PreparedSignatureCli` and `CliDescriptorPlan::take` in `src/runtime/eval/prepared_image.rs` and `src/modules/cli.rs`; their uses in `src/runtime/eval.rs` and `explicit_run.rs`
+- **Problem:** From an independent review (2026-12-05), read against the code, not reproduced. `FullVerifier::verify` covers the `FullProgram` only. The run state decoded beside it (signature CLI commands with their statement and function tables, parameter lists, byte-argument flags) and the separate CLI index are installed as read. A sealed entry whose command table names a statement or function index out of range, repeats a parameter name, or lists more parameters than the target has slots panics on an index or an `expect`; a `CliDescriptorPlan` that skips `normalize` can hand back a default of the wrong type for a return type the verifier trusted. Reaching this needs a writer with access to the private directory (XSH-242) or an encoder bug, but the documented contract is that a cached image is untrusted and a rejected one falls back.
+- **Recommendation:** Validate the run state and the CLI index against the verified program before installing them: index ranges, unique parameter names, slot counts and types against the target function, byte-argument flags against the entry's `args` type, and `CliDescriptorPlan` through the same normalization as a fresh build. Any failure is a miss. Add resealed-image tests for each. Do this with XSH-235, which makes verified provenance a type.
+- **Effort:** M
+
+### XSH-242 · P2 · The prepared-cache directory and entry checks admit a symlinked directory and writable entries
+
+- **Area:** Runner, filesystem trust
+- **Where:** `open_private_directory`, `read_private_file` and `evict_oldest` in `src/prepared_cache.rs`
+- **Problem:** From an independent review (2026-12-05), confirmed by reading the code. `open_private_directory` opens the configured path without `O_NOFOLLOW` and accepts any directory the user owns that group and other cannot write, so 0755 passes and a symlink planted where the leaf should be (possible when `XSH_PREPARED_CACHE` names a path under a shared parent) redirects the cache into another directory the user owns; entries are then written there and `evict_oldest` may unlink any `*.tmp`, `*.xshprep` or `*.xshexe` file in it. `read_private_file` checks type, owner and size but not the mode, so an entry that is group- or other-writable (restored from a backup, or created under a loose umask by other tooling) can be rewritten in place by another user with a valid seal and the victim's source digests, and the verifier checks soundness, not correspondence to source. The default location under the user's own cache directory is not exposed to the symlink case.
+- **Recommendation:** Open the leaf with `O_NOFOLLOW`, require mode 0700 on it (no group or other access), and refuse an entry with any group or other write bit or more than one link. Restrict eviction and temporary-file cleanup to names this cache generates. Each refusal is a miss with no write. Add tests for a symlinked leaf, a 0755 directory, a 0660 entry and a foreign `*.tmp` file.
+- **Effort:** S
 
 ### XSH-241 · P2 · Hashing has no bounded composable interface, so consumers spool or materialize payloads
 
@@ -74,14 +154,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** Recipe preparation is 58% of the Laputa catalog's instructions and about 42% of the world plan's. Laputa loads many recipe modules to read their metadata without calling most of their functions, but each load lowers and verifies every reachable function. `perf/neon-s4a-lazy-module` (`6d6975aa5`) lowered functions on first use: catalog -18.6%, world plan -12.5% instructions. It also moved build failures of deferred functions from a catchable `module.load` error to an uncatchable first-call failure. Exact detection at load time costs the whole win.
 - **Recommendation:** Keep the current error contract (owner, 2026-12-05): every build failure of a loaded module stays a catchable `module.load` error, reported at load time. Operational tools such as usr sync depend on precise failure handling and recovery. The lazy-module branch is rejected as designed, and no deferred or data-only preparation mode that moves failure timing is authorized. Reduce repeated preparation through the prepared-program cache, extended to `module.load` preparations, and exact reuse of checked, lowered and verified imports instead. Deferred lowering is acceptable only if a cheap load-time check reports exactly the same failures with the same text.
 - **Effort:** L
-
-### XSH-231 · P2 · An optional module call with `??` fails to compile with an internal IR verification error
-
-- **Area:** Runtime, lowering
-- **Where:** driver-slot lowering of `MatchExpr` temporaries for optional chaining (`plugin?.value(..) ?? default`); the error comes from full IR verification
-- **Problem:** With `var plugin: M? = module.load(path)?.require(M)?` for `type M = module { export proc value(n: Int) [] -> Result[Int, Error] }`, the top-level statement `let r = plugin?.value(4) ?? Ok(-1)` aborts before running with `err[compact.indexed-build]: indexed IR could not encode full_ir_verification: temporary driver slot type fact disagrees with its MatchExpr initializer`. The checker accepts the program, so this is a lowering bug, not a user error. Reproduced at `7d7e1a30d` (verification build, Linux x86_64); found during review of the frame-call changes on 2026-12-05, unrelated to them.
-- **Recommendation:** Make the temporary driver slot's type fact agree with the lowered `MatchExpr` initializer for optional-call results (likely `Result[Int, Error]?` against the unwrapped arm type). Add a native regression test with the script above, writing the module to a temporary directory.
-- **Effort:** S
 
 ### XSH-232 · P2 · Path.exists reports a dangling symlink as existing
 

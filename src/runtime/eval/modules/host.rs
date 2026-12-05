@@ -94,6 +94,7 @@ pub struct SpawnedChild {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommandSpec {
+    /// The program to run, by PATH name or path; the child receives it as `argv[0]`.
     pub target: OsString,
     pub args: Vec<OsString>,
     pub cwd: Option<PathBuf>,
@@ -219,8 +220,10 @@ fn command_invocation(command: &CommandSpec) -> HostResult<ProcessInvocation> {
         env_overlay.insert(name_bytes, value_bytes);
     }
 
+    let target = os_bytes(&command.target)?;
     Ok(ProcessInvocation {
-        target: os_bytes(&command.target)?,
+        argv0: target.clone(),
+        target,
         argv: command
             .args
             .iter()

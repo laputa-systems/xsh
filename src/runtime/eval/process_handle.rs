@@ -24,7 +24,7 @@ impl Evaluator {
         let id = self.next_process_handle_id;
         self.next_process_handle_id += 1;
         let command: Arc<str> = String::from_utf8_lossy(&child.target).into_owned().into();
-        let argv = std::iter::once(child.target.as_slice())
+        let argv = std::iter::once(child.argv0.as_slice())
             .chain(child.argv.iter().map(Vec::as_slice))
             .map(|arg| Arc::<str>::from(String::from_utf8_lossy(arg).into_owned()))
             .collect::<Vec<_>>();

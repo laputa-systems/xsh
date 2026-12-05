@@ -17,6 +17,30 @@ unix.exec(command)?
   assert result.stdout == "argv0-probe"
 }
 
+test test_unix_exec_and_spawn_give_the_child_the_plan_argv0 { |ctx|
+  let replaced = test.expect(ctx, r"""unix.exec(process.command_argv(p"/bin/sh", ["argv0-probe", "-c", "printf %s \"$0\""]))?
+""", status: 0)?
+  assert replaced.stdout == "argv0-probe"
+  let replaced_env = test.expect(ctx, r"""let environment: Map[Str, Str] = {}
+unix.exec_env(process.command_argv(p"/bin/sh", ["argv0-probe", "-c", "printf %s \"$0\""]), environment)?
+""", status: 0)?
+  assert replaced_env.stdout == "argv0-probe"
+
+  let root = test.temp_dir(ctx, name: "unix-spawn-argv0")?
+  let log = fp"{root}/log"
+  let done = fp"{root}/done"
+  let plan = process.command_argv(p"/bin/sh", ["argv0-probe", "-c", "printf %s \"$0\"; : > \"$DONE\""], env: {DONE: done.display()})
+  let started = unix.spawn_process_group_log(plan, log)?
+  assert started.argv[0] == "argv0-probe"
+  var tries = 0
+  while ! done.exists() and tries < 300 {
+    time.sleep(10ms)
+    tries += 1
+  }
+  assert done.exists()?
+  assert log.read_text()? == "argv0-probe"
+}
+
 test test_unix_exec_preserves_command_redirections_and_cwd { |ctx|
   let root = test.temp_dir(ctx, name: "unix-exec-redirections")?
   let input = fp"{root}/input"

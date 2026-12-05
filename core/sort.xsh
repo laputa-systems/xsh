@@ -3030,12 +3030,16 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   }
 
   var inputs_are_regular = true
+  var input_bytes = 0
   for input in inputs {
     if input.stdin {
       inputs_are_regular = false
     } else {
       match fs.stat(input.path, follow_symlinks: true) {
-        Ok(metadata) => if metadata.mode / 4096 % 16 != 8 { inputs_are_regular = false }
+        Ok(metadata) => {
+          if metadata.mode / 4096 % 16 != 8 { inputs_are_regular = false }
+          input_bytes += metadata.size
+        }
         Err(failure) => {
           gnu.error(f"cannot read: {gnu.quote_bytes(input.name, always: false)}: {gnu.strerror(failure)}")
           exit 2
@@ -3061,6 +3065,14 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     }
   }
 
+  if input_bytes >= 8192 and (check_enabled or opts.merge) {
+    let helper = fp"{gnu.invoked_path().parent()}/lib/sort_bulk.xsh"
+    if helper.exists() and ! is_ascii_digit(opts.thousands_separator.byte_at(0) ?? 0) {
+      let executable = applet.current_exe()?
+      let code = process.run(process.command_argv(executable, [f"{executable}", "--", f"{helper}", gnu.prog(), @argv]))?.exit_code()?
+      if code != 99 { exit code }
+    }
+  }
   if can_stream_sort_merge(inputs, opts, check_enabled, inputs_are_regular) {
     stream_sort_merge(inputs, opts, has_key)
     return
