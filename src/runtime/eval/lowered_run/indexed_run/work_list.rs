@@ -81,7 +81,12 @@ pub(super) enum WorkListStep {
     Item(LoweredValue),
     Drained,
     Failed { item_index: usize, error: RuntimeError },
-    Left { flow: StmtFlow, traceback: Option<Traceback> },
+    Left(Box<CallbackFlow>),
+}
+
+pub(super) struct CallbackFlow {
+    pub(super) flow: StmtFlow,
+    pub(super) traceback: Option<Traceback>,
 }
 
 struct WorkListCompletion {
@@ -189,7 +194,7 @@ impl WorkList {
                 }
                 (Ok(_), Some(flow)) => {
                     self.join(evaluator);
-                    WorkListStep::Left { flow, traceback }
+                    WorkListStep::Left(Box::new(CallbackFlow { flow, traceback }))
                 }
             });
         }
@@ -202,9 +207,20 @@ impl WorkList {
 
     fn join(&mut self, evaluator: &mut Evaluator) {
         self.stopped.store(true, Ordering::Relaxed);
+        let mut panic = None;
         for item in std::mem::take(&mut self.running) {
-            let completion = item.worker.join().expect("work-list par-map worker panicked");
-            self.adopt(evaluator, completion);
+            match item.worker.join() {
+                Ok(completion) => {
+                    self.adopt(evaluator, completion);
+                }
+                Err(payload) => {
+                    self.abandoned.store(true, Ordering::Relaxed);
+                    panic.get_or_insert(payload);
+                }
+            }
+        }
+        if let Some(payload) = panic {
+            std::panic::resume_unwind(payload);
         }
     }
 
@@ -319,7 +335,7 @@ impl WorkList {
             };
             if let Some(position) = finished {
                 let item = self.running.swap_remove(position);
-                return Ok(item.worker.join().expect("work-list par-map worker panicked"));
+                return Ok(item.worker.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload)));
             }
             evaluator.service_pending_signal(self.span)?;
             if evaluator.shutting_down() {

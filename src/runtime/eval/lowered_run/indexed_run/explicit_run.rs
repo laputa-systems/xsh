@@ -11,7 +11,7 @@ use super::serial_pipeline::{
     indexed_for_pipeline_input, indexed_value_pipeline_input, indexed_work_list_input,
     par_map_jobs,
 };
-use super::work_list::{WorkList, WorkListStep};
+use super::work_list::{CallbackFlow, WorkList, WorkListStep};
 use super::super::LoweredRetryDelays;
 use super::{
     Arc, AssignOp, BTreeMap, BinaryOp, BindingNamespaceLease, ControlFlow,
@@ -12104,7 +12104,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     .stream_item_runtime_error_before_unwind("par-map", item_index, error);
                 return self.leave_work_list(index, state, Err(error));
             }
-            Ok(WorkListStep::Left { flow, traceback }) => {
+            Ok(WorkListStep::Left(left)) => {
+                let CallbackFlow { flow, traceback } = *left;
                 let (target, body) = (state.target.clone(), state.body);
                 self.leave_work_list(index, state, Ok(()))?;
                 self.evaluator.pending_traceback = traceback;
