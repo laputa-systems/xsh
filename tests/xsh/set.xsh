@@ -387,3 +387,21 @@ print \${seen.to_list().join(",")}
   let after = test.expect(ctx, rewritten, status: 0)?
   assert after.stdout == "b\n"
 }
+
+test test_empty_set_takes_its_element_type_from_a_record_field { |ctx|
+  let source = """type State = {seen: Set[Str]}
+proc step(state: State) -> Result[State, Error] {
+  Ok(state)
+}
+proc drive() -> Result[Int, Error] {
+  let initial = State(seen: set.empty())
+  let first = step(initial)?
+  let second = step(State(seen: set.empty()))?
+  Ok(first.seen.len() + second.seen.len())
+}
+let n = drive()?
+print \$n
+"""
+  let output = test.expect(ctx, source, status: 0)?
+  assert output.stdout == "0\n"
+}

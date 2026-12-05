@@ -2,7 +2,7 @@ use super::{
     ArenaCallArg, ArenaCallArgKind, ArenaExprKind, BuildExprId, BuildExprRow, BuildPatternRow,
     CallArgument, CheckedCallParameters, CompactLowerConstructProbe, DurationValue, ExprId, FxHashMap,
     LoweredArgumentValues, LoweredCallArg, LoweredFunctionKey, LoweredRecordEntry, Name,
-    PathValue, SlotScope, Span, Type, api_spec,
+    PathValue, RuntimeOp, SlotScope, Span, Type, api_spec,
     compact_checked_type_is_concrete, compact_error_family_info,
 };
 
@@ -509,6 +509,17 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             {
                 let ty = self.canonicalize_checked_type(arg.ty.clone());
                 if !self.scratch.borrow_mut().record_producer_context(value, ty) { return None; }
+            }
+            if let ArgumentValueSource::Expression(expression) = arg.value
+                && self.bodies.api_calls.get(&expression).is_some_and(|call| call.sig.op == RuntimeOp::SetEmpty)
+                && matches!(arg.ty, Type::Set(_))
+                && compact_checked_type_is_concrete(&arg.ty)
+            {
+                let ty = self.canonicalize_checked_type(arg.ty.clone());
+                let mut scratch = self.scratch.borrow_mut();
+                if matches!(scratch.expressions[value.index()], BuildExprRow::ModuleCall { op: RuntimeOp::SetEmpty, .. })
+                    && !scratch.record_producer_context(value, ty)
+                { return None; }
             }
             let slot = slots.reserve("call argument");
             bindings.push((value, slot));
