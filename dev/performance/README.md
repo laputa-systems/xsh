@@ -394,3 +394,76 @@ when the kernel refuses it.
 When the executable has no ELF build ID, a `miss` in a new directory also
 hashes the whole executable once and stores the digest beside the entry; the
 `edited` and `comment` rows reuse that digest from their priming run.
+
+## Worker graph and pinned launch
+
+`worker_dag.py` runs a generated 16-task graph: leaves `L0`–`L7`, pairs
+`P0`–`P3` over two leaves each, quarters `Q0` and `Q1` over two pairs each,
+final `F` over both quarters, and independent `I`. The XSH driver
+`worker_dag/driver.xsh` schedules it with Laputa's `pm/execute.xsh` shape:
+`process.wait_any` over at most `jobs` spawned workers, a task with a receipt
+counted as current, and only a failed task's dependents blocked. Every executed
+task is a fresh `xsh worker_dag/worker.xsh` that imports a generated closure of
+34 modules (eight leaves, sixteen intermediates over two leaves, eight tops over
+two intermediates, an entry and a version module; 1,675 lines, 34 KB). On the
+verification build one worker costs about 247M instructions from source, 265M on
+a miss that stores, and 136M on a hit.
+
+```sh
+python3 -B -m dev.performance.worker_dag --xsh PATH --perf --json .work/tmp/worker-dag.json
+python3 -B -m dev.performance.worker_dag --xsh PATH --part controls
+python3 -B -m dev.performance.pinned_launch --xsh PATH --repeats 5
+```
+
+Each row runs at jobs 1 and 4. Jobs 1 and 4 launch the same workers and must
+produce the same bytes.
+
+| Row | Cache at launch | Outputs before timing | Workers |
+|---|---|---|---:|
+| `source-preparation` | `off` | none | 16 |
+| `empty-shared-cache` | private, empty | none | 16 |
+| `prepared-hit` | primed by an untimed run | none | 16 |
+| `application-hit` | primed | all current | 0 |
+| `mixed-application` | primed | all except `L0`, `P0`, `Q0`, `F` | 4 |
+| `edited-import` | primed with version A, then edited to B | none | 16 |
+
+The runner passes the row's `XSH_PREPARED_CACHE` to the driver, and the driver
+passes it to each worker in that worker's launch. Neither inherits it. Each launch
+also gets a private `XDG_CACHE_HOME`, which must stay empty. The cache state of a
+sample comes from the directory, compared before and after. An empty cache must
+gain exactly the driver and worker images. A primed cache must keep every entry's
+name, inode, size and mtime. An edit must keep all of these and add one image.
+Partial entries fail the sample. The directory cannot tell a hit from a miss
+that did not store. XSH-238's runtime receipt will fill the `runtime_receipt`
+field of that evidence, and `cache_evidence` will require it to agree.
+
+The Python oracle computes every output and receipt from the generator's
+parameters. It also checks the exact set of launched and current tasks. No
+worker may start before its inputs finish, both in the driver's
+spawn and reap times and in the workers' own `time.boottime` intervals. At most
+`jobs` workers may be live, judged from the driver's intervals, which contain
+each process lifetime. At jobs 4, a 16-worker row must run at least two workers
+at once, judged from the workers' intervals, which lie inside each process
+lifetime. The mixed row is a chain, so it never overlaps. With `--perf`,
+`perf stat` counts `instructions:u` over the whole process tree. Wall and CPU
+time come from `wait4` on the measured tree. RSS is the largest single process
+peak in that tree, perf included. It is not a sum.
+
+The two controls are untimed. In the barrier control, a gate script holds the
+first four workers before `exec`, so they miss the empty cache together.
+`strace` must show at least two of them publishing the same image. An in-script
+barrier then proves the four workers were live at once. A rerun must reuse the
+single surviving entry unchanged. In the failed-leaf control, `L3` gets a
+malformed input. `P1`, `Q0` and `F` must not run, `I` and the other tasks must
+match the oracle, and the driver must exit 1 naming `L3`. No worker may outlive
+the driver.
+
+At jobs 4 an empty or edited cache costs more instructions than at jobs 1. The
+first four workers start before any has published, so each prepares from source.
+`pinned_launch.py` is the warm pinned-launcher sentinel. `pinned_launch/launch.sh`
+follows usr's `bootstrap/xsh-run`: it checks a preseeded runtime's length with
+`wc -c` and its SHA-256 with `sha256sum`, then `exec`s the runtime. The sentinel
+times this beside direct execution of the same copy on `print "ok"`, with the
+same primed prepared cache. It requires the cache to be unchanged and a wrong
+digest to be refused. It records the untimed `execve` chain. Both commands come
+from `/bin/sh`'s userland, so the cost depends on that userland.
