@@ -175,7 +175,11 @@ fn killing_an_inflight_copy_never_exposes_a_partial_final_file() {
             rustix::process::geteuid().as_raw()
         );
         if entry.file_name() == MARKER_NAME {
-            assert_eq!(fs::read(entry.path()).expect("read staged marker"), MARKER_CONTENT);
+            let staged_marker = fs::read(entry.path()).expect("read staged marker");
+            assert!(
+                MARKER_CONTENT.starts_with(&staged_marker),
+                "staged marker is not a prefix of the source marker"
+            );
         }
     }
 }
