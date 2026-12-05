@@ -1954,3 +1954,32 @@ test test_sort_invalid_utf8_spill_and_merge_roundtrip { |ctx|
   assert merged.exit_code()? == 0, stderr.read_text()?
   assert stdout.read_bytes()? == bytes.concat([first, b"\n", third, b"\n", fourth, b"\n", second, b"\n"])
 }
+
+test test_sort_integer_key_file_operands_match_general_rules { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-integer-key-file")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let cases = [
+    {args: ["-n"], input: b"10\n-3\n2\n-3\n0\n", expected: b"-3\n-3\n0\n2\n10\n"},
+    {args: ["-n"], input: b"3\n1", expected: b"1\n3\n"},
+    {args: ["-n"], input: b"1000000000000000000\n5\n-100000000000000000\n", expected: b"-100000000000000000\n5\n1000000000000000000\n"},
+    {args: ["-nr"], input: b"1,b\n2,a\n1,a\n", expected: b"2,a\n1,b\n1,a\n"},
+    {args: ["-t", ",", "-k2,2n"], input: b"b,2\na,2\nc,-1\nd,10\n", expected: b"c,-1\na,2\nb,2\nd,10\n"},
+    {args: ["-t", ",", "-k2,2n", "-r"], input: b"b,2\na,2\nc,-1\nd,10\n", expected: b"d,10\nb,2\na,2\nc,-1\n"},
+    {args: ["-t", ",", "-k2,2n"], input: b"x,007\ny,5\nz,-0\n", expected: b"z,-0\ny,5\nx,007\n"},
+    {args: ["-t", ",", "-k2,2n"], input: b"\"q\",3\nr,1\n", expected: b"r,1\n\"q\",3\n"},
+    {args: ["-t", ",", "-k2,2n"], input: b"a,2\nb\nc,1\n", expected: b"b\nc,1\na,2\n"},
+    {args: ["-t", ",", "-k2,2n"], input: b"a,2\n\nc,1\n", expected: b"\nc,1\na,2\n"},
+    {args: ["-n"], input: b"2\r\n1\r\n", expected: b"1\r\n2\r\n"},
+  ]
+  for case in cases {
+    let input = fp"{root}/input"
+    input.write(case.input)?
+    let result = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, @case.args, f"{input}"], root, {LC_ALL: "C"}, b"", stdout, stderr))?
+    assert result.exit_code()? == 0
+    assert stdout.read_bytes()? == case.expected
+    assert stderr.read_bytes()?.is_empty()
+  }
+}
