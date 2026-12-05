@@ -1,11 +1,11 @@
 use crate::runtime::eval::CoverageOutcome;
 use super::{
-    Arc, AssertionFailure, BinaryOp, ControlFlow, Evaluator,
+    Arc, AssertionFailure, BTreeMap, BinaryOp, ControlFlow, Evaluator,
     FullExecution, FullTag, LoweredValue, Name, RuntimeError, Span, StmtFlow,
     TraceKind, TracePayload, Value, bytes_contains, checked_int_binary, indexed_error,
     indexed_value,
     lowered_contains_value,
-    lowered_path_method_value, lowered_record_field_value, lowered_record_vec_or_stats,
+    lowered_path_method_value, lowered_record_field, lowered_record_field_value, lowered_record_vec_or_stats,
     lowered_result_err_value, lowered_status_segment_record,
     lowered_str_byte_at_value, lowered_str_byte_len_value, lowered_str_count_lines_value,
     lowered_str_predicate_text, lowered_str_value, lowered_trim_is_empty_value,
@@ -13,6 +13,39 @@ use super::{
 };
 use crate::runtime::eval::indexed::full::schema::{BoolView, IntView};
 use smallvec::SmallVec;
+
+#[inline]
+fn indexed_text_field<'a>(
+    execution: &FullExecution<'_>, entries: &'a BTreeMap<Arc<str>, LoweredValue>, name: Name,
+) -> Option<&'a LoweredValue> {
+    match execution.field_spelling(name) {
+        Some(text) => entries.get(text),
+        None => entries.get(name.as_str().as_str()),
+    }
+}
+
+pub(super) fn indexed_record_field<'a>(
+    execution: &FullExecution<'_>, value: &'a LoweredValue, name: Name,
+) -> Option<&'a LoweredValue> {
+    match value {
+        LoweredValue::Record(entries) | LoweredValue::Module(entries) => {
+            indexed_text_field(execution, entries, name)
+        }
+        _ => lowered_record_field(value, name),
+    }
+}
+
+pub(super) fn indexed_record_field_value(
+    execution: &FullExecution<'_>, value: &LoweredValue, name: Name,
+) -> Option<LoweredValue> {
+    match value {
+        LoweredValue::Record(entries) | LoweredValue::Module(entries) => {
+            indexed_text_field(execution, entries, name).cloned()
+        }
+        LoweredValue::RecordVec(_) => lowered_record_field(value, name).cloned(),
+        _ => lowered_record_field_value(value, name),
+    }
+}
 
 // Diagnostics retain only bounded scalar text; reporting never traverses or
 // materializes containers and never reevaluates an operand.
@@ -436,10 +469,20 @@ impl Evaluator {
 
     pub(super) fn indexed_field_value(
         &mut self,
+        execution: &FullExecution<'_>,
         base: LoweredValue,
         name: Name,
         span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
+        let found = match &base {
+            LoweredValue::RecordVec(_) => Some(lowered_record_field(&base, name)),
+            LoweredValue::Record(entries) | LoweredValue::Module(entries) => Some(indexed_text_field(execution, entries, name)),
+            _ => None,
+        };
+        if let Some(found) = found {
+            return found.cloned()
+                .ok_or_else(|| RuntimeError::new("missing-field", name.to_string()).with_span(span));
+        }
         if let Some(value) = self.indexed_borrowed_field_value(&base, name, span)? {
             return Ok(value);
         }
@@ -669,7 +712,7 @@ fn eval_typed_int_tree(
         }
         IntView::StrByteLenSlot { slot, span } => lowered_str_byte_len_value(&slots[slot], span),
         IntView::StrCountLinesSlot { slot, span } => lowered_str_count_lines_value(&slots[slot], span),
-        IntView::FieldSlot { slot, field, span } => typed_int_field(slots, slot, field, span),
+        IntView::FieldSlot { slot, field, span } => typed_int_field(execution, &slots[slot], field, span),
         IntView::StrByteAtSlot { slot, index, default, span } => {
             let index = eval_typed_int_tree(execution, index.raw(), slots, call_span, coverage, depth - 1)?;
             match (lowered_str_byte_at_value(&slots[slot], index, -1, span)?, default) {
@@ -691,9 +734,18 @@ fn typed_int_slot(slots: &[LoweredValue], slot: usize, call_span: Span) -> Resul
     Ok(value)
 }
 
-fn typed_int_field(slots: &[LoweredValue], slot: usize, field: Name, span: Span) -> Result<i64, RuntimeError> {
-    match lowered_record_field_value(&slots[slot], field) {
-        Some(LoweredValue::Int(value)) => Ok(value),
+fn typed_int_field(execution: &FullExecution<'_>, value: &LoweredValue, field: Name, span: Span) -> Result<i64, RuntimeError> {
+    let found = match value {
+        LoweredValue::RecordVec(_) => lowered_record_field(value, field),
+        LoweredValue::Record(entries) | LoweredValue::Module(entries) => indexed_text_field(execution, entries, field),
+        _ => return typed_int_found(lowered_record_field_value(value, field).as_ref(), field, span),
+    };
+    typed_int_found(found, field, span)
+}
+
+fn typed_int_found(found: Option<&LoweredValue>, field: Name, span: Span) -> Result<i64, RuntimeError> {
+    match found {
+        Some(LoweredValue::Int(value)) => Ok(*value),
         Some(_) => Err(RuntimeError::new("type-error", "lowered expression expected Int").with_span(span)),
         None => Err(RuntimeError::new("missing-field", field.to_string()).with_span(span)),
     }
@@ -753,7 +805,7 @@ fn eval_typed_scalar_work(
                         )?));
                     }
                     IntView::FieldSlot { slot, field, span } => {
-                        values.push(TypedScalarValue::Int(typed_int_field(slots, slot, field, span)?));
+                        values.push(TypedScalarValue::Int(typed_int_field(execution, &slots[slot], field, span)?));
                     }
                     IntView::StrByteAtSlot {
                         slot,

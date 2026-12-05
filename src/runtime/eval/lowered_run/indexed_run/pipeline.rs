@@ -1261,7 +1261,7 @@ impl Evaluator {
                 };
                 match base {
                     LoweredValue::Record(_) | LoweredValue::Module(_) | LoweredValue::RecordVec(_) => {
-                        super::lowered_record_field(base, name).map(Some).ok_or_else(|| {
+                        super::values::indexed_record_field(execution, base, name).map(Some).ok_or_else(|| {
                             RuntimeError::new("missing-field", name.to_string()).with_span(field_span)
                         })
                     }

@@ -8188,7 +8188,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         &self.calls[index].slots,
                         value_span,
                     )?
-                    && let Some(value) = super::lowered_record_field_value(base, name)
+                    && let Some(value) = super::values::indexed_record_field_value(execution, base, name)
                 {
                     let value = if matches!(value, LoweredValue::Callable(_)) && execution.program().has_invocation(instruction) {
                         super::materialize_indexed_callable(self.evaluator, execution, &self.calls[index].applications, instruction, value, span)?
@@ -8749,7 +8749,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         },
                         _ => base,
                     };
-                    let value = self.evaluator.indexed_field_value(base, name, span)?;
+                    let execution = &self.calls[index].execution;
+                    let value = self.evaluator.indexed_field_value(execution, base, name, span)?;
                     let value = if matches!(value, LoweredValue::Callable(_)) && self.calls[index].execution.program().has_invocation(instruction) {
                         let execution = &self.calls[index].execution;
                         super::materialize_indexed_callable(self.evaluator, execution, &self.calls[index].applications, instruction, value, span)?

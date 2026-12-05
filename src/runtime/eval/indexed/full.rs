@@ -773,14 +773,31 @@ struct InstructionMarks {
     in_place: Vec<bool>,
     plain_factories: Box<[std::sync::atomic::AtomicU64]>,
     inline_exprs: Box<[std::sync::atomic::AtomicU8]>,
+    field_spellings: Arc<PreparedFieldSpellings>,
+}
+
+#[derive(Debug)]
+struct PreparedFieldSpellings(FxHashMap<Name, NameText>);
+
+impl PreparedFieldSpellings {
+    fn collect(store: &FullStore) -> Self {
+        let mut spellings = FxHashMap::default();
+        for (instruction, tag) in store.tags.iter().enumerate() {
+            if !matches!(tag, FullTag::ExprField | FullTag::IntFieldSlot) { continue; }
+            let Some(&word) = store.extra.get(store.data[instruction].lhs as usize + 1) else { continue };
+            let name = Name::from_symbol(Symbol::from_raw(word));
+            spellings.entry(name).or_insert_with(|| name.as_str());
+        }
+        Self(spellings)
+    }
 }
 
 impl InstructionMarks {
-    fn new(in_place: Vec<bool>) -> Self {
+    fn new(in_place: Vec<bool>, field_spellings: Arc<PreparedFieldSpellings>) -> Self {
         let words = in_place.len().div_ceil(64);
         let plain_factories = (0..words).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
         let inline_exprs = (0..in_place.len()).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
-        Self { in_place, plain_factories, inline_exprs }
+        Self { in_place, plain_factories, inline_exprs, field_spellings }
     }
 
     #[inline]
@@ -802,12 +819,13 @@ impl InstructionMarks {
         self.in_place.capacity() * size_of::<bool>()
             + self.plain_factories.len() * size_of::<std::sync::atomic::AtomicU64>()
             + self.inline_exprs.len() * size_of::<std::sync::atomic::AtomicU8>()
+            + self.field_spellings.0.capacity() * size_of::<(Name, NameText)>()
     }
 }
 
 impl Clone for InstructionMarks {
     fn clone(&self) -> Self {
-        Self::new(self.in_place.clone())
+        Self::new(self.in_place.clone(), Arc::clone(&self.field_spellings))
     }
 }
 
@@ -7298,6 +7316,11 @@ pub(in crate::runtime::eval) struct FullExecution<'p> {
 }
 
 impl<'p> FullExecution<'p> {
+    #[inline]
+    pub(in crate::runtime::eval) fn field_spelling(&self, name: Name) -> Option<&str> {
+        self.store().in_place.get()?.field_spellings.0.get(&name).map(NameText::as_str)
+    }
+
     pub(in crate::runtime::eval) fn sources(&self) -> &SourceMap {
         &self.program().sources
     }
@@ -21400,7 +21423,9 @@ impl FullVerifier {
         }
         producer_index.verify_callable_facts(store, &tables)?;
         let used_contexts = verify_schemes::verify(store, &producer_index, contexts, &function_signature_index, &tables)?;
-        let marks = store.in_place.get_or_init(|| InstructionMarks::new(in_place_marks.clone()));
+        let marks = store.in_place.get_or_init(|| {
+            InstructionMarks::new(in_place_marks.clone(), Arc::new(PreparedFieldSpellings::collect(store)))
+        });
         if marks.in_place != in_place_marks {
             return Err(IrVerifyError::new(
                 "full IR in-place mark cache does not match verifier proof",

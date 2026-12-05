@@ -1849,7 +1849,7 @@ impl Evaluator {
                 };
                 let base = base.raw();
                 if let Some(base) = Self::indexed_field_chain_ref(execution, base, slots, span)?
-                    && let Some(value) = lowered_record_field_value(base, name)
+                    && let Some(value) = values::indexed_record_field_value(execution, base, name)
                 {
                     return Ok(ControlFlow::Continue(value));
                 }
@@ -1857,7 +1857,7 @@ impl Evaluator {
                     ControlFlow::Continue(value) => value,
                     ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                 };
-                ControlFlow::Continue(self.indexed_field_value(base, name, span)?)
+                ControlFlow::Continue(self.indexed_field_value(execution, base, name, span)?)
             }
             ExprViewKind::Index => {
                 let ExprView::Index { base, index, span, .. } =
