@@ -19,6 +19,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Make the temporary driver slot's type fact agree with the lowered `MatchExpr` initializer for optional-call results (likely `Result[Int, Error]?` against the unwrapped arm type). Add a native regression test with the script above, writing the module to a temporary directory.
 - **Effort:** S
 
+### XSH-231 · P2 · Path.exists reports a dangling symlink as existing
+
+- **Area:** Standard library, filesystem
+- **Where:** `Path.exists` (documented in `docs/reference/stdlib.md` as "Checks a filesystem property for a path")
+- **Problem:** `Path("dang").exists()?` returns `true` when `dang` is a symlink to a missing path, so it tests the entry (`lstat`), not the target. POSIX `test -e`, Python's `Path.exists` and Rust's `Path::exists` all follow the link and return false. The reference does not say which applies, and scripts ported from Python or shell inherit the wrong answer silently. Reproduced with the `e1b2e08b6` release build on macOS arm64. Found through usr sync (2026-12-05): the doctor port missed dangling owned paths, and the ffmpeg link check accepted a launcher whose target was gone. usr now uses `fs.stat(path, follow_symlinks: true)` at those sites.
+- **Recommendation:** Make `Path.exists` follow symlinks like `test -e`, or keep entry semantics and rename or document it explicitly with a `follow_symlinks:` parameter. Either way, state the choice in the reference and add a dangling-symlink test.
+- **Effort:** S
+
 ### XSH-230 · P1 · FsRoot.mkdir ignores the umask and creates world-writable directories by default
 
 - **Area:** Standard library, filesystem, security
