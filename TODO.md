@@ -11,6 +11,14 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
+### XSH-231 · P2 · An optional module call with `??` fails to compile with an internal IR verification error
+
+- **Area:** Runtime, lowering
+- **Where:** driver-slot lowering of `MatchExpr` temporaries for optional chaining (`plugin?.value(..) ?? default`); the error comes from full IR verification
+- **Problem:** With `var plugin: M? = module.load(path)?.require(M)?` for `type M = module { export proc value(n: Int) [] -> Result[Int, Error] }`, the top-level statement `let r = plugin?.value(4) ?? Ok(-1)` aborts before running with `err[compact.indexed-build]: indexed IR could not encode full_ir_verification: temporary driver slot type fact disagrees with its MatchExpr initializer`. The checker accepts the program, so this is a lowering bug, not a user error. Reproduced at `7d7e1a30d` (verification build, Linux x86_64); found during review of the frame-call changes on 2026-12-05, unrelated to them.
+- **Recommendation:** Make the temporary driver slot's type fact agree with the lowered `MatchExpr` initializer for optional-call results (likely `Result[Int, Error]?` against the unwrapped arm type). Add a native regression test with the script above, writing the module to a temporary directory.
+- **Effort:** S
+
 ### XSH-230 · P1 · FsRoot.mkdir ignores the umask and creates world-writable directories by default
 
 - **Area:** Standard library, filesystem, security
