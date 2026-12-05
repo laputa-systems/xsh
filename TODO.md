@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 253
+Next: 256
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,49 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-255 · P2 · The signal storm's fixed 10 s exit bound fails ordinary runs on a busy host
+
+- **Area:** Runtime integration tests, signals, verification gates
+- **Where:** `EXIT_BOUND` in `tests/runtime/signal_storm.rs`, used by `execute` (kill the run and panic with "did not exit within"), by `check_outcome` ("cancellation took") and by the escaped-descendant readiness wait
+- **Problem:** The bound exists to catch a run that never exits: a cancellation that never completes, a cleanup that blocks, or a child that keeps xsh alive. It is one fixed wall-clock limit for the whole run, so it cannot tell a hung run from a slow one. At load 60 to 120, ordinary passing runs come close to it (up to 9.17 s for `LiveStream`, whose unloaded run takes about 0.6 s), and `SpawnSetup` seed 83 exceeded it with no signal injected, so `test-runtime` fails on a busy host without any defect. On 2026-12-05, `LiveStream` seed 19 timed out in a gate run and passed when rerun alone.
+- **Recommendation:** Separate hung from slow. Fail a run only when it makes no progress for a bounded interval, counting stdout bytes, new marker files and changes to the live tagged process set as progress, and keep a generous hard cap (for example 60 s) for a run that keeps making progress without exiting. Report each run's elapsed time in the failure detail so slow hosts are visible without failing the case.
+- **Effort:** S
+
+### XSH-254 · P2 · A SIGTERM that lands as `main` finishes exits 3 with the error cleanup skipped
+
+- **Area:** Runtime, signals, cleanup order; runtime integration tests
+- **Where:** the `PipelineStatus` scenario of `signal_storm_leaves_no_orphans_and_runs_cleanup_once_in_order` in `tests/runtime/signal_storm.rs`, and `check_cleanup_sequence` there, which expects `["outer-err", "outer"]` from any run that exits 3
+- **Problem:** When SIGTERM arrives after the body of `main` has completed (its stdout is complete), xsh exits 3 having run only the `outer` defer: the `errdefer` was already skipped because the body succeeded. The test rejects that outcome, so `test-runtime` fails intermittently; seeds 69 and 80 failed this way in two gate runs on 2026-12-05. It is not a regression: running the `PIPELINE_STATUS` script by hand and sending SIGTERM 262 to 287 ms after its `ready` marker appears reproduced it in 5 of 200 runs on `0a2154958` and 4 of 200 with the XSH-226 fix. The gate hits it more often under load, when the body finishes closer to the injected signal. Whether a signal observed after the body succeeds should fail the run is undecided; if it should, the skipped `errdefer` contradicts the cleanup order the test pins.
+- **Recommendation:** Decide the contract for a signal observed after `main` returns successfully: either exit with the completed status and cleanup sequence, or fail the run before the defers start so `errdefer` runs. Then make `check_cleanup_sequence` accept exactly that outcome, and add a deterministic case that sends the signal from inside the `outer` defer.
+- **Effort:** S
+
+### XSH-253 · P1 · A pipeline lets a stream's failure leave a Result function under the wrong error type
+
+- **Area:** Checker, error model, streams
+- **Where:** `check_iteration_propagation_arena` in `src/sema/check/stmt.rs`, which requires a `for` loop or comprehension over a stream that may fail to fit the enclosing function's error type through `check_propagation`; `check_structured_pipeline_arena` in `src/sema/check/stream.rs` and the `.collect()` method, which make no such check when they drain a stream
+- **Problem:** XSH-226 made a failed stream pull leave the nearest propagation boundary as `?` would, so a function returning `Result[T, E]` returns the failure as its `Err`. The checker requires that failure to fit `E` only when a `for` loop or comprehension pulls the stream. A pipeline consumer (`|> collect()`, `.collect()`, `|> count()`, or `for x in s |> map { ... }`) pulls it unchecked, so the function returns an `Err` whose value is not an `E`. Before XSH-226 the same programs aborted at the pull with exit 3. This script passes the checker:
+
+  ```xsh
+  error Narrow = Bad
+
+  stream numbers() [error] -> Stream[Int] {
+    yield "x".parse_int()?
+  }
+
+  proc total() -> Result[Int, Narrow] {
+    Ok(numbers() |> collect() |> len())
+  }
+
+  match total() {
+    Ok(n) => print f"ok {n}"
+    Err(Narrow.Bad) => print "narrow"
+  }
+  ```
+
+  It then fails with `match-no-arm` (exit 3) on a match the checker treats as exhaustive. With an `Err(e)` arm instead, the parse error is handled as a `Narrow` and the script exits 0; `.collect()`, `|> count()` and `for x in numbers() |> map { |v| v + 1 }` behave the same. Writing `for x in numbers() { ... }` in `total` is rejected with `check.try-error: cannot propagate Error from function returning Narrow`.
+- **Recommendation:** Apply the iteration rule to every consumer that drains a stream: when a pipeline or `.collect()` pulls a stream that may fail, call `check_propagation` with `Result[Unit, Error]` at the consuming span, as `check_iteration_propagation_arena` does. Add checker tests for each consumer form, and a native test that the script above is rejected with `check.try-error` and accepted when `total` returns `Result[Int, Error]`.
+- **Effort:** S
 
 ### XSH-252 · P3 · SIGTERM and SIGINT do not cancel `fs.copy_file` while it is blocked reading a FIFO
 
