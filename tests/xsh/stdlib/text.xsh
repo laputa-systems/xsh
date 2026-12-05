@@ -173,3 +173,50 @@ test test_float_atan2_preserves_coordinate_order {
   assert 1.0.atan2(0.0) < 1.6
   assert (-1.0).atan2(0.0) < -1.5
 }
+
+test test_text_case_concat_and_join_keep_unicode_and_empty_edges {
+  let ascii = "Mixed_CASE 09"
+  let unicode = "ÀÉ ß İ ǅ"
+  let head = ""
+  let tail = "é🌍"
+
+  assert ascii.lower() == "mixed_case 09"
+  assert ascii.upper() == "MIXED_CASE 09"
+  assert "".lower() == ""
+  assert "".upper() == ""
+  assert unicode.lower() == "àé ß i̇ ǆ"
+  assert unicode.upper() == "ÀÉ SS İ Ǆ"
+  assert "a" + head == "a"
+  assert head + head == ""
+  assert head + tail + "{\"" + ascii.lower() + "\"," + "7" + "}," == "é🌍{\"mixed_case 09\",7},"
+  assert ["a", "", "é"].join("-") == "a--é"
+  assert ["a", "", "é"].join() == "aé"
+  assert ["only"].join(",") == "only"
+  let none: List[Str] = []
+  assert none.join(",") == ""
+  assert ["", ""].join("") == ""
+}
+
+test test_text_line_pipeline_matches_crlf_unicode_and_optional_captures { |ctx|
+  let root = test.temp_dir(ctx, name: "text-line-pipeline")?
+  let input = fp"{root}/capability.h"
+  input.write("#define CAP_A 1\r\n#define\tCAP_NET_ADMIN\t0007 \t\n #define CAP_X 2\n#define CAP_é 3\n#define cap_b 4\n#define CAP_LAST 5 // note\n/* é */\n#define CAP_Q_X 8\n#define CAP_Z 9")
+  const define = rx"^#define[ \t]+(CAP_[A-Z0-9_]+)[ \t]+([0-9]+)[ \t]*$"
+  const optional = rx"^#define[ \t]+(CAP_[A-Z]+)(_X)?[ \t]+([0-9]+)$"
+  let names = collect {
+    for line in input.lines()? {
+      if let [_, cap, value] = define.captures(line) {
+        yield "{\"" + cap.lower() + "\"," + value + "},"
+      }
+    }
+  }
+  let extras = collect {
+    for line in input.lines()? {
+      if let [_, cap, extra, value] = optional.captures(line) {
+        yield cap + "|" + extra + "|" + value
+      }
+    }
+  }
+  assert names.join("\n") == "{\"cap_a\",1},\n{\"cap_net_admin\",0007},\n{\"cap_q_x\",8},\n{\"cap_z\",9},"
+  assert extras == ["CAP_A||1", "CAP_Q|_X|8", "CAP_Z||9"]
+}

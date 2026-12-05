@@ -174,6 +174,41 @@ pub(super) fn lowered_binary_op(op: BinaryOp) -> bool {
     )
 }
 
+fn arc_str_concat<'a>(parts: impl Iterator<Item = &'a str> + Clone) -> Arc<str> {
+    let len = parts.clone().map(str::len).sum();
+    let mut bytes = Arc::<[u8]>::new_uninit_slice(len);
+    let target = Arc::get_mut(&mut bytes).expect("new Arc has no aliases");
+    let mut offset = 0;
+    for part in parts {
+        // SAFETY: the parts sum to `len`, so each copy stays inside `target`
+        // and the ranges do not overlap the borrowed sources.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                part.as_ptr(),
+                target.as_mut_ptr().cast::<u8>().add(offset),
+                part.len(),
+            );
+        }
+        offset += part.len();
+    }
+    debug_assert_eq!(offset, len);
+    // SAFETY: every byte was initialized from `str` parts, so the result is
+    // valid UTF-8; `[u8]` and `str` share one `ArcInner` layout.
+    unsafe { Arc::from_raw(Arc::into_raw(bytes.assume_init()) as *const str) }
+}
+
+fn arc_str_ascii_case(text: &str, upper: bool) -> Arc<str> {
+    debug_assert!(text.is_ascii());
+    let mut bytes = Arc::<[u8]>::new_uninit_slice(text.len());
+    let target = Arc::get_mut(&mut bytes).expect("new Arc has no aliases");
+    for (slot, byte) in target.iter_mut().zip(text.bytes()) {
+        slot.write(if upper { byte.to_ascii_uppercase() } else { byte.to_ascii_lowercase() });
+    }
+    // SAFETY: every byte was initialized from ASCII input, and ASCII case
+    // mapping keeps the bytes ASCII; `[u8]` and `str` share one layout.
+    unsafe { Arc::from_raw(Arc::into_raw(bytes.assume_init()) as *const str) }
+}
+
 pub(super) fn lowered_binary_value(
     op: BinaryOp,
     left: LoweredValue,
@@ -208,11 +243,9 @@ pub(super) fn lowered_binary_value(
         (lowered_str_value(&left), lowered_str_value(&right))
     {
         return match op {
-            BinaryOp::Add => {
-                let mut text = left_text.to_string();
-                text.push_str(right_text);
-                Ok(LoweredValue::Str(text.into()))
-            }
+            BinaryOp::Add => Ok(LoweredValue::Str(arc_str_concat(
+                [left_text, right_text].into_iter(),
+            ))),
             BinaryOp::Lt => Ok(LoweredValue::Bool(left_text < right_text)),
             BinaryOp::Le => Ok(LoweredValue::Bool(left_text <= right_text)),
             BinaryOp::Gt => Ok(LoweredValue::Bool(left_text > right_text)),
@@ -1055,7 +1088,9 @@ pub(super) fn lowered_join_list(
             return Err(RuntimeError::new("type-error", "join expected List[Str]").with_span(span));
         }
     }
-    Ok(LoweredValue::Str(parts.join(separator).into()))
+    Ok(LoweredValue::Str(arc_str_concat(parts.iter().enumerate().flat_map(
+        |(position, part)| [if position == 0 { "" } else { separator }, *part],
+    ))))
 }
 
 pub(super) fn lowered_assign_value(
@@ -1852,12 +1887,16 @@ pub(super) fn lowered_str_method_value(
     let text_value = lowered_str_arg(text, name, span)?;
     match name {
         "trim" if args.is_empty() => lowered_trim_str_value(text, span),
-        "lower" if args.is_empty() => Ok(LoweredValue::Str(
-            crate::modules::text::lower_text(text_value).into(),
-        )),
-        "upper" if args.is_empty() => Ok(LoweredValue::Str(
-            crate::modules::text::upper_text(text_value).into(),
-        )),
+        "lower" if args.is_empty() => Ok(LoweredValue::Str(if text_value.is_ascii() {
+            arc_str_ascii_case(text_value, false)
+        } else {
+            crate::modules::text::lower_text(text_value).into()
+        })),
+        "upper" if args.is_empty() => Ok(LoweredValue::Str(if text_value.is_ascii() {
+            arc_str_ascii_case(text_value, true)
+        } else {
+            crate::modules::text::upper_text(text_value).into()
+        })),
         "reverse" if args.is_empty() => Ok(LoweredValue::Str(
             text_value.chars().rev().collect::<String>().into(),
         )),
