@@ -674,14 +674,36 @@ fn prepared_cache_reuses_module_load_preparations() {
         for (name, image) in &before {
             assert_eq!(after.get(name), Some(image), "{label}: an earlier module image changed");
         }
-        let added = after.keys().filter(|name| !before.contains_key(*name)).count();
-        if shifts_sources {
-            assert_eq!(added, 1, "{label}: the recipe after a failed load that kept its import should be prepared under its own sources");
-        } else {
-            assert_eq!(added, 0, "{label}: the recipe was prepared again although its sources did not shift");
-        }
+        assert_eq!(after, before, "{label}: loading an unrelated failing module rebuilt the recipe");
         assert_same_run(&format!("{label} (warm entry)"), &expected, &xsh(&shifted, &[], Some(&cache)));
         assert_eq!(module_images(&cache), after, "{label}: the warm run prepared the recipe again");
+    }
+}
+
+#[test]
+fn prepared_cache_reuses_module_images_across_load_orders() {
+    let fixture = Fixture::new();
+    fixture.script("shared.xsh", "##! Shared.\n## Box.\nexport type Box = {n: Int}\n## Make a box.\nexport pure make(n: Int) -> Box { Box(n: n + 1) }\n");
+    for (name, types, offset) in [("one", "type Extra = {text: Str}\n", 1), ("two", "", 2)] {
+        fixture.script(&format!("{name}.xsh"), &format!(
+            "##! Plugin.\nuse shared\n{types}## Read a value.\nexport pure value(n: Int) -> Int {{ shared.make(n).n + {offset} }}\n",
+        ));
+    }
+    let loader = fixture.script("order.xsh", &format!(
+        "type Plugin = module {{ export pure value(n: Int) -> Int }}\nfor name in args {{\n  let p = module.load(fp\"{}/{{name}}.xsh\")?.require(Plugin)?\n  print f\"{{name}} {{p.value(40)}}\"\n}}\n",
+        fixture.root.path().display(),
+    ));
+    let cache = fixture.cache("ordered");
+    let forward = xsh(&loader, &["one", "two"], None);
+    let reverse = xsh(&loader, &["two", "one"], None);
+    assert_eq!(forward.stdout, b"one 42\ntwo 43\n", "{forward:?}");
+    assert_eq!(reverse.stdout, b"two 43\none 42\n", "{reverse:?}");
+    assert_same_run("forward", &forward, &xsh(&loader, &["one", "two"], Some(&cache)));
+    let stored = module_images(&cache);
+    assert_eq!(stored.len(), 2);
+    for _ in 0..2 {
+        assert_same_run("reverse", &reverse, &xsh(&loader, &["two", "one"], Some(&cache)));
+        assert_eq!(module_images(&cache), stored, "the reversed order rebuilt an image");
     }
 }
 

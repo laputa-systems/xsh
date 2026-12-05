@@ -1608,8 +1608,12 @@ fn prepare_dynamic_module(
         let shared_sources = Arc::new(module_sources.clone());
         let mut module_program =
             profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
-                let image = cache.and_then(|cache| cache.module_entry(key, module_roots, byte_script_arguments, &shared_sources, module_source_id, program));
-                if let Some(cached) = image.as_ref().and_then(|image| cached_module_program(image, &shared_sources, &owner)) {
+                let image = cache.and_then(|cache| {
+                    let layout = Arc::new(super::indexed::full::program_image::ModuleImageLayout::new(program, module_source_id, &shared_sources)?);
+                    let image = cache.module_entry(key, module_roots, byte_script_arguments, &shared_sources, &layout.sources, &import_resolutions)?;
+                    Some((image, layout))
+                });
+                if let Some(cached) = image.as_ref().and_then(|(image, layout)| cached_module_program(image, &shared_sources, &owner, layout)) {
                     return Ok(cached);
                 }
                 let built = super::indexed::full::FullBuilder::build_compact_with_scope(
@@ -1622,8 +1626,8 @@ fn prepare_dynamic_module(
                     super::lower::StdlibLowerLinkage::External,
                     &super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources),
                 )?;
-                if let Some(image) = &image
-                    && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, image.digests())
+                if let Some((image, layout)) = &image
+                    && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, image.digests(), Arc::clone(layout))
                 {
                     image.store_module_image(&bytes);
                 }
@@ -1712,9 +1716,10 @@ fn cached_module_program(
     image: &crate::prepared_cache::PreparedCacheEntry<'_>,
     sources: &Arc<crate::source::SourceMap>,
     symbols: &crate::symbol::SymbolOwner,
+    layout: &super::indexed::full::program_image::ModuleImageLayout,
 ) -> Option<super::indexed::full::FullProgram> {
     let bytes = image.read_module_image()?;
-    super::indexed::full::program_image::decode_verified_module_image(&bytes, Arc::clone(sources), image.digests(), symbols.clone()).ok()
+    super::indexed::full::program_image::decode_verified_module_image(&bytes, Arc::clone(sources), image.digests(), symbols.clone(), layout).ok()
 }
 
 fn validate_dynamic_module_top_level(
@@ -9100,15 +9105,19 @@ mod module_image_cache_tests {
             let roots: Arc<[PathBuf]> = Arc::from(vec![modules.clone()]);
             let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
 
-            let prepared = prepare(&module, &roots, &cache);
+            drop(prepare(&module, &roots, &cache));
             forget_workspace(&roots);
-            let sources = prepared.module_program.shared_sources();
+            let mut workspace = crate::loader::DynamicLoadWorkspace::default();
+            let bytes = std::fs::read(&module).unwrap();
+            let loaded = workspace.load_entry(module.to_str().unwrap(), bytes, &roots, &crate::loader::ModuleSourceReads::default()).ok().unwrap();
+            let sources = Arc::new(loaded.sources);
+            let layout = super::super::indexed::full::program_image::ModuleImageLayout::new(&loaded.parsed.arena, loaded.entry_id, &sources).unwrap();
             let digests = super::super::prepared_image::source_digests(&sources);
             let [(name, ..)] = &stored_images(&cache_directory)[..] else { panic!("the preparation stores one module image") };
             let sealed = std::fs::read(cache_directory.join(name)).expect("read the module image");
             let image = &sealed[sealed_payload(&sealed)];
             let decode = |image: &[u8]| {
-                super::super::indexed::full::program_image::decode_verified_module_image(image, Arc::clone(&sources), &digests, crate::symbol::SymbolOwner::new())
+                super::super::indexed::full::program_image::decode_verified_module_image(image, Arc::clone(&sources), &digests, crate::symbol::SymbolOwner::new(), &layout)
                     .map(drop)
             };
             assert_eq!(decode(image), Ok(()));

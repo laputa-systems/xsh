@@ -901,6 +901,7 @@ impl ModuleSourceReads {
 }
 
 pub(crate) struct ImportResolutionSnapshot {
+    pub key: String,
     pub importer: PathBuf,
     pub path: Vec<Name>,
     pub candidate: PathBuf,
@@ -1000,8 +1001,9 @@ fn collect_import_resolutions(
     output: &mut Vec<ImportResolutionSnapshot>,
 ) {
     for import in imports {
-        if let Some(source) = &import.source {
+        if let (Some(source), ImportResolution::Found(key, _)) = (&import.source, &import.resolution) {
             output.push(ImportResolutionSnapshot {
+                key: key.clone(),
                 importer: importer.to_path_buf(),
                 path: import.path.clone(),
                 candidate: source.candidate.clone(),

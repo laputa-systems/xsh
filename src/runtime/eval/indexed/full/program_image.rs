@@ -268,6 +268,7 @@ pub(super) struct ImageWriter {
     owners: BTreeMap<u64, u64>,
     symbols: SymbolCanon,
     sources: Option<Arc<SourceMap>>,
+    module_layout: Option<Arc<ModuleImageLayout>>,
 }
 
 impl ImageWriter {
@@ -331,11 +332,12 @@ pub(super) struct ImageReader<'a> {
     owners: BTreeMap<u64, crate::sema::scheme_callable::SchemeCallableOwner>,
     symbols: Option<Vec<Name>>,
     sources: Option<&'a SourceMap>,
+    module_layout: Option<&'a ModuleImageLayout>,
 }
 
 impl<'a> ImageReader<'a> {
     pub(super) fn new(input: &'a [u8]) -> Self {
-        Self { input, depth: 0, type_ids: BTreeMap::new(), effect_ids: BTreeMap::new(), owners: BTreeMap::new(), symbols: None, sources: None }
+        Self { input, depth: 0, type_ids: BTreeMap::new(), effect_ids: BTreeMap::new(), owners: BTreeMap::new(), symbols: None, sources: None, module_layout: None }
     }
 
     fn with_sources(input: &'a [u8], sources: &'a SourceMap) -> Self {
@@ -693,10 +695,12 @@ impl ImageCodec for FunctionName {
 
 impl ImageCodec for SourceId {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
-        let word = match &output.sources {
-            Some(sources) => sources.files().binary_search_by_key(self, crate::source::SourceFile::id)
+        let word = match (&output.module_layout, &output.sources) {
+            (Some(layout), _) => layout.sources.iter().position(|id| id == self)
+                .ok_or_else(|| ImageError::Unsupported("source outside the module closure".into()))?,
+            (_, Some(sources)) => sources.files().binary_search_by_key(self, crate::source::SourceFile::id)
                 .map_err(|_| ImageError::Unsupported("a source id names no file of the program's source map".into()))?,
-            None => self.raw(),
+            (_, None) => self.raw(),
         };
         let Ok(word) = u32::try_from(word) else { return unsupported("source id exceeds u32") };
         output.u32(word);
@@ -705,9 +709,10 @@ impl ImageCodec for SourceId {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         let word = input.u32()? as usize;
-        match input.sources {
-            Some(sources) => sources.files().get(word).map(crate::source::SourceFile::id).map_or_else(|| malformed("a source ordinal names no loaded file"), Ok),
-            None => Ok(SourceId::new(word)),
+        match (input.module_layout, input.sources) {
+            (Some(layout), _) => layout.sources.get(word).copied().map_or_else(|| malformed("source outside the module closure"), Ok),
+            (_, Some(sources)) => sources.files().get(word).map(crate::source::SourceFile::id).map_or_else(|| malformed("a source ordinal names no loaded file"), Ok),
+            (_, None) => Ok(SourceId::new(word)),
         }
     }
 }
@@ -1046,8 +1051,6 @@ image_structs! {
     schemes::FullSchemeField { name, ty }
     schemes::FullSchemeValidation { name, low, high, tag, reserved }
     schemes::FullSchemeSchemaExpectation { instances, children, constructor_instruction, ground_return_function, ground_parameter_function, ground_parameter_slot, scheme_owner, scheme_parameter, requirement_owner, constructor_template, constructor_defaults }
-    schemes::FullSchemeSchemaDefinition { definition, parameters, result, context, defaults }
-    schemes::FullSchemeSchemaInstance { definition, arguments }
     schemes::FullSchemeSchemaChild { component, reserved, name, expectation }
     schemes::FullCallInstantiation { instruction, arguments }
     schemes::FullInstantiation {
@@ -1771,12 +1774,58 @@ fn semantic_pool_image_preserves_scheme_callable_owner() {
     assert_eq!(reencoded.bytes, output.bytes);
 }
 
+impl ImageCodec for schemes::FullSchemeSchemaInstance {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        if self.definition == u32::MAX { return unsupported("schema definition index overflows"); }
+        crate::syntax::arena::TypeDefId::from_index(self.definition as usize).put(output)?;
+        self.arguments.put(output)?;
+        Ok(())
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        Ok(Self {
+            definition: crate::syntax::arena::TypeDefId::take(input)?.index() as u32,
+            arguments: ImageCodec::take(input)?,
+        })
+    }
+}
+
+impl ImageCodec for schemes::FullSchemeSchemaDefinition {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        if self.definition == u32::MAX { return unsupported("schema definition index overflows"); }
+        crate::syntax::arena::TypeDefId::from_index(self.definition as usize).put(output)?;
+        self.parameters.put(output)?;
+        self.result.put(output)?;
+        self.context.put(output)?;
+        self.defaults.put(output)?;
+        Ok(())
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        Ok(Self {
+            definition: crate::syntax::arena::TypeDefId::take(input)?.index() as u32,
+            parameters: ImageCodec::take(input)?,
+            result: ImageCodec::take(input)?,
+            context: ImageCodec::take(input)?,
+            defaults: ImageCodec::take(input)?,
+        })
+    }
+}
+
 impl ImageCodec for crate::syntax::arena::TypeDefId {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
-        u32::try_from(self.index()).map_err(|_| ImageError::Malformed("schema definition index overflows".into()))?.put(output)
+        let index = match &output.module_layout {
+            Some(layout) => layout.definitions.iter().position(|id| id == self)
+                .ok_or_else(|| ImageError::Unsupported("schema outside the module closure".into()))?,
+            None => self.index(),
+        };
+        u32::try_from(index).map_err(|_| ImageError::Malformed("schema definition index overflows".into()))?.put(output)
     }
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         let index = u32::take(input)?;
+        if let Some(layout) = input.module_layout {
+            return layout.definitions.get(index as usize).copied().map_or_else(|| malformed("schema outside the module closure"), Ok);
+        }
         if index == u32::MAX { return malformed("schema definition index overflows"); }
         Ok(Self::from_index(index as usize))
     }
@@ -2108,6 +2157,38 @@ image_structs! {
     ImageRunState { tag_variants, error_families, signature_cli, byte_arguments, auto_main_required, skip_final_main }
 }
 
+pub(crate) struct ModuleImageLayout {
+    pub(crate) sources: Vec<SourceId>,
+    definitions: Vec<crate::syntax::arena::TypeDefId>,
+}
+
+impl ModuleImageLayout {
+    pub(crate) fn new(program: &crate::syntax::arena::ArenaProgram, entry: SourceId, sources: &SourceMap) -> Option<Self> {
+        use crate::syntax::arena::ArenaStmtKind;
+        let mut units = program.modules.iter().map(|module| {
+            Some((sources.get(module.source_id)?.name(), module.source_id, module.statements))
+        }).collect::<Option<Vec<_>>>()?;
+        units.sort_unstable_by_key(|unit| unit.0);
+        if units.windows(2).any(|pair| pair[0].0 == pair[1].0) { return None; }
+        let mut layout = Self { sources: Vec::new(), definitions: Vec::new() };
+        for (source, statements) in std::iter::once((entry, program.statements)).chain(
+            units.into_iter().map(|(_, source, statements)| (source, statements)),
+        ) {
+            layout.sources.push(source);
+            for statement in program.arena.stmt_ids(statements) {
+                let mut statement = program.arena.core_stmt_id(statement);
+                if let ArenaStmtKind::Export(inner) = program.arena.stmt_kind(statement) {
+                    statement = program.arena.core_stmt_id(inner);
+                }
+                if let ArenaStmtKind::TypeDef(definition) = program.arena.stmt_kind(statement) {
+                    layout.definitions.push(definition);
+                }
+            }
+        }
+        Some(layout)
+    }
+}
+
 pub(crate) type SourceDigests = Vec<(String, [u8; 32])>;
 
 pub(in crate::runtime::eval) fn source_digests(sources: &SourceMap) -> SourceDigests {
@@ -2115,7 +2196,7 @@ pub(in crate::runtime::eval) fn source_digests(sources: &SourceMap) -> SourceDig
 }
 
 pub(in crate::runtime::eval) fn encode_image(program: &FullProgram, state: &ImageRunState) -> ImageResult<EncodedImage> {
-    encode_program(program, &source_digests(&program.sources), IMAGE_MAGIC, |output| {
+    encode_program(program, &source_digests(&program.sources), None, IMAGE_MAGIC, |output| {
         let start = output.position();
         program.script_driver.put(output)?;
         state.put(output)?;
@@ -2123,8 +2204,8 @@ pub(in crate::runtime::eval) fn encode_image(program: &FullProgram, state: &Imag
     }).map(|(image, _)| image)
 }
 
-pub(in crate::runtime::eval) fn encode_module_image(program: &FullProgram, digests: &SourceDigests) -> ImageResult<Vec<u8>> {
-    let (image, identities) = encode_program(program, digests, MODULE_IMAGE_MAGIC, |_| Ok(Vec::new()))?;
+pub(in crate::runtime::eval) fn encode_module_image(program: &FullProgram, digests: &SourceDigests, layout: Arc<ModuleImageLayout>) -> ImageResult<Vec<u8>> {
+    let (image, identities) = encode_program(program, digests, Some(layout), MODULE_IMAGE_MAGIC, |_| Ok(Vec::new()))?;
     if !identities.program_owned() {
         return unsupported("the module program shares identities with its checker");
     }
@@ -2146,6 +2227,7 @@ impl ImageIdentities {
 fn encode_program(
     program: &FullProgram,
     digests: &SourceDigests,
+    module_layout: Option<Arc<ModuleImageLayout>>,
     magic: &[u8; 8],
     put_tail: impl Fn(&mut ImageWriter) -> ImageResult<Vec<(&'static str, usize)>>,
 ) -> ImageResult<(EncodedImage, ImageIdentities)> {
@@ -2171,6 +2253,7 @@ fn encode_program(
     let mut output = ImageWriter {
         symbols: SymbolCanon::Canonical(canonical),
         sources: Some(Arc::clone(&program.sources)),
+        module_layout,
         ..ImageWriter::default()
     };
     output.bytes.extend_from_slice(magic);
@@ -2195,7 +2278,7 @@ fn encode_program(
 }
 
 pub(in crate::runtime::eval) fn decode_image(bytes: &[u8], sources: Arc<SourceMap>, digests: &SourceDigests) -> ImageResult<(FullProgram, ImageRunState)> {
-    let (mut program, (driver, state), _) = decode_program(bytes, sources, digests, SymbolOwner::new(), IMAGE_MAGIC, |input| {
+    let (mut program, (driver, state), _) = decode_program(bytes, sources, digests, SymbolOwner::new(), None, IMAGE_MAGIC, |input| {
         Ok((ScriptDriver::take(input)?, ImageRunState::take(input)?))
     })?;
     program.script_driver = driver;
@@ -2207,10 +2290,12 @@ fn decode_program<T>(
     sources: Arc<SourceMap>,
     digests: &SourceDigests,
     symbols: SymbolOwner,
+    module_layout: Option<&ModuleImageLayout>,
     magic: &[u8; 8],
     take_tail: impl FnOnce(&mut ImageReader<'_>) -> ImageResult<T>,
 ) -> ImageResult<(FullProgram, T, ImageIdentities)> {
     let mut input = ImageReader::with_sources(bytes, &sources);
+    input.module_layout = module_layout;
     if &input.array::<8>()? != magic {
         return malformed("image magic differs");
     }
@@ -2264,8 +2349,9 @@ pub(in crate::runtime::eval) fn decode_verified_module_image(
     sources: Arc<SourceMap>,
     digests: &SourceDigests,
     symbols: SymbolOwner,
+    module_layout: &ModuleImageLayout,
 ) -> ImageResult<FullProgram> {
-    let (program, (), identities) = decode_program(bytes, sources, digests, symbols, MODULE_IMAGE_MAGIC, |_| Ok(()))?;
+    let (program, (), identities) = decode_program(bytes, sources, digests, symbols, Some(module_layout), MODULE_IMAGE_MAGIC, |_| Ok(()))?;
     if !identities.program_owned() {
         return malformed("the module image shares identities with a checker");
     }

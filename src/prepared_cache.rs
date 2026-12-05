@@ -15,7 +15,7 @@ pub(crate) const PREPARED_CACHE_ENV: &str = "XSH_PREPARED_CACHE";
 
 const ENTRY_MAGIC: &[u8; 8] = b"XSHPREP1";
 const KEY_DOMAIN: &[u8] = b"xsh prepared entry v3\0";
-const MODULE_KEY_DOMAIN: &[u8] = b"xsh prepared module v1\0";
+const MODULE_KEY_DOMAIN: &[u8] = b"xsh prepared module closure v2\0";
 const CACHE_SUBDIRECTORY: &str = "xsh/prepared";
 const ENTRY_LIMIT_BYTES: u64 = 64 << 20;
 const DIRECTORY_LIMIT_BYTES: u64 = 512 << 20;
@@ -79,15 +79,7 @@ impl PreparedCache {
         hash_bytes(&mut hasher, operand.path.as_os_str().as_bytes());
         hash_bytes(&mut hasher, canonical.as_os_str().as_bytes());
         hash_bytes(&mut hasher, operand.importer.as_os_str().as_bytes());
-        hash_bytes(&mut hasher, std::env::current_dir().ok()?.as_os_str().as_bytes());
-        match std::env::var_os("XSH_MODULE_PATH") {
-            Some(value) => { hasher.update(&[1]); hash_bytes(&mut hasher, value.as_bytes()); }
-            None => { hasher.update(&[0]); }
-        }
-        hasher.update(&(roots.len() as u64).to_le_bytes());
-        for root in roots {
-            hash_bytes(&mut hasher, root.as_os_str().as_bytes());
-        }
+        hash_module_roots(&mut hasher, roots)?;
         let projection = match requested {
             EntryScope::Complete => [0, 0, 0, 0],
             EntryScope::Cli(CliEntryProjection::DeclaredHelp) => [1, 0, 0, 0],
@@ -110,21 +102,31 @@ impl PreparedCache {
         module_roots: &[PathBuf],
         byte_script_arguments: bool,
         sources: &SourceMap,
-        entry: SourceId,
-        program: &ArenaProgram,
+        source_order: &[SourceId],
+        imports: &[crate::loader::ImportResolutionSnapshot],
     ) -> Option<PreparedCacheEntry<'_>> {
-        let digests = source_digests(sources);
         let mut hasher = blake3::Hasher::new();
         hasher.update(MODULE_KEY_DOMAIN);
         hash_bytes(&mut hasher, &self.identity);
         hash_bytes(&mut hasher, module_key.as_bytes());
-        hasher.update(&(module_roots.len() as u64).to_le_bytes());
-        for root in module_roots {
-            hash_bytes(&mut hasher, root.as_os_str().as_bytes());
+        hash_module_roots(&mut hasher, module_roots)?;
+        let digests = source_order.iter().map(|&id| {
+            let file = sources.get(id)?;
+            Some((file.name().to_owned(), *blake3::hash(file.text().as_bytes()).as_bytes()))
+        }).collect::<Option<SourceDigests>>()?;
+        hash_sources(&mut hasher, &digests);
+        hasher.update(&(imports.len() as u64).to_le_bytes());
+        for import in imports {
+            import.bytes.as_ref()?;
+            hash_bytes(&mut hasher, import.importer.as_os_str().as_bytes());
+            hasher.update(&(import.path.len() as u64).to_le_bytes());
+            for name in &import.path {
+                hash_bytes(&mut hasher, name.as_str().as_bytes());
+            }
+            hash_bytes(&mut hasher, import.candidate.as_os_str().as_bytes());
+            hash_bytes(&mut hasher, import.key.as_bytes());
         }
         hasher.update(&[u8::from(byte_script_arguments)]);
-        hasher.update(&source_ordinal(sources, entry)?.to_le_bytes());
-        hash_closure(&mut hasher, &digests, sources, program)?;
         Some(PreparedCacheEntry { cache: self, key: *hasher.finalize().as_bytes(), digests })
     }
 
@@ -226,9 +228,17 @@ fn cache_directory(setting: Option<&std::ffi::OsStr>, environment: impl Fn(&str)
     Some(CacheDirectory { path: base.join(CACHE_SUBDIRECTORY), home: Some(home) })
 }
 
-fn hash_closure(hasher: &mut blake3::Hasher, digests: &SourceDigests, sources: &SourceMap, program: &ArenaProgram) -> Option<()> {
-    hash_sources(hasher, digests);
-    hash_module_layout(hasher, sources, program)
+fn hash_module_roots(hasher: &mut blake3::Hasher, roots: &[PathBuf]) -> Option<()> {
+    hash_bytes(hasher, std::env::current_dir().ok()?.as_os_str().as_bytes());
+    match std::env::var_os("XSH_MODULE_PATH") {
+        Some(value) => { hasher.update(&[1]); hash_bytes(hasher, value.as_bytes()); }
+        None => { hasher.update(&[0]); }
+    }
+    hasher.update(&(roots.len() as u64).to_le_bytes());
+    for root in roots {
+        hash_bytes(hasher, root.as_os_str().as_bytes());
+    }
+    Some(())
 }
 
 fn hash_sources(hasher: &mut blake3::Hasher, digests: &SourceDigests) {
