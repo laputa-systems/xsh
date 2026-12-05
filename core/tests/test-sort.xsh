@@ -98,6 +98,27 @@ test test_sort_dictionary_and_nonprinting_conflict_with_numeric { |ctx|
   assert inherited.exit_code()? == 0, stderr.read_text()?
 }
 
+test test_sort_numeric_keys_with_utf8_neighbors { |ctx|
+  let root = test.temp_dir(ctx, name: "sort-numeric-utf8-neighbors")?
+  let script = fp"{ctx.core_dir}/sort.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let input = b"é,7,x\nz,7é,1\nb,2,é\nc,10,z\n"
+  let cases = [
+    {args: ["-t,", "-k2,2n", "-r"], input: b",7é,1\n", expected: b",7é,1\n"},
+    {args: ["-t,", "-k2,2n", "-r"], input: input, expected: b"c,10,z\né,7,x\nz,7é,1\nb,2,é\n"},
+    {args: ["-t,", "-k2.1,2.1n"], input: input, expected: b"c,10,z\nb,2,é\nz,7é,1\né,7,x\n"},
+    {args: ["-t,", "-k2.2,2n"], input: input, expected: b"b,2,é\nc,10,z\nz,7é,1\né,7,x\n"},
+  ]
+  for case in cases {
+    let result = process.run(process.command_argv(ctx.xsh_bin,
+      [ctx.xsh_bin, "--", script, @case.args], root, {LC_ALL: "C"}, case.input, stdout, stderr))?
+    assert result.exit_code()? == 0, stderr.read_text()?
+    assert stdout.read_bytes()? == case.expected
+    assert stderr.read_bytes()?.is_empty()
+  }
+}
+
 test test_sort_numeric_rejects_leading_plus_and_uses_line_tie_break { |ctx|
   let root = test.temp_dir(ctx, name: "sort-numeric-plus")?
   let script = fp"{ctx.core_dir}/sort.xsh"

@@ -499,8 +499,8 @@ pure leading_integer(text: Str, decimal_point: Str, thousands_separator: Bytes) 
   return null when found.is_empty()
   let end = found[0].end
   if end < text.byte_len() {
-    return null when rx"^[0-9]".matches(text.byte_slice(end, length: 1))
-    return null when text.byte_slice(end, length: decimal_point.byte_len()) == decimal_point
+    return null when is_ascii_digit(text.byte_at(end) ?? 0)
+    return null when bytes.from_text(text)[end..].starts_with(bytes.from_text(decimal_point))
     return null when thousands_separator.len() == 1 and text.byte_at(end) == thousands_separator.byte_at(0)
   }
   if let Ok(number) = found[0].text.parse_int_decimal() { number } else { null }
