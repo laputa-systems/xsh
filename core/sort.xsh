@@ -159,7 +159,7 @@ type SortRecordOrder = {record: SortRecord, key: Str}
 type SortRecordMode = {month: Bool, human_numeric: Bool, general_numeric: Bool, version: Bool, numeric: Bool}
 type SortKeyBounds = {start: Int, end: Int?}
 type SortKeyRange = {start: Int, end: Int?, offset: Int, count: Int, start_blank: Bool, end_blank: Bool}
-type SortKeyMode = {spec: Str, mode: SortRecordMode, options: SortOptions, reverse: Bool, range: SortKeyRange}
+type SortKeyMode = {spec: Str, mode: SortRecordMode, flags: Str, reverse: Bool, range: SortKeyRange}
 type SortKeyPatterns = {number: Regex, digits: Regex, plain_numeric: Bool, grouping: Str}
 type SortRecordPlan = {has_key: Bool, mode: SortRecordMode, key_modes: List[SortKeyMode], plain_whole_line: Bool, last_resort: Bool}
 type GeneralNumericInput = {text: Str, source_ends: List[Int]}
@@ -630,8 +630,11 @@ pure key_options_are_explicit(spec: Str) -> Bool {
 }
 
 pure key_effective_options(spec: Str, opts: SortOptions) -> SortOptions {
-  return opts unless key_options_are_explicit(spec)
-  let flags = key_flags(spec)
+  key_options_for_flags(key_flags(spec), opts)
+}
+
+pure key_options_for_flags(flags: Str, opts: SortOptions) -> SortOptions {
+  return opts when flags == ""
   {
     ...opts,
     numeric: "n" in flags,
@@ -1078,7 +1081,7 @@ pure sort_record_key_bytes(record: SortRecord, spec: Str, opts: SortOptions) -> 
 }
 
 pure sort_record_key_value(record: SortRecord, key: SortKeyMode, opts: SortOptions) -> Str {
-  let key_opts = key.options
+  let key_opts = key_options_for_flags(key.flags, opts)
   let reverse = key.reverse
   let mode = key.mode
   let selected = key_range_bytes_planned(record.bytes, bytes.from_text(sort_delimiter(opts)), key.range, key_opts)
@@ -1151,7 +1154,7 @@ pure sort_record_plan(opts: SortOptions, has_key: Bool) -> SortRecordPlan {
     if has_key {
       for spec in opts.key {
         let key_opts = key_effective_options(spec, opts)
-        yield {spec: spec, mode: sort_record_mode(key_opts), options: key_opts, reverse: opts.reverse != key_reversed(spec), range: key_range_plan(spec)}
+        yield {spec: spec, mode: sort_record_mode(key_opts), flags: key_flags(spec), reverse: opts.reverse != key_reversed(spec), range: key_range_plan(spec)}
       }
     }
   }
@@ -1233,7 +1236,7 @@ pure sort_column_keys(records: List[SortRecord], opts: SortOptions, plan: SortRe
     plain_numeric: opts.decimal_point in [".", ","] and grouping in ["", ",", ".", " ", "'"] and grouping != opts.decimal_point,
     grouping: grouping,
   }
-  let columns = if plan.has_key { plan.key_modes } else { [{spec: "", mode: plan.mode, options: opts, reverse: opts.reverse, range: key_range_plan("")}] }
+  let columns = if plan.has_key { plan.key_modes } else { [{spec: "", mode: plan.mode, flags: "", reverse: opts.reverse, range: key_range_plan("")}] }
   var keys = []
   for column in columns {
     let {spec, mode} = column
