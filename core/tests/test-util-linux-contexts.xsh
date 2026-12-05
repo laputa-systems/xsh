@@ -1,3 +1,4 @@
+use support.fixture_links
 use support.util_linux as ul
 use support.util_linux_contexts as contexts
 use support.uu
@@ -174,7 +175,10 @@ test test_util_linux_context_terminal_lock_path_truncation { |ctx|
 
 test test_util_linux_context_terminal_rooted_memory { |ctx|
   let s = uu.scene(ctx)?
-  let root = fp"{ctx.core_dir}/tests/fixtures/util-linux/memory/configured"
+  let source = fp"{ctx.core_dir}/tests/fixtures/util-linux/memory/configured"
+  let root = uu.at(s, "memory")
+  let _ = fs.copy_tree(source, root)?
+  fixture_links.create_fixture_links(source, root)
   let args = [p"--sysroot", root, p"--output", p"RANGE,SIZE,STATE,REMOVABLE,BLOCK,NODE", p"--summary=never"]
   for columns in [24, 120] {
     let reference = contexts.terminal_reference(s, "lsmem", args, columns:)?

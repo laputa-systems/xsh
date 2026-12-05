@@ -1,3 +1,5 @@
+use support.fixture_links
+
 test test_grep_basic_prefix_count_and_exit_status { |ctx|
   let root = test.temp_dir(ctx, name: "grep-basic")?
   let file = fp"{root}/input"
@@ -137,8 +139,8 @@ test test_grep_files_without_match_exit_status { |ctx|
 
 # Differential table: every case in data/grep/cases.jsonl ran under GNU grep
 # 3.12 once; data/grep/expected.txt holds its status, stdout and stderr
-# (`regen.xsh` rebuilds that file). Each case runs the applet from inside the
-# fixture tree, so names print as they did under GNU grep.
+# (`regen.xsh` rebuilds that file). Each case runs the applet from inside a copy
+# of the fixture tree, so names print as they did under GNU grep.
 type Case = {id: Str, cmd: Str, args: List[Str], stdin: Str, lc: Str, colors: Str, color: Str, posixly: Bool, sort: Bool, lstatus: Bool}
 type Outcome = {id: Str, status: Int, out: Str, err: Str}
 
@@ -215,8 +217,7 @@ proc expected_outcomes(ctx: TestContext) [fs, error] -> Result[Map[Outcome]] {
   Ok(found)
 }
 
-proc run_case(ctx: TestContext, scratch: Path, c: Case) [fs, process, error] -> Outcome {
-  let fixtures = fp"{ctx.core_dir}/tests/data/grep/fx"
+proc run_case(ctx: TestContext, fixtures: Path, scratch: Path, c: Case) [fs, process, error] -> Outcome {
   let script = fp"{ctx.core_dir}/{c.cmd}.xsh"
   # Case IDs differ only in letter case (basic-L, basic-l), which a case-insensitive filesystem folds together.
   let name = bytes.from_text(c.id).sha1().hex()
@@ -238,7 +239,11 @@ proc check_group(ctx: TestContext, family: Str) [fs, process, error] {
   assert ! cases.is_empty(), f"no cases in group {family}"
   let expected = expected_outcomes(ctx)?
   let scratch = test.temp_dir(ctx, name: f"grep-{family}")?
-  let actual: List[Outcome] = cases |> par-map(jobs: 12) { |c| run_case(ctx, scratch, c) } |> collect()
+  let source = fp"{ctx.core_dir}/tests/data/grep/fx"
+  let fixtures = fp"{test.temp_dir(ctx, name: f"grep-{family}-tree")?}/fx"
+  let _ = fs.copy_tree(source, fixtures)?
+  fixture_links.create_fixture_links(source, fixtures)
+  let actual: List[Outcome] = cases |> par-map(jobs: 12) { |c| run_case(ctx, fixtures, scratch, c) } |> collect()
   var failures = []
   for index in range(cases.len()) {
     let c = cases[index]

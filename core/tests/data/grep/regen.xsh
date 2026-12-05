@@ -10,6 +10,8 @@
 # committing: an unexpected change means GNU grep behaved differently from the
 # release the cases were captured with.
 
+use core.tests.support.fixture_links
+
 pure shell_quote(text: Str) -> Str {
   let inner = text.replace("'", with: "'\\''")
   f"'{inner}'"
@@ -34,6 +36,7 @@ proc main() [fs, process, io, error] {
   defer scratch.close()
   let work = scratch.host_path()?
   let _ = fs.copy_tree(fp"{here}/fx", fp"{work}/fx")?
+  fixture_links.create_fixture_links(fp"{here}/fx", fp"{work}/fx")
   fp"{work}/out".mkdir()
 
   var driver = "#!/bin/sh\ncd /fixture/fx\n"

@@ -1,3 +1,4 @@
+use support.fixture_links
 use support.requires
 use support.util_linux as ul
 use support.uu
@@ -5,6 +6,7 @@ use support.uu
 proc install_lsmem_fixture(s: uu.Scene, name: Str) [fs, error] {
   let source = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/memory/{name}"
   let _ = fs.copy_tree(source, s.root, overwrite: true, follow_symlinks: false)?
+  fixture_links.create_fixture_links(source, s.root)
   Ok()
 }
 
@@ -240,6 +242,7 @@ test test_lsmem_rooted_non_utf8_sysroot_arguments_match_reference { |ctx|
   raw_root.mkdir()
   let source = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/memory/sparse"
   let _ = fs.copy_tree(source, raw_root, overwrite: true, follow_symlinks: false)?
+  fixture_links.create_fixture_links(source, raw_root)
   let long_attached = bytes.concat([b"--sysroot=", raw_root.bytes()]) as Path
   let short_attached = bytes.concat([b"-s", raw_root.bytes()]) as Path
   let cases = [

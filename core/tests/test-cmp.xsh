@@ -3,6 +3,8 @@
 # and exit status GNU produced on the files under `data/cmp/fixtures`, so the
 # suite needs no GNU cmp at test time.
 
+use support.fixture_links
+
 type Ran = {status: Int, stdout: Bytes, stderr: Bytes}
 
 # One recorded case: arguments, optional stdin fixture, locale, expected status
@@ -105,7 +107,9 @@ proc check(ctx: TestContext, root: Path, entry: Recorded) [fs, process, error] -
 
 test test_cmp_recorded_cases_match_gnu_cmp { |ctx|
   let root = test.temp_dir(ctx, name: "cmp-recorded")?
-  let _ = fs.copy_tree(fp"{ctx.core_dir}/tests/data/cmp/fixtures", fp"{root}/fx")?
+  let source = fp"{ctx.core_dir}/tests/data/cmp/fixtures"
+  let _ = fs.copy_tree(source, fp"{root}/fx")?
+  fixture_links.create_fixture_links(source, fp"{root}/fx")
   # A non-ASCII name is created here instead of being stored.
   fp"{root}/fx/caf\u{e9}".write("x\n")
   let all = load(fp"{ctx.core_dir}/tests/data/cmp/cases.txt")?

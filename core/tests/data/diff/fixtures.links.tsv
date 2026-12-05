@@ -1,0 +1,9 @@
+d1/dang	nowhere
+d1/lnk	f
+d1/ltarget	other
+d2/dang	nowhere
+d2/lnk	f
+d2/ltarget	different
+ld1	d1
+lt1	t1
+lt2	t2

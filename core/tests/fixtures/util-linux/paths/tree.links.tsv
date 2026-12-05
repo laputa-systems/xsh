@@ -1,0 +1,4 @@
+dangling	missing
+loop-a	loop-b
+loop-b	loop-a
+relative	inner/entry
