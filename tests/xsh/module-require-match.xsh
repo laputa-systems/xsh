@@ -87,3 +87,22 @@ match raw.require(M) {
 """
   test.expect(ctx, source, status: 2, args: ["unused"], stderr: ["err[check.unknown-method]"])?
 }
+
+test test_type_pattern_cannot_stand_in_for_require { |ctx|
+  let source = CONTRACT + """let any: Any = module.load(Path(args[0]))?
+match any {
+  m is M => print f"typed {m.v()}"
+  else => print "other"
+}
+"""
+  test.expect(ctx, source, status: 2, args: ["unused"], stderr: ["err[check.callable-type]", "cannot bind"])?
+  let value_only = """type V = module { export let x: Int }
+let any: Any = 1
+match any {
+  _ is V => print "module"
+  else => print "other"
+}
+"""
+  let output = test.expect(ctx, value_only, status: 0)?
+  assert output.stdout == "other\n", output.stdout
+}

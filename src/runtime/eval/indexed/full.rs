@@ -17325,7 +17325,8 @@ impl<'a> FullDecoder<'a> {
                         ));
                     }
                     if let Some(slot) = slot {
-                        visit(slot, Some(&ty), &projection)?;
+                        let vouched = (!ty.reaches_module_callable_export()).then_some(&ty);
+                        visit(slot, vouched, &projection)?;
                     }
                 }
                 schema::PatternView::ResultOk { slot, .. } => {
@@ -55923,6 +55924,71 @@ match raw.require(N) {
             "{}",
             error.message
         );
+    }
+
+    fn driver_decoder(program: &FullProgram, step: usize) -> FullDecoder<'_> {
+        let mut decoder = stage_view_decoder(&program.store);
+        decoder.owner = driver_owner(step).unwrap();
+        decoder.instruction_range = program.store.driver_instruction_range(step).unwrap();
+        decoder.slot_count = program.store.driver_steps[step].slot_count;
+        decoder
+    }
+
+    fn module_temporary_rows(program: &FullProgram) -> Vec<(usize, usize)> {
+        (0..program.store.driver_steps.len())
+            .flat_map(|step| temporary_rows(program, step).into_iter().map(move |row| (step, row)))
+            .filter(|(_, row)| matches!(program.store.semantic.to_type(program.store.driver_slots[*row].type_id), Ok(Type::Module(_))))
+            .collect()
+    }
+
+    fn step_matches(program: &FullProgram, step: usize) -> Vec<usize> {
+        program.store.driver_instruction_range(step).unwrap().filter(|&instruction| program.store.tags[instruction] == FullTag::StmtMatch).collect()
+    }
+
+    fn replace_payload_word(program: &mut FullProgram, words: std::ops::Range<usize>, from: u32, to: u32) {
+        let word = words.into_iter().find(|&word| program.store.extra[word] == from).expect("the payload stores the replaced word");
+        program.store.extra[word] = to;
+    }
+
+    #[test]
+    fn type_pattern_does_not_prove_a_module_contract_with_callable_exports() {
+        let program = fixture(
+            "type-pattern-module-capture.xsh",
+            r#"type M = module { export pure v() -> Int }
+type V = module { export let x: Int }
+let raw = module.load(p"m.xsh")?
+let any: Any = raw
+match raw.require(M) {
+  Ok(m) => print f"{m.v()}"
+  Err(e) => print f"err {e.message}"
+}
+match any {
+  k is V => print f"{k.x}"
+  else => print "other"
+}
+"#,
+        );
+        FullVerifier::verify(&program).unwrap();
+        let contract = module_temporary_rows(&program).first().map(|&(_, row)| program.store.driver_slots[row].type_id).expect("the require match binds a module slot");
+        let (step, pattern, slot, tested) = (0..program.store.driver_steps.len())
+            .find_map(|step| {
+                let decoder = driver_decoder(&program, step);
+                step_matches(&program, step).into_iter().find_map(|instruction| {
+                    let schema::StmtView::Match { arms, .. } = decoder.statement_view(instruction).ok()? else { return None };
+                    arms.filter_map(Result::ok).find_map(|(pattern, _, _)| match decoder.checked_pattern_view(pattern.raw()) {
+                        Ok(schema::PatternView::Type { ty, slot: Some(slot) }) => Some((step, pattern.raw() as usize, slot, ty.id)),
+                        _ => None,
+                    })
+                })
+            })
+            .expect("the second match has a binding type pattern");
+        let decoder = driver_decoder(&program, step);
+        assert!(matches!(decoder.checked_pattern_bound_type(pattern as u32, slot, Some(&Type::Any)), Ok(Some(Type::Module(_)))));
+        let mut forged = program.clone();
+        let words = program.store.pattern_data[pattern].range().bounds(program.store.extra.len()).unwrap();
+        replace_payload_word(&mut forged, words, tested.raw(), contract.raw());
+        let decoder = driver_decoder(&forged, step);
+        assert_eq!(decoder.checked_pattern_bound_type(pattern as u32, slot, Some(&Type::Any)).unwrap(), None);
     }
 
     #[test]

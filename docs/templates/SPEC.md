@@ -1178,8 +1178,11 @@ full signature, including which parameters have defaults, must match exactly;
 `optional` entries may be absent, and extra exports are allowed. An entry's effect clause matches the export's declared or
 inferred effects as a set; an entry without a clause is unrestricted and
 accepts any effects. Statically imported modules satisfy contracts directly;
-`module.load` values are checked when `.require(Contract)` runs. Streams are
-not contract members. Loading the same file again returns the same exports
+`module.load` values are checked when `.require(Contract)` runs. A test
+`value is Contract` confirms only the kind of each callable export, so a type
+pattern `name is Contract` cannot bind a contract with a callable export or a
+value export of a callable type (`check.callable-type`); bind the result of
+`.require(Contract)` instead. Streams are not contract members. Loading the same file again returns the same exports
 while the module, the file each of its imports resolves to and their contents
 are unchanged, and reloads it once any of them changes. Previously returned
 exports keep the code and captured values of

@@ -694,6 +694,7 @@ impl Checker {
                 self.pattern_test_types
                     .insert(pattern_id, narrowed_ty.clone());
                 if let Some(name) = binding {
+                    self.reject_module_contract_binding(&narrowed_ty, span);
                     self.define_pattern_binding(*name, narrowed_ty, span, origin);
                 }
             }

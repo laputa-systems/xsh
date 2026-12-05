@@ -503,6 +503,18 @@ impl Checker {
         );
         true
     }
+
+    pub(super) fn reject_module_contract_binding(&mut self, tested: &Type, span: Span) {
+        if tested.reaches_module_callable_export() {
+            self.error(
+                span,
+                &format!(
+                    "a type pattern cannot bind `{tested}` with a callable export: the test confirms only each export's kind; bind the result of `.require` instead"
+                ),
+                DiagnosticCode::CheckCallableType,
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -524,6 +536,23 @@ mod inferred_callable_tests {
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
         assert!(parsed.diagnostics.is_empty(), "{source}\n{:?}", parsed.diagnostics);
         Checker::check_arena(&parsed.arena, source)
+    }
+
+    #[test]
+    fn type_pattern_cannot_bind_a_module_contract_with_callable_exports() {
+        for source in [
+            "type M = module { export pure v() -> Int }\npure probe(any: Any) -> Int {\n  match any {\n    m is M => m.v()\n    else => 0\n  }\n}\n",
+            "type M = module { export let f: pure(x: Int) -> Int }\npure probe(any: Any) -> Int {\n  match any {\n    m is M => m.f(1)\n    else => 0\n  }\n}\n",
+        ] {
+            let output = checked(source);
+            assert!(
+                output.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckCallableType) && diagnostic.message.contains("cannot bind")),
+                "{source}\n{:?}",
+                output.diagnostics
+            );
+        }
+        accepts("type M = module { export pure v() -> Int }\npure probe(any: Any) -> Bool { any is M }\n");
+        accepts("type V = module { export let x: Int }\npure probe(any: Any) -> Int {\n  match any {\n    m is V => m.x\n    else => 0\n  }\n}\n");
     }
 
     #[test]

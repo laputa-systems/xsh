@@ -1218,6 +1218,21 @@ impl Type {
         }
     }
 
+    pub(crate) fn reaches_module_callable_export(&self) -> bool {
+        match self {
+            Self::Module(module) => module.exports.values().any(|export| match export {
+                ModuleExportType::Value { ty, .. } => ty.contains_typed_callable() || ty.reaches_module_callable_export(),
+                ModuleExportType::Callable { .. } | ModuleExportType::GenericCallable { .. } => true,
+            }),
+            Self::List(inner) | Self::Stream(inner) | Self::Optional(inner) | Self::Set(inner) => inner.reaches_module_callable_export(),
+            Self::Map(key, value) | Self::Result(key, value) => key.reaches_module_callable_export() || value.reaches_module_callable_export(),
+            Self::Record(fields) => fields.values().any(Self::reaches_module_callable_export),
+            Self::Union(members) => members.iter().any(Self::reaches_module_callable_export),
+            Self::Validated(validated) => validated.base().reaches_module_callable_export(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn contains_scheme_callable(&self) -> bool { self.summary().scheme_callable }
 
     pub fn contains_any(&self) -> bool {
