@@ -282,6 +282,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "user helper intentionally reads host user database",
     ),
     (
+        "src/prepared_cache.rs",
+        "the prepared-program cache owns its per-user cache directory and checks owner and mode before use",
+    ),
+    (
         "src/runner.rs",
         "runner writes trace output requested by the user",
     ),

@@ -886,25 +886,35 @@ pub(crate) fn rooted_exists(root: &Root, path: &Path, span: Span) -> Result<bool
 pub(crate) fn rooted_mkdir(
     root: &Root,
     path: &Path,
-    mode: i64,
+    mode: Option<i64>,
     parents: bool,
     span: Span,
 ) -> Result<(), RuntimeError> {
-    if !(0..=0o7777).contains(&mode) {
+    if let Some(mode) = mode
+        && !(0..=0o7777).contains(&mode)
+    {
         return Err(RuntimeError::new("fs-root-mkdir", "mode is out of range").with_span(span));
     }
+    let mode = mode.map(|mode| mode as u32);
     if parents {
-        return rooted_create_dir_all(root, path, mode as u32, "fs-root-mkdir", span);
+        return rooted_create_dir_all(root, path, mode, "fs-root-mkdir", span);
     }
     let (parent, leaf) = rooted_parent_root_and_leaf(root, path, "fs-root-mkdir", span)?;
-    rooted_mkdir_at(&parent, &leaf, mode as u32)
+    rooted_mkdir_at(&parent, &leaf, mode.unwrap_or(DEFAULT_DIRECTORY_MODE))
         .map_err(|error| RuntimeError::host("fs-root-mkdir", &error).with_span(span))?;
+    let Some(mode) = mode else {
+        return Ok(());
+    };
     let created = parent
         .open_dir(Path::new(&leaf))
         .map_err(|error| RuntimeError::host("fs-root-mkdir", &error).with_span(span))?;
-    rooted_set_mode(&created, mode as u32)
+    rooted_set_mode(&created, mode)
         .map_err(|error| RuntimeError::host("fs-root-mkdir", &error).with_span(span))
 }
+
+/// The mode a directory is created with when the caller gives none; the
+/// process umask narrows it, as it does for `mkdir(2)`.
+const DEFAULT_DIRECTORY_MODE: u32 = 0o777;
 
 pub(crate) fn rooted_readlink(
     root: &Root,
@@ -990,7 +1000,7 @@ pub(crate) fn rooted_symlink(
 ) -> Result<(), RuntimeError> {
     let parent_path = rooted_parent_path(path);
     if parents {
-        rooted_create_dir_all(root, parent_path, 0o777, "fs-root-symlink", span)?;
+        rooted_create_dir_all(root, parent_path, None, "fs-root-symlink", span)?;
     }
     let (parent, leaf) = rooted_parent_root_and_leaf(root, path, "fs-root-symlink", span)?;
     if overwrite {
@@ -1202,7 +1212,7 @@ fn rooted_install(
     )?;
     let parent_path = rooted_parent_path(dest);
     if parents {
-        rooted_create_dir_all(dest_root, parent_path, 0o777, "fs-root-install", span)?;
+        rooted_create_dir_all(dest_root, parent_path, None, "fs-root-install", span)?;
     }
     let (parent, leaf) = rooted_parent_root_and_leaf(dest_root, dest, "fs-root-install", span)?;
     let staged = OsString::from(format!(
@@ -1314,7 +1324,7 @@ fn rooted_parent_path(path: &Path) -> &Path {
 fn rooted_create_dir_all(
     root: &Root,
     path: &Path,
-    mode: u32,
+    mode: Option<u32>,
     kind: &'static str,
     span: Span,
 ) -> Result<(), RuntimeError> {
@@ -1341,8 +1351,11 @@ fn rooted_create_dir_all(
         let leaf = prefix
             .file_name()
             .expect("normal component has a file name");
-        rooted_mkdir_at(&parent, leaf, mode)
+        rooted_mkdir_at(&parent, leaf, mode.unwrap_or(DEFAULT_DIRECTORY_MODE))
             .map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+        let Some(mode) = mode else {
+            continue;
+        };
         let created = parent
             .open_dir(leaf)
             .map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;

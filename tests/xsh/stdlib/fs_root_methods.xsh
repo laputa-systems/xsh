@@ -428,3 +428,54 @@ test fs_root_extract_stays_beneath_the_retained_root { |ctx|
   assert root.extract(tarball, p"gen/1/dir/a.txt", .Tar) is Err(_)
   assert fp"{base}/outside/sentinel".read_text()? == "sentinel"
 }
+
+test fs_root_mkdir_without_a_mode_applies_the_umask_like_path_mkdir { |ctx|
+  for entry in [{mask: 0o022, text: "022"}, {mask: 0o077, text: "077"}] {
+    let mask = entry.mask
+    let base = test.temp_dir(ctx, name: f"root-mkdir-umask-{entry.text}")?
+    let script = fp"{base}/main.xsh"
+    let body = r"""let mask = MASK
+assert fs.umask()? == mask
+let wide = 0o777.clear_bits(mask)
+fp"BASE/tree".mkdir()
+let root = fs.open_root(fp"BASE/tree")?
+fp"BASE/tree/by-path".mkdir()
+fp"BASE/tree/by-path-parents/a/b".mkdir(parents: true)
+assert fp"BASE/tree/by-path".metadata()?.mode % 4096 == wide
+root.mkdir(p"plain")
+root.mkdir(p"chain/a/b", parents: true)
+root.mkdir(p"exact", mode: 0o750)
+root.mkdir(p"open", mode: 0o777)
+root.mkdir(p"exact-chain/a/b", mode: 0o750, parents: true)
+root.symlink(target: p"plain", path: p"links/a/link", parents: true)
+root.write(p"payload", "x")
+fs.root_install_file(root, p"payload", root, p"installed/a/payload", 0o640, parents: true)
+assert root.metadata(p"plain")?.mode % 4096 == wide
+assert root.metadata(p"chain")?.mode % 4096 == wide
+assert root.metadata(p"chain/a")?.mode % 4096 == wide
+assert root.metadata(p"chain/a/b")?.mode % 4096 == wide
+assert root.metadata(p"exact")?.mode % 4096 == 0o750
+assert root.metadata(p"open")?.mode % 4096 == 0o777
+assert root.metadata(p"exact-chain/a")?.mode % 4096 == 0o750
+assert root.metadata(p"exact-chain/a/b")?.mode % 4096 == 0o750
+assert root.metadata(p"links")?.mode % 4096 == wide
+assert root.metadata(p"links/a")?.mode % 4096 == wide
+assert root.metadata(p"installed")?.mode % 4096 == wide
+assert root.metadata(p"installed/a")?.mode % 4096 == wide
+assert root.metadata(p"installed/a/payload")?.mode % 4096 == 0o640
+assert fp"BASE/tree/by-path-parents/a".metadata()?.mode % 4096 == wide
+assert fp"BASE/tree/by-path-parents/a/b".metadata()?.mode % 4096 == wide
+"""
+    script.write(body.replace("MASK", with: f"{mask}").replace("BASE", with: f"{base}"))
+    let xsh = ctx.xsh_bin
+    let command = process.command_argv(
+      p"/bin/sh",
+      [r"sh", r"-c", r"umask $1; exec $2 $3", r"sh", entry.text, f"{xsh}", f"{script}"],
+      cwd: base,
+      stdout: fp"{base}/stdout.txt",
+      stderr: fp"{base}/stderr.txt",
+    )
+    let status = process.run(command)?
+    assert status.shell_code()? == 0, fp"{base}/stderr.txt".read_text()?
+  }
+}

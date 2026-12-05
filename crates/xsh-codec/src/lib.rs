@@ -2,6 +2,12 @@
 //!
 //! Decoders validate trailers only when read to EOF. A budget checks
 //! cancellation between reads; the source must unblock its own pending reads.
+//! The default `full` feature enables all codecs with the zlib-rs gzip backend.
+//! Disable default features and enable `gzip-miniz` for gzip alone with miniz;
+//! other codec constructors then return `Unsupported`.
+
+#[cfg(not(any(feature = "full", feature = "gzip-miniz")))]
+compile_error!("enable either the full or gzip-miniz feature");
 
 mod budget;
 mod compression;

@@ -13,7 +13,7 @@ This is the single plan for this repository: all current and future work, and th
 3. **Profiler route fidelity (XSH-234)** before adding execution routes. Required attribution stays in `xsht`; hardware counters stay optional.
 4. **Natural abstraction.** Common typed execution machinery for procedures, pure functions, callbacks and stages. Report absolute performance of both helper and direct forms; the ratio alone does not judge a change.
 5. **Verified execution boundary (XSH-235).** Make payload/store provenance a type invariant; focused formal work only on boundaries that justify unchecked access, publication elision, prepared-program reuse and ownership transfer. Broad Lean expansion stays paused.
-6. **usr sync in the primary portfolio.** Compare the XSH implementation with its Python predecessor on short commands, warm reuse, filesystem work and large syncs; separate computation, preparation and host operations; compare equal durability guarantees (XSH-228). Fix XSH-230 (umask) separately and promptly.
+6. **usr sync in the primary portfolio.** Compare the XSH implementation with its Python predecessor on short commands, warm reuse, filesystem work and large syncs; separate computation, preparation and host operations; compare equal durability guarantees (XSH-228). XSH-230 (umask) is fixed.
 7. **Shipping measurement window.** Fixed campaign baseline, immediate predecessor and the current XSH/Laputa pair, with complete oracles, absolute latency and memory.
 
 Parked lanes (branches only; each worktree retired):

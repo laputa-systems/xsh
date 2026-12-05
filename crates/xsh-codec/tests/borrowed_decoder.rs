@@ -1,3 +1,5 @@
+#![cfg(feature = "full")]
+
 use std::cell::Cell;
 use std::io::{self, BufReader, Read, Write};
 use std::rc::Rc;

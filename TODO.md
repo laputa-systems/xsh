@@ -59,14 +59,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Make `Path.exists` follow symlinks like `test -e`, or keep entry semantics and rename or document it explicitly with a `follow_symlinks:` parameter. Either way, state the choice in the reference and add a dangling-symlink test.
 - **Effort:** S
 
-### XSH-230 · P1 · FsRoot.mkdir ignores the umask and creates world-writable directories by default
-
-- **Area:** Standard library, filesystem, security
-- **Where:** `FsRoot.mkdir` (`RuntimeOp::FsRootMkdir` in `src/runtime/eval/lowered_run.rs`, `rooted_mkdir` and `rooted_create_dir_all` in `src/modules/fs.rs`)
-- **Problem:** When no `mode:` is given, the call defaults to `0o777` and `rooted_mkdir` then calls `rooted_set_mode` with that exact mode, so the process umask never applies. Under umask 022, `fs.open_root(dir)?.mkdir(Path("x").require(RelPath)?)?` creates `drwxrwxrwx`, while `Path("x").mkdir()` creates `drwxr-xr-x`. Reproduced with the `e1b2e08b6` release build on macOS arm64. Found through usr sync's links task (2026-12-05), which created `~/.claude`, `~/.codex` and `~/.config` world-writable in a test home. usr now passes the umask-narrowed mode explicitly.
-- **Recommendation:** When `mode:` is omitted, create with `0o777` narrowed by the umask and skip the explicit chmod, matching `Path.mkdir` and `mkdir(2)`. Keep the exact chmod only when the caller passes a mode, and document that difference. Add tests for both forms, with and without `parents: true`, under a non-zero umask.
-- **Effort:** S
-
 ### XSH-228 · P2 · Every durable write on macOS is a full device flush
 
 - **Area:** Standard library, filesystem, performance
@@ -178,4 +170,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** When module `mod` declares a non-exported `error SameName = Invalid` and a script that `use mod` declares its own `error SameName = Usage | Failed`, any `failure is SameName.Failed` test in the script fails `xsht check` and `xsh` with `err[compact.indexed-build]: this function cannot be compiled yet: statement \`if\``. Renaming either family fixes it. A private family should not be visible to the importer, and the message names neither the collision nor the fix.
 - **Recommendation:** Keep a module's private error families out of the importer's namespace, or report the duplicate family name with both declaration sites.
 - **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-237 · P3 · net.request cannot return the headers of a response whose body exceeds the limit
+
+- **Area:** Standard library, net
+- **Where:** `max_body_bytes` handling in `src/modules/net.rs` and `src/runtime/eval/modules/net.rs`
+- **Problem:** A response whose body exceeds `max_body_bytes` fails as `NetError.Other` and its status and headers are discarded; neither `net.request` nor `net.download` can keep the headers and a truncated body. usr's `sync` asset-identity probe (2026-12-05) asks for `Range: bytes=0-0` to read an ETag; a server that ignores `Range` and sends a large body makes the probe fail, so the XSH executor repeats the request as HEAD, while the Python reference reads the headers and the first 64 KiB of the body. A host that rejects HEAD on signed URLs would give the two executors different identities.
+- **Recommendation:** Add an option, such as `truncate_body: true`, under which a body over `max_body_bytes` is cut at the limit and the response reports the truncation, with its status and headers kept. Add a loopback test against a server that ignores `Range`.
+- **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
