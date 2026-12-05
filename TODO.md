@@ -19,15 +19,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Run the single test on macOS to confirm, then make PATH-resolved exec keep the caller's argv[0] on Darwin, or record why the test's expectation is Linux-only.
 - **Fix with:** root-cause
 
-### XSH-218 · P4 · The archive interop test assumes umask 022
-
-- **Area:** Build tooling
-- **Where:** `crates/xsh-archive/tests/create.rs` (`archives_read_back_by_python_tarfile_and_busybox_tar`, its `tree` fixture)
-- **Problem:** The fixture creates files with the process umask, but the test asserts fixed modes (`dir/a.txt 0 5 0o644`). Under umask 077 (macOS arm64, master 5a0d1758f, `cargo dev gate` selecting `test-archive-create`) Python's tarfile reports `dir/a.txt 0 5 0o600` and the test fails; the same test passes under umask 022.
-- **Recommendation:** Set explicit modes on the fixture files and directories (or set the umask in the fixture), so the oracle checks what the archive recorded rather than the host umask.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
 - **Area:** Formal

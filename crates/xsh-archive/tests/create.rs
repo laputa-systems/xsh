@@ -22,7 +22,9 @@ fn tree(base: &Path) -> PathBuf {
     fs::write(src.join("dir/a.txt"), "alpha").unwrap();
     fs::write(src.join("dir/deeper/b.txt"), "bravo").unwrap();
     fs::write(src.join("run.sh"), "#!/bin/sh\n").unwrap();
-    fs::set_permissions(src.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    for (path, mode) in [("dir", 0o755), ("dir/deeper", 0o755), ("dir/a.txt", 0o644), ("dir/deeper/b.txt", 0o644), ("run.sh", 0o755)] {
+        fs::set_permissions(src.join(path), fs::Permissions::from_mode(mode)).unwrap();
+    }
     symlink("dir/a.txt", src.join("link")).unwrap();
     src
 }
