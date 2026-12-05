@@ -231,7 +231,7 @@ def rawExpressionShape (rows : RawInstructionRows) (instruction : RawInstruction
       some (.conditional branches otherwise (← readRawLocation rows location))
   | 44, [entries] => some (.record entries)
   | 56, [base, name, location] =>
-      some (.field base (← readRawStringBytes rows name) (← readRawLocation rows location))
+      some (.field base (← readRawLabelBytes rows name) (← readRawLocation rows location))
   | 73, [body, location] => some (.valueBlock body (← readRawLocation rows location))
   | 104, [value] => some (.resultOk value)
   | 105, [value, 0] => some (.resultError value none)
@@ -242,6 +242,12 @@ def rawExpressionShape (rows : RawInstructionRows) (instruction : RawInstruction
   | 109, [function, arguments, location] =>
       some (.call true function arguments (← readRawLocation rows location))
   | _, _ => none
+
+theorem field_expression_uses_label_bytes :
+    rawExpressionShape
+      ⟨[], [], [], [], [], [], [], [⟨3, 7⟩], [0], [⟨0, 1⟩], [88], [(1, [97])]⟩
+      ⟨⟨"ExprField", 56⟩, false, false, [0, 1, 1]⟩ = some (.field 0 [97] ⟨0, 3, 7⟩) := by
+  decide +kernel
 
 def connectedTagOrdinal : String → Option Nat
   | "IntInt" => some 0
