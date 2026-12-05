@@ -219,6 +219,17 @@ print ${xs.len()}
   }
 }
 
+test test_published_text_slices_share_large_backing { |ctx|
+  check_publication_growth(ctx, r"""let n = SIZE
+let text = bytes.zero(n)?.utf8()?
+var xs: List[Str] = []
+for i in range(n) { xs += [text[1..]] }
+assert xs[0].byte_len() == n - 1
+assert xs[n - 1] == text[1..]
+print ${xs.len()}
+""")
+}
+
 test test_published_view_preserves_sibling_buffer { |ctx|
   for expr in ["blob.slice(1, 1)", "blob[1..2]"] {
     check_publication_growth(ctx, r"""type Row = {blob: Bytes, marker: Bytes}
