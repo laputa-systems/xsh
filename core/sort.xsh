@@ -157,6 +157,7 @@ type GeneralNumericEntry = {key: Str, prefix: Str}
 type SortRecord = {bytes: Bytes, text: Str?}
 type SortRecordOrder = {record: SortRecord, key: Str}
 type SortRecordMode = {month: Bool, human_numeric: Bool, general_numeric: Bool, version: Bool, numeric: Bool}
+type SortKeyBounds = {start: Int, end: Int?}
 type SortKeyRange = {start: Int, end: Int?, offset: Int, count: Int, start_blank: Bool, end_blank: Bool}
 type SortKeyMode = {spec: Str, mode: SortRecordMode, options: SortOptions, reverse: Bool, range: SortKeyRange}
 type SortKeyPatterns = {number: Regex, digits: Regex, plain_numeric: Bool, grouping: Str}
@@ -693,72 +694,6 @@ pure key_text_boundary(line: Str, offset: Int) -> Bool {
   byte < 128 or byte > 191
 }
 
-pure key_byte_field_count(line: Bytes, delimiter: Bytes) -> Int {
-  guard delimiter.is_empty() else {
-    var count = 1
-    var at = 0
-    while at + delimiter.len() <= line.len() {
-      if line[at..at + delimiter.len()] == delimiter {
-        count += 1
-        at += delimiter.len()
-      } else {
-        at += 1
-      }
-    }
-    return count
-  }
-  var count = 0
-  var at = 0
-  while at < line.len() {
-    while at < line.len() and (line.byte_at(at) ?? 0) in [32, 9] { at += 1 }
-    if at < line.len() {
-      count += 1
-      while at < line.len() and (line.byte_at(at) ?? 0) not in [32, 9] { at += 1 }
-    }
-  }
-  count
-}
-
-pure key_byte_field_start(line: Bytes, delimiter: Bytes, field: Int) -> Int {
-  guard delimiter.is_empty() else {
-    var at = 0
-    var current = 0
-    while at + delimiter.len() <= line.len() {
-      return at when current == field
-      if line[at..at + delimiter.len()] == delimiter {
-        at += delimiter.len()
-        current += 1
-      } else {
-        at += 1
-      }
-    }
-    return line.len()
-  }
-  var at = 0
-  var current = 0
-  while at < line.len() and current < field {
-    while at < line.len() and (line.byte_at(at) ?? 0) in [32, 9] { at += 1 }
-    while at < line.len() and (line.byte_at(at) ?? 0) not in [32, 9] { at += 1 }
-    current += 1
-  }
-  at
-}
-
-pure key_byte_field_end(line: Bytes, delimiter: Bytes, field: Int) -> Int? {
-  return null when field >= key_byte_field_count(line, delimiter)
-  var at = key_byte_field_start(line, delimiter, field)
-  if ! delimiter.is_empty() {
-    while at + delimiter.len() <= line.len() {
-      return at when line[at..at + delimiter.len()] == delimiter
-      at += 1
-    }
-    return line.len()
-  }
-  while at < line.len() and (line.byte_at(at) ?? 0) in [32, 9] { at += 1 }
-  while at < line.len() and (line.byte_at(at) ?? 0) not in [32, 9] { at += 1 }
-  at
-}
-
 pure key_text_byte_boundary(line: Bytes, offset: Int, opts: SortOptions) -> Bool {
   return true when opts.debug_byte_columns or offset <= 0 or offset >= line.len()
   var at = 0
@@ -770,41 +705,53 @@ pure key_text_byte_boundary(line: Bytes, offset: Int, opts: SortOptions) -> Bool
   at == offset
 }
 
-pure key_start_byte_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions) -> Int {
-  return line.len() when key.start >= key_byte_field_count(line, delimiter)
-  var at = key.start |> key_byte_field_start(line, delimiter, _)
-  if delimiter.is_empty() and (opts.blank or key.start_blank or is_numeric_sort(opts) or
-    is_human_numeric_sort(opts) or is_general_numeric_sort(opts) or is_month_sort(opts)) {
-    while at < line.len() and (line.byte_at(at) ?? 0) in [32, 9] { at += 1 }
-  }
-  let offset = key.offset
-  if offset > line.len() - at { line.len() } else { at + offset }
-}
-
-pure key_range_end_byte_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions) -> Int? {
-  if let end_field = key.end {
-    return null when end_field < key.start
-    if let field_end = key_byte_field_end(line, delimiter, end_field) {
-      let end_count = key.count
-      if end_count > 0 {
-        var end_start = key_byte_field_start(line, delimiter, end_field)
+pure key_bounds_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions) -> SortKeyBounds {
+  var at = 0
+  var field = 0
+  var start = line.len()
+  var end: Int? = if key.end == null { line.len() } else { null }
+  loop {
+    let field_start = at
+    if delimiter.is_empty() {
+      while at < line.len() and (line.byte_at(at) ?? 0) in [32, 9] { at += 1 }
+      break when at == line.len()
+      while at < line.len() and (line.byte_at(at) ?? 0) not in [32, 9] { at += 1 }
+    } else {
+      while at + delimiter.len() <= line.len() and line[at..at + delimiter.len()] != delimiter { at += 1 }
+      if at + delimiter.len() > line.len() { at = line.len() }
+    }
+    if field == key.start {
+      start = field_start
+      if delimiter.is_empty() and (opts.blank or key.start_blank or is_numeric_sort(opts) or
+        is_human_numeric_sort(opts) or is_general_numeric_sort(opts) or is_month_sort(opts)) {
+        while start < line.len() and (line.byte_at(start) ?? 0) in [32, 9] { start += 1 }
+      }
+      start = if key.offset > line.len() - start { line.len() } else { start + key.offset }
+    }
+    if let last = key.end {
+      if field == last and last >= key.start {
+        var end_start = field_start
         if delimiter.is_empty() and (opts.blank or key.end_blank) {
           while end_start < line.len() and (line.byte_at(end_start) ?? 0) in [32, 9] { end_start += 1 }
         }
-        let remaining = field_end - end_start
-        return if end_count < remaining { end_start + end_count } else { field_end }
+        end = if key.count > 0 and key.count < at - end_start { end_start + key.count } else { at }
       }
-      return field_end
     }
-    return null
+    break when at == line.len()
+    if ! delimiter.is_empty() { at += delimiter.len() }
+    field += 1
   }
-  line.len()
+  {start: start, end: end}
+}
+
+pure key_start_byte_raw(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions) -> Int {
+  key_bounds_raw(line, delimiter, key, opts).start
 }
 
 pure key_range_bytes_planned(line: Bytes, delimiter: Bytes, key: SortKeyRange, opts: SortOptions) -> Bytes {
-  let start = key_start_byte_raw(line, delimiter, key, opts)
-  if let end = key_range_end_byte_raw(line, delimiter, key, opts) {
-    if end > start { line[start..end] } else { b"" }
+  let bounds = key_bounds_raw(line, delimiter, key, opts)
+  if let end = bounds.end {
+    if end > bounds.start { line[bounds.start..end] } else { b"" }
   } else {
     b""
   }
@@ -816,9 +763,10 @@ pure key_range_bytes_raw(line: Bytes, delimiter: Bytes, spec: Str, opts: SortOpt
 
 pure key_field_value_raw(line: Bytes, delimiter: Bytes, spec: Str, opts: SortOptions) -> Bytes {
   let key = key_range_plan(spec)
-  let start = key_start_byte_raw(line, delimiter, key, opts)
+  let bounds = key_bounds_raw(line, delimiter, key, opts)
+  let start = bounds.start
   return b"" unless key_text_byte_boundary(line, start, opts)
-  if let end = key_range_end_byte_raw(line, delimiter, key, opts) {
+  if let end = bounds.end {
     var aligned_end = end
     while aligned_end > start and ! key_text_byte_boundary(line, aligned_end, opts) { aligned_end -= 1 }
     if aligned_end > start { line[start..aligned_end] } else { b"" }
