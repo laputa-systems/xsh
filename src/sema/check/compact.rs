@@ -785,20 +785,24 @@ impl Checker {
         program.symbol_owner().with_current(|| {
             let inputs = BodyInputs::take(&mut checked);
             let bodies = CompactBodyFacts::collect_with_inputs(program, &checked, inputs, imports);
-            let mut output = checked.checked_declarations.into_compact();
-            output.bodies = bodies;
-            output.scheme_callables = checked.scheme_callables;
-            output.function_effect_facts = checked.function_effect_facts;
-            output.stream_stage_types = checked.stream_stage_types;
-            output.static_callable_aliases = checked.static_callable_aliases;
-            output.parameter_types = checked.parameter_types;
-            output.local_binding_types = checked.local_binding_types;
-            output.function_return_types = checked.function_return_types;
-            output.prepared_constants = checked.prepared_constants;
-            output.diagnostics = checked.diagnostics.into_iter()
-                .filter(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error).collect();
-            output
+            Self::compact_declarations_with_bodies(checked, bodies)
         })
+    }
+
+    pub(super) fn compact_declarations_with_bodies(checked: super::CheckOutput, bodies: CompactBodyFacts) -> CompactDeclOutput {
+        let mut output = checked.checked_declarations.into_compact();
+        output.bodies = bodies;
+        output.scheme_callables = checked.scheme_callables;
+        output.function_effect_facts = checked.function_effect_facts;
+        output.stream_stage_types = checked.stream_stage_types;
+        output.static_callable_aliases = checked.static_callable_aliases;
+        output.parameter_types = checked.parameter_types;
+        output.local_binding_types = checked.local_binding_types;
+        output.function_return_types = checked.function_return_types;
+        output.prepared_constants = checked.prepared_constants;
+        output.diagnostics = checked.diagnostics.into_iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error).collect();
+        output
     }
 }
 

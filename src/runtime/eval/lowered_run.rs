@@ -1609,7 +1609,7 @@ fn prepare_dynamic_module(
         }
 
         let view = crate::sema::check::CheckBundleView::for_root(program, program.statements, Some(&module_sources), Some(module_source_id));
-        let (mut declarations, checked_contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
+        let (checked, checked_contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
             let checked = records.check_compact_root(&type_program, &module_sources, program.statements, module_source_id, byte_script_arguments);
             let contracts = checked.declarations().functions.values().filter_map(|declaration| {
                 let kind = match declaration.kind {
@@ -1620,9 +1620,29 @@ fn prepare_dynamic_module(
                 };
                 Some(((declaration.namespace, declaration.name, kind), declaration.callable_contract()?))
             }).collect();
-            let mut declarations = checked.into_compact();
+            (checked, contracts)
+        });
+        let binding_namespace = super::indexed::full::FullProgram::fresh_binding_namespace();
+        let shared_sources = Arc::new(module_sources.clone());
+        let publication = locator.zip(probes).and_then(|(locator, probes)| {
+            let layout = Arc::new(super::indexed::full::program_image::ModuleImageLayout::new(program, module_source_id, &shared_sources)?);
+            let store = locator.prepare_module_store(&shared_sources, program, &layout.sources, &probes, &import_resolutions, manifest.as_deref())?;
+            Some((store, layout))
+        });
+        let decoded = profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
+            let (store, layout) = publication.as_ref()?;
+            let bytes = match early_image {
+                Some((entry, bytes)) if entry.same_image(&store.image) => bytes,
+                _ => store.image.read_module_image(),
+            }?;
+            super::indexed::full::program_image::decode_verified_module_image(
+                &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
+            ).ok()
+        });
+        let mut declarations = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
+            let mut declarations = if decoded.is_some() { checked.into_runtime_declarations() } else { checked.into_compact() };
             declarations.loaded_with_byte_arguments = byte_script_arguments;
-            (declarations, contracts)
+            declarations
         });
         if !declarations.diagnostics.is_empty() {
             return Err(module_load_failure(
@@ -1633,29 +1653,11 @@ fn prepare_dynamic_module(
                 span,
             ));
         }
-        let binding_namespace = super::indexed::full::FullProgram::fresh_binding_namespace();
-        let shared_sources = Arc::new(module_sources.clone());
-        let mut module_program =
+        let mut module_program = if let Some(decoded) = decoded {
+            if let Some((store, _)) = &publication { store.restore_manifest(); }
+            decoded
+        } else {
             profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
-                let publication = locator.zip(probes).and_then(|(locator, probes)| {
-                    let layout = Arc::new(super::indexed::full::program_image::ModuleImageLayout::new(program, module_source_id, &shared_sources)?);
-                    let store = locator.prepare_module_store(&shared_sources, program, &layout.sources, &probes, &import_resolutions, manifest.as_deref())?;
-                    Some((store, layout))
-                });
-                if let Some((store, layout)) = &publication {
-                    let bytes = match early_image {
-                        Some((entry, bytes)) if entry.same_image(&store.image) => bytes,
-                        _ => store.image.read_module_image(),
-                    };
-                    if let Some(bytes) = bytes
-                        && let Ok(program) = super::indexed::full::program_image::decode_verified_module_image(
-                            &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
-                        )
-                    {
-                        store.restore_manifest();
-                        return Ok(program);
-                    }
-                }
                 let built = super::indexed::full::FullBuilder::build_compact_with_scope(
                     program,
                     &declarations,
@@ -1686,7 +1688,8 @@ fn prepare_dynamic_module(
                     message,
                 )
                 .with_span(span)
-            })?;
+            })?
+        };
         module_program.set_binding_namespace(binding_namespace);
         module_program.mark_dynamic_module();
         let module_program = Arc::new(module_program);

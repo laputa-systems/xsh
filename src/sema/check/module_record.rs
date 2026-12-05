@@ -426,6 +426,10 @@ impl CheckedDynamicRoot {
         &self.checked.checked_declarations
     }
 
+    pub(crate) fn into_runtime_declarations(self) -> super::CompactDeclOutput {
+        Checker::compact_declarations_with_bodies(self.checked, Default::default())
+    }
+
     pub(crate) fn into_compact(self) -> super::CompactDeclOutput {
         Checker::compact_declarations_with_imports(&self.program, self.checked, &self.imports)
     }
