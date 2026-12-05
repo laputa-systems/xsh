@@ -39094,6 +39094,19 @@ for _ in range(2) {
     }
 
     fn direct_if_fixture() -> FullProgram {
+        direct_expression_fixture(|scratch, span| {
+            let condition = scratch.expr(BuildExprRow::Param(0));
+            let then_value = scratch.expr(BuildExprRow::Int(1));
+            let else_value = scratch.expr(BuildExprRow::Int(2));
+            scratch.expr(BuildExprRow::IfExpr {
+                branches: vec![(condition, then_value)],
+                else_value,
+                span,
+            })
+        })
+    }
+
+    fn direct_expression_fixture(build: impl FnOnce(&mut BuildScratch, Span) -> BuildExprId) -> FullProgram {
         let mut sources = SourceMap::new();
         let source_id = sources.add_file(
             "direct-if.xsh",
@@ -39105,14 +39118,7 @@ for _ in range(2) {
             let scratch = Rc::new(RefCell::new(BuildScratch::default()));
             let return_statement = {
                 let mut scratch = scratch.borrow_mut();
-                let condition = scratch.expr(BuildExprRow::Param(0));
-                let then_value = scratch.expr(BuildExprRow::Int(1));
-                let else_value = scratch.expr(BuildExprRow::Int(2));
-                let selection = scratch.expr(BuildExprRow::IfExpr {
-                    branches: vec![(condition, then_value)],
-                    else_value,
-                    span,
-                });
+                let selection = build(&mut scratch, span);
                 scratch.stmt(BuildStmtRow::Return { value: selection })
             };
             let body = FunctionBuild {
@@ -39354,6 +39360,66 @@ pure via_callback(items: List[Int], callback: pure(x: Int) -> Int) -> Result[Int
         program.store.in_place.take();
         FullVerifier::verify(&program).unwrap();
         assert!(!program.store.in_place.get().unwrap()[range], "range must validate start before evaluating end");
+    }
+
+    #[test]
+    fn profile_fixture_value_methods_are_verified_in_place() {
+        let program = fixture("value-methods.xsh", include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/crates/xsht/tests/fixtures/profile/value-methods.xsh"
+        )));
+        let methods = function_instruction_indices(&program, "field_size", FullTag::ExprMethod);
+        assert_eq!(methods.len(), 3);
+        for site in methods { assert!(program.store.in_place.get().unwrap()[site], "method at {site}"); }
+    }
+
+    #[test]
+    fn scheduling_effectful_mixed_and_stream_contracted_methods() {
+        let program = fixture("scheduled-methods.xsh", r#"
+proc file(p: Path) { let _ = p.read_bytes() }
+proc directory(root: FsRoot, rel: RelPath) { let _ = root.read_bytes(rel) }
+proc job(value: NetJob) { let _ = value.wait() }
+proc cancel(value: ProcessHandle) { let _ = value.cancel() }
+proc db(value: SqliteDb) { let _ = value.close() }
+pure lines(s: Str) -> List[Str] { s.lines() }
+pure remove(m: Map[Str, Int]) { m.remove("a") }
+pure push(xs: List[Int]) { xs.push(2) }
+pure stream_value(xs: List[Stream[Int]]) -> Result[Stream[Int]] { xs.get(0) }
+"#);
+        for (owner, tag) in [
+            ("file", FullTag::ExprPathReadBytes), ("directory", FullTag::ExprModuleCall),
+            ("job", FullTag::ExprMethod), ("cancel", FullTag::ExprMethod), ("db", FullTag::ExprModuleCall),
+            ("lines", FullTag::ExprMethod), ("remove", FullTag::ExprMethod), ("push", FullTag::ExprMethod),
+            ("stream_value", FullTag::ExprMethod),
+        ] {
+            let sites = function_instruction_indices(&program, owner, tag);
+            assert_eq!(sites.len(), 1, "{owner}");
+            assert!(!program.store.in_place.get().unwrap()[sites[0]], "{owner}");
+        }
+    }
+
+    #[test]
+    fn scheduling_value_operations_above_the_height_limit() {
+        run_with_large_stack(|| {
+            let program = direct_expression_fixture(|scratch, span| {
+                let mut left = scratch.expr(BuildExprRow::Int(0));
+                for _ in 0..in_place::HEIGHT_LIMIT {
+                    let right = scratch.expr(BuildExprRow::Int(1));
+                    left = scratch.expr(BuildExprRow::Binary { op: BinaryOp::Add, left, right, span });
+                }
+                left
+            });
+            let sums = function_instruction_indices(&program, "selected", FullTag::ExprBinary);
+            let marks = program.store.in_place.get().unwrap();
+            assert_eq!(sums.len(), usize::from(in_place::HEIGHT_LIMIT));
+            let ret = function_instruction_indices(&program, "selected", FullTag::StmtReturn)[0];
+            let decoder = stage_view_decoder(&program.store);
+            let schema::StmtView::Return { value } = decoder.statement_view(ret).unwrap() else { unreachable!() };
+            let root = value.raw() as usize;
+            assert!(sums.contains(&root));
+            for site in sums {
+                assert_eq!(marks[site], site != root, "addition at {site}");
+            }
+        });
     }
 
     #[test]
