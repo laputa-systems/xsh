@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 252
+Next: 255
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,30 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-254 · P3 · Reading a list-valued record field copies the list, and a record spread deep-copies nested lists
+
+- **Area:** Runtime, value representation, performance
+- **Where:** `lowered_record_field_value` in `src/runtime/eval/lowered_run.rs` (`.cloned()`), `LoweredValue::List(Vec)` in `src/runtime/eval.rs`
+- **Problem:** `o.items.len()` costs 7.2K instructions with 16 items and 309K with 4,096; a spread of a record holding that list costs 19K against 546K. A record with large list fields that is read in a loop pays for the whole list on each read. Measured 2026-12-05 on `bcd270924` (verification build, `instructions:u`) with a standalone microprogram; small in `sort` and the Laputa catalog today because their lists are short.
+- **Recommendation:** Store list payloads in the shared representation everywhere a value can be aliased, and let method receivers borrow. This is the "shared collection representations" option of XSH-225; take it after the binding store repair lands so the two do not collide.
+- **Effort:** M
+
+### XSH-253 · P3 · A list argument is re-validated element by element on every call
+
+- **Area:** Runtime, calls, performance
+- **Where:** `lowered_value_matches_param` → `CheckedRecordArguments::accepts` → `value_matches_static_type` in `src/runtime/eval/lowered_run.rs`; 94% of the cost is `type_view`
+- **Problem:** Passing a list to a typed parameter costs about 173 instructions per element on every call: 14K at 16 elements, 11.35M at 65,536. Records skip this because they are memoized by identity; lists are not. The verifier has already proved the argument type for statically checked callers. Measured 2026-12-05 on `bcd270924` with a standalone microprogram; 0.3% to 0.5% of the Laputa catalog today.
+- **Recommendation:** Check element types only at boundaries where the verifier has no proof (`module.load` exports, untyped callbacks, `Any`), or memoize the accepted type on the shared list identity as records do. Keep the dynamic-boundary negative tests exact.
+- **Effort:** M
+
+### XSH-252 · P3 · `Bytes` has no `find` or `split`, so byte-safe scanning is a per-byte script loop
+
+- **Area:** Standard library, bytes, performance
+- **Where:** the `Bytes` methods in `crates/xsh-registry/src/signature/methods.rs`; consumer `core/sort.xsh` field scanning
+- **Problem:** Code that must stay byte-exact (invalid UTF-8 input) cannot use `Str.find` or `Str.split`. `core/sort.xsh` finds fields by comparing a slice at each byte: 415K instructions per line, against 44K for `Str.find` and 35K for `Str.split` on the same text. Measured 2026-12-05 on `bcd270924` with a standalone microprogram.
+- **Recommendation:** Add `Bytes.find(needle, start:)` and `Bytes.split(separator)` with the semantics of their `Str` counterparts, then use them in the core commands that scan bytes. A standard-library addition: update the SPEC template and generated references. Decide after the in-place evaluation of pure builtins lands, which lowers the per-byte loop cost and may make this smaller.
+- **Effort:** S
 
 ### XSH-250 · P3 · A loaded module that reads `args` fails under a byte-argument entry point
 
@@ -83,13 +107,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Open the leaf with `O_NOFOLLOW`, require mode 0700 on it (no group or other access), and refuse an entry with any group or other write bit or more than one link. Restrict eviction and temporary-file cleanup to names this cache generates. Each refusal is a miss with no write. Add tests for a symlinked leaf, a 0755 directory, a 0660 entry and a foreign `*.tmp` file.
 - **Effort:** S
 
-### XSH-241 · P2 · Hashing has no bounded composable interface, so consumers spool or materialize payloads
+### XSH-241 · P3 · usr and Laputa still spool or materialize payloads to hash them
 
-- **Area:** Standard library, hashing, filesystem, performance
-- **Where:** `src/modules/hash.rs` (native 64 KiB reader loop) and the registered hash API in `crates/xsh-registry/src/signature/modules.rs`; consumers usr `tools/sync/sync_ownership.xsh` and Laputa `pm/local.xsh`, `pm/root.xsh`
-- **Problem:** The public API hashes whole bytes, a path, or stdin in one shot. usr's ownership fingerprint writes every header and file body into a scratch spool and hashes the spool; its Python predecessor updates one hash incrementally. Laputa reads whole files through `FsRoot` before hashing them. Unmeasured: the cost is a hypothesis from source review (2026-12-05 supplement), not a demonstrated slowdown.
-- **Recommendation:** First measure wall, CPU, peak RSS, logical bytes and scratch bytes on one 150 MiB file (plus a 16 MiB control) and 2,400 files of 64 KiB, with a metadata fixture, against an independent streaming SHA-256 oracle over the canonical encoding `D <label> <mode>\n`, `F <label> <mode> <size>\n<bytes>`, `L <label> <mode> <target>\n` (pre-order, ASCII-sorted children, `lstat`, mode `& 0o7777` in bare octal). Only if the cost is material, expose the existing native hasher over a confined reader or a sequence of header/body chunks. Keep `FsRoot` confinement, catchable mid-stream read failures and no digest for incomplete input; no consumer-specific fingerprint function.
-- **Effort:** M
+- **Area:** Consumers of the hashing API
+- **Where:** usr `tools/sync/sync_ownership.xsh`; Laputa `pm/local.xsh`, `pm/root.xsh`
+- **Problem:** The bounded interface landed (`hash.digest_stream` over a `Stream[Bytes]` and `FsRoot.read_chunks`, `487ddec75`). On rewritten copies of both consumers the spool's scratch write (equal to the logical input) disappears and peak RSS stays near 29 MiB at 150 MiB of payload, where the whole-file read reached 336 MiB. The consumers themselves are unchanged: usr still writes a spool, Laputa still reads whole files.
+- **Recommendation:** Once a released XSH carries the two calls, move usr's ownership fingerprint to a `stream` producer that yields each header and `yield @root.read_chunks(rel)?` into one `hash.digest_stream`, and Laputa's metadata and root verification to `hash.digest_stream(root.read_chunks(rel)?, "sha256")`. File the consumer tickets in their repositories and delete this one. Open in XSH: `confined-stream` costs 3.4% more instructions than `confined-read` on 2,400 small files, probably the zeroed 64 KiB buffer allocated for each file's end-of-file read; reuse one buffer per stream if a profile confirms it.
+- **Effort:** S
 
 ### XSH-240 · P2 · Live deadlines, signal hooks and child handles turn off the scalar fast paths
 
