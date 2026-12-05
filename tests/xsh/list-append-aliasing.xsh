@@ -1,5 +1,5 @@
 proc singleton(value: Int) [] -> List[Int] {
-  return [value]
+  [value]
 }
 
 proc extended(items: List[Int], extra: Int) [] -> List[Int] {
@@ -8,7 +8,7 @@ proc extended(items: List[Int], extra: Int) [] -> List[Int] {
   local = local + [extra]
   local = local.push(extra)
   local += [extra]
-  return local
+  local
 }
 
 test test_list_append_forms_preserve_copies_taken_before_the_loop {
@@ -79,7 +79,7 @@ proc rebuild(items: List[Int]) [] -> List[Int] {
   var local = items
   local = local + [local.len()]
   local = local + local.push(0)
-  return local
+  local
 }
 
 test test_list_append_reads_the_right_side_before_replacing_the_list {
