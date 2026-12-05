@@ -3517,6 +3517,7 @@ pub struct Evaluator {
     trace_enabled: bool,
     profile: Option<Box<ProfileState>>,
     coverage: Option<CoverageCounts>,
+    module_cache: Option<Arc<crate::prepared_cache::PreparedCache>>,
     pending_value_block_flow: Option<StmtFlow>,
     // An eager stage error was wrapped before it entered explicit unwinding.
     // Consume this once so an outer pending map callback does not wrap it too.
@@ -3717,6 +3718,7 @@ struct LoweredSharedState {
     within_deadlines: Vec<WithinDeadline>,
     sources: Arc<SourceMap>,
     coverage: Option<CoverageCounts>,
+    module_cache: Option<Arc<crate::prepared_cache::PreparedCache>>,
     command_name: String,
     script_operand: Option<Arc<str>>,
     exe_path: String,
@@ -3951,6 +3953,11 @@ impl Evaluator {
         self
     }
 
+    pub(crate) fn with_module_cache(mut self, cache: Option<Arc<crate::prepared_cache::PreparedCache>>) -> Self {
+        self.module_cache = cache;
+        self
+    }
+
     pub fn new(argv: Vec<String>) -> Self {
         Self::new_with_sources(argv, SourceMap::new())
     }
@@ -4056,6 +4063,7 @@ impl Evaluator {
             trace_enabled: false,
             profile: None,
             coverage: None,
+            module_cache: None,
             pending_value_block_flow: None,
             pending_stream_item_error_unwind: false,
             cleanup_error_contexts: Vec::new(),
@@ -4353,6 +4361,7 @@ impl Evaluator {
             within_deadlines: self.within_deadlines.clone(),
             sources: self.sources.clone(),
             coverage: self.coverage.clone(),
+            module_cache: self.module_cache.clone(),
             command_name: self.command_name.clone(),
             script_operand: self.script_operand.clone(),
             exe_path: self.exe_path.clone(),
@@ -4433,6 +4442,7 @@ impl Evaluator {
             trace_enabled: false,
             profile: None,
             coverage: shared.coverage.clone(),
+            module_cache: shared.module_cache.clone(),
             pending_value_block_flow: None,
             pending_stream_item_error_unwind: false,
             cleanup_error_contexts: Vec::new(),

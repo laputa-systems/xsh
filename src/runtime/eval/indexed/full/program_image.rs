@@ -2187,13 +2187,14 @@ fn encode_program(
 }
 
 pub(in crate::runtime::eval) fn decode_image(bytes: &[u8], sources: Arc<SourceMap>, digests: &SourceDigests) -> ImageResult<(FullProgram, ImageRunState)> {
-    decode_program(bytes, sources, digests, IMAGE_MAGIC, ImageRunState::take).map(|(program, state, _)| (program, state))
+    decode_program(bytes, sources, digests, SymbolOwner::new(), IMAGE_MAGIC, ImageRunState::take).map(|(program, state, _)| (program, state))
 }
 
 fn decode_program<T>(
     bytes: &[u8],
     sources: Arc<SourceMap>,
     digests: &SourceDigests,
+    symbols: SymbolOwner,
     magic: &[u8; 8],
     take_tail: impl FnOnce(&mut ImageReader<'_>) -> ImageResult<T>,
 ) -> ImageResult<(FullProgram, T, ImageIdentities)> {
@@ -2208,7 +2209,6 @@ fn decode_program<T>(
     if !table.is_sorted_by(|left, right| left < right) {
         return malformed("image symbol table is not strictly ordered by spelling");
     }
-    let symbols = SymbolOwner::new();
     let names = table.iter().map(|text| {
         let name = symbols.intern(text);
         if name.is_preloaded() { malformed(format!("image symbol `{text}` is a preloaded spelling")) } else { Ok(name) }
@@ -2246,8 +2246,13 @@ pub(in crate::runtime::eval) fn decode_verified_image(bytes: &[u8], sources: Arc
     Ok((program, state))
 }
 
-pub(in crate::runtime::eval) fn decode_verified_module_image(bytes: &[u8], sources: Arc<SourceMap>, digests: &SourceDigests) -> ImageResult<FullProgram> {
-    let (program, (), identities) = decode_program(bytes, sources, digests, MODULE_IMAGE_MAGIC, |_| Ok(()))?;
+pub(in crate::runtime::eval) fn decode_verified_module_image(
+    bytes: &[u8],
+    sources: Arc<SourceMap>,
+    digests: &SourceDigests,
+    symbols: SymbolOwner,
+) -> ImageResult<FullProgram> {
+    let (program, (), identities) = decode_program(bytes, sources, digests, symbols, MODULE_IMAGE_MAGIC, |_| Ok(()))?;
     if !identities.program_owned() {
         return malformed("the module image shares identities with a checker");
     }

@@ -1511,6 +1511,7 @@ fn prepare_dynamic_module(
     profile: &mut Option<Box<ProfileState>>,
     module: Option<Arc<str>>,
     reads: &crate::loader::ModuleSourceReads,
+    cache: Option<&crate::prepared_cache::PreparedCache>,
 ) -> Result<PreparedDynamicModule, RuntimeError> {
     use crate::loader::entry_source_from_bytes;
 
@@ -1605,9 +1606,8 @@ fn prepare_dynamic_module(
         let shared_sources = Arc::new(module_sources.clone());
         let mut module_program =
             profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
-                let cache = crate::prepared_cache::module_cache();
-                let image = cache.as_deref().and_then(|cache| cache.module_entry(key, module_roots, &shared_sources, module_source_id, program));
-                if let Some(cached) = image.as_ref().and_then(|image| cached_module_program(image, &shared_sources)) {
+                let image = cache.and_then(|cache| cache.module_entry(key, module_roots, &shared_sources, module_source_id, program));
+                if let Some(cached) = image.as_ref().and_then(|image| cached_module_program(image, &shared_sources, &owner)) {
                     return Ok(cached);
                 }
                 let built = super::indexed::full::FullBuilder::build_compact_with_scope(
@@ -1708,9 +1708,10 @@ fn prepare_dynamic_module(
 fn cached_module_program(
     image: &crate::prepared_cache::PreparedCacheEntry<'_>,
     sources: &Arc<crate::source::SourceMap>,
+    symbols: &crate::symbol::SymbolOwner,
 ) -> Option<super::indexed::full::FullProgram> {
     let bytes = image.read_module_image()?;
-    super::indexed::full::program_image::decode_verified_module_image(&bytes, Arc::clone(sources), image.digests()).ok()
+    super::indexed::full::program_image::decode_verified_module_image(&bytes, Arc::clone(sources), image.digests(), symbols.clone()).ok()
 }
 
 fn validate_dynamic_module_top_level(
@@ -7816,7 +7817,7 @@ impl Evaluator {
             None => {
                 if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::ModulePrepare, definition: None, call_site: Some(span), module: module.clone(), function_name: None }); }
                 let prepared = prepare_dynamic_module(
-                    &key, &display_path, bytes, &self.module_roots, span, &mut self.profile, module.clone(), &reads,
+                    &key, &display_path, bytes, &self.module_roots, span, &mut self.profile, module.clone(), &reads, self.module_cache.as_deref(),
                 );
                 self.profile_exit();
                 let prepared = Arc::new(prepared?);
@@ -7888,6 +7889,7 @@ impl Evaluator {
         child.trace_dropped_events = std::mem::take(&mut self.trace_dropped_events);
         child.event_stack = std::mem::take(&mut self.event_stack);
         child.coverage = self.coverage.clone();
+        child.module_cache = self.module_cache.clone();
         let child_output = child.run_prepared_module_top_level(exported_let_names, span);
         self.profile = child.profile.take();
         self.trace_events = std::mem::take(&mut child.trace_events);
@@ -8870,5 +8872,133 @@ mod checked_storage_tests {
         Arc::make_mut(&mut evaluator.module_export_signatures).insert(function, super::super::ModuleExportSignature { kind: CallableKind::Pure, sig: signature(Type::Str) });
         let error = checked_storage_value(&evaluator, &value, &check, span).unwrap_err();
         assert!(error.message.contains("mismatched export `item`"), "{}", error.message);
+    }
+}
+
+#[cfg(test)]
+mod module_image_cache_tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    fn on_large_stack(test: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(test)
+            .expect("spawn the module image test")
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+    }
+
+    fn prepare(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: &crate::prepared_cache::PreparedCache) -> PreparedDynamicModule {
+        let display_path = path.to_string_lossy().into_owned();
+        let bytes = std::fs::read(path).expect("read the module");
+        let span = Span::new(crate::source::SourceId::new(0), 0, 0);
+        let reads = crate::loader::ModuleSourceReads::default();
+        prepare_dynamic_module(&crate::loader::module_key(path), &display_path, bytes, roots, span, &mut None, None, &reads, Some(cache))
+            .unwrap_or_else(|error| panic!("prepare {display_path}: {error:?}"))
+    }
+
+    fn forget_workspace(roots: &Arc<[PathBuf]>) {
+        dynamic_workspaces().lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(roots);
+    }
+
+    fn stored_images(cache: &std::path::Path) -> Vec<(OsString, u64, i64, i64)> {
+        let mut images = std::fs::read_dir(cache)
+            .expect("read the module cache")
+            .map(|entry| entry.expect("read a cache entry"))
+            .map(|entry| {
+                let metadata = entry.metadata().expect("stat a module image");
+                (entry.file_name(), metadata.ino(), metadata.mtime(), metadata.mtime_nsec())
+            })
+            .collect::<Vec<_>>();
+        images.sort();
+        images
+    }
+
+    fn sealed_payload(bytes: &[u8]) -> std::ops::Range<usize> {
+        let word = |at: usize| usize::try_from(u64::from_le_bytes(bytes[at..at + 8].try_into().expect("an envelope word"))).expect("an envelope length");
+        let tag = 16 + word(8) + 32;
+        let length = tag + 8 + word(tag);
+        length + 8..length + 8 + word(length)
+    }
+
+    #[test]
+    fn a_cached_module_program_keeps_the_names_its_module_declared() {
+        on_large_stack(|| {
+            let root = tempfile::TempDir::new().expect("create the module fixture");
+            let modules = root.path().join("modules");
+            let cache_directory = root.path().join("cache");
+            std::fs::create_dir(&modules).expect("create the module root");
+            std::fs::write(modules.join("shade.xsh"), "##! Shade.\n## Depth.\nexport const depth = 2\n").expect("write shade");
+            std::fs::write(
+                modules.join("palette.xsh"),
+                "##! Palette.\nuse shade\n\n## Colors.\nexport enum Palette { RetainedCerulean, RetainedVermilion }\n\n## A count.\nexport let count = shade.depth\n",
+            )
+            .expect("write palette");
+            std::fs::write(modules.join("other.xsh"), "##! Other.\nuse shade\n\n## Depth.\nexport let depth = shade.depth\n").expect("write other");
+            let roots: Arc<[PathBuf]> = Arc::from(vec![modules.clone()]);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+
+            drop(prepare(&modules.join("palette.xsh"), &roots, &cache));
+            forget_workspace(&roots);
+            let stored = stored_images(&cache_directory);
+            assert_eq!(stored.len(), 1, "the cold preparation stores one module image");
+
+            let warm = prepare(&modules.join("palette.xsh"), &roots, &cache);
+            assert_eq!(stored_images(&cache_directory), stored, "the warm preparation rebuilt the module image");
+            let (variant, spelling) = warm
+                .harvest
+                .tag_variants
+                .keys()
+                .map(|name| (*name, name.with_str(str::to_owned)))
+                .find(|(_, spelling)| spelling.ends_with("RetainedCerulean"))
+                .expect("the warm module declares its enum variants");
+
+            std::fs::write(modules.join("shade.xsh"), "##! Shade.\n## Depth.\nexport const depth = 3\n").expect("edit shade");
+            drop(prepare(&modules.join("other.xsh"), &roots, &cache));
+            forget_workspace(&roots);
+            assert_eq!(variant.with_str(str::to_owned), spelling, "the warm module released a name it declared");
+        });
+    }
+
+    #[test]
+    fn a_module_image_the_verifier_refuses_decodes_first() {
+        const LITERAL: &[u8] = b"forgeable-literal";
+        on_large_stack(|| {
+            let root = tempfile::TempDir::new().expect("create the module fixture");
+            let modules = root.path().join("modules");
+            let cache_directory = root.path().join("cache");
+            std::fs::create_dir(&modules).expect("create the module root");
+            let module = modules.join("forgeable.xsh");
+            std::fs::write(
+                &module,
+                "##! Forgeable.\n\npure checked(file: RelPath, count: Int = 0) -> RelPath {\n  let _ = count\n  file\n}\n\n## A relative path.\nexport let kept = checked(p\"forgeable-literal\", count: 42)\n",
+            )
+            .expect("write forgeable");
+            let roots: Arc<[PathBuf]> = Arc::from(vec![modules.clone()]);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+
+            let prepared = prepare(&module, &roots, &cache);
+            forget_workspace(&roots);
+            let sources = prepared.module_program.shared_sources();
+            let digests = super::super::prepared_image::source_digests(&sources);
+            let [(name, ..)] = &stored_images(&cache_directory)[..] else { panic!("the preparation stores one module image") };
+            let sealed = std::fs::read(cache_directory.join(name)).expect("read the module image");
+            let image = &sealed[sealed_payload(&sealed)];
+            let decode = |image: &[u8]| {
+                super::super::indexed::full::program_image::decode_verified_module_image(image, Arc::clone(&sources), &digests, crate::symbol::SymbolOwner::new())
+                    .map(drop)
+            };
+            assert_eq!(decode(image), Ok(()));
+            let literals = image.windows(LITERAL.len()).enumerate().filter(|(_, window)| *window == LITERAL).map(|(at, _)| at).collect::<Vec<_>>();
+            let [literal] = literals[..] else { panic!("the image should hold the path literal once: {literals:?}") };
+            let mut forged = image.to_vec();
+            forged[literal] = b'/';
+            let refused = decode(&forged).expect_err("the verifier accepted an absolute path for a relative one");
+            assert!(
+                matches!(&refused, super::super::indexed::full::program_image::ImageError::Malformed(message) if message.starts_with("decoded module program failed verification: ")),
+                "{refused:?}"
+            );
+        });
     }
 }

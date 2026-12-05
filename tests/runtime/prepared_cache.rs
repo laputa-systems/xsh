@@ -8,7 +8,7 @@ const MODULE_SUFFIX: &str = ".module.xshprep";
 const EXECUTABLE_SUFFIX: &str = ".xshexe";
 const CHECKSUM_BYTES: usize = 32;
 
-const HELPER: &str = "##! Helper.\n## Value.\nexport pure value() -> Int { 1 }\n";
+const HELPER: &str = "##! Helper.\n## Value.\nexport pure value() -> Int { 1 }\n\nproc deny(name: Str) -> Result[Int, Error] {\n  fail f\"cannot build {name}\"\n}\n\n## Refuses a build.\nexport proc refuse(name: Str) -> Result[Int, Error] {\n  let value = deny(name)?\n  Ok(value)\n}\n";
 const PLUGIN: &str = "##! Plugin.\n## Value.\nexport pure value() -> Int { 7 }\n";
 const RECIPE: &str = r#"##! A recipe.
 use helper
@@ -20,7 +20,7 @@ export let ver = f"1.{helper.value()}"
 export let files = [p"usr/bin/tool", p"usr/share/doc"]
 
 proc inner(name: Str) -> Result[Int] {
-  fail f"cannot build {name}"
+  helper.refuse(name)
 }
 
 ## Builds the recipe.
@@ -68,7 +68,16 @@ fn assert_same_run(label: &str, expected: &Output, actual: &Output) {
 #[derive(Debug, Eq, PartialEq)]
 struct StoredEntry {
     inode: u64,
+    modified: (i64, i64),
     bytes: Vec<u8>,
+}
+
+impl StoredEntry {
+    fn read(path: &Path) -> Self {
+        let metadata = std::fs::symlink_metadata(path).expect("stat cache entry");
+        let modified = (metadata.mtime(), metadata.mtime_nsec());
+        Self { inode: metadata.ino(), modified, bytes: std::fs::read(path).expect("read cache entry") }
+    }
 }
 
 fn stored_entries(cache: &Path) -> BTreeMap<String, StoredEntry> {
@@ -78,10 +87,7 @@ fn stored_entries(cache: &Path) -> BTreeMap<String, StoredEntry> {
         .map(|entry| (entry.file_name().into_string().expect("cache entry names are UTF-8"), entry.path()))
         .filter(|(name, _)| !name.ends_with(EXECUTABLE_SUFFIX))
         .inspect(|(name, _)| assert!(name.ends_with(ENTRY_SUFFIX), "unexpected file left in the cache: {name}"))
-        .map(|(name, path)| {
-            let inode = std::fs::symlink_metadata(&path).expect("stat cache entry").ino();
-            (name, StoredEntry { inode, bytes: std::fs::read(&path).expect("read cache entry") })
-        })
+        .map(|(name, path)| (name, StoredEntry::read(&path)))
         .collect()
 }
 
@@ -440,9 +446,8 @@ fn directory_listing(directory: &Path) -> BTreeMap<String, StoredEntry> {
         .expect("list directory")
         .map(|entry| entry.expect("read directory entry"))
         .map(|entry| {
-            let inode = std::fs::symlink_metadata(entry.path()).expect("stat entry").ino();
             let name = entry.file_name().into_string().expect("names are UTF-8");
-            (name, StoredEntry { inode, bytes: std::fs::read(entry.path()).expect("read entry") })
+            (name, StoredEntry::read(&entry.path()))
         })
         .collect()
 }
@@ -632,22 +637,40 @@ fn prepared_cache_reuses_module_load_preparations() {
     let uncached = xsh(&loader, &[], None);
     assert!(String::from_utf8_lossy(&uncached.stdout).starts_with("ver 1.1 files 2\n"), "{uncached:?}");
     let stderr = String::from_utf8_lossy(&uncached.stderr);
-    assert!(stderr.contains("cannot build tool") && stderr.contains("recipe.xsh:"), "the failure should trace through the recipe: {stderr}");
+    assert!(
+        stderr.contains("cannot build tool") && stderr.contains("helper.xsh:") && stderr.contains("recipe.xsh:"),
+        "the failure should trace through the helper and the recipe: {stderr}"
+    );
     let cache = fixture.cache("modules");
     assert_cached_runs_match("module load", &loader, &[], &cache);
     let images = module_images(&cache);
     assert_eq!(images.len(), 1, "the cold run should store one module image: {:?}", images.keys());
 
-    let broken = fixture.root.path().join("broken.xsh");
-    std::fs::write(&broken, "##! Broken.\n## Value.\nexport let value: Int = \"many\"\n").expect("write broken module");
-    let shifted = recipe_loader(&fixture, "shifted.xsh", &format!(
-        "match module.load(p{broken:?}) {{\n  Ok(_) => print \"unexpected\"\n  Err(error) => print f\"error {{error.message}}\"\n}}\n",
-    ));
-    let expected = xsh(&shifted, &[], None);
-    assert!(String::from_utf8_lossy(&expected.stdout).contains("failed to check"), "{expected:?}");
-    for label in ["shifted sources cold entry", "shifted sources warm entry"] {
-        assert_same_run(label, &expected, &xsh(&shifted, &[], Some(&cache)));
-        assert_eq!(module_images(&cache), images, "{label}: the recipe was prepared again under shifted source ids");
+    for (label, broken_source, shifts_sources) in [
+        ("import-free failure", "##! Broken.\n## Value.\nexport let value: Int = \"many\"\n", false),
+        ("failure with an import", "##! Broken.\nuse helper\n\n## Value.\nexport let value: Int = \"many\"\n", true),
+    ] {
+        let broken = fixture.root.path().join(format!("broken-{}.xsh", u8::from(shifts_sources)));
+        std::fs::write(&broken, broken_source).expect("write broken module");
+        let shifted = recipe_loader(&fixture, &format!("shifted-{}.xsh", u8::from(shifts_sources)), &format!(
+            "match module.load(p{broken:?}) {{\n  Ok(_) => print \"unexpected\"\n  Err(error) => print f\"error {{error.message}}\"\n}}\n",
+        ));
+        let expected = xsh(&shifted, &[], None);
+        assert!(String::from_utf8_lossy(&expected.stdout).contains("failed to check"), "{label}: {expected:?}");
+        let before = module_images(&cache);
+        assert_same_run(&format!("{label} (cold entry)"), &expected, &xsh(&shifted, &[], Some(&cache)));
+        let after = module_images(&cache);
+        for (name, image) in &before {
+            assert_eq!(after.get(name), Some(image), "{label}: an earlier module image changed");
+        }
+        let added = after.keys().filter(|name| !before.contains_key(*name)).count();
+        if shifts_sources {
+            assert_eq!(added, 1, "{label}: the recipe after a failed load that kept its import should be prepared under its own sources");
+        } else {
+            assert_eq!(added, 0, "{label}: the recipe was prepared again although its sources did not shift");
+        }
+        assert_same_run(&format!("{label} (warm entry)"), &expected, &xsh(&shifted, &[], Some(&cache)));
+        assert_eq!(module_images(&cache), after, "{label}: the warm run prepared the recipe again");
     }
 }
 
@@ -660,7 +683,8 @@ fn prepared_cache_rebuilds_module_images_after_an_edit() {
     let loader = recipe_loader(&fixture, "loader.xsh", "");
     let cache = fixture.cache("module-edit");
     assert_cached_runs_match("before edit", &loader, &[], &cache);
-    let original = module_images(&cache);
+    let mut stored = module_images(&cache);
+    assert_eq!(stored.len(), 1);
     for (label, path, source, edited, stdout) in [
         ("recipe edit", &recipe, RECIPE, RECIPE.replace("1.{", "2.{"), "ver 2.1 files 2\n"),
         ("import edit", &helper, HELPER, HELPER.replace("{ 1 }", "{ 3 }"), "ver 1.3 files 2\n"),
@@ -669,13 +693,20 @@ fn prepared_cache_rebuilds_module_images_after_an_edit() {
         let run = xsh(&loader, &[], Some(&cache));
         assert_same_run(label, &xsh(&loader, &[], None), &run);
         assert!(String::from_utf8_lossy(&run.stdout).starts_with(stdout), "{label}: {run:?}");
-        assert!(module_images(&cache).keys().any(|name| !original.contains_key(name)), "{label}: the edited module reused its old image");
+        let images = module_images(&cache);
+        for (name, image) in &stored {
+            assert_eq!(images.get(name), Some(image), "{label}: an earlier module image changed");
+        }
+        let added = images.keys().filter(|name| !stored.contains_key(*name)).collect::<Vec<_>>();
+        assert_eq!(added.len(), 1, "{label}: the edited module should store exactly one new image: {:?}", images.keys());
+        assert_same_run(&format!("{label} (warm)"), &run, &xsh(&loader, &[], Some(&cache)));
+        assert_eq!(module_images(&cache), images, "{label}: the edited module did not reuse its own image");
+        stored = images;
         std::fs::write(path, source).expect("restore module");
     }
-    let all = module_images(&cache);
-    assert_eq!(all.len(), 3);
+    assert_eq!(stored.len(), 3);
     assert_same_run("restored", &xsh(&loader, &[], None), &xsh(&loader, &[], Some(&cache)));
-    assert_eq!(module_images(&cache), all, "restoring the sources did not reuse the original module image");
+    assert_eq!(module_images(&cache), stored, "restoring the sources did not reuse the original module image");
 }
 
 #[test]
@@ -713,4 +744,37 @@ fn prepared_cache_rebuilds_damaged_module_images() {
     assert_cached_runs_match("undamaged", &loader, &[], &cache);
     let [(name, original)] = module_images(&cache).into_iter().collect::<Vec<_>>().try_into().expect("one module image");
     assert_damaged_entry_rebuilds(&cache, &name, &original, &expected, || xsh(&loader, &[], Some(&cache)));
+}
+
+#[test]
+fn prepared_cache_falls_back_from_module_images_the_verifier_refuses() {
+    const LITERAL: &[u8] = b"forgeable-literal";
+    let fixture = Fixture::new();
+    let module = fixture.root.path().join("forgeable.xsh");
+    std::fs::write(
+        &module,
+        "##! Forgeable.\n\npure checked(file: RelPath, count: Int = 0) -> RelPath {\n  let _ = count\n  file\n}\n\n## A relative path.\nexport let kept = checked(p\"forgeable-literal\", count: 42)\n",
+    )
+    .expect("write forgeable module");
+    let loader = fixture.script("forgeable-loader.xsh", &format!(
+        "type Forgeable = module {{ export let kept: RelPath }}\nlet forgeable = module.load(p{module:?})?.require(Forgeable)?\nprint f\"kept {{forgeable.kept}}\"\n",
+    ));
+    let cache = fixture.cache("module-refusal");
+    let expected = xsh(&loader, &[], None);
+    assert_eq!(String::from_utf8_lossy(&expected.stdout), "kept forgeable-literal\n", "{expected:?}");
+    assert_cached_runs_match("unforged", &loader, &[], &cache);
+    let [(name, original)] = module_images(&cache).into_iter().collect::<Vec<_>>().try_into().expect("one module image");
+    let layout = envelope(&original.bytes);
+    let payload = &original.bytes[layout.payload.clone()];
+    let literals = payload.windows(LITERAL.len()).enumerate().filter(|(_, window)| *window == LITERAL).map(|(at, _)| at).collect::<Vec<_>>();
+    let [literal] = literals[..] else { panic!("the image should hold the path literal once: {literals:?}") };
+    let mut forged = original.bytes.clone();
+    forged[layout.payload.start + literal] = b'/';
+    let path = cache.join(&name);
+    std::fs::write(&path, reseal(forged)).expect("plant the forged module image");
+    let forged_inode = std::fs::metadata(&path).expect("stat the forged image").ino();
+    assert_same_run("forged literal", &expected, &xsh(&loader, &[], Some(&cache)));
+    let rebuilt = module_images(&cache).remove(&name).expect("rebuilt module image");
+    assert_ne!(rebuilt.inode, forged_inode, "the refused module image was not replaced");
+    assert_eq!(rebuilt.bytes, original.bytes, "the rebuilt module image differs from the original");
 }

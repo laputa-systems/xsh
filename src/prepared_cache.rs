@@ -9,7 +9,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::OnceLock;
 
 pub(crate) const PREPARED_CACHE_ENV: &str = "XSH_PREPARED_CACHE";
 
@@ -44,16 +44,6 @@ impl EntryKind {
     }
 }
 
-static MODULE_CACHE: RwLock<Option<Arc<PreparedCache>>> = RwLock::new(None);
-
-pub(crate) fn set_module_cache(cache: Option<Arc<PreparedCache>>) {
-    *MODULE_CACHE.write().expect("module cache setting poisoned") = cache;
-}
-
-pub(crate) fn module_cache() -> Option<Arc<PreparedCache>> {
-    MODULE_CACHE.read().expect("module cache setting poisoned").clone()
-}
-
 pub(crate) struct PreparedCache {
     directory: CacheDirectory,
     identity: Vec<u8>,
@@ -72,6 +62,11 @@ impl PreparedCache {
         let directory = cache_directory(std::env::var_os(PREPARED_CACHE_ENV).as_deref(), |name| std::env::var_os(name))?;
         let identity = IDENTITY.get_or_init(|| runtime_identity(&directory)).clone()?;
         Some(Self { directory, identity })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn in_directory(directory: PathBuf) -> Self {
+        Self { directory: CacheDirectory { path: directory, home: None }, identity: b"test".to_vec() }
     }
 
     pub(crate) fn entry(&self, sources: &SourceMap, program: &ArenaProgram, scope: EntryScope) -> Option<PreparedCacheEntry<'_>> {

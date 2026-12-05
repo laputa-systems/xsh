@@ -6,7 +6,7 @@ use crate::loader::{
     EntryScope, load_entry_for_run,
 };
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
-use crate::prepared_cache::{PreparedCache, PreparedCacheEntry, set_module_cache};
+use crate::prepared_cache::{PreparedCache, PreparedCacheEntry};
 use crate::runtime::eval::{CliLowering, Evaluator, PreparedCliIndex, PreparedImage, PreparedImageSelection};
 use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes, ScriptProfile};
 use crate::runtime::process::{cancellation_requested_signal, path_bytes};
@@ -45,7 +45,6 @@ struct PreparedRun {
     module_roots: Vec<PathBuf>,
     coverage_trace_dir: Option<PathBuf>,
     route_witness: Option<crate::runtime::eval::route_witness::ChildCapture>,
-    module_cache: Option<Arc<PreparedCache>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -76,7 +75,6 @@ impl PreparedRun {
             .map(crate::runtime::eval::route_witness::ChildCapture::sink);
         let evaluator = self.evaluator;
         let plan = self.plan;
-        set_module_cache(self.module_cache);
         let output = observe_phase_time(execution, || evaluator.eval_installed_compact_indexed_only(plan));
         let mut output = match output {
             Ok(output) => output,
@@ -775,7 +773,8 @@ fn prepare_parsed_entry(
     .map_err(RunAttempt::Output)?
     .with_script_operand(&options.script)
     .with_module_roots(module_roots.clone())
-    .without_harness_control_env();
+    .without_harness_control_env()
+    .with_module_cache(cache.clone());
     if let Some(dir) = &coverage_trace_dir {
         evaluator = evaluator.with_tracing();
         evaluator = evaluator.with_coverage();
@@ -815,7 +814,6 @@ fn prepare_parsed_entry(
     {
         entry.store(prepared);
     }
-    drop(cache_entry);
     drop(arena);
     Ok(PreparedRun {
         evaluator,
@@ -824,7 +822,6 @@ fn prepare_parsed_entry(
         module_roots,
         coverage_trace_dir,
         route_witness: None,
-        module_cache: cache,
     })
 }
 
@@ -840,7 +837,10 @@ fn prepared_from_cache(
     let cached_evaluator = |byte_arguments| {
         evaluator_with_script_arguments(&options.args, byte_arguments, Arc::clone(sources), script_command_name(&options.script))
             .ok()
-            .map(|evaluator| evaluator.with_script_operand(&options.script).with_module_roots(module_roots.to_vec()).without_harness_control_env())
+            .map(|evaluator| {
+                evaluator.with_script_operand(&options.script).with_module_roots(module_roots.to_vec()).without_harness_control_env()
+                    .with_module_cache(Some(Arc::clone(cache)))
+            })
     };
     let (image, mut evaluator) = match entry.read_image(PreparedImageSelection::WholeEntry) {
         Some(bytes) => {
@@ -863,7 +863,6 @@ fn prepared_from_cache(
         module_roots: module_roots.to_vec(),
         coverage_trace_dir: None,
         route_witness: None,
-        module_cache: Some(Arc::clone(cache)),
     })
 }
 
@@ -2089,6 +2088,93 @@ print ${entries |> count()} config.count_lines() payload.sha256().hex()
             assert_eq!(stderr.matches("err[").count(), 1, "{family}: {stderr}");
             assert!(output.stdout.is_empty(), "{family}");
         }
+    }
+
+    const MODULE_CACHE_WORKER: &str = "XSH_RUNNER_MODULE_CACHE_WORKER";
+
+    fn module_images(cache: &Path) -> Vec<(OsString, u64, i64, i64)> {
+        use std::os::unix::fs::MetadataExt;
+        let mut images = fs::read_dir(cache)
+            .expect("read the prepared cache")
+            .map(|entry| entry.expect("read a cache entry"))
+            .filter(|entry| entry.file_name().as_bytes().ends_with(b".module.xshprep"))
+            .map(|entry| {
+                let metadata = entry.metadata().expect("stat a module image");
+                (entry.file_name(), metadata.ino(), metadata.mtime(), metadata.mtime_nsec())
+            })
+            .collect::<Vec<_>>();
+        images.sort();
+        images
+    }
+
+    fn run_module_cache_worker(root: &Path) {
+        let cache = root.join("cache");
+        let plugin = root.join("plugin.xsh");
+        let loader = root.join("loader.xsh");
+        let write_plugin = |value: u32| {
+            fs::write(&plugin, format!("##! Plugin.\n\n## Value.\nexport let value = {value}\n")).expect("write the plugin");
+        };
+        let script = loader.to_string_lossy().into_owned();
+        fs::write(
+            &loader,
+            format!(
+                "type Plugin = module {{ export let value: Int }}\nlet plugin = module.load(p\"{}\")?.require(Plugin)?\nprint ${{plugin.value}}\n",
+                plugin.display()
+            ),
+        )
+        .expect("write the loader");
+        let options = RunOptions { script: script.clone(), args: Vec::new(), coverage_trace_dir: None };
+
+        write_plugin(1);
+        let cached = run_script(options.clone());
+        assert_eq!((cached.status, cached.stdout.as_slice()), (0, b"1\n".as_slice()), "{}", String::from_utf8_lossy(&cached.stderr));
+        let stored = module_images(&cache);
+        assert_eq!(stored.len(), 1, "the run with the cache stores its module program");
+
+        write_plugin(2);
+        let entry = crate::loader::entry_source_from_bytes(&script, fs::read(&loader).expect("read the loader"));
+        let entry_id = entry.source_id;
+        let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only(&script, entry, Vec::new());
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let direct = Evaluator::new_with_sources(Vec::new(), sources).with_script_operand(&script).eval(&parsed.arena, entry_id);
+        assert_eq!((direct.status, direct.stdout.as_slice()), (0, b"2\n".as_slice()), "{}", String::from_utf8_lossy(&direct.stderr));
+        assert_eq!(module_images(&cache), stored, "a direct evaluation used the cache of an earlier run");
+
+        write_plugin(3);
+        let (timed, _) = run_script_with_allocation_stats(options);
+        assert_eq!((timed.status, timed.stdout.as_slice()), (0, b"3\n".as_slice()), "{}", String::from_utf8_lossy(&timed.stderr));
+        assert_eq!(module_images(&cache), stored, "a phase-timed run used the cache of an earlier run");
+    }
+
+    #[test]
+    fn module_cache_stays_with_the_run_that_enabled_it() {
+        if let Some(root) = std::env::var_os(MODULE_CACHE_WORKER) {
+            let root = PathBuf::from(root);
+            std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn(move || run_module_cache_worker(&root))
+                .expect("spawn the module cache worker")
+                .join()
+                .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+            return;
+        }
+        let root = tempfile::TempDir::new().expect("create the module cache fixture");
+        let test_name = std::thread::current().name().expect("named test thread").to_string();
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .arg("--exact")
+            .arg(&test_name)
+            .arg("--nocapture")
+            .env(MODULE_CACHE_WORKER, root.path())
+            .env(crate::prepared_cache::PREPARED_CACHE_ENV, root.path().join("cache"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run the module cache worker");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "worker failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     // The parser stops at the limit instead of recursing through the whole
