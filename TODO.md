@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 248
+Next: 251
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,30 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-250 · P3 · A loaded module that reads `args` fails under a byte-argument entry point
+
+- **Area:** Runtime, modules, script arguments
+- **Where:** the `args` type check for a `module.load` program; SPEC says imported modules see `List[Bytes]` when the entry is `proc main(...argv: List[Bytes])`
+- **Problem:** A module loaded with `module.load` whose export reads `args` fails with `runtime.error: script arguments do not match their checked type` when the loader declares `proc main(...argv: List[Bytes])`. The same module works under a text entry point. Found by the differential probe of the module image cache (2026-12-05); it fails the same way with the cache off and on base `bcd270924`. Reproducer kept in `.work/evidence/module-ice/bytes-args/` (`bytes.xsh` and `mods/m.xsh`), to be turned into a native test by the fix.
+- **Recommendation:** Give a loaded module the entry point's argument representation, as the SPEC states for imports, and add a native test that loads one module from a byte entry and a text entry and reads `args` in each.
+- **Effort:** S
+
+### XSH-249 · P2 · A callable that crosses a module boundary as a value fails IR verification
+
+- **Area:** Lowering, full IR verifier, modules
+- **Where:** `checked callable expression has no structural producer proof` and `checked field receiver has no source type` in `src/lowered/indexed/full.rs`; the lowering of calls and field reads on values produced by `require`d module exports
+- **Problem:** Three valid programs are rejected at build time with `compact.indexed-build` (exit 2). (1) Calling a callable that a module export returned: `let add5 = m.adder(5)` then `add5(10)` reports "no structural producer proof: ExprDynamicCall … with contract pure(v: Int) [] -> Int". (2) Calling an export that returns a record with a callable field, `let o = m.ops()`, reports the same with "contract Record". (3) Passing a module export as a callback to another module's export, `b.classify(a.fail, 3)`, reports "checked field receiver has no source type" (a reduced version did not reproduce, so the trigger is narrower than the description). The type checker accepts all three, so the lowering emits IR the verifier has no proof rule for. Found by the differential probe of the module image cache (2026-12-05); all fail the same way with the cache off, on base `bcd270924` and after the XSH-231 fix. Reproducers kept in `.work/evidence/module-ice/` (`ice4_returned_callable_call.xsh`, `ice5_record_with_callable.xsh`, `module_export_as_callback.xsh` with `XSH_MODULE_PATH` at the probe's `id/mods`), to be turned into native tests by the fix.
+- **Recommendation:** Give a dynamic export call a producer proof for its checked result type (the contract the `require` established), so a returned callable or a record holding one is a proven producer, and give an export read used as a value its source type. Reduce case (3) first. Do not weaken the verifier: the proof comes from the `require` contract. Add native tests for each shape, including generic and effectful callables.
+- **Effort:** M
+
+### XSH-248 · P2 · `match` on a `require` result fails IR verification
+
+- **Area:** Lowering, full IR verifier, modules
+- **Where:** `temporary module slot has no unique local initializer` in `src/lowered/indexed/full.rs`; lowering of `match raw.require(M) { Ok(m) => …, Err(e) => … }`
+- **Problem:** Binding a module from a `Result` arm, `match raw.require(M) { Ok(m) => print f"{m.v()}"  Err(e) => … }`, is rejected at build time with `compact.indexed-build` (exit 2). `raw.require(M)?` and `if let` forms work. The verifier requires one local initializer for a temporary module slot and the match lowering does not present the arm binding that way. XSH-231 fixed the same class for optional-chained module calls by teaching the verifier the bind arm of a `MatchExpr`. Found by the differential probe of the module image cache (2026-12-05); it fails the same way with the cache off, on base `bcd270924` and after the XSH-231 fix. Reproducers kept in `.work/evidence/module-ice/` (`ice1_match_require.xsh`, `nested_match_require.xsh`, `toplevel_match_require.xsh`), to be turned into native tests by the fix.
+- **Recommendation:** Extend the module-slot initializer proof to a `Result` payload bound by a match arm, on the same footing as the optional payload rule from XSH-231, and add native tests for top-level, nested and in-function matches.
+- **Effort:** S
 
 ### XSH-247 · P1 · A hooked signal that arrives during a pipeline with callbacks panics the evaluator
 
