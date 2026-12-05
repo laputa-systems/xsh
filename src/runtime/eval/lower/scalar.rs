@@ -7,11 +7,6 @@ use super::{
 #[derive(Clone, Copy)]
 enum ScanConditionRow { Expr(BuildExprId), Bool(BuildBoolId) }
 
-// A pure body whose result fits `MAX_STEPS` in `indexed/full/scalar_calls.rs`
-// runs as a scalar call plan over its expression rows, and a typed result
-// binding would cost that plan one more step.
-const SCALAR_PLAN_STEPS: usize = 31;
-
 impl CompactLowerConstructProbe<'_, '_> {
     pub(super) fn bind_typed_return(
         &self,
@@ -67,7 +62,7 @@ impl CompactLowerConstructProbe<'_, '_> {
         let mut nodes = 0;
         while let Some(value) = pending.pop() {
             nodes += 1;
-            if nodes > SCALAR_PLAN_STEPS {
+            if nodes > crate::runtime::eval::indexed::full::scalar_calls::MAX_STEPS {
                 return true;
             }
             if let BuildExprRow::Binary { left, right, .. } = &scratch.expressions[value.index()] {

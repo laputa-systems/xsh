@@ -24,7 +24,7 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-const MAX_STEPS: usize = 31;
+pub(in crate::runtime::eval) const MAX_STEPS: usize = 31;
 const MAX_PARAMETERS: usize = 16;
 const MAX_LOCALS: usize = 32;
 const MAX_INLINE_DEPTH: usize = 4;
