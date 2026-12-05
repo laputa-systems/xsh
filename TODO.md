@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 252
+Next: 253
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,14 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-252 · P3 · SIGTERM and SIGINT do not cancel `fs.copy_file` while it is blocked reading a FIFO
+
+- **Area:** Runtime, signals, filesystem
+- **Where:** cancellation of blocking host filesystem reads, observed in `fs.copy_file`
+- **Problem:** On macOS arm64 at `4c98de932`, a script running `fs.copy_file(p"in.fifo", p"out.bin", reflink: "never")` whose writer has written some bytes and then stalls ignores SIGTERM and SIGINT until the writer closes, then exits 3. SIGHUP kills it at once. The same signals cancel a stalled `net.download` promptly (`canceled: process work was canceled by signal 15`, exit 3). A parent that sends TERM to stop an XSH child cannot stop one blocked on a pipe or slow device. Found by usr's sync library-acquisition interruption tests (usr `tools/sync/test_xsh_acquire.py`), which now stall an HTTPS loopback download instead. Reproduce: `mkfifo in.fifo`, start the script, open the FIFO for writing, write `abc`, send SIGTERM to the xsh process, and observe that it stays alive until the writer closes.
+- **Recommendation:** Let a pending cancellation interrupt a blocking read in host filesystem operations, for example by reading in bounded slices that check cancellation or by polling a non-regular source, and add a native test that cancels a copy from a stalled FIFO with SIGTERM and SIGINT.
+- **Effort:** M
 
 ### XSH-250 · P3 · A loaded module that reads `args` fails under a byte-argument entry point
 
