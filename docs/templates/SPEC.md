@@ -6040,8 +6040,10 @@ Contracts worth knowing without consulting the reference:
   `FsRoot.mkdir(path, mode:, parents:)` creates directories the way
   `Path.mkdir` does. Without `mode` each new directory is created as `0o777`
   narrowed by the process umask (`fs.umask()`), so under umask `022` it is
-  `0o755`, and no `chmod` follows. With `mode` each directory the call
-  creates is set to exactly that mode, as `chmod` would, whatever the umask;
+  `0o755`, and no `chmod` follows, so on Linux a directory below a
+  set-group-ID directory keeps the set-group-ID bit it inherits. With `mode`
+  each directory the call creates is set to exactly that mode, as `chmod`
+  would, whatever the umask, which clears an inherited set-group-ID bit;
   this differs from `Path.mkdir`, which has no `mode` here and leaves
   intermediate directories to the umask. Directories that already exist keep
   their bits. The directories `parents: true` creates for `FsRoot.symlink` and

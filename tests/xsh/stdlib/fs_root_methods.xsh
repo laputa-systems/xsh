@@ -267,6 +267,33 @@ test fs_root_mkdir_with_parents_accepts_an_existing_directory_only { |ctx|
   assert root.mkdir(p"escape", parents: true) is Err(_)
 }
 
+proc permission_mode(entry: Path) [fs, error] -> Result[Int, Error] {
+  Ok(fs.stat(entry)?.mode.bit_and(0o7777))
+}
+
+test fs_root_mkdir_keeps_an_inherited_set_group_id_bit_unless_given_a_mode { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("only Linux gives a new directory its parent's set-group-ID bit")
+    return
+  }
+  let shared = test.temp_dir(ctx, name: "root-mkdir-setgid")?
+  shared.chmod(0o2755)
+  guard permission_mode(shared)? == 0o2755 else {
+    test.skip("the host refused the set-group-ID bit on the fixture")
+    return
+  }
+  let root = fs.open_root(shared)?
+  root.mkdir(p"plain")
+  root.mkdir(p"nested/leaf", parents: true)
+  root.symlink(target: p"target", path: p"linked/link", parents: true)
+  root.mkdir(p"exact", mode: 0o750)
+  let umask = fs.umask()?
+  for name in ["plain", "nested", "nested/leaf", "linked"] {
+    assert permission_mode(fp"{shared}/{name}")? == 0o2777.clear_bits(umask), name
+  }
+  assert permission_mode(fp"{shared}/exact")? == 0o750
+}
+
 test fs_root_install_file_sha256_returns_the_digest_of_the_installed_bytes { |ctx|
   let source = fs.open_root(test.temp_dir(ctx, name: "root-install-source")?)?
   let dest = fs.open_root(test.temp_dir(ctx, name: "root-install-dest")?)?

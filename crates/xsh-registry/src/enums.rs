@@ -107,7 +107,7 @@ static BUILTIN_ENUMS: &[BuiltinEnum] = &[
         name: ARCHIVE_MODES,
         summary: "Which mode bits extraction applies.",
         variants: &[
-            variant("Plain", "Permission bits only (0o777); setuid, setgid and sticky are dropped."),
+            variant("Plain", "Permission bits only (0o777); setuid, setgid and sticky are dropped, and a directory keeps a set-group-ID bit it inherits from its parent on Linux."),
             variant("Exact", "All twelve mode bits as stored."),
         ],
     },

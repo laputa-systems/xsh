@@ -799,7 +799,7 @@ YAML 1.2 decoding, encoding, and files.
 - `FsRoot.fsync(path: RelPath) -> Result[Unit, Error]` — Flushes a file or directory below a rooted filesystem capability to stable storage.
 - `FsRoot.host_path() -> Result[Path, Error]` — Returns the host path represented by a rooted filesystem capability.
 - `FsRoot.metadata(path: RelPath) -> Result[{accessed: Int, blocks_512: Int, executable: Bool, ext: Str, gid: Int, group_executable: Bool, kind: Str, mode: Int, modified: Int, name: Str, other_executable: Bool, owner_executable: Bool, path: Path, setgid: Bool, setuid: Bool, size: Int, sticky: Bool, uid: Int, world_writable: Bool}, Error]` — Inspects a path below a rooted filesystem capability.
-- `FsRoot.mkdir(path: RelPath, mode: Int = default, parents: Bool = default) -> Result[Unit, Error]` — Mutates a path below a rooted filesystem capability.
+- `FsRoot.mkdir(path: RelPath, mode: Int = default, parents: Bool = default) -> Result[Unit, Error]` — Creates a directory below a rooted filesystem capability.
 - `FsRoot.open_root(path: RelPath) -> Result[FsRoot, Error]` — Creates or accesses a rooted filesystem capability.
 - `FsRoot.read_bytes(path: RelPath) -> Result[Bytes, Error]` — Reads bytes or UTF-8 text below a rooted filesystem capability.
 - `FsRoot.read_regular(path: RelPath, max_bytes: Int = default) -> Result[{data: Bytes, dev: Int, gid: Int, ino: Int, kind: Str, mode: Int, nlink: Int, size: Int, uid: Int}, Error]` — Reads a bounded snapshot of one regular file below a rooted filesystem capability.

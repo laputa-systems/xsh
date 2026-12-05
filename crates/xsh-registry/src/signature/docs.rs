@@ -846,12 +846,17 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "root_symlink") => Some((
             "Creates a symlink below a rooted filesystem capability.",
-            "Both `target:` and `path:` labels are required: the former gives link text, and the latter names the link below the root.",
+            "Both `target:` and `path:` labels are required: the former gives link text, and the latter names the link below the root. parents creates each missing parent as mkdir without mode does.",
             &["filesystem", "rooted", "symlink", "mutation"],
+        )),
+        ("fs", "root_mkdir") => Some((
+            "Creates a directory below a rooted filesystem capability.",
+            "Without mode the directory is created as mkdir(2) creates it for 0777: the process umask narrows it, and on Linux it inherits a set-group-ID bit from its parent. With mode it gets exactly that mode, which also clears an inherited set-group-ID bit. parents creates each missing directory above it the same way and accepts one that already exists. The path is validated against the root and cannot address an outside destination.",
+            &["filesystem", "rooted", "mutation"],
         )),
         (
             "fs",
-            "root_mkdir" | "root_remove" | "root_chmod" | "root_install_file" | "root_rename",
+            "root_remove" | "root_chmod" | "root_install_file" | "root_rename",
         ) => Some((
             "Mutates a path below a rooted filesystem capability.",
             "Relative paths are validated against the root before the mutation and cannot address an outside destination.",

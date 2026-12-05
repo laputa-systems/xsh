@@ -782,3 +782,50 @@ test test_archive_lists_a_process_stream_by_draining_bodies_within_the_budget { 
   let whole = run.stream --bytes cat $many
   assert archive.list(whole, .Tar, max_entries: 6)?.collect().len() == 6
 }
+
+proc extracted_mode(entry: Path) [fs, error] -> Result[Int, Error] {
+  Ok(fs.stat(entry)?.mode.bit_and(0o7777))
+}
+
+test test_archive_extract_keeps_an_inherited_set_group_id_bit_with_plain_modes { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("only Linux gives a new directory its parent's set-group-ID bit")
+    return
+  }
+  let root = test.temp_dir(ctx, name: "archive-setgid")?
+  let src = fp"{root}/src"
+  fp"{src}/top/inner".mkdir()
+  fp"{src}/top/inner/file".write("data")
+  fp"{src}/top/inner".chmod(0o705)
+  fp"{src}/top".chmod(0o750)
+  let tree = fp"{root}/tree.tar"
+  archive.create(tree, src, [p"."], .Tar)
+  let bare = fp"{root}/bare.tar"
+  archive.create(bare, src, [p"top/inner/file"], .Tar)
+  let shared = fp"{root}/shared"
+  shared.mkdir()
+  shared.chmod(0o2755)
+  guard extracted_mode(shared)? == 0o2755 else {
+    test.skip("the host refused the set-group-ID bit on the fixture")
+    return
+  }
+  let created = 0o2777.clear_bits(fs.umask()?)
+
+  archive.extract(tree, fp"{shared}/fresh", .Tar)
+  assert extracted_mode(fp"{shared}/fresh")? == created
+  assert extracted_mode(fp"{shared}/fresh/top")? == 0o2750
+  assert extracted_mode(fp"{shared}/fresh/top/inner")? == 0o2705
+
+  archive.extract(bare, fp"{shared}/implicit", .Tar)
+  assert extracted_mode(fp"{shared}/implicit/top")? == 0o2755
+  assert extracted_mode(fp"{shared}/implicit/top/inner")? == 0o2755
+
+  let merged = fp"{shared}/merged"
+  merged.mkdir()
+  archive.extract(tree, merged, .Tar)
+  assert extracted_mode(fp"{merged}/top")? == 0o2750
+
+  archive.extract(tree, fp"{shared}/exact", .Tar, modes: .Exact)
+  assert extracted_mode(fp"{shared}/exact")? == created
+  assert extracted_mode(fp"{shared}/exact/top")? == 0o750
+}
