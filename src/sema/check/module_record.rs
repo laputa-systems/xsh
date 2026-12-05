@@ -70,6 +70,7 @@ pub(super) struct CheckedModuleFacts {
     pub(super) output: CheckOutput,
     pub(super) module_diagnostic_position: usize,
     pub(super) suppressed_body_transfers: ResourceTransferFacts,
+    pub(super) body_fact_rows: OnceLock<super::compact::BodyFactRows>,
 }
 
 impl ModuleRecord {
@@ -403,6 +404,15 @@ impl CompactImport {
             Self::Rebased(output) => output,
         }
     }
+
+    pub(super) fn body_fact_rows(&self, program: &ArenaProgram) -> std::borrow::Cow<'_, super::compact::BodyFactRows> {
+        match self {
+            Self::Published(record) => std::borrow::Cow::Borrowed(
+                record.body_fact_rows.get_or_init(|| super::compact::BodyFactRows::project(program, &record.output)),
+            ),
+            Self::Rebased(output) => std::borrow::Cow::Owned(super::compact::BodyFactRows::project(program, output)),
+        }
+    }
 }
 
 pub(crate) struct CheckedDynamicRoot {
@@ -711,6 +721,7 @@ mod tests {
             output: CheckOutput::default(),
             module_diagnostic_position: 0,
             suppressed_body_transfers: ResourceTransferFacts::default(),
+            body_fact_rows: OnceLock::new(),
         };
         first.root().check_once(first.trace(), checked);
         again.root().check_once(again.trace(), checked);
@@ -1155,6 +1166,104 @@ mod tests {
                 assert_eq!(actual.bodies.proven_nonnull_fallback_receivers, expected.bodies.proven_nonnull_fallback_receivers);
                 assert_eq!(actual.bodies.optional_binding_conditions, expected.bodies.optional_binding_conditions);
             });
+        }
+    }
+
+    const SHARED_MODULE: &str = "##! Shared helpers.\n\n## A coded label.\nexport type Coded = {code: Int, label: Str}\n\n## Doubles a value.\nexport pure double(value: Int) -> Int { value * 2 }\n\n## Doubles each value.\nexport pure doubled(values: List[Int]) -> List[Int] {\n  collect {\n    for value in values {\n      yield double(value)\n    }\n  }\n}\n\n## Names a code.\nexport pure label(code: Int) -> Str {\n  match code {\n    0 => \"zero\"\n    else => \"other\"\n  }\n}\n\n## The value, or zero.\nexport pure first(value: Int?) -> Int {\n  guard let present = value else { return 0 }\n  present\n}\n\n## The operations this module offers.\nexport pure operations() {\n  let double = double\n  {double}\n}\n\n## Codes a value.\nexport pure coded(code: Int) -> Coded { Coded(code: code, label: label(code)) }\n";
+    const OTHER_MODULE: &str = "##! Other helpers.\nuse shared\n\n## Sums doubled values.\nexport pure total(values: List[Int]) -> Int { shared.doubled(values) |> sum() }\n\n## Labels a value.\nexport pure first_label(value: Int?) -> Str { shared.label(shared.first(value)) }\n";
+    const FIRST_ENTRY: &str = "use shared\nuse other\nlet values = shared.doubled([1, 2])\nlet coded = shared.coded(other.total(values))\nlet operations = shared.operations()\nprint f\"{other.first_label(null)}:{coded.label}\"\n";
+    const SECOND_ENTRY: &str = "use other\nuse shared\nprint (shared.label(other.total([0])))\n";
+
+    fn workspace_with_entries(modules: &[(&str, &str)], entries: &[&str]) -> (Arc<ArenaProgram>, crate::source::SourceMap, Vec<(crate::syntax::arena::ArenaRange, SourceId)>) {
+        let mut sources = crate::source::SourceMap::new();
+        let mut builder = ArenaProgramBuilder::with_token_capacity(1024);
+        let mut parsed = Vec::new();
+        let mut roots = Vec::new();
+        for (index, &text) in entries.iter().enumerate() {
+            let source_id = sources.add_file(format!("entry{index}.xsh"), text.to_owned());
+            let root = Parser::parse_source_into_arena_builder(source_id, text, &mut builder);
+            assert!(root.diagnostics.is_empty(), "{:?}", root.diagnostics);
+            parsed.push((root.statements, text));
+            roots.push((root.statements, source_id));
+        }
+        for &(name, text) in modules {
+            let source_id = sources.add_file(format!("{name}.xsh"), text.to_owned());
+            let module = Parser::parse_source_into_arena_builder(source_id, text, &mut builder);
+            assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+            let symbol = builder.symbol_owner().intern(name);
+            builder.push_arena_module(name.to_string(), symbol, module.source_id(), module.statements);
+            parsed.push((module.statements, text));
+        }
+        for (statements, text) in parsed {
+            let mut imports = text.lines().filter_map(|line| line.strip_prefix("use "));
+            for statement in builder.statement_ids(statements) {
+                if let Some((use_id, _, _)) = builder.use_stmt_for_statement(statement) {
+                    builder.set_use_resolved(use_id, Arc::from(imports.next().unwrap()));
+                }
+            }
+        }
+        (Arc::new(builder.finish_with_statements(roots[0].0)), sources, roots)
+    }
+
+    fn assert_same_bodies(actual: &super::super::CompactBodyFacts, expected: &super::super::CompactBodyFacts) {
+        macro_rules! same_maps {
+            ($($field:ident),+) => { $(
+                assert_eq!(actual.$field.len(), expected.$field.len(), "{}", stringify!($field));
+                for (site, value) in &expected.$field {
+                    assert_eq!(format!("{:?}", actual.$field.get(site)), format!("{:?}", Some(value)), "{}", stringify!($field));
+                }
+            )+ };
+        }
+        macro_rules! same_sets {
+            ($($field:ident),+) => { $( assert_eq!(actual.$field, expected.$field, "{}", stringify!($field)); )+ };
+        }
+        same_maps!(expr_types, requirement_targets, api_calls, selected_function_calls, scheme_callable_calls, call_instantiations,
+            selected_function_references, argument_bindings, statement_positions, handler_input_types, inferred_variants,
+            record_constructor_fields, inferred_variant_patterns, error_constructors, collect_yields, typed_callable_calls,
+            from_end_indexes, conversions, resource_scopes, resource_transfers, text_patterns);
+        same_sets!(projections, proven_nonnull_fallback_receivers, propagating_conditions, statically_resolved_calls, path_literals,
+            optional_binding_conditions, optional_binding_guards);
+        let (actual_types, expected_types) = (&actual.resolved_type_expressions, &expected.resolved_type_expressions);
+        assert_eq!(format!("{:?}", actual_types.annotations.iter().collect::<std::collections::BTreeMap<_, _>>()),
+            format!("{:?}", expected_types.annotations.iter().collect::<std::collections::BTreeMap<_, _>>()));
+        assert_eq!(format!("{:?}", actual_types.templates.iter().collect::<std::collections::BTreeMap<_, _>>()),
+            format!("{:?}", expected_types.templates.iter().collect::<std::collections::BTreeMap<_, _>>()));
+        assert_eq!(actual_types.instantiations.len(), expected_types.instantiations.len());
+        for (site, value) in &expected_types.instantiations {
+            assert_eq!(format!("{:?}", actual_types.instantiations.get(site)), format!("{:?}", Some(value)));
+        }
+        assert_eq!(format!("{:?}", actual.checked_control_flow), format!("{:?}", expected.checked_control_flow));
+        assert!(actual.resolved_bindings.same_facts(&expected.resolved_bindings));
+    }
+
+    #[test]
+    fn loads_sharing_module_records_match_their_rows_once_and_match_full_publication() {
+        let (program, sources, entries) = workspace_with_entries(
+            &[("shared", SHARED_MODULE), ("other", OTHER_MODULE)],
+            &[FIRST_ENTRY, SECOND_ENTRY],
+        );
+        let records = SharedModuleRecords::default();
+        let mut matched = None;
+        for &(root, entry) in &entries {
+            let direct = records.check_compact_root(&program, &sources, root, entry);
+            assert!(direct.imports.iter().all(|import| matches!(import, CompactImport::Published(_))));
+            let actual = direct.into_compact();
+            assert!(actual.diagnostics.is_empty(), "{:?}", actual.diagnostics);
+            let full = SharedModuleRecords::default().check_root(&program, &sources, root, entry);
+            let expected = Checker::compact_declarations(&program, full);
+            program.symbol_owner().with_current(|| assert_same_bodies(&actual.bodies, &expected.bodies));
+            assert!(!actual.bodies.collect_yields.is_empty());
+            assert!(!actual.bodies.optional_binding_guards.is_empty());
+            assert!(!actual.bodies.selected_function_references.is_empty());
+            let cached = records.records.lock().unwrap().values()
+                .filter(|record| record.key.role == ModuleRecordRole::User)
+                .map(|record| {
+                    let checked = record.checked.get().expect("every imported module is checked");
+                    std::ptr::from_ref(checked.body_fact_rows.get().expect("a compact load matches each import's rows once"))
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(cached.len(), 2);
+            assert_eq!(*matched.get_or_insert_with(|| cached.clone()), cached, "later loads reuse each module's rows");
         }
     }
 

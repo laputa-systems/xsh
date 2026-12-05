@@ -768,6 +768,7 @@ impl CheckOutput {
 
     pub(super) fn merge_module_facts(&mut self, module: &Self) {
         self.merge_module_compact_inputs(module);
+        self.merge_module_body_inputs(module);
         self.resolved_type_expressions
             .instantiations
             .extend(module.resolved_type_expressions.instantiations.iter().map(|(key, value)| (*key, value.clone())));
@@ -811,8 +812,8 @@ impl CheckOutput {
     }
 
     /// Publish facts read across the bundle and check agreement between owners.
-    /// Compact lowering can project the remaining expression facts directly
-    /// from each checked input, after its callable relationships are rebased.
+    /// Compact lowering reads every other module fact directly from each
+    /// checked input, after its callable relationships are rebased.
     pub(super) fn merge_module_compact_inputs(&mut self, module: &Self) {
         // Each checked module owns command-word bindings resolved from its body.
         // The entry record already owns aggregate constructor facts; module records
@@ -820,26 +821,14 @@ impl CheckOutput {
         self.prepared_constants
             .merge_cli_plan_facts(&module.prepared_constants);
         self.merge_module_bindings(module);
-        self.assignment_facts.merge(&module.assignment_facts);
-        self.function_body_check_entries = self
-            .function_body_check_entries
-            .checked_add(module.function_body_check_entries)
-            .expect("function body check entry count overflowed");
         module.checked_declarations.types.publish(&mut self.checked_declarations.types);
         module.checked_declarations.errors.publish(&mut self.checked_declarations.errors);
         module.checked_declarations.functions.publish(&mut self.checked_declarations.functions);
-        self.resolved_type_expressions
-            .annotations
-            .extend(module.resolved_type_expressions.annotations.iter().map(|(key, value)| (*key, value.clone())));
-        self.resolved_type_expressions
-            .templates
-            .extend(module.resolved_type_expressions.templates.iter().map(|(key, value)| (*key, value.clone())));
         module.static_callable_aliases.publish(&mut self.static_callable_aliases);
         module.local_binding_types.publish(&mut self.local_binding_types);
         module.function_return_types.publish(&mut self.function_return_types);
         module.parameter_types.publish(&mut self.parameter_types);
         module.stream_stage_types.publish(&mut self.stream_stage_types);
-        module.statement_positions.publish(&mut self.statement_positions);
         for (identity, fact) in &module.function_effect_facts {
             if let Some(existing) = self.function_effect_facts.get(identity) {
                 assert_eq!(
@@ -850,12 +839,28 @@ impl CheckOutput {
                 self.function_effect_facts.insert(*identity, fact.clone());
             }
         }
+        self.resource_transfers.extend(&module.resource_transfers);
+    }
+
+    /// Publish the body facts compact lowering reads from each checked input.
+    fn merge_module_body_inputs(&mut self, module: &Self) {
+        self.assignment_facts.merge(&module.assignment_facts);
+        self.function_body_check_entries = self
+            .function_body_check_entries
+            .checked_add(module.function_body_check_entries)
+            .expect("function body check entry count overflowed");
+        self.resolved_type_expressions
+            .annotations
+            .extend(module.resolved_type_expressions.annotations.iter().map(|(key, value)| (*key, value.clone())));
+        self.resolved_type_expressions
+            .templates
+            .extend(module.resolved_type_expressions.templates.iter().map(|(key, value)| (*key, value.clone())));
+        module.statement_positions.publish(&mut self.statement_positions);
         module.argument_bindings.publish(&mut self.argument_bindings);
         module.handler_input_types.publish(&mut self.handler_input_types);
         self.checked_control_flow.merge_from(&module.checked_control_flow);
         module.optional_binding_spans.publish(&mut self.optional_binding_spans);
         module.collect_yields.publish(&mut self.collect_yields);
-        self.resource_transfers.extend(&module.resource_transfers);
         module.text_patterns.publish(&mut self.text_patterns);
         module.inferred_variant_patterns.publish(&mut self.inferred_variant_patterns);
     }

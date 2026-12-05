@@ -1,12 +1,12 @@
 #![allow(clippy::single_call_fn)]
 
 use super::{
-    BTreeMap, Checker, Diagnostic, ErrorFamilyInfo, FxHashMap, FxHashSet, Name, Span, TagVariantInfo, Type,
+    BTreeMap, Checker, Diagnostic, ErrorFamilyInfo, FxHashMap, FxHashSet, Name, PublishFacts, Span, TagVariantInfo, Type,
 };
 use crate::sema::types::CallableParamType;
 use crate::symbol::QualifiedName;
 use crate::syntax::arena::{
-    ArenaExprKind, ArenaExprTag, ArenaProgram, ArenaStmtKind, BlockId, ExprId, StmtId, TypeExprId,
+    ArenaExprKind, ArenaPatternKind, ArenaProgram, ArenaStmtKind, BlockId, ExprId, PatternId, StmtId, TypeExprId,
 };
 use crate::syntax::node::Effect;
 
@@ -258,120 +258,183 @@ fn expression_fact_sources(checked: &super::CheckOutput) -> FxHashSet<crate::sou
     sources
 }
 
-impl CompactBodyFacts {
-    pub fn resource_transfer(&self, site: super::ResourceTransferSite) -> Option<bool> {
-        self.resource_transfers.get(&site).copied()
-    }
+struct BodyInputs {
+    annotations: FxHashMap<(Option<Name>, TypeExprId), Type>,
+    templates: FxHashMap<(crate::syntax::arena::TypeDefId, TypeExprId), Type>,
+    argument_bindings: BTreeMap<Span, super::CheckedArguments>,
+    resource_transfers: super::ResourceTransferFacts,
+    checked_control_flow: super::CheckedControlFlowFacts,
+}
 
-    fn collect(
-        program: &ArenaProgram,
-        checked: &super::CheckOutput,
-        imports: &[super::module_record::CompactImport],
-    ) -> Self {
-        let arena = &program.arena;
-        // The entry is published first. A later checked import wins when
-        // several owners publish a fact for the same span.
-        let outputs = || std::iter::once(checked).chain(imports.iter().map(super::module_record::CompactImport::output));
-        let mut facts = Self {
-            resolved_type_expressions: super::ResolvedTypeExpressions {
-                annotations: checked.resolved_type_expressions.annotations.clone(),
-                templates: checked.resolved_type_expressions.templates.clone(),
-                instantiations: FxHashMap::default(),
-            },
-            resolved_bindings: checked.resolved_bindings.clone(),
-            binding_reads: BindingReadSites::collect(program, &checked.resolved_bindings),
+impl BodyInputs {
+    #[cfg(test)]
+    fn cloned(checked: &super::CheckOutput) -> Self {
+        Self {
+            annotations: checked.resolved_type_expressions.annotations.clone(),
+            templates: checked.resolved_type_expressions.templates.clone(),
             argument_bindings: checked.argument_bindings.clone(),
             resource_transfers: checked.resource_transfers.clone(),
             checked_control_flow: checked.checked_control_flow.clone(),
-            ..Self::default()
-        };
-        let mut selected_function_expr_spans = FxHashSet::default();
-        let mut record_field_types = BTreeMap::new();
-        facts.expr_types.reserve(outputs().map(|output| output.expr_types.len()).sum());
-        let mut expression_sources = expression_fact_sources(checked);
-        let mut imports_by_source = FxHashMap::<_, Vec<&super::CheckOutput>>::default();
-        for import in imports {
-            for source in expression_fact_sources(import.output()) {
-                expression_sources.insert(source);
-                imports_by_source.entry(source).or_default().push(import.output());
-            }
         }
-        let type_at = |span: &Span| {
-            imports_by_source.get(&span.source_id).into_iter().flatten().rev()
-                .find_map(|output| output.expr_types.get(span))
-                .or_else(|| checked.expr_types.get(span))
-        };
+    }
+
+    fn take(checked: &mut super::CheckOutput) -> Self {
+        Self {
+            annotations: std::mem::take(&mut checked.resolved_type_expressions.annotations),
+            templates: std::mem::take(&mut checked.resolved_type_expressions.templates),
+            argument_bindings: std::mem::take(&mut checked.argument_bindings),
+            resource_transfers: std::mem::take(&mut checked.resource_transfers),
+            checked_control_flow: std::mem::take(&mut checked.checked_control_flow),
+        }
+    }
+}
+
+/// A selected function call that lowering may need as a function reference:
+/// its span names no expression, or it is a shorthand record field.
+#[derive(Clone, Debug)]
+struct SelectedReference {
+    span: Span,
+    target: super::CheckedFunctionTarget,
+    names_expression: bool,
+    shorthand_records: Vec<(ExprId, Name)>,
+}
+
+/// The arena rows each entry of one checked fact names, in that fact's
+/// iteration order.
+#[derive(Clone, Debug)]
+struct RowMatches<Id> {
+    ids: Vec<Id>,
+    ends: Vec<u32>,
+}
+
+impl<Id: Copy> RowMatches<Id> {
+    fn with_capacity(entries: usize) -> Self {
+        Self { ids: Vec::with_capacity(entries), ends: Vec::with_capacity(entries) }
+    }
+
+    fn push(&mut self, ids: impl IntoIterator<Item = Id>) {
+        self.ids.extend(ids);
+        self.ends.push(u32::try_from(self.ids.len()).expect("arena row matches fit in u32"));
+    }
+
+    fn collect<K, I: IntoIterator<Item = Id>>(
+        entries: impl ExactSizeIterator<Item = K>,
+        rows: impl Fn(K) -> I,
+    ) -> Self {
+        let mut matches = Self::with_capacity(entries.len());
+        for entry in entries {
+            matches.push(rows(entry));
+        }
+        matches
+    }
+
+    fn per_entry(&self) -> impl Iterator<Item = &[Id]> {
+        let starts = std::iter::once(0).chain(self.ends.iter().copied());
+        starts.zip(self.ends.iter().copied()).map(move |(start, end)| &self.ids[start as usize..end as usize])
+    }
+
+    /// Call `publish` with each matched row and the fact entry it matched.
+    fn publish<E>(&self, entries: impl IntoIterator<Item = E>, mut publish: impl FnMut(Id, &E)) {
+        let mut start = 0;
+        for (entry, &end) in entries.into_iter().zip(&self.ends) {
+            let end = end as usize;
+            for &id in &self.ids[start..end] {
+                publish(id, &entry);
+            }
+            start = end;
+        }
+    }
+}
+
+fn span_rows<Id>(mut rows: Vec<(Span, Id)>) -> Vec<(Span, Id)> {
+    rows.sort_unstable_by_key(|&(span, _)| span);
+    rows
+}
+
+fn rows_at<Id: Copy>(rows: &[(Span, Id)], span: Span) -> impl Iterator<Item = Id> + '_ {
+    let first = rows.partition_point(|&(candidate, _)| candidate < span);
+    rows[first..].iter().take_while(move |&&(candidate, _)| candidate == span).map(|&(_, id)| id)
+}
+
+/// The arena rows one checked output's body facts name. Publication reads
+/// each fact's value from the output itself, so loads that share a module
+/// record share that module's rows and match them once.
+#[derive(Clone, Debug)]
+pub(super) struct BodyFactRows {
+    sources: FxHashSet<crate::source::SourceId>,
+    expr_types: RowMatches<ExprId>,
+    requirement_targets: RowMatches<ExprId>,
+    projections: Vec<ExprId>,
+    proven_nonnull_fallback_receivers: Vec<ExprId>,
+    propagating_conditions: Vec<ExprId>,
+    api_calls: RowMatches<ExprId>,
+    selected_function_calls: RowMatches<ExprId>,
+    statically_resolved_calls: Vec<ExprId>,
+    instantiations: RowMatches<ExprId>,
+    scheme_callable_calls: RowMatches<ExprId>,
+    call_instantiations: RowMatches<ExprId>,
+    typed_callable_calls: RowMatches<ExprId>,
+    inferred_variants: RowMatches<ExprId>,
+    path_literals: Vec<ExprId>,
+    record_constructor_fields: RowMatches<ExprId>,
+    error_constructors: RowMatches<ExprId>,
+    optional_binding_conditions: Vec<ExprId>,
+    from_end_indexes: RowMatches<ExprId>,
+    conversions: RowMatches<ExprId>,
+    resource_scopes: RowMatches<ExprId>,
+    inferred_variant_patterns: RowMatches<PatternId>,
+    text_patterns: RowMatches<PatternId>,
+    statement_positions: Vec<(StmtId, super::StatementPosition)>,
+    optional_binding_guards: Vec<StmtId>,
+    collect_yields: Vec<(StmtId, Option<ExprId>)>,
+    handler_input_types: RowMatches<BlockId>,
+    references: Vec<SelectedReference>,
+}
+
+impl BodyFactRows {
+    pub(super) fn project(program: &ArenaProgram, checked: &super::CheckOutput) -> Self {
+        let arena = &program.arena;
         let rows = arena.source_rows();
-        let mut candidates = expression_sources
-            .iter()
-            .flat_map(|&source| rows.expr_ids(source))
-            .collect::<Vec<_>>();
+        let sources = expression_fact_sources(checked);
+        let mut candidates = sources.iter().flat_map(|&source| rows.expr_ids(source)).collect::<Vec<_>>();
         candidates.sort_unstable();
-        let mut expressions = Vec::with_capacity(candidates.len());
-        for id in candidates {
-            let span = arena.expr_span(id);
-            expressions.push((span, id));
-            if arena.expr_tag(id) != ArenaExprTag::Record { continue; }
-            if let ArenaExprKind::Record(fields) = arena.expr_kind(id) {
-                for field in arena.record_fields(fields) {
-                    let crate::syntax::arena::ArenaRecordFieldKind::Shorthand {
-                        name,
-                        span: field_span,
-                    } = &field.kind
-                    else {
-                        continue;
-                    };
-                    let field_span = arena.span(*field_span);
-                    if !checked.selected_function_calls.contains_key(&field_span)
-                        && !imports_by_source.get(&field_span.source_id).into_iter().flatten()
-                            .any(|output| output.selected_function_calls.contains_key(&field_span))
-                    {
-                        continue;
-                    }
-                    let value_type = type_at(&field_span).cloned().or_else(|| match type_at(&span) {
-                        Some(Type::Record(fields)) => fields.get(name).cloned(),
-                        Some(Type::Map(_, value) | Type::Set(value)) => Some((**value).clone()),
-                        _ => None,
-                    });
-                    if let Some(value_type) = value_type {
-                        record_field_types.insert(field_span, value_type);
-                    }
-                }
-            }
-        }
+        let mut expressions = candidates.into_iter().map(|id| (arena.expr_span(id), id)).collect::<Vec<_>>();
         expressions.sort_unstable_by_key(|&(span, _)| span);
-        for output in outputs() {
-            facts.project_expressions(arena, output, &expressions, &mut selected_function_expr_spans);
-        }
-        if !checked.inferred_variant_patterns.is_empty() {
-            for (index, pattern) in arena.patterns.iter().enumerate() {
-                if pattern.kind.is_inferred_variant()
-                    && let Some(resolved) = checked
-                        .inferred_variant_patterns
-                        .get(&arena.span(pattern.span))
-                {
-                    facts.inferred_variant_patterns.insert(
-                        crate::syntax::arena::PatternId::from_index(index),
-                        resolved.clone(),
-                    );
-                }
+        let expressions = expressions.as_slice();
+        let matching = |span: Span| rows_at(expressions, span);
+        let of_kind = |span: Span, kind: fn(&ArenaExprKind) -> bool| {
+            matching(span).filter(move |&id| kind(&arena.expr_kind(id)))
+        };
+        let mut expr_types = RowMatches::with_capacity(checked.expr_types.len());
+        let mut next = 0;
+        for &span in checked.expr_types.keys() {
+            while next < expressions.len() && expressions[next].0 < span {
+                next += 1;
             }
-        }
-        if !checked.text_patterns.is_empty() {
-            for (index, pattern) in arena.patterns.iter().enumerate() {
-                if matches!(
-                    pattern.kind,
-                    crate::syntax::arena::ArenaPatternKind::Text(_)
-                ) && let Some(compiled) = checked.text_patterns.get(&arena.span(pattern.span))
-                {
-                    facts.text_patterns.insert(
-                        crate::syntax::arena::PatternId::from_index(index),
-                        compiled.clone(),
-                    );
-                }
+            let first = next;
+            while next < expressions.len() && expressions[next].0 == span {
+                next += 1;
             }
+            expr_types.push(expressions[first..next].iter().map(|&(_, id)| id));
         }
-        // The checker names a `collect` expression by its span.
+        let selected_function_calls = RowMatches::collect(checked.selected_function_calls.keys(), |&span| matching(span));
+        let references = Self::references(program, checked, &selected_function_calls);
+        let patterns = |facts: usize, kind: fn(&ArenaPatternKind) -> bool| {
+            if facts == 0 {
+                return Vec::new();
+            }
+            span_rows(
+                arena
+                    .patterns
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, pattern)| kind(&pattern.kind))
+                    .map(|(index, pattern)| (arena.span(pattern.span), PatternId::from_index(index)))
+                    .collect(),
+            )
+        };
+        let inferred_patterns = patterns(checked.inferred_variant_patterns.len(), ArenaPatternKind::is_inferred_variant);
+        let text_patterns = patterns(checked.text_patterns.len(), |kind| matches!(kind, ArenaPatternKind::Text(_)));
         let collects: FxHashMap<Span, ExprId> = if checked.collect_yields.is_empty() {
             FxHashMap::default()
         } else {
@@ -388,184 +451,293 @@ impl CompactBodyFacts {
         span_key_sources(&checked.statement_positions, &mut statement_sources);
         span_set_sources(&checked.optional_binding_spans, &mut statement_sources);
         span_key_sources(&checked.collect_yields, &mut statement_sources);
+        let mut statement_positions = Vec::with_capacity(checked.statement_positions.len());
+        let mut optional_binding_guards = Vec::new();
+        let mut collect_yields = Vec::with_capacity(checked.collect_yields.len());
         for id in statement_sources.iter().flat_map(|&source| rows.stmt_ids(source)) {
             let statement = arena.stmt(id);
-            if let Some(position) = checked.statement_positions.get(&statement.span) {
-                facts.statement_positions.insert(id, *position);
+            if let Some(&position) = checked.statement_positions.get(&statement.span) {
+                statement_positions.push((id, position));
             }
             if matches!(statement.kind, ArenaStmtKind::Guard { .. })
                 && checked.optional_binding_spans.contains(&statement.span)
             {
-                facts.optional_binding_guards.insert(id);
+                optional_binding_guards.push(id);
             }
             if matches!(
                 statement.kind,
                 ArenaStmtKind::Yield(_) | ArenaStmtKind::YieldDelegate(_)
             ) && let Some(collect) = checked.collect_yields.get(&statement.span)
-                && let Some(collect) = collects.get(collect)
             {
-                facts.collect_yields.insert(id, *collect);
+                collect_yields.push((id, collects.get(collect).copied()));
             }
         }
-        if !checked.handler_input_types.is_empty() {
-            let mut sources = FxHashSet::default();
-            span_key_sources(&checked.handler_input_types, &mut sources);
-            for id in sources.into_iter().flat_map(|source| rows.block_ids(source)) {
-                if let Some(ty) = checked
-                    .handler_input_types
-                    .get(&arena.span(arena.block(id).span))
-                {
-                    facts.handler_input_types.insert(id, ty.clone());
+        let mut block_sources = FxHashSet::default();
+        span_key_sources(&checked.handler_input_types, &mut block_sources);
+        let blocks = span_rows(
+            block_sources
+                .into_iter()
+                .flat_map(|source| rows.block_ids(source))
+                .map(|id| (arena.span(arena.block(id).span), id))
+                .collect(),
+        );
+        Self {
+            sources,
+            expr_types,
+            requirement_targets: RowMatches::collect(checked.requirement_targets.keys(), |&span| matching(span)),
+            projections: checked.projections.keys().flat_map(|&span| matching(span)).collect(),
+            proven_nonnull_fallback_receivers: checked
+                .proven_nonnull_fallback_receivers
+                .iter()
+                .flat_map(|&span| matching(span))
+                .collect(),
+            propagating_conditions: checked.propagating_conditions.iter().flat_map(|&span| matching(span)).collect(),
+            api_calls: RowMatches::collect(checked.api_calls.keys(), |&span| matching(span)),
+            selected_function_calls,
+            statically_resolved_calls: checked
+                .statically_resolved_call_spans
+                .iter()
+                .flat_map(|&span| matching(span))
+                .collect(),
+            instantiations: RowMatches::collect(checked.resolved_type_expressions.instantiations.keys(), |&span| {
+                of_kind(span, |kind| matches!(kind, ArenaExprKind::Call { .. }))
+            }),
+            scheme_callable_calls: RowMatches::collect(checked.scheme_callable_calls.keys(), |site| matching(site.source)),
+            call_instantiations: RowMatches::collect(checked.call_instantiations.keys(), |site| matching(site.source)),
+            typed_callable_calls: RowMatches::collect(checked.typed_callable_calls.keys(), |&span| {
+                of_kind(span, |kind| matches!(kind, ArenaExprKind::Call { .. }))
+            }),
+            inferred_variants: RowMatches::collect(checked.inferred_variants.keys(), |&span| matching(span)),
+            path_literals: checked
+                .path_literals
+                .iter()
+                .flat_map(|&span| of_kind(span, |kind| matches!(kind, ArenaExprKind::Str(_))))
+                .collect(),
+            record_constructor_fields: RowMatches::collect(checked.record_constructor_fields.keys(), |&span| matching(span)),
+            error_constructors: RowMatches::collect(checked.error_constructors.keys(), |&span| matching(span)),
+            optional_binding_conditions: checked
+                .optional_binding_spans
+                .iter()
+                .flat_map(|&span| of_kind(span, |kind| matches!(kind, ArenaExprKind::PatternCondition { .. })))
+                .collect(),
+            from_end_indexes: RowMatches::collect(checked.from_end_indexes.keys(), |&span| {
+                of_kind(span, |kind| matches!(kind, ArenaExprKind::Index { .. }))
+            }),
+            conversions: RowMatches::collect(checked.conversions.keys(), |&span| {
+                of_kind(span, |kind| matches!(kind, ArenaExprKind::Convert { .. }))
+            }),
+            resource_scopes: RowMatches::collect(checked.resource_scopes.keys(), |&span| {
+                of_kind(span, |kind| matches!(kind, ArenaExprKind::ResourceScope { .. }))
+            }),
+            inferred_variant_patterns: RowMatches::collect(checked.inferred_variant_patterns.keys(), |&span| {
+                rows_at(&inferred_patterns, span)
+            }),
+            text_patterns: RowMatches::collect(checked.text_patterns.keys(), |&span| rows_at(&text_patterns, span)),
+            statement_positions,
+            optional_binding_guards,
+            collect_yields,
+            handler_input_types: RowMatches::collect(checked.handler_input_types.keys(), |&span| rows_at(&blocks, span)),
+            references,
+        }
+    }
+
+    fn references(
+        program: &ArenaProgram,
+        checked: &super::CheckOutput,
+        selected_function_calls: &RowMatches<ExprId>,
+    ) -> Vec<SelectedReference> {
+        let arena = &program.arena;
+        let rows = arena.source_rows();
+        let mut selected_sources = FxHashSet::default();
+        span_key_sources(&checked.selected_function_calls, &mut selected_sources);
+        let mut shorthand_fields = FxHashMap::<Span, Vec<(ExprId, Name)>>::default();
+        for record in selected_sources.iter().flat_map(|&source| rows.shorthand_record_ids(source)) {
+            let ArenaExprKind::Record(fields) = arena.expr_kind(record) else {
+                continue;
+            };
+            for field in arena.record_fields(fields) {
+                if let crate::syntax::arena::ArenaRecordFieldKind::Shorthand { name, span } = &field.kind {
+                    let span = arena.span(*span);
+                    if checked.selected_function_calls.contains_key(&span) {
+                        shorthand_fields.entry(span).or_default().push((record, *name));
+                    }
                 }
             }
         }
-        for output in outputs() {
-            for (&span, &target) in &output.selected_function_calls {
-                if !selected_function_expr_spans.contains(&span) || record_field_types.contains_key(&span) {
-                    facts.selected_function_references.insert(
-                        span,
-                        (
-                            target,
-                            type_at(&span)
-                                .cloned()
-                                .or_else(|| record_field_types.get(&span).cloned()),
-                        ),
-                    );
+        checked
+            .selected_function_calls
+            .iter()
+            .zip(selected_function_calls.per_entry())
+            .filter_map(|((&span, &target), ids)| {
+                let shorthand_records = shorthand_fields.remove(&span).unwrap_or_default();
+                let names_expression = !ids.is_empty();
+                (!names_expression || !shorthand_records.is_empty()).then_some(SelectedReference {
+                    span,
+                    target,
+                    names_expression,
+                    shorthand_records,
+                })
+            })
+            .collect()
+    }
+}
+
+impl CompactBodyFacts {
+    pub fn resource_transfer(&self, site: super::ResourceTransferSite) -> Option<bool> {
+        self.resource_transfers.get(&site).copied()
+    }
+
+    #[cfg(test)]
+    fn collect(
+        program: &ArenaProgram,
+        checked: &super::CheckOutput,
+        imports: &[super::module_record::CompactImport],
+    ) -> Self {
+        Self::collect_with_inputs(program, checked, BodyInputs::cloned(checked), imports)
+    }
+
+    fn collect_with_inputs(
+        program: &ArenaProgram,
+        checked: &super::CheckOutput,
+        inputs: BodyInputs,
+        imports: &[super::module_record::CompactImport],
+    ) -> Self {
+        let arena = &program.arena;
+        let entry = BodyFactRows::project(program, checked);
+        let imported = imports.iter().map(|import| import.body_fact_rows(program)).collect::<Vec<_>>();
+        let BodyInputs {
+            mut annotations,
+            mut templates,
+            mut argument_bindings,
+            resource_transfers,
+            mut checked_control_flow,
+        } = inputs;
+        for import in imports {
+            let output = import.output();
+            annotations.extend(output.resolved_type_expressions.annotations.iter().map(|(key, value)| (*key, value.clone())));
+            templates.extend(output.resolved_type_expressions.templates.iter().map(|(key, value)| (*key, value.clone())));
+            output.argument_bindings.publish(&mut argument_bindings);
+            checked_control_flow.merge_from(&output.checked_control_flow);
+        }
+        let mut facts = Self {
+            resolved_type_expressions: super::ResolvedTypeExpressions {
+                annotations,
+                templates,
+                instantiations: FxHashMap::default(),
+            },
+            resolved_bindings: checked.resolved_bindings.clone(),
+            binding_reads: BindingReadSites::collect(program, &checked.resolved_bindings),
+            argument_bindings,
+            resource_transfers,
+            checked_control_flow,
+            ..Self::default()
+        };
+        facts.expr_types.reserve(
+            entry.expr_types.ids.len() + imported.iter().map(|rows| rows.expr_types.ids.len()).sum::<usize>(),
+        );
+        facts.publish_rows(&entry, checked);
+        let mut all_sources = entry.sources.clone();
+        for (rows, import) in imported.iter().zip(imports) {
+            facts.publish_rows(rows, import.output());
+            all_sources.extend(rows.sources.iter().copied());
+        }
+        let type_at = |span: &Span| {
+            imports
+                .iter()
+                .rev()
+                .find_map(|import| import.output().expr_types.get(span))
+                .or_else(|| checked.expr_types.get(span))
+        };
+        let references = || entry.references.iter().chain(imported.iter().flat_map(|rows| rows.references.iter()));
+        let mut record_field_types = FxHashMap::default();
+        for reference in references() {
+            for &(record, name) in &reference.shorthand_records {
+                let record_span = arena.expr_span(record);
+                if !all_sources.contains(&record_span.source_id) {
+                    continue;
                 }
+                let value_type = type_at(&reference.span).cloned().or_else(|| match type_at(&record_span) {
+                    Some(Type::Record(fields)) => fields.get(&name).cloned(),
+                    Some(Type::Map(_, value) | Type::Set(value)) => Some((**value).clone()),
+                    _ => None,
+                });
+                if let Some(value_type) = value_type {
+                    record_field_types.insert(reference.span, value_type);
+                }
+            }
+        }
+        for reference in references() {
+            if !reference.names_expression || record_field_types.contains_key(&reference.span) {
+                facts.selected_function_references.insert(
+                    reference.span,
+                    (
+                        reference.target,
+                        type_at(&reference.span)
+                            .cloned()
+                            .or_else(|| record_field_types.get(&reference.span).cloned()),
+                    ),
+                );
             }
         }
         facts
     }
 
-    fn project_expressions(
-        &mut self,
-        arena: &crate::syntax::arena::AstArena,
-        checked: &super::CheckOutput,
-        expressions: &[(Span, ExprId)],
-        selected_function_expr_spans: &mut FxHashSet<Span>,
-    ) {
-        let mut expr_index = checked.expr_types.first_key_value().map_or(0, |(span, _)| {
-            expressions.partition_point(|(candidate, _)| candidate < span)
+    /// Publish `checked`'s body facts onto the rows they name; a fact
+    /// published later for the same row wins.
+    fn publish_rows(&mut self, rows: &BodyFactRows, checked: &super::CheckOutput) {
+        fn insert<'a, Id: Copy + Eq + std::hash::Hash, K: 'a, V: Clone + 'a>(
+            target: &mut FxHashMap<Id, V>,
+            rows: &RowMatches<Id>,
+            entries: impl IntoIterator<Item = (&'a K, &'a V)>,
+        ) {
+            rows.publish(entries, |id, (_, value)| {
+                target.insert(id, (*value).clone());
+            });
+        }
+        insert(&mut self.expr_types, &rows.expr_types, &checked.expr_types);
+        insert(&mut self.requirement_targets, &rows.requirement_targets, &checked.requirement_targets);
+        self.projections.extend(rows.projections.iter().copied());
+        self.proven_nonnull_fallback_receivers.extend(rows.proven_nonnull_fallback_receivers.iter().copied());
+        self.propagating_conditions.extend(rows.propagating_conditions.iter().copied());
+        insert(&mut self.api_calls, &rows.api_calls, &checked.api_calls);
+        insert(&mut self.selected_function_calls, &rows.selected_function_calls, &checked.selected_function_calls);
+        self.statically_resolved_calls.extend(rows.statically_resolved_calls.iter().copied());
+        insert(
+            &mut self.resolved_type_expressions.instantiations,
+            &rows.instantiations,
+            &checked.resolved_type_expressions.instantiations,
+        );
+        rows.scheme_callable_calls.publish(&checked.scheme_callable_calls, |id, (site, value)| {
+            self.scheme_callable_calls.insert(crate::sema::schemes::InstantiationSite { source: id, role: site.role }, **value);
         });
-        for (&span, ty) in &checked.expr_types {
-            while expr_index < expressions.len() && expressions[expr_index].0 < span {
-                expr_index += 1;
-            }
-            while expr_index < expressions.len() && expressions[expr_index].0 == span {
-                self.expr_types.insert(expressions[expr_index].1, ty.clone());
-                expr_index += 1;
-            }
-        }
-        macro_rules! matching_ids {
-            ($span:expr) => {{
-                let span = $span;
-                let first = expressions.partition_point(|&(candidate, _)| candidate < span);
-                expressions[first..].iter().take_while(move |&&(candidate, _)| candidate == span).map(|&(_, id)| id)
-            }};
-        }
-        for (span, value) in &checked.requirement_targets {
-            for id in matching_ids!(*span) {
-                self.requirement_targets.insert(id, value.clone());
-            }
-        }
-        for span in checked.projections.keys() {
-            for id in matching_ids!(*span) {
-                self.projections.insert(id);
-            }
-        }
-        for &span in &checked.proven_nonnull_fallback_receivers {
-            for id in matching_ids!(span) {
-                self.proven_nonnull_fallback_receivers.insert(id);
+        rows.call_instantiations.publish(&checked.call_instantiations, |id, (site, value)| {
+            self.call_instantiations
+                .insert(crate::sema::schemes::InstantiationSite { source: id, role: site.role }, (*value).clone());
+        });
+        insert(&mut self.typed_callable_calls, &rows.typed_callable_calls, &checked.typed_callable_calls);
+        insert(&mut self.inferred_variants, &rows.inferred_variants, &checked.inferred_variants);
+        self.path_literals.extend(rows.path_literals.iter().copied());
+        insert(&mut self.record_constructor_fields, &rows.record_constructor_fields, &checked.record_constructor_fields);
+        insert(&mut self.error_constructors, &rows.error_constructors, &checked.error_constructors);
+        self.optional_binding_conditions.extend(rows.optional_binding_conditions.iter().copied());
+        insert(&mut self.from_end_indexes, &rows.from_end_indexes, &checked.from_end_indexes);
+        insert(&mut self.conversions, &rows.conversions, &checked.conversions);
+        insert(&mut self.resource_scopes, &rows.resource_scopes, &checked.resource_scopes);
+        insert(&mut self.inferred_variant_patterns, &rows.inferred_variant_patterns, &checked.inferred_variant_patterns);
+        insert(&mut self.text_patterns, &rows.text_patterns, &checked.text_patterns);
+        self.statement_positions.extend(rows.statement_positions.iter().copied());
+        self.optional_binding_guards.extend(rows.optional_binding_guards.iter().copied());
+        for &(statement, collect) in &rows.collect_yields {
+            match collect {
+                Some(collect) => {
+                    self.collect_yields.insert(statement, collect);
+                }
+                None => {
+                    self.collect_yields.remove(&statement);
+                }
             }
         }
-        for &span in &checked.propagating_conditions {
-            for id in matching_ids!(span) {
-                self.propagating_conditions.insert(id);
-            }
-        }
-        for (span, value) in &checked.api_calls {
-            for id in matching_ids!(*span) {
-                self.api_calls.insert(id, value.clone());
-            }
-        }
-        for (span, value) in &checked.selected_function_calls {
-            for id in matching_ids!(*span) {
-                self.selected_function_calls.insert(id, *value);
-                selected_function_expr_spans.insert(*span);
-            }
-        }
-        for &span in &checked.statically_resolved_call_spans {
-            for id in matching_ids!(span) {
-                self.statically_resolved_calls.insert(id);
-            }
-        }
-        for (span, value) in &checked.resolved_type_expressions.instantiations {
-            for id in matching_ids!(*span) {
-                if !matches!(arena.expr_kind(id), ArenaExprKind::Call { .. }) { continue; }
-                self.resolved_type_expressions.instantiations.insert(id, value.clone());
-            }
-        }
-        for (site, value) in &checked.scheme_callable_calls {
-            for id in matching_ids!(site.source) {
-                self.scheme_callable_calls.insert(crate::sema::schemes::InstantiationSite { source: id, role: site.role }, *value);
-            }
-        }
-        for (site, value) in &checked.call_instantiations {
-            for id in matching_ids!(site.source) {
-                self.call_instantiations.insert(crate::sema::schemes::InstantiationSite { source: id, role: site.role }, value.clone());
-            }
-        }
-        for (span, value) in &checked.typed_callable_calls {
-            for id in matching_ids!(*span) {
-                if !matches!(arena.expr_kind(id), ArenaExprKind::Call { .. }) { continue; }
-                self.typed_callable_calls.insert(id, value.clone());
-            }
-        }
-        for (span, value) in &checked.inferred_variants {
-            for id in matching_ids!(*span) {
-                self.inferred_variants.insert(id, value.clone());
-            }
-        }
-        for &span in &checked.path_literals {
-            for id in matching_ids!(span) {
-                if !matches!(arena.expr_kind(id), ArenaExprKind::Str(_)) { continue; }
-                self.path_literals.insert(id);
-            }
-        }
-        for (span, value) in &checked.record_constructor_fields {
-            for id in matching_ids!(*span) {
-                self.record_constructor_fields.insert(id, value.clone());
-            }
-        }
-        for (span, value) in &checked.error_constructors {
-            for id in matching_ids!(*span) {
-                self.error_constructors.insert(id, value.clone());
-            }
-        }
-        for &span in &checked.optional_binding_spans {
-            for id in matching_ids!(span) {
-                if !matches!(arena.expr_kind(id), ArenaExprKind::PatternCondition { .. }) { continue; }
-                self.optional_binding_conditions.insert(id);
-            }
-        }
-        for (span, value) in &checked.from_end_indexes {
-            for id in matching_ids!(*span) {
-                if !matches!(arena.expr_kind(id), ArenaExprKind::Index { .. }) { continue; }
-                self.from_end_indexes.insert(id, *value);
-            }
-        }
-        for (span, value) in &checked.conversions {
-            for id in matching_ids!(*span) {
-                if !matches!(arena.expr_kind(id), ArenaExprKind::Convert { .. }) { continue; }
-                self.conversions.insert(id, *value);
-            }
-        }
-        for (span, value) in &checked.resource_scopes {
-            for id in matching_ids!(*span) {
-                if !matches!(arena.expr_kind(id), ArenaExprKind::ResourceScope { .. }) { continue; }
-                self.resource_scopes.insert(id, value.clone());
-            }
-        }
+        insert(&mut self.handler_input_types, &rows.handler_input_types, &checked.handler_input_types);
     }
 }
 
@@ -602,7 +774,7 @@ impl Checker {
 
     pub(super) fn compact_declarations_with_imports(
         program: &ArenaProgram,
-        checked: super::CheckOutput,
+        mut checked: super::CheckOutput,
         imports: &[super::module_record::CompactImport],
     ) -> CompactDeclOutput {
         assert!(
@@ -610,7 +782,8 @@ impl Checker {
             "lowering needs facts for embedded implementation bodies"
         );
         program.symbol_owner().with_current(|| {
-            let bodies = CompactBodyFacts::collect(program, &checked, imports);
+            let inputs = BodyInputs::take(&mut checked);
+            let bodies = CompactBodyFacts::collect_with_inputs(program, &checked, inputs, imports);
             let mut output = checked.checked_declarations.into_compact();
             output.bodies = bodies;
             output.scheme_callables = checked.scheme_callables;

@@ -239,6 +239,7 @@ impl Checker {
                     output,
                     module_diagnostic_position,
                     suppressed_body_transfers: ResourceTransferFacts::default(),
+                    body_fact_rows: std::sync::OnceLock::new(),
                 }
             });
             let mut output = checked_entry.output.clone();
@@ -501,6 +502,7 @@ impl Checker {
             output,
             module_diagnostic_position: 0,
             suppressed_body_transfers,
+            body_fact_rows: std::sync::OnceLock::new(),
         }
     }
 
@@ -512,6 +514,7 @@ impl Checker {
                 output: CheckOutput { diagnostics, ..CheckOutput::default() },
                 module_diagnostic_position: 0,
                 suppressed_body_transfers: ResourceTransferFacts::default(),
+                body_fact_rows: std::sync::OnceLock::new(),
             },
             FileInferenceFailure::StreamOrigin(owner) => {
                 let diagnostic = crate::diagnostic::Diagnostic::error("stream return provenance exceeds its checked projection boundary")
@@ -522,6 +525,7 @@ impl Checker {
                     output: CheckOutput { diagnostics: vec![diagnostic], ..CheckOutput::default() },
                     module_diagnostic_position: 0,
                     suppressed_body_transfers: ResourceTransferFacts::default(),
+                    body_fact_rows: std::sync::OnceLock::new(),
                 };
             }
         };
@@ -543,6 +547,7 @@ impl Checker {
             output: CheckOutput { diagnostics: vec![diagnostic], ..CheckOutput::default() },
             module_diagnostic_position: 0,
             suppressed_body_transfers: ResourceTransferFacts::default(),
+            body_fact_rows: std::sync::OnceLock::new(),
         }
     }
 
