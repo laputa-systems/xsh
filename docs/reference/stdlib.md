@@ -228,6 +228,7 @@ Digest calculation and checksum verification.
 - `hash.crc32c(data: Bytes) -> Int` — Calculates a CRC checksum for bytes.
 - `hash.digest_file(path: Path, algorithm: Str, length: Int = default) -> Result[Digest, Error]` — Calculates a digest using bounded file or remaining stdin reads.
 - `hash.digest_stdin(algorithm: Str, length: Int = default) -> Result[Digest, Error]` — Calculates a digest using bounded file or remaining stdin reads.
+- `hash.digest_stream(chunks: Stream[Bytes], algorithm: Str, length: Int = default) -> Result[Digest, Error]` — Calculates a digest over every chunk of a byte stream.
 - `hash.md5(data: Bytes) -> Digest (+1 overloads)` — Calculates a digest from bytes or a file path.
 - `hash.parse_check_line(line: Str) -> Result[{binary: Bool, hex: Str, path: Str}, Error]` — Parses one checksum-file verification line.
 - `hash.sha1(data: Bytes) -> Digest (+1 overloads)` — Calculates a digest from bytes or a file path.
@@ -802,6 +803,7 @@ YAML 1.2 decoding, encoding, and files.
 - `FsRoot.mkdir(path: RelPath, mode: Int = default, parents: Bool = default) -> Result[Unit, Error]` — Mutates a path below a rooted filesystem capability.
 - `FsRoot.open_root(path: RelPath) -> Result[FsRoot, Error]` — Creates or accesses a rooted filesystem capability.
 - `FsRoot.read_bytes(path: RelPath) -> Result[Bytes, Error]` — Reads bytes or UTF-8 text below a rooted filesystem capability.
+- `FsRoot.read_chunks(path: RelPath) -> Result[Stream[Bytes], Error]` — Streams one regular file below a rooted filesystem capability in bounded byte chunks.
 - `FsRoot.read_regular(path: RelPath, max_bytes: Int = default) -> Result[{data: Bytes, dev: Int, gid: Int, ino: Int, kind: Str, mode: Int, nlink: Int, size: Int, uid: Int}, Error]` — Reads a bounded snapshot of one regular file below a rooted filesystem capability.
 - `FsRoot.read_result(path: RelPath, max_bytes: Int = default) -> Result[{data: Bytes?, errno: Int?, error_kind: Str?, state: Str, truncated: Bool}, Error]` — Reads a bounded byte snapshot below a rooted filesystem capability.
 - `FsRoot.read_text(path: RelPath) -> Result[Str, Error]` — Reads bytes or UTF-8 text below a rooted filesystem capability.

@@ -5167,6 +5167,7 @@ impl Evaluator {
             }
             callable; RuntimeOp::FsRootReadResult if values.len() == 2 || values.len() == 3 => return self.eval_lowered_fs_root_read_result_values(values, span),
             callable; RuntimeOp::FsRootReadRegular if values.len() == 2 || values.len() == 3 => return self.eval_lowered_fs_root_read_regular_values(values, span),
+            callable; RuntimeOp::FsRootReadChunks if values.len() == 2 => return self.eval_lowered_fs_root_read_chunks_values(values, span),
             callable; RuntimeOp::FsRootFilesystemStats if values.len() == 2 => {
                 let path = lowered_path_arg(
                     values.get(1).cloned().expect("checked value length"),
@@ -5772,6 +5773,7 @@ impl Evaluator {
                 let length = lowered_int_arg_or(values.get(1).cloned(), 0, "hash.digest_stdin", span)?;
                 lowered_runtime_result(hash_module::named_digest_reader(&algorithm, length, &mut std::io::stdin().lock(), span).map(Value::digest), span)?
             }
+            callable; RuntimeOp::HashDigestStream if (2..=3).contains(&values.len()) => return self.eval_lowered_hash_digest_stream_values(values, span),
             callable; RuntimeOp::HashChecksum if values.len() == 2 => {
                 let algorithm = lowered_str_arg_owned(values.get(1).cloned(), "", "hash.checksum", span)?;
                 let path = lowered_path_arg(values.remove(0), "hash.checksum", span)?;

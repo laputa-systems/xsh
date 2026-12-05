@@ -632,6 +632,52 @@ pub(crate) fn rooted_read(root: &Root, path: &Path, span: Span) -> Result<Vec<u8
     Ok(bytes)
 }
 
+const ROOT_CHUNK_BYTES: usize = 64 * 1024;
+
+pub(crate) fn rooted_read_chunks(
+    root: &Root,
+    path: &Path,
+    span: Span,
+) -> Result<StreamValue, RuntimeError> {
+    let file = root
+        .open_with(path, RootOpenOptions::new().read(true).non_blocking(true))
+        .map_err(|error| RuntimeError::host("fs-root-read", &error).with_span(span))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| RuntimeError::host("fs-root-read", &error).with_span(span))?;
+    if !metadata.is_file() {
+        return Err(RuntimeError::new(
+            "not-regular-file",
+            "FsRoot.read_chunks path must name a regular file",
+        )
+        .with_span(span));
+    }
+    Ok(StreamValue::from_live("FsRoot.read_chunks", RootFileChunks { file }))
+}
+
+struct RootFileChunks {
+    file: std::fs::File,
+}
+
+impl LiveStream for RootFileChunks {
+    fn next(&mut self, span: Span) -> Result<Option<Value>, RuntimeError> {
+        let mut chunk = vec![0; ROOT_CHUNK_BYTES];
+        loop {
+            match self.file.read(&mut chunk) {
+                Ok(0) => return Ok(None),
+                Ok(count) => {
+                    chunk.truncate(count);
+                    return Ok(Some(Value::Bytes(chunk)));
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) => {
+                    return Err(RuntimeError::host("fs-root-read", &error).with_span(span));
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn rooted_write(
     root: &Root,
     path: &Path,

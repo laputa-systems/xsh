@@ -1143,6 +1143,13 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     RuntimeOp::FsRootReadRegular,
                 ),
                 method(
+                    "read_chunks",
+                    vec![param("path", Type::RelPath)],
+                    result(Type::Stream(Box::new(Type::Bytes))),
+                    false,
+                    RuntimeOp::FsRootReadChunks,
+                ),
+                method(
                     "filesystem_stats",
                     vec![param("path", Type::RelPath)],
                     result(fs_root_filesystem_stats_type()),

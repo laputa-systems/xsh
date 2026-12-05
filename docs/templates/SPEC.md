@@ -6018,6 +6018,23 @@ Contracts worth knowing without consulting the reference:
   the kernel will not open, such as a socket. Unlike `read_result`,
   `read_regular` never reports a bounded prefix: an oversized file is a
   failure, not a truncated success.
+  `FsRoot.read_chunks(path)` returns a `Stream[Bytes]` over one regular file.
+  The path resolves beneath the root as for `read_bytes`, and is opened
+  without waiting for a peer; an opened entry that is not a regular file fails
+  with kind `not-regular-file` before any chunk exists. Each pull reads at most
+  64 KiB from that same descriptor, so memory does not follow file length. A
+  read failure fails the pull with kind `fs-root-read` and the kernel's errno.
+- `hash.digest_stream(chunks, algorithm, length:)` hashes every `Bytes` item
+  of a stream in order, with the algorithms and lengths of `hash.digest_file`.
+  It returns a `Digest` only after the stream reports its end. A failed pull,
+  including a producer's own failure, is returned as the `Err` with its kind
+  and errno, so no digest exists for incomplete input; an invalid algorithm
+  or length is returned before any pull. On every error the stream is closed
+  undrained, which runs its producer's defers. Hashing a confined file
+  without materializing it is
+  `hash.digest_stream(root.read_chunks(rel)?, "sha256")`, and a `stream`
+  producer that yields headers and delegates `yield @root.read_chunks(rel)?`
+  hashes headers and file bodies as one input without a scratch copy.
   `FsRoot.rename(from:, to:, replace:)` renames beneath one root and refuses an
   existing destination unless `replace: true`; `FsRoot.fsync(path)` flushes a
   regular file or directory and refuses a symlink or special file;

@@ -2188,6 +2188,11 @@ fn hash_module() -> ModuleSig {
                 result(Type::Digest), false, RuntimeOp::HashDigestStdin),
         ),
         (
+            "digest_stream",
+            sig(vec![param("chunks", Type::Stream(Box::new(Type::Bytes))), param("algorithm", Type::Str), default_param("length", Type::Int)],
+                result(Type::Digest), false, RuntimeOp::HashDigestStream),
+        ),
+        (
             "checksum",
             sig(vec![param("path", Type::Path), param("algorithm", Type::Str)],
                 result(checksum_type.clone()), false, RuntimeOp::HashChecksum),

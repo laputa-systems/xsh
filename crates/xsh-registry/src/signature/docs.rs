@@ -462,6 +462,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Algorithms are md5, sha1, sha224, sha256, sha384, sha512, blake2b, sha3, shake128, shake256, sm3, and blake3. length is in bits: BLAKE2b defaults to 512 and accepts multiples of 8 from 8 through 512; SHA3 accepts 224, 256, 384, or 512; SHAKE defaults to 256/512 for SHAKE128/SHAKE256 and accepts positive lengths; SM3 is fixed at 256; BLAKE3 defaults to 256 and accepts positive multiples of 8. A zero length selects an algorithm default where one exists. Reads use at most 64 KiB of input buffering. Invalid algorithms, lengths and I/O errors return explicit errors.",
             &["hash", "digest", "streaming"],
         )),
+        ("hash", "digest_stream") => Some((
+            "Calculates a digest over every chunk of a byte stream.",
+            "Algorithms and length are those of digest_file. Chunks are hashed in order as they are pulled, one at a time, so memory does not grow with the input. A Digest is returned only after the stream reports its end: if pulling a chunk fails, that failure is returned as the Err with its kind and errno and no digest exists. Invalid algorithms and lengths are explicit errors. On any error the stream is closed without being drained, which runs its producer's defers.",
+            &["hash", "digest", "streaming"],
+        )),
         ("hash", "sha256" | "sha512" | "sha1" | "md5") => Some((
             "Calculates a digest from bytes or a file path.",
             "Hash bytes at the content boundary; format the digest only for storage, display, or comparison.",
@@ -2009,6 +2014,13 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             summary: "Extracts an archive into a destination below a retained filesystem root.",
             contract: "Staging, per-entry publication and rollback all resolve beneath the root's descriptor, so replacing the root path or an ancestor after the root is opened cannot redirect a write. The destination is a RelPath whose ancestors and final component may not be symbolic links; missing directories are created and removed again if extraction fails. Policy, limits and errors are those of archive.extract.",
             tags: &["archive", "extraction", "rooted"],
+        });
+    }
+    if receiver == "FsRoot" && method == "read_chunks" {
+        return Some(DocRow {
+            summary: "Streams one regular file below a rooted filesystem capability in bounded byte chunks.",
+            contract: "The path resolves beneath the root as read_bytes does, so absolute paths and escapes through `..` or symbolic links are refused, and it is opened without waiting for a peer. An opened entry that is not a regular file fails with kind not-regular-file before any chunk is produced. Each pull reads at most 64 KiB from that one descriptor and the stream ends at end of file; a host read failure ends the stream with kind fs-root-read and the kernel's errno. Pass the stream to hash.digest_stream to hash a confined file without materializing it.",
+            tags: &["filesystem", "rooted", "read", "stream", "bounded"],
         });
     }
     if receiver == "FsRoot" && method == "command" {
