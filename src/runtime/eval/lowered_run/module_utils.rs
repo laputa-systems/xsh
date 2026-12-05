@@ -923,8 +923,8 @@ mod tests {
         let identity = crate::runtime::eval::RuntimeBindingIdentity {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
-        evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
-            value: LoweredValue::Int(1), mutable: false, identity: Some(identity),
+        evaluator.publish_binding_identity(&identity, crate::runtime::eval::Binding {
+            value: LoweredValue::Int(1), mutable: false,
         });
         evaluator.retain_runtime_error_callable_owners(&program, &mut error, Span::at(source_id, 0)).unwrap();
         assert!(error.resource_reachable_values().any(|value| matches!(value, Value::Callable(callable) if callable.has_binding_lease_state())));
@@ -968,8 +968,8 @@ mod tests {
         let identity = crate::runtime::eval::RuntimeBindingIdentity {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
-        evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
-            value, mutable: false, identity: Some(identity),
+        evaluator.publish_binding_identity(&identity, crate::runtime::eval::Binding {
+            value, mutable: false,
         });
         drop(program);
         evaluator.prune_binding_values();
@@ -1006,8 +1006,8 @@ mod tests {
             let identity = crate::runtime::eval::RuntimeBindingIdentity {
                 namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
             };
-            evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
-                value, mutable: false, identity: Some(identity),
+            evaluator.publish_binding_identity(&identity, crate::runtime::eval::Binding {
+                value, mutable: false,
             });
         }
         evaluator.prune_binding_values();
@@ -1040,8 +1040,8 @@ mod tests {
         let identity = crate::runtime::eval::RuntimeBindingIdentity {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
-        evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
-            value: lowered_value_from_runtime_any(&external).unwrap(), mutable: false, identity: Some(identity),
+        evaluator.publish_binding_identity(&identity, crate::runtime::eval::Binding {
+            value: lowered_value_from_runtime_any(&external).unwrap(), mutable: false,
         });
         evaluator.prune_binding_values();
         assert!(evaluator.binding_values.keys().any(|identity| identity.namespace == namespace), "the external shared record retains its callback");
@@ -1072,8 +1072,8 @@ mod tests {
         let identity = crate::runtime::eval::RuntimeBindingIdentity {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
-        evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
-            value: lowered_value_from_runtime_any(&external).unwrap(), mutable: false, identity: Some(identity),
+        evaluator.publish_binding_identity(&identity, crate::runtime::eval::Binding {
+            value: lowered_value_from_runtime_any(&external).unwrap(), mutable: false,
         });
         evaluator.prune_binding_values();
         assert!(evaluator.binding_values.keys().any(|identity| identity.namespace == namespace), "the external stream retains its buffered callback");
@@ -1108,8 +1108,8 @@ mod tests {
         let identity = crate::runtime::eval::RuntimeBindingIdentity {
             namespace, name: Arc::from("stored"), source: Arc::from(""), start: 0, len: 0, owner: None,
         };
-        evaluator.publish_binding_identity(&crate::runtime::eval::Binding {
-            value: lowered_value_from_runtime_any(&stream).unwrap(), mutable: false, identity: Some(identity),
+        evaluator.publish_binding_identity(&identity, crate::runtime::eval::Binding {
+            value: lowered_value_from_runtime_any(&stream).unwrap(), mutable: false,
         });
         drop(program);
         evaluator.prune_binding_values();

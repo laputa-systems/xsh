@@ -48126,6 +48126,7 @@ assert by_index(true) == true
                     evaluator.force_frames = force_frames;
                     evaluator.indexed_program = Some(Arc::clone(&executable));
                     for step in 0..=use_step { evaluator.eval_indexed_driver_step(step, Span::at(executable.store.source_id, 0)).unwrap().unwrap(); }
+                    let identity = evaluator.scopes.iter().rev().find_map(|scope| scope.get(&library_name)).cloned().unwrap();
                     let mut binding = evaluator.lookup(library_name).unwrap().into_owned();
                     let crate::runtime::eval::LoweredValue::Module(exports) = &mut binding.value else { panic!("actual imported module exists before host replacement") };
                     assert!(matches!(exports.get("identity"), Some(crate::runtime::eval::LoweredValue::Callable(callable)) if callable.instance().is_none()));
@@ -48133,7 +48134,7 @@ assert by_index(true) == true
                         program: owner, function: crate::runtime::eval::LoweredFunctionKey::Qualified(prepared_function), kind: CallableKind::Pure, state, binding_lease: None, declaration: None,
                     }));
                     Arc::make_mut(exports).insert(Arc::from("identity"), crate::runtime::eval::LoweredValue::Callable(callable));
-                    evaluator.define(library_name, binding);
+                    evaluator.define(library_name, identity, binding);
                     let failure = (use_step + 1..executable.driver_step_count().unwrap()).find_map(|step| {
                         evaluator.eval_indexed_driver_step(step, Span::at(executable.store.source_id, 0)).unwrap().err()
                     }).unwrap_or_else(|| panic!("owned relationship publication must reject: {expected}"));

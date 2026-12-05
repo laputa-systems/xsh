@@ -1448,7 +1448,7 @@ pub(super) struct CachedModule {
 
 struct ModuleTopLevelValues {
     exports: RecordMap,
-    visible_bindings: Vec<(Name, super::Binding)>,
+    visible_bindings: Vec<(Name, super::RuntimeBindingIdentity)>,
     lexical_bindings: Arc<FxHashMap<super::RuntimeBindingIdentity, super::Binding>>,
     binding_graph_edges: Arc<FxHashMap<super::RuntimeBindingIdentity, Vec<u64>>>,
     dynamic_functions: Arc<FxHashMap<QualifiedName, super::DynamicFunction>>,
@@ -7906,15 +7906,17 @@ impl Evaluator {
             .map(|(identity, binding)| (identity.clone(), binding.clone())));
         self.binding_graph_edges = Arc::clone(&values.binding_graph_edges);
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
-        for (name, binding) in values.visible_bindings {
+        for (name, identity) in values.visible_bindings {
             if self
                 .lookup(name)
                 .is_some_and(|binding| matches!(binding.value, LoweredValue::Module(_)))
             {
-                self.publish_binding_identity(&binding);
                 continue;
             }
-            self.define(name, binding);
+            self.scopes
+                .last_mut()
+                .expect("evaluator has a scope")
+                .insert(name, identity);
         }
         let child_exports = values.exports;
 
@@ -8200,7 +8202,7 @@ impl Evaluator {
             .map(|scope| {
                 scope
                     .iter()
-                    .map(|(name, binding)| (*name, binding.clone()))
+                    .map(|(name, identity)| (*name, identity.clone()))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();

@@ -612,7 +612,6 @@ pub struct Propagation {
 struct Binding {
     value: LoweredValue,
     mutable: bool,
-    identity: Option<RuntimeBindingIdentity>,
 }
 
 #[derive(Debug)]
@@ -633,7 +632,7 @@ impl ScriptArguments {
             LoweredValue::SharedList(Arc::new(words))
         };
         Self {
-            binding: Binding { value, mutable: false, identity: None },
+            binding: Binding { value, mutable: false },
             all_text: std::sync::OnceLock::new(),
             all_bytes: std::sync::OnceLock::new(),
         }
@@ -801,7 +800,7 @@ struct RegisteredSignalHook {
     pre_cancel: DurationValue,
     indexed_body: RegisteredIndexedSignalBody,
     lowered_slots: Vec<LoweredTopLevelSlot>,
-    scope: FxHashMap<Name, Binding>,
+    scope: FxHashMap<Name, RuntimeBindingIdentity>,
     script_arguments: Arc<ScriptArguments>,
     binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
     binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
@@ -3473,7 +3472,7 @@ pub struct Evaluator {
     command_name: String,
     script_operand: Option<Arc<str>>,
     exe_path: String,
-    scopes: Vec<FxHashMap<Name, Binding>>,
+    scopes: Vec<FxHashMap<Name, RuntimeBindingIdentity>>,
     script_arguments: Arc<ScriptArguments>,
     binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
     binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
@@ -3723,7 +3722,7 @@ struct LoweredSharedState {
     command_name: String,
     script_operand: Option<Arc<str>>,
     exe_path: String,
-    scopes: Vec<FxHashMap<Name, Binding>>,
+    scopes: Vec<FxHashMap<Name, RuntimeBindingIdentity>>,
     script_arguments: Arc<ScriptArguments>,
     binding_values: Arc<FxHashMap<RuntimeBindingIdentity, Binding>>,
     binding_graph_edges: Arc<FxHashMap<RuntimeBindingIdentity, Vec<u64>>>,
@@ -7313,44 +7312,31 @@ impl Evaluator {
 
     fn lookup<N: Into<Name>>(&self, name: N) -> Option<std::borrow::Cow<'_, Binding>> {
         let name = name.into();
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(&name))
-            .or_else(|| (name == Name::intern("args")).then_some(&self.script_arguments.binding)).map(|binding| {
-                if binding.identity.as_ref().is_none_or(|identity| !self.binding_graph_edges.contains_key(identity)) {
-                    return std::borrow::Cow::Borrowed(binding);
-                }
-                let mut binding = binding.clone();
-                self.promote_lowered_binding_value(&mut binding.value);
-                std::borrow::Cow::Owned(binding)
-            })
+        match self.scopes.iter().rev().find_map(|scope| scope.get(&name)) {
+            Some(identity) => self.binding_by_identity(identity),
+            None => (name == Name::intern("args"))
+                .then_some(std::borrow::Cow::Borrowed(&self.script_arguments.binding)),
+        }
     }
 
-    fn define<N: Into<Name>>(&mut self, name: N, mut binding: Binding) {
-        self.publish_binding_identity(&binding);
-        if let Some(identity) = &binding.identity
-            && let Some(stored) = self.binding_values.get(identity)
-        { binding.value = stored.value.clone(); }
+    fn define<N: Into<Name>>(&mut self, name: N, identity: RuntimeBindingIdentity, binding: Binding) {
+        self.publish_binding_identity(&identity, binding);
         self.scopes
             .last_mut()
             .expect("evaluator has a scope")
-            .insert(name.into(), binding);
+            .insert(name.into(), identity);
     }
 
-    fn publish_binding_identity(&mut self, binding: &Binding) {
-        if let Some(identity) = binding.identity.clone() {
-            let value = self.internalize_stored_binding(&identity, binding.value.clone());
-            self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
-            Arc::make_mut(&mut self.binding_values).insert(
-                identity,
-                Binding {
-                    value,
-                    mutable: binding.mutable,
-                    identity: None,
-                },
-            );
-        }
+    fn publish_binding_identity(&mut self, identity: &RuntimeBindingIdentity, binding: Binding) {
+        let value = self.internalize_stored_binding(identity, binding.value);
+        self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
+        Arc::make_mut(&mut self.binding_values).insert(
+            identity.clone(),
+            Binding {
+                value,
+                mutable: binding.mutable,
+            },
+        );
     }
 
     fn internalize_stored_binding(&mut self, identity: &RuntimeBindingIdentity, value: LoweredValue) -> LoweredValue {
@@ -7460,9 +7446,9 @@ impl Evaluator {
         for identity in identities { if let Some(binding) = bindings.remove(&identity) { removed.push(binding); } }
         let mut removed_scope_binding = false;
         for scope in &mut self.scopes {
-            let names: Vec<_> = scope.iter().filter_map(|(&name, binding)|
-                binding.identity.as_ref().is_some_and(|identity| dead.contains(&identity.namespace)).then_some(name)).collect();
-            for name in names { if let Some(binding) = scope.remove(&name) { removed.push(binding); removed_scope_binding = true; } }
+            let len = scope.len();
+            scope.retain(|_, identity| !dead.contains(&identity.namespace));
+            removed_scope_binding |= scope.len() != len;
         }
         if removed_scope_binding { self.scope_write_revision = self.scope_write_revision.wrapping_add(1); }
         if !self.binding_graph_edges.is_empty() {
@@ -7517,7 +7503,6 @@ impl Evaluator {
             && binding.mutable
         {
             binding.value = value;
-            Self::mirror_binding_value(&mut self.scopes, identity, &binding.value);
             self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
             return Ok(());
         }
@@ -7542,23 +7527,8 @@ impl Evaluator {
             .get_mut(identity)
             .expect("binding existence checked");
         binding.value = stored;
-        Self::mirror_binding_value(&mut self.scopes, identity, &binding.value);
         self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
         Ok(())
-    }
-
-    fn mirror_binding_value(
-        scopes: &mut [FxHashMap<Name, Binding>],
-        identity: &RuntimeBindingIdentity,
-        value: &LoweredValue,
-    ) {
-        for scope in scopes {
-            for scoped in scope.values_mut() {
-                if scoped.identity.as_ref() == Some(identity) {
-                    scoped.value = value.clone();
-                }
-            }
-        }
     }
 
     fn current_scope_id(&self) -> u64 {
@@ -9964,7 +9934,7 @@ mod capture_transfer_tests {
         let value: Arc<str> = Arc::from("retained binding");
         let weak = Arc::downgrade(&value);
         let identity = RuntimeBindingIdentity { namespace, name: Arc::from("binding"), source: Arc::from(""), start: 0, len: 0, owner: None };
-        Arc::make_mut(&mut evaluator.binding_values).insert(identity, Binding { value: LoweredValue::Str(value), mutable: false, identity: None });
+        Arc::make_mut(&mut evaluator.binding_values).insert(identity, Binding { value: LoweredValue::Str(value), mutable: false });
         evaluator.prune_binding_values();
         assert!(weak.upgrade().is_some());
         drop(lease);

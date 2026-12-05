@@ -147,9 +147,11 @@ impl Evaluator {
                             .map_err(|error| indexed_error(error, span))?;
                         let mut modules_before = Vec::new();
                         if let Some(scope) = self.scopes.last() {
-                            for (&name, binding) in scope {
-                                if matches!(binding.value, LoweredValue::Module(_)) {
-                                    modules_before.push((name, binding.value.clone(), binding.identity.clone()));
+                            for (&name, identity) in scope {
+                                if let Some(binding) = self.binding_values.get(identity)
+                                    && matches!(binding.value, LoweredValue::Module(_))
+                                {
+                                    modules_before.push((name, binding.value.clone(), identity.clone()));
                                 }
                             }
                         }
@@ -175,10 +177,10 @@ impl Evaluator {
                             {
                                 self.define(
                                     *name,
+                                    identity.clone(),
                                     Binding {
                                         value: module.clone(),
                                         mutable: false,
-                                        identity: identity.clone(),
                                     },
                                 );
                             }
@@ -186,9 +188,11 @@ impl Evaluator {
                     }
                     let mut modules_protected = Vec::new();
                     if let Some(scope) = self.scopes.last() {
-                        for (&name, binding) in scope {
-                            if matches!(binding.value, LoweredValue::Module(_)) {
-                                modules_protected.push((name, binding.value.clone(), binding.identity.clone()));
+                        for (&name, identity) in scope {
+                            if let Some(binding) = self.binding_values.get(identity)
+                                && matches!(binding.value, LoweredValue::Module(_))
+                            {
+                                modules_protected.push((name, binding.value.clone(), identity.clone()));
                             }
                         }
                     }
@@ -243,24 +247,25 @@ impl Evaluator {
                         {
                             self.define(
                                 name,
+                                identity,
                                 Binding {
                                     value: module,
                                     mutable: false,
-                                    identity,
                                 },
                             );
                         }
                     }
                     let module = Value::Module(RecordMap::from_name_values(record_fields));
+                    let identity = view
+                        .writer_identity(import_name, None)
+                        .map_err(|error| indexed_error(error, span))?;
                     self.define(
                         import_name,
+                        identity,
                         Binding {
                             value: lowered_value_from_runtime_any(&module)
                                 .expect("module export values are lowerable"),
                             mutable: false,
-                            identity: Some(view
-                                .writer_identity(import_name, None)
-                                .map_err(|error| indexed_error(error, span))?),
                         },
                     );
                     Flow::Continue(Value::Unit)
@@ -318,16 +323,10 @@ impl Evaluator {
                     {
                         value = LoweredValue::Map(Arc::default());
                     }
-                    self.define(
-                        target,
-                        Binding {
-                            value,
-                            mutable,
-                            identity: Some(view
-                                .writer_identity(target, None)
-                                .map_err(|error| indexed_error(error, call_span))?),
-                        },
-                    );
+                    let identity = view
+                        .writer_identity(target, None)
+                        .map_err(|error| indexed_error(error, call_span))?;
+                    self.define(target, identity, Binding { value, mutable });
                     Flow::Continue(Value::Unit)
                 }
                 DriverPayloadView::Assign {
@@ -383,14 +382,15 @@ impl Evaluator {
                     bind_lowered_comp_target(&target, source, &mut slots, span)?;
                     for field in fields.by_ref() {
                         let (name, slot) = field.map_err(|error| indexed_error(error, call_span))?;
+                        let identity = view
+                            .writer_identity(name, Some(slot))
+                            .map_err(|error| indexed_error(error, call_span))?;
                         self.define(
                             name,
+                            identity,
                             Binding {
                                 value: slots[slot].clone(),
                                 mutable,
-                                identity: Some(view
-                                    .writer_identity(name, Some(slot))
-                                    .map_err(|error| indexed_error(error, call_span))?),
                             },
                         );
                     }
