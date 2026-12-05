@@ -60,9 +60,9 @@ fn xsh(script: &Path, args: &[&str], cache: Option<&Path>) -> Output {
 }
 
 fn assert_same_run(label: &str, expected: &Output, actual: &Output) {
-    assert_eq!(actual.status.code(), expected.status.code(), "{label}: exit status");
-    assert_eq!(String::from_utf8_lossy(&actual.stdout), String::from_utf8_lossy(&expected.stdout), "{label}: stdout");
-    assert_eq!(String::from_utf8_lossy(&actual.stderr), String::from_utf8_lossy(&expected.stderr), "{label}: stderr");
+    assert_eq!(actual.status, expected.status, "{label}: exit status");
+    assert_eq!(actual.stdout, expected.stdout, "{label}: stdout");
+    assert_eq!(actual.stderr, expected.stderr, "{label}: stderr");
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -190,7 +190,10 @@ fn prepared_cache_rebuilds_after_a_module_edit() {
     let greet = fixture.script("greet.xsh", "use helper\nprint (helper.value())\n");
     let cache = fixture.cache("edit");
     let before = assert_cached_runs_match("before edit", &greet, &[], &cache);
-    std::fs::write(fixture.root.path().join("helper.xsh"), HELPER.replace("{ 1 }", "{ 2 }")).expect("edit helper module");
+    let helper = fixture.root.path().join("helper.xsh");
+    let modified = std::fs::metadata(&helper).unwrap().modified().unwrap();
+    std::fs::write(&helper, HELPER.replace("{ 1 }", "{ 2 }")).expect("edit helper module");
+    std::fs::File::open(&helper).unwrap().set_modified(modified).unwrap();
     let edited = xsh(&greet, &[], Some(&cache));
     assert_same_run("after edit", &xsh(&greet, &[], None), &edited);
     assert_eq!(edited.stdout, b"2\n");
@@ -276,7 +279,10 @@ fn prepared_cache_rebuilds_damaged_entries() {
     let cache = fixture.cache("damage");
     let expected = xsh(&greet, &["x"], None);
     let stored = assert_cached_runs_match("undamaged", &greet, &["x"], &cache);
-    let [(name, original)] = stored.into_iter().collect::<Vec<_>>().try_into().expect("one whole-entry image");
+    assert_eq!(stored.len(), 2);
+    let manifest = stored.keys().find(|name| name.ends_with(".manifest.xshprep")).expect("missing entry manifest").clone();
+    assert_damaged_entry_rebuilds(&cache, &manifest, &stored[&manifest], &expected, || xsh(&greet, &["x"], Some(&cache)));
+    let (name, original) = stored.into_iter().find(|(name, _)| name.ends_with(".whole.xshprep")).expect("missing whole-entry image");
     let path = cache.join(&name);
     assert_damaged_entry_rebuilds(&cache, &name, &original, &expected, || xsh(&greet, &["x"], Some(&cache)));
 
@@ -289,6 +295,7 @@ fn prepared_cache_rebuilds_damaged_entries() {
 
     std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o770)).expect("share cache directory");
     std::fs::remove_file(&path).expect("remove entry");
+    std::fs::remove_file(cache.join(manifest)).expect("remove manifest");
     assert_same_run("shared directory", &expected, &xsh(&greet, &["x"], Some(&cache)));
     assert!(stored_entries(&cache).is_empty(), "a group-writable cache directory received an entry");
     std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).expect("restore cache directory");
@@ -503,8 +510,10 @@ fn prepared_cache_refuses_writable_and_linked_entries() {
     let expected = xsh(&greet, &[], None);
     let cache = fixture.cache("entries");
     let stored = assert_cached_runs_match("private", &greet, &[], &cache);
-    let [(name, original)] = stored.into_iter().collect::<Vec<_>>().try_into().expect("one whole-entry image");
-    assert_writable_and_linked_image_rebuilds(&cache.join(name), &original, fixture.root.path(), &expected, || xsh(&greet, &[], Some(&cache)));
+    for tag in [".whole.xshprep", ".manifest.xshprep"] {
+        let (name, original) = stored.iter().find(|(name, _)| name.ends_with(tag)).unwrap();
+        assert_writable_and_linked_image_rebuilds(&cache.join(name), original, fixture.root.path(), &expected, || xsh(&greet, &[], Some(&cache)));
+    }
 }
 
 fn assert_writable_and_linked_image_rebuilds(
@@ -523,7 +532,7 @@ fn assert_writable_and_linked_image_rebuilds(
         assert_eq!(rebuilt.permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::read(path).expect("read rebuilt entry"), original.bytes);
     }
-    let outside = outside_cache.join("outside.xshprep");
+    let outside = outside_cache.join(path.file_name().unwrap());
     std::fs::hard_link(path, &outside).expect("link entry");
     assert_same_run("linked entry", expected, &run());
     let rebuilt = std::fs::metadata(path).expect("stat rebuilt entry");
@@ -556,6 +565,8 @@ fn prepared_cache_evicts_only_names_it_generates() {
     let temporary = format!(".{key}.whole{ENTRY_SUFFIX}.42.7.tmp");
     let entry = format!("{key}.cli{ENTRY_SUFFIX}");
     let memo = format!("{key}{EXECUTABLE_SUFFIX}");
+    let manifest = format!("{key}.manifest{ENTRY_SUFFIX}");
+    sparse(&manifest, 300, 1_500);
     sparse(&temporary, 300, 2_000);
     sparse(&entry, 300, 3_000);
     sparse(&memo, 300, 4_000);
@@ -564,9 +575,9 @@ fn prepared_cache_evicts_only_names_it_generates() {
     for name in foreign {
         assert!(names.iter().any(|kept| kept == name), "eviction removed the foreign file {name}");
     }
-    assert!(!names.contains(&temporary) && !names.contains(&entry), "the oldest generated files were kept: {names:?}");
+    assert!(!names.contains(&manifest) && !names.contains(&temporary) && !names.contains(&entry), "the oldest generated files were kept: {names:?}");
     assert!(names.contains(&memo), "eviction went past the limit: {names:?}");
-    assert_eq!(names.iter().filter(|name| name.ends_with(ENTRY_SUFFIX) && name.len() > 64 && **name != entry).count(), 2, "{names:?}");
+    assert_eq!(names.iter().filter(|name| name.ends_with(ENTRY_SUFFIX) && name.len() > 64 && **name != entry).count(), 4, "{names:?}");
 }
 
 fn module_images(cache: &Path) -> BTreeMap<String, StoredEntry> {
@@ -777,4 +788,133 @@ fn prepared_cache_falls_back_from_module_images_the_verifier_refuses() {
     let rebuilt = module_images(&cache).remove(&name).expect("rebuilt module image");
     assert_ne!(rebuilt.inode, forged_inode, "the refused module image was not replaced");
     assert_eq!(rebuilt.bytes, original.bytes, "the rebuilt module image differs from the original");
+}
+
+#[test]
+fn prepared_cache_validates_manifest_resolution_before_reuse() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let entry_dir = root.join("bin");
+    let first = root.join("work-a");
+    let second = root.join("work-b");
+    let far = root.join("far");
+    for dir in [&entry_dir, &first, &second, &far] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let script = entry_dir.join("main.xsh");
+    std::fs::write(&script, "use shared\nprint (shared.value())\n").unwrap();
+    let far_module = far.join("shared.xsh");
+    std::fs::write(&far_module, HELPER).unwrap();
+    for dir in [&first, &second] {
+        std::os::unix::fs::symlink(&far, dir.join("lib")).unwrap();
+    }
+    let cache = fixture.cache("manifest");
+    let run = |label, entry: &Path, cwd: &Path, roots: &str, want: Option<&[u8]>, store| {
+        let start = stored_entries(&cache);
+        let invoke = |policy: &Path| Command::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+            .arg(entry).current_dir(cwd).env("XSH_MODULE_PATH", roots).env(CACHE_ENV, policy).output().unwrap();
+        let fresh = invoke(Path::new("off"));
+        match want {
+            Some(stdout) => {
+                assert!(fresh.status.success(), "{label}: {}", String::from_utf8_lossy(&fresh.stderr));
+                assert_eq!(fresh.stdout, stdout, "{label}");
+            }
+            None => {
+                assert_eq!(fresh.status.code(), Some(2), "{label}");
+                assert!(!fresh.stderr.is_empty(), "{label}");
+            }
+        }
+        assert_same_run(label, &fresh, &invoke(&cache));
+        let after = stored_entries(&cache);
+        assert_eq!(after != start, store, "{label}: unexpected cache publication");
+        if store {
+            assert!(after.keys().any(|key| key.ends_with(".manifest.xshprep")), "{label}");
+        }
+        assert_same_run(label, &fresh, &invoke(&cache));
+        assert_eq!(stored_entries(&cache), after, "{label}: repeat changed the cache");
+    };
+    let good = Some(b"1\n".as_slice());
+    run("original", &script, &first, "lib:missing", good, true);
+    run("order with same winner", &script, &first, "missing:lib", good, true);
+    run("different cwd with same winner", &script, &second, "lib:missing", good, true);
+    let config = entry_dir.join("xsht-config.ini");
+    std::fs::write(&config, "module_path = extra\n").unwrap();
+    run("nearer project config", &script, &first, "lib:missing", good, true);
+    run("secondary path with project config", &script, &first, "lib:absent", good, true);
+    std::fs::remove_file(&config).unwrap();
+    run("project config removed", &script, &first, "lib:absent", good, true);
+    run("restore earlier project roots", &script, &first, "lib:missing", good, false);
+    let near = entry_dir.join("shared.xsh");
+    std::fs::write(&near, HELPER.replace("{ 1 }", "{ 2 }")).unwrap();
+    run("new preferred source", &script, &first, "lib:missing", Some(b"2\n"), true);
+    std::fs::set_permissions(&near, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&near).is_err() {
+        run("unreadable preferred source", &script, &first, "lib:missing", None, false);
+    }
+    std::fs::set_permissions(&near, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(&near, "let =").unwrap();
+    run("unparseable preferred source", &script, &first, "lib:missing", None, false);
+    std::fs::write(&near, HELPER.replace("{ 1 }", "{ false }")).unwrap();
+    run("ill-typed preferred source", &script, &first, "lib:missing", None, false);
+    std::fs::remove_file(&near).unwrap();
+    run("preferred source removed", &script, &first, "lib:missing", good, true);
+    let other = root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("shared.xsh"), HELPER).unwrap();
+    std::fs::remove_file(first.join("lib")).unwrap();
+    std::os::unix::fs::symlink(&other, first.join("lib")).unwrap();
+    run("symlink to identical source bytes", &script, &first, "lib:missing", good, true);
+    let renamed = root.join("renamed");
+    std::fs::rename(&entry_dir, &renamed).unwrap();
+    run("renamed entry directory", &renamed.join("main.xsh"), &first, "lib:missing", good, true);
+}
+
+#[test]
+fn prepared_cache_renders_imported_source_excerpt_and_traceback() {
+    let fixture = Fixture::new();
+    fixture.script("helper.xsh", "##! Helper.\n## Quotient.\nexport pure quotient(n: Int) -> Int {\n  42 / n\n}\n");
+    let entry = fixture.script("main.xsh", "use helper\nprint (helper.quotient(0))\n");
+    let fresh = xsh(&entry, &[], None);
+    assert_eq!(fresh.status.code(), Some(3));
+    let stderr = String::from_utf8(fresh.stderr).unwrap();
+    assert!(stderr.contains("42 / n\n    ^^^^^^"), "{stderr}");
+    assert!(stderr.contains("helper.xsh:4:3-4:9"), "{stderr}");
+    let files = assert_cached_runs_match("imported runtime error", &entry, &[], &fixture.cache("excerpt"));
+    assert!(files.keys().any(|name| name.ends_with(".manifest.xshprep")));
+}
+
+#[test]
+fn prepared_cache_rechecks_every_path_to_a_shared_module() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let shared = root.join("helper.xsh");
+    let right = root.join("right.xsh");
+    std::os::unix::fs::symlink(&shared, root.join("left.xsh")).unwrap();
+    std::os::unix::fs::symlink(&shared, &right).unwrap();
+    let entry = fixture.script("main.xsh", "use left\nuse right\nprint (left.value()) (right.value())\n");
+    let cache = fixture.cache("alias");
+    let initial = assert_cached_runs_match("shared target", &entry, &[], &cache);
+    let independent = fixture.script("independent.xsh", &HELPER.replace("{ 1 }", "{ 3 }"));
+    std::fs::remove_file(&right).unwrap();
+    std::os::unix::fs::symlink(&independent, &right).unwrap();
+    assert_eq!(xsh(&entry, &[], None).stdout, b"1 3\n");
+    let after = assert_cached_runs_match("repointed alias", &entry, &[], &cache);
+    assert_ne!(after, initial);
+}
+
+#[test]
+fn prepared_cache_validates_the_selected_command_closure() {
+    let fixture = Fixture::new();
+    let peer = fixture.script("neighbor.xsh", &HELPER.replace("{ 1 }", "{ 2 }"));
+    let entry = fixture.script("tool.xsh", "# xsh: selected-cli\nuse helper\nuse neighbor\ncli main alpha() { print (helper.value()) }\ncli main beta() { print (neighbor.value()) }\n");
+    let cache = fixture.cache("projection");
+    assert_cached_runs_match("alpha", &entry, &["alpha"], &cache);
+    let before = assert_cached_runs_match("beta", &entry, &["beta"], &cache);
+    assert_eq!(xsh(&entry, &["beta"], Some(&cache)).stdout, b"2\n");
+    std::fs::write(&peer, "let =\n").unwrap();
+    assert_eq!(xsh(&entry, &["alpha"], Some(&cache)).stdout, b"1\n");
+    let rejected = xsh(&entry, &["beta"], None);
+    assert_eq!(rejected.status.code(), Some(2));
+    assert_same_run("rejected selected body", &rejected, &xsh(&entry, &["beta"], Some(&cache)));
+    assert_eq!(stored_entries(&cache), before);
 }

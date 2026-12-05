@@ -6,7 +6,7 @@ use crate::loader::{
     EntryScope, load_entry_for_run,
 };
 use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
-use crate::prepared_cache::{PreparedCache, PreparedCacheEntry};
+use crate::prepared_cache::{PreparedCache, PreparedCacheEntry, PreparedEntryStore, replay_manifest};
 use crate::runtime::eval::{CliLowering, Evaluator, PreparedCliIndex, PreparedImage, PreparedImageSelection};
 use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes, ScriptProfile};
 use crate::runtime::process::{cancellation_requested_signal, path_bytes};
@@ -674,41 +674,50 @@ fn prepare_entry_source(
     } else {
         EntryScope::Complete
     };
-    let (sources, parsed, scope) = observe_phase_time(
-        phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
-        || load_entry_for_run(&options.script, entry_source, module_roots.clone(), requested),
-    );
-    let (sources, parsed, scope) = match scope {
-        EntryScope::Complete | EntryScope::Cli(CliEntryProjection::Command(_)) => (sources, parsed, scope),
-        EntryScope::Cli(CliEntryProjection::DeclaredHelp | CliEntryProjection::Interface) => {
-            let mut selected = None;
-            if let Ok(prepared) = prepare_parsed_entry(
-                options, sources.clone(), source_id, parsed, module_roots.clone(), phase_times.as_deref_mut(), cli_lowering, scope,
-            ) {
-                if prepared.plan.has_explicit_help_request(&script_command_name(&options.script)) {
-                    parsed_entry();
-                    return Ok(prepared);
-                }
-                if selected_cli {
-                    selected = prepared.plan.selected_cli_statement();
-                }
+    let coverage_trace_dir = options.coverage_trace_dir.clone()
+        .or_else(|| std::env::var_os(XSH_COVERAGE_TRACE_DIR).map(PathBuf::from));
+    let cache = (phase_times.is_none() && cli_lowering == CliLowering::SelectedEntry && coverage_trace_dir.is_none())
+        .then(PreparedCache::from_env).flatten().map(Arc::new);
+    let mut prepare = |requested| {
+        let locator = cache.as_ref().and_then(|cache| {
+            cache.manifest(Path::new(&options.script), &module_roots, requested, &entry_source.sources)
+        });
+        let stored = locator.as_ref().and_then(PreparedCacheEntry::read_manifest);
+        if let (Some(locator), Some(manifest), Some(cache)) = (&locator, &stored, &cache)
+            && let Some((sources, scope)) = replay_manifest(entry_source.sources.clone(), manifest, requested)
+        {
+            let entry = locator.closure_entry(&sources, manifest);
+            if let Some(prepared) = prepared_from_cache(options, &Arc::new(sources), &entry, &module_roots, source_id, cache) {
+                return (scope, true, Ok(prepared));
             }
-            let requested = selected.map_or(EntryScope::Complete, |statement| {
-                EntryScope::Cli(CliEntryProjection::Command(statement))
-            });
-            observe_phase_time(
-                phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
-                || load_entry_for_run(&options.script, EntrySource {
-                    sources, source_id, diagnostics: Vec::new(),
-                }, module_roots.clone(), requested),
-            )
         }
+        let mut probes = locator.as_ref().map(|_| crate::loader::EntryProbes::default());
+        let (sources, parsed, scope) = observe_phase_time(
+            phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
+            || load_entry_for_run(&options.script, entry_source.clone(), module_roots.clone(), requested, probes.as_mut()),
+        );
+        if !parsed.diagnostics.is_empty() {
+            return (scope, false, Err(diagnostic_attempt(sources, source_id, module_roots.clone())));
+        }
+        let store = locator.zip(probes).and_then(|(locator, probes)| {
+            locator.prepare_store(&sources, &parsed.arena, &probes, scope, stored.as_deref())
+        });
+        let result = prepare_parsed_entry(options, sources, source_id, parsed, module_roots.clone(), phase_times.as_deref_mut(),
+            cli_lowering, cache.clone(), coverage_trace_dir.clone(), store);
+        (scope, true, result)
     };
-    if !parsed.diagnostics.is_empty() {
-        return Err(diagnostic_attempt(sources, source_id, module_roots));
+    let (scope, mut parsed, mut result) = prepare(requested);
+    if matches!(scope, EntryScope::Cli(CliEntryProjection::Interface | CliEntryProjection::DeclaredHelp))
+        && !result.as_ref().is_ok_and(|prepared| prepared.plan.has_explicit_help_request(&script_command_name(&options.script)))
+    {
+        let selected = result.ok().and_then(|prepared| selected_cli.then(|| prepared.plan.selected_cli_statement()).flatten());
+        let requested = selected.map_or(EntryScope::Complete, |span| EntryScope::Cli(CliEntryProjection::Command(span)));
+        (_, parsed, result) = prepare(requested);
     }
-    parsed_entry();
-    prepare_parsed_entry(options, sources, source_id, parsed, module_roots, phase_times, cli_lowering, scope)
+    if parsed {
+        parsed_entry();
+    }
+    result
 }
 
 fn prepare_parsed_entry(
@@ -719,7 +728,9 @@ fn prepare_parsed_entry(
     module_roots: Vec<PathBuf>,
     mut phase_times: Option<&mut RuntimePhaseTimes>,
     cli_lowering: CliLowering,
-    scope: EntryScope,
+    cache: Option<Arc<PreparedCache>>,
+    coverage_trace_dir: Option<PathBuf>,
+    store: Option<PreparedEntryStore<'_>>,
 ) -> Result<PreparedRun, RunAttempt> {
     let crate::syntax::parser::ArenaParseOutput {
         arena,
@@ -728,22 +739,7 @@ fn prepare_parsed_entry(
     } = parsed;
     drop(cst);
     let arena = Arc::new(arena);
-    let coverage_trace_dir = options
-        .coverage_trace_dir
-        .clone()
-        .or_else(|| std::env::var_os(XSH_COVERAGE_TRACE_DIR).map(PathBuf::from));
     let sources = Arc::new(sources);
-    let cache = (phase_times.is_none() && cli_lowering == CliLowering::SelectedEntry && coverage_trace_dir.is_none())
-        .then(PreparedCache::from_env)
-        .flatten()
-        .map(Arc::new);
-    let cache_entry = cache.as_ref().and_then(|cache| cache.entry(&sources, &arena, scope).map(|entry| (cache, entry)));
-    if let Some((cache, entry)) = &cache_entry
-        && let Some(prepared) = prepared_from_cache(options, &sources, entry, &module_roots, source_id, cache)
-    {
-        return Ok(prepared);
-    }
-
     let check = observe_phase_time(
         phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.check_solve_fact_build_exclusive)),
         || Checker::check_arena_with_sources_options_and_type_program(
@@ -809,10 +805,10 @@ fn prepare_parsed_entry(
         }
         Err(_) => return Err(diagnostic_attempt(evaluator.into_sources(), source_id, module_roots)),
     };
-    if let Some((_, entry)) = &cache_entry
+    if let Some(store) = store
         && let Some(prepared) = evaluator.prepared_image(&plan, byte_arguments)
     {
-        entry.store(prepared);
+        store.store(prepared);
     }
     drop(arena);
     Ok(PreparedRun {

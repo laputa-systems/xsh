@@ -695,7 +695,7 @@ pub fn parse_load_entry_source_arena_only_with_overrides(
     source_overrides: Vec<(String, Vec<u8>)>,
     cancellation_requested: impl FnMut() -> bool,
 ) -> Result<(SourceMap, ArenaParseOutput), LoadCancelled> {
-    load_entry_source(file, entry_source, module_roots, linkage, source_overrides, EntryScope::Complete, cancellation_requested)
+    load_entry_source(file, entry_source, module_roots, linkage, source_overrides, EntryScope::Complete, None, cancellation_requested)
         .map(|(sources, parsed, _)| (sources, parsed))
 }
 
@@ -706,9 +706,9 @@ pub(crate) enum EntryScope {
 }
 
 pub(crate) fn load_entry_for_run(
-    file: &str, entry_source: EntrySource, roots: Vec<PathBuf>, requested: EntryScope,
+    file: &str, entry_source: EntrySource, roots: Vec<PathBuf>, requested: EntryScope, probes: Option<&mut EntryProbes>,
 ) -> (SourceMap, ArenaParseOutput, EntryScope) {
-    load_entry_source(file, entry_source, roots, StdlibLinkage::Prepare, Vec::new(), requested, || false)
+    load_entry_source(file, entry_source, roots, StdlibLinkage::Prepare, Vec::new(), requested, probes, || false)
         .expect("unconditional entry loading cannot be cancelled")
 }
 
@@ -719,6 +719,7 @@ fn load_entry_source(
     linkage: StdlibLinkage,
     source_overrides: Vec<(String, Vec<u8>)>,
     requested: EntryScope,
+    probes: Option<&mut EntryProbes>,
     mut cancellation_requested: impl FnMut() -> bool,
 ) -> Result<(SourceMap, ArenaParseOutput, EntryScope), LoadCancelled> {
     check_load_cancellation(&mut cancellation_requested)?;
@@ -768,6 +769,7 @@ fn load_entry_source(
     let mut loaded = FxHashSet::default();
     if diagnostics.is_empty() {
         let mut loader = ModuleLoader::new(&mut sources, &mut builder);
+        loader.entry_probes = probes;
         for (key, bytes) in source_overrides {
             loader.set_source_override(key, bytes);
         }
@@ -1227,6 +1229,7 @@ pub struct ModuleLoader<'a, 'b> {
     next_context_id: usize,
     workspace_modules: Option<FxHashMap<(String, String), LoadedModule>>,
     workspace_stale: bool,
+    entry_probes: Option<&'a mut EntryProbes>,
     resolution_reads: Option<&'a ModuleSourceReads>,
     validated: FxHashSet<String>,
 }
@@ -1261,6 +1264,7 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
             next_context_id: 1,
             workspace_modules: None,
             workspace_stale: false,
+            entry_probes: None,
             resolution_reads: None,
             validated: FxHashSet::default(),
         }
@@ -1437,7 +1441,7 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
                     }
                     Err(message) => Err(message),
                 },
-                None => resolve_user_module(importer, &import.path, module_roots),
+                None => resolve_user_module_recording(importer, &import.path, module_roots, self.entry_probes.as_deref_mut()),
             };
             match resolution {
                 Ok(UserModuleResolution::Standard) => {}
@@ -1446,7 +1450,15 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
                     self.arena.set_use_searched_candidates(use_id, paths);
                 }
                 Ok(UserModuleResolution::Found { path, bytes }) => {
-                    let target = self.identity_key(&module_key(&path), module_roots);
+                    let physical_key = if let Some(probes) = &mut self.entry_probes {
+                        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+                        let key = canonical.to_string_lossy().into_owned();
+                        probes.found.insert(path.clone(), canonical);
+                        key
+                    } else {
+                        module_key(&path)
+                    };
+                    let target = self.identity_key(&physical_key, module_roots);
                     import.resolution = ImportResolution::Found(target.clone(), workspace_source_name(&path));
                     if self.stack.contains(&target) {
                         import.diagnostic = Some(
@@ -1650,7 +1662,7 @@ pub fn prepare_stdlib_catalog_module(identity: &str) -> Option<(SourceMap, Arena
     ))
 }
 
-fn entry_import_path(path: &Path) -> PathBuf {
+pub(crate) fn entry_import_path(path: &Path) -> PathBuf {
     if path.symlink_metadata().is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
     } else {
@@ -1658,7 +1670,7 @@ fn entry_import_path(path: &Path) -> PathBuf {
     }
 }
 
-fn workspace_source_name(path: &Path) -> String {
+pub(crate) fn workspace_source_name(path: &Path) -> String {
     let name = path.to_string_lossy();
     if !name.contains(std::path::MAIN_SEPARATOR) {
         return name.into_owned();
@@ -1689,14 +1701,43 @@ pub fn resolve_user_module(
     path: &[Name],
     extra_roots: &[PathBuf],
 ) -> Result<UserModuleResolution, String> {
+    resolve_user_module_recording(importer, path, extra_roots, None)
+}
+
+#[derive(Default)]
+pub(crate) struct EntryProbes {
+    pub missing: BTreeSet<PathBuf>,
+    pub found: BTreeMap<PathBuf, PathBuf>,
+    pub non_regular_source: bool,
+}
+
+fn resolve_user_module_recording(
+    importer: &Path,
+    path: &[Name],
+    extra_roots: &[PathBuf],
+    mut probes: Option<&mut EntryProbes>,
+) -> Result<UserModuleResolution, String> {
     if path.len() == 1 && api_spec().is_standard_module(&path[0].as_str()) {
         return Ok(UserModuleResolution::Standard);
     }
     let candidates = resolve_module_path_candidates(importer, path, extra_roots);
     for candidate in &candidates {
-        match fs::read(candidate) {
+        let read = match probes.as_deref_mut() {
+            Some(probes) => fs::File::open(candidate).and_then(|mut file| {
+                probes.non_regular_source |= !file.metadata().is_ok_and(|metadata| metadata.is_file());
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
+                Ok(bytes)
+            }),
+            None => fs::read(candidate),
+        };
+        match read {
             Ok(bytes) => return Ok(UserModuleResolution::Found { path: candidate.clone(), bytes }),
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+                if let Some(probes) = probes.as_deref_mut() {
+                    probes.missing.insert(candidate.clone());
+                }
+            }
             Err(error) => return Err(format!("`{}`: {error}", candidate.display())),
         }
     }

@@ -1,4 +1,4 @@
-use crate::loader::EntryScope;
+use crate::loader::{EntryProbes, EntryScope};
 use crate::runtime::eval::{PreparedImageBytes, PreparedImageSelection, SourceDigests, source_digests};
 use crate::source::{SourceId, SourceMap};
 use crate::syntax::arena::{ArenaProgram, CliEntryProjection};
@@ -7,14 +7,14 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 pub(crate) const PREPARED_CACHE_ENV: &str = "XSH_PREPARED_CACHE";
 
 const ENTRY_MAGIC: &[u8; 8] = b"XSHPREP1";
-const KEY_DOMAIN: &[u8] = b"xsh prepared entry v2\0";
+const KEY_DOMAIN: &[u8] = b"xsh prepared entry v3\0";
 const MODULE_KEY_DOMAIN: &[u8] = b"xsh prepared module v1\0";
 const CACHE_SUBDIRECTORY: &str = "xsh/prepared";
 const ENTRY_LIMIT_BYTES: u64 = 64 << 20;
@@ -29,6 +29,7 @@ const CHECKSUM_BYTES: usize = 32;
 enum EntryKind {
     Image(PreparedImageSelection),
     CliIndex,
+    Manifest,
     Module,
 }
 
@@ -38,6 +39,7 @@ impl EntryKind {
             Self::Image(PreparedImageSelection::WholeEntry) => "whole".to_owned(),
             Self::Image(PreparedImageSelection::Command(None)) => "command-none".to_owned(),
             Self::Image(PreparedImageSelection::Command(Some(index))) => format!("command-{index}"),
+            Self::Manifest => "manifest".to_owned(),
             Self::CliIndex => "cli".to_owned(),
             Self::Module => MODULE_TAG.to_owned(),
         }
@@ -69,13 +71,26 @@ impl PreparedCache {
         Self { directory: CacheDirectory { path: directory, home: None }, identity: b"test".to_vec() }
     }
 
-    pub(crate) fn entry(&self, sources: &SourceMap, program: &ArenaProgram, scope: EntryScope) -> Option<PreparedCacheEntry<'_>> {
-        let digests = source_digests(sources);
+    pub(crate) fn manifest(&self, path: &Path, roots: &[PathBuf], requested: EntryScope, sources: &SourceMap) -> Option<PreparedCacheEntry<'_>> {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(KEY_DOMAIN);
+        if !std::fs::metadata(path).ok()?.is_file() {
+            return None;
+        }
+        hasher.update(b"xsh entry manifest v1\0");
         hash_bytes(&mut hasher, &self.identity);
-        hash_closure(&mut hasher, &digests, sources, program)?;
-        let projection = match scope {
+        hash_bytes(&mut hasher, path.as_os_str().as_bytes());
+        hash_bytes(&mut hasher, path.canonicalize().ok()?.as_os_str().as_bytes());
+        hash_bytes(&mut hasher, crate::loader::entry_import_path(path).as_os_str().as_bytes());
+        hash_bytes(&mut hasher, std::env::current_dir().ok()?.as_os_str().as_bytes());
+        match std::env::var_os("XSH_MODULE_PATH") {
+            Some(value) => { hasher.update(&[1]); hash_bytes(&mut hasher, value.as_bytes()); }
+            None => { hasher.update(&[0]); }
+        }
+        hasher.update(&(roots.len() as u64).to_le_bytes());
+        for root in roots {
+            hash_bytes(&mut hasher, root.as_os_str().as_bytes());
+        }
+        let projection = match requested {
             EntryScope::Complete => [0, 0, 0, 0],
             EntryScope::Cli(CliEntryProjection::DeclaredHelp) => [1, 0, 0, 0],
             EntryScope::Cli(CliEntryProjection::Interface) => [2, 0, 0, 0],
@@ -86,6 +101,8 @@ impl PreparedCache {
         for word in projection {
             hasher.update(&word.to_le_bytes());
         }
+        let digests = source_digests(sources);
+        hash_sources(&mut hasher, &digests);
         Some(PreparedCacheEntry { cache: self, key: *hasher.finalize().as_bytes(), digests })
     }
 
@@ -212,11 +229,19 @@ fn cache_directory(setting: Option<&std::ffi::OsStr>, environment: impl Fn(&str)
 }
 
 fn hash_closure(hasher: &mut blake3::Hasher, digests: &SourceDigests, sources: &SourceMap, program: &ArenaProgram) -> Option<()> {
+    hash_sources(hasher, digests);
+    hash_module_layout(hasher, sources, program)
+}
+
+fn hash_sources(hasher: &mut blake3::Hasher, digests: &SourceDigests) {
     hasher.update(&(digests.len() as u64).to_le_bytes());
     for (name, digest) in digests {
         hash_bytes(hasher, name.as_bytes());
         hasher.update(digest);
     }
+}
+
+fn hash_module_layout(hasher: &mut blake3::Hasher, sources: &SourceMap, program: &ArenaProgram) -> Option<()> {
     hasher.update(&(program.modules.len() as u64).to_le_bytes());
     for module in &program.modules {
         hash_bytes(hasher, module.key.as_bytes());
@@ -247,13 +272,139 @@ fn hash_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
+fn entry_manifest(
+    sources: &SourceMap, program: &ArenaProgram, probes: &EntryProbes, scope: EntryScope,
+) -> Option<Vec<u8>> {
+    if probes.non_regular_source {
+        return None;
+    }
+    let mut layout = blake3::Hasher::new();
+    hash_module_layout(&mut layout, sources, program)?;
+    let mut bytes = layout.finalize().as_bytes().to_vec();
+    bytes.push(u8::from(matches!(scope, EntryScope::Cli(_))));
+    for path in &probes.missing {
+        bytes.push(b'-');
+        put_path(&mut bytes, path);
+    }
+    let mut files = std::collections::BTreeMap::new();
+    for (path, canonical) in &probes.found {
+        let name = crate::loader::workspace_source_name(path);
+        if files.insert(name, (path, canonical)).is_some() {
+            return None;
+        }
+    }
+    let modules = program.modules.iter().map(|module| (module.source_id, module)).collect::<rustc_hash::FxHashMap<_, _>>();
+    for source in sources.files().iter().skip(1) {
+        let module = modules.get(&source.id())?;
+        if module.internal {
+            crate::stdlib::find_by_namespace(source.name())?;
+            bytes.push(b's');
+            put_path(&mut bytes, Path::new(source.name()));
+        } else {
+            let (path, canonical) = files.remove(source.name())?;
+            if canonical.to_string_lossy() != module.key {
+                return None;
+            }
+            bytes.push(b'f');
+            put_path(&mut bytes, path);
+            put_path(&mut bytes, canonical);
+        }
+    }
+    for (path, canonical) in files.into_values() {
+        bytes.push(b'a');
+        put_path(&mut bytes, path);
+        put_path(&mut bytes, canonical);
+    }
+    Some(bytes)
+}
+
+fn put_path(bytes: &mut Vec<u8>, path: &Path) {
+    bytes.extend_from_slice(path.as_os_str().as_bytes());
+    bytes.push(0);
+}
+
+fn take_path<'a>(bytes: &mut &'a [u8]) -> Option<&'a Path> {
+    let end = bytes.iter().position(|byte| *byte == 0)?;
+    let (path, tail) = bytes.split_at(end);
+    *bytes = &tail[1..];
+    Some(Path::new(std::ffi::OsStr::from_bytes(path)))
+}
+
+pub(crate) fn replay_manifest(mut sources: SourceMap, bytes: &[u8], requested: EntryScope) -> Option<(SourceMap, EntryScope)> {
+    let (&projected, mut rows) = bytes.get(32..)?.split_first()?;
+    let scope = match projected {
+        0 => EntryScope::Complete,
+        1 if matches!(requested, EntryScope::Cli(_)) => requested,
+        _ => return None,
+    };
+    while let Some((&kind, tail)) = rows.split_first() {
+        rows = tail;
+        let path = take_path(&mut rows)?;
+        match kind {
+            b'-' => match std::fs::metadata(path) {
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+                _ => return None,
+            },
+            b'f' | b'a' => {
+                let canonical = take_path(&mut rows)?;
+                let expected = std::fs::metadata(canonical).ok()?;
+                if !expected.is_file() || path.canonicalize().ok()? != canonical {
+                    return None;
+                }
+                let fd = rustix::fs::open(path, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty()).ok()?;
+                let mut file = File::from(fd);
+                let actual = file.metadata().ok()?;
+                if !actual.is_file() || (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
+                    return None;
+                }
+                if kind == b'f' {
+                    let mut content = Vec::new();
+                    file.read_to_end(&mut content).ok()?;
+                    sources.add_file_from_utf8(path.to_string_lossy(), content).ok()?;
+                }
+            }
+            b's' => {
+                let module = crate::stdlib::find_by_namespace(path.to_str()?)?;
+                sources.add_file(module.label, module.source);
+            }
+            _ => return None,
+        }
+    }
+    Some((sources, scope))
+}
+
 pub(crate) struct PreparedCacheEntry<'cache> {
     cache: &'cache PreparedCache,
     key: [u8; 32],
     digests: SourceDigests,
 }
 
-impl PreparedCacheEntry<'_> {
+impl<'cache> PreparedCacheEntry<'cache> {
+    pub(crate) fn read_manifest(&self) -> Option<Vec<u8>> {
+        self.read(EntryKind::Manifest)
+    }
+
+    pub(crate) fn prepare_store(self, sources: &SourceMap, program: &ArenaProgram, probes: &EntryProbes,
+        scope: EntryScope, previous: Option<&[u8]>) -> Option<PreparedEntryStore<'cache>> {
+        let bytes = entry_manifest(sources, program, probes, scope)?;
+        let image = self.closure_entry(sources, &bytes);
+        let manifest = (previous != Some(&bytes)).then_some((self, bytes));
+        Some(PreparedEntryStore { image, manifest })
+    }
+
+    pub(crate) fn closure_entry(&self, sources: &SourceMap, manifest: &[u8]) -> PreparedCacheEntry<'cache> {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(KEY_DOMAIN);
+        hasher.update(&self.key);
+        hash_bytes(&mut hasher, manifest);
+        let mut digests = self.digests.clone();
+        digests.extend(sources.files().iter().skip(digests.len()).map(|file| {
+            (file.name().to_owned(), *blake3::hash(file.text().as_bytes()).as_bytes())
+        }));
+        hash_sources(&mut hasher, &digests);
+        PreparedCacheEntry { cache: self.cache, key: *hasher.finalize().as_bytes(), digests }
+    }
+
     pub(crate) fn digests(&self) -> &SourceDigests {
         &self.digests
     }
@@ -273,18 +424,6 @@ impl PreparedCacheEntry<'_> {
     pub(crate) fn store_module_image(&self, image: &[u8]) {
         let Some(directory) = self.cache.create_directory() else { return };
         if self.write(&directory, EntryKind::Module, image) {
-            evict_oldest(&directory, DIRECTORY_LIMIT_BYTES);
-        }
-    }
-
-    pub(crate) fn store(&self, prepared: PreparedImageBytes) {
-        let Some(directory) = self.cache.create_directory() else { return };
-        if let Some(index) = &prepared.cli_index
-            && !self.write(&directory, EntryKind::CliIndex, index)
-        {
-            return;
-        }
-        if self.write(&directory, EntryKind::Image(prepared.selection), &prepared.image) {
             evict_oldest(&directory, DIRECTORY_LIMIT_BYTES);
         }
     }
@@ -319,6 +458,28 @@ impl PreparedCacheEntry<'_> {
         let mut body = self.header(kind, payload.len() as u64);
         body.extend_from_slice(payload);
         publish_sealed_file(directory, &self.file_name(kind), body)
+    }
+}
+
+pub(crate) struct PreparedEntryStore<'cache> {
+    image: PreparedCacheEntry<'cache>,
+    manifest: Option<(PreparedCacheEntry<'cache>, Vec<u8>)>,
+}
+
+impl PreparedEntryStore<'_> {
+    pub(crate) fn store(self, prepared: PreparedImageBytes) {
+        let Some(directory) = self.image.cache.create_directory() else { return };
+        if let Some(index) = &prepared.cli_index
+            && !self.image.write(&directory, EntryKind::CliIndex, index)
+        {
+            return;
+        }
+        if self.image.write(&directory, EntryKind::Image(prepared.selection), &prepared.image) {
+            if let Some((locator, bytes)) = self.manifest {
+                locator.write(&directory, EntryKind::Manifest, &bytes);
+            }
+            evict_oldest(&directory, DIRECTORY_LIMIT_BYTES);
+        }
     }
 }
 
@@ -371,7 +532,7 @@ fn is_published_name(name: &[u8]) -> bool {
         return true;
     }
     rest.strip_prefix(b".").and_then(|rest| rest.strip_suffix(ENTRY_SUFFIX.as_bytes())).is_some_and(|tag| {
-        matches!(tag, b"whole" | b"command-none" | b"cli")
+        matches!(tag, b"whole" | b"command-none" | b"cli" | b"manifest")
             || tag == MODULE_TAG.as_bytes()
             || tag.strip_prefix(b"command-").is_some_and(is_decimal)
     })
@@ -661,6 +822,7 @@ mod tests {
             EntryKind::Image(PreparedImageSelection::Command(None)),
             EntryKind::Image(PreparedImageSelection::Command(Some(12))),
             EntryKind::CliIndex,
+            EntryKind::Manifest,
             EntryKind::Module,
         ];
         let published = kinds.iter().map(|kind| format!("{key}.{}.xshprep", kind.file_tag()))
