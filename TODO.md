@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 266
+Next: 267
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,14 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-266 · P3 · A curried callable returned across a module boundary fails IR verification
+
+- **Area:** IR verifier, modules, callables
+- **Where:** the callable branch of `producer_target_walk` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, which has no case for a `TypedCall` result
+- **Problem:** With `type C = module { export pure curried(a: Int) -> pure(b: Int) -> pure(c: Int) -> Int }`, `let f = m.curried(1)`, `let g = f(2)`, `g(3)` is rejected at build time with "ground callable has no resolved lexical function identity for ExprTypedCall". The first call through the export is proven since the XSH-249 fix; the callable that `f(2)` returns is not. Reproduced 2026-12-05 on `fix/lane55-module-values`; found by the review of that branch (`.work/evidence/review-lane55-gemini.md`, finding 5.3). The rejection is sound, so only valid programs are lost.
+- **Recommendation:** Treat a typed call whose callee is itself an opaque contract source as a contract source for its callable result, checking the result against the callee signature's return type, and add a native test with three levels of currying.
+- **Effort:** S
 
 ### XSH-265 · P3 · A record shape built under the wrong symbol owner aborts the process
 
