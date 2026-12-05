@@ -19,14 +19,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Reproduce each with a default-against-forced-frames test first. Then: keep nested-call markers for error unwinding, record coverage as statements run, route observed runs to dispatch that emits the events, keep the block scope whenever the tail can acquire a scoped resource, and restore a taken receiver on dispatch failure.
 - **Effort:** M
 
-### XSH-261 · P2 · An `if` statement whose condition is a `Status` expression fails on the default route
-
-- **Area:** Runtime, evaluator, correctness
-- **Where:** the fast statement branch in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (accepts only `LoweredValue::Bool`); the frame continuation uses `lowered_condition_bool`
-- **Problem:** `let statuses = [run.status true]` then `if statuses[0] { print "ok" }` fails with "type-mismatch: if condition expected Bool, got Status". With `XSH_INTERNAL_TEST_FORCE_FRAMES=1` it prints `ok`, as SPEC requires for a `Status` condition. Reproduced 2026-12-05 on `bcd270924`; reproducer `.work/evidence/scalar-route/status-condition.xsh`.
-- **Recommendation:** Use the one condition conversion on every route. Audit the other inline condition sites (`while`, `when`, `and`/`or`, ternary forms) for the same split.
-- **Effort:** S
-
 ### XSH-258 · P3 · A generalized module export fails `require` against a concrete callable contract
 
 - **Area:** Checker, modules, callables

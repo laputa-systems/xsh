@@ -6571,17 +6571,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             if fast
                 && let Some(cond_val) = self.try_eval_fast_expr(index, condition, span, 6)?
             {
-                let taken = match cond_val {
-                    LoweredValue::Bool(flag) => flag,
-                    other => {
-                        return Err(RuntimeError::new(
-                            "type-mismatch",
-                            format!("if condition expected Bool, got {}", other.type_name()),
-                        )
-                        .with_span(span));
-                    }
-                };
-                if taken {
+                if lowered_condition_bool(cond_val, span)? {
                     self.push_statement_block(index, body, span)?;
                     return Ok(());
                 }
@@ -7300,11 +7290,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     let Some(cond_val) = self.try_eval_fast_expr(index, cond.raw(), if_span, depth - 1)? else {
                         return Ok(None);
                     };
-                    let taken = match cond_val {
-                        LoweredValue::Bool(flag) => flag,
-                        _ => return Ok(None),
-                    };
-                    if taken {
+                    if lowered_condition_bool(cond_val, if_span)? {
                         return self.try_eval_fast_expr(index, then_val.raw(), if_span, depth - 1);
                     }
                 }

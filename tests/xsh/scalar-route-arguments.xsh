@@ -120,3 +120,25 @@ test forwarded_argument_capacity { |ctx|
     compare_routes(ctx.xsh_bin, fp"{root}/forward-{count}.xsh", source)
   }
 }
+
+test indexed_status_conditions { |ctx|
+  let root = test.temp_dir(ctx)?
+  compare_routes(ctx.xsh_bin, fp"{root}/status.xsh", r"""
+let good = run.status true
+let bad = run.status false
+let statuses = [good, bad]
+var count = 0
+if statuses[0] { count += 1 }
+if statuses[1] { count += 100 }
+assert count == 1
+var index = 0
+while statuses[index] { index += 1 }
+assert index == 1
+let a = if statuses[0] { 3 } else { 4 }
+let b = if statuses[1] { 3 } else { 4 }
+assert a == 3 and b == 4
+count += 2 when statuses[0]
+count += 4 unless statuses[1]
+assert count == 7
+""")
+}
