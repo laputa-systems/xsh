@@ -37,6 +37,16 @@ test fs_root_command_takes_a_mixed_str_and_path_argv_beside_named_options { |ctx
   assert fp"{base}/out".read_text()? == "word/path|marked"
 }
 
+test fs_root_command_gives_the_child_its_path_as_argv0 { |ctx|
+  require_linux()
+  let base = test.temp_dir(ctx, name: "root-command-argv0")?
+  install_shell(base)
+  let root = fs.open_root(fp"{base}/root")?
+  let plan = root.command(p"bin/sh", ["argv0-probe", "-c", "printf %s \"$0\""], stdout: fp"{base}/out")?
+  assert process.run(plan)?.ok
+  assert fp"{base}/out".read_text()? == "bin/sh"
+}
+
 test fs_root_command_runs_the_opened_file_after_its_path_is_swapped { |ctx|
   require_linux()
   let base = test.temp_dir(ctx, name: "root-command-swap")?

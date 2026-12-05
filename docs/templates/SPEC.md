@@ -4707,6 +4707,8 @@ The target is resolved as follows: a bare word with no `/` is looked up in
 `PATH`; a target containing `/` is a relative or absolute path; a `Path` value
 uses its native bytes; a `Str` value is UTF-8 and may not contain NUL. Failure
 to find, access, or execute the target is a distinct `ProcessError` variant.
+The child's `argv[0]` is the target as written, not the path it resolves to,
+so `run tar ...` presents `tar` to the program as a shell does.
 
 A spliced target, `run @argv` or `run @(expr)`, is a whole command vector: its
 first element is the target, resolved by the rules above exactly as a target
@@ -4909,7 +4911,8 @@ strings.
   cancellation, and invalid handles are `ProcessError`. A trailing `?` applies
   to the whole `spawn`, `wait`, or `cancel` expression.
 - A handle exposes `pid`, `command`, `argv`, and `detached`, which stay
-  readable after the child is gone. The first `wait` or `cancel` consumes the
+  readable after the child is gone. `command` is the target and `argv` the
+  vector the child received, `argv[0]` first. The first `wait` or `cancel` consumes the
   child; a later `wait` through any alias fails with `ProcessError.Unknown`,
   and a later `cancel` is the no-op above.
 - `wait until` begins the polling statement of 8.6; `until` is reserved, so it
@@ -4978,7 +4981,11 @@ finishes.
 ```
 
 `process.command_argv(target, argv)` builds a plan from data; its `argv`
-includes `argv[0]`. Named arguments set the plan's `cwd`, `env`, `stdin`
+includes `argv[0]`. `target` selects the program, resolved as a run target
+(11.1), and the child receives `argv` exactly: its `argv[0]` is the first item,
+which need not name `target`, as a multi-call program needs. Only
+`unix.exec_env` with `argv0` replaces it, and a plan from `FsRoot.command`
+presents its path instead. Named arguments set the plan's `cwd`, `env`, `stdin`
 (`Path` or `Bytes`), `stdout`, `stderr`, `stdout_append`, `stderr_append`,
 `timeout`, `cpu_max`, `accept`, `detach`, `new_session`, `ignore_hup`, and
 `same_group`; an unknown, duplicate, or invalid argument is a check-time error.

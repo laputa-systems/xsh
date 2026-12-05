@@ -146,6 +146,8 @@ literal asterisk. When you actually want a glob, say so with a glob literal,
 `g"*.log"`, which produces a `List[Path]` you can splice with `@`. There is no
 shell underneath: external programs only run through `run`, and a bare word
 like `make` in statement position is an unresolved name, not a `PATH` lookup.
+The program receives the word you wrote as its `argv[0]`, as it would from a
+shell; `process.command_argv(target, argv)` runs `target` with any `argv[0]`.
 
 The `run` family chooses what you get back:
 

@@ -282,6 +282,7 @@ mod tests {
     fn invocation(source: &str) -> ProcessInvocation {
         ProcessInvocation {
             target: b"/bin/sh".to_vec(),
+            argv0: b"sh".to_vec(),
             argv: vec![b"-c".to_vec(), source.as_bytes().to_vec()],
             cwd: std::env::current_dir().unwrap(),
             env: std::env::vars_os().map(|(key, value)| {
@@ -399,6 +400,7 @@ mod tests {
         let mut worker = invocation("");
         use std::os::unix::ffi::OsStrExt;
         worker.target = std::env::current_exe().unwrap().as_os_str().as_bytes().to_vec();
+        worker.argv0 = worker.target.clone();
         worker.argv = ["--exact", "modules::unix::daemon::tests::daemon_boundaries", "--nocapture"].into_iter().map(|argument| argument.as_bytes().to_vec()).collect();
         worker.env.insert(b"XSH_DAEMON_WORKER_TEST".to_vec(), b"worker".to_vec());
         // Darwin keeps a signal that arrives while every thread blocks it

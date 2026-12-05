@@ -11,15 +11,6 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
-### XSH-251 · P2 · process.command_argv drops argv[0]; the child sees the executable path
-
-- **Area:** Runtime, processes
-- **Where:** `lowered_command_plan_value` in `src/runtime/eval/lowered_run.rs`, which discards `argv[0]`; `command_with_stdio`, `command_with_managed_stdio` and `RootedExecImage` in `src/runtime/process.rs`, `exec` and `command_from_invocation_cwd` in `src/modules/unix.rs`, and `runtime::spawn::Command`, which present the target or its resolved path instead
-- **Problem:** The SPEC says the `argv` of `process.command_argv(target, argv)` includes `argv[0]`, but the plan keeps only the items after it, and every start path passes the executable instead. `process.run(process.command_argv("/bin/sh", ["alias-name", "-c", "echo $0"]))` prints `/bin/sh`, not `alias-name`; `process.spawn`, `spawn`, `time.measure`, `unix.spawn_process_group*` and `unix.exec_env` without `argv0` give the child the PATH-resolved path, and `unix.exec` gives it `target`. `run` forms present the resolved path too, so `run tar` shows `/usr/bin/tar` where a shell shows `tar`. Reproduced on `0a2154958` (debug, macOS arm64) and reported on Linux arm64 musl. Found through usr sync (2026-12-05): its executor resolves `tar` and runs `process.command_argv("/bin/tar", ["tar", ...])`, so GNU tar prefixes diagnostics with `/bin/tar:` where the Python reference prints `tar:`. Multi-call programs such as busybox dispatch on `argv[0]`.
-- **Recommendation:** Carry `argv[0]` in the plan and the invocation and set it on every start route, including posix_spawn, the std fallback and `unix` exec and spawn. Give `run` forms the written target, so `run @argv` stays equivalent to `process.command_argv(argv[0], argv)` as the SPEC and `lint.prefer-run-argv` assume. Keep `FsRoot.command`'s documented `argv[0]` (its path). Test with a shell that reports `$0` through each start path.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-250 · P3 · A loaded module that reads `args` fails under a byte-argument entry point
 
 - **Area:** Runtime, modules, script arguments
