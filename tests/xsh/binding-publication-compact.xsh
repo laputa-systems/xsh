@@ -90,6 +90,10 @@ run cat < $data
 let columns = ["xname"[1..]]
 [{name: "ok"}] |> table.print(columns: columns)
 """, status: 0)?
-  assert result.stdout.starts_with("hello")
-  assert result.stdout.contains("name") && result.stdout.contains("ok")
+  assert result.stdout == """hello┌──────┐
+│ name │
+├──────┤
+│ ok   │
+└──────┘
+""", result.stdout
 }
