@@ -7902,8 +7902,17 @@ impl Evaluator {
         self.dynamic_functions_revision = self.dynamic_functions_revision.wrapping_add(1);
         self.module_export_signatures = values.export_signatures;
         self.module_value_cache = values.module_cache;
-        Arc::make_mut(&mut self.binding_values).extend(values.lexical_bindings.iter()
-            .map(|(identity, binding)| (identity.clone(), binding.clone())));
+        if !Arc::ptr_eq(&self.binding_values, &values.lexical_bindings) {
+            let bindings = Arc::make_mut(&mut self.binding_values);
+            for (identity, incoming) in values.lexical_bindings.iter() {
+                if bindings.get(identity).is_some_and(|parent| parent.revision == incoming.revision) {
+                    continue;
+                }
+                let mut binding = incoming.clone();
+                module_utils::own_cross_program_record_keys(&mut binding.value);
+                bindings.insert(identity.clone(), binding);
+            }
+        }
         self.root_refresh_pending = self.indexed_root_slots.is_some();
         self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
         self.binding_graph_edges = Arc::clone(&values.binding_graph_edges);

@@ -43,3 +43,41 @@ assert snapshot[0].raw == b"23"
 assert read() == "replacement"
 """, status: 0)?
 }
+
+test test_returned_record_keeps_keys_from_every_module_generation { |ctx|
+  let root = test.temp_dir(ctx, name: "record-generations")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write(r"""##! Reload fixture.
+use shared
+## Construct a record in the dependency.
+export pure make(n: Int) -> Any { shared.make(n) }
+""")
+  let result = test.expect(ctx, r"""type Plugin = module { export pure make(n: Int) -> Any }
+proc read_record(n: Int) -> Any { module.load(Path(args[0]))?.require(Plugin)?.make(n) }
+let source = Path(args[1])
+let header = "##! Module fixture.\n## Construct the current record.\nexport pure make(n: Int) -> Any { {"
+source.write(header + "original_foreign_key: n} }\n")
+let old = read_record(1)
+var tail = ""
+var held: List[Any] = []
+for i in range(270) {
+  let field = f"dynamic_key_{i}" + ": n"
+  match i % 2 {
+    0 => { source.write(header + field + "} }\n") }
+    else => { source.write(header + "payload: [{" + field + "}]} }\n") }
+  }
+  let current = read_record(i)
+  held += [current]
+  tail = json.encode(current)?
+}
+print ${json.encode(old)?}
+for i in range(held.len()) {
+  let actual = json.encode(held[i])?
+  let record = "{\"" + f"dynamic_key_{i}" + "\":" + f"{i}" + "}"
+  let expected = match i % 2 { 0 => record, else => "{\"payload\":[" + record + "]}" }
+  assert actual == expected, f"generation {i}: {actual}"
+}
+print $tail
+""", status: 0, args: [plugin, fp"{root}/shared.xsh"])?
+  assert result.stdout == "{\"original_foreign_key\":1}\n{\"payload\":[{\"dynamic_key_269\":269}]}\n", result.stdout
+}

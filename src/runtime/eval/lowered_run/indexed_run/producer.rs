@@ -403,7 +403,10 @@ impl Evaluator {
                     self.detach_owned_host_scopes(open);
                     state.suspend_context(self);
                     producer.frame = Some(state);
-                    if crosses_program { self.retain_forwarded_callable_owners(&program, &mut value, span)?; }
+                    if crosses_program {
+                        super::super::module_utils::own_cross_program_record_keys(&mut value);
+                        self.retain_forwarded_callable_owners(&program, &mut value, span)?;
+                    }
                     return Ok(ScriptStreamStep::Yielded(value.into_value()));
                 }
                 ProducerStep::Delegated { mut value, span, mut state } => {
@@ -411,7 +414,10 @@ impl Evaluator {
                     self.detach_owned_host_scopes(state.open_scopes().len());
                     state.suspend_context(self);
                     producer.frame = Some(state);
-                    if crosses_program { self.retain_forwarded_callable_owners(&program, &mut value, span)?; }
+                    if crosses_program {
+                        super::super::module_utils::own_cross_program_record_keys(&mut value);
+                        self.retain_forwarded_callable_owners(&program, &mut value, span)?;
+                    }
                     match DelegatedSource::new(self, value, span) {
                         Ok(source) => producer.delegated = Some(source),
                         Err(error) => {

@@ -3,6 +3,7 @@ use super::{
     NativeArgumentValues, RuntimeError, RuntimeOp, Span, TraceKind, TracePayload,
     lowered_value_from_runtime_any, utils_cache_key,
 };
+use crate::runtime::eval::lower::take_shared;
 use crate::runtime::eval::type_view::{CallableContractView, ContractPath, RetainedValueContract, ValueView, value_matches_type_with_contract_paths};
 use crate::runtime::value::Value;
 use crate::sema::types::Type;
@@ -60,6 +61,35 @@ pub(super) fn utils_cache_arguments(
         RuntimeError::new("cache-key-error", format!("args contains a {bad_type}, which cannot be used as a cache key")).with_span(span)
     })?;
     Ok((callee, args, key))
+}
+
+fn has_program_record_keys(value: &LoweredValue) -> bool {
+    match value {
+        LoweredValue::RecordVec(fields) => fields.iter().any(|(name, value)| !name.is_preloaded() || has_program_record_keys(value)),
+        LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(has_program_record_keys),
+        LoweredValue::List(items) => items.iter().any(has_program_record_keys),
+        LoweredValue::SharedList(items) => items.iter().any(has_program_record_keys),
+        LoweredValue::StatsBlob(stats) => stats.blobs.values().any(has_program_record_keys),
+        LoweredValue::Map(fields) => fields.values().any(has_program_record_keys),
+        LoweredValue::Tag(tag) => tag.fields.iter().any(has_program_record_keys),
+        LoweredValue::ResultOk(item) => has_program_record_keys(item),
+        _ => false,
+    }
+}
+
+pub(super) fn own_cross_program_record_keys(value: &mut LoweredValue) {
+    if !has_program_record_keys(value) { return; }
+    if let LoweredValue::RecordVec(fields) = value
+        && fields.iter().any(|(name, _)| !name.is_preloaded())
+    {
+        let entries = take_shared(std::mem::take(fields)).into_iter().map(|(name, mut item)| {
+            own_cross_program_record_keys(&mut item);
+            (name.as_str().into_arc(), item)
+        }).collect();
+        *value = LoweredValue::Record(Arc::new(entries));
+    } else {
+        for_each_lowered_child_mut(value, &mut own_cross_program_record_keys, &mut |_| {});
+    }
 }
 
 pub(super) fn has_unowned_callable(value: &LoweredValue) -> bool {
@@ -242,7 +272,10 @@ impl Evaluator {
         &self, owner: &Arc<FullProgram>, target: &FullProgram, values: &mut [LoweredValue], span: Span,
     ) -> Result<(), RuntimeError> {
         if std::ptr::eq(owner.as_ref(), target) { return Ok(()); }
-        for value in values { self.retain_forwarded_callable_owners(owner, value, span)?; }
+        for value in values {
+            own_cross_program_record_keys(value);
+            self.retain_forwarded_callable_owners(owner, value, span)?;
+        }
         Ok(())
     }
 
@@ -254,7 +287,10 @@ impl Evaluator {
             LoweredValue::Callable(callable) => self.retain_forwarded_callable(owner, callable, span)?,
             LoweredValue::Record(fields) | LoweredValue::Module(fields) => for value in Arc::make_mut(fields).values_mut() { self.retain_forwarded_callable_owners(owner, value, span)?; },
             LoweredValue::RecordVec(fields) => for (_, value) in Arc::make_mut(fields) { self.retain_forwarded_callable_owners(owner, value, span)?; },
-            LoweredValue::List(values) => for value in values { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::List(values) => for value in values {
+            own_cross_program_record_keys(value);
+            self.retain_forwarded_callable_owners(owner, value, span)?;
+        },
             LoweredValue::SharedList(values) => for value in Arc::make_mut(values) { self.retain_forwarded_callable_owners(owner, value, span)?; },
             LoweredValue::Map(values) => for value in Arc::make_mut(values).values_mut() { self.retain_forwarded_callable_owners(owner, value, span)?; },
             LoweredValue::Stream(stream) => for item in &mut stream.items { self.retain_runtime_callable_owners(owner, &mut item.value, span)?; },

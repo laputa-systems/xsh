@@ -4306,9 +4306,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &self, index: usize, target: &ResolvedCall<'_>, values: &mut [LoweredValue], span: Span,
     ) -> Result<(), RuntimeError> {
         let caller = self.calls[index].execution.program_owner();
-        if std::ptr::eq(caller.program(), target.program.program())
-            || !values.iter().any(super::super::module_utils::has_unowned_callable)
-        { return Ok(()); }
+        if std::ptr::eq(caller.program(), target.program.program()) { return Ok(()); }
+        if !values.iter().any(super::super::module_utils::has_unowned_callable) {
+            for value in values { super::super::module_utils::own_cross_program_record_keys(value); }
+            return Ok(());
+        }
         let owner = caller.dispatch_arc(self.evaluator.indexed_program.as_ref())
             .ok_or_else(|| RuntimeError::new("indexed-ir", "callback lost its executable program owner").with_span(span))?;
         self.evaluator.retain_cross_program_values(&owner, target.program.program(), values, span)
@@ -12362,10 +12364,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         };
         let value = value.and_then(|mut value| {
             self.evaluator.validate_scheme_callable_return(program, view.index(), &call.applications, &value, call.call_span)?;
-            if super::super::module_utils::has_unowned_callable(&value) {
-                let target = self.calls.last().map(|parent| parent.execution.program())
-                    .or(self.evaluator.indexed_program.as_deref());
-                if target.is_none_or(|target| !std::ptr::eq(target, program)) {
+            let target = self.calls.last().map(|parent| parent.execution.program())
+                .or(self.evaluator.indexed_program.as_deref());
+            if target.is_none_or(|target| !std::ptr::eq(target, program)) {
+                super::super::module_utils::own_cross_program_record_keys(&mut value);
+                if super::super::module_utils::has_unowned_callable(&value) {
                     let owner = call.execution.program_owner().dispatch_arc(self.evaluator.indexed_program.as_ref())
                         .ok_or_else(|| RuntimeError::new("indexed-ir", "returned callback lost its executable program owner").with_span(call.call_span))?;
                     self.evaluator.retain_forwarded_callable_owners(&owner, &mut value, call.call_span)?;
