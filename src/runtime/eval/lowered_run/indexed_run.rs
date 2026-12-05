@@ -1559,11 +1559,6 @@ impl Evaluator {
             };
         }
         let value = match view {
-            ExprView::Range { start, end, span } => {
-                let mut range = indexed_range_value(operand!(start, span), operand!(end, span), span)?;
-                self.register_returned_lowered_stream(&mut range, span)?;
-                range
-            }
             ExprView::Slice { base, start, end, span } => {
                 let base = operand!(base, span);
                 let start = match start { Some(id) => Some(operand!(id, span)), None => None };
@@ -1932,7 +1927,7 @@ impl Evaluator {
                 };
                 ControlFlow::Continue(lowered_index_value(base, index, span)?)
             }
-            ExprViewKind::Range | ExprViewKind::Slice | ExprViewKind::StrByteLen
+            ExprViewKind::Slice | ExprViewKind::StrByteLen
             | ExprViewKind::StrByteAt | ExprViewKind::StrPredicate | ExprViewKind::Method => {
                 let view = ExprView::decode(execution, tag, payload)
                     .map_err(|error| indexed_error(error, call_span))?;
@@ -2130,6 +2125,7 @@ impl Evaluator {
             ExprViewKind::MatchExpr |
             ExprViewKind::StrMatchExpr |
             ExprViewKind::TagMatchExpr |
+            ExprViewKind::Range |
             ExprViewKind::Glob |
             ExprViewKind::EmptyMap |
             ExprViewKind::Tag |

@@ -1013,7 +1013,7 @@ instruction_schema! {
             start: BuildExprId,
             end: BuildExprId,
             span: Span,
-        } => ExprRange = 51 [0; Operands; FrameApply];
+        } => ExprRange = 51 [0; Scheduled; FrameApply];
         Tag {
             type_name: Name,
             name: Arc<str>,
@@ -1649,7 +1649,6 @@ mod tests {
             ExprPath
             ExprParam
             ExprBinary
-            ExprRange
             ExprSlice
             ExprStrByteLen
             ExprStrByteAt
@@ -1676,13 +1675,14 @@ mod tests {
             ExprTry
         "#;
         let names: Vec<_> = operands.split_whitespace().collect();
-        assert_eq!(names.len(), 59);
+        assert_eq!(names.len(), 58);
         for tag in INSTRUCTION_TAGS {
             let expected = if names.contains(&tag.name()) { InPlaceClass::Operands } else { InPlaceClass::Scheduled };
             assert_eq!(tag.in_place_class(), expected, "{}", tag.name());
         }
 
         let scheduled_apply = [
+            "ExprRange",
             "ExprFunctionRef",
             "ExprPathFrom",
             "ExprGlob",
@@ -1693,7 +1693,7 @@ mod tests {
             "ExprFail",
             "ExprError",
         ];
-        assert_eq!(scheduled_apply.len(), 9);
+        assert_eq!(scheduled_apply.len(), 10);
         for name in scheduled_apply {
             let tag = INSTRUCTION_TAGS
                 .iter()

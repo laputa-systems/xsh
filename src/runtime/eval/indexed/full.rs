@@ -8609,7 +8609,6 @@ impl<'a> FullDecoder<'a> {
                     !xsh_registry::signature::api_spec().named_method_can_evaluate_in_place(name)
                         || self.needs_factory_frame(index)?
                 }
-                FullTag::ExprRange => self.needs_factory_frame(index)?,
                 _ => false,
             };
             let scheduled_binary = tag == FullTag::ExprBinary && matches!(
@@ -39344,6 +39343,17 @@ pure via_callback(items: List[Int], callback: pure(x: Int) -> Int) -> Result[Int
             assert!(FullVerifier::verify(&program).unwrap_err().message.contains("in-place mark cache does not match"));
             program.store.in_place.get_mut().unwrap().in_place[site] = false;
         }
+    }
+
+    #[test]
+    fn range_without_a_return_contract_keeps_ordered_bound_validation() {
+        let mut program = fixture("range-bound-order.xsh",
+            "proc bounds(start: Int, divisor: Int) -> Any { range(start, 1 / divisor) }");
+        let range = function_instruction_indices(&program, "bounds", FullTag::ExprRange)[0];
+        program.store.checked_expr_types.retain(|fact| fact.instruction as usize != range);
+        program.store.in_place.take();
+        FullVerifier::verify(&program).unwrap();
+        assert!(!program.store.in_place.get().unwrap()[range], "range must validate start before evaluating end");
     }
 
     #[test]
