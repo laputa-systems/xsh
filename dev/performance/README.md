@@ -458,8 +458,6 @@ malformed input. `P1`, `Q0` and `F` must not run, `I` and the other tasks must
 match the oracle, and the driver must exit 1 naming `L3`. No worker may outlive
 the driver.
 
-At jobs 4 an empty or edited cache costs more instructions than at jobs 1. The
-first four workers start before any has published, so each prepares from source.
 `pinned_launch.py` is the warm pinned-launcher sentinel. `pinned_launch/launch.sh`
 follows usr's `bootstrap/xsh-run`: it checks a preseeded runtime's length with
 `wc -c` and its SHA-256 with `sha256sum`, then `exec`s the runtime. The sentinel
@@ -467,3 +465,22 @@ times this beside direct execution of the same copy on `print "ok"`, with the
 same primed prepared cache. It requires the cache to be unchanged and a wrong
 digest to be refused. It records the untimed `execve` chain. Both commands come
 from `/bin/sh`'s userland, so the cost depends on that userland.
+
+Measured once on the verification build of `bcd270924` (2026-12-05, x86_64
+musl, `instructions:u` over the process tree):
+
+- Concurrent first runs each prepare and store the same entry. Nothing
+  coordinates misses, so the first four workers at jobs 4 all start before any
+  has published. With an empty cache, jobs 4 cost 2,803M instructions against
+  2,409M at jobs 1 (+16%), and an edited import cost 2,786M against 2,392M. Three
+  extra misses at 265M − 136M each predict +386M. The cost is paid once per key
+  and is bounded by the job count. Results are correct and one valid entry
+  remains. Rows with a primed cache or with the cache off differ by under 0.2%
+  between jobs 1 and 4. A primed hit costs 2,260M against 4,099M with the cache
+  off.
+- On this host's BusyBox userland, the pinned launcher costs about 2,800 times
+  direct execution. On the 55,019,400-byte verification `xsh`, the launcher
+  took a median of 5,262M instructions and 1,352 ms, against 1.86M and 61 ms
+  direct. A 29,027,768-byte `dist` `xsh` took 2,760M against 1.60M. BusyBox
+  `wc -c < FILE` reads the whole file (1,474M instructions), and `sha256sum`
+  takes 3,796M.
