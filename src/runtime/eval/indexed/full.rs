@@ -13940,6 +13940,24 @@ impl<'a> FullDecoder<'a> {
             schema::ExprView::DynamicCall { .. } if generic_call_result => {
                 if fact.function_ref().is_some() || !self.store.call_instantiations.binary_search_by_key(&(instruction as u32), |instance| instance.instruction).is_ok() { return Err(IrVerifyError::new("scheme callable result fact has no actual instantiation")); }
             }
+            schema::ExprView::DynamicCall { callee, .. } => {
+                if fact.function_ref().is_some() {
+                    return reject_producer();
+                }
+                let callee = callee.raw() as usize;
+                let contract_return = match self.derive_checked_expression_type(callee)? {
+                    Some(Type::Callable(callable)) => Some(callable.sig.return_ty.as_ref().clone()),
+                    _ => self.module_export_call_return_type(callee)?,
+                };
+                let Some(contract_return) = contract_return else {
+                    return reject_producer();
+                };
+                if contract_return != ty {
+                    return Err(IrVerifyError::new(
+                        "checked dynamic call result disagrees with its callee's callable contract",
+                    ));
+                }
+            }
             schema::ExprView::TypedCall { signature, .. } => {
                 let Type::Callable(callable) = signature.materialize()? else {
                     return Err(IrVerifyError::new(
@@ -14547,7 +14565,6 @@ impl<'a> FullDecoder<'a> {
             | schema::ExprView::Abort { .. }
             | schema::ExprView::Fail { .. }
             | schema::ExprView::ExternalCall { .. }
-            | schema::ExprView::DynamicCall { .. }
             | schema::ExprView::ProcCallResult(_) => return reject_producer(),
         }
         Ok(())
@@ -16867,6 +16884,23 @@ impl<'a> FullDecoder<'a> {
             return Ok(true);
         }
         self.checked_parent_path_crosses_overwriting_loop(child, anchor, target, charge)
+    }
+
+    /// The return type a module contract declares for the export that
+    /// `callee` reads, when `callee` is a field of a proven module receiver
+    /// naming a required callable export. `.require` checked that export's
+    /// full signature, so a call through it returns this type.
+    fn module_export_call_return_type(&self, callee: usize) -> Result<Option<Type>, IrVerifyError> {
+        let schema::ExprView::Field { base, name, .. } = self.expression_view(callee)? else {
+            return Ok(None);
+        };
+        let Some(Type::Module(exports)) = self.derive_checked_expression_type(base.raw() as usize)?.map(Type::into_unvalidated) else {
+            return Ok(None);
+        };
+        Ok(match exports.get(&name) {
+            Some(ModuleExportType::Callable { sig, optional: false, .. }) => Some(sig.return_ty.as_ref().clone()),
+            _ => None,
+        })
     }
 
     fn derive_checked_field_type(&self, instruction: usize) -> Result<Type, IrVerifyError> {
@@ -55886,6 +55920,44 @@ match raw.require(N) {
         let error = FullVerifier::verify(&forged).unwrap_err();
         assert!(
             error.message.contains("temporary module pattern capture differs from its exact source type"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn dynamic_call_result_takes_its_callee_contract_return() {
+        let program = fixture(
+            "dynamic-call-callable-result.xsh",
+            r#"type M = module {
+  export pure adder(n: Int) -> pure(v: Int) -> Int
+  export pure namer(n: Int) -> pure(v: Int) -> Str
+}
+let m = module.load(p"m.xsh")?.require(M)?
+let add = m.adder(5)
+let name = m.namer(5)
+print f"{add(1)} {name(2)}"
+"#,
+        );
+        FullVerifier::verify(&program).unwrap();
+        let facts = program
+            .store
+            .checked_expr_types
+            .iter()
+            .enumerate()
+            .filter(|(_, fact)| program.store.tags[fact.instruction as usize] == FullTag::ExprDynamicCall)
+            .filter(|(_, fact)| matches!(program.store.semantic.to_type(fact.type_id), Ok(Type::Callable(_))))
+            .map(|(index, fact)| (index, fact.type_id))
+            .collect::<Vec<_>>();
+        let [(adder, adder_type), (_, namer_type)] = facts.as_slice() else {
+            panic!("both export calls carry a callable result fact: {facts:?}");
+        };
+        assert_ne!(adder_type, namer_type);
+        let mut forged = program.clone();
+        forged.store.checked_expr_types[*adder].type_id = *namer_type;
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(
+            error.message.contains("checked dynamic call result disagrees with its callee's callable contract"),
             "{}",
             error.message
         );

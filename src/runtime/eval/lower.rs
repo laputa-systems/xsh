@@ -7207,7 +7207,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             kind: checked
                 .and_then(lowered_checked_type)
                 .unwrap_or(LoweredType::Any),
-            checked: checked.filter(|ty| concrete_checked_fact(ty)).cloned(),
+            checked: checked.filter(|ty| concrete_checked_fact(ty) || matches!(ty, Type::Module(_)) && !ty.contains_inference()).cloned(),
             binding_identity,
             mutable,
             slot: true,

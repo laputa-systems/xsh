@@ -83,15 +83,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Add `Bytes.find(needle, start:)` and `Bytes.split(separator)` with the semantics of their `Str` counterparts, then use them in the core commands that scan bytes. A standard-library addition: update the SPEC template and generated references. Decide after the in-place evaluation of pure builtins lands, which lowers the per-byte loop cost and may make this smaller.
 - **Effort:** S
 
-### XSH-249 · P2 · A callable that crosses a module boundary as a value fails IR verification
-
-- **Area:** Lowering, full IR verifier, modules
-- **Where:** `checked callable expression has no structural producer proof` and `checked field receiver has no source type` in `src/lowered/indexed/full.rs`; the lowering of calls and field reads on values produced by `require`d module exports
-- **Problem:** Three valid programs are rejected at build time with `compact.indexed-build` (exit 2). (1) Calling a callable that a module export returned: `let add5 = m.adder(5)` then `add5(10)` reports "no structural producer proof: ExprDynamicCall … with contract pure(v: Int) [] -> Int". (2) Calling an export that returns a record with a callable field, `let o = m.ops()`, reports the same with "contract Record". (3) Passing a module export as a callback to another module's export, `b.classify(a.fail, 3)`, reports "checked field receiver has no source type" (a reduced version did not reproduce, so the trigger is narrower than the description). The type checker accepts all three, so the lowering emits IR the verifier has no proof rule for. Found by the differential probe of the module image cache (2026-12-05); all fail the same way with the cache off, on base `bcd270924` and after the XSH-231 fix. Reproducers kept in `.work/evidence/module-ice/` (`ice4_returned_callable_call.xsh`, `ice5_record_with_callable.xsh`, `module_export_as_callback.xsh` with `XSH_MODULE_PATH` at the probe's `id/mods`), to be turned into native tests by the fix.
-- **Recommendation:** Give a dynamic export call a producer proof for its checked result type (the contract the `require` established), so a returned callable or a record holding one is a proven producer, and give an export read used as a value its source type. Reduce case (3) first. Do not weaken the verifier: the proof comes from the `require` contract. Add native tests for each shape, including generic and effectful callables.
-- **Effort:** M
-
-
 ### XSH-246 · P3 · Prepared-cache tests claim more than they check
 
 - **Area:** Runner, tests

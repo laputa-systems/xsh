@@ -5518,6 +5518,12 @@ impl<'a> ProducerProof<'a> {
                 schema::ExprView::ModuleCall { .. } => {
                     has_contract_source = true;
                 }
+                schema::ExprView::DynamicCall { callee, .. }
+                    if purpose == ProducerTargetPurpose::Callable
+                        && decoder.module_export_call_return_type(callee.raw() as usize)?.is_some() =>
+                {
+                    has_contract_source = true;
+                }
                 _ => return Err(IrVerifyError::new(format!("ground callable has no resolved lexical function identity for {:?}", self.store.tags[instruction]))),
             }
         }
