@@ -77,7 +77,7 @@ test test_spawned_plans_give_the_child_the_plan_argv0 { |ctx|
 
   let released = fp"{root}/released"
   let done = fp"{root}/done"
-  let detached = process.command_argv(p"/bin/sh", ["argv0-probe", "-c", "printf %s \"$0\"; : > \"$DONE\""], env: {DONE: done.display()}, stdout: released, detach: true, new_session: true)
+  let detached = process.command_argv(p"/bin/sh", ["argv0-probe", "-c", "printf %s \"$0\"; : > \"$DONE\""], env: {DONE: done}, stdout: released, detach: true, new_session: true)
   let spawned = process.spawn(detached)?
   assert spawned.argv.starts_with("argv0-probe -c ")
   assert appears(done)
