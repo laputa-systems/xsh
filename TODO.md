@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 256
+Next: 257
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,14 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-256 · P3 · The IR verifier accepts a path literal of the wrong path type in a positional argument
+
+- **Area:** Runtime, IR verifier
+- **Where:** argument and export type checks in `src/runtime/eval/indexed/full.rs`; found through a resealed module image in `tests/runtime/prepared_cache.rs` on `perf/lane40-module-load-cache`
+- **Problem:** A stored image whose path literal was changed so that a `Path` reaches a positional `RelPath` parameter, or a typed `RelPath` export, passes verification and fails at run time with "lowered call expected RelPath, found Path". The same literal passed as a named argument is refused by the verifier. The run-time check catches it, so nothing unchecked is reached, and only a writer of the user's own 0700 cache directory can produce such an image; entry images are probably exposed the same way. Reported by the lane author 2026-12-05; not yet reduced to a verifier unit test.
+- **Recommendation:** Reduce to a verifier unit test with a hand-built program, then make the positional and export checks apply the rule the named-argument check applies. Take it with the decode hardening of XSH-243 and XSH-244.
+- **Effort:** S
 
 ### XSH-255 · P1 · A record literal can run an effectful method twice when a later field leaves the fast route
 
